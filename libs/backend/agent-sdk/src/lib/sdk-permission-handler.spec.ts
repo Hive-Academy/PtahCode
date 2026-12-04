@@ -1,15 +1,23 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import {
+  BackgroundWorkGovernor,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { SessionTurnStateRegistry } from './helpers/session-turn-state.registry';
+import { TurnStateForegroundSource } from './helpers/turn-state-foreground-source';
 import { PermissionRequestSchema } from '@ptah-extension/shared/schemas';
 
-import { SdkPermissionHandler } from './sdk-permission-handler';
+import {
+  SdkPermissionHandler,
+  type PermissionPromptLifecycleEvent,
+} from './sdk-permission-handler';
 
 interface SentMessage {
   viewType: string;
@@ -33,9 +41,22 @@ interface AskUserQuestionPayload {
   toolName: 'AskUserQuestion';
   sessionId?: string;
   tabId?: string;
+  agentId?: string;
 }
 
-function makeHandler(): {
+function makeHandler(
+  hostAttention?: { resolve(key: string, generation: number): void },
+  agentProcessManager?: {
+    findAgentInfo(
+      agentId: string,
+    ):
+      | { parentSessionId?: string; startedAt?: string; status?: string }
+      | undefined;
+  } | null,
+  budgetMonitor?: ConstructorParameters<typeof SdkPermissionHandler>[6],
+  targetToolCallId?: string,
+  deliver?: (message: SentMessage) => boolean | Promise<boolean>,
+): {
   handler: SdkPermissionHandler;
   logger: MockLogger;
   sent: SentMessage[];
@@ -51,7 +72,7 @@ function makeHandler(): {
         payload: Record<string, unknown>,
       ) => {
         sent.push({ viewType, type, payload });
-        return true;
+        return deliver ? deliver({ viewType, type, payload }) : true;
       },
     ),
   };
@@ -61,6 +82,7 @@ function makeHandler(): {
 
   const subagentRegistry = {
     getToolCallIdByAgentId: jest.fn().mockReturnValue(null),
+    getToolCallIdByName: jest.fn().mockReturnValue(targetToolCallId ?? null),
     get: jest.fn().mockReturnValue(undefined),
   };
 
@@ -72,10 +94,522 @@ function makeHandler(): {
     webviewManager as unknown as ConstructorParameters<
       typeof SdkPermissionHandler
     >[2],
+    undefined,
+    hostAttention,
+    agentProcessManager === null
+      ? undefined
+      : (agentProcessManager ?? {
+          findAgentInfo: () => ({
+            parentSessionId: '11111111-2222-4333-8444-555555555555',
+            startedAt: '2026-11-07T10:00:00.000Z',
+            status: 'running',
+          }),
+        }),
+    budgetMonitor,
   );
 
   return { handler, logger, sent };
 }
+
+describe('SDK SendMessage budget gate', () => {
+  const session = asSessionId('11111111-2222-4333-8444-555555555555');
+  it.each([
+    [849, false, 'allow'],
+    [850, false, 'allow'],
+    [1000, false, 'allow'],
+    [1000, true, 'deny'],
+  ] as const)(
+    'routes %s tokens (stopped=%s) as %s',
+    async (contextTokens, stopped, behavior) => {
+      const monitor = {
+        getAgentBudgetState: jest.fn(() => ({
+          contextTokens,
+          stopped,
+          stopState: stopped ? ('stopped' as const) : ('none' as const),
+          handoffTokens: 1000,
+          warningRatio: 0.85,
+        })),
+      };
+      const { handler, logger } = makeHandler(undefined, undefined, monitor);
+      handler.setPermissionLevel('yolo');
+      const result = await handler.createCallback(session)(
+        'SendMessage',
+        { to: 'agent-1', message: 'private payload' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'send-1',
+          requestId: 'send-1',
+        },
+      );
+      expect(result?.behavior).toBe(behavior);
+      if (behavior === 'deny')
+        expect(result).toEqual(expect.objectContaining({ interrupt: false }));
+      expect(monitor.getAgentBudgetState).toHaveBeenCalledWith(
+        'agent-1',
+        session,
+      );
+      expect(logger.debug).toHaveBeenCalledWith(
+        '[SdkPermissionHandler] Permission decision',
+        expect.objectContaining({
+          sessionId: session,
+          toolUseID: 'send-1',
+          toolName: 'SendMessage',
+          route: behavior === 'deny' ? 'deny' : 'auto-allow',
+          interrupt: false,
+        }),
+      );
+      expect(
+        JSON.stringify(
+          logger.debug.mock.calls.filter(
+            ([name]) => name === '[SdkPermissionHandler] Permission decision',
+          ),
+        ),
+      ).not.toContain('private payload');
+    },
+  );
+
+  it('allows an unknown target', async () => {
+    const { handler } = makeHandler(undefined, undefined, {
+      getAgentBudgetState: () => undefined,
+    });
+    handler.setPermissionLevel('yolo');
+    expect(
+      (
+        await handler.createCallback(session)(
+          'SendMessage',
+          { to: 'missing' },
+          {
+            signal: new AbortController().signal,
+            toolUseID: 'send-2',
+            requestId: 'send-2',
+          },
+        )
+      )?.behavior,
+    ).toBe('allow');
+  });
+
+  it('resolves a teammate name to its spawning tool call before checking the budget', async () => {
+    const monitor = {
+      getAgentBudgetState: jest.fn(() => ({
+        contextTokens: 850,
+        stopped: false,
+        stopState: 'none' as const,
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      })),
+    };
+    const { handler } = makeHandler(
+      undefined,
+      undefined,
+      monitor,
+      'tool-call-1',
+    );
+    handler.setPermissionLevel('yolo');
+    const result = await handler.createCallback(session)(
+      'SendMessage',
+      { to: 'reviewer' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'send-3',
+        requestId: 'send-3',
+      },
+    );
+    expect(result?.behavior).toBe('allow');
+    expect(monitor.getAgentBudgetState).toHaveBeenCalledWith(
+      'tool-call-1',
+      session,
+    );
+  });
+
+  it('denies a stopped teammate by name after the registry has discarded it', async () => {
+    const monitor = {
+      getAgentBudgetState: jest.fn(() => ({
+        contextTokens: null,
+        stopped: true,
+        stopState: 'stopped' as const,
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      })),
+    };
+    const { handler } = makeHandler(undefined, undefined, monitor);
+    const result = await handler.createCallback(session)(
+      'SendMessage',
+      { to: 'reviewer' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'send-4',
+        requestId: 'send-4',
+      },
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ behavior: 'deny', interrupt: false }),
+    );
+    expect(monitor.getAgentBudgetState).toHaveBeenCalledWith(
+      'reviewer',
+      session,
+    );
+  });
+
+  it('denies while a handoff is being finalized even with low context', async () => {
+    const { handler } = makeHandler(undefined, undefined, {
+      getAgentBudgetState: () => ({
+        contextTokens: 0,
+        stopped: true,
+        stopState: 'pending',
+        lifecycle: 'finalizing',
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      }),
+    });
+    const result = await handler.createCallback(session)(
+      'SendMessage',
+      { to: 'reviewer' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'pending-send',
+        requestId: 'pending-send',
+      },
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ behavior: 'deny', interrupt: false }),
+    );
+  });
+
+  it('allows steering an agent that was asked for a handoff', async () => {
+    const { handler } = makeHandler(undefined, undefined, {
+      getAgentBudgetState: () => ({
+        contextTokens: 850,
+        stopped: false,
+        warned: true,
+        stopState: 'none',
+        running: true,
+        lifecycle: 'asked',
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      }),
+    });
+    handler.setPermissionLevel('yolo');
+    expect(
+      (
+        await handler.createCallback(session)(
+          'SendMessage',
+          { to: 'reviewer' },
+          {
+            signal: new AbortController().signal,
+            toolUseID: 'send-5',
+            requestId: 'send-5',
+          },
+        )
+      )?.behavior,
+    ).toBe('allow');
+  });
+
+  it.each([{}, { to: 42 }])(
+    'keeps the existing policy when to is missing or not a string',
+    async (input) => {
+      const monitor = { getAgentBudgetState: jest.fn() };
+      const { handler } = makeHandler(undefined, undefined, monitor);
+      handler.setPermissionLevel('yolo');
+      expect(
+        (
+          await handler.createCallback(session)('SendMessage', input, {
+            signal: new AbortController().signal,
+            toolUseID: 'send-6',
+            requestId: 'send-6',
+          })
+        )?.behavior,
+      ).toBe('allow');
+      expect(monitor.getAgentBudgetState).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shares the advisory allowance with the PreToolUse route for a legacy budget pause', () => {
+    if (!session) throw new Error('Expected a valid fixture session');
+    const monitor = {
+      getAgentBudgetState: jest.fn(() => ({
+        contextTokens: 1200,
+        stopped: false,
+        stopState: 'none' as const,
+        running: true,
+        admission: 'paused' as const,
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      })),
+    };
+    const { handler } = makeHandler(undefined, undefined, monitor);
+    const refusal = handler.budgetSendMessageRefusal('paused-agent', session);
+    expect(refusal).toBeUndefined();
+  });
+
+  it('shares the budget refusal with the PreToolUse route and logs its denial', () => {
+    if (!session) throw new Error('Expected a valid fixture session');
+    const monitor = {
+      getAgentBudgetState: jest.fn(() => ({
+        contextTokens: null,
+        stopped: true,
+        stopState: 'stopped' as const,
+        handoffTokens: 1000,
+        warningRatio: 0.85,
+      })),
+    };
+    const { handler, logger } = makeHandler(undefined, undefined, monitor);
+    expect(
+      handler.budgetSendMessageRefusal('stopped-agent', session),
+    ).toContain('Start a new agent');
+    handler.logBudgetSendMessageHookDenial(session, undefined, 'send-hook');
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[SdkPermissionHandler] Permission decision',
+      expect.objectContaining({
+        sessionId: session,
+        toolUseID: 'send-hook',
+        toolName: 'SendMessage',
+        route: 'deny',
+        decisionSource: 'subagent-budget',
+        interrupt: false,
+      }),
+    );
+  });
+});
+
+describe('SdkPermissionHandler published prompt lifecycle', () => {
+  const event: PermissionPromptLifecycleEvent = {
+    phase: 'resolved',
+    requestId: 'codex-request-1',
+    routingHint: 'gw-conversation-1',
+    toolName: 'Bash',
+    outcome: 'denied',
+  };
+
+  it('delivers a published event to a registered listener', () => {
+    const { handler } = makeHandler();
+    const listener = jest.fn();
+    handler.onPromptLifecycle(listener);
+
+    handler.publishPromptLifecycle(event);
+
+    expect(listener).toHaveBeenCalledWith(event);
+  });
+
+  it('continues publishing when an earlier listener throws', () => {
+    const { handler, logger } = makeHandler();
+    const listener = jest.fn();
+    handler.onPromptLifecycle(() => {
+      throw new Error('listener failed');
+    });
+    handler.onPromptLifecycle(listener);
+
+    expect(() => handler.publishPromptLifecycle(event)).not.toThrow();
+    expect(listener).toHaveBeenCalledWith(event);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[SdkPermissionHandler] prompt lifecycle listener threw',
+      { error: 'listener failed' },
+    );
+  });
+});
+
+describe('SdkPermissionHandler host attention resolution', () => {
+  it('waits briefly for a seeded lane record before routing its prompt', async () => {
+    jest.useFakeTimers();
+    try {
+      const findAgentInfo = jest
+        .fn()
+        .mockReturnValueOnce(undefined)
+        .mockReturnValue({
+          parentSessionId: 'parent-session',
+          startedAt: '2026-11-07T10:00:00.000Z',
+          status: 'running',
+        });
+      const { handler, sent } = makeHandler(undefined, { findAgentInfo });
+      const pending = handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        () => 'agent-seeded',
+      )(
+        'Bash',
+        { command: 'ls' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'lane-seeded',
+          requestId: 'lane-seeded',
+        },
+      );
+      await jest.advanceTimersByTimeAsync(25);
+      const request = sent.find(
+        (message) =>
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      )?.payload;
+      expect(request).toMatchObject({
+        agentId: 'agent-seeded',
+        parentSessionId: 'parent-session',
+      });
+      expect(findAgentInfo).toHaveBeenCalledTimes(2);
+      const requestId = request?.['requestId'];
+      if (typeof requestId !== 'string')
+        throw new Error('Missing routed request ID');
+      handler.handleResponse(requestId, { id: requestId, decision: 'allow' });
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it('captures the live lane owner and generation in the dispatched prompt', async () => {
+    const { handler, sent } = makeHandler(undefined, {
+      findAgentInfo: () => ({
+        parentSessionId: 'parent-session',
+        startedAt: '2026-11-07T10:00:00.000Z',
+        status: 'running',
+      }),
+    });
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'agent-1',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'lane-route',
+        requestId: 'lane-route',
+      },
+    );
+    await flushMicrotasks();
+    const request = sent.find(
+      (message) =>
+        message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+    )?.payload;
+    expect(request).toMatchObject({
+      agentId: 'agent-1',
+      parentSessionId: 'parent-session',
+      laneGeneration: '2026-11-07T10:00:00.000Z',
+    });
+    expect(handler.getPendingCliAgentPermissions()).toEqual([request]);
+    handler.handleResponse(request!['requestId'] as string, {
+      id: request!['requestId'] as string,
+      decision: 'allow',
+    });
+    await pending;
+    expect(handler.getPendingCliAgentPermissions()).toEqual([]);
+  });
+  it('denies an SDK lane prompt when its process record is unavailable', async () => {
+    const { handler, sent } = makeHandler(undefined, {
+      findAgentInfo: () => undefined,
+    });
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'agent-early',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'lane-early',
+        requestId: 'lane-early',
+      },
+    );
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    expect(
+      sent.some(
+        (message) =>
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toBe(false);
+  });
+  it('denies an SDK lane prompt when the host omits the owner port', async () => {
+    const { handler, sent } = makeHandler(undefined, null);
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'agent-unowned',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'lane-unowned',
+        requestId: 'lane-unowned',
+      },
+    );
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    expect(
+      sent.some(
+        (message) =>
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toBe(false);
+  });
+  it('resolves a lane answer from another surface with the lane key', async () => {
+    const hostAttention = { resolve: jest.fn() };
+    const { handler, sent } = makeHandler(hostAttention);
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'agent-1',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'lane-attention',
+        requestId: 'lane-attention',
+      },
+    );
+    await flushMicrotasks();
+    const request = sent.find(
+      (message) =>
+        message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+    )?.payload;
+    expect(request).toBeDefined();
+    handler.handleResponse(request!['requestId'] as string, {
+      id: request!['requestId'] as string,
+      decision: 'allow',
+    });
+    await pending;
+    expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+    expect(hostAttention.resolve).toHaveBeenCalledWith(
+      `lane-permission:${request!['requestId']}`,
+      request!['timestamp'],
+    );
+  });
+  it.each(['response', 'abort', 'cleanup'] as const)(
+    'resolves a permission on %s once',
+    async (settlement) => {
+      const hostAttention = { resolve: jest.fn() };
+      const { handler, sent } = makeHandler(hostAttention);
+      const controller = new AbortController();
+      const pending = handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+      )(
+        'Bash',
+        { command: 'ls' },
+        {
+          signal: controller.signal,
+          toolUseID: 'host-attention',
+          requestId: 'host-attention',
+        },
+      );
+      await flushMicrotasks();
+      const request = sent.find(
+        (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+      )?.payload;
+      expect(request).toBeDefined();
+      if (settlement === 'response')
+        handler.handleResponse(request!['id'] as string, {
+          id: request!['id'] as string,
+          decision: 'allow',
+        });
+      if (settlement === 'abort') controller.abort();
+      if (settlement === 'cleanup') handler.cleanupPendingPermissions();
+      await pending;
+      expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+      expect(hostAttention.resolve).toHaveBeenCalledWith(
+        `permission:${request!['id']}`,
+        request!['timestamp'],
+      );
+      handler.handleResponse(request!['id'] as string, {
+        id: request!['id'] as string,
+        decision: 'deny',
+      });
+      expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+    },
+  );
+});
 
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
@@ -91,6 +625,260 @@ function asSessionId(s: string): SessionIdParam {
 function asTabId(s: string): TabIdParam {
   return s as TabIdParam;
 }
+
+describe('permission ownership regression', () => {
+  it('keeps a tool-wide rule in one chat as its SDK session ID rotates', async () => {
+    const { handler, sent } = makeHandler();
+    const tabA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const tabB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    let realSessionId: string | undefined;
+    const callbackA = handler.createCallback(
+      asSessionId(tabA),
+      undefined,
+      asTabId(tabA),
+      undefined,
+      tabA,
+      () => realSessionId,
+    );
+    const options = (id: string) => ({
+      signal: new AbortController().signal,
+      toolUseID: id,
+      requestId: id,
+    });
+    const prompts = () =>
+      sent.filter(
+        (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+      );
+
+    try {
+      const first = callbackA(
+        'Bash',
+        { command: 'printf first > first.txt' },
+        options('first'),
+      );
+      await flushMicrotasks();
+      expect(prompts()).toHaveLength(1);
+      const firstId = String(prompts()[0].payload['id']);
+      expect(
+        handler.handleResponse(firstId, {
+          id: firstId,
+          decision: 'always_allow',
+        }),
+      ).toBe(true);
+      await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+
+      realSessionId = 'cccccccc-3333-4333-8333-333333333333';
+      const afterResolution = callbackA(
+        'Bash',
+        { command: 'printf second > second.txt' },
+        options('second'),
+      );
+      await flushMicrotasks();
+      expect(prompts()).toHaveLength(1);
+      await expect(afterResolution).resolves.toMatchObject({
+        behavior: 'allow',
+      });
+
+      realSessionId = 'dddddddd-4444-4444-8444-444444444444';
+      const afterRotation = callbackA(
+        'Bash',
+        { command: 'printf third > third.txt' },
+        options('third'),
+      );
+      await flushMicrotasks();
+      expect(prompts()).toHaveLength(1);
+      await expect(afterRotation).resolves.toMatchObject({ behavior: 'allow' });
+
+      const callbackB = handler.createCallback(
+        asSessionId(tabB),
+        undefined,
+        asTabId(tabB),
+        undefined,
+        tabB,
+        () => 'eeeeeeee-5555-4555-8555-555555555555',
+      );
+      const otherChat = callbackB(
+        'Bash',
+        { command: 'printf other > other.txt' },
+        options('other'),
+      );
+      await flushMicrotasks();
+      expect(prompts()).toHaveLength(2);
+      const otherId = String(prompts()[1].payload['id']);
+      expect(
+        handler.handleResponse(otherId, { id: otherId, decision: 'deny' }),
+      ).toBe(true);
+      await expect(otherChat).resolves.toMatchObject({ behavior: 'deny' });
+    } finally {
+      handler.cleanupPendingPermissions();
+    }
+  });
+
+  it('consumes only a live response and keeps Always Allow in its session', async () => {
+    const { handler, sent } = makeHandler();
+    try {
+      const sessionA = asSessionId('11111111-2222-4333-8444-555555555555');
+      const sessionB = asSessionId('22222222-3333-4444-8555-666666666666');
+      const a = handler.createCallback(sessionA)(
+        'Bash',
+        { command: 'echo a' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tool-a',
+          requestId: 'tool-a',
+        },
+      );
+      const b = handler.createCallback(sessionB)(
+        'Bash',
+        { command: 'echo b' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tool-b',
+          requestId: 'tool-b',
+        },
+      );
+      await flushMicrotasks();
+      const prompts = sent.filter(
+        (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+      );
+      const idA = prompts[0].payload['id'] as string;
+      const idB = prompts[1].payload['id'] as string;
+      expect(
+        handler.handleResponse(idA, { id: idA, decision: 'always_allow' }),
+      ).toBe(true);
+      await a;
+      expect(handler.handleResponse(idA, { id: idA, decision: 'allow' })).toBe(
+        false,
+      );
+      let bSettled = false;
+      void b.then(() => {
+        bSettled = true;
+      });
+      await flushMicrotasks();
+      expect(bSettled).toBe(false);
+      expect(handler.handleResponse(idB, { id: idB, decision: 'deny' })).toBe(
+        true,
+      );
+      await b;
+    } finally {
+      handler.cleanupPendingPermissions();
+    }
+  });
+
+  it('treats a sessionless Always Allow as an explicit one-time Allow', async () => {
+    const { handler, logger, sent } = makeHandler();
+    const lifecycle: PermissionPromptLifecycleEvent[] = [];
+    handler.onPromptLifecycle((event) => {
+      lifecycle.push(event);
+    });
+    try {
+      const tab = asTabId('33333333-4444-4555-8666-777777777777');
+      const callback = handler.createCallback(undefined, undefined, tab);
+      const options = (id: string) => ({
+        signal: new AbortController().signal,
+        toolUseID: id,
+        requestId: id,
+      });
+      const first = callback('Bash', { command: 'echo 1' }, options('tool-1'));
+      const sibling = callback(
+        'Bash',
+        { command: 'echo 2' },
+        options('tool-2'),
+      );
+      await flushMicrotasks();
+      const prompts = () =>
+        sent.filter(
+          (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+        );
+      expect(prompts()).toHaveLength(2);
+      const firstId = prompts()[0].payload['id'] as string;
+      const siblingId = prompts()[1].payload['id'] as string;
+
+      expect(
+        handler.handleResponse(firstId, {
+          id: firstId,
+          decision: 'always_allow',
+        }),
+      ).toBe(true);
+      await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('applies once; no rule created'),
+        expect.objectContaining({ requestId: firstId, toolName: 'Bash' }),
+      );
+      expect(
+        sent.some(
+          (message) => message.type === MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
+        ),
+      ).toBe(false);
+      expect(lifecycle).toContainEqual(
+        expect.objectContaining({
+          phase: 'resolved',
+          requestId: firstId,
+          outcome: 'allowed',
+        }),
+      );
+
+      let siblingSettled = false;
+      void sibling.then(() => {
+        siblingSettled = true;
+      });
+      await flushMicrotasks();
+      expect(siblingSettled).toBe(false);
+      expect(
+        handler.handleResponse(siblingId, { id: siblingId, decision: 'deny' }),
+      ).toBe(true);
+      await sibling;
+
+      const next = callback('Bash', { command: 'echo 3' }, options('tool-3'));
+      await flushMicrotasks();
+      expect(prompts()).toHaveLength(3);
+      const nextId = prompts()[2].payload['id'] as string;
+      expect(
+        handler.handleResponse(nextId, { id: nextId, decision: 'allow' }),
+      ).toBe(true);
+      await next;
+    } finally {
+      handler.cleanupPendingPermissions();
+    }
+  });
+
+  it('waits for a lane id before routing a prompt with a UUID parent session', async () => {
+    const { handler, sent } = makeHandler();
+    try {
+      const lane: { id: string | undefined } = { id: undefined };
+      const pending = handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        () => lane.id,
+      )(
+        'Bash',
+        { command: 'ls' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tool-lane',
+          requestId: 'tool-lane',
+        },
+      );
+      await flushMicrotasks();
+      expect(
+        sent.some(
+          (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+        ),
+      ).toBe(false);
+      lane.id = 'lane-1';
+      await new Promise<void>((resolve) => setTimeout(resolve, 35));
+      await flushMicrotasks();
+      const message = sent.find(
+        (item) => item.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      );
+      expect(message?.payload['agentId']).toBe('lane-1');
+      const id = message?.payload['requestId'] as string;
+      expect(handler.handleResponse(id, { id, decision: 'allow' })).toBe(true);
+      await pending;
+    } finally {
+      handler.cleanupPendingPermissions();
+    }
+  });
+});
 
 describe('SdkPermissionHandler - createCallback use-case contracts', () => {
   afterEach(() => {
@@ -116,6 +904,7 @@ describe('SdkPermissionHandler - createCallback use-case contracts', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-uc1',
+        requestId: 'tool-uc1',
       },
     );
 
@@ -151,6 +940,7 @@ describe('SdkPermissionHandler - createCallback use-case contracts', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-uc2',
+        requestId: 'tool-uc2',
       },
     );
 
@@ -181,6 +971,7 @@ describe('SdkPermissionHandler - createCallback use-case contracts', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-uc3',
+        requestId: 'tool-uc3',
       },
     );
 
@@ -223,6 +1014,7 @@ describe('webviewManager.sendMessage is invoked for facade request paths', () =>
       {
         signal: ac.signal,
         toolUseID: 'tool-request-path',
+        requestId: 'tool-request-path',
       },
     );
 
@@ -259,6 +1051,7 @@ describe('webviewManager.sendMessage is invoked for facade request paths', () =>
       {
         signal: ac.signal,
         toolUseID: 'tool-cli-agent-path',
+        requestId: 'tool-cli-agent-path',
       },
     );
 
@@ -303,6 +1096,7 @@ describe('webviewManager.sendMessage is invoked for facade request paths', () =>
       {
         signal: ac.signal,
         toolUseID: 'tool-ask',
+        requestId: 'tool-ask',
       },
     );
 
@@ -332,6 +1126,7 @@ describe('webviewManager.sendMessage is invoked for facade request paths', () =>
       {
         signal: ac.signal,
         toolUseID: 'tool-exit-plan',
+        requestId: 'tool-exit-plan',
       },
     );
 
@@ -369,6 +1164,7 @@ describe('SdkPermissionHandler - PermissionRequest tabId stamping', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-use-1',
+        requestId: 'tool-use-1',
       },
     );
 
@@ -404,6 +1200,7 @@ describe('SdkPermissionHandler - PermissionRequest tabId stamping', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-use-2',
+        requestId: 'tool-use-2',
       },
     );
 
@@ -433,6 +1230,7 @@ describe('SdkPermissionHandler - PermissionRequest tabId stamping', () => {
       {
         signal: ac.signal,
         toolUseID: 'tool-use-3',
+        requestId: 'tool-use-3',
       },
     );
 
@@ -488,7 +1286,11 @@ describe('SdkPermissionHandler - live session id resolution', () => {
     const pending = callback(
       'Bash',
       { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'tool-use-live-1' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-use-live-1',
+        requestId: 'tool-use-live-1',
+      },
     );
     await flushMicrotasks();
 
@@ -500,6 +1302,60 @@ describe('SdkPermissionHandler - live session id resolution', () => {
 
     ac.abort();
     await pending;
+  });
+
+  describe('AskUserQuestion lane id', () => {
+    const LANE_SESSION_ID = '11111111-2222-4333-8444-555555555555';
+    const QUESTION_INPUT = {
+      questions: [
+        {
+          question: 'Continue?',
+          header: 'Confirm',
+          options: [{ label: 'Yes' }, { label: 'No' }],
+        },
+      ],
+    };
+
+    async function askAndCapture(
+      cliAgentResolver?: () => string | undefined,
+    ): Promise<AskUserQuestionPayload> {
+      const { handler, sent } = makeHandler();
+      const callback = handler.createCallback(
+        asSessionId(LANE_SESSION_ID),
+        cliAgentResolver,
+      );
+      const ac = new AbortController();
+      const pending = callback('AskUserQuestion', QUESTION_INPUT, {
+        signal: ac.signal,
+        toolUseID: 'tool-lane-ask',
+        requestId: 'tool-lane-ask',
+      });
+      await flushMicrotasks();
+      const broadcast = sent.find(
+        (m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      );
+      expect(broadcast).toBeDefined();
+      ac.abort();
+      await pending;
+      return broadcast!.payload as unknown as AskUserQuestionPayload;
+    }
+
+    it('carries the resolved lane agentId on a lane question', async () => {
+      const payload = await askAndCapture(() => 'lane-agent-42');
+      expect(payload.agentId).toBe('lane-agent-42');
+      expect(payload.sessionId).toBe(LANE_SESSION_ID);
+    });
+
+    it('sends a main chat question without an agentId key', async () => {
+      const payload = await askAndCapture();
+      expect('agentId' in payload).toBe(false);
+      expect(payload.sessionId).toBe(LANE_SESSION_ID);
+    });
+
+    it('sends the question without an agentId when the lane id is unresolved', async () => {
+      const payload = await askAndCapture(() => undefined);
+      expect('agentId' in payload).toBe(false);
+    });
   });
 
   it('stamps the resolved SDK session id on an AskUserQuestion request', async () => {
@@ -529,7 +1385,11 @@ describe('SdkPermissionHandler - live session id resolution', () => {
           },
         ],
       },
-      { signal: ac.signal, toolUseID: 'tool-use-live-2' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-use-live-2',
+        requestId: 'tool-use-live-2',
+      },
     );
     await flushMicrotasks();
 
@@ -570,7 +1430,11 @@ describe('SdkPermissionHandler - live session id resolution', () => {
           },
         ],
       },
-      { signal: ac.signal, toolUseID: 'tool-use-live-3' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-use-live-3',
+        requestId: 'tool-use-live-3',
+      },
     );
     await flushMicrotasks();
 
@@ -598,7 +1462,11 @@ describe('SdkPermissionHandler - live session id resolution', () => {
     const pending = callback(
       'Bash',
       { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'tool-use-live-4' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-use-live-4',
+        requestId: 'tool-use-live-4',
+      },
     );
     await flushMicrotasks();
 
@@ -626,7 +1494,11 @@ describe('SdkPermissionHandler - live session id resolution', () => {
     const pending = callback(
       'Bash',
       { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'tool-use-live-5' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-use-live-5',
+        requestId: 'tool-use-live-5',
+      },
     );
     await flushMicrotasks();
 
@@ -663,6 +1535,7 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
       {
         signal: new AbortController().signal,
         toolUseID: 'tool-cleanup-tab',
+        requestId: 'tool-cleanup-tab',
       },
     );
 
@@ -689,6 +1562,7 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
       {
         signal: new AbortController().signal,
         toolUseID: 'tool-cleanup-session',
+        requestId: 'tool-cleanup-session',
       },
     );
 
@@ -721,6 +1595,7 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
       {
         signal: new AbortController().signal,
         toolUseID: 'tool-all-interactive',
+        requestId: 'tool-all-interactive',
       },
     );
 
@@ -731,6 +1606,7 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
       {
         signal: new AbortController().signal,
         toolUseID: 'tool-all-cli',
+        requestId: 'tool-all-cli',
       },
     );
 
@@ -762,6 +1638,7 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
       {
         signal: new AbortController().signal,
         toolUseID: 'tool-empty-cleanup',
+        requestId: 'tool-empty-cleanup',
       },
     );
 
@@ -802,7 +1679,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     const result = await callback(
       'Bash',
       { command: 'rm -rf /' },
-      { signal: new AbortController().signal, toolUseID: 'tool-yolo' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-yolo',
+        requestId: 'tool-yolo',
+      },
     );
 
     expect(result).toMatchObject({ behavior: 'allow' });
@@ -832,7 +1713,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     const yoloResult = await yoloCallback(
       'Bash',
       { command: 'ls' },
-      { signal: new AbortController().signal, toolUseID: 'tool-iso-yolo' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-iso-yolo',
+        requestId: 'tool-iso-yolo',
+      },
     );
     expect(yoloResult).toMatchObject({ behavior: 'allow' });
 
@@ -840,7 +1725,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     const askPending = askCallback(
       'Bash',
       { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'tool-iso-ask' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-iso-ask',
+        requestId: 'tool-iso-ask',
+      },
     );
     await flushMicrotasks();
 
@@ -880,7 +1769,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
           },
         ],
       },
-      { signal: ac.signal, toolUseID: 'tool-yolo-ask' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-yolo-ask',
+        requestId: 'tool-yolo-ask',
+      },
     );
 
     await flushMicrotasks();
@@ -915,7 +1808,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     const pending = callback(
       'ExitPlanMode',
       { plan: 'go' },
-      { signal: ac.signal, toolUseID: 'tool-yolo-exit-plan' },
+      {
+        signal: ac.signal,
+        toolUseID: 'tool-yolo-exit-plan',
+        requestId: 'tool-yolo-exit-plan',
+      },
     );
 
     await flushMicrotasks();
@@ -943,7 +1840,11 @@ describe('SdkPermissionHandler - per-session level resolver', () => {
     const result = await callback(
       'Bash',
       { command: 'ls' },
-      { signal: new AbortController().signal, toolUseID: 'tool-cli-global' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-cli-global',
+        requestId: 'tool-cli-global',
+      },
     );
 
     expect(result).toMatchObject({ behavior: 'allow' });
@@ -975,7 +1876,11 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Bash',
         { command: 'ls' },
-        { signal: ac.signal, toolUseID: 'tool-unroutable' },
+        {
+          signal: ac.signal,
+          toolUseID: 'tool-unroutable',
+          requestId: 'tool-unroutable',
+        },
       );
 
       await flushMicrotasks();
@@ -1000,8 +1905,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // "the user doesn't want to take this action" string, which is how this
       // path used to read to the model as a deliberate deny (TASK_2026_247).
       expect(result.interrupt).toBe(false);
-      expect(result.message).toMatch(/NOT a user decision/i);
-      expect(result.message).not.toMatch(/denied by user/i);
+      expect(result.origin).toBe('host-timeout');
+      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
         String(call[0]).toLowerCase().includes('timed out'),
@@ -1012,6 +1918,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
         pendingRequests: Map<string, unknown>;
         pendingRequestContext: Map<string, unknown>;
       };
+      expect(handler.cancelRequest(requestId, 'host-timeout')).toBe(false);
       expect(internal.pendingRequests.has(requestId)).toBe(false);
       expect(internal.pendingRequestContext.has(requestId)).toBe(false);
       expect(jest.getTimerCount()).toBe(0);
@@ -1043,7 +1950,11 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Bash',
         { command: 'ls' },
-        { signal: ac.signal, toolUseID: 'tool-cli-agent' },
+        {
+          signal: ac.signal,
+          toolUseID: 'tool-cli-agent',
+          requestId: 'tool-cli-agent',
+        },
       );
 
       await flushMicrotasks();
@@ -1117,7 +2028,11 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Bash',
         { command: 'ls' },
-        { signal: ac.signal, toolUseID: 'tool-cli-orphan' },
+        {
+          signal: ac.signal,
+          toolUseID: 'tool-cli-orphan',
+          requestId: 'tool-cli-orphan',
+        },
       );
 
       await flushMicrotasks();
@@ -1130,7 +2045,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // A timeout is a system abort, not a refusal — same contract as the
       // unroutable window, so the model is not told the user objected.
       expect(result.interrupt).toBe(false);
-      expect(result.message).toMatch(/NOT a user decision/i);
+      expect(result.origin).toBe('host-timeout');
+      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
         String(call[0]).toLowerCase().includes('timed out'),
@@ -1170,7 +2087,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Write',
         { file_path: '/tmp/a', content: 'x' },
-        { signal: ac.signal, toolUseID: 'tool-lc' },
+        { signal: ac.signal, toolUseID: 'tool-lc', requestId: 'tool-lc' },
       );
       await flushMicrotasks();
 
@@ -1220,7 +2137,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
     const pending = callback(
       'Bash',
       { command: 'ls' },
-      { signal: ac.signal, toolUseID: 'tool-lc2' },
+      { signal: ac.signal, toolUseID: 'tool-lc2', requestId: 'tool-lc2' },
     );
     await flushMicrotasks();
     const requestId = (
@@ -1235,7 +2152,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
     expect(seen[1]).toMatchObject({ phase: 'resolved', outcome: 'allowed' });
   });
 
-  it('routed request (valid UUID sessionId) is NEVER auto-denied — no timer armed, still pending past 60s+', async () => {
+  it('routed request (valid UUID sessionId) stays answerable while its owner is present', async () => {
     jest.useFakeTimers();
     try {
       const { handler, sent } = makeHandler();
@@ -1246,7 +2163,11 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Bash',
         { command: 'ls' },
-        { signal: ac.signal, toolUseID: 'tool-routable' },
+        {
+          signal: ac.signal,
+          toolUseID: 'tool-routable',
+          requestId: 'tool-routable',
+        },
       );
 
       await flushMicrotasks();
@@ -1258,8 +2179,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
         broadcast!.payload as unknown as PermissionRequestPayload
       ).id;
 
-      // Routable requests arm NO timer at all (timeoutAt stays 0 / infinite
-      // wait, exactly as before F2).
+      // The verified owner may take time to decide; session teardown settles the wait.
       expect(jest.getTimerCount()).toBe(0);
 
       await jest.advanceTimersByTimeAsync(120_000);
@@ -1274,7 +2194,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // itself, we abort it ourselves.
       ac.abort();
       const result = await pending;
-      expect(result).toMatchObject({ behavior: 'deny', interrupt: true });
+      expect(result).toMatchObject({ behavior: 'deny', interrupt: false });
     } finally {
       jest.useRealTimers();
     }
@@ -1294,7 +2214,11 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       const pending = callback(
         'Bash',
         { command: 'ls' },
-        { signal: ac.signal, toolUseID: 'tool-early-response' },
+        {
+          signal: ac.signal,
+          toolUseID: 'tool-early-response',
+          requestId: 'tool-early-response',
+        },
       );
 
       await flushMicrotasks();
@@ -1381,10 +2305,14 @@ describe('PermissionRequestSchema - UUID validation', () => {
 // Asserting only one side cannot tell them apart and would not catch that.
 // ===========================================================================
 
+const HOST_CONTINUATION =
+  'The user did not deny it. Do not stop. Continue with other work and ask for permission again if the action is still needed.';
+
 interface DenyResult {
   behavior: string;
   message?: string;
   interrupt?: boolean;
+  origin?: string;
 }
 
 describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
@@ -1408,6 +2336,7 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
       {
         signal: new AbortController().signal,
         toolUseID: `tool-${sent.length}`,
+        requestId: `tool-${sent.length}`,
       },
     );
   }
@@ -1420,7 +2349,9 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     return (broadcast!.payload as unknown as PermissionRequestPayload).id;
   }
 
-  it('a system-aborted request yields interrupt:false and a message that says it was NOT a user decision', async () => {
+  const NO_HOST_WORDING = /denied by user|user denied permission|SYSTEM ABORT|Extension deactivated/i;
+
+  it('a teardown-closed request yields interrupt:false and Ptah-labeled copy', async () => {
     const { handler, sent } = makeHandler();
     const pending = startRequest(handler, sent);
     await flushMicrotasks();
@@ -1433,16 +2364,14 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     expect(result.behavior).toBe('deny');
 
     // interrupt:true is what makes the CLI swap in its canned user-denial
-    // string. A system abort MUST NOT take that path.
+    // string. A host-closed request MUST NOT take that path.
     expect(result.interrupt).toBe(false);
-
-    // The message must state, in words that reach the model, that no human
-    // decided this and that the operation is retryable.
-    expect(result.message).toMatch(/NOT a user decision/i);
-    expect(result.message).toMatch(/retried/i);
-
-    // And it must not read as a refusal.
-    expect(result.message).not.toMatch(/denied by user/i);
+    expect(result.origin).toBe('host-teardown');
+    expect(result.message).toMatch(
+      /^Ptah host closed the permission request for Bash because the session ended/,
+    );
+    expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
   });
 
   it('a genuine user deny still yields interrupt:true and the user’s own reason', async () => {
@@ -1465,11 +2394,11 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     expect(result.message).toBe(
       'I do not want you running shell commands here',
     );
-    // It must NOT be relabelled as a system abort.
-    expect(result.message).not.toMatch(/NOT a user decision/i);
+    // It must NOT be relabelled as a host action.
+    expect(result.message).not.toMatch(/Ptah host/);
   });
 
-  it('the global (no-arg) cleanup also marks its denials as system aborts', async () => {
+  it('the global (no-arg) cleanup also relabels its denials as host actions', async () => {
     const { handler, sent } = makeHandler();
     const pending = startRequest(handler, sent);
     await flushMicrotasks();
@@ -1479,6 +2408,895 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     const result = (await pending) as unknown as DenyResult;
     expect(result.behavior).toBe('deny');
     expect(result.interrupt).toBe(false);
-    expect(result.message).toMatch(/NOT a user decision/i);
+    expect(result.origin).toBe('host-teardown');
+    expect(result.message).toMatch(
+      /^Ptah host closed the permission request for Bash because the session ended/,
+    );
+    expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
+  });
+
+  it('dispose() resolves pending requests as a non-interrupting host-shutdown deny', async () => {
+    const { handler, sent } = makeHandler();
+    const pending = startRequest(handler, sent);
+    await flushMicrotasks();
+
+    handler.dispose();
+
+    const result = (await pending) as unknown as DenyResult;
+    expect(result.behavior).toBe('deny');
+    expect(result.interrupt).toBe(false);
+    expect(result.origin).toBe('host-disposal');
+    expect(result.message).toMatch(/the host shut down/);
+    expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
+  });
+
+  it.each([true, false])('an aborted signal yields host teardown (aborted before delivery: %s)', async (preAborted) => {
+    const { handler, sent } = makeHandler();
+    const ac = new AbortController();
+    if (preAborted) ac.abort();
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    )(
+      'Bash',
+      { command: 'ls' },
+      { signal: ac.signal, toolUseID: 'abort-tool', requestId: 'abort-tool' },
+    );
+    await flushMicrotasks();
+    expect(sent.some((message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST)).toBe(!preAborted);
+    if (!preAborted) ac.abort();
+
+    const result = (await pending) as unknown as DenyResult;
+    expect(result.behavior).toBe('deny');
+    expect(result.interrupt).toBe(false);
+    expect(result.origin).toBe('host-teardown');
+    expect(result.message).toBe('Ptah closed the permission request because the tool call was interrupted.');
+  });
+
+  it('a webview payload cannot claim a host origin on a user deny', async () => {
+    const { handler, sent } = makeHandler();
+    const pending = startRequest(handler, sent);
+    await flushMicrotasks();
+
+    const requestId = requestIdOf(sent);
+    handler.handleResponse(requestId, {
+      id: requestId,
+      decision: 'deny',
+      reason: 'No shell here',
+      origin: 'host-timeout',
+    } as never);
+
+    const result = (await pending) as unknown as DenyResult;
+    expect(result.interrupt).toBe(true);
+    expect(result.message).toBe('No shell here');
+    expect(result.origin).toBeUndefined();
+  });
+
+  it('preserves explicit deny_with_message and its non-interrupting feedback', async () => {
+    const { handler, sent } = makeHandler();
+    const pending = startRequest(handler, sent);
+    await flushMicrotasks();
+    const id = requestIdOf(sent);
+    expect(handler.handleResponse(id, { id, decision: 'deny_with_message', reason: 'Use Read first' })).toBe(true);
+    await expect(pending).resolves.toMatchObject({
+      behavior: 'deny',
+      interrupt: false,
+      message: expect.stringContaining(`User's message: "Use Read first"`),
+    });
+    expect(await pending).not.toHaveProperty('origin');
+  });
+
+  it.each(['host-timeout', 'host-delivery-failed', 'host-teardown'] as const)(
+    'settles through %s when a host cancels during delivery',
+    async (origin) => {
+      const { handler, logger, sent } = makeHandler(undefined, undefined, undefined, undefined, ({ type, payload }) => {
+        if (type === MESSAGE_TYPES.PERMISSION_REQUEST) {
+          expect(handler.cancelRequest(payload['id'] as string, origin)).toBe(true);
+        }
+        return true;
+      });
+      const pending = startRequest(handler, sent);
+      await flushMicrotasks();
+      const id = requestIdOf(sent);
+      expect(handler.handleResponse(id, { id, decision: 'deny', reason: 'late private reason' })).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[SdkPermissionHandler] Dropped late or unknown permission response',
+        { requestId: id },
+      );
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'deny',
+        interrupt: false,
+        origin,
+        message: expect.stringContaining(HOST_CONTINUATION),
+      });
+    },
+  );
+
+  it('clears the backend timer when the renderer expiry wins', async () => {
+    jest.useFakeTimers();
+    try {
+      const { handler, sent } = makeHandler();
+      const pending = handler.createCallback(asSessionId('gw-conv-1'))(
+        'Bash',
+        { command: 'ls' },
+        { signal: new AbortController().signal, toolUseID: 'tool-1', requestId: 'tool-1' },
+      );
+      await flushMicrotasks();
+      const id = requestIdOf(sent);
+      expect(jest.getTimerCount()).toBe(1);
+      expect(handler.cancelRequest(id, 'host-timeout')).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'deny', origin: 'host-timeout', interrupt: false,
+        message: expect.stringContaining('the request timed out. The user did not deny it.'),
+      });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('closes an undelivered prompt (send rejected: %s)', async (reject) => {
+    const { handler, sent } = makeHandler(undefined, undefined, undefined, undefined, () => {
+      if (reject) return Promise.reject(new Error('Delivery failed'));
+      return false;
+    });
+    await expect(startRequest(handler, sent)).resolves.toMatchObject({
+      behavior: 'deny', origin: 'host-delivery-failed', interrupt: false,
+      message: expect.stringContaining('the prompt could not be shown. The user did not deny it.'),
+    });
+  });
+
+  it('a lane whose identity never attaches gets a non-interrupting Ptah deny', async () => {
+    jest.useFakeTimers();
+    try {
+      const { handler } = makeHandler();
+      const pending = handler.createCallback(
+        asSessionId(SESSION_UUID),
+        () => undefined,
+      )(
+        'Bash',
+        { command: 'ls' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'lane-tool',
+          requestId: 'lane-tool',
+        },
+      );
+      await jest.advanceTimersByTimeAsync(10_100);
+
+      const result = (await pending) as unknown as DenyResult;
+      expect(result.behavior).toBe('deny');
+      expect(result.interrupt).toBe(false);
+      expect(result.origin).toBe('host-delivery-failed');
+      expect(result.message).toMatch(
+        /^Ptah host closed the permission request for Bash because the prompt could not be shown/,
+      );
+      expect(result.message).not.toMatch(NO_HOST_WORDING);
+      expect(result.message).toContain(HOST_CONTINUATION);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('CLI lane callback level override', () => {
+  it('routes a Claude-tab lane prompt only to its parent session scope', async () => {
+    const parentSessionId = '11111111-2222-4333-8444-555555555555';
+    const { handler, sent } = makeHandler(undefined, {
+      findAgentInfo: () => ({
+        parentSessionId,
+        startedAt: '2026-11-07T10:00:00.000Z',
+        status: 'running',
+      }),
+    });
+    const abort = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId(parentSessionId),
+      () => 'claude-lane',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: abort.signal,
+        toolUseID: 'claude-lane-tool',
+        requestId: 'claude-lane-tool',
+      },
+    );
+    await flushMicrotasks();
+    expect(
+      sent.filter(
+        (message) =>
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          agentId: 'claude-lane',
+          parentSessionId,
+        }),
+      }),
+    ]);
+    expect(
+      sent.some((message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST),
+    ).toBe(false);
+    abort.abort();
+    await pending;
+  });
+
+  it('routes a child chat prompt inline to its own session', async () => {
+    const childSessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const { handler, sent } = makeHandler();
+    const abort = new AbortController();
+    const pending = handler.createCallback(asSessionId(childSessionId))(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: abort.signal,
+        toolUseID: 'child-tool',
+        requestId: 'child-tool',
+      },
+    );
+    await flushMicrotasks();
+    expect(
+      sent.filter(
+        (message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({ sessionId: childSessionId }),
+      }),
+    ]);
+    expect(
+      sent.some(
+        (message) =>
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toBe(false);
+    abort.abort();
+    await pending;
+  });
+
+  it('denies an ownerless lane without delivering its prompt to another session', async () => {
+    const { handler, sent } = makeHandler(undefined, {
+      findAgentInfo: () => ({
+        startedAt: '2026-11-07T10:00:00.000Z',
+        status: 'running',
+      }),
+    });
+    await expect(
+      handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        () => 'ownerless-lane',
+      )(
+        'Bash',
+        { command: 'ls' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'ownerless-tool',
+          requestId: 'ownerless-tool',
+        },
+      ),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    expect(
+      sent.filter(
+        (message) =>
+          message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toEqual([]);
+  });
+
+  it('ignores an answer keyed to another request while the lane prompt is pending', async () => {
+    const { handler, sent } = makeHandler();
+    const abort = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'lane-1',
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: abort.signal,
+        toolUseID: 'keyed-tool',
+        requestId: 'keyed-tool',
+      },
+    );
+    await flushMicrotasks();
+    const request = sent.find(
+      (message) =>
+        message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+    )?.payload;
+    const requestId = request?.['requestId'];
+    if (typeof requestId !== 'string') throw new Error('Missing lane request');
+    expect(
+      handler.handleResponse('different-request', {
+        id: 'different-request',
+        decision: 'allow',
+      }),
+    ).toBe(false);
+    expect(handler.getPendingCliAgentPermissions()).toEqual([request]);
+    handler.handleResponse(requestId, { id: requestId, decision: 'allow' });
+    await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+  });
+
+  it('denies a plan-level lane write without emitting an approval prompt', async () => {
+    const { handler, sent } = makeHandler();
+    const abort = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'plan-lane',
+      undefined,
+      () => 'plan',
+    )(
+      'Write',
+      { file_path: '/tmp/lane', content: 'x' },
+      {
+        signal: abort.signal,
+        toolUseID: 'plan-write',
+        requestId: 'plan-write',
+      },
+    );
+    await flushMicrotasks();
+    abort.abort();
+    await expect(pending).resolves.toMatchObject({
+      behavior: 'deny',
+      message: expect.stringContaining('BLOCKED: plan mode'),
+    });
+    expect(
+      sent.filter(
+        (message) =>
+          message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toEqual([]);
+  });
+  it.each([
+    ['ExitPlanMode', { plan: 'go' }, 'deny'],
+    ['WebFetch', { url: 'https://example.com' }, 'deny'],
+    ['mcp__other__write', { value: 1 }, 'deny'],
+    ['SomeUnknownTool', {}, 'deny'],
+    ['mcp__ptah__ptah_agent_spawn', { task: 'write files' }, 'deny'],
+    ['mcp__ptah__execute_code', { code: 'ptah.help()' }, 'deny'],
+    ['mcp__ptah__ptah_git_worktree_add', { branch: 'x' }, 'deny'],
+    ['mcp__ptah__ptah_web_search', { query: 'x' }, 'deny'],
+    [
+      'mcp__ptah__ptah_agent_report',
+      { message: 'BLOCKED: plan mode' },
+      'allow',
+    ],
+    ['mcp__ptah__ptah_search_files', { pattern: '*.ts' }, 'allow'],
+    ['mcp__ptah__ptah_agent_message_ack', { messageId: 'm1', state: 'read' }, 'allow'],
+  ] as const)(
+    'decides %s for a plan-level lane without an approval prompt',
+    async (toolName, input, behavior) => {
+      const { handler, sent } = makeHandler();
+      const result = await handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        () => 'plan-lane',
+        undefined,
+        () => 'plan',
+      )(
+        toolName,
+        { ...input },
+        {
+          signal: new AbortController().signal,
+          toolUseID: `plan-${toolName}`,
+          requestId: `plan-${toolName}`,
+        },
+      );
+      expect(result).toMatchObject(
+        behavior === 'deny'
+          ? { behavior, message: expect.stringContaining('BLOCKED: plan mode') }
+          : { behavior },
+      );
+      expect(
+        sent.filter(
+          (message) =>
+            message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+            message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+        ),
+      ).toEqual([]);
+    },
+  );
+  it.each([
+    'mcp__ptah__ptah_agent_message_ack',
+    'mcp__ptah__ptah_agent_report',
+    'mcp__ptah__ptah_agent_message_status',
+  ])('allows the lane-own tool %s for an ask-level lane without a prompt (L5)', async (toolName) => {
+    const { handler, sent } = makeHandler();
+    const result = await handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'ask-lane',
+      undefined,
+      () => 'ask',
+    )(toolName, { messageId: 'm1', state: 'read' }, {
+      signal: new AbortController().signal,
+      toolUseID: `ask-${toolName}`,
+      requestId: `ask-${toolName}`,
+    });
+    expect(result).toMatchObject({ behavior: 'allow' });
+    expect(
+      sent.filter(
+        (message) =>
+          message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+          message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+      ),
+    ).toEqual([]);
+  });
+  it('keeps the prompt for other Ptah tools of an ask-level lane, and for the ack outside a lane', async () => {
+    const { handler, sent } = makeHandler();
+    const abort = new AbortController();
+    const lane = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      () => 'ask-lane',
+      undefined,
+      () => 'ask',
+    )('mcp__ptah__ptah_agent_message', { agentId: 'x', message: 'y' }, {
+      signal: abort.signal, toolUseID: 'ask-send', requestId: 'ask-send',
+    });
+    const main = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      undefined,
+      undefined,
+      () => 'ask',
+    )('mcp__ptah__ptah_agent_message_ack', { messageId: 'm1', state: 'read' }, {
+      signal: abort.signal, toolUseID: 'main-ack', requestId: 'main-ack',
+    });
+    await flushMicrotasks();
+    const prompts = sent.filter(
+      (message) =>
+        message.type === MESSAGE_TYPES.PERMISSION_REQUEST ||
+        message.type === MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
+    );
+    expect(prompts.length).toBe(2);
+    abort.abort();
+    await Promise.allSettled([lane, main]);
+  });
+  it('keeps the prompt for a plan-level interactive session (no lane resolver)', async () => {
+    const { handler, sent } = makeHandler();
+    const abort = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      undefined,
+      undefined,
+      () => 'plan',
+    )(
+      'Write',
+      { file_path: '/tmp/chat', content: 'x' },
+      {
+        signal: abort.signal,
+        toolUseID: 'chat-plan-write',
+        requestId: 'chat-plan-write',
+      },
+    );
+    await flushMicrotasks();
+    expect(
+      sent.some((message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST),
+    ).toBe(true);
+    abort.abort();
+    await pending.catch(() => undefined);
+  });
+  it.each(['plan', 'ask'] as const)(
+    'does not auto-approve Bash for a %s lane under global yolo',
+    async (laneLevel) => {
+      const { handler } = makeHandler();
+      handler.setPermissionLevel('yolo');
+      const abort = new AbortController();
+      const callback = handler.createCallback(
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        undefined,
+        undefined,
+        () => laneLevel,
+      );
+      const pending = callback(
+        'Bash',
+        { command: 'echo test' },
+        {
+          signal: abort.signal,
+          toolUseID: `lane-${laneLevel}`,
+          requestId: `lane-${laneLevel}`,
+        },
+      );
+      await flushMicrotasks();
+      abort.abort();
+      expect(await pending).not.toMatchObject({ behavior: 'allow' });
+    },
+  );
+
+  it('auto-approves a file edit for an auto-edit lane under global ask', async () => {
+    const { handler } = makeHandler();
+    handler.setPermissionLevel('ask');
+    const callback = handler.createCallback(
+      asSessionId('11111111-2222-4333-8444-555555555555'),
+      undefined,
+      undefined,
+      () => 'auto-edit',
+    );
+    await expect(
+      callback(
+        'Write',
+        { file_path: '/tmp/lane', content: 'x' },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'lane-edit',
+          requestId: 'lane-edit',
+        },
+      ),
+    ).resolves.toMatchObject({ behavior: 'allow' });
+  });
+});
+
+describe('SdkPermissionHandler - paused tool gate (TASK_2026_2297_920a)', () => {
+  const session = asSessionId('11111111-2222-4333-8444-555555555555');
+  const opts = (id: string) => ({
+    signal: new AbortController().signal,
+    toolUseID: id,
+    requestId: id,
+  });
+  const notice = {
+    actor: 'ptah-budget-monitor',
+    action: 'paused',
+    reason: 'context-ceiling',
+    nextStep: 'handoff',
+  } as never;
+
+  function makePausedHandler(
+    disposition: {
+      phase: 'running' | 'asked-handoff' | 'paused';
+      notice?: never;
+    },
+    monitor?: unknown,
+  ) {
+    const made = makeHandler(undefined, undefined, monitor as never);
+    const lookup = jest.fn(() => disposition);
+    (made.handler as unknown as { toolDisposition: unknown }).toolDisposition =
+      { lookup };
+    made.handler.setPermissionLevel('yolo');
+    return { ...made, lookup };
+  }
+
+  it('denies a work tool of a paused session without interrupting and without user or stop wording', async () => {
+    const { handler, lookup } = makePausedHandler({ phase: 'paused', notice });
+    const result = await handler.createCallback(session)(
+      'Bash',
+      { command: 'ls' },
+      opts('p-1'),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ behavior: 'deny', interrupt: false }),
+    );
+    const message = (result as { message: string }).message;
+    expect(message).toMatch(/^Ptah /);
+    expect(message).not.toMatch(/\buser\b|\bstop/i);
+    expect(lookup).toHaveBeenCalledWith(
+      expect.objectContaining({ sdkSessionId: session }),
+    );
+  });
+
+  it('uses a generic Ptah sentence when the paused disposition has no notice', async () => {
+    const { handler } = makePausedHandler({ phase: 'paused' });
+    const result = await handler.createCallback(session)(
+      'Write',
+      {},
+      opts('p-2'),
+    );
+    expect((result as { message: string }).message).toMatch(/^Ptah paused/);
+  });
+
+  it.each([
+    'Read',
+    'Grep',
+    'mcp__ptah__ptah_session_handoff',
+    'mcp__ptah__ptah_session_handoff_ack',
+    'mcp__ptah__ptah_agent_report',
+  ])('keeps %s allowed while paused', async (tool) => {
+    const { handler } = makePausedHandler({ phase: 'paused', notice });
+    const result = await handler.createCallback(session)(tool, {}, opts('p-3'));
+    expect(result?.behavior).toBe('allow');
+  });
+
+  it.each(['TaskStop', 'KillShell', 'TaskCreate', 'TaskUpdate'])(
+    'denies the task-changing tool %s while paused with the Ptah reason, without interrupting',
+    async (tool) => {
+      const { handler } = makePausedHandler({ phase: 'paused' });
+      const direct = await handler.budgetToolDenial(
+        tool,
+        {},
+        session,
+        undefined,
+        undefined,
+      );
+      expect(direct).toMatch(/^Ptah paused/);
+      const result = await handler.createCallback(session)(
+        tool,
+        {},
+        opts('p-stop'),
+      );
+      expect(result).toEqual(
+        expect.objectContaining({ behavior: 'deny', interrupt: false }),
+      );
+      expect((result as { message: string }).message).toMatch(/^Ptah paused/);
+    },
+  );
+
+  it.each(['running', 'asked-handoff'] as const)(
+    'changes nothing for a %s session',
+    async (phase) => {
+      const { handler } = makePausedHandler({ phase });
+      const result = await handler.createCallback(session)(
+        'Bash',
+        { command: 'ls' },
+        opts('p-4'),
+      );
+      expect(result?.behavior).toBe('allow');
+    },
+  );
+
+  it('returns the monitor text for a paused subagent', async () => {
+    const checkPausedTool = jest.fn(async () => 'Ptah paused this subagent.');
+    const { handler } = makePausedHandler(
+      { phase: 'running' },
+      { getAgentBudgetState: () => undefined, checkPausedTool },
+    );
+    const result = await handler.createCallback(session)(
+      'Bash',
+      {},
+      { ...opts('p-5'), agentID: 'agent-1' },
+    );
+    expect(result).toEqual({
+      behavior: 'deny',
+      message: 'Ptah paused this subagent.',
+      interrupt: false,
+    });
+    expect(checkPausedTool).toHaveBeenCalledWith(
+      session,
+      'agent-1',
+      'Bash',
+      {},
+    );
+  });
+
+  it('does not consult the monitor for the main thread', async () => {
+    const checkPausedTool = jest.fn(async () => 'Ptah paused this subagent.');
+    const { handler } = makePausedHandler(
+      { phase: 'running' },
+      { getAgentBudgetState: () => undefined, checkPausedTool },
+    );
+    await handler.createCallback(session)('Bash', {}, opts('p-6'));
+    expect(checkPausedTool).not.toHaveBeenCalled();
+  });
+});
+
+describe('SdkPermissionHandler - prompt wait state (background-work signal)', () => {
+  const TAB_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const SESSION_UUID = '11111111-2222-4333-8444-555555555555';
+  const QUESTION_INPUT = {
+    questions: [
+      {
+        question: 'Which audience?',
+        header: 'Audience',
+        multiSelect: false,
+        options: [
+          { label: 'Devs', description: 'developers' },
+          { label: 'Ops', description: 'operators' },
+        ],
+      },
+    ],
+  };
+
+  afterEach(() => {
+    container.clearInstances();
+    jest.clearAllMocks();
+  });
+
+  it('reports a permission prompt by tab id and by session id, and clears on answer', async () => {
+    const { handler, sent } = makeHandler();
+    const changes = jest.fn();
+    handler.onPromptWaitChange(changes);
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-wait-1',
+        requestId: 'tool-wait-1',
+      },
+    );
+    await flushMicrotasks();
+
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(true);
+    expect(handler.isSessionWaitingOnPrompt(SESSION_UUID)).toBe(true);
+    expect(handler.isSessionWaitingOnPrompt('other')).toBe(false);
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    const request = sent.find(
+      (m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST,
+    )?.payload as unknown as { id: string };
+    handler.handleResponse(request.id, {
+      id: request.id,
+      decision: 'allow',
+    });
+    await pending;
+
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+    expect(handler.isSessionWaitingOnPrompt(SESSION_UUID)).toBe(false);
+    expect(changes).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears when the prompt is aborted', async () => {
+    const { handler } = makeHandler();
+    const ac = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    )(
+      'Bash',
+      { command: 'ls' },
+      { signal: ac.signal, toolUseID: 'tool-wait-2', requestId: 'tool-wait-2' },
+    );
+    await flushMicrotasks();
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(true);
+    ac.abort();
+    await pending;
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+  });
+
+  it('reports an AskUserQuestion wait and clears it on answer', async () => {
+    const { handler, sent } = makeHandler();
+    const changes = jest.fn();
+    handler.onPromptWaitChange(changes);
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    )('AskUserQuestion', QUESTION_INPUT, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-wait-q',
+      requestId: 'tool-wait-q',
+    });
+    await flushMicrotasks();
+
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(true);
+    expect(changes).toHaveBeenCalled();
+
+    const request = sent.find(
+      (m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+    )?.payload as unknown as { id: string };
+    handler.handleQuestionResponse({
+      id: request.id,
+      answers: { 'Which audience?': 'Devs' },
+    });
+    await pending;
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+  });
+
+  it('keeps a session waiting while a second prompt is open, and survives a throwing listener', async () => {
+    const { handler } = makeHandler();
+    handler.onPromptWaitChange(() => {
+      throw new Error('listener failed');
+    });
+    const acA = new AbortController();
+    const acB = new AbortController();
+    const callback = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    );
+    const a = callback(
+      'Bash',
+      { command: 'a' },
+      { signal: acA.signal, toolUseID: 'tool-a', requestId: 'tool-a' },
+    );
+    const b = callback(
+      'Bash',
+      { command: 'b' },
+      { signal: acB.signal, toolUseID: 'tool-b', requestId: 'tool-b' },
+    );
+    await flushMicrotasks();
+    acA.abort();
+    await a;
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(true);
+    acB.abort();
+    await b;
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+  });
+
+  it('does not count a CLI lane prompt as a wait of the parent session', async () => {
+    const { handler } = makeHandler();
+    const ac = new AbortController();
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      () => 'lane-agent-1',
+      asTabId(TAB_ID),
+    )(
+      'Bash',
+      { command: 'ls' },
+      { signal: ac.signal, toolUseID: 'tool-lane', requestId: 'tool-lane' },
+    );
+    await flushMicrotasks();
+    expect(handler.getPendingPermissionCount(SESSION_UUID)).toBe(1);
+    expect(handler.isSessionWaitingOnPrompt(SESSION_UUID)).toBe(false);
+    expect(handler.isSessionWaitingOnPrompt(TAB_ID)).toBe(false);
+    ac.abort();
+    await pending;
+  });
+});
+
+/**
+ * The real chain the code indexer waits on: turn registry -> foreground source
+ * -> governor, with the real permission handler as the prompt source. A turn
+ * parked on a prompt must not hold background work, and answering must hold it
+ * again.
+ */
+describe('SdkPermissionHandler - governor integration (approval wait)', () => {
+  const TAB_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const SESSION_UUID = '11111111-2222-4333-8444-555555555555';
+
+  afterEach(() => {
+    container.clearInstances();
+    jest.clearAllMocks();
+  });
+
+  it('keeps the governor clear while a turn waits on a prompt and busy again once answered', async () => {
+    const { handler, logger, sent } = makeHandler();
+    const turns = new SessionTurnStateRegistry();
+    const governor = new BackgroundWorkGovernor(logger as never);
+    // The provider throws once, as in Electron where the handler cannot be
+    // built yet when the governor subscribes.
+    let ready = false;
+    governor.addForegroundSource(
+      new TurnStateForegroundSource(
+        turns,
+        logger as never,
+        undefined,
+        undefined,
+        () => {
+          if (!ready) throw new Error('webview manager not registered yet');
+          return handler;
+        },
+      ),
+    );
+    expect(governor.isClear()).toBe(true);
+
+    ready = true;
+    turns.markGenerating(TAB_ID);
+    expect(governor.state).toBe('foreground-busy');
+
+    const pending = handler.createCallback(
+      asSessionId(SESSION_UUID),
+      undefined,
+      asTabId(TAB_ID),
+    )(
+      'Bash',
+      { command: 'ls' },
+      {
+        signal: new AbortController().signal,
+        toolUseID: 'tool-gov',
+        requestId: 'tool-gov',
+      },
+    );
+    await flushMicrotasks();
+    expect(governor.state).toBe('clear');
+    await expect(governor.whenClear({ lane: 'test' })).resolves.toBe('clear');
+
+    const request = sent.find((m) => m.type === MESSAGE_TYPES.PERMISSION_REQUEST)
+      ?.payload as unknown as { id: string };
+    handler.handleResponse(request.id, { id: request.id, decision: 'allow' });
+    await pending;
+    expect(governor.state).toBe('foreground-busy');
+
+    turns.forceIdle(TAB_ID);
+    expect(governor.state).toBe('clear');
+    governor.dispose();
   });
 });

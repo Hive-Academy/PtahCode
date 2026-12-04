@@ -7,6 +7,10 @@ import {
 } from '@angular/core';
 import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
+import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+let nextId = 0;
+
 /**
  * AuthRequiredBannerComponent - inline banner shown in the chat surface when a
  * send fails because the active provider needs (re-)authentication.
@@ -17,10 +21,16 @@ import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
  *
  * Presentational only — receives message/provider via inputs and emits
  * `reauth` / `dismiss`. The container (chat-view) owns the RPC + state wiring.
+ *
+ * When the container binds a carry-over provider (stored-provider mismatch
+ * with a ready active provider), a "Continue with <provider>" button comes
+ * first and emits `carryOver`. Its accessible description discloses that this
+ * conversation's text is sent to that provider (TASK_2026_865 AC 8.4).
+ * Without a provider the banner renders exactly as before (AC 1.2, 1.3).
  */
 @Component({
   selector: 'ptah-auth-required-banner',
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (message()) {
@@ -39,9 +49,33 @@ import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
             Authentication required
           </span>
           <span class="flex-1"></span>
+          @if (carryOverProvider(); as provider) {
+            <button
+              type="button"
+              ptahButton size="xs" [busy]="carryOverBusy()"
+              [disabled]="carryOverBusy()"
+              [attr.aria-describedby]="disclosureId"
+              (click)="carryOver.emit()"
+            >
+              @if (carryOverBusy()) {
+                <!-- Own colour: the disabled button dims currentColor to 20%. -->
+                <span
+                  class="loading loading-spinner loading-xs text-base-content-muted"
+                  aria-hidden="true"
+                ></span>
+              }
+              Continue with {{ provider }}
+            </button>
+            <span class="sr-only" [id]="disclosureId">
+              Sends this conversation's text to {{ provider }} to start a new
+              chat from a summary. Tool input, tool output and attachments are
+              not sent, and known secrets are redacted.
+            </span>
+          }
           <button
             type="button"
-            class="btn btn-xs btn-primary gap-0.5 px-2"
+            ptahButton variant="primary" size="xs" [busy]="reauthBusy()"
+            [disabled]="reauthBusy()"
             (click)="reauth.emit()"
             [attr.aria-label]="reauthLabel()"
           >
@@ -49,9 +83,8 @@ import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
           </button>
           <button
             type="button"
-            class="btn btn-xs btn-ghost px-1"
+            ptahIconButton size="xs" label="Dismiss"
             (click)="dismiss.emit()"
-            aria-label="Dismiss"
           >
             <lucide-angular [img]="XIcon" class="w-3 h-3" aria-hidden="true" />
           </button>
@@ -69,16 +102,35 @@ export class AuthRequiredBannerComponent {
   /** Provider id, used to tailor the action label. */
   readonly providerId = input<string | null>(null);
 
+  /**
+   * Display name of the active provider a carry-over can continue with, or
+   * null for no carry-over button.
+   */
+  readonly carryOverProvider = input<string | null>(null);
+  /** A carry-over for this banner's tab or session is starting. */
+  readonly carryOverBusy = input<boolean>(false);
+  /** The re-authenticate action is running (a provider session's "Check again"). */
+  readonly reauthBusy = input<boolean>(false);
+
   /** User asked to re-authenticate. */
   readonly reauth = output<void>();
   /** User dismissed the banner. */
   readonly dismiss = output<void>();
+  /** User asked to continue in a new chat on the active provider. */
+  readonly carryOver = output<void>();
 
-  protected readonly reauthLabel = computed(() =>
-    this.providerId() === 'openai-codex'
-      ? 'Re-authenticate in terminal'
-      : 'Open Settings',
-  );
+  /** Unique per instance: several chat views can show the banner at once. */
+  protected readonly disclosureId =
+    `auth-required-carry-over-disclosure-${nextId++}`;
+
+  /** Provider sessions sign in through their own CLI, so their action re-reads the status. */
+  protected readonly reauthLabel = computed(() => {
+    const providerId = this.providerId();
+    if (providerId === 'openai-codex') return 'Re-authenticate in terminal';
+    return providerId && isProviderSessionProviderId(providerId)
+      ? 'Check again'
+      : 'Open Settings';
+  });
 
   protected readonly KeyRoundIcon = KeyRound;
   protected readonly XIcon = X;

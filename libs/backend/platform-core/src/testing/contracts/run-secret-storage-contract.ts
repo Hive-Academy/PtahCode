@@ -12,6 +12,7 @@ export function runSecretStorageContract(
   name: string,
   createProvider: () => Promise<ISecretStorage> | ISecretStorage,
   teardown?: () => Promise<void> | void,
+  expectedBackend?: 'protected' | 'unavailable',
 ): void {
   describe(`ISecretStorage contract — ${name}`, () => {
     let provider: ISecretStorage;
@@ -69,6 +70,38 @@ export function runSecretStorageContract(
     it('empty-string value is retrievable (not treated as absent)', async () => {
       await provider.store('blank', '');
       expect(await provider.get('blank')).toBe('');
+    });
+
+    it('reports the declared backend and stored representation', async () => {
+      if (expectedBackend === undefined) {
+        expect(provider.getStorageBackend).toBeUndefined();
+        expect(provider.getValueProtection).toBeUndefined();
+        expect(provider.storeProtected).toBeUndefined();
+        await provider.store('generic', 'value');
+        expect(await provider.get('generic')).toBe('value');
+        return;
+      }
+
+      expect(provider.getStorageBackend?.()).toBe(expectedBackend);
+      expect(provider.getValueProtection?.('protected-key')).toBe('missing');
+      const { storeProtected } = provider;
+      if (!storeProtected)
+        throw new Error('Expected protected write capability');
+      const write = storeProtected.call(provider, 'protected-key', 'value');
+      if (expectedBackend === 'protected') {
+        await write;
+        expect(provider.getValueProtection?.('protected-key')).toBe(
+          'protected',
+        );
+        expect(await provider.get('protected-key')).toBe('value');
+      } else {
+        await expect(write).rejects.toThrow();
+        expect(provider.getValueProtection?.('protected-key')).toBe('missing');
+        expect(await provider.get('protected-key')).toBeUndefined();
+        await provider.store('generic', 'value');
+        expect(provider.getValueProtection?.('generic')).toBe('plaintext');
+        expect(await provider.get('generic')).toBe('value');
+      }
     });
   });
 }

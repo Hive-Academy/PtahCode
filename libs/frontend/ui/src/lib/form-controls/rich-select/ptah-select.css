@@ -1,0 +1,429 @@
+/* Rich select look (TASK_2026_950_ed73). Scope: the ptah-select component
+   (.ptah-select and its parts). Uses --ptah-* tokens only.
+   Standalone, the trigger draws its own edge. Inside ptah-field, the field
+   box draws the edge and the trigger is transparent (see ptah-field.css).
+   The panel is an opaque sheet (round 2, TASK_2026_969_3aab): page text must
+   not show through it. The active option shows an inset rail at the start
+   edge: the same line as the field rail, turned on its side.
+   Layout: the host is a one-cell grid. The trigger fills the cell. The action
+   group (clear, then chevron) sits in the same cell, pinned at the inline end
+   and centered on the block axis. The panel is out of flow (position: fixed),
+   so the open state does not change the cell. */
+
+.ptah-select {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+/* The select fills the width of its container by default (also in a flex
+   row). :where() has no weight: a width utility on <ptah-select> still wins. */
+:where(ptah-select) {
+  inline-size: 100%;
+}
+
+/* Compact variant in a setting row: one fixed width in every row (the row
+   title is the label). Only a select projected straight into the control
+   slot: a select in a popover of the row keeps the full width. Below 40rem
+   (the setting-row breakpoint) the control takes the row. */
+:where(ptah-select):where([data-ptah-setting-control] > *) {
+  inline-size: var(--ptah-setting-row-control-w);
+}
+
+@container (width < 40rem) {
+  :where(ptah-select):where([data-ptah-setting-control] > *) {
+    inline-size: 100%;
+  }
+}
+
+.ptah-field__body > .ptah-select {
+  flex: 1 1 auto;
+  align-self: stretch;
+}
+
+.ptah-select__trigger {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  width: 100%;
+  height: var(--ptah-control-h-sm);
+  min-height: var(--ptah-control-h-sm);
+  padding-inline: var(--ptah-control-px);
+  /* Room for the action group: inset, chevron, gap to the value. */
+  padding-inline-end: calc(var(--ptah-field-pad-x) + var(--ptah-field-icon) + var(--ptah-space-2));
+  border: var(--ptah-border-width) solid var(--ptah-field-border);
+  border-radius: var(--ptah-field-radius);
+  background-color: var(--ptah-field-bg);
+  color: var(--ptah-field-fg);
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+  text-align: start;
+  cursor: pointer;
+}
+
+/* A clearable select keeps room for the clear action at all times, so the
+   value does not change width when the clear action comes or goes. */
+.ptah-select[data-clearable] .ptah-select__trigger {
+  padding-inline-end: calc(
+    var(--ptah-field-pad-x) + var(--ptah-field-icon) + var(--ptah-space-1) + var(--ptah-field-action-size) +
+      var(--ptah-space-2)
+  );
+}
+
+/* Sizes of the standalone trigger: the heights of select[ptahSelect]. */
+.ptah-select[data-size='xs'] .ptah-select__trigger {
+  height: var(--ptah-control-h-xs);
+  min-height: var(--ptah-control-h-xs);
+  padding-inline-start: var(--ptah-control-px-xs);
+  padding-inline-end: calc(var(--ptah-control-px-xs) + var(--ptah-field-icon) + var(--ptah-space-2));
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+}
+
+.ptah-select[data-size='xs'][data-clearable] .ptah-select__trigger {
+  padding-inline-end: calc(
+    var(--ptah-control-px-xs) + var(--ptah-field-icon) + var(--ptah-space-1) + var(--ptah-control-h-xs) -
+      var(--ptah-space-1) + var(--ptah-space-2)
+  );
+}
+
+.ptah-select[data-size='md'] .ptah-select__trigger {
+  height: var(--ptah-control-h-md);
+  min-height: var(--ptah-control-h-md);
+}
+
+/* Inside ptah-field the field box pads the edge (ptah-field.css), so the
+   action group has no inset of its own. The clear action of a text field
+   sits at the same place. */
+.ptah-field__body .ptah-select .ptah-select__trigger {
+  padding-inline-end: calc(var(--ptah-field-icon) + var(--ptah-space-2));
+}
+
+.ptah-field__body .ptah-select[data-clearable] .ptah-select__trigger {
+  padding-inline-end: calc(
+    var(--ptah-field-icon) + var(--ptah-space-1) + var(--ptah-field-action-size) + var(--ptah-space-2)
+  );
+}
+
+.ptah-select__trigger:hover:not(:disabled) {
+  border-color: var(--ptah-field-border-hover);
+}
+
+.ptah-select__trigger:focus-visible {
+  outline: var(--ptah-focus-ring-width) solid var(--ptah-focus-ring-color);
+  outline-offset: var(--ptah-focus-ring-offset);
+}
+
+/* Glass (TASK_2026_969_3aab round 3): a standalone trigger has one edge. The
+   fill stays behind the translucent border, and focus is the border plus an
+   inset band of the same color, with no offset outline or glass halo.
+   :where() keeps the owner class first and adds no weight. The field reset
+   is stronger, so inside ptah-field the box stays the only edge. */
+.ptah-select__trigger:where(:root[data-glass='on'] *) {
+  background-clip: padding-box;
+}
+
+.ptah-select :is(.ptah-select__trigger, #ptah-control):is(:focus, :focus-visible):where(:root[data-glass='on'] *) {
+  border-color: var(--ptah-focus-ring-color);
+  outline: none;
+  box-shadow: inset 0 0 0 calc(var(--ptah-focus-ring-width) - var(--ptah-border-width)) var(--ptah-focus-ring-color);
+}
+
+.ptah-select__trigger:disabled {
+  cursor: not-allowed;
+  opacity: var(--ptah-field-disabled-opacity);
+}
+
+.ptah-select__trigger[aria-invalid='true'] {
+  border-color: var(--ptah-field-border-invalid);
+}
+
+.ptah-select__value,
+.ptah-select__placeholder {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ptah-select__placeholder {
+  color: var(--ptah-field-placeholder);
+}
+
+/* In a floating field the label takes the place of the placeholder at rest.
+   Focus floats the label (ptah-field.css) and shows the placeholder. */
+.ptah-field[data-appearance='floating'] .ptah-select:not([data-ptah-filled]) .ptah-select__placeholder {
+  visibility: hidden;
+}
+
+.ptah-field[data-appearance='floating'] .ptah-field__box:focus-within .ptah-select:not([data-ptah-filled]) .ptah-select__placeholder {
+  visibility: visible;
+}
+
+.ptah-select__chevron,
+.ptah-select__clear svg,
+.ptah-select__search-icon,
+.ptah-select__check {
+  flex-shrink: 0;
+  width: var(--ptah-field-icon);
+  height: var(--ptah-field-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Action group: one container, fixed order (clear, then chevron), pinned at
+   the inline end of the host cell and centered on the block axis. The same
+   rules apply closed and open, with and without a value or a clear action.
+   The group lets pointer events through to the trigger, except on the clear
+   action. */
+.ptah-select__actions {
+  grid-area: 1 / 1;
+  justify-self: end;
+  align-self: center;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--ptah-space-1);
+  margin-inline-end: calc(var(--ptah-field-pad-x) + var(--ptah-border-width));
+  pointer-events: none;
+}
+
+.ptah-select[data-size='xs'] .ptah-select__actions {
+  margin-inline-end: calc(var(--ptah-control-px-xs) + var(--ptah-border-width));
+}
+
+.ptah-field__body .ptah-select .ptah-select__actions {
+  margin-inline-end: 0;
+}
+
+.ptah-select__chevron {
+  order: 2;
+  color: var(--ptah-field-icon-fg);
+  transform-origin: 50% 50%;
+  transition: transform var(--ptah-duration-base) var(--ptah-ease-emphasis);
+}
+
+/* Rotation only: a centered origin, so the chevron box does not move. */
+.ptah-select[data-open] .ptah-select__chevron {
+  transform: rotate(180deg);
+}
+
+.ptah-select__trigger:disabled ~ .ptah-select__actions {
+  opacity: var(--ptah-field-disabled-opacity);
+}
+
+.ptah-select__clear {
+  order: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ptah-field-action-size);
+  height: var(--ptah-field-action-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ptah-radius-control);
+  background-color: transparent;
+  color: var(--ptah-field-icon-fg);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ptah-select[data-size='xs'] .ptah-select__clear {
+  width: calc(var(--ptah-control-h-xs) - var(--ptah-space-1));
+  height: calc(var(--ptah-control-h-xs) - var(--ptah-space-1));
+}
+
+.ptah-select__clear:hover {
+  background-color: var(--ptah-select-option-active-bg);
+  color: var(--ptah-field-fg);
+}
+
+.ptah-select__clear:focus-visible {
+  outline: var(--ptah-focus-ring-width) solid var(--ptah-focus-ring-color);
+  outline-offset: calc(var(--ptah-focus-ring-width) * -1);
+}
+
+.ptah-select__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--ptah-field-icon);
+  height: var(--ptah-field-icon);
+  color: var(--ptah-field-icon-fg);
+}
+
+.ptah-select__icon > * {
+  width: 100%;
+  height: 100%;
+}
+
+/* The CDK pane sets the field width and the space available at this placement. */
+.ptah-select__panel {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: var(--ptah-select-panel-max-h);
+  white-space: normal;
+  padding: var(--ptah-select-panel-pad);
+  border: var(--ptah-border-width) solid var(--ptah-select-panel-edge);
+  border-radius: var(--ptah-field-radius);
+  background-color: var(--ptah-select-panel-bg);
+  box-shadow: var(--ptah-elevation-3);
+  color: var(--ptah-field-fg);
+}
+
+.ptah-select__search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  margin-bottom: var(--ptah-select-panel-pad);
+  padding: var(--ptah-space-2) var(--ptah-space-2);
+  border-bottom: var(--ptah-border-width) solid var(--ptah-border-color);
+  color: var(--ptah-field-icon-fg);
+}
+
+.ptah-select__search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--ptah-field-fg);
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+  outline: none;
+}
+
+.ptah-select__search::placeholder {
+  color: var(--ptah-field-placeholder);
+}
+
+/* Keyboard focus marks the search row without a second input box. */
+.ptah-select__panel .ptah-select__search:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.ptah-select__search-row:focus-within {
+  border-bottom-color: var(--ptah-focus-ring-color);
+}
+
+.ptah-select__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  outline: none;
+}
+
+.ptah-select__group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ptah-select__group + .ptah-select__group,
+li + li > .ptah-select__group {
+  margin-top: var(--ptah-space-1);
+}
+
+.ptah-select__group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--ptah-space-2) var(--ptah-space-2) var(--ptah-space-1);
+  background-color: var(--ptah-select-panel-bg);
+  color: var(--ptah-select-group-fg);
+  font-size: var(--ptah-text-caption-size);
+  line-height: var(--ptah-text-caption-leading);
+  font-weight: var(--ptah-field-label-float-weight);
+}
+
+.ptah-select__option {
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  min-height: var(--ptah-select-option-min-h);
+  padding: var(--ptah-space-1) var(--ptah-space-2);
+  border-radius: calc(var(--ptah-field-radius) - var(--ptah-select-panel-pad));
+  font-size: var(--ptah-text-body-size);
+  line-height: var(--ptah-text-body-leading);
+  cursor: pointer;
+}
+
+.ptah-select__option[data-active] {
+  background-color: var(--ptah-select-option-active-bg);
+  box-shadow: inset var(--ptah-field-rail-h) 0 0 var(--ptah-field-rail-color);
+}
+
+.ptah-select__option[aria-selected='true'] {
+  color: var(--ptah-select-option-selected-fg);
+  font-weight: var(--ptah-field-label-float-weight);
+}
+
+.ptah-select__option[aria-selected='true'] .ptah-select__icon {
+  color: var(--ptah-select-option-selected-fg);
+}
+
+.ptah-select__option[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: var(--ptah-field-disabled-opacity);
+}
+
+.ptah-select__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Long option text wraps in the menu (the trigger truncates it and shows the
+   full text in its title). */
+.ptah-select__label {
+  overflow-wrap: anywhere;
+}
+
+.ptah-select__description {
+  color: var(--ptah-field-message-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-body-weight);
+  overflow-wrap: anywhere;
+}
+
+.ptah-select__check {
+  visibility: hidden;
+}
+
+.ptah-select__option[aria-selected='true'] .ptah-select__check {
+  visibility: visible;
+}
+
+.ptah-select__empty {
+  padding: var(--ptah-space-4) var(--ptah-space-3);
+  color: var(--ptah-field-message-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  text-align: center;
+}
+
+/* Compact variant: one height in every setting row and table control cell,
+   whatever the size input. Last in the file, so it wins over the size rules
+   of the same weight. */
+.ptah-select[data-size]:where([data-ptah-setting-control] > *, .ptah-table-control-cell *) .ptah-select__trigger {
+  height: var(--ptah-control-h-sm);
+  min-height: var(--ptah-control-h-sm);
+}

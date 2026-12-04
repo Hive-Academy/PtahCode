@@ -1,7 +1,8 @@
 /**
  * SDK adapter callback wiring.
  *
- * Centralizes `setResultStatsCallback`, `setSessionIdResolvedCallback`,
+ * Centralizes `setResultStatsCallback`, `setLiveStatsCallback`,
+ * `setSessionIdResolvedCallback`,
  * `setCompactionStartCallback` and (optionally) the two worktree callbacks
  * so VS Code / Electron / TUI no longer re-implement the same 150 lines.
  *
@@ -11,16 +12,18 @@
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { PLATFORM_TOKENS, type ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
   retryWithBackoff,
-  type AgentProcessInfo,
+  type CarryOverResolutionTags,
   type IAgentAdapter,
   type ResultStatsPayload,
 } from '@ptah-extension/shared';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
+import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import {
   persistCliSessionReference,
   type SubagentRegistryLike,
@@ -34,6 +37,8 @@ export interface WorktreeCreatedData {
   readonly name: string;
   readonly cwd: string;
   readonly timestamp: number;
+  /** Absolute worktree path when the hook reported one; skips the resolver. */
+  readonly worktreePath?: string;
 }
 
 export interface WireSdkCallbacksOptions {
@@ -94,6 +99,7 @@ export function wireSdkCallbacks(
     );
 
     wireResultStatsCallback(sdkAdapter, webviewManager, logger, tag);
+    wireLiveStatsCallback(sdkAdapter, webviewManager, logger, tag);
     wireSessionIdResolvedCallback(
       sdkAdapter,
       webviewManager,
@@ -103,6 +109,7 @@ export function wireSdkCallbacks(
       options.getSdkSessionId,
     );
     wireCompactionStartCallback(sdkAdapter, webviewManager, logger, tag);
+    wireAgentNoticeCallback(sdkAdapter, webviewManager, logger, tag);
 
     if (options.worktree === true) {
       wireWorktreeCallbacks(
@@ -111,11 +118,14 @@ export function wireSdkCallbacks(
         logger,
         tag,
         options.resolveWorktreePath,
+        container.isRegistered(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, true)
+          ? container.resolve<ISessionOrganizationRecorder>(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER)
+          : undefined,
       );
     }
 
     logger.info(
-      `${tag} SDK callbacks wired (stats, sessionId, compaction${
+      `${tag} SDK callbacks wired (stats, live stats, sessionId, compaction${
         options.worktree ? ', worktree' : ''
       })`,
     );
@@ -135,12 +145,44 @@ function wireResultStatsCallback(
 ): void {
   sdkAdapter.setResultStatsCallback(async (stats) => {
     logger.info(`${tag} Session stats received: ${stats.sessionId}`, {
-      cost: stats.cost,
+      turnCost: stats.turnCost,
       tokens: stats.tokens,
       duration: stats.duration,
       modelUsage: stats.modelUsage,
+      sessionTotalCost: stats.sessionStats?.totalCost,
+      sessionStatsRevision: stats.sessionStats?.revision,
     });
     await sendStatsWithRetry(webviewManager, stats, logger, tag);
+  });
+}
+
+/**
+ * Broadcast the throttled in-turn estimate on `session:stats-live`.
+ *
+ * Fire-and-forget on purpose: no `retryWithBackoff`, because a retried
+ * estimate is already stale and could land after the authoritative
+ * `session:stats` snapshot (the frontend revision floor would reject it, so
+ * the retry is wasted work). No per-publish `info` log either — this fires
+ * up to once a second. A dropped broadcast is corrected by the next publish
+ * or by the authoritative snapshot.
+ */
+function wireLiveStatsCallback(
+  sdkAdapter: IAgentAdapter,
+  webviewManager: WebviewManagerLike,
+  logger: Logger,
+  tag: string,
+): void {
+  sdkAdapter.setLiveStatsCallback((payload) => {
+    webviewManager
+      .broadcastMessage(MESSAGE_TYPES.SESSION_STATS_LIVE, payload)
+      .catch((error: unknown) => {
+        // Session id and error name only: the payload and the error message
+        // are not needed to diagnose a dropped estimate.
+        logger.debug(
+          `${tag} Live session stats broadcast dropped: ${payload.sessionId}`,
+          { errorName: error instanceof Error ? error.name : typeof error },
+        );
+      });
   });
 }
 
@@ -190,10 +232,17 @@ function wireSessionIdResolvedCallback(
         );
       }
 
+      const carryOverRequestId = claimCarryOverRequestId(
+        container,
+        logger,
+        tag,
+        tabId,
+      );
       webviewManager
         .broadcastMessage(MESSAGE_TYPES.SESSION_ID_RESOLVED, {
           tabId,
           realSessionId,
+          ...(carryOverRequestId ? { carryOverRequestId } : {}),
         })
         .catch((error) => {
           logger.error(
@@ -203,6 +252,34 @@ function wireSessionIdResolvedCallback(
         });
     },
   );
+}
+
+/**
+ * The provider carry-over's request ID for this resolution (TASK_2026_865),
+ * claimed once per launch. A host that binds no tag source, or a failing
+ * one, broadcasts the resolution untagged, which the renderer handles as it
+ * did before the tag existed.
+ */
+function claimCarryOverRequestId(
+  container: DependencyContainer,
+  logger: Logger,
+  tag: string,
+  tabId: string | undefined,
+): string | undefined {
+  const token = CLI_AGENT_RUNTIME_TOKENS.CARRY_OVER_RESOLUTION_TAGS;
+  if (!tabId || !container.isRegistered(token, true)) return undefined;
+  try {
+    return container
+      .resolve<CarryOverResolutionTags>(token)
+      .claimResolutionRequestId(tabId);
+  } catch (error) {
+    // degradation-audit: reported — logged; the resolution is broadcast untagged, as before the tag.
+    logger.warn(
+      `${tag} Carry-over request id lookup failed; broadcasting untagged`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return undefined;
+  }
 }
 
 /**
@@ -232,9 +309,17 @@ function remapAgentProcessManagerParents(
     TOKENS.AGENT_PROCESS_MANAGER,
   );
 
-  // Captured BEFORE the remap — afterwards the two ids are indistinguishable.
+  // `listTrackedAgents()`, NOT `getStatus()`. This callback fires on the chat
+  // SDK stream, never inside `runWithMcpRequestContext`, so the caller-workspace
+  // resolver answers `undefined` and `getStatus()` scopes on the process-global
+  // active folder instead. With two workspaces open that dropped every agent of
+  // the non-focused window from this set, the early return below fired, and
+  // their session references stayed keyed to the pre-resolution tab id —
+  // invisible to `chat:resume` (TASK_2026_364 blocker B1). Bookkeeping is
+  // unscoped by construction: there is no caller to scope it to.
   const remappedAgentIds = new Set(
-    (agentProcessManager.getStatus() as AgentProcessInfo[])
+    agentProcessManager
+      .listTrackedAgents()
       .filter((a) => a.parentSessionId === tabId)
       .map((a) => a.agentId),
   );
@@ -245,12 +330,13 @@ function remapAgentProcessManagerParents(
     return;
   }
 
-  const allAgents = agentProcessManager.getStatus() as AgentProcessInfo[];
+  const allAgents = agentProcessManager.listTrackedAgents();
   const exitedWithParent = allAgents.filter(
     (a) =>
       remappedAgentIds.has(a.agentId) &&
       a.parentSessionId === realSessionId &&
-      a.status !== 'running',
+      a.status !== 'running' &&
+      a.status !== 'starting',
   );
   if (exitedWithParent.length > 0) {
     logger.info(
@@ -326,22 +412,60 @@ function wireCompactionStartCallback(
   });
 }
 
+/**
+ * Carry SDK notices that have no other path to the renderer (TASK_2026_2310): a subagent ask or
+ * pause reuses `agent-monitor:action-notice`, and an overdue session uses
+ * `session:activity-overdue`. A notice only informs; nothing here stops a session or a subagent.
+ */
+function wireAgentNoticeCallback(
+  sdkAdapter: IAgentAdapter,
+  webviewManager: WebviewManagerLike,
+  logger: Logger,
+  tag: string,
+): void {
+  sdkAdapter.setAgentNoticeCallback?.((event) => {
+    const send =
+      event.kind === 'subagent-notice'
+        ? webviewManager.broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE, {
+            sessionId: event.sessionId,
+            agentId: event.agentId,
+            notice: event.notice,
+            text: event.text,
+          })
+        : webviewManager.broadcastMessage(MESSAGE_TYPES.SESSION_ACTIVITY_OVERDUE, {
+            sessionId: event.sessionId,
+            ...(event.tabId ? { tabId: event.tabId } : {}),
+            overdue: event.overdue,
+            operations: event.operations,
+            text: event.text,
+          });
+    send.catch((error: unknown) => {
+      logger.error(
+        `${tag} Failed to send ${event.kind} notice to webview`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
+  });
+}
+
 function wireWorktreeCallbacks(
   sdkAdapter: IAgentAdapter,
   webviewManager: WebviewManagerLike,
   logger: Logger,
   tag: string,
   resolveWorktreePath:
-    | ((data: WorktreeCreatedData) => Promise<string | undefined>)
-    | undefined,
+    ((data: WorktreeCreatedData) => Promise<string | undefined>) | undefined,
+  organization?: ISessionOrganizationRecorder,
 ): void {
   sdkAdapter.setWorktreeCreatedCallback(async (data) => {
     logger.info(
       `${tag} Worktree created: name=${data.name}, sessionId=${data.sessionId}`,
     );
 
-    let worktreePath: string | undefined;
-    if (resolveWorktreePath) {
+    // The hook's own path is authoritative; the platform resolver is only the
+    // fallback for a hook that reported a name alone.
+    let worktreePath: string | undefined = data.worktreePath || undefined;
+    if (!worktreePath && resolveWorktreePath) {
       try {
         worktreePath = await resolveWorktreePath(data);
       } catch (err) {
@@ -357,6 +481,7 @@ function wireWorktreeCallbacks(
         action: 'created',
         name: data.name,
         path: worktreePath,
+        sessionId: data.sessionId,
       })
       .catch((error) => {
         logger.error(
@@ -367,6 +492,8 @@ function wireWorktreeCallbacks(
   });
 
   sdkAdapter.setWorktreeRemovedCallback((data) => {
+    const cleanup = organization?.clearRemovedWorktree?.(data.worktreePath);
+    if (cleanup && 'error' in cleanup) logger.warn(`${tag} Worktree removed but session link cleanup failed`, { error: cleanup.error.message });
     logger.info(
       `${tag} Worktree removed: path=${data.worktreePath}, sessionId=${data.sessionId}`,
     );
@@ -395,10 +522,16 @@ async function sendStatsWithRetry(
       () =>
         webviewManager.broadcastMessage(MESSAGE_TYPES.SESSION_STATS, {
           sessionId: stats.sessionId,
-          cost: stats.cost,
+          turnCost: stats.turnCost,
           tokens: stats.tokens,
           duration: stats.duration,
           modelUsage: stats.modelUsage,
+          // The backend's authoritative lifetime snapshot (TASK_2026_533);
+          // the panel installs it as-is. Absent → the panel keeps its last one.
+          ...(stats.sessionStats && { sessionStats: stats.sessionStats }),
+          // The session budget computed from that same snapshot
+          // (TASK_2026_597 N7). Absent → the panel keeps its last one.
+          ...(stats.budget !== undefined && { budget: stats.budget }),
         }),
       {
         retries: 3,

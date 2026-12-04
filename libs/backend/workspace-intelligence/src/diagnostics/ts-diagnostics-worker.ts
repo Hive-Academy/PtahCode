@@ -9,21 +9,13 @@
  * `ptah_get_diagnostics` call freezes the app and back-pressures every agent
  * (TASK_2026_323 blocker B3). The only fix available is a different thread.
  *
- * **One worker per `tsModulePath`, shared process-wide** (`tsDiagnosticsWorker`).
- * The `typescript` module load is the expensive part of a cold worker and there
- * is no benefit to paying it twice for the same compiler, so runs against one
- * compiler share a thread. But the thread cannot be shared ACROSS compilers: a
- * worker binds its `typescript` at construction via `workerData`. The previous
- * single-slot design handled a second compiler by tearing the running worker
- * down — which rejected an unrelated in-flight compile belonging to another
- * workspace (TASK_2026_325 finding 4). Keyed by path, two workspaces on two
- * compilers both resolve. The map stays small on its own: each entry
- * self-terminates after `IDLE_TERMINATE_MS` and removes itself, so its size is
- * bounded by the number of distinct compilers used inside any one idle window.
- *
- * Requests need no queue — the compile is synchronous inside the worker, so a
- * second message simply waits in that worker's own message queue. Ids correlate
- * replies and are unique across every worker.
+ * **At most one live worker per lane, shared across compilers.** Runs for
+ * the same compiler share its worker message queue. A different compiler
+ * waits FIFO while the lane is busy (TASK_2026_325: never reject another
+ * workspace's in-flight compile), then replaces the idle worker only after
+ * termination has released its heap. There are at most two live workers.
+ * Each worker binds its compiler at construction and releases it after its
+ * idle window. Cross-compiler queue waits have their own bounded timeout.
  *
  * Lifecycle: spawned on first use for its compiler, `unref`'d whenever nothing
  * is in flight on it so it can never hold the host process open, `ref`'d while
@@ -84,13 +76,34 @@ export interface TsDiagnosticsRunRequest {
    * rule from a Linux CI runner.
    */
   readonly platform: NodeJS.Platform;
+  /**
+   * Which thread of this compiler the run queues on: `scoped` for a check
+   * narrowed to the projects owning named files, `unscoped` for a
+   * whole-workspace check. See {@link TsDiagnosticsLane}.
+   */
+  readonly lane: TsDiagnosticsLane;
 }
+
+/**
+ * A class of run that gets its own thread per compiler.
+ *
+ * A scoped check costs seconds; an unscoped one on a monorepo costs minutes,
+ * and it outlives its caller — the provider's budget answers at 45 s but keeps
+ * the compile so a retry can share it. On one shared thread every later scoped
+ * check queued behind that abandoned compile: measured at 86 s for a ~21 s
+ * scoped run (TASK_2026_559 Task 1.2, case e). Two lanes per compiler, one per
+ * class, remove that wait without cancelling the run the budget promised to
+ * keep.
+ */
+export type TsDiagnosticsLane = 'scoped' | 'unscoped';
 
 export interface TsDiagnosticsRunOutcome {
   readonly collected: readonly CollectedDiagnostic[];
   readonly errors: readonly ConfigFailure[];
   /** How many configs produced an actual program. Zero means nothing was checked. */
   readonly programCount: number;
+  readonly heapUsedMb?: number;
+  readonly heapTotalMb?: number;
 }
 
 interface WorkerSuccess {
@@ -99,6 +112,8 @@ interface WorkerSuccess {
   collected: CollectedDiagnostic[];
   errors: ConfigFailure[];
   programCount: number;
+  readonly heapUsedMb?: number;
+  readonly heapTotalMb?: number;
 }
 
 interface WorkerFailure {
@@ -117,11 +132,25 @@ interface PendingRun {
 
 /** One live thread plus everything outstanding on it. */
 interface WorkerEntry {
-  readonly tsModulePath: string;
+  /** Registration key in `workers`: the compiler and the lane together. */
+  readonly key: string;
+  readonly lane: TsDiagnosticsLane;
+  termination?: Promise<void>;
   readonly worker: Worker;
   readonly pending: Map<number, PendingRun>;
   idleTimer: NodeJS.Timeout | null;
 }
+
+interface QueuedRun {
+  readonly request: TsDiagnosticsRunRequest;
+  readonly resolve: (outcome: TsDiagnosticsRunOutcome) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+// 2816 MB total leaves room under the 4 GB cage shared with the main isolate.
+const UNSCOPED_MAX_OLD_GENERATION_MB = 1792;
+const SCOPED_MAX_OLD_GENERATION_MB = 1024;
 
 /**
  * Terminate an idle worker after this long. Long enough that a burst of agent
@@ -141,20 +170,118 @@ const RUN_TIMEOUT_MS = 300_000;
 export class TsDiagnosticsWorker {
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly terminations = new Set<Promise<void>>();
+  private readonly queues = new Map<TsDiagnosticsLane, QueuedRun[]>();
+  private readonly retiring = new Map<TsDiagnosticsLane, Promise<void>>();
   private nextId = 1;
+  /** Bumped when a disposal starts; see {@link admissionToken}. */
+  private disposals = 0;
+  /** Disposals started and not yet finished. Admission is closed while > 0. */
+  private disposing = 0;
+
+  /**
+   * @param workerSource program each thread runs. Parameterized so a spec can
+   *   start real threads that hold their lane for a known time — the only way
+   *   to prove one run does not queue behind another; hosts never pass it.
+   */
+  constructor(
+    private readonly workerSource: string = TS_DIAGNOSTICS_WORKER_SOURCE,
+  ) {}
+
+  /**
+   * Permission to run later, taken when a request STARTS. `null` while a
+   * disposal is in progress: a request that starts then is refused outright.
+   *
+   * A caller that awaits anything between starting and calling {@link run}
+   * (the provider's config discovery) takes a token first and compares a fresh
+   * one right before `run`. Any disposal that began in between — finished or
+   * not — changes the token, so a request begun before or during a disposal
+   * can never start a thread after that disposal reported none left
+   * (TASK_2026_559 Batch 19 r1 S1, r2 R2-S1). Disposal ends a generation, not
+   * the pool: a request that starts after it completes is admitted as normal.
+   */
+  admissionToken(): number | null {
+    return this.disposing > 0 ? null : this.disposals;
+  }
 
   /**
    * Run one type-check off-thread.
    *
    * Rejects — it never resolves a partial answer — when the worker dies, when
-   * the compiler throws, or when the run exceeds `RUN_TIMEOUT_MS`. The caller
-   * turns that into an `unavailable` result; reporting zero diagnostics from a
-   * failed run would be the false clean this provider exists to avoid.
+   * the compiler throws, when the run exceeds `RUN_TIMEOUT_MS`, or when it is
+   * posted while {@link dispose} is in progress. The caller turns that into an
+   * `unavailable` result; reporting zero diagnostics from a failed run would be
+   * the false clean this provider exists to avoid.
    */
   run(request: TsDiagnosticsRunRequest): Promise<TsDiagnosticsRunOutcome> {
+    // Admission is closed while a disposal is running: `dispose()` joins the
+    // lanes that exist when it starts, so a thread created now would outlive
+    // it, alive and ref'd, after it had reported none left.
+    if (this.disposing > 0) {
+      return Promise.reject(disposedError());
+    }
+
+    const existing = [...this.workers.values()].find(
+      (entry) => entry.lane === request.lane,
+    );
+    // A non-empty queue is joined even by a run for the live compiler: posting
+    // it directly would keep that worker busy and starve the older queued run
+    // of another compiler until its queue timeout.
+    const waiting = (this.queues.get(request.lane)?.length ?? 0) > 0;
+    if (
+      waiting ||
+      this.retiring.has(request.lane) ||
+      (existing && existing.key !== this.key(request))
+    ) {
+      return new Promise<TsDiagnosticsRunOutcome>((resolve, reject) => {
+        const queue = this.queues.get(request.lane) ?? [];
+        const timer = setTimeout(() => {
+          const index = queue.indexOf(queued);
+          if (index < 0) return;
+          queue.splice(index, 1);
+          reject(
+            new Error(
+              `TypeScript diagnostics queue wait exceeded ${RUN_TIMEOUT_MS}ms. Retry a narrower check (pass files).`,
+            ),
+          );
+          this.drain(request.lane);
+        }, RUN_TIMEOUT_MS);
+        timer.unref?.();
+        const queued: QueuedRun = { request, resolve, reject, timer };
+        queue.push(queued);
+        this.queues.set(request.lane, queue);
+        this.drain(request.lane);
+      });
+    }
+    return this.postRun(request);
+  }
+
+  private key(request: TsDiagnosticsRunRequest): string {
+    return `${request.tsModulePath}\u0000${request.lane}`;
+  }
+
+  private drain(lane: TsDiagnosticsLane): void {
+    if (this.disposing > 0 || this.retiring.has(lane)) return;
+    const queue = this.queues.get(lane);
+    const next = queue?.[0];
+    if (!next) return;
+    const entry = [...this.workers.values()].find((item) => item.lane === lane);
+    if (entry && entry.key !== this.key(next.request)) {
+      if (entry.pending.size > 0) return;
+      void this.failWorker(entry, new Error('Idle compiler replaced.'));
+      return;
+    }
+    queue?.shift();
+    clearTimeout(next.timer);
+    void this.postRun(next.request).then(next.resolve, next.reject);
+    this.drain(lane);
+  }
+
+  private postRun(
+    request: TsDiagnosticsRunRequest,
+  ): Promise<TsDiagnosticsRunOutcome> {
     let entry: WorkerEntry;
     try {
-      entry = this.ensureWorker(request.tsModulePath);
+      entry = this.ensureWorker(request.tsModulePath, request.lane);
     } catch (error: unknown) {
       return Promise.reject(toError(error));
     }
@@ -199,30 +326,51 @@ export class TsDiagnosticsWorker {
    * Terminate every worker and reject anything outstanding. Idempotent.
    *
    * Resolves only once all threads are actually gone — including any that a
-   * timeout or a worker `error` event started terminating earlier.
+   * timeout or a worker `error` event started terminating earlier. No run is
+   * admitted until it resolves, so the set it joins is complete.
    */
   async dispose(): Promise<void> {
-    const disposed = new Error('TypeScript diagnostics worker was disposed.');
-    await Promise.all(
-      [...this.workers.values()].map((entry) =>
-        this.failWorker(entry, disposed),
-      ),
-    );
-    await Promise.all([...this.terminations]);
+    this.disposals += 1;
+    this.disposing += 1;
+    try {
+      const disposed = disposedError();
+      for (const queue of this.queues.values()) {
+        for (const run of queue) {
+          clearTimeout(run.timer);
+          run.reject(disposed);
+        }
+      }
+      this.queues.clear();
+      await Promise.all(
+        [...this.workers.values()].map((entry) =>
+          this.failWorker(entry, disposed),
+        ),
+      );
+      await Promise.all([...this.terminations]);
+    } finally {
+      this.disposing -= 1;
+    }
   }
 
-  private ensureWorker(tsModulePath: string): WorkerEntry {
-    const existing = this.workers.get(tsModulePath);
+  private ensureWorker(
+    tsModulePath: string,
+    lane: TsDiagnosticsLane,
+  ): WorkerEntry {
+    // NUL cannot occur in a path, so no module path can forge another's key.
+    const key = `${tsModulePath}\u0000${lane}`;
+    const existing = this.workers.get(key);
     if (existing) return existing;
 
-    const worker = new Worker(TS_DIAGNOSTICS_WORKER_SOURCE, {
+    const worker = new Worker(this.workerSource, {
       eval: true,
       workerData: { tsModulePath },
+      resourceLimits: { maxOldGenerationSizeMb: memoryLimit(lane) },
     });
     worker.unref();
 
     const entry: WorkerEntry = {
-      tsModulePath,
+      key,
+      lane,
       worker,
       pending: new Map<number, PendingRun>(),
       idleTimer: null,
@@ -232,7 +380,16 @@ export class TsDiagnosticsWorker {
       this.onMessage(entry, raw as WorkerResponse);
     });
     worker.on('error', (error: Error) => {
-      void this.failWorker(entry, error);
+      const failure =
+        'code' in error && error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+          ? Object.assign(
+              new Error(
+                `TypeScript check exceeded its memory limit of ${memoryLimit(lane)} MB. Retry a narrower check (pass files).`,
+              ),
+              { code: 'ERR_WORKER_OUT_OF_MEMORY' },
+            )
+          : error;
+      void this.failWorker(entry, failure);
     });
     worker.on('exit', (code: number) => {
       // The thread is already gone, so there is nothing to terminate — only
@@ -242,9 +399,10 @@ export class TsDiagnosticsWorker {
         entry,
         new Error(`TypeScript diagnostics worker exited with code ${code}.`),
       );
+      this.drain(lane);
     });
 
-    this.workers.set(tsModulePath, entry);
+    this.workers.set(key, entry);
     return entry;
   }
 
@@ -259,6 +417,12 @@ export class TsDiagnosticsWorker {
         collected: message.collected,
         errors: message.errors,
         programCount: message.programCount,
+        ...(message.heapUsedMb !== undefined
+          ? { heapUsedMb: message.heapUsedMb }
+          : {}),
+        ...(message.heapTotalMb !== undefined
+          ? { heapTotalMb: message.heapTotalMb }
+          : {}),
       });
     } else {
       pending.reject(new Error(message.error));
@@ -271,18 +435,27 @@ export class TsDiagnosticsWorker {
    * Reject every run outstanding on one worker and terminate it. Used for
    * worker death, timeout and disposal alike — in all three cases that
    * thread's state is no longer trustworthy, so it is replaced rather than
-   * reused. Workers bound to OTHER compilers are untouched.
+   * reused. Workers bound to OTHER compilers, and the other lane of this
+   * compiler, are untouched.
    */
   private failWorker(entry: WorkerEntry, error: Error): Promise<void> {
+    if (entry.termination) return entry.termination;
     this.forget(entry);
     this.rejectPending(entry, error);
-    return this.trackTermination(entry.worker.terminate());
+    const termination = this.trackTermination(entry.worker.terminate());
+    entry.termination = termination;
+    this.retiring.set(entry.lane, termination);
+    void termination.then(() => {
+      this.retiring.delete(entry.lane);
+      this.drain(entry.lane);
+    });
+    return termination;
   }
 
   /** Drop an entry's registration and its idle timer. Safe to repeat. */
   private forget(entry: WorkerEntry): void {
-    if (this.workers.get(entry.tsModulePath) === entry) {
-      this.workers.delete(entry.tsModulePath);
+    if (this.workers.get(entry.key) === entry) {
+      this.workers.delete(entry.key);
     }
     this.cancelIdleTimer(entry);
   }
@@ -316,16 +489,19 @@ export class TsDiagnosticsWorker {
 
   private settleIdle(entry: WorkerEntry): void {
     if (entry.pending.size > 0) return;
-    if (this.workers.get(entry.tsModulePath) !== entry) return;
+    if (this.workers.get(entry.key) !== entry) return;
 
     entry.worker.unref();
+    this.drain(entry.lane);
+    if (this.workers.get(entry.key) !== entry) return;
+    // The drain can post a queued run to this worker: it is busy again.
+    if (entry.pending.size > 0) return;
     this.cancelIdleTimer(entry);
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
       if (entry.pending.size > 0) return;
-      if (this.workers.get(entry.tsModulePath) !== entry) return;
-      this.workers.delete(entry.tsModulePath);
-      void this.trackTermination(entry.worker.terminate());
+      if (this.workers.get(entry.key) !== entry) return;
+      void this.failWorker(entry, new Error('Idle worker terminated.'));
     }, IDLE_TERMINATE_MS);
     entry.idleTimer.unref?.();
   }
@@ -336,6 +512,16 @@ export class TsDiagnosticsWorker {
       entry.idleTimer = null;
     }
   }
+}
+
+function memoryLimit(lane: TsDiagnosticsLane): number {
+  return lane === 'unscoped'
+    ? UNSCOPED_MAX_OLD_GENERATION_MB
+    : SCOPED_MAX_OLD_GENERATION_MB;
+}
+
+function disposedError(): Error {
+  return new Error('TypeScript diagnostics worker was disposed.');
 }
 
 function toError(error: unknown): Error {

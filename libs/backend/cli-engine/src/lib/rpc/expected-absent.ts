@@ -4,8 +4,7 @@
  * The headless hosts run every backend subsystem, so nothing in the shared
  * handler library is off-limits — what they cannot serve are the webview-only
  * UI surfaces. There is no window to open a modal dialog on, no command
- * palette, no editor pane, no tile layout, no embedded terminal, and no
- * self-updating application shell.
+ * palette, and no self-updating application shell.
  *
  * Turning one of these capabilities on in `cli-host-profile.ts` requires an
  * actual headless implementation first; until then the manifest has no
@@ -20,12 +19,25 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   'fileOpen',
   'filePickerImages',
   'fileSystemAccess',
-  'editorRevert',
-  'editorHost',
+  // No renderer, so nothing can host an in-app file viewer.
+  'fileViewer',
+  // Nor the spot editor that saves through it.
+  'fileEditor',
   'commandExecution',
-  'layoutPersistence',
-  'pty',
   'appUpdater',
+  // `agent:getLanePlanLimits` serves the desktop display panel only; the
+  // headless hosts have no renderer to show per-lane plan limits (R10.9).
+  'lanePlanLimits',
+  // Named Claude account management (`provider:*Account*`) ships in the
+  // desktop app first; its sign-in flow needs a renderer (TASK_2026_712 D30).
+  'providerAccounts',
+  // Secondary per-root git watchers (`git:watchRoots`) need the desktop
+  // watcher pool and a renderer to lease them (TASK_2026_855).
+  'gitRootWatch',
+  // Remote machines (`machines:*`) are driven from the desktop app, whose
+  // main process owns the SSH transport and pairing tokens (TASK_2026_858).
+  // Disabling this capability excludes the entire shared machine RPC group.
+  'remoteMachines',
 ] as const;
 
 /**

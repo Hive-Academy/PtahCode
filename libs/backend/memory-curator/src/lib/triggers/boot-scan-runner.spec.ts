@@ -8,6 +8,9 @@ import type {
   SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
 import { BootScanRunner } from './boot-scan-runner';
+import type { BootScanFailureLedger } from './boot-scan-failure-ledger';
+import { MemoryOwnershipError } from '@ptah-extension/memory-contracts';
+import type { BotCaptureOwner } from '../curator-bot-access';
 
 function makeLogger(): Logger {
   return {
@@ -123,7 +126,35 @@ describe('BootScanRunner', () => {
       succeeded: 0,
       skipped: 0,
       stalled: 0,
+      failed: 0,
+      retried: 0,
+      recovered: 0,
+      givenUp: 0,
+      retriesDeferred: 0,
     });
+  });
+
+  it('without a failure ledger a failed pass stops the scan below it (TASK_2026_621)', async () => {
+    const now = Date.now();
+    const dir = await makeTempSessionsDir([
+      { name: 'a.jsonl', mtime: now - 5000 },
+      { name: 'b.jsonl', mtime: now - 1000 },
+    ]);
+    const state: WatermarkState = { value: now - 10_000 };
+    const run = jest.fn().mockResolvedValue('failed');
+    const result = await new BootScanRunner().run({
+      pipeline: 'memory',
+      workspaceRoot: '/ws',
+      workspaceFingerprint: 'fp1',
+      sessionsDirectory: dir,
+      sqlite: makeSqlite(state),
+      logger: makeLogger(),
+      run,
+      throttleMs: 0,
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.failed).toBe(1);
+    expect(state.value).toBe(now - 10_000);
   });
 
   it('scans ALL JSONL files when watermark is 0', async () => {
@@ -614,5 +645,346 @@ describe('BootScanRunner', () => {
         error: expect.stringContaining('SQLITE_BUSY'),
       }),
     );
+  });
+
+  it('admits a changed given_up generation even when its mtime remains below the watermark', async () => {
+    const now = Date.now();
+    const changedMtime = now - 5_000;
+    const dir = await makeTempSessionsDir([
+      { name: 'given-up.jsonl', mtime: changedMtime },
+    ]);
+    const run = jest.fn().mockResolvedValue('ran');
+    const ledger = {
+      listPending: jest.fn(() => []),
+      listGivenUp: jest.fn(() => [
+        {
+          sessionId: 'given-up',
+          workspaceRoot: '/ws',
+          sessionPath: path.join(dir, 'given-up.jsonl'),
+          attemptCount: 3,
+          sessionMtimeMs: now - 10_000,
+        },
+      ]),
+      remove: jest.fn(() => true),
+    } as unknown as BootScanFailureLedger;
+
+    await new BootScanRunner().run({
+      pipeline: 'memory',
+      workspaceRoot: '/ws',
+      workspaceFingerprint: 'fp1',
+      sessionsDirectory: dir,
+      sqlite: makeSqliteWithRow(now),
+      logger: makeLogger(),
+      run,
+      failures: ledger,
+      throttleMs: 0,
+      now,
+    });
+
+    expect(run).toHaveBeenCalledWith('given-up', '/ws', undefined);
+    expect(ledger.remove).toHaveBeenCalledWith('fp1', 'given-up');
+  });
+
+  it('pages past unchanged and missing given_up rows to admit a changed generation', async () => {
+    const now = Date.now();
+    const dir = await makeTempSessionsDir([
+      { name: 'changed.jsonl', mtime: now - 5_000 },
+    ]);
+    const terminalRows = Array.from({ length: 20 }, (_, index) => ({
+      sessionId: `missing-${index}`,
+      workspaceRoot: '/ws',
+      sessionPath: path.join(dir, `missing-${index}.jsonl`),
+      attemptCount: 3,
+      sessionMtimeMs: now - 10_000,
+    }));
+    terminalRows.push({
+      sessionId: 'changed',
+      workspaceRoot: '/ws',
+      sessionPath: path.join(dir, 'changed.jsonl'),
+      attemptCount: 3,
+      sessionMtimeMs: now - 10_000,
+    });
+    const run = jest.fn().mockResolvedValue('ran');
+    const ledger = {
+      listPending: jest.fn(() => []),
+      listGivenUp: jest.fn((_fp: string, limit: number, offset: number) =>
+        terminalRows.slice(offset, offset + limit),
+      ),
+      remove: jest.fn(() => true),
+    } as unknown as BootScanFailureLedger;
+
+    await new BootScanRunner().run({
+      pipeline: 'memory',
+      workspaceRoot: '/ws',
+      workspaceFingerprint: 'fp1',
+      sessionsDirectory: dir,
+      sqlite: makeSqliteWithRow(now),
+      logger: makeLogger(),
+      run,
+      failures: ledger,
+      throttleMs: 0,
+      now,
+    });
+
+    expect(run).toHaveBeenCalledWith('changed', '/ws', undefined);
+    expect(ledger.listGivenUp).toHaveBeenLastCalledWith('fp1', 20, 20);
+  });
+
+  it('does not re-admit an unchanged given_up generation', async () => {
+    const now = Date.now();
+    const mtime = now - 5_000;
+    const dir = await makeTempSessionsDir([{ name: 'same.jsonl', mtime }]);
+    const run = jest.fn().mockResolvedValue('ran');
+    const ledger = {
+      listPending: jest.fn(() => []),
+      listGivenUp: jest.fn(() => [
+        {
+          sessionId: 'same',
+          workspaceRoot: '/ws',
+          sessionPath: path.join(dir, 'same.jsonl'),
+          attemptCount: 3,
+          sessionMtimeMs: mtime,
+        },
+      ]),
+    } as unknown as BootScanFailureLedger;
+
+    await new BootScanRunner().run({
+      pipeline: 'memory',
+      workspaceRoot: '/ws',
+      workspaceFingerprint: 'fp1',
+      sessionsDirectory: dir,
+      sqlite: makeSqliteWithRow(now),
+      logger: makeLogger(),
+      run,
+      failures: ledger,
+      throttleMs: 0,
+      now,
+    });
+
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('records a thrown changed-generation run as a bounded ledger failure', async () => {
+    const now = Date.now();
+    const dir = await makeTempSessionsDir([
+      { name: 'throws.jsonl', mtime: now - 5_000 },
+    ]);
+    const recordFailure = jest.fn(() => ({
+      attemptCount: 1,
+      status: 'pending',
+    }));
+    const ledger = {
+      listPending: jest.fn(() => []),
+      listGivenUp: jest.fn(() => []),
+      recordFailure,
+    } as unknown as BootScanFailureLedger;
+
+    await new BootScanRunner().run({
+      pipeline: 'memory',
+      workspaceRoot: '/ws',
+      workspaceFingerprint: 'fp1',
+      sessionsDirectory: dir,
+      sqlite: makeSqliteWithRow(now - 10_000),
+      logger: makeLogger(),
+      run: jest.fn().mockRejectedValue(new Error('provider failed')),
+      failures: ledger,
+      throttleMs: 0,
+      now,
+    });
+
+    expect(recordFailure).toHaveBeenCalledWith(
+      'fp1',
+      expect.objectContaining({ sessionId: 'throws' }),
+      now,
+    );
+  });
+
+  describe('capture owner resolution (TASK_2026_2391)', () => {
+    const botOwner = {
+      kind: 'bot',
+      access: { principalBotId: 'bot-1' },
+    } as unknown as BotCaptureOwner;
+
+    function makeLedger(pending: unknown[] = []) {
+      return {
+        listPending: jest.fn(() => pending),
+        listGivenUp: jest.fn(() => []),
+        recordFailure: jest.fn(() => ({ attemptCount: 1, status: 'pending' })),
+        recordDeferral: jest.fn(() => true),
+        remove: jest.fn(() => true),
+      } as unknown as BootScanFailureLedger & {
+        recordFailure: jest.Mock;
+        recordDeferral: jest.Mock;
+        remove: jest.Mock;
+      };
+    }
+
+    async function scanOne(
+      resolveForSession: jest.Mock,
+      failures?: BootScanFailureLedger,
+      state: WatermarkState = { value: 0 },
+    ) {
+      const now = Date.now();
+      state.value = state.value || now - 10_000;
+      const dir = await makeTempSessionsDir([
+        { name: 's1.jsonl', mtime: now - 5_000 },
+      ]);
+      const run = jest.fn().mockResolvedValue('ran');
+      const result = await new BootScanRunner().run({
+        pipeline: 'memory',
+        workspaceRoot: '/ws',
+        workspaceFingerprint: 'fp1',
+        sessionsDirectory: dir,
+        sqlite: makeSqlite(state),
+        logger: makeLogger(),
+        run,
+        ownerResolver: { resolveForSession },
+        failures,
+        throttleMs: 0,
+        now,
+      });
+      return { run, result, state };
+    }
+
+    it('calls run with today’s three arguments for an ordinary session', async () => {
+      const resolve = jest.fn(() => ({ kind: 'none' }));
+      const { run } = await scanOne(resolve);
+      expect(resolve).toHaveBeenCalledWith('s1', '/ws');
+      expect(run).toHaveBeenCalledWith('s1', '/ws', undefined);
+      expect(run.mock.calls[0]).toHaveLength(3);
+    });
+
+    it('passes the resolver’s own bot resolution as the fourth argument', async () => {
+      const { run } = await scanOne(jest.fn(() => botOwner));
+      expect(run.mock.calls[0][3]).toBe(botOwner);
+    });
+
+    const refuse = () =>
+      jest.fn(() => {
+        throw new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot ended');
+      });
+
+    it('a refusal defers the session without calling run or spending an attempt', async () => {
+      const ledger = makeLedger();
+      const { run, result } = await scanOne(refuse(), ledger);
+      expect(run).not.toHaveBeenCalled();
+      expect(result.failed).toBe(1);
+      expect(ledger.recordDeferral).toHaveBeenCalledWith(
+        'fp1',
+        expect.objectContaining({ sessionId: 's1' }),
+        expect.any(Number),
+      );
+      expect(ledger.recordFailure).not.toHaveBeenCalled();
+      expect(ledger.remove).not.toHaveBeenCalled();
+    });
+
+    it('advances the watermark past a recorded deferral', async () => {
+      const before = Date.now() - 10_000;
+      const state: WatermarkState = { value: before };
+      await scanOne(refuse(), makeLedger(), state);
+      expect(state.value).toBeGreaterThan(before);
+    });
+
+    it('holds the watermark below a deferral with no ledger', async () => {
+      const before = Date.now() - 10_000;
+      const state: WatermarkState = { value: before };
+      const { result } = await scanOne(refuse(), undefined, state);
+      expect(result.failed).toBe(1);
+      expect(state.value).toBe(before);
+    });
+
+    it('holds the watermark below a deferral the ledger could not record', async () => {
+      const before = Date.now() - 10_000;
+      const state: WatermarkState = { value: before };
+      const ledger = makeLedger();
+      ledger.recordDeferral.mockReturnValue(false);
+      await scanOne(refuse(), ledger, state);
+      expect(state.value).toBe(before);
+      expect(ledger.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('treats a callback-reported owner deferral like a resolver refusal', async () => {
+      const now = Date.now();
+      const dir = await makeTempSessionsDir([
+        { name: 's1.jsonl', mtime: now - 5_000 },
+      ]);
+      const ledger = makeLedger();
+      const result = await new BootScanRunner().run({
+        pipeline: 'memory',
+        workspaceRoot: '/ws',
+        workspaceFingerprint: 'fp1',
+        sessionsDirectory: dir,
+        sqlite: makeSqlite({ value: now - 10_000 }),
+        logger: makeLogger(),
+        run: jest.fn().mockResolvedValue('owner-deferred'),
+        failures: ledger,
+        throttleMs: 0,
+        now,
+      });
+      expect(result.failed).toBe(1);
+      expect(result.succeeded).toBe(0);
+      expect(ledger.recordDeferral).toHaveBeenCalledTimes(1);
+      expect(ledger.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('a lookup error fails the session and, without a ledger, holds the watermark', async () => {
+      const before = Date.now() - 10_000;
+      const state: WatermarkState = { value: before };
+      const { run, result } = await scanOne(
+        jest.fn(() => {
+          throw new Error('db locked');
+        }),
+        undefined,
+        state,
+      );
+      expect(run).not.toHaveBeenCalled();
+      expect(result.failed).toBe(1);
+      expect(result.succeeded).toBe(0);
+      expect(state.value).toBe(before);
+    });
+
+    it('resolves before a ledger retry; a refusal skips it without spending an attempt', async () => {
+      const now = Date.now();
+      const dir = await makeTempSessionsDir([
+        { name: 'old.jsonl', mtime: now - 50_000 },
+      ]);
+      const ledger = makeLedger([
+        {
+          sessionId: 'old',
+          workspaceRoot: '/ws-retry',
+          sessionPath: path.join(dir, 'old.jsonl'),
+          attemptCount: 1,
+          sessionMtimeMs: now - 50_000,
+        },
+      ]);
+      const resolve = jest.fn(() => {
+        throw new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot ended');
+      });
+      const run = jest.fn().mockResolvedValue('ran');
+      const result = await new BootScanRunner().run({
+        pipeline: 'memory',
+        workspaceRoot: '/ws',
+        workspaceFingerprint: 'fp1',
+        sessionsDirectory: dir,
+        sqlite: makeSqliteWithRow(now),
+        logger: makeLogger(),
+        run,
+        ownerResolver: { resolveForSession: resolve },
+        failures: ledger,
+        throttleMs: 0,
+        now,
+      });
+      expect(resolve).toHaveBeenCalledWith('old', '/ws-retry');
+      expect(run).not.toHaveBeenCalled();
+      expect(ledger.recordDeferral).toHaveBeenCalledWith(
+        'fp1',
+        expect.objectContaining({ sessionId: 'old' }),
+        now,
+      );
+      expect(ledger.recordFailure).not.toHaveBeenCalled();
+      expect(ledger.remove).not.toHaveBeenCalled();
+      expect(result.retried).toBe(0);
+      expect(result.givenUp).toBe(0);
+    });
   });
 });

@@ -3,11 +3,16 @@
  *
  * Uses an in-memory FakeSqliteDatabase so the suite runs without
  * better-sqlite3 native bindings.
+ *
+ * `reflect-metadata` is loaded first because the runner reads `KEEP_BY_KIND`
+ * from `backup.service.ts`, whose tsyringe decorators need the polyfill.
  */
+import 'reflect-metadata';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqliteMigrationRunner } from './migration-runner';
+import * as skillPipelineArchive from './skill-pipeline-archive';
 import type { Migration } from './migrations';
 import { run as run0009AutoVacuum } from './migrations/0009_auto_vacuum';
 import { FakeSqliteDatabase } from './testing/fake-sqlite-database';
@@ -32,6 +37,60 @@ const FIXTURE_MIGRATIONS: readonly Migration[] = [
 ];
 
 describe('SqliteMigrationRunner', () => {
+  it('catches up older vec work, archives, then applies the 0057 drop', async () => {
+    const db = new FakeSqliteDatabase();
+    db.insertMigrationRow(55, 0);
+    db.insertMigrationRow(56, 0);
+    db.addVecPending(55);
+    const order: string[] = [];
+    const originalExec = db.exec.bind(db);
+    const exec = jest.spyOn(db, 'exec').mockImplementation((sql) => {
+      if (sql.includes('CREATE TABLE older_vec')) order.push('vec catch-up');
+      if (sql.includes('DROP TABLE old_pipeline')) order.push('drop');
+      originalExec(sql);
+    });
+    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => {
+        expect(db.tables.has('older_vec')).toBe(true);
+        order.push('archive');
+        return { archivePath: 'verified' } as ReturnType<typeof skillPipelineArchive.archiveSkillPipeline>;
+      });
+    try {
+      const runner = new SqliteMigrationRunner(db, createMockLogger());
+      await runner.applyAll([
+        { version: 55, name: 'older_vec', vecSql: 'CREATE TABLE older_vec (id INTEGER);' },
+        { version: 56, name: '0056', sql: 'CREATE TABLE retained (id INTEGER);' },
+        { version: 57, name: '0057', sql: 'DROP TABLE old_pipeline;' },
+      ]);
+      expect(order).toEqual(['vec catch-up', 'archive', 'drop']);
+      expect(db.selectVecPendingVersions()).toEqual([]);
+      expect(runner.readAppliedVersions().has(57)).toBe(true);
+    } finally {
+      archive.mockRestore();
+      exec.mockRestore();
+    }
+  });
+
+  it('keeps version 56 behavior unchanged and requires a verified archive before 57', async () => {
+    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => { throw new Error('archive verification failed'); });
+    try {
+      const db = new FakeSqliteDatabase();
+      const runner = new SqliteMigrationRunner(db, createMockLogger(), undefined, 'custom/archive/root');
+      await runner.applyAll([{ version: 56, name: '0056', sql: 'CREATE TABLE t56 (id INTEGER);' }]);
+      expect(archive).not.toHaveBeenCalled();
+      await expect(runner.applyAll([
+        { version: 56, name: '0056', sql: 'CREATE TABLE t56 (id INTEGER);' },
+        { version: 57, name: '0057', sql: 'CREATE TABLE t57 (id INTEGER);' },
+      ])).rejects.toThrow('archive verification failed');
+      expect(archive).toHaveBeenCalledWith(db, 'custom/archive/root');
+      expect(db.tables.has('t57')).toBe(false);
+      expect(runner.readAppliedVersions().has(57)).toBe(false);
+    } finally {
+      archive.mockRestore();
+    }
+  });
+
   it('applies all migrations on a fresh DB', async () => {
     const db = new FakeSqliteDatabase();
     const runner = new SqliteMigrationRunner(db, createMockLogger());
@@ -45,6 +104,82 @@ describe('SqliteMigrationRunner', () => {
     expect(db.tables.has('t2')).toBe(true);
     expect(db.tables.has('t3')).toBe(true);
     expect(runner.readAppliedVersions()).toEqual(new Set([1, 2, 3]));
+  });
+
+  // TASK_2026_2312_c3ef review: Electron and the CLI read the ledger before
+  // either takes the write lock. A version a peer applied meanwhile is
+  // skipped under the lock, not replayed (ADD COLUMN would fail the open).
+  it('skips a migration that a peer applied after the ledger read', async () => {
+    const db = new FakeSqliteDatabase();
+    const runner = new SqliteMigrationRunner(db, createMockLogger());
+    const originalExec = db.exec.bind(db);
+    let locks = 0;
+    jest.spyOn(db, 'exec').mockImplementation((sql) => {
+      originalExec(sql);
+      if (sql === 'BEGIN IMMEDIATE' && ++locks === 2) {
+        // The peer committed version 2 while this connection waited.
+        db.insertMigrationRow(2, 0);
+      }
+    });
+
+    const result = await runner.applyAll(FIXTURE_MIGRATIONS);
+
+    expect(result.appliedVersions).toEqual([1, 3]);
+    expect(result.skippedVersions).toEqual([2]);
+    expect(result.finalVersion).toBe(3);
+    expect(db.tables.has('t2')).toBe(false);
+    expect(db.tables.has('t3')).toBe(true);
+  });
+
+  // TASK_2026_2312_c3ef review: a version a peer recorded after the ledger
+  // read is in the ledger after the run, so it counts toward finalVersion.
+  it('counts a peer-applied highest version in finalVersion', async () => {
+    const db = new FakeSqliteDatabase();
+    const runner = new SqliteMigrationRunner(db, createMockLogger());
+    const originalExec = db.exec.bind(db);
+    let locks = 0;
+    jest.spyOn(db, 'exec').mockImplementation((sql) => {
+      if (sql === 'BEGIN IMMEDIATE' && ++locks === 3) {
+        // The peer committed version 3 while this connection waited.
+        db.insertMigrationRow(3, 0);
+        originalExec('PRAGMA user_version = 3');
+      }
+      originalExec(sql);
+    });
+
+    const result = await runner.applyAll(FIXTURE_MIGRATIONS);
+
+    expect(result.appliedVersions).toEqual([1, 2]);
+    expect(result.skippedVersions).toEqual([3]);
+    expect(result.finalVersion).toBe(3);
+    expect(runner.lastAppliedVersion).toBe(3);
+    expect(db.tables.has('t3')).toBe(false);
+  });
+
+  it('reports the peer-applied version when a peer applied every pending one', async () => {
+    const db = new FakeSqliteDatabase();
+    db.insertMigrationRow(1, 0);
+    const runner = new SqliteMigrationRunner(db, createMockLogger());
+    const originalExec = db.exec.bind(db);
+    let peerRan = false;
+    jest.spyOn(db, 'exec').mockImplementation((sql) => {
+      if (sql === 'BEGIN IMMEDIATE' && !peerRan) {
+        // The peer applied versions 2 and 3 after this connection's ledger read.
+        peerRan = true;
+        db.insertMigrationRow(2, 0);
+        db.insertMigrationRow(3, 0);
+      }
+      originalExec(sql);
+    });
+
+    const result = await runner.applyAll(FIXTURE_MIGRATIONS);
+
+    expect(result.appliedVersions).toEqual([]);
+    expect(result.skippedVersions).toEqual([1, 2, 3]);
+    expect(result.finalVersion).toBe(3);
+    expect(runner.lastAppliedVersion).toBe(3);
+    expect(db.tables.has('t2')).toBe(false);
+    expect(db.tables.has('t3')).toBe(false);
   });
 
   it('is a no-op on second run', async () => {
@@ -172,11 +307,11 @@ describe('SqliteMigrationRunner', () => {
     const backupCalls: string[] = [];
     const rotateCalls: Array<[string, number]> = [];
     const fakeBackupService = {
-      backup: async (_db: unknown, kind: string) => {
+      backup: async (kind: string) => {
         backupCalls.push(kind);
         return '/fake/backup/path.sqlite';
       },
-      rotate: (kind: string, keep: number) => {
+      rotate: async (kind: string, keep: number) => {
         rotateCalls.push([kind, keep]);
       },
     };
@@ -189,18 +324,18 @@ describe('SqliteMigrationRunner', () => {
     await runner.applyAll(FIXTURE_MIGRATIONS);
 
     expect(backupCalls).toEqual(['pre-migration']);
-    expect(rotateCalls).toEqual([['pre-migration', 3]]);
+    expect(rotateCalls).toEqual([['pre-migration', 1]]);
   });
 
   it('D2: skips backup when there are no pending migrations', async () => {
     const db = new FakeSqliteDatabase();
     const backupCalls: string[] = [];
     const fakeBackupService = {
-      backup: async (_db: unknown, kind: string) => {
+      backup: async (kind: string) => {
         backupCalls.push(kind);
         return null;
       },
-      rotate: () => undefined,
+      rotate: async () => undefined,
     };
     const runner = new SqliteMigrationRunner(
       db,
@@ -224,7 +359,7 @@ describe('SqliteMigrationRunner', () => {
       backup: async () => {
         throw new Error('backup disk error (fake)');
       },
-      rotate: () => undefined,
+      rotate: async () => undefined,
     };
     const logger = createMockLogger();
     const runner = new SqliteMigrationRunner(db, logger, fakeBackupService);
@@ -242,13 +377,13 @@ describe('SqliteMigrationRunner', () => {
   });
 
   it('D2 review fix: rotate() is NOT called when backup returns null', async () => {
-    // If backup() returns null (db.backup unavailable), rotate() must not run —
+    // If backup() returns null (worker unavailable or copy failed), rotate() must not run —
     // deleting old backups without writing a new one would silently shrink the archive.
     const db = new FakeSqliteDatabase();
     const rotateCalls: number[] = [];
     const fakeBackupService = {
       backup: async () => null as string | null, // simulate unavailable db.backup
-      rotate: (_kind: string, _keep: number) => {
+      rotate: async (_kind: string, _keep: number) => {
         rotateCalls.push(1);
       },
     };
@@ -269,7 +404,7 @@ describe('SqliteMigrationRunner', () => {
     const rotateCalls: number[] = [];
     const fakeBackupService = {
       backup: async () => '/fake/backup.sqlite' as string | null,
-      rotate: (_kind: string, _keep: number) => {
+      rotate: async (_kind: string, _keep: number) => {
         rotateCalls.push(1);
       },
     };
@@ -292,7 +427,7 @@ describe('SqliteMigrationRunner', () => {
         callOrder.push('backup');
         return '/path.sqlite';
       },
-      rotate: () => {
+      rotate: async () => {
         callOrder.push('rotate');
       },
     };
@@ -405,19 +540,19 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     'memories',
     'memory_chunks',
     'memory_chunks_fts',
-    'skill_candidates',
-    'skill_invocations',
     'code_symbols',
     'code_symbols_fts',
   ];
-  const VEC_TABLES = [
-    'memory_chunks_vec',
+  const VEC_TABLES = ['memory_chunks_vec', 'code_symbols_vec'];
+  // 0057 drops these after a verified archive.
+  const DROPPED_TABLES = [
+    'skill_candidates',
+    'skill_invocations',
     'skill_candidates_vec',
-    'code_symbols_vec',
   ];
 
   // Versions that own a vecSql split or are pure-vec (deferred when no vec).
-  const VEC_VERSIONS = [2, 3, 7, 13, 19];
+  const VEC_VERSIONS = [2, 3, 7, 13, 19, 57];
 
   function loadMigrations(): readonly Migration[] {
     const { MIGRATIONS } = require('./migrations') as {
@@ -504,6 +639,9 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     for (const t of [...BASE_TABLES, ...VEC_TABLES]) {
       expect(db.tables.has(t)).toBe(true);
     }
+    for (const t of DROPPED_TABLES) {
+      expect(db.tables.has(t)).toBe(false);
+    }
     expect(runner.readPendingVecVersions()).toEqual([]);
     for (const v of VEC_VERSIONS) {
       expect(runner.readAppliedVersions().has(v)).toBe(true);
@@ -585,6 +723,28 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     expect(second.appliedVersions).toEqual([]);
     // Pending set unchanged (pure-vec 7 re-deferred via INSERT OR IGNORE).
     expect(r2.readPendingVecVersions()).toEqual(VEC_VERSIONS);
+  });
+
+  it('refuses a registry truncated at 87 once the ledger records 88', async () => {
+    const db = new FakeSqliteDatabase();
+    const migrations = loadMigrations();
+
+    const current = new SqliteMigrationRunner(db, createMockLogger());
+    await current.applyAll(migrations, { vecExtensionLoaded: false });
+    expect(current.readAppliedVersions().has(88)).toBe(true);
+    expect(db.tables.has('bot_session_provenance')).toBe(true);
+    expect(db.tables.has('memory_chunks_owned_fts')).toBe(true);
+
+    const older = new SqliteMigrationRunner(db, createMockLogger());
+    await expect(
+      older.applyAll(
+        migrations.filter((m) => m.version < 88),
+        { vecExtensionLoaded: false },
+      ),
+    ).rejects.toThrow(
+      /version 88, but this build only bundles up to 87\. Refusing to downgrade/,
+    );
+    expect(older.readAppliedVersions().has(88)).toBe(true);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { NgClass } from '@angular/common';
+import { PtahButtonDirective } from '@ptah-extension/ui';
 
 /**
  * ConfirmationModalComponent - Reusable DaisyUI modal for confirmations and alerts
@@ -88,26 +89,28 @@ import { NgClass } from '@angular/common';
 @Component({
   selector: 'ptah-confirmation-modal',
   standalone: true,
-  imports: [NgClass],
+  imports: [NgClass, PtahButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <dialog #modal class="modal">
-      <div class="modal-box">
+      <div class="modal-box" data-glass-surface="overlay">
         <h3 class="font-bold text-lg">{{ title() }}</h3>
         <p class="py-4">{{ message() }}</p>
         <div class="modal-action">
           @if (mode() !== 'alert') {
-          <button class="btn btn-ghost" (click)="onCancel()">
-            {{ cancelText() }}
-          </button>
+            <button ptahButton variant="ghost" (click)="onCancel()">
+              {{ cancelText() }}
+            </button>
           }
-          <button
-            class="btn"
-            [ngClass]="mode() === 'alert' ? 'btn-primary' : confirmClass()"
-            (click)="onConfirm()"
-          >
-            {{ confirmText() }}
-          </button>
+          @if (mode() === 'alert' || confirmClass() === 'btn-primary') {
+            <button ptahButton variant="primary" type="button" (click)="onConfirm()">
+              {{ confirmText() }}
+            </button>
+          } @else {
+            <button class="btn" [ngClass]="confirmClass()" type="button" (click)="onConfirm()">
+              {{ confirmText() }}
+            </button>
+          }
         </div>
       </div>
       <form method="dialog" class="modal-backdrop">

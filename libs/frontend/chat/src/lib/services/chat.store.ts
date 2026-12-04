@@ -1,12 +1,10 @@
 import { Injectable, signal, computed, inject } from '@angular/core';
-import { VSCodeService } from '@ptah-extension/core';
 import {
   ExecutionNode,
   FlatStreamEventUnion,
   PermissionRequest,
   PermissionResponse,
   SessionId,
-  MESSAGE_TYPES,
 } from '@ptah-extension/shared';
 import type {
   AskUserQuestionRequest,
@@ -16,6 +14,8 @@ import type {
   SdkSubagentEndedPayload,
   SdkTurnEndedPayload,
   SdkTurnFailedPayload,
+  SessionStatsLiveWire,
+  SubagentRecord,
 } from '@ptah-extension/shared';
 import {
   SessionManager,
@@ -25,13 +25,26 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { TabManagerService, TabId } from '@ptah-extension/chat-state';
 import { StreamRouter } from '@ptah-extension/chat-routing';
-import { SessionLoaderService } from './chat-store/session-loader.service';
+import {
+  SessionLoaderService,
+  type SessionListQuery,
+} from './chat-store/session-loader.service';
+import {
+  SessionHistoryReplayer,
+  type ReplayLiveSeed,
+} from './chat-store/session-history-replayer.service';
 import { ConversationService } from './chat-store/conversation.service';
 import { CompactionLifecycleService } from './chat-store/compaction-lifecycle.service';
 import { MessageDispatchService } from './chat-store/message-dispatch.service';
-import { SessionStatsAggregatorService } from './chat-store/session-stats-aggregator.service';
+import type { SendOutcome } from './message-sender.service';
+import {
+  SessionStatsAggregatorService,
+  type SessionStatsEvent,
+} from './chat-store/session-stats-aggregator.service';
 import { ChatLifecycleService } from './chat-store/chat-lifecycle.service';
 import { TaskPromptBridgeService } from './chat-store/task-prompt-bridge.service';
+import { SessionOpenBridgeService } from './chat-store/session-open-bridge.service';
+import { SessionAutoHandoffCoordinatorService } from './session-auto-handoff-coordinator.service';
 import { TurnEndHandlerService } from './chat-store/turn-end-handler.service';
 import { TabState, SendMessageOptions } from '@ptah-extension/chat-types';
 
@@ -46,21 +59,22 @@ import { TabState, SendMessageOptions } from '@ptah-extension/chat-types';
  * - StreamingHandlerService — Execution tree building
  * - CompletionHandlerService — Chat completion handling and auto-send
  * - SessionLoaderService — Session loading, pagination, switching
+ * - SessionHistoryReplayer — Chunked history replay + live-event fence
  * - ConversationService — New/continue conversation, message sending, abort
  * - PermissionHandlerService — Permission request management and correlation
  * - CompactionLifecycleService — SDK session-compaction state machine
  * - MessageDispatchService — Send/queue routing + slash-command guard
  * - SessionStatsAggregatorService — SESSION_STATS aggregation
- * - ChatLifecycleService — Bootstrap, license, agent-summary, ID resolution,
- *   error handling
+ * - ChatLifecycleService — Bootstrap, agent-summary, ID resolution, error
+ *   handling
  */
 @Injectable({ providedIn: 'root' })
 export class ChatStore {
-  private readonly _vscodeService = inject(VSCodeService);
   private readonly sessionManager = inject(SessionManager);
   private readonly tabManager = inject(TabManagerService);
   private readonly streamingHandler = inject(StreamingHandlerService);
   private readonly sessionLoader = inject(SessionLoaderService);
+  private readonly historyReplayer = inject(SessionHistoryReplayer);
   private readonly conversation = inject(ConversationService);
   private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly treeBuilder = inject(ExecutionTreeBuilderService);
@@ -77,6 +91,21 @@ export class ChatStore {
    * read by the facade.
    */
   private readonly taskPromptBridge = inject(TaskPromptBridgeService);
+  /**
+   * Eagerly constructed for the same reason: its `sessionOpenRequest` effect
+   * lets the Tasks board open an existing session without importing this lib.
+   */
+  private readonly sessionOpenBridge = inject(SessionOpenBridgeService);
+  /**
+   * Eagerly constructed so its root trigger effect is live for the whole app
+   * run: the automatic budget hand-off must fire for background tabs too
+   * (TASK_2026_863), which no view creates. Not otherwise read by the facade
+   * (injecting it here rather than in a view also keeps the effect alive when
+   * every chat view is destroyed).
+   */
+  private readonly autoHandoffCoordinator = inject(
+    SessionAutoHandoffCoordinatorService,
+  );
 
   private readonly _servicesReady = signal(false);
   readonly servicesReady = this._servicesReady.asReadonly();
@@ -89,14 +118,21 @@ export class ChatStore {
   readonly hasMoreSessions = this.sessionLoader.hasMoreSessions;
   readonly totalSessions = this.sessionLoader.totalSessions;
   readonly isLoadingMoreSessions = this.sessionLoader.isLoadingMoreSessions;
+  readonly listQuery = this.sessionLoader.listQuery;
+  readonly organizationAvailable = this.sessionLoader.organizationAvailable;
   readonly isStopping = this.conversation.isStopping;
-  readonly queueRestoreContent = this.conversation.queueRestoreSignal;
   readonly permissionRequests = this.permissionHandler.permissionRequests;
   readonly unmatchedPermissions = this.permissionHandler.unmatchedPermissions;
   readonly questionRequests = this.permissionHandler.questionRequests;
   readonly resumableSubagents = this.sessionLoader.resumableSubagents;
-  readonly licenseStatus = this.lifecycle.licenseStatus;
-  readonly isCompacting = this.tabManager.activeTabIsCompacting;
+
+  /**
+   * Registry-derived compaction state for one tab. Every compaction surface
+   * (banner, input overlay) reads this so they agree by construction.
+   */
+  isCompactingForTab(tabId: string | null | undefined): boolean {
+    return this.compaction.isCompactingForTab(tabId);
+  }
 
   readonly activeTab = computed(() => this.tabManager.activeTab());
   readonly currentSessionId = this.tabManager.activeTabSessionId;
@@ -136,11 +172,10 @@ export class ChatStore {
    */
   readonly sessionIsActive = this.tabManager.activeTabHasLiveSession;
 
-  readonly preloadedStats = this.tabManager.activeTabPreloadedStats;
+  /** The active tab's backend session snapshot (TASK_2026_533). */
+  readonly sessionStats = this.tabManager.activeTabSessionStats;
   readonly liveModelStats = this.tabManager.activeTabLiveModelStats;
-  readonly modelUsageList = this.tabManager.activeTabModelUsageList;
   readonly compactionCount = this.tabManager.activeTabCompactionCount;
-  readonly queuedContent = this.tabManager.activeTabQueuedContent;
   readonly activeStreamingState = this.tabManager.activeTabStreamingState;
 
   readonly currentSession = computed(() => {
@@ -186,11 +221,36 @@ export class ChatStore {
     return this.sessionLoader.loadMoreSessions();
   }
 
+  /** Replace the sidebar's `session:list` organization query (TASK_2026_580). */
+  setListQuery(query: SessionListQuery): void {
+    this.sessionLoader.setListQuery(query);
+  }
+
   async switchSession(
     sessionId: SessionId,
-    opts?: { reason?: 'compaction'; activate?: boolean },
+    opts?: { reason?: 'compaction'; activate?: boolean; targetTabId?: TabId },
   ): Promise<void> {
-    return this.sessionLoader.switchSession(sessionId, opts);
+    await this.sessionLoader.switchSession(sessionId, opts);
+  }
+
+  /** Rebuild one tab from the canonical resume stream after a v2 tail overflow. */
+  async resyncStream(
+    tabId: string,
+    sessionId: string,
+    liveSeed?: ReplayLiveSeed,
+  ): Promise<void> {
+    const parsedTabId = TabId.safeParse(tabId);
+    const parsedSessionId = SessionId.safeParse(sessionId);
+    if (!parsedTabId || !parsedSessionId) return;
+    try {
+      await this.sessionLoader.switchSession(parsedSessionId, {
+        targetTabId: parsedTabId,
+        reason: 'resync',
+        liveSeed,
+      });
+    } catch {
+      console.warn('[ChatStore] Stream resync failed');
+    }
   }
 
   removeSessionFromList(sessionId: SessionId): void {
@@ -211,10 +271,18 @@ export class ChatStore {
     return this.sessionLoader.upsertSessionSummary(summary);
   }
 
+  /**
+   * Whether the tab has a pending permission prompt, which a message queued
+   * on it now would answer (deny). Reactive.
+   */
+  hasPendingPermissionForTab(tabId: string): boolean {
+    return this.messageDispatch.hasPendingPermissionForTab(tabId);
+  }
+
   async sendOrQueueMessage(
     content: string,
     options?: SendMessageOptions,
-  ): Promise<void> {
+  ): Promise<SendOutcome> {
     return this.messageDispatch.sendOrQueueMessage(content, options);
   }
 
@@ -226,9 +294,9 @@ export class ChatStore {
     this.sessionLoader.removeResumableSubagent(toolCallId);
   }
 
-  /** License status fetch with retry. Delegates to ChatLifecycleService. */
-  async fetchLicenseStatus(retries = 3): Promise<void> {
-    return this.lifecycle.fetchLicenseStatus(retries);
+  /** Dismiss interrupted subagents for good. Delegates to SessionLoaderService. */
+  dismissResumableSubagents(agents: SubagentRecord[]): Promise<void> {
+    return this.sessionLoader.dismissResumableSubagents(agents);
   }
 
   /** Handle compaction start. Delegates to CompactionLifecycleService. */
@@ -299,22 +367,6 @@ export class ChatStore {
     this.compaction.clearCompactionStateForTab(tabId);
   }
 
-  /** Route an agent-summary chunk to the correct tab. Delegates to ChatLifecycleService. */
-  handleAgentSummaryChunk(payload: {
-    toolUseId: string;
-    summaryDelta: string;
-    agentId: string;
-    sessionId: string;
-    contentBlocks?: Array<{
-      type: 'text' | 'tool_ref';
-      text?: string;
-      toolUseId?: string;
-      toolName?: string;
-    }>;
-  }): void {
-    this.lifecycle.handleAgentSummaryChunk(payload);
-  }
-
   async abortCurrentMessage(): Promise<void> {
     return this.conversation.abortCurrentMessage();
   }
@@ -327,23 +379,17 @@ export class ChatStore {
     return this.conversation.abortWithConfirmation();
   }
 
-  /** Clear queued content for a specific tab or the active tab. */
-  clearQueuedContent(tabId?: string): void {
-    const targetTabId = tabId ?? this.tabManager.activeTabId();
-    if (!targetTabId) return;
-    this.tabManager.setQueuedContent(targetTabId, null);
-  }
-
-  clearQueueRestoreSignal(): void {
-    this.conversation.clearQueueRestoreSignal();
+  async abortWithConfirmationFor(tabId: string, sessionId: SessionId): Promise<boolean> {
+    return this.conversation.abortWithConfirmationFor(tabId, sessionId);
   }
 
   /**
-   * Process flat streaming event from SDK. Three-branch result dispatch
+   * Process flat streaming event from SDK. Two-branch result dispatch
    * delegates to specialized sub-services:
    * - compactionComplete → CompactionLifecycleService.handleCompactionComplete
    * - compactionSessionId (start) → CompactionLifecycleService.handleCompactionStart
-   * - queuedContent → MessageDispatchService.sendQueuedMessage
+   *
+   * No queue flush: follow-ups are owned by the backend (TASK_2026_884).
    *
    * tabId routes the event; sessionId stores the real SDK UUID.
    */
@@ -351,17 +397,22 @@ export class ChatStore {
     event: FlatStreamEventUnion,
     tabId?: string,
     sessionId?: string,
+    options?: { fanOut?: boolean },
   ): void {
     const result = this.streamingHandler.processStreamEvent(
       event,
       tabId,
       sessionId,
+      options,
     );
 
     if (result && result.compactionComplete && result.compactionSessionId) {
       this.compaction.handleCompactionComplete({
         tabId: result.tabId,
         compactionSessionId: result.compactionSessionId,
+        boundaryId: result.boundaryId,
+        measurement: result.measurement,
+        idleCompaction: result.idleCompaction,
         preTokens: result.preTokens,
         postTokens: result.postTokens,
         durationMs: result.durationMs,
@@ -370,13 +421,26 @@ export class ChatStore {
     }
     if (result && result.compactionSessionId) {
       this.handleCompactionStart(result.compactionSessionId);
-      return;
     }
-    if (result && result.queuedContent) {
-      const queuedContent = result.queuedContent;
-      const resultTabId = result.tabId;
-      this.messageDispatch.sendQueuedMessage(resultTabId, queuedContent);
-    }
+  }
+
+  /**
+   * Hold a live `chat:chunk` event back while its tab replays resume history
+   * in chunks (TASK_2026_437 C15). Returns `true` when `deliver` was buffered
+   * and will run after the replay; `false` when the caller delivers it now.
+   */
+  deferLiveStreamEvent(
+    event: FlatStreamEventUnion,
+    tabId: string | undefined,
+    sessionId: string | undefined,
+    deliver: (excludeTabIds?: ReadonlySet<string>) => void,
+  ): boolean {
+    return this.historyReplayer.deferLiveEvent(
+      event,
+      tabId,
+      sessionId,
+      deliver,
+    );
   }
 
   /** Finalize the current streaming message. Delegates to StreamingHandlerService. */
@@ -412,22 +476,38 @@ export class ChatStore {
     this.permissionHandler.handleQuestionRequest(request);
   }
 
-  /** User answer to AskUserQuestion. */
-  handleQuestionResponse(response: AskUserQuestionResponse): void {
-    const decidingTabIdRaw = this.tabManager.activeTabId() ?? null;
-    const decidingTabId = decidingTabIdRaw
+  /**
+   * User answer to AskUserQuestion. `decidingTabId` is the tab the answer
+   * was given for; omitted, the active tab decides. `null` means no tab
+   * decided (a lane surface whose owner tab is not open).
+   */
+  handleQuestionResponse(
+    response: AskUserQuestionResponse,
+    decidingTabId?: string | null,
+  ): void {
+    const decidingTabIdRaw =
+      decidingTabId === undefined
+        ? (this.tabManager.activeTabId() ?? null)
+        : decidingTabId;
+    const parsedDecidingTabId = decidingTabIdRaw
       ? (TabId.safeParse(decidingTabIdRaw) ?? null)
       : null;
     this.permissionHandler.handleQuestionResponse(response);
     this.streamRouter.cancelPendingQuestionOnOtherTabs(
       response.id,
-      decidingTabId,
+      parsedDecidingTabId,
     );
   }
 
   /** Per-question routing targets resolved by `StreamRouter.routeQuestionPrompt`. */
   questionTargetTabsFor(questionId: string): readonly string[] {
     return this.permissionHandler.questionTargetTabsFor(questionId);
+  }
+
+  readonly routingTargetRevision = this.permissionHandler.routingTargetRevision;
+
+  isQuestionClaimedByWorkflow(request: { readonly tabId?: string; readonly sessionId?: string }): boolean {
+    return this.streamRouter.interactiveSurfaceOwning(request) !== null;
   }
 
   /**
@@ -440,52 +520,21 @@ export class ChatStore {
     this.permissionHandler.dropQuestionRequest(questionId);
   }
 
-  public queueOrAppendMessage(
-    content: string,
-    options?: SendMessageOptions,
-  ): void {
-    this.conversation.queueOrAppendMessage(content, options);
-  }
-
-  /** Move queued content to input field. Posts CHAT_RESTORE_INPUT to webview. */
-  public moveQueueToInput(): void {
-    const queuedContent = this.conversation.queueRestoreSignal();
-    if (queuedContent) {
-      this._vscodeService.postMessage({
-        type: MESSAGE_TYPES.CHAT_RESTORE_INPUT,
-        content: queuedContent,
-      });
-    }
-  }
-
   /** Handle session stats update. Delegates to SessionStatsAggregatorService. */
-  handleSessionStats(stats: {
-    sessionId: string;
-    cost: number;
-    tokens: {
-      input: number;
-      output: number;
-      cacheRead?: number;
-      cacheCreation?: number;
-    };
-    duration: number;
-    modelUsage?: Array<{
-      model: string;
-      inputTokens: number;
-      outputTokens: number;
-      contextWindow: number;
-      costUSD: number;
-      cacheReadInputTokens?: number;
-      lastTurnContextTokens?: number;
-    }>;
-  }): void {
+  handleSessionStats(stats: SessionStatsEvent): void {
     this.statsAggregator.handleSessionStats(stats);
+  }
+
+  /** Handle an in-turn `session:stats-live` update. Delegates to SessionStatsAggregatorService. */
+  handleSessionStatsLive(event: SessionStatsLiveWire): void {
+    this.statsAggregator.handleLiveSessionStats(event);
   }
 
   /** Handle session ID resolution from backend. Delegates to ChatLifecycleService. */
   handleSessionIdResolved(data: {
     tabId: string;
     realSessionId: string;
+    carryOverRequestId?: string;
   }): void {
     this.lifecycle.handleSessionIdResolved(data);
   }
@@ -497,5 +546,9 @@ export class ChatStore {
     error: string;
   }): void {
     this.lifecycle.handleChatError(data);
+  }
+
+  retireEndedSessionPrompts(tabId: string, sessionId: string): void {
+    this.conversation.retireEndedSessionPrompts(tabId, sessionId);
   }
 }

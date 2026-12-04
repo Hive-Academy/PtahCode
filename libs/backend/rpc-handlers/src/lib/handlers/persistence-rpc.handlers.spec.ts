@@ -6,6 +6,7 @@
  *   db:health — unavailable connection (isOpen=false, all nulls)
  *   db:health — fullCheck=true runs integrity_check
  *   db:reset  — happy path (backup → close → rename → reopen)
+ *   db:reset  — rotates reset backups to KEEP_BY_KIND.reset only after a backup
  *   db:reset  — rejects wrong confirm token
  *   db:reset  — rejects when inTransaction=true
  *   db:reset  — EPERM retry succeeds on second attempt
@@ -61,7 +62,7 @@ function makeRpcHandler() {
 function makeBackupService() {
   return {
     backup: jest.fn().mockResolvedValue('/path/to/backup.sqlite'),
-    rotate: jest.fn(),
+    rotate: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -199,8 +200,8 @@ describe('PersistenceRpcHandlers', () => {
     const result = (await rpcHandler._call('db:health', {})) as DbHealthResult;
 
     expect(result.isOpen).toBe(true);
-    expect(result.quickCheckPassed).toBe(true);
-    expect(result.foreignKeyViolations).toBe(0);
+    expect(result.quickCheckPassed).toBeNull();
+    expect(result.foreignKeyViolations).toBeNull();
     expect(result.foreignKeyViolationSample).toEqual([]);
     expect(result.dbSizeMb).toBeGreaterThanOrEqual(0);
     expect(result.vecExtensionLoaded).toBe(true);
@@ -237,8 +238,14 @@ describe('PersistenceRpcHandlers', () => {
     expect(result.integrityCheckPassed).toBeNull();
   });
 
-  it('db:health with fullCheck=true runs integrity_check and sets fullCheckRun', async () => {
-    const { conn } = makeConnection({ isOpen: true });
+  it('db:health with fullCheck=true uses the worker result', async () => {
+    const { conn, db } = makeConnection({ isOpen: true });
+    const integrityService = {
+      runFullCheck: jest.fn().mockResolvedValue({
+        verdict: 'ok', foreignKeyViolations: 0,
+        foreignKeyViolationSample: [], integrityCheckPassed: true,
+      }),
+    };
 
     const handler = new PersistenceRpcHandlers(
       logger as never,
@@ -247,6 +254,9 @@ describe('PersistenceRpcHandlers', () => {
       backup as never,
       vecStatus as never,
       userInteraction as never,
+      null,
+      null,
+      integrityService as never,
     );
     handler.register();
 
@@ -256,13 +266,21 @@ describe('PersistenceRpcHandlers', () => {
 
     expect(result.fullCheckRun).toBe(true);
     expect(result.integrityCheckPassed).toBe(true);
+    expect(db.pragma).not.toHaveBeenCalledWith('quick_check', expect.anything());
+    expect(db.pragma).not.toHaveBeenCalledWith('integrity_check', expect.anything());
   });
 
-  it('db:health reports quick_check failure without throwing', async () => {
-    const { conn } = makeConnection({
-      isOpen: true,
-      pragmaResponses: { quick_check: 'integrity check failed' },
-    });
+  it('db:health with fullCheck=true reports fullCheckRun=false when integrity_check could not run', async () => {
+    const { conn } = makeConnection({ isOpen: true });
+    // verdict 'ok' with integrityCheckPassed null: the worker ran, quick_check
+    // answered, but integrity_check itself threw. The full check produced no
+    // verdict, so it must not read as done.
+    const integrityService = {
+      runFullCheck: jest.fn().mockResolvedValue({
+        verdict: 'ok', foreignKeyViolations: 0,
+        foreignKeyViolationSample: [], integrityCheckPassed: null,
+      }),
+    };
 
     const handler = new PersistenceRpcHandlers(
       logger as never,
@@ -271,6 +289,63 @@ describe('PersistenceRpcHandlers', () => {
       backup as never,
       vecStatus as never,
       userInteraction as never,
+      null,
+      null,
+      integrityService as never,
+    );
+    handler.register();
+
+    const result = (await rpcHandler._call('db:health', {
+      fullCheck: true,
+    })) as DbHealthResult;
+
+    expect(result.fullCheckRun).toBe(false);
+    expect(result.integrityCheckPassed).toBeNull();
+  });
+
+  it('db:health with fullCheck=true reports fullCheckRun=true when integrity_check answered false', async () => {
+    const { conn } = makeConnection({ isOpen: true });
+    const integrityService = {
+      runFullCheck: jest.fn().mockResolvedValue({
+        verdict: 'ok', foreignKeyViolations: 0,
+        foreignKeyViolationSample: [], integrityCheckPassed: false,
+      }),
+    };
+
+    const handler = new PersistenceRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      conn as never,
+      backup as never,
+      vecStatus as never,
+      userInteraction as never,
+      null,
+      null,
+      integrityService as never,
+    );
+    handler.register();
+
+    const result = (await rpcHandler._call('db:health', {
+      fullCheck: true,
+    })) as DbHealthResult;
+
+    expect(result.fullCheckRun).toBe(true);
+    expect(result.integrityCheckPassed).toBe(false);
+  });
+
+  it('db:health uses the stored failed verdict without checking on the main connection', async () => {
+    const { conn, db } = makeConnection({ isOpen: true });
+    const state = { read: jest.fn(() => ({ quickCheckOk: false, foreignKeyViolations: 4 })) };
+
+    const handler = new PersistenceRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      conn as never,
+      backup as never,
+      vecStatus as never,
+      userInteraction as never,
+      null,
+      state as never,
     );
     handler.register();
 
@@ -278,20 +353,15 @@ describe('PersistenceRpcHandlers', () => {
 
     expect(result.isOpen).toBe(true);
     expect(result.quickCheckPassed).toBe(false);
+    expect(result.foreignKeyViolations).toBe(4);
+    expect(db.pragma).not.toHaveBeenCalledWith('quick_check', expect.anything());
+    expect(db.pragma).not.toHaveBeenCalledWith('foreign_key_check');
     // Handler must not throw — always returns a structured result
   });
 
-  it('db:health reports FK violations in the sample (up to 3)', async () => {
-    const violations = [
-      { table: 'memories', rowid: 1, parent: 'sessions', fkid: 0 },
-      { table: 'memories', rowid: 2, parent: 'sessions', fkid: 0 },
-      { table: 'memories', rowid: 3, parent: 'sessions', fkid: 0 },
-      { table: 'memories', rowid: 4, parent: 'sessions', fkid: 0 },
-    ];
-    const { conn } = makeConnection({
-      isOpen: true,
-      pragmaResponses: { foreign_key_check: violations },
-    });
+  it('db:health reports stored FK count without a main connection check', async () => {
+    const { conn, db } = makeConnection({ isOpen: true });
+    const state = { read: jest.fn(() => ({ quickCheckOk: true, foreignKeyViolations: 4 })) };
 
     const handler = new PersistenceRpcHandlers(
       logger as never,
@@ -300,13 +370,16 @@ describe('PersistenceRpcHandlers', () => {
       backup as never,
       vecStatus as never,
       userInteraction as never,
+      null,
+      state as never,
     );
     handler.register();
 
     const result = (await rpcHandler._call('db:health', {})) as DbHealthResult;
 
     expect(result.foreignKeyViolations).toBe(4);
-    expect(result.foreignKeyViolationSample).toHaveLength(3);
+    expect(result.foreignKeyViolationSample).toEqual([]);
+    expect(db.pragma).not.toHaveBeenCalledWith('foreign_key_check');
   });
 
   it('db:health returns walSizeKb=null when WAL file is absent', async () => {
@@ -371,9 +444,104 @@ describe('PersistenceRpcHandlers', () => {
     // F-M3: backupPath is now basename only, not the full absolute path.
     expect(result.backupPath).toBe('backup.sqlite');
     expect(result.message).toContain('reset');
-    expect(backup.backup).toHaveBeenCalledWith(expect.anything(), 'reset');
+    expect(backup.backup).toHaveBeenCalledWith('reset');
     expect(conn.close).toHaveBeenCalled();
     expect(conn.openAndMigrate).toHaveBeenCalled();
+  });
+
+  // Reset backups are bounded (TASK_2026_440): rotate to KEEP_BY_KIND.reset
+  // after a backup was written, and never when none was.
+  it('db:reset rotates reset backups to 2 after a successful backup', async () => {
+    const { conn } = makeConnection({ isOpen: true });
+    const handler = new PersistenceRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      conn as never,
+      backup as never,
+      vecStatus as never,
+      userInteraction as never,
+    );
+    handler.register();
+
+    const result = (await rpcHandler._call('db:reset', {
+      confirm: mintResetChallengeToken(),
+    })) as DbResetResult;
+
+    expect(result.success).toBe(true);
+    expect(backup.rotate).toHaveBeenCalledTimes(1);
+    expect(backup.rotate).toHaveBeenCalledWith('reset', 2);
+    expect(backup.rotate.mock.invocationCallOrder[0]).toBeGreaterThan(
+      backup.backup.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('db:reset does not rotate when the backup resolves null', async () => {
+    const { conn } = makeConnection({ isOpen: true });
+    backup.backup.mockResolvedValue(null);
+    const handler = new PersistenceRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      conn as never,
+      backup as never,
+      vecStatus as never,
+      userInteraction as never,
+    );
+    handler.register();
+
+    const result = (await rpcHandler._call('db:reset', {
+      confirm: mintResetChallengeToken(),
+    })) as DbResetResult;
+
+    expect(result.success).toBe(true);
+    expect(result.backupPath).toBeNull();
+    expect(backup.rotate).not.toHaveBeenCalled();
+  });
+
+  // The backup is AWAITED, and that is the point of this caller (TASK_2026_383).
+  // The reset closes the connection and renames the file immediately after; a
+  // fire-and-forget backup would be racing a rename of its own source.
+  it('db:reset awaits the backup before closing the connection', async () => {
+    const { conn } = makeConnection({ isOpen: true });
+    const order: string[] = [];
+    let releaseBackup: (() => void) | undefined;
+    backup.backup.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseBackup = () => {
+            order.push('backup');
+            resolve('/path/to/backup.sqlite');
+          };
+        }),
+    );
+    const originalClose = conn.close.getMockImplementation();
+    conn.close.mockImplementation(() => {
+      order.push('close');
+      originalClose?.();
+    });
+
+    const handler = new PersistenceRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      conn as never,
+      backup as never,
+      vecStatus as never,
+      userInteraction as never,
+    );
+    handler.register();
+
+    const pending = rpcHandler._call('db:reset', {
+      confirm: mintResetChallengeToken(),
+    }) as Promise<DbResetResult>;
+
+    // The backup has not settled yet, so nothing after it may have run.
+    await Promise.resolve();
+    expect(order).toEqual([]);
+
+    releaseBackup?.();
+    const result = await pending;
+
+    expect(result.success).toBe(true);
+    expect(order).toEqual(['backup', 'close']);
   });
 
   // ---- db:reset — guard: bad confirm ----

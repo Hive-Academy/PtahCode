@@ -15,6 +15,7 @@ import {
 } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { parseTaskFile } from './task-frontmatter';
+import { isResidueFolder } from './task-folder-residue';
 
 /** A scanned, included task — summary plus its markdown body. */
 export type ScannedTask = TaskSpecSummary & { body: string };
@@ -59,6 +60,32 @@ export interface TaskScanResult {
   excluded: ExcludedTaskFolder[];
   /** false when `.ptah/specs/` does not exist (friendly no-op, R3.6). */
   specsDirExists: boolean;
+  timing?: { enumerateMs: number; readMs: number; parseValidateMs: number; carriers: number };
+}
+
+export interface TaskFolderScanResult {
+  tasks: ScannedTask[];
+  deletedFolders: string[];
+  excluded: ExcludedTaskFolder[];
+  timing: { enumerateMs: number; readMs: number; parseValidateMs: number; carriers: number };
+}
+
+type FolderScanResult =
+  | { task: ScannedTask; excluded?: never }
+  | { task?: never; excluded: ExcludedTaskFolder }
+  /** Residue of a removed task — neither a task nor worth reporting. */
+  | { task?: never; excluded?: never };
+
+/** Keep filesystem pressure bounded while still overlapping independent reads. */
+const SCAN_CONCURRENCY = 8;
+
+function isMissingFileError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  // Node/Electron uses ENOENT; vscode.workspace.fs uses FileNotFound.
+  return code === 'ENOENT' || code === 'FileNotFound';
 }
 
 /**
@@ -77,7 +104,41 @@ export class TaskScannerService {
     private readonly logger: Logger,
   ) {}
 
+  /** Scan only selected folders, using the full directory's names for reference validation. */
+  async scanFolders(workspaceRoot: string, names: readonly string[]): Promise<TaskFolderScanResult> {
+    const started = performance.now();
+    const specsDir = path.join(normalizeWorkspaceRoot(workspaceRoot), '.ptah', 'specs');
+    const entries = await this.fs.readDirectory(specsDir);
+    const knownFolders = new Set(entries.filter((entry) =>
+      entry.type === FileType.Directory && !entry.name.startsWith('.')).map((entry) => entry.name));
+    const enumerateMs = performance.now() - started;
+    let parseValidateMs = 0;
+    const readsStarted = performance.now();
+    const tasks: ScannedTask[] = [];
+    const excluded: ExcludedTaskFolder[] = [];
+    const deletedFolders: string[] = [];
+    for (const name of names) {
+      if (!knownFolders.has(name)) {
+        deletedFolders.push(name);
+        continue;
+      }
+      const result = await this.scanFolder(specsDir, name, knownFolders,
+        (duration) => { parseValidateMs += duration; });
+      if (result.task) tasks.push(result.task);
+      else {
+        deletedFolders.push(name);
+        if (result.excluded) excluded.push(result.excluded);
+      }
+    }
+    return { tasks, deletedFolders, excluded, timing: {
+      enumerateMs, readMs: Math.max(0, performance.now() - readsStarted - parseValidateMs),
+      parseValidateMs, carriers: names.length,
+    } };
+  }
+
   async scan(workspaceRoot: string): Promise<TaskScanResult> {
+    const started = performance.now();
+    let parseValidateMs = 0;
     const root = normalizeWorkspaceRoot(workspaceRoot);
     const specsDir = path.join(root, '.ptah', 'specs');
 
@@ -104,9 +165,6 @@ export class TaskScannerService {
       return { tasks: [], excluded: [], specsDirExists: true };
     }
 
-    const tasks: ScannedTask[] = [];
-    const excluded: ExcludedTaskFolder[] = [];
-
     // Every task-folder name on disk, gathered BEFORE parsing so a `depends_on`
     // pointing at a folder later in the iteration order is not mistaken for a
     // dangling reference. This is the one caller with a view of the whole
@@ -116,20 +174,58 @@ export class TaskScannerService {
       .filter((e) => e.type === FileType.Directory && !e.name.startsWith('.'))
       .map((e) => e.name);
     const knownFolders = new Set(folderNames);
+    const enumerateMs = performance.now() - started;
 
-    for (const folderName of folderNames) {
-      await this.scanFolder(
-        specsDir,
-        folderName,
-        tasks,
-        excluded,
-        knownFolders,
-      );
+    // Workers claim monotonically increasing indexes. Storing by index keeps
+    // the observable result deterministic even when later reads finish first.
+    const results = new Array<FolderScanResult>(folderNames.length);
+    let nextIndex = 0;
+    let lastYield = performance.now();
+    const readsStarted = performance.now();
+    const worker = async (): Promise<void> => {
+      while (nextIndex < folderNames.length) {
+        const index = nextIndex++;
+        results[index] = await this.scanFolder(
+          specsDir,
+          folderNames[index],
+          knownFolders,
+          (duration) => { parseValidateMs += duration; },
+        );
+        if (performance.now() - lastYield >= 8) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          lastYield = performance.now();
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(SCAN_CONCURRENCY, folderNames.length) },
+        () => worker(),
+      ),
+    );
+    // Wall time outside synchronous parse: carrier I/O, residue checks and yields.
+    const readMs = Math.max(0, performance.now() - readsStarted - parseValidateMs);
+
+    const tasks: ScannedTask[] = [];
+    const excluded: ExcludedTaskFolder[] = [];
+    for (const result of results) {
+      if (result.task) tasks.push(result.task);
+      else if (result.excluded) excluded.push(result.excluded);
     }
 
+    const validationStart = performance.now();
     this.mergeCrossFileIssues(tasks);
+    parseValidateMs += performance.now() - validationStart;
 
-    return { tasks, excluded, specsDirExists: true };
+    return {
+      tasks, excluded, specsDirExists: true,
+      timing: {
+        enumerateMs,
+        readMs,
+        parseValidateMs,
+        carriers: folderNames.length,
+      },
+    };
   }
 
   /**
@@ -156,8 +252,8 @@ export class TaskScannerService {
    * everything the cross-file pass says about a field just because the parser
    * said something about that field is how a real warning disappears.
    */
-  private mergeCrossFileIssues(tasks: ScannedTask[]): void {
-    const crossFile = deriveCrossFileIssues(tasks);
+  mergeCrossFileIssues(tasks: ScannedTask[], graph: readonly TaskSpecSummary[] = tasks): void {
+    const crossFile = deriveCrossFileIssues(graph);
 
     for (const task of tasks) {
       const derived = crossFile.get(task.id);
@@ -177,32 +273,47 @@ export class TaskScannerService {
   private async scanFolder(
     specsDir: string,
     folderName: string,
-    tasks: ScannedTask[],
-    excluded: ExcludedTaskFolder[],
     knownFolders: ReadonlySet<string>,
-  ): Promise<void> {
+    recordParse: (duration: number) => void,
+  ): Promise<FolderScanResult> {
     const carrier = path.join(specsDir, folderName, CARRIER_FILE);
     let raw: string;
     try {
-      if (!(await this.fs.exists(carrier))) {
-        excluded.push({ folderName, reason: 'no_carrier' });
-        return;
-      }
       raw = await this.fs.readFile(carrier);
     } catch (error: unknown) {
+      // degradation-audit: reported - a missing carrier is returned as an
+      // excluded 'no_carrier' row (or skipped as residue); other failures are
+      // logged at warn and returned as an excluded 'unreadable' row.
+      if (isMissingFileError(error)) {
+        if (await this.isResidue(path.join(specsDir, folderName))) return {};
+        return { excluded: { folderName, reason: 'no_carrier' } };
+      }
       this.logger.warn('[task-specs] folder unreadable', {
         folderName,
         error: error instanceof Error ? error.message : String(error),
       });
-      excluded.push({ folderName, reason: 'unreadable' });
-      return;
+      return { excluded: { folderName, reason: 'unreadable' } };
     }
 
+    const parseStart = performance.now();
     const result = parseTaskFile(folderName, raw, { knownFolders });
+    recordParse(performance.now() - parseStart);
     if (result.kind === 'excluded') {
-      excluded.push(result.excluded);
-      return;
+      return { excluded: result.excluded };
     }
-    tasks.push({ ...result.task, body: result.body });
+    return { task: { ...result.task, body: result.body } };
+  }
+
+  /** An unreadable folder is NOT residue: it stays reported as `no_carrier`. */
+  private async isResidue(folderPath: string): Promise<boolean> {
+    try {
+      const entries = await this.fs.readDirectory(folderPath);
+      return isResidueFolder(entries.map((e) => e.name));
+    } catch {
+      // degradation-audit: optional-capability - an unreadable folder is not
+      // residue, so it stays visible on the board as `no_carrier`. Nothing is
+      // hidden or skipped because of this failure.
+      return false;
+    }
   }
 }

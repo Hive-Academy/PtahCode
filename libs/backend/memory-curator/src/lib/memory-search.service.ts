@@ -2,21 +2,27 @@
  * MemorySearchService — hybrid BM25 (FTS5) + vector (sqlite-vec) search
  * with Reciprocal Rank Fusion (RRF). Falls back to BM25-only when
  * sqlite-vec is unavailable. Results are cached in an LRU cache keyed by
- * query + workspaceRoot + write-counter so stale entries are auto-evicted
- * on any write to the memory store.
+ * query + scope + limit + write-counter so stale entries are auto-evicted
+ * on any write to the memory store. Quarantined memories are excluded from
+ * every read path.
  */
 import { LRUCache } from 'lru-cache';
+import { SearchFlight } from './search-flight';
 import { inject, injectable } from 'tsyringe';
-import { TOKENS, NoopTracer, type Logger } from '@ptah-extension/vscode-core';
+import { TOKENS, NoopTracer } from '@ptah-extension/vscode-core';
+import type {
+  CuratorLogger,
+  SqliteDbProvider,
+  VecAvailability,
+} from './sqlite-reader-deps.types';
 import { PLATFORM_TOKENS, type ITracer } from '@ptah-extension/platform-core';
 import {
   type IMemoryReader,
   type MemoryHitPage,
+  type MemoryPartition,
 } from '@ptah-extension/memory-contracts';
 import {
   PERSISTENCE_TOKENS,
-  SqliteConnectionService,
-  VecStatusService,
   type IEmbedder,
 } from '@ptah-extension/persistence-sqlite';
 import { MEMORY_TOKENS } from './di/tokens';
@@ -29,8 +35,24 @@ import {
   type MemoryType,
 } from './memory.types';
 import { EmbedderWorkerClient } from './embedder/embedder-worker-client';
+import { HostBridgeEmbedder } from './search-worker-host-embedder';
+import { BudgetExceededError, remainingMs, withinBudget } from './search-deadline';
+import { rerankFused } from './memory-rerank';
 import { ObservationQueueStore } from './observation-queue.store';
-import { escapeFtsQuery } from './fts-query.util';
+import { buildFtsQueryPlan, executeFtsQueryPlan } from './fts-query.util';
+import { salienceRankOrderBy } from './salience-ranking';
+import { prefilteredVectorCandidates } from './scoped-vector-search';
+import {
+  eligibleChunkRowidsSql,
+  ORDINARY_PRINCIPAL,
+  ORDINARY_QUEUE_SCOPE,
+  partitionCacheScope,
+  partitionPredicate,
+  type CacheKeyPrincipal,
+  type QueueScope,
+  type SqlFragment,
+} from './memory-partition';
+import type { ISqliteSearchWorker } from './search-worker.port';
 
 export interface MemSearchIndexFilter {
   readonly query?: string;
@@ -150,6 +172,8 @@ function parseStringArrayJson(raw: string | null): readonly string[] {
     if (Array.isArray(parsed))
       return parsed.filter((x): x is string => typeof x === 'string');
   } catch {
+    // degradation-audit: optional-capability - pure row parser; a malformed
+    // JSON column reads as an empty list, the same as an absent one.
     return [];
   }
   return [];
@@ -157,6 +181,43 @@ function parseStringArrayJson(raw: string | null): readonly string[] {
 
 /** Default k for RRF — lowered from 60 to 25 for tighter ranking at memory scales of 100-5000 chunks. */
 const RRF_K_DEFAULT = 25;
+
+/**
+ * Quarantined memories (migration 0048) are hidden from every read this
+ * service serves. Queries alias `memories` as `m`, except the two that read
+ * `memories` unaliased (`timeline`, `getObservations`).
+ */
+const ACTIVE_MEMORY = 'm.quarantined_at IS NULL';
+const ACTIVE_MEMORY_UNALIASED = 'quarantined_at IS NULL';
+
+/**
+ * The lexical table of each partition kind, a closed map (round 3 F1): owned
+ * chunk text lives only in `memory_chunks_owned_fts`, so an owned search never
+ * scores against the unowned BM25 statistics and the reverse. A `workspace`
+ * partition reads unowned rows, so it shares the unowned table.
+ */
+const FTS_TABLE_BY_PARTITION_KIND = {
+  unowned: 'memory_chunks_fts',
+  workspace: 'memory_chunks_fts',
+  owned: 'memory_chunks_owned_fts',
+} as const satisfies Record<MemoryPartition['kind'], string>;
+
+/**
+ * The ordinary (no bot) partition of a search root. Tri-state: a non-empty
+ * string is that workspace, `null` is the rows stored with no workspace, and
+ * `undefined` or `''` is every workspace. Owned rows are never included.
+ */
+function ordinaryPartition(
+  workspaceRoot: string | null | undefined,
+): MemoryPartition {
+  return { kind: 'unowned', root: workspaceRoot };
+}
+
+/** The search-mode partition predicate on `memories m`, as an `AND` clause. */
+function searchScopeClause(partition: MemoryPartition): SqlFragment {
+  const predicate = partitionPredicate(partition, 'search', 'm');
+  return { sql: `AND ${predicate.sql}`, params: predicate.params };
+}
 
 interface FtsRow {
   rowid: number;
@@ -168,83 +229,119 @@ interface FtsRow {
   created_at: number;
 }
 
-interface VecRow {
-  rowid: number;
-  distance: number;
-}
-
 @injectable()
 export class MemorySearchService implements IMemoryReader {
-  /** LRU result cache — keyed by `${query}|${workspaceRoot}|${writeCounter}`. */
+  private readonly searchFlight = new SearchFlight<MemorySearchResponse>();
+  private readonly indexFlight = new SearchFlight<MemSearchIndexResponse>();
+  /** LRU result cache — keyed by the JSON tuple `[query, scope, limit, writeCounter]`. */
   private readonly cache = new LRUCache<string, MemorySearchResponse>({
     max: 100,
     ttl: 60_000,
   });
 
-  /** LRU result cache for `searchIndex` — keyed by query + filter blob + ws + writeCounter. */
+  /** LRU result cache for `searchIndex` — keyed by the JSON tuple `[scope, writeCounter, filter]`. */
   private readonly indexCache = new LRUCache<string, MemSearchIndexResponse>({
     max: 100,
     ttl: 60_000,
   });
 
   constructor(
-    @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(TOKENS.LOGGER) private readonly logger: CuratorLogger,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
-    private readonly connection: SqliteConnectionService,
+    private readonly connection: SqliteDbProvider,
     @inject(PERSISTENCE_TOKENS.EMBEDDER) private readonly embedder: IEmbedder,
     @inject(MEMORY_TOKENS.MEMORY_STORE) private readonly store: MemoryStore,
     @inject(MEMORY_TOKENS.OBSERVATION_QUEUE_STORE)
     private readonly observationQueue: ObservationQueueStore,
     @inject(PERSISTENCE_TOKENS.VEC_STATUS)
-    private readonly vecStatus: VecStatusService,
+    private readonly vecStatus: VecAvailability,
     @inject(PLATFORM_TOKENS.TRACER)
     private readonly tracer: ITracer = new NoopTracer(),
+    @inject(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, { isOptional: true })
+    private readonly searchWorker: ISqliteSearchWorker | null = null,
   ) {}
 
   /**
-   * Build the LRU cache key. Embeds the write-counter so cached entries
+   * Build the LRU cache key. Embeds the partition revision so cached entries
    * from before a store write are never returned after it.
+   *
+   * The key is a JSON-serialised tuple, so no field value (a query or a
+   * workspace path containing a separator) can shift into a neighbouring
+   * field. It carries the caller principal and the data-revision scope as two
+   * separate fields (round 3 F7): `null` (no-workspace rows only) never shares
+   * an entry with `undefined`/`''` (every workspace), and two callers that read
+   * the same rows (a workspace-memory bot and the ordinary path at one root)
+   * still get distinct entries over one shared revision. The clamped limit is
+   * part of the key so a `topK = 5` page is never served to a `topK = 10`
+   * caller.
    */
   private makeCacheKey(
+    principal: CacheKeyPrincipal,
+    partition: MemoryPartition,
     normalizedQuery: string,
-    workspaceRoot: string | undefined,
+    limit: number,
   ): string {
-    const ws = workspaceRoot ?? '';
-    const counter = this.store.getWriteCounter(ws);
-    return `${normalizedQuery}|${ws}|${counter}`;
+    return JSON.stringify([
+      principal,
+      partitionCacheScope(partition, 'search'),
+      this.store.getPartitionRevision(partition, 'search'),
+      normalizedQuery,
+      limit,
+    ]);
   }
 
   /**
-   * Build the LRU cache key for `searchIndex`. The filter blob is a stable
-   * JSON projection so two semantically-equal filter objects collide.
+   * Build the LRU cache key for `searchIndex`. The filter projection is
+   * stable so two semantically-equal filter objects collide, and it keeps
+   * every filter field, so two requests that differ only in type, concepts,
+   * files or dates never share a page.
    */
-  private makeIndexCacheKey(filter: MemSearchIndexFilter): string {
-    const ws = filter.workspaceRoot ?? '';
-    const counter = this.store.getWriteCounter(ws);
-    const filterBlob = JSON.stringify({
-      q: (filter.query ?? '').trim().toLowerCase(),
-      k: filter.topK ?? 0,
-      t: filter.type ? [...filter.type].sort() : [],
-      c: filter.concepts ? [...filter.concepts].sort() : [],
-      f: filter.files ? [...filter.files].sort() : [],
-      d: {
-        f: filter.dateRange?.fromMs ?? null,
-        t: filter.dateRange?.toMs ?? null,
+  private makeIndexCacheKey(
+    principal: CacheKeyPrincipal,
+    partition: MemoryPartition,
+    filter: MemSearchIndexFilter,
+  ): string {
+    return JSON.stringify([
+      principal,
+      partitionCacheScope(partition, 'search'),
+      this.store.getPartitionRevision(partition, 'search'),
+      {
+        q: (filter.query ?? '').trim().toLowerCase(),
+        k: Math.max(1, Math.min(100, filter.topK ?? 20)),
+        t: filter.type ? [...filter.type].sort() : [],
+        c: filter.concepts ? [...filter.concepts].sort() : [],
+        f: filter.files ? [...filter.files].sort() : [],
+        d: {
+          f: filter.dateRange?.fromMs ?? null,
+          t: filter.dateRange?.toMs ?? null,
+        },
       },
-    });
-    return `${ws}|${counter}|${filterBlob}`;
+    ]);
   }
 
+  /**
+   * `partition` (bot access only) replaces the `workspaceRoot` scope; absent,
+   * the search is the ordinary unowned one. `principal` keys the cache.
+   */
   async search(
     query: string,
     topK = 10,
     workspaceRoot?: string,
+    partition?: MemoryPartition,
+    principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
   ): Promise<MemoryHitPage> {
     return this.tracer.startSpan(
       'memory.search',
       { op: 'db.query', topK, queryLength: query.length },
       async () => {
-        const rich = await this.searchRich(query, topK, workspaceRoot);
+        const rich = await this.searchRich(
+          query,
+          topK,
+          workspaceRoot,
+          undefined,
+          partition,
+          principal,
+        );
         return {
           hits: rich.hits.map((h) => ({
             memoryId: h.memory.id as string,
@@ -260,39 +357,82 @@ export class MemorySearchService implements IMemoryReader {
     );
   }
 
+  /**
+   * Hybrid search returning full hits. `workspaceRoot` is tri-state: a
+   * non-empty string scopes to that workspace, `null` scopes to memories with
+   * no workspace, and `undefined`/`''` searches every workspace. Quarantined
+   * memories are never returned, and neither are bot-owned ones.
+   *
+   * `partition` (bot access only) is the only owner and root filter when
+   * present, and `workspaceRoot` is then ignored. `principal` is the cache-key
+   * caller identity; it is not forwarded to the search worker.
+   */
   async searchRich(
     query: string,
     topK = 10,
-    workspaceRoot?: string,
+    workspaceRoot?: string | null,
+    deadlineMs?: number,
+    partition?: MemoryPartition,
+    principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
+  ): Promise<MemorySearchResponse> {
+    if (this.searchWorker) return this.searchWorker.searchMemory(query, topK, workspaceRoot, deadlineMs, partition);
+    const scope = partition ?? ordinaryPartition(workspaceRoot);
+    const key = this.makeCacheKey(principal, scope, query.trim(), Math.max(1, Math.min(50, topK)));
+    const search = () => this.searchRichTracked(query, topK, scope, key, deadlineMs);
+    if (deadlineMs === undefined) return this.searchFlight.run(key, search);
+    // A deadline-bound search (the search worker's) joins only work due in the
+    // same second, and skips the process-wide serial queue: that wait would be
+    // spent from its budget, and the worker has no UI thread to protect.
+    return this.searchFlight.run(`${key}|${Math.floor(deadlineMs / 1_000)}`, search, { serialize: false });
+  }
+
+  private async searchRichTracked(
+    query: string,
+    topK: number,
+    partition: MemoryPartition,
+    cacheKey: string,
+    deadlineMs?: number,
   ): Promise<MemorySearchResponse> {
     return this.tracer.startSpan(
       'memory.searchRich',
       { op: 'db.query', topK, queryLength: query.length },
-      () => this.searchRichInner(query, topK, workspaceRoot),
+      () => this.searchRichInner(query, topK, partition, cacheKey, deadlineMs),
     );
   }
 
   private async searchRichInner(
     query: string,
-    topK = 10,
-    workspaceRoot?: string,
+    topK: number,
+    partition: MemoryPartition,
+    cacheKey: string,
+    deadlineMs?: number,
   ): Promise<MemorySearchResponse> {
     const limit = Math.max(1, Math.min(50, topK));
     const trimmed = query.trim();
     if (!trimmed) return { hits: [], bm25Only: !this.vecStatus.available };
-    const cacheKey = this.makeCacheKey(trimmed, workspaceRoot);
     const cached = this.cache.get(cacheKey);
     if (cached) {
       this.logger.debug('[memory-curator] cache hit', { query: trimmed });
       return cached;
     }
 
-    const bm25Rows = this.bm25Search(trimmed, limit * 4, workspaceRoot);
+    const bm25Rows = this.bm25Search(trimmed, limit * 4, partition);
     let vecRows: Array<FtsRow & { distance: number }> = [];
     let bm25Only = !this.vecStatus.available;
+    // A response degraded by a failed or timed-out embed or rerank is answered
+    // but never cached: the next identical query retries the full ranking
+    // instead of serving the fallback until the next write.
+    let degraded = false;
+    // A partial answer (rerank skipped) keeps its rows and its bm25Only flag,
+    // but is not cached as full quality either. The pre-filtered KNN is exact,
+    // so the vector branch never makes an answer partial.
+    let partial = false;
     if (!bm25Only) {
       try {
-        vecRows = await this.vecSearch(trimmed, limit * 4, workspaceRoot);
+        const remaining = remainingMs(deadlineMs);
+        if (remaining <= 250) throw new BudgetExceededError('vector search', remaining);
+        const vector = this.vecSearch(trimmed, Math.min(100, limit * 2), partition, deadlineMs);
+        vecRows = await withinBudget(vector, remaining - 200, 'vector search');
       } catch (err) {
         this.logger.warn(
           '[memory-curator] vec search failed; falling back to BM25',
@@ -301,46 +441,25 @@ export class MemorySearchService implements IMemoryReader {
           },
         );
         bm25Only = true;
+        degraded = true;
       }
     }
     const tokenCount = trimmed.split(/\s+/).filter((t) => t.length > 0).length;
     const bm25Weight = tokenCount < 4 ? 0.6 : 0.3;
     const weights = { bm25: bm25Weight, vec: 1 - bm25Weight };
     let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, { k: 25, weights });
-    if (fused.length >= 5) {
-      const workerClient = this.workerClient;
-      if (workerClient !== null) {
-        try {
-          const MAX_CANDIDATE_CHARS = 512;
-          const rerankInput = fused.slice(0, limit * 4).map((e) => ({
-            id: String(e.row.rowid),
-            text:
-              e.row.text.length > MAX_CANDIDATE_CHARS
-                ? e.row.text.slice(0, MAX_CANDIDATE_CHARS)
-                : e.row.text,
-          }));
-          const ranked = await workerClient.rerank(trimmed, rerankInput, limit);
-          const byId = new Map(fused.map((e) => [String(e.row.rowid), e]));
-          const reranked = ranked
-            .map((r) => byId.get(r.id))
-            .filter((e): e is NonNullable<typeof e> => e !== undefined);
-          if (reranked.length > 0) {
-            fused = reranked;
-          }
-        } catch (err: unknown) {
-          this.logger.warn(
-            '[memory-curator] reranker failed; using RRF order',
-            {
-              error: err instanceof Error ? err.message : String(err),
-            },
-          );
-        }
-      }
+    const reranker = this.reranker;
+    if (!degraded && fused.length >= 5 && reranker !== null) {
+      const reranked = await rerankFused(reranker, trimmed, fused, limit, deadlineMs, this.logger);
+      fused = reranked.fused;
+      if (reranked.outcome === 'partial') partial = true;
+      if (reranked.outcome === 'failed') degraded = true;
     }
 
+    fused = fused.slice(0, limit);
     const hits: MemorySearchHit[] = [];
     for (const entry of fused) {
-      const memory = this.lookupMemory(entry.row.memory_id);
+      const memory = this.lookupMemory(entry.row.memory_id, partition);
       if (!memory) continue;
       hits.push({
         memory,
@@ -356,52 +475,64 @@ export class MemorySearchService implements IMemoryReader {
         bm25Rank: entry.bm25Rank,
         vecRank: entry.vecRank,
       });
-
-      this.store.recordHit(memory.id);
     }
 
     const response: MemorySearchResponse = { hits, bm25Only };
-    this.cache.set(cacheKey, response);
+    if (!degraded && !partial) this.cache.set(cacheKey, response);
     return response;
   }
 
   /**
-   * Returns the concrete EmbedderWorkerClient when the injected embedder is
-   * one, or null in environments (VS Code extension, unit tests) where a
-   * non-worker embedder is used. Keeps IEmbedder narrow — rerank/warmup are
-   * EmbedderWorkerClient-specific capabilities.
+   * Returns the injected embedder when it can rerank: the concrete
+   * EmbedderWorkerClient in the host, or the search utility process bridge
+   * when its host embedder can. Null in environments (VS Code extension, unit
+   * tests) where a non-worker embedder is used. Keeps IEmbedder narrow.
    */
-  private get workerClient(): EmbedderWorkerClient | null {
-    return this.embedder instanceof EmbedderWorkerClient ? this.embedder : null;
+  private get reranker(): EmbedderWorkerClient | HostBridgeEmbedder | null {
+    if (this.embedder instanceof EmbedderWorkerClient) return this.embedder;
+    if (this.embedder instanceof HostBridgeEmbedder && this.embedder.canRerank) {
+      return this.embedder;
+    }
+    return null;
   }
 
   private bm25Search(
     query: string,
     limit: number,
-    workspaceRoot?: string,
+    partition: MemoryPartition,
   ): FtsRow[] {
-    const workspaceJoin = workspaceRoot
-      ? 'JOIN memories m ON m.id = mc.memory_id'
-      : '';
-    const workspaceFilter = workspaceRoot ? 'AND m.workspace_root IS ?' : '';
+    const scope = searchScopeClause(partition);
+    const fts = FTS_TABLE_BY_PARTITION_KIND[partition.kind];
+    // The join is unconditional: the quarantine predicate lives on `memories`,
+    // and filtering here (before LIMIT) keeps quarantined chunks from taking
+    // BM25 slots that active matches would otherwise fill.
     const sql = `
       SELECT mc.rowid AS rowid, mc.id AS chunk_id, mc.memory_id AS memory_id,
              mc.ord AS ord, mc.text AS text, mc.token_count AS token_count,
              mc.created_at AS created_at
-      FROM memory_chunks_fts fts
+      FROM ${fts} fts
       JOIN memory_chunks mc ON mc.rowid = fts.rowid
-      ${workspaceJoin}
-      WHERE memory_chunks_fts MATCH ?
-      ${workspaceFilter}
-      ORDER BY bm25(memory_chunks_fts) ASC
+      JOIN memories m ON m.id = mc.memory_id
+      WHERE ${fts} MATCH ?
+      AND ${ACTIVE_MEMORY}
+      ${scope.sql}
+      ORDER BY bm25(${fts}) ASC
       LIMIT ?
     `;
-    const params: unknown[] = [escapeFtsQuery(query)];
-    if (workspaceRoot) params.push(workspaceRoot);
-    params.push(limit);
+    const plan = buildFtsQueryPlan(query);
+    const run = (match: string): FtsRow[] => {
+      const params: unknown[] = [match, ...scope.params, limit];
+      const startedAt = performance.now();
+      const rows = this.connection.db.prepare(sql).all(...params) as FtsRow[];
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      if (elapsedMs > 200) this.logger.warn('[memory-curator] slow query', { statement: 'memory_chunks_fts.bm25', elapsedMs });
+      return rows;
+    };
     try {
-      return this.connection.db.prepare(sql).all(...params) as FtsRow[];
+      return executeFtsQueryPlan(plan, limit, run, (row) => row.rowid);
     } catch (err) {
+      // degradation-audit: reported - logged at warn here; the search gets no
+      // BM25 hits and fuses the vector results alone.
       this.logger.warn('[memory-curator] BM25 search failed', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -412,32 +543,43 @@ export class MemorySearchService implements IMemoryReader {
   private async vecSearch(
     query: string,
     limit: number,
-    workspaceRoot?: string,
+    partition: MemoryPartition,
+    deadlineMs: number | undefined,
   ): Promise<Array<FtsRow & { distance: number }>> {
     return this.tracer.startSpan(
       'memory.vecSearch',
       { op: 'db.query.vector', topK: limit },
-      () => this.vecSearchInner(query, limit, workspaceRoot),
+      () => this.vecSearchInner(query, limit, partition, deadlineMs),
     );
   }
 
+  /**
+   * The KNN runs over the partition's eligible chunks only (F1), so rows of
+   * other partitions, workspaces or quarantined memories never take a slot.
+   */
   private async vecSearchInner(
     query: string,
     limit: number,
-    workspaceRoot?: string,
+    partition: MemoryPartition,
+    deadlineMs: number | undefined,
   ): Promise<Array<FtsRow & { distance: number }>> {
-    const [vec] = await this.embedder.embed([query]);
-    if (!vec || vec.length !== this.embedder.dim) return [];
+    const [vec] = await (this.embedder instanceof HostBridgeEmbedder
+      ? this.embedder.embed([query], deadlineMs)
+      : this.embedder.embed([query]));
+    if (!vec || vec.length !== this.embedder.dim) throw new Error('embedder returned missing or wrong-size vector');
+    // The caller stopped waiting: skip the synchronous KNN it no longer needs
+    // (one already running cannot be interrupted).
+    if (remainingMs(deadlineMs) <= 0) throw new BudgetExceededError('vector search', 0);
     const buf = Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
-    const distRows = this.connection.db
-      .prepare(
-        `SELECT rowid AS rowid, distance AS distance FROM memory_chunks_vec
-         WHERE embedding MATCH ? ORDER BY distance ASC LIMIT ?`,
-      )
-      .all(buf, limit) as VecRow[];
+    const startedAt = performance.now();
+    const scope = searchScopeClause(partition);
+    const distRows = prefilteredVectorCandidates(
+      this.connection, buf, limit, eligibleChunkRowidsSql(partition, 'search'),
+    );
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    if (elapsedMs > 200) this.logger.warn('[memory-curator] slow query', { statement: 'memory_chunks_vec.knn', elapsedMs });
     if (distRows.length === 0) return [];
     const placeholders = distRows.map(() => '?').join(',');
-    const workspaceFilter = workspaceRoot ? 'AND m.workspace_root IS ?' : '';
     const sql = `
       SELECT mc.rowid AS rowid, mc.id AS chunk_id, mc.memory_id AS memory_id,
              mc.ord AS ord, mc.text AS text, mc.token_count AS token_count,
@@ -445,11 +587,11 @@ export class MemorySearchService implements IMemoryReader {
       FROM memory_chunks mc
       JOIN memories m ON m.id = mc.memory_id
       WHERE mc.rowid IN (${placeholders})
-      ${workspaceFilter}
+      AND ${ACTIVE_MEMORY}
+      ${scope.sql}
     `;
     const rowids = distRows.map((r) => r.rowid);
-    const params: unknown[] = [...rowids];
-    if (workspaceRoot) params.push(workspaceRoot);
+    const params: unknown[] = [...rowids, ...scope.params];
     const chunkRows = this.connection.db
       .prepare(sql)
       .all(...params) as FtsRow[];
@@ -523,8 +665,8 @@ export class MemorySearchService implements IMemoryReader {
       .slice(0, limit);
   }
 
-  private lookupMemory(id: string) {
-    return this.store.getById(memoryId(id));
+  private lookupMemory(id: string, partition: MemoryPartition) {
+    return this.store.getById(memoryId(id), partition);
   }
 
   /**
@@ -535,36 +677,55 @@ export class MemorySearchService implements IMemoryReader {
    */
   async searchIndex(
     filter: MemSearchIndexFilter,
+    partition?: MemoryPartition,
+    principal: CacheKeyPrincipal = ORDINARY_PRINCIPAL,
+  ): Promise<MemSearchIndexResponse> {
+    // `partition` (bot access only) replaces `filter.workspaceRoot`; absent,
+    // the listing is the ordinary unowned one (`''` and omitted = every root).
+    const scope = partition ?? ordinaryPartition(filter.workspaceRoot);
+    const cacheKey = this.makeIndexCacheKey(principal, scope, filter);
+    return this.indexFlight.run(cacheKey, () =>
+      this.searchIndexTracked(filter, scope, cacheKey),
+    );
+  }
+
+  private async searchIndexTracked(
+    filter: MemSearchIndexFilter,
+    partition: MemoryPartition,
+    cacheKey: string,
   ): Promise<MemSearchIndexResponse> {
     return this.tracer.startSpan(
       'memory.searchIndex',
       { op: 'db.query', topK: filter.topK ?? 20 },
-      () => this.searchIndexInner(filter),
+      () => this.searchIndexInner(filter, partition, cacheKey),
     );
   }
 
   private async searchIndexInner(
     filter: MemSearchIndexFilter,
+    partition: MemoryPartition,
+    cacheKey: string,
   ): Promise<MemSearchIndexResponse> {
     const trimmedQuery = (filter.query ?? '').trim();
-    const cacheKey = this.makeIndexCacheKey(filter);
     const cached = this.indexCache.get(cacheKey);
     if (cached) return cached;
 
     const limit = Math.max(1, Math.min(100, filter.topK ?? 20));
-    const workspaceRoot = filter.workspaceRoot;
     const vecLoaded = this.connection.vecExtensionLoaded;
 
     let response: MemSearchIndexResponse;
+    // Not cached when the vector branch failed (partial rows are kept; see
+    // searchRichInner).
+    let degraded = false;
 
     if (trimmedQuery.length === 0) {
-      const rows = this.listIndexRowsByFilter(filter, limit);
+      const rows = this.listIndexRowsByFilter(filter, partition, limit);
       response = { rows, bm25Only: true };
     } else {
       const bm25Rows = this.bm25SearchByMemory(
         trimmedQuery,
         limit * 4,
-        workspaceRoot,
+        partition,
       );
       let vecRows: Array<{
         rowid: number;
@@ -576,8 +737,8 @@ export class MemorySearchService implements IMemoryReader {
         try {
           vecRows = await this.vecSearchByMemory(
             trimmedQuery,
-            limit * 4,
-            workspaceRoot,
+            Math.min(100, limit * 2),
+            partition,
           );
         } catch (err) {
           this.logger.warn(
@@ -585,11 +746,12 @@ export class MemorySearchService implements IMemoryReader {
             { error: err instanceof Error ? err.message : String(err) },
           );
           bm25Only = true;
+          degraded = true;
         }
       }
       const fused = this.rrfFuseByMemory(bm25Rows, vecRows, limit * 4);
       const ids = fused.map((e) => e.memoryId);
-      const memoryRows = this.fetchCompactRowsByIds(ids, filter);
+      const memoryRows = this.fetchCompactRowsByIds(ids, filter, partition);
       const byId = new Map(memoryRows.map((r) => [r.id, r]));
       const ranked: MemoryIndexRowOut[] = [];
       for (const entry of fused) {
@@ -610,30 +772,50 @@ export class MemorySearchService implements IMemoryReader {
       response = { rows: ranked, bm25Only };
     }
 
-    this.indexCache.set(cacheKey, response);
+    if (!degraded) this.indexCache.set(cacheKey, response);
     return response;
   }
 
   /**
    * Timeline: `[...before.reverse(), anchor, ...after]` with
    * `anchorIndex = before.length`. Workspace-top → empty before;
-   * workspace-bottom → empty after; anchor missing → empty rows.
+   * workspace-bottom → empty after; anchor missing or quarantined → empty
+   * rows. Quarantined neighbours are skipped.
    */
-  timeline(req: MemTimelineRequest): MemTimelineResponse {
+  timeline(
+    req: MemTimelineRequest,
+    partition?: MemoryPartition,
+  ): MemTimelineResponse {
     const beforeLimit = Math.max(0, Math.min(50, req.before ?? 5));
     const afterLimit = Math.max(0, Math.min(50, req.after ?? 5));
     const db = this.connection.db;
 
+    // `partition` (bot access only) bounds both the anchor and its
+    // neighbours; absent, the anchor is any unowned memory and the
+    // neighbours share the request root (or the anchor's root).
+    const anchorScope = partitionPredicate(
+      partition ?? ordinaryPartition(undefined),
+      'id',
+      '',
+    );
     const anchorRow = db
       .prepare(
         `SELECT id, workspace_root, subject, type, concepts_json, files_json, created_at
-         FROM memories WHERE id = ?`,
+         FROM memories WHERE id = ? AND ${anchorScope.sql}
+         AND ${ACTIVE_MEMORY_UNALIASED}`,
       )
-      .get(req.anchorId) as MemoryRowCompact | undefined;
+      .get(req.anchorId, ...anchorScope.params) as
+      | MemoryRowCompact
+      | undefined;
     if (!anchorRow) return { rows: [], anchorIndex: 0 };
 
-    const workspaceRoot = req.workspaceRoot ?? anchorRow.workspace_root;
-    const wsFilter = 'workspace_root IS ?';
+    const neighbourScope = partitionPredicate(
+      partition ??
+        ordinaryPartition(req.workspaceRoot ?? anchorRow.workspace_root),
+      'exact',
+      '',
+    );
+    const wsFilter = `${neighbourScope.sql} AND ${ACTIVE_MEMORY_UNALIASED}`;
 
     const beforeRows = db
       .prepare(
@@ -642,7 +824,7 @@ export class MemorySearchService implements IMemoryReader {
          ORDER BY created_at DESC LIMIT ?`,
       )
       .all(
-        workspaceRoot,
+        ...neighbourScope.params,
         anchorRow.created_at,
         beforeLimit,
       ) as MemoryRowCompact[];
@@ -654,7 +836,7 @@ export class MemorySearchService implements IMemoryReader {
          ORDER BY created_at ASC LIMIT ?`,
       )
       .all(
-        workspaceRoot,
+        ...neighbourScope.params,
         anchorRow.created_at,
         afterLimit,
       ) as MemoryRowCompact[];
@@ -671,22 +853,33 @@ export class MemorySearchService implements IMemoryReader {
   /**
    * Fetch full 5-field summaries for the requested ids plus the read-only
    * observation queue rows grouped by session. Does NOT mark observation
-   * rows processed.
+   * rows processed. Quarantined ids are omitted.
    */
-  getObservations(req: MemGetObservationsRequest): MemGetObservationsResponse {
+  getObservations(
+    req: MemGetObservationsRequest,
+    partition?: MemoryPartition,
+    queueScope: QueueScope = ORDINARY_QUEUE_SCOPE,
+  ): MemGetObservationsResponse {
     const ids = req.ids.slice(0, 200);
     if (ids.length === 0) return { memories: [], observationsBySession: {} };
 
     const placeholders = ids.map(() => '?').join(',');
+    const scope = partitionPredicate(
+      partition ?? ordinaryPartition(undefined),
+      'id',
+      '',
+    );
     const db = this.connection.db;
     const rows = db
       .prepare(
         `SELECT id, session_id, workspace_root, subject, content, type,
                 request, investigated, learned, completed, next_steps,
                 concepts_json, files_json, created_at
-         FROM memories WHERE id IN (${placeholders})`,
+         FROM memories WHERE id IN (${placeholders})
+         AND ${scope.sql}
+         AND ${ACTIVE_MEMORY_UNALIASED}`,
       )
-      .all(...ids) as MemoryRowFull[];
+      .all(...ids, ...scope.params) as MemoryRowFull[];
 
     const memories: MemMemoryFullOut[] = rows.map((r) => ({
       id: r.id,
@@ -717,6 +910,7 @@ export class MemorySearchService implements IMemoryReader {
         const queueRows = this.observationQueue.peekForSession(
           r.session_id,
           50,
+          queueScope,
         );
         observationsBySession[r.session_id] = queueRows.map((q) => ({
           id: q.id,
@@ -747,17 +941,19 @@ export class MemorySearchService implements IMemoryReader {
     };
   }
 
-  private buildFilterClause(filter: MemSearchIndexFilter): {
+  private buildFilterClause(
+    filter: MemSearchIndexFilter,
+    partition: MemoryPartition,
+  ): {
     clause: string;
     params: unknown[];
   } {
-    const where: string[] = [];
-    const params: unknown[] = [];
-
-    if (filter.workspaceRoot !== undefined) {
-      where.push('m.workspace_root IS ?');
-      params.push(filter.workspaceRoot);
-    }
+    // Always present, so both the pure-filter listing and the final fetch of
+    // ranked ids exclude quarantined memories and other partitions. The
+    // partition replaces `filter.workspaceRoot` (searchIndex derives it).
+    const scope = partitionPredicate(partition, 'search', 'm');
+    const where: string[] = [ACTIVE_MEMORY, scope.sql];
+    const params: unknown[] = [...scope.params];
 
     if (filter.type && filter.type.length > 0) {
       const validTypes = filter.type.filter((t) => MEMORY_TYPES.includes(t));
@@ -797,29 +993,29 @@ export class MemorySearchService implements IMemoryReader {
       params.push(filter.dateRange.toMs);
     }
 
-    return {
-      clause: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '',
-      params,
-    };
+    return { clause: `WHERE ${where.join(' AND ')}`, params };
   }
 
   private listIndexRowsByFilter(
     filter: MemSearchIndexFilter,
+    partition: MemoryPartition,
     limit: number,
   ): readonly MemoryIndexRowOut[] {
-    const { clause, params } = this.buildFilterClause(filter);
+    const { clause, params } = this.buildFilterClause(filter, partition);
     const sql = `SELECT m.id, m.workspace_root, m.subject, m.type,
                         m.concepts_json, m.files_json, m.created_at
                  FROM memories m
                  ${clause}
-                 ORDER BY m.salience DESC, m.last_used_at DESC
+                 ${salienceRankOrderBy('?')}
                  LIMIT ?`;
     try {
       const rows = this.connection.db
         .prepare(sql)
-        .all(...params, limit) as MemoryRowCompact[];
+        .all(...params, Date.now(), limit) as MemoryRowCompact[];
       return rows.map((r) => this.compactRowToOut(r, 0));
     } catch (err) {
+      // degradation-audit: reported - logged at warn here; mem:searchIndex
+      // returns an empty result list.
       this.logger.warn('[memory-curator] mem:searchIndex pure-filter failed', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -830,21 +1026,23 @@ export class MemorySearchService implements IMemoryReader {
   private fetchCompactRowsByIds(
     ids: readonly string[],
     filter: MemSearchIndexFilter,
+    partition: MemoryPartition,
   ): readonly MemoryRowCompact[] {
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => '?').join(',');
-    const { clause, params } = this.buildFilterClause(filter);
-    const idClause = clause === '' ? 'WHERE m.id IN' : 'AND m.id IN';
+    const { clause, params } = this.buildFilterClause(filter, partition);
     const sql = `SELECT m.id, m.workspace_root, m.subject, m.type,
                         m.concepts_json, m.files_json, m.created_at
                  FROM memories m
                  ${clause}
-                 ${idClause} (${placeholders})`;
+                 AND m.id IN (${placeholders})`;
     try {
       return this.connection.db
         .prepare(sql)
         .all(...params, ...ids) as MemoryRowCompact[];
     } catch (err) {
+      // degradation-audit: reported - logged at warn here; the ranked ids get
+      // no rows, so mem:searchIndex returns no hits for them.
       this.logger.warn('[memory-curator] mem:searchIndex fetch failed', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -855,32 +1053,54 @@ export class MemorySearchService implements IMemoryReader {
   private bm25SearchByMemory(
     query: string,
     limit: number,
-    workspaceRoot?: string,
+    partition: MemoryPartition,
   ): Array<{ memory_id: string; rank: number }> {
-    const wsJoin = workspaceRoot
-      ? 'JOIN memories m ON m.id = mc.memory_id'
-      : '';
-    const wsFilter = workspaceRoot ? 'AND m.workspace_root IS ?' : '';
+    // Quarantined memories are filtered here, before LIMIT, so they cannot
+    // take BM25 slots and starve active matches out of the final fetch.
+    //
+    // bm25() is an FTS5 auxiliary function: it is only valid while the FTS
+    // cursor is positioned on the matched row. Wrapped directly in MIN() under
+    // GROUP BY, SQLite evaluates it from the group-by sorter and raises
+    // "unable to use function bm25 in the requested context" on any match.
+    // The MATERIALIZED CTE scores each chunk during the FTS scan (it is never
+    // flattened into the aggregate) and the outer query groups the scores.
+    // The partition filter also runs here, before LIMIT, so rows of other
+    // partitions never take a slot; the FTS table is the partition's own.
+    const scope = searchScopeClause(partition);
+    const fts = FTS_TABLE_BY_PARTITION_KIND[partition.kind];
     const sql = `
-      SELECT mc.memory_id AS memory_id, MIN(bm25(memory_chunks_fts)) AS rank
-      FROM memory_chunks_fts fts
-      JOIN memory_chunks mc ON mc.rowid = fts.rowid
-      ${wsJoin}
-      WHERE memory_chunks_fts MATCH ?
-      ${wsFilter}
-      GROUP BY mc.memory_id
+      WITH chunk_hits AS MATERIALIZED (
+        SELECT mc.memory_id AS memory_id, bm25(${fts}) AS score
+        FROM ${fts} fts
+        JOIN memory_chunks mc ON mc.rowid = fts.rowid
+        JOIN memories m ON m.id = mc.memory_id
+        WHERE ${fts} MATCH ?
+        AND ${ACTIVE_MEMORY}
+        ${scope.sql}
+      )
+      SELECT memory_id, MIN(score) AS rank
+      FROM chunk_hits
+      GROUP BY memory_id
       ORDER BY rank ASC
       LIMIT ?
     `;
-    const params: unknown[] = [escapeFtsQuery(query)];
-    if (workspaceRoot) params.push(workspaceRoot);
-    params.push(limit);
-    try {
-      return this.connection.db.prepare(sql).all(...params) as Array<{
+    const plan = buildFtsQueryPlan(query);
+    const run = (match: string): Array<{ memory_id: string; rank: number }> => {
+      const params: unknown[] = [match, ...scope.params, limit];
+      const startedAt = performance.now();
+      const rows = this.connection.db.prepare(sql).all(...params) as Array<{
         memory_id: string;
         rank: number;
       }>;
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      if (elapsedMs > 200) this.logger.warn('[memory-curator] slow query', { statement: 'memory_chunks_fts.byMemory', elapsedMs });
+      return rows;
+    };
+    try {
+      return executeFtsQueryPlan(plan, limit, run, (row) => row.memory_id);
     } catch (err) {
+      // degradation-audit: reported - logged at warn here; mem:searchIndex
+      // gets no BM25 hits and fuses the vector results alone.
       this.logger.warn('[memory-curator] mem:searchIndex bm25 failed', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -891,32 +1111,33 @@ export class MemorySearchService implements IMemoryReader {
   private async vecSearchByMemory(
     query: string,
     limit: number,
-    workspaceRoot?: string,
+    partition: MemoryPartition,
   ): Promise<Array<{ rowid: number; memory_id: string; distance: number }>> {
     const [vec] = await this.embedder.embed([query]);
-    if (!vec || vec.length !== this.embedder.dim) return [];
+    if (!vec || vec.length !== this.embedder.dim) throw new Error('embedder returned missing or wrong-size vector');
     const buf = Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
-    const distRows = this.connection.db
-      .prepare(
-        `SELECT rowid AS rowid, distance AS distance FROM memory_chunks_vec
-         WHERE embedding MATCH ? ORDER BY distance ASC LIMIT ?`,
-      )
-      .all(buf, limit) as Array<{ rowid: number; distance: number }>;
+    const startedAt = performance.now();
+    // The KNN runs over the partition's eligible chunks only (F1).
+    const distRows = prefilteredVectorCandidates(
+      this.connection, buf, limit, eligibleChunkRowidsSql(partition, 'search'),
+    );
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    if (elapsedMs > 200) this.logger.warn('[memory-curator] slow query', { statement: 'memory_chunks_vec.byMemory', elapsedMs });
     if (distRows.length === 0) return [];
     const placeholders = distRows.map(() => '?').join(',');
-    const wsJoin = workspaceRoot
-      ? 'JOIN memories m ON m.id = mc.memory_id'
-      : '';
-    const wsFilter = workspaceRoot ? 'AND m.workspace_root IS ?' : '';
+    const scope = searchScopeClause(partition);
     const sql = `
       SELECT mc.rowid AS rowid, mc.memory_id AS memory_id
       FROM memory_chunks mc
-      ${wsJoin}
+      JOIN memories m ON m.id = mc.memory_id
       WHERE mc.rowid IN (${placeholders})
-      ${wsFilter}
+      AND ${ACTIVE_MEMORY}
+      ${scope.sql}
     `;
-    const params: unknown[] = distRows.map((r) => r.rowid);
-    if (workspaceRoot) params.push(workspaceRoot);
+    const params: unknown[] = [
+      ...distRows.map((r) => r.rowid),
+      ...scope.params,
+    ];
     const chunkRows = this.connection.db.prepare(sql).all(...params) as Array<{
       rowid: number;
       memory_id: string;

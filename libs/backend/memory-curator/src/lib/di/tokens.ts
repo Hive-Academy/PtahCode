@@ -11,12 +11,9 @@ export const MEMORY_TOKENS = {
   MEMORY_CURATOR: Symbol.for('PtahMemoryCurator'),
   /** MemorySearchService — hybrid BM25 + vector search with RRF fusion. */
   MEMORY_SEARCH: Symbol.for('PtahMemorySearch'),
+  SQLITE_SEARCH_WORKER: Symbol.for('PtahSqliteSearchWorker'),
   /** MemoryStore — typed CRUD over `memories` and `memory_chunks` tables. */
   MEMORY_STORE: Symbol.for('PtahMemoryStore'),
-  /** SalienceScorer — pure scoring function used by curator + decay. */
-  MEMORY_SALIENCE_SCORER: Symbol.for('PtahMemorySalienceScorer'),
-  /** MemoryDecayJob — periodic tier transition + salience recompute. */
-  MEMORY_DECAY_JOB: Symbol.for('PtahMemoryDecayJob'),
   /** ICuratorLLM — small/fast LLM wrapper for extract/resolve prompts. */
   CURATOR_LLM: Symbol.for('PtahCuratorLlm'),
   /** IndexingControlService — workspace indexing state machine. */
@@ -49,6 +46,27 @@ export const MEMORY_TOKENS = {
   ),
   /** Optional idle-teardown override (ms) for the embedder worker — mainly a test seam. */
   EMBEDDER_WORKER_IDLE_MS: Symbol.for('PtahEmbedderWorkerIdleMs'),
+  /** ObservationRetentionStore — retention SQL over the queue, quarantine ledger and run record. */
+  OBSERVATION_RETENTION_STORE: Symbol.for('PtahObservationRetentionStore'),
+  /** MemoryRetentionService — gated, budgeted queue purge + stuck quarantine + page reclaim. */
+  MEMORY_RETENTION_SERVICE: Symbol.for('PtahMemoryRetentionService'),
+  /** MemoryLifecycleStore — bounded archive and delete SQL batches. */
+  MEMORY_LIFECYCLE_STORE: Symbol.for('PtahMemoryLifecycleStore'),
+  /** MemoryLifecycleService — age and cap policy inside a retention budget. */
+  MEMORY_LIFECYCLE_SERVICE: Symbol.for('PtahMemoryLifecycleService'),
+  /**
+   * MemoryRetentionLimits (useValue) — the run budgets `MemoryRetentionService`
+   * enforces. Registered with `MEMORY_RETENTION_LIMITS`; a spec constructs the
+   * service with a smaller copy.
+   */
+  MEMORY_RETENTION_LIMITS: Symbol.for('PtahMemoryRetentionLimits'),
+  /**
+   * MemoryOwnershipGate (useValue, mutable) — `{ registrationComplete }`.
+   * `registerMemoryCuratorServices` binds it incomplete as its first statement
+   * and completes it as its last, so a host whose registration threw part-way
+   * refuses bot memory (`MemoryOwnerLiveness.assertAvailable`).
+   */
+  MEMORY_OWNERSHIP_GATE: Symbol.for('PtahMemoryOwnershipGate'),
 } as const;
 
 export type MemoryDIToken = keyof typeof MEMORY_TOKENS;

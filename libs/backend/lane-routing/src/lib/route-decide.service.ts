@@ -1,0 +1,942 @@
+/**
+ * Route-decide pipeline (part A §6, Batch 21).
+ *
+ * Gather, constrain, score, spread, then at most two decision-model
+ * requests. A live System One 404/405 is handed to
+ * `recheckAfterLiveNotFound`. This service never calls `markUnsupported`
+ * (decision #46, R3-2).
+ */
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import {
+  GateResultSchema,
+  PreflightResultSchema,
+  type GateResult,
+  type PreflightResult,
+  type RouteDecideResult,
+} from './contracts/route-decide-result.schema';
+import {
+  PHASE_KINDS,
+  RouteDecideArgsSchema,
+  type RouteDecideArgs,
+} from './contracts/route-decide-args.schema';
+import {
+  DECISION_MODEL_TIMEOUT_MIN_MS,
+  LANE_DEFAULT_MODEL,
+  isRetiredRole,
+  loggableErrorName,
+  type LoggableErrorName,
+  type RouteSpawnFacts,
+} from '@ptah-extension/shared';
+import type { LaneCatalogRefresher, LaneCatalogSnapshotReader } from './catalog/lane-catalog.types';
+import type { DecisionModelConfig } from './decision-model/decision-model.config';
+import { DecisionCaller, type DecisionCallerDependencies } from './decision-model/decision-caller';
+import type { StructuredDecisionCompleter } from './decision-model/structured-decision.port';
+import type { SystemOneClientOptions } from './decision-model/system-one.client';
+import type { LaneModelListing } from './lane-model-listing.port';
+import type { LaneRoutingLogger } from './lane-routing-logger';
+import type { OutcomeFigureLookup } from './matrix/outcome-figures';
+import type { RouteCandidateSource } from './route-candidate-source.port';
+import { REMINDER_PHASES, type RankForSpawnInput, type RankForSpawnResult, type RankReminderInput, type RouteRef } from './route-spawn.types';
+import type { PhaseDefinitionReader } from './phase-definition-reader.port';
+import type { RotationPick } from './ranking/rotation.store';
+import { assembleGateResult } from './pipeline/assemble-gate';
+import {
+  emptyTally,
+  noteUsage,
+  preflightQuestions,
+  readPreflight,
+  usageOf,
+} from './pipeline/preflight-answer';
+import {
+  gatherRouteCall,
+  type GatheredCall,
+  type RouteMatrix,
+  type RouteRotation,
+} from './pipeline/gather';
+import {
+  cappedPrimaries,
+  runFixedRequest,
+  runLaneRequest,
+  type ModelDispatch,
+  type ModelRequestOutcome,
+  type SystemOneCaller,
+} from './pipeline/model-refine';
+import {
+  dispatchMode,
+  earlierAuthorsOf,
+  effectiveTotal,
+  isReviewPhase,
+  laneQuestion,
+  planRoutePhases,
+  storePass,
+  type DispatchMode,
+  type GateArgs,
+  type OpenedCaller,
+  type PassContext,
+  type PhasePlan,
+  type PhaseResolution,
+} from './pipeline/phase-plan';
+import { isSendable } from './pipeline/phase-resolve';
+import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
+import { scoreCandidate } from './pipeline/phase-score';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
+import { emptyOutcome } from './pipeline/model-call';
+import {
+  capRouteDeadline,
+  createRouteDeadline,
+  withinBudget,
+  type RouteDeadline,
+} from './pipeline/route-deadline';
+import type { RoutingCandidate } from './ranking/candidate.types';
+import {
+  emptyRotationState,
+  optionRotationKey,
+  rotationKey,
+  withPick,
+  type RotationState,
+} from './ranking/rotation.store';
+import { overallConfidence } from './reasons/confidence';
+import { compilePreflightReasons } from './reasons/compile-reasons';
+import { gateSummary, preflightSummary, type DecisionSummaryFacts } from './reasons/decision-summary';
+import { RouteRecordRegistry, type RoutePhaseContext, type RouteRecordReader } from './route/route-record.registry';
+import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
+import type { RoutingRulesSetting } from './scope/routing-rules-setting';
+import {
+  DECISION_QUESTIONS_PER_CALL,
+  DECISION_REQUEST_TIMEOUT_MS,
+  MODEL_LISTING_BUDGET_MS,
+  MIN_OPTIONS_PER_PHASE,
+  QUESTIONS_PER_REQUEST,
+  REQUEST_SIZE_LIMIT_BYTES,
+  ROUTE_DEADLINE_MS,
+  ROUTE_RETURN_RESERVE_MS,
+} from './routing-constants';
+
+export interface RouteDecideSeams {
+  readonly now?: () => number;
+  readonly monotonicNow?: () => number;
+  readonly maxRequestBytes?: number;
+  readonly listingBudgetMs?: number;
+  /** Receives the options the default client would use, including the timeout. */
+  readonly systemOne?: (options: SystemOneClientOptions) => SystemOneCaller;
+}
+
+export interface RouteDecideDependencies extends Pick<DecisionCallerDependencies, 'guard'> {
+  readonly routingRulesSetting?: Pick<RoutingRulesSetting, 'read'>;
+  readonly rotationSetting?: { isEnabled(): boolean };
+  readonly performanceRouting?: { isEnabled(): boolean };
+  readonly catalog?: Pick<LaneCatalogSnapshotReader, 'get'> & LaneCatalogRefresher;
+  readonly newRouteId?: () => string;
+  readonly config: DecisionModelConfig;
+  readonly readPrefillTokensPerSecond?: () => unknown;
+  readonly matrix: RouteMatrix;
+  readonly rotation: RouteRotation;
+  readonly logger: LaneRoutingLogger;
+  readonly listing?: LaneModelListing;
+  readonly structured?: StructuredDecisionCompleter;
+  readonly reuse?: PreflightReuseCache;
+  readonly phaseDefinitionReader?: PhaseDefinitionReader;
+  readonly seams?: RouteDecideSeams;
+}
+
+const ROTATION_SAVE_TIMEOUT_MS = 1000;
+
+type PreflightArgs = Extract<RouteDecideArgs, { stage: 'pre-flight' }>;
+
+/**
+ * Plain class. The register function builds it with `useFactory` because
+ * the listing and structured ports are optional and the seams are not
+ * constructor tokens.
+ */
+export interface RotationStateReader {
+  getLastPicks(): { readonly entries: readonly RotationPick[]; readonly reason: string | null };
+}
+
+const EarlierAuthorsSchema = z.array(z.object({
+  phaseId: z.string().regex(/\S/),
+  kind: z.enum(PHASE_KINDS),
+  family: z.string().regex(/\S/),
+})).optional();
+const RequestModelSchema = z.string().regex(/\S/).max(200).optional();
+
+type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
+
+export class RouteDecideService implements RotationStateReader, RouteRecordReader {
+  private rotationWrites = Promise.resolve();
+  private readonly decisionCaller: DecisionCaller;
+  private readonly routeRecords = new RouteRecordRegistry();
+
+  constructor(private readonly deps: RouteDecideDependencies) {
+    this.decisionCaller = new DecisionCaller(deps);
+  }
+
+  getLastPicks(): { readonly entries: readonly RotationPick[]; readonly reason: string | null } {
+    const loaded = this.deps.rotation.load();
+    return { entries: loaded.state.entries, reason: loaded.reason };
+  }
+
+  spawnFacts(routeId: string, phaseId: string): RouteSpawnFacts | null {
+    return this.routeRecords.spawnFacts(routeId, phaseId);
+  }
+
+  spawnContext(routeId: string, phaseId: string): RoutePhaseContext | null {
+    return this.routeRecords.spawnContext(routeId, phaseId);
+  }
+
+  async decide(
+    args: unknown,
+    source: RouteCandidateSource,
+    context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
+  ): Promise<RouteDecideResult> {
+    const started = this.nowMs;
+    const monotonicNow = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const enteredAt = monotonicNow();
+    let stage: 'pre-flight' | 'gate-0.1' | 'unknown' = 'unknown';
+    try {
+      const parsed = RouteDecideArgsSchema.safeParse(args);
+      if (!parsed.success) {
+        throw schemaError('invalid route decide args', parsed.error);
+      }
+      stage = parsed.data.stage;
+      const suppliedDeadline = context?.deadlineAtMs;
+      const deadline = createRouteDeadline(
+        suppliedDeadline !== undefined && Number.isFinite(suppliedDeadline)
+          ? suppliedDeadline
+          : enteredAt + ROUTE_DEADLINE_MS[stage],
+        monotonicNow,
+      );
+      const ioDeadline = createRouteDeadline(
+        deadline.deadlineAtMs - ROUTE_RETURN_RESERVE_MS,
+        monotonicNow,
+      );
+      if (parsed.data.stage === 'pre-flight') {
+        if (context?.sessionKey !== undefined && this.deps.reuse !== undefined) {
+          const fingerprint = JSON.stringify(this.deps.config.getSelection());
+          const cached = this.deps.reuse.get(context.sessionKey, fingerprint);
+          if (cached !== null) {
+            const reused = PreflightResultSchema.safeParse({
+              ...cached,
+              reasons: [...cached.reasons, 'reused host pre-flight result'],
+              usage: {
+                requests: 0,
+                inputTokens: null,
+                outputTokens: null,
+                costUsd: null,
+              },
+            });
+            if (!reused.success) {
+              throw schemaError(
+                'route decide result failed schema',
+                reused.error,
+              );
+            }
+            this.logSummary(() => preflightSummary(reused.data, {
+              durationMs: this.nowMs - started, caller: 'unset', model: null,
+              timeoutMs: null, reused: true, outcomeFigures: 0,
+            }));
+            return reused.data;
+          }
+        }
+        return await this.decidePreflight(parsed.data, started, ioDeadline);
+      }
+      const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline);
+      gate.commit(context?.sessionKey);
+      return gate.result;
+    } catch (error: unknown) {
+      this.logSummary(() => ({
+        stage, outcome: 'error', name: errorFacts(error).name,
+        durationMs: this.nowMs - started,
+      }));
+      throw error;
+    }
+  }
+
+  clearRouteRecords(sessionId?: string): void {
+    if (sessionId === undefined) this.routeRecords.clearAll();
+    else this.routeRecords.clearSession(sessionId);
+  }
+
+  clearRoute(routeId: string): void {
+    this.routeRecords.clearRoute(routeId);
+  }
+
+  async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RouteRef | null> {
+    const started = this.nowMs;
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const end = Math.min(now() + ROUTE_DEADLINE_MS['gate-0.1'], input.deadlineAtMs ?? Infinity);
+    const ioEnd = end - ROUTE_RETURN_RESERVE_MS;
+    if (now() >= ioEnd) return null;
+    const parsed = RouteDecideArgsSchema.safeParse({
+      stage: 'gate-0.1', request: input.request.slice(0, 8000), taskType: input.taskType, depth: input.depth,
+      phases: REMINDER_PHASES.map(([id, kind]) => ({ id, kind })),
+    });
+    if (!parsed.success || parsed.data.stage !== 'gate-0.1') return null;
+    try {
+      const { result, plans, routeId, routedEfforts, phaseContexts } = await this.runGate(
+        parsed.data, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
+      );
+      if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
+      const lanes = new Set<string>();
+      const phases = REMINDER_PHASES.map(([phaseId, kind]) => {
+        const plan = plans.get(phaseId);
+        for (const { candidate } of plan?.ranked ?? []) {
+          if (candidate.kind === 'lane' && candidate.limitState !== 'at-limit') lanes.add(candidate.id);
+        }
+        const row = result.roster.find((entry) => entry.phaseId === phaseId);
+        return { phaseId, kind, laneLabel: row?.status === 'chosen' ? row.executor.id : null };
+      });
+      this.routeRecords.store(routeId, result.roster, null, {
+        sessionId: input.sessionId, calibration: input.calibration, routedEfforts, phaseContexts,
+      });
+      return { routeId, phases, lanes: [...lanes] };
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failed roster ranking is logged; the reminder then states that no roster is available.
+      this.logSummary(() => ({ stage: 'gate-0.1', outcome: 'error', name: errorFacts(error).name }));
+      return null;
+    }
+  }
+
+  async rankForSpawn(input: RankForSpawnInput, source: RouteCandidateSource): Promise<RankForSpawnResult> {
+    const started = this.nowMs;
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const deadline = Math.min(now() + ROUTE_DEADLINE_MS['gate-0.1'], input.deadlineAtMs ?? Infinity);
+    const ioDeadline = createRouteDeadline(deadline - ROUTE_RETURN_RESERVE_MS, now);
+    const phaseId = input.phaseId ?? 'spawn';
+    const earlierAuthors = EarlierAuthorsSchema.safeParse(input.earlierAuthors);
+    if (!earlierAuthors.success) throw schemaError('invalid earlier authors for spawn ranking', earlierAuthors.error);
+    const requestModel = RequestModelSchema.safeParse(input.requestModel);
+    if (!requestModel.success) throw schemaError('invalid request model for spawn ranking', requestModel.error);
+    const parsed = RouteDecideArgsSchema.safeParse({
+      stage: 'gate-0.1',
+      request: input.task.slice(0, 8000),
+      taskType: input.calibration?.taskType ?? 'FEATURE',
+      depth: input.calibration?.depth ?? 'Partial',
+      phases: [{ id: phaseId, kind: input.phaseKind ?? 'implement' }],
+    });
+    if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
+    const args = parsed.data;
+    if (args.stage !== 'gate-0.1') throw new Error('expected a gate for spawn ranking');
+
+    // Rank independently of the pin so a held pin retains the best eligible alternative.
+    const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
+      args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true, earlierAuthors.data,
+    );
+    const row = result.roster[0];
+    const chosen = row?.status === 'chosen' ? row : undefined;
+    const target = input.pin ?? chosen?.executor.id;
+    const plan = plans.get(phaseId);
+    // Gather marks both failed and timed-out row reads as missing agent-list.
+    if (gathered.missing.includes('agent-list')) {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row?.reason ?? 'lane discovery unavailable' };
+    }
+    if (!row || plan?.inventory === undefined) {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row?.reason ?? 'phase inventory unavailable' };
+    }
+    if (input.pin !== undefined && !gathered.lanes.some((lane) => lane.id === input.pin)) {
+      return { kind: 'unavailable', cause: 'unknown-lane', reason: `unknown lane ${input.pin}` };
+    }
+    const lane = plan.inventory.find((candidate) => candidate.id === target);
+    if (lane?.kind !== 'lane') {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row.reason };
+    }
+
+    const ranked = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
+    const pinnedModel = input.pin === undefined ? undefined : requestModel.data;
+    const pinnedLane = pinnedModel === undefined ? lane : laneForModel(lane, pinnedModel);
+    const pinnedScore = pinnedModel === undefined || ranked === undefined || pinnedLane.limitState === 'at-limit' ? undefined
+      : scoreCandidate(pinnedLane, plan.policy.tier, plan.taskKind, pinnedModel, gathered, plan.choice);
+    const scored = pinnedModel === undefined ? ranked : pinnedScore?.model === pinnedModel ? pinnedScore : undefined;
+    const sibling = pinnedModel === undefined || ranked === undefined ? undefined
+      : scoreSiblingPool(lane, pinnedModel, plan.taskKind, gathered, plan.choice);
+    const sameLaneAlternative = sibling !== undefined && (pinnedLane.limitState === 'at-limit' ||
+      (scored !== undefined && sibling.total > effectiveTotal(scored))) ? sibling : undefined;
+    const held = chosen?.executor.id !== lane.id || sameLaneAlternative !== undefined ||
+      (pinnedModel !== undefined && pinnedLane.limitState === 'at-limit');
+    const useChosenRecord = !held && chosen !== undefined && (pinnedModel === undefined || chosen.model === pinnedModel);
+    const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
+    const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
+    const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {
+      phaseId, status: 'chosen' as const, source: sourceOfPick, modelProposal: null,
+      executor: { ...executor, id: lane.id, kind: lane.kind, family: lane.family },
+      model: pinnedModel ?? scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
+      effort: scored?.effort ?? plan.policy.effort,
+    };
+    const preflight = input.calibration === undefined && input.callerSessionId !== undefined
+      ? this.deps.reuse?.get(input.callerSessionId, JSON.stringify(this.deps.config.getSelection()))
+      : undefined;
+    const calibration = input.calibration === undefined ? {
+      taskType: args.taskType, depth: args.depth,
+      proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
+      proposalDepth: preflight?.depth.modelProposal?.option ?? null,
+      proposalConfidence: proposalConfidence(preflight),
+    } : input.calibration;
+    const heldEffort = scored?.routedEffort;
+    this.routeRecords.store(routeId, [record], null, {
+      calibration,
+      phaseContexts,
+      routedEfforts: useChosenRecord
+        ? routedEfforts
+        : new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]]),
+    });
+    const facts = this.routeRecords.spawnFacts(routeId, phaseId);
+    if (facts === null) throw new Error('missing stored spawn route');
+
+    const best = sameLaneAlternative !== undefined ? { candidate: lane, scored: sameLaneAlternative }
+      : input.pin !== undefined && !held ? undefined : (plan.rankedByTotal ?? plan.ranked).find(
+        ({ candidate }) => candidate.kind === 'lane' && candidate.id !== lane.id && candidate.limitState !== 'at-limit',
+      );
+    const alternative = best ? {
+      laneId: best.candidate.id,
+      total: effectiveTotal(best.scored),
+      model: best.scored.model,
+      effort: best.scored.routedEffort ?? best.scored.effort ?? LANE_DEFAULT_MODEL,
+    } : null;
+    if (held) {
+      const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
+      return { kind: 'pin-held', reason, facts, executor, alternative };
+    }
+    return { kind: 'chosen', facts, executor, alternative };
+  }
+
+  private async decidePreflight(
+    args: PreflightArgs,
+    started: number,
+    deadline: RouteDeadline,
+  ): Promise<PreflightResult> {
+    const caller = await this.openCaller(deadline);
+    const tally = emptyTally();
+    let outcome: ModelRequestOutcome | null = null;
+    if (caller.kind === 'system-one' || caller.kind === 'structured') {
+      outcome = await this.requestWithinDeadline(caller, deadline, (dispatch) => runFixedRequest({
+        request: args.request,
+        questions: preflightQuestions(),
+        maxRequestBytes: this.maxBytes,
+        dispatch,
+        logger: this.deps.logger,
+      }));
+      noteUsage(tally, outcome);
+    }
+    const read = readPreflight(caller, outcome);
+    const reasons = compilePreflightReasons({
+      answers: [read.taskType.facts, read.depth.facts],
+      missingInputs: [],
+    });
+    const result: PreflightResult = {
+      stage: 'pre-flight',
+      taskType: read.taskType.answer,
+      depth: read.depth.answer,
+      overallConfidence: overallConfidence([
+        {
+          source: read.taskType.answer.source,
+          reportedConfidence: read.taskType.answer.confidence,
+        },
+        {
+          source: read.depth.answer.source,
+          reportedConfidence: read.depth.answer.confidence,
+        },
+      ]),
+      reasons: outcome?.requestReason === undefined ? [...reasons] : [...reasons, outcome.requestReason],
+      usage: usageOf(tally),
+    };
+    const validated = PreflightResultSchema.safeParse(result);
+    if (!validated.success) {
+      throw schemaError('route decide result failed schema', validated.error);
+    }
+    this.logSummary(() => preflightSummary(validated.data, this.summaryFacts(caller, started, 0)));
+    return validated.data;
+  }
+
+  async decideHostGate(
+    args: unknown,
+    source: RouteCandidateSource,
+    { modelBudget }: { readonly modelBudget: 0 | 1 },
+  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string): void }> {
+    const parsed = RouteDecideArgsSchema.safeParse(args);
+    if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
+    if (parsed.data.stage !== 'gate-0.1') throw new Error('Expected Gate 0.1 arguments');
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const deadline = createRouteDeadline(now() + ROUTE_DEADLINE_MS['gate-0.1'], now);
+    const ioDeadline = createRouteDeadline(deadline.deadlineAtMs - ROUTE_RETURN_RESERVE_MS, now);
+    const { result, routeId, commit } = await this.computeGate(
+      parsed.data, source, this.nowMs, deadline, ioDeadline, { remaining: modelBudget },
+    );
+    return { result, routeId, publish: (sessionKey) => commit(sessionKey, sessionKey) };
+  }
+
+  private async computeGate(
+    args: GateArgs,
+    source: RouteCandidateSource,
+    started: number,
+    deadline: RouteDeadline,
+    ioDeadline: RouteDeadline,
+    budget?: { remaining: number },
+  ): Promise<{ result: GateResult; routeId: string; commit(sessionKey?: string, sessionId?: string): void }> {
+    const opened: Promise<OpenedCaller> = budget?.remaining === 0
+      ? Promise.resolve({ kind: 'unset' })
+      : this.openCaller(ioDeadline);
+    const { result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts } = await this.runGate(
+      args, source, started, ioDeadline, opened, false, [], budget,
+    );
+    const commit = (sessionKey?: string, sessionId?: string): void => {
+      const preflight = sessionKey === undefined ? null
+        : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
+      this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+        sessionId,
+        routedEfforts,
+        phaseContexts,
+        calibration: {
+          taskType: args.taskType, depth: args.depth,
+          proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
+          proposalDepth: preflight?.depth.modelProposal?.option ?? null,
+          proposalConfidence: proposalConfidence(preflight),
+        },
+      });
+      if (!gathered.rotationUnavailable) {
+        let picks = optionPicks;
+        for (const row of result.roster) {
+          if (row.status === 'chosen') {
+            picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
+          }
+        }
+        if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
+      }
+    };
+    return { result, routeId, commit };
+  }
+
+  private async runGate(
+    args: GateArgs,
+    source: RouteCandidateSource,
+    started: number,
+    ioDeadline: RouteDeadline,
+    opened: Promise<OpenedCaller>,
+    laneOnly: boolean,
+    verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
+    budget?: { remaining: number },
+  ): Promise<{
+    result: GateResult;
+    routeId: string;
+    caller: OpenedCaller;
+    plans: ReadonlyMap<string, PhasePlan>;
+    gathered: GatheredCall;
+    optionPicks: RotationState;
+    routedEfforts: ReadonlyMap<string, string>;
+    phaseContexts: ReadonlyMap<string, GatePhaseContext>;
+  }> {
+    const choice = this.deps.performanceRouting?.isEnabled() ?? false;
+    const routeId = (this.deps.newRouteId ?? randomUUID)();
+    const rotate = this.deps.rotationSetting?.isEnabled() ?? true;
+    const routingRules = this.deps.routingRulesSetting?.read();
+    const [caller, gathered] = await Promise.all([
+      opened,
+      gatherRouteCall({
+        source,
+        listing: this.deps.listing,
+        choice,
+        catalog: this.deps.catalog,
+        matrix: this.deps.matrix,
+        rotation: this.deps.rotation,
+        logger: this.deps.logger,
+        nowMs: this.nowMs,
+        listingBudgetMs: this.listingBudget,
+        deadline: ioDeadline,
+        phases: args.phases,
+        phaseDefinitionReader: this.deps.phaseDefinitionReader,
+      }),
+    ]);
+    const mode = dispatchMode(caller);
+    const phases = gathered.resolvedPhases ?? args.phases;
+    const effectiveArgs: GateArgs = { ...args, phases };
+    const toolNamesByPhase = gathered.toolNamesByPhase;
+    const inputRowIds: string[] = [];
+    const remember = (candidates: readonly RoutingCandidate[]): void => {
+      for (const candidate of candidates) {
+        if (!inputRowIds.includes(candidate.id)) inputRowIds.push(candidate.id);
+      }
+    };
+
+    const nonReview = phases.filter((phase) => !isReviewPhase(phase.kind));
+    const pass1 = planRoutePhases(
+      nonReview,
+      effectiveArgs,
+      gathered,
+      gathered.rotation,
+      true,
+      [],
+      remember,
+      rotate,
+      toolNamesByPhase,
+      routingRules,
+      laneOnly,
+    );
+    const pass1Run = await this.runPass(
+      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
+    );
+    const resolutions = new Map<string, PhaseResolution>();
+    const plans = new Map<string, PhasePlan>();
+    storePass(pass1.plans, pass1Run.context, plans, resolutions);
+
+    const reviews = phases.filter((phase) => isReviewPhase(phase.kind));
+    const planReview = (phase: GateArgs['phases'][number], earlierAuthors: readonly KnownPhaseExecutor[]): PhasePlan => planRoutePhases(
+      [phase],
+      effectiveArgs,
+      gathered,
+      pass1.cursor,
+      false,
+      earlierAuthors,
+      remember,
+      rotate,
+      toolNamesByPhase,
+      routingRules,
+      laneOnly,
+    ).plans[0];
+    const authorsFor = (phaseId: string) => [
+      ...verifiedEarlierAuthors, ...earlierAuthorsOf(phaseId, phases, resolutions),
+    ];
+    const reviewQuestions = reviews.map((phase) => planReview(phase, authorsFor(phase.id)));
+    const pass2Run = await this.runPass(
+      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
+    );
+    const phaseContexts = new Map<string, GatePhaseContext>();
+    for (const phase of nonReview) {
+      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors: [] });
+    }
+    for (const phase of reviews) {
+      const earlierAuthors = authorsFor(phase.id);
+      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
+      storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
+    }
+
+    let optionPicks = emptyRotationState();
+    for (const [questions, outcome] of [
+      [pass1.plans, pass1Run.outcome],
+      [reviewQuestions, pass2Run.outcome],
+    ] as const) {
+      if (!outcome?.sent) continue;
+      for (const plan of questions) {
+        const offered = outcome.offered.get(plan.phaseId);
+        if (offered === undefined) continue;
+        const { firstBoundaryId } = cappedPrimaries(laneQuestion(plan), offered.length);
+        if (firstBoundaryId !== undefined) {
+          optionPicks = withPick(optionPicks, optionRotationKey(plan.phaseId, plan.taskKind), firstBoundaryId);
+        }
+      }
+    }
+
+    const tally = emptyTally();
+    noteUsage(tally, pass1Run.outcome);
+    noteUsage(tally, pass2Run.outcome);
+    const result = assembleGateResult(
+      args,
+      gathered,
+      plans,
+      resolutions,
+      inputRowIds,
+      tally,
+      [pass1Run.outcome, pass2Run.outcome],
+      routeId,
+    );
+    const costReasons = new Map<string, string>();
+    for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
+      const reason = run.outcome?.requestReason;
+      if (reason === undefined) continue;
+      for (const plan of pass) costReasons.set(plan.phaseId, reason);
+    }
+    const deadlineReads = gathered.deadlineReads;
+    const phaseById = new Map(phases.map((phase) => [phase.id, phase]));
+    const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
+    const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
+      ...result,
+      roster: result.roster.map((row) => {
+        const costReason = costReasons.get(row.phaseId);
+        if (row.fallbackCause === 'deadline' && costReason !== undefined) {
+          return { ...row, reason: `${row.reason}; ${costReason}` };
+        }
+        if (row.status === 'unavailable' && deadlineReads !== undefined && unavailableReadTimedOut(
+          row,
+          phaseById.get(row.phaseId)?.role,
+          pinById.get(row.phaseId),
+          plans.get(row.phaseId)?.inventory ?? [],
+          deadlineReads,
+        )) {
+          return {
+            ...row,
+            reason: `${row.reason}; route deadline reached`,
+            ...(row.explanation === undefined ? {} : {
+              explanation: `${row.explanation}; route deadline reached`,
+            }),
+          };
+        }
+        return row;
+      }),
+    } : result);
+    if (!validated.success) {
+      throw schemaError('route decide result failed schema', validated.error);
+    }
+    this.logSummary(() => gateSummary(validated.data, this.summaryFacts(
+      caller, started,
+      (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
+    )));
+    const routedEfforts = new Map<string, string>();
+    for (const [phaseId, resolution] of resolutions) {
+      if (resolution.kind !== 'chosen') continue;
+      const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
+        .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
+      if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
+    }
+    return { result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts };
+  }
+
+  private async openCaller(deadline: RouteDeadline): Promise<OpenedCaller> {
+    const opened = await withinBudget(deadline, () => this.decisionCaller.openCaller());
+    if (opened.kind === 'ok') return opened.value;
+    if (opened.kind === 'error') throw opened.error;
+    return { kind: 'blocked', cause: 'deadline' };
+  }
+
+  private async requestWithinDeadline(
+    caller: Extract<OpenedCaller, { kind: 'system-one' | 'structured' }>,
+    deadline: RouteDeadline,
+    run: (dispatch: ModelDispatch) => Promise<ModelRequestOutcome>,
+  ): Promise<ModelRequestOutcome> {
+    if (!(deadline.remainingMs() >= DECISION_MODEL_TIMEOUT_MIN_MS)) return emptyOutcome('deadline');
+
+    let sent = false;
+    const configuredTimeoutMs = caller.kind === 'system-one'
+      ? caller.target.timeoutMs
+      : DECISION_REQUEST_TIMEOUT_MS;
+    let cappedByDeadline = false;
+    let cappedStructuredSignal: AbortSignal | undefined;
+    const result = await withinBudget(deadline, async (signal) => {
+      // Arm the outer timer before synchronous payload fitting begins.
+      await Promise.resolve();
+      const timeoutCapMs = Math.floor(deadline.remainingMs());
+      if (!(timeoutCapMs >= DECISION_MODEL_TIMEOUT_MIN_MS)) return emptyOutcome('deadline');
+      const dispatch = this.decisionCaller.dispatchFor(caller, { signal, remainingMs: deadline.remainingMs });
+      if (dispatch.kind === 'system-one') {
+        return run({
+          ...dispatch,
+          caller: {
+            decide: (payload, capMs) => {
+              sent = true;
+              cappedByDeadline = (capMs ?? timeoutCapMs) <= configuredTimeoutMs;
+              return dispatch.caller.decide(payload, capMs);
+            },
+          },
+        });
+      }
+      if (timeoutCapMs <= configuredTimeoutMs) cappedStructuredSignal = dispatch.signal;
+      return run({
+        ...dispatch,
+        completer: {
+          isReady: (id) => dispatch.completer.isReady(id),
+          complete: async (input) => {
+            sent = true;
+            try {
+              return await dispatch.completer.complete(input);
+            } catch (error: unknown) {
+              if (signal.aborted || cappedStructuredSignal?.aborted) {
+                throw dispatch.signal.reason;
+              }
+              throw error;
+            }
+          },
+        },
+      });
+    });
+    if (result.kind === 'error') throw result.error;
+    if (result.kind === 'deadline') return { ...emptyOutcome('deadline'), sent };
+    void this.decisionCaller.noteLive(caller, result.value).catch(
+      (error: unknown) => this.logBackgroundFailure('decision model live recheck failed', error),
+    );
+    return (cappedByDeadline && result.value.requestCause === 'timeout') ||
+      (result.value.requestCause !== null && cappedStructuredSignal?.aborted === true)
+      ? { ...result.value, requestCause: 'deadline' }
+      : result.value;
+  }
+
+  private logBackgroundFailure(message: string, error: unknown): void {
+    try {
+      this.deps.logger.warn(`[lane-routing] ${message}`, errorFacts(error));
+    } catch {
+      // degradation-audit: optional-capability - a broken logger cannot reject background work.
+    }
+  }
+
+  private summaryFacts(caller: OpenedCaller, started: number, outcomeFigures: number): DecisionSummaryFacts {
+    return {
+      durationMs: this.nowMs - started,
+      caller: caller.kind,
+      model: caller.kind === 'system-one' ? caller.target.model : caller.kind === 'structured' ? caller.model : null,
+      timeoutMs: caller.kind === 'system-one' ? caller.target.timeoutMs : null,
+      reused: false,
+      outcomeFigures,
+    };
+  }
+
+  private logSummary(build: () => Record<string, unknown>): void {
+    try {
+      this.deps.logger.info('[lane-routing] route decided', build());
+    } catch (error: unknown) {
+      // degradation-audit: reported - summary logging must not interrupt a completed route
+      try {
+        this.deps.logger.warn('[lane-routing] route summary failed', errorFacts(error));
+      } catch {
+        // degradation-audit: optional-capability - a broken host logger cannot interrupt routing
+      }
+    }
+  }
+
+  private async runPass(
+    plans: readonly PhasePlan[],
+    args: GateArgs,
+    caller: OpenedCaller,
+    callerMode: DispatchMode,
+    outcomes: OutcomeFigureLookup,
+    deadline: RouteDeadline,
+    budget?: { remaining: number },
+  ): Promise<{
+    readonly outcome: ModelRequestOutcome | null;
+    readonly context: PassContext;
+  }> {
+    const mode = callerMode === 'model' && budget?.remaining === 0 ? 'ranking' : callerMode;
+    const sendable = mode === 'ranking' ? [] : plans.filter(isSendable);
+    sendable.sort((a, b) =>
+      Number(laneQuestion(b).primaryCount >= MIN_OPTIONS_PER_PHASE) -
+      Number(laneQuestion(a).primaryCount >= MIN_OPTIONS_PER_PHASE),
+    );
+    const isSystemOne = caller.kind === 'system-one';
+    const cap = isSystemOne ? DECISION_QUESTIONS_PER_CALL : QUESTIONS_PER_REQUEST;
+    const send = sendable.slice(0, cap);
+    const capped = new Set(sendable.slice(cap).map((plan) => plan.phaseId));
+    let outcome: ModelRequestOutcome | null = null;
+    if (
+      mode === 'model' &&
+      send.length > 0 &&
+      (caller.kind === 'system-one' || caller.kind === 'structured')
+    ) {
+      if (budget) budget.remaining--;
+      outcome = await this.requestWithinDeadline(caller, deadline, (dispatch) => runLaneRequest({
+        provider:
+          caller.kind === 'structured' ? 'structuredOutput' : caller.provider,
+        request: args.request,
+        taskType: args.taskType,
+        depth: args.depth,
+        phases: send.map(laneQuestion),
+        outcomes,
+        maxRequestBytes: this.maxBytes,
+        dispatch,
+        logger: this.deps.logger,
+      }));
+      if (isSystemOne && capped.size > 0) outcome = { ...outcome, questionCap: capped };
+    }
+    return {
+      outcome,
+      context: {
+        mode,
+        blockedCause: caller.kind === 'blocked' ? caller.cause : null,
+        limited: isSystemOne ? new Set() : capped,
+        outcome,
+      },
+    };
+  }
+
+  private queueRotationWrite(picks: RotationState, deadline: RouteDeadline): void {
+    this.rotationWrites = this.rotationWrites.then(async () => {
+      if (deadline.remainingMs() <= 0) return;
+      const saved = await withinBudget(
+        capRouteDeadline(deadline, ROTATION_SAVE_TIMEOUT_MS),
+        () => this.deps.rotation.save(picks),
+      );
+      if (saved.kind === 'deadline') {
+        this.logBackgroundFailure('rotation state save timed out', new Error());
+      } else if (saved.kind === 'error') {
+        this.logBackgroundFailure('rotation state could not be saved', saved.error);
+      }
+    }).catch((error: unknown) => this.logBackgroundFailure('rotation state could not be saved', error));
+  }
+
+  private get nowMs(): number {
+    return this.deps.seams?.now?.() ?? Date.now();
+  }
+
+  private get maxBytes(): number {
+    return this.deps.seams?.maxRequestBytes ?? REQUEST_SIZE_LIMIT_BYTES;
+  }
+
+  private get listingBudget(): number {
+    return this.deps.seams?.listingBudgetMs ?? MODEL_LISTING_BUDGET_MS;
+  }
+}
+
+function proposalConfidence(preflight: PreflightResult | null | undefined): number | null {
+  const taskType = preflight?.taskType.modelProposal?.confidence;
+  const depth = preflight?.depth.modelProposal?.confidence;
+  if (taskType == null) return depth ?? null;
+  return depth == null ? taskType : Math.min(taskType, depth);
+}
+
+function schemaError(
+  prefix: string,
+  error: {
+    readonly issues: readonly {
+      readonly path: readonly PropertyKey[];
+      readonly message: string;
+    }[];
+  },
+): Error {
+  const first = error.issues[0];
+  const path =
+    first !== undefined && first.path.length > 0
+      ? first.path.map((part) => String(part)).join('.')
+      : 'stage';
+  return new Error(`${prefix} at ${path}: ${first?.message ?? 'invalid'}`);
+}
+
+/**
+ * Log facts of a rejection from the key store, the target resolver or the
+ * rotation store. Its `name` and `code` are set by that dependency and can
+ * carry a key (a key can even equal a real Node code), so only the fixed
+ * `loggableErrorName` category is logged and the code is never read.
+ */
+function unavailableReadTimedOut(
+  row: Extract<GateResult['roster'][number], { status: 'unavailable' }>,
+  role: string | undefined,
+  pin: string | undefined,
+  inventory: readonly RoutingCandidate[],
+  reads: NonNullable<GatheredCall['deadlineReads']>,
+): boolean {
+  if (reads.rows && (pin === undefined ||
+    row.pinRule === 'not-listed' && pin !== 'child-session' && !pin.startsWith('subagent:'))) {
+    return true;
+  }
+  if (reads.roles && role !== undefined && !isRetiredRole(role) &&
+      (pin === undefined || row.pinRule === 'not-listed' && pin === `subagent:${role}`)) {
+    return true;
+  }
+  const capabilityBlocked = row.exclusionReason === 'missing-capability' ||
+    row.pinRule === 'missing-capability' || row.pinRule === 'capability-unknown';
+  if (!capabilityBlocked) return false;
+  if (reads.phaseDefinitions?.has(row.phaseId)) return true;
+
+  const timedOut = reads.tools?.get(row.phaseId);
+  if (timedOut === undefined) return false;
+  if (pin === undefined) {
+    return row.excludedBy.some((entry) => entry.rule === 'capability-unknown' && timedOut.has(entry.candidate));
+  }
+  if (row.pinRule !== 'capability-unknown') return false;
+  const target = inventory.find((candidate) => candidate.id === pin) ??
+    inventory.find((candidate) => candidate.kind === 'lane' && candidate.cli === pin);
+  return target !== undefined && timedOut.has(target.id);
+}
+
+function decisionModelIdOf(caller: OpenedCaller): string | null {
+  if (caller.kind === 'system-one') return `${caller.selection.kind}:${caller.target.model}`;
+  if (caller.kind === 'structured') return `structured:${caller.providerId}/${caller.model}`;
+  return null;
+}
+
+function errorFacts(error: unknown): { readonly name: LoggableErrorName } {
+  return { name: loggableErrorName(error) };
+}

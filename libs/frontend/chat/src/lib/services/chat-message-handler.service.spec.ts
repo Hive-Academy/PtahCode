@@ -16,6 +16,7 @@ import {
 } from '@ptah-extension/chat-routing';
 import {
   AgentMonitorStore,
+  BackgroundTaskStore,
   TurnStateApplier,
 } from '@ptah-extension/chat-streaming';
 import {
@@ -24,7 +25,14 @@ import {
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import { ChatMessageHandler } from './chat-message-handler.service';
+import { StreamFlushScheduler } from './stream-flush-scheduler.service';
+import { StreamViewportController } from './stream-viewport-controller.service';
+import { AgentSessionAdoptionService } from './agent-session-adoption.service';
 import { ChatStore } from './chat.store';
+import { SessionOrganizerService } from './session-list/session-organizer.service';
+import { SessionOrganizationCache } from './session-organization/session-organization-cache.store';
+import { HandoffChainClient } from './session-inspector/handoff-chain.client';
+import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111';
 const SESS_VALID = SessionId.create();
@@ -57,13 +65,22 @@ function makeValidAskUserQuestionRequest() {
 describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', () => {
   let handler: ChatMessageHandler;
   let chatStore: {
+    permissionRequests: jest.Mock;
+    handlePermissionAutoResolved: jest.Mock;
+    handlePermissionResponse: jest.Mock;
     handlePermissionRequest: jest.Mock;
     handleQuestionRequest: jest.Mock;
     handleTurnEndedNotification: jest.Mock;
     handleTurnFailedNotification: jest.Mock;
     handleSubagentEndedNotification: jest.Mock;
     processStreamEvent: jest.Mock;
+    deferLiveStreamEvent: jest.Mock;
     handleSessionIdResolved: jest.Mock;
+    loadSessions: jest.Mock;
+    resyncStream: jest.Mock;
+    handleSessionStats: jest.Mock;
+    handleSessionStatsLive: jest.Mock;
+    retireEndedSessionPrompts: jest.Mock;
   };
   let streamRouter: {
     routePermissionPrompt: jest.Mock;
@@ -82,9 +99,14 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     markTabDetached: jest.Mock;
   };
   let turnStateApplier: { apply: jest.Mock };
+  let agentSessionAdoption: { adopt: jest.Mock; adoptHandoff: jest.Mock };
+  let organizer: { onOrganizationChanged: jest.Mock };
+  let organizationCache: { onOrganizationChanged: jest.Mock };
+  let handoffChain: { onLinked: jest.Mock };
   let claims: WorkflowSessionClaimService;
   let surfaceRegistry: StreamingSurfaceRegistry;
   let consoleWarnSpy: jest.SpyInstance;
+  let handleQueuedState: jest.Mock;
 
   function registerSurfaceAdapter(surfaceId: SurfaceId): void {
     surfaceRegistry.register(
@@ -95,14 +117,24 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
   }
 
   beforeEach(() => {
+    handleQueuedState = jest.fn();
     chatStore = {
+      permissionRequests: jest.fn(() => []),
+      handlePermissionAutoResolved: jest.fn(),
+      handlePermissionResponse: jest.fn(),
       handlePermissionRequest: jest.fn(),
       handleQuestionRequest: jest.fn(),
       handleTurnEndedNotification: jest.fn(),
       handleTurnFailedNotification: jest.fn(),
       handleSubagentEndedNotification: jest.fn(),
       processStreamEvent: jest.fn(),
+      deferLiveStreamEvent: jest.fn().mockReturnValue(false),
       handleSessionIdResolved: jest.fn(),
+      loadSessions: jest.fn().mockResolvedValue(undefined),
+      resyncStream: jest.fn().mockResolvedValue(undefined),
+      handleSessionStats: jest.fn(),
+      handleSessionStatsLive: jest.fn(),
+      retireEndedSessionPrompts: jest.fn(),
     };
     streamRouter = {
       routePermissionPrompt: jest.fn(),
@@ -119,13 +151,27 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       findTabIdsBySessionId: jest.fn(() => []),
       markTabAttached: jest.fn(),
       markTabDetached: jest.fn(),
+      applyHiddenTurnStateStatus: jest.fn(),
     };
     turnStateApplier = { apply: jest.fn() };
+    agentSessionAdoption = { adopt: jest.fn(), adoptHandoff: jest.fn() };
+    organizer = { onOrganizationChanged: jest.fn() };
+    organizationCache = { onOrganizationChanged: jest.fn() };
+    handoffChain = { onLinked: jest.fn() };
 
     TestBed.configureTestingModule({
       providers: [
         ChatMessageHandler,
         { provide: ChatStore, useValue: chatStore },
+        { provide: FollowUpQueueService, useValue: { handleStateEvent: handleQueuedState } },
+        {
+          provide: StreamFlushScheduler,
+          useValue: {
+            enqueue: (_tabId: string | undefined, work: () => void) => work(),
+            enqueueSnapshot: (_snapshot: unknown, work: () => void) => work(),
+          },
+        },
+        { provide: StreamViewportController, useValue: {} },
         { provide: StreamRouter, useValue: streamRouter },
         {
           provide: AgentMonitorStore,
@@ -133,6 +179,13 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
         },
         { provide: TabManagerService, useValue: tabManager },
         { provide: TurnStateApplier, useValue: turnStateApplier },
+        {
+          provide: AgentSessionAdoptionService,
+          useValue: agentSessionAdoption,
+        },
+        { provide: SessionOrganizerService, useValue: organizer },
+        { provide: SessionOrganizationCache, useValue: organizationCache },
+        { provide: HandoffChainClient, useValue: handoffChain },
       ],
     });
 
@@ -143,6 +196,41 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     consoleWarnSpy = jest
       .spyOn(console, 'warn')
       .mockImplementation(() => undefined);
+  });
+
+  it('forwards a queued state push for a hidden tab to the queue owner', () => {
+    const payload = {
+      sessionId: SESS_VALID,
+      tabId: 'hidden-tab',
+      clientMessageId: 'message-1',
+      state: 'delivered' as const,
+    };
+    handler.handleMessage({ type: MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE, payload });
+    expect(handleQueuedState).toHaveBeenCalledWith(payload);
+  });
+
+  it('retires pending ids only on a confirmed session-ended message', () => {
+    const tasks = TestBed.inject(BackgroundTaskStore);
+    tasks.replace({
+      id: 'snapshot-1', eventType: 'background_tasks_snapshot',
+      timestamp: 1, sessionId: 'old-session', messageId: 'background-tasks-old-session',
+      tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+    });
+    handler.handleMessage({ type: MESSAGE_TYPES.CHAT_COMPLETE, payload: { tabId: 'tab-1' } });
+    expect(tasks.tasksForSession('old-session')).toHaveLength(1);
+    handler.handleMessage({ type: MESSAGE_TYPES.CHAT_SESSION_ENDED, payload: { tabId: 'tab-1', sessionId: 'old-session' } });
+    expect(chatStore.retireEndedSessionPrompts).toHaveBeenCalledWith('tab-1', 'old-session');
+    expect(tasks.tasksForSession('old-session')).toEqual([]);
+    handler.handleMessage({ type: MESSAGE_TYPES.CHAT_SESSION_ENDED, payload: { tabId: 'tab-1' } });
+    expect(chatStore.retireEndedSessionPrompts).toHaveBeenCalledTimes(1);
+    tasks.replace({
+      id: 'snapshot-2', eventType: 'background_tasks_snapshot',
+      timestamp: 2, sessionId: 'old-session', messageId: 'background-tasks-old-session',
+      tasks: [{ taskId: 'bash-2', taskType: 'local_bash', description: 'Package', status: 'running' }],
+    });
+    handler.handleMessage({ type: MESSAGE_TYPES.CHAT_SESSION_ENDED, payload: { sessionId: 'old-session' } });
+    expect(tasks.tasksForSession('old-session')).toEqual([]);
+    expect(chatStore.retireEndedSessionPrompts).toHaveBeenCalledTimes(1);
   });
 
   afterEach(() => {
@@ -183,6 +271,47 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     expect(streamRouter.routePermissionPrompt).toHaveBeenCalledTimes(1);
   });
 
+  it('registers prompt cancellation and removes only the correlated session prompt', () => {
+    const prompt = { ...makeValidPermissionRequest(), sessionId: SESS_VALID };
+    chatStore.permissionRequests.mockReturnValue([prompt]);
+    expect(handler.handledMessageTypes).toContain(
+      MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED,
+    );
+    handler.handleMessage({
+      type: MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED,
+      payload: {
+        sessionId: SESS_VALID,
+        requestId: prompt.id,
+        reason: 'turn-ended',
+      },
+    });
+    expect(chatStore.handlePermissionAutoResolved).toHaveBeenCalledWith({
+      id: prompt.id,
+      toolName: prompt.toolName,
+    });
+    expect(chatStore.handlePermissionAutoResolved).toHaveBeenCalledTimes(1);
+    expect(chatStore.handlePermissionResponse).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { sessionId: 'other-session', requestId: VALID_UUID },
+    { sessionId: SESS_VALID, requestId: 'other-request' },
+    { requestId: VALID_UUID },
+    { sessionId: SESS_VALID },
+    { sessionId: SESS_VALID, requestId: 42 },
+    null,
+  ])('ignores unrelated or malformed prompt cancellations: %j', (payload) => {
+    chatStore.permissionRequests.mockReturnValue([
+      { ...makeValidPermissionRequest(), sessionId: SESS_VALID },
+    ]);
+    handler.handleMessage({
+      type: MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED,
+      payload,
+    });
+    expect(chatStore.handlePermissionAutoResolved).not.toHaveBeenCalled();
+    expect(chatStore.handlePermissionResponse).not.toHaveBeenCalled();
+  });
+
   // ----- ASK_USER_QUESTION_REQUEST ------------------------------------------
 
   it('handleAskUserQuestion drops malformed payload and does not throw', () => {
@@ -213,6 +342,124 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
 
     expect(chatStore.handleQuestionRequest).toHaveBeenCalledTimes(1);
     expect(streamRouter.routeQuestionPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  // ----- SESSION_STATS / SESSION_STATS_LIVE (TASK_2026_626) -----------------
+
+  describe('session:stats-live', () => {
+    function liveSnapshot(overrides: Record<string, unknown> = {}) {
+      return {
+        sessionId: SESS_VALID,
+        model: 'claude-sonnet-4-5',
+        totalCost: 0.5,
+        tokens: { input: 100, output: 10, cacheRead: 0, cacheCreation: 0 },
+        messageCount: 2,
+        status: 'ok',
+        revision: 5,
+        provisional: true,
+        ...overrides,
+      };
+    }
+
+    it('is a handled message type', () => {
+      expect(handler.handledMessageTypes).toContain(
+        MESSAGE_TYPES.SESSION_STATS_LIVE,
+      );
+    });
+
+    it('routes a provisional payload, with its context, to the store live path only', () => {
+      const sessionStats = liveSnapshot();
+      const context = { model: 'claude-sonnet-4-5', contextTokens: 90000 };
+
+      handler.handleMessage({
+        type: MESSAGE_TYPES.SESSION_STATS_LIVE,
+        payload: { sessionId: SESS_VALID, sessionStats, context },
+      });
+
+      expect(chatStore.handleSessionStatsLive).toHaveBeenCalledTimes(1);
+      expect(chatStore.handleSessionStatsLive).toHaveBeenCalledWith({
+        sessionId: SESS_VALID,
+        sessionStats,
+        context,
+      });
+      expect(chatStore.handleSessionStats).not.toHaveBeenCalled();
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    it('strips a stray context from an authoritative payload before the store is called', () => {
+      // No `provisional` field: the settle snapshot is authoritative.
+      const authoritative = liveSnapshot({ revision: 6 });
+      delete (authoritative as { provisional?: boolean }).provisional;
+
+      handler.handleMessage({
+        type: MESSAGE_TYPES.SESSION_STATS_LIVE,
+        payload: {
+          sessionId: SESS_VALID,
+          sessionStats: authoritative,
+          context: { model: 'claude-sonnet-4-5', contextTokens: 90000 },
+        },
+      });
+
+      expect(chatStore.handleSessionStatsLive).toHaveBeenCalledTimes(1);
+      const [forwarded] = chatStore.handleSessionStatsLive.mock.calls[0];
+      expect(forwarded).toEqual({
+        sessionId: SESS_VALID,
+        sessionStats: authoritative,
+      });
+      expect('context' in forwarded).toBe(false);
+    });
+
+    it.each([
+      ['a non-object payload', 'oops'],
+      ['a missing snapshot', { sessionId: SESS_VALID }],
+      [
+        'a non-true provisional flag',
+        {
+          sessionId: SESS_VALID,
+          sessionStats: liveSnapshot({ provisional: false }),
+        },
+      ],
+      [
+        'a missing revision',
+        {
+          sessionId: SESS_VALID,
+          sessionStats: liveSnapshot({ revision: undefined }),
+        },
+      ],
+    ])(
+      'drops %s with one warning naming only the session',
+      (_label, payload) => {
+        expect(() =>
+          handler.handleMessage({
+            type: MESSAGE_TYPES.SESSION_STATS_LIVE,
+            payload,
+          }),
+        ).not.toThrow();
+
+        expect(chatStore.handleSessionStatsLive).not.toHaveBeenCalled();
+        expect(chatStore.handleSessionStats).not.toHaveBeenCalled();
+        expect(consoleWarnSpy).toHaveBeenCalledTimes(1);
+        const expectedSessionId =
+          typeof payload === 'object' ? SESS_VALID : undefined;
+        expect(consoleWarnSpy).toHaveBeenCalledWith(
+          '[ChatMessageHandler] session:stats-live payload rejected — dropped',
+          { sessionId: expectedSessionId },
+        );
+      },
+    );
+
+    it('leaves session:stats routing unchanged', () => {
+      const payload = { sessionId: SESS_VALID, turnCost: 0.1 };
+
+      handler.handleMessage({ type: MESSAGE_TYPES.SESSION_STATS, payload });
+
+      expect(handler.handledMessageTypes).toContain(
+        MESSAGE_TYPES.SESSION_STATS,
+      );
+      expect(chatStore.handleSessionStats).toHaveBeenCalledTimes(1);
+      expect(chatStore.handleSessionStats).toHaveBeenCalledWith(payload);
+      expect(chatStore.handleSessionStatsLive).not.toHaveBeenCalled();
+    });
   });
 
   // ----- GATEWAY_SESSION_ATTACHED / DETACHED --------------------------------
@@ -267,6 +514,184 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     expect(tabManager.markTabDetached).toHaveBeenCalledTimes(1);
     expect(tabManager.markTabDetached).toHaveBeenCalledWith('tab-1');
   });
+
+  // ----- AGENT_SESSION_OPENED (TASK_2026_584) --------------------------------
+
+  const agentSessionPayload = {
+    tabId: VALID_UUID,
+    sessionId: null,
+    parentTabId: '22222222-2222-4222-8222-222222222222',
+    parentSessionId: null,
+    workspaceRoot: '/ws',
+    worktreePath: '/ws/.worktrees/child',
+    branch: 'feat/child',
+    label: 'Child',
+    displayPrompt: 'Do the thing',
+    startedAt: 1,
+  };
+
+  it('agentSession:opened is a handled type and adopts the tab live', () => {
+    expect(handler.handledMessageTypes).toContain(
+      MESSAGE_TYPES.AGENT_SESSION_OPENED,
+    );
+
+    handler.handleMessage({
+      type: MESSAGE_TYPES.AGENT_SESSION_OPENED,
+      payload: agentSessionPayload,
+    });
+
+    expect(agentSessionAdoption.adopt).toHaveBeenCalledTimes(1);
+    expect(agentSessionAdoption.adopt).toHaveBeenCalledWith(
+      agentSessionPayload,
+      'live',
+    );
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['a string', 'nope'],
+    ['missing parentTabId', { ...agentSessionPayload, parentTabId: '' }],
+    ['non-numeric startedAt', { ...agentSessionPayload, startedAt: 'x' }],
+    ['numeric sessionId', { ...agentSessionPayload, sessionId: 5 }],
+  ])(
+    'agentSession:opened drops %s without throwing or adopting',
+    (_label, payload) => {
+      expect(() =>
+        handler.handleMessage({
+          type: MESSAGE_TYPES.AGENT_SESSION_OPENED,
+          payload,
+        }),
+      ).not.toThrow();
+      expect(agentSessionAdoption.adopt).not.toHaveBeenCalled();
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('agentSession:opened payload rejected'),
+        expect.anything(),
+      );
+    },
+  );
+
+  // ----- SESSION_HANDOFF_OPENED (TASK_2026_655) ------------------------------
+
+  const handoffPayload = {
+    tabId: VALID_UUID,
+    fromTabId: '22222222-2222-4222-8222-222222222222',
+    fromSessionId: null,
+    workspaceRoot: '/ws',
+    cwd: '/ws/pkg',
+    label: 'Continue',
+    displayPrompt: 'Read HANDOFF.md first',
+    startedAt: 1,
+  };
+
+  it('sessionHandoff:opened is a handled type and adopts the handoff tab', () => {
+    expect(handler.handledMessageTypes).toContain(
+      MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
+    );
+
+    handler.handleMessage({
+      type: MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
+      payload: handoffPayload,
+    });
+
+    expect(agentSessionAdoption.adoptHandoff).toHaveBeenCalledTimes(1);
+    expect(agentSessionAdoption.adoptHandoff).toHaveBeenCalledWith(
+      handoffPayload,
+    );
+    expect(agentSessionAdoption.adopt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['a string', 'nope'],
+    ['missing fromTabId', { ...handoffPayload, fromTabId: '' }],
+    ['missing cwd', { ...handoffPayload, cwd: undefined }],
+    ['non-numeric startedAt', { ...handoffPayload, startedAt: 'x' }],
+  ])(
+    'sessionHandoff:opened drops %s without throwing or adopting',
+    (_label, payload) => {
+      expect(() =>
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
+          payload,
+        }),
+      ).not.toThrow();
+      expect(agentSessionAdoption.adoptHandoff).not.toHaveBeenCalled();
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('sessionHandoff:opened payload rejected'),
+        expect.anything(),
+      );
+    },
+  );
+
+  // ----- Handoff caller end + SESSION_HANDOFF_LINKED (TASK_2026_876) --------
+
+  it('chat:sessionEnded leaves both the tab id and the SDK id idle', () => {
+    const liveness = TestBed.inject(SessionLivenessRegistry);
+    liveness.markStreaming('tab-1');
+    liveness.markStreaming('old-session');
+    handler.handleMessage({
+      type: MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      payload: { tabId: 'tab-1', sessionId: 'old-session' },
+    });
+    expect(liveness.status('tab-1')()).toBe('idle');
+    expect(liveness.status('old-session')()).toBe('idle');
+  });
+
+  it('chat:sessionEnded clears awaiting-background on a rekeyed session', () => {
+    const liveness = TestBed.inject(SessionLivenessRegistry);
+    liveness.rekey('tab-1', 'old-session');
+    liveness.markAwaitingBackground('old-session');
+    handler.handleMessage({
+      type: MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      payload: { tabId: 'tab-1', sessionId: 'old-session' },
+    });
+    expect(liveness.status('old-session')()).toBe('idle');
+    expect(liveness.status('tab-1')()).toBe('idle');
+  });
+
+  it('chat:sessionEnded without a string sessionId marks nothing', () => {
+    const liveness = TestBed.inject(SessionLivenessRegistry);
+    liveness.markStreaming('tab-1');
+    handler.handleMessage({
+      type: MESSAGE_TYPES.CHAT_SESSION_ENDED,
+      payload: { tabId: 'tab-1' },
+    });
+    expect(liveness.status('tab-1')()).toBe('streaming');
+  });
+
+  it('sessionHandoff:linked is a handled type and reloads the inspector chain', () => {
+    expect(handler.handledMessageTypes).toContain(
+      MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
+    );
+    const link = { fromSessionId: 'session-a', toSessionId: 'session-b' };
+    handler.handleMessage({
+      type: MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
+      payload: link,
+    });
+    expect(handoffChain.onLinked).toHaveBeenCalledWith(link);
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['an array', ['a', 'b']],
+    ['an empty fromSessionId', { fromSessionId: '', toSessionId: 'b' }],
+    ['a numeric toSessionId', { fromSessionId: 'a', toSessionId: 7 }],
+  ])(
+    'sessionHandoff:linked drops %s without reloading',
+    (_label, payload) => {
+      expect(() =>
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
+          payload,
+        }),
+      ).not.toThrow();
+      expect(handoffChain.onLinked).not.toHaveBeenCalled();
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('sessionHandoff:linked payload rejected'),
+        expect.anything(),
+      );
+    },
+  );
 
   // ----- SESSION_TURN_ENDED (Phase 2 Batch 3) -------------------------------
 
@@ -526,6 +951,84 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       expect(streamRouter.routeStreamEventForSurface).not.toHaveBeenCalled();
     });
 
+    it.each([undefined, true])('routes hidden terminal activity (%s) without scheduling content', (turnRan) => {
+      const event = {
+        id: 'terminal-hidden', eventType: 'turn_state', timestamp: 2,
+        sessionId: CHUNK_SESSION, messageId: `turn-state-${CHUNK_SESSION}`,
+        phase: 'idle', revision: 2, backgroundTasks: [], sessionCrons: [],
+        terminalReason: 'completed',
+      };
+      handler.handleMessage({ type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: { tabId: 'tab-1', sessionId: CHUNK_SESSION, event, statusOnly: true, turnRan } });
+      expect(tabManager.applyHiddenTurnStateStatus).toHaveBeenCalledWith(
+        'tab-1', event, CHUNK_SESSION, { turnRan },
+      );
+      expect(chatStore.processStreamEvent).not.toHaveBeenCalled();
+    });
+
+    // TASK_2026_437 C15: a tab replaying resume history in chunks takes a live
+    // chunk after its history; the deferred delivery is the whole tab path.
+    it('holds a tab-path chunk the replay fence accepts and delivers it through the tab path later', () => {
+      let deferred: (() => void) | null = null;
+      chatStore.deferLiveStreamEvent.mockImplementation(
+        (
+          _event: unknown,
+          _tabId: unknown,
+          _sessionId: unknown,
+          deliver: () => void,
+        ) => {
+          deferred = deliver;
+          return true;
+        },
+      );
+
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_CHUNK,
+        payload: makeChunkPayload('tab-1'),
+      });
+
+      expect(chatStore.deferLiveStreamEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'evt-1' }),
+        'tab-1',
+        CHUNK_SESSION,
+        expect.any(Function),
+      );
+      expect(chatStore.processStreamEvent).not.toHaveBeenCalled();
+      expect(streamRouter.routeStreamEvent).not.toHaveBeenCalled();
+
+      expect(deferred).not.toBeNull();
+      (deferred as unknown as () => void)();
+      expect(chatStore.processStreamEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'evt-1' }),
+        'tab-1',
+        CHUNK_SESSION,
+      );
+      expect(streamRouter.routeStreamEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers a filtered live event to sibling tabs once without implicit fan-out', () => {
+      let deferred: ((excludeTabIds?: ReadonlySet<string>) => void) | undefined;
+      tabManager.tabs.mockReturnValue([
+        { id: 'tab-1', claudeSessionId: CHUNK_SESSION },
+        { id: 'tab-2', claudeSessionId: CHUNK_SESSION },
+        { id: 'other', claudeSessionId: 'other-session' },
+      ]);
+      chatStore.deferLiveStreamEvent.mockImplementation(
+        (_event: unknown, _tabId: unknown, _sessionId: unknown,
+          deliver: (excludeTabIds?: ReadonlySet<string>) => void) => {
+          deferred = deliver;
+          return true;
+        },
+      );
+      handler.handleMessage({ type: MESSAGE_TYPES.CHAT_CHUNK, payload: makeChunkPayload('tab-1') });
+      deferred?.(new Set(['tab-1']));
+      expect(chatStore.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(chatStore.processStreamEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'evt-1' }), 'tab-2', CHUNK_SESSION, { fanOut: false },
+      );
+      expect(streamRouter.routeStreamEvent).toHaveBeenCalledTimes(1);
+    });
+
     it('skips tab adoption on session:id-resolved for a claimed surface', () => {
       const correlationId = VALID_UUID;
       const surfaceId = SurfaceId.create();
@@ -668,6 +1171,201 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
         streamRouter.refreshQuestionTargetsForSession.mock
           .invocationCallOrder[0],
       );
+    });
+  });
+
+  // ----- TASK_2026_580: organization push ----------------------------------
+
+  describe('session organization (TASK_2026_580)', () => {
+    it('handles session:organizationChanged', () => {
+      expect(handler.handledMessageTypes).toContain(
+        MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
+      );
+    });
+
+    it('coalesces organization and metadata pushes into one debounced loadSessions', () => {
+      jest.useFakeTimers();
+      try {
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
+          payload: { sessionIds: ['s-1'] },
+        });
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_METADATA_CHANGED,
+        });
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
+          payload: { sessionIds: ['s-2'] },
+        });
+        expect(chatStore.loadSessions).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(250);
+
+        expect(chatStore.loadSessions).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('hands the pushed session ids to the organizer and the organization cache next to the list refresh (TASK_2026_679, TASK_2026_854)', () => {
+      jest.useFakeTimers();
+      try {
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
+          payload: {
+            workspaceRoot: '/work',
+            sessionIds: ['s-1', 's-2'],
+            reason: 'user',
+          },
+        });
+        expect(organizer.onOrganizationChanged).toHaveBeenCalledTimes(1);
+        expect(organizer.onOrganizationChanged).toHaveBeenCalledWith([
+          's-1',
+          's-2',
+        ]);
+        expect(organizationCache.onOrganizationChanged).toHaveBeenCalledWith([
+          's-1',
+          's-2',
+        ]);
+
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_METADATA_CHANGED,
+        });
+        expect(organizer.onOrganizationChanged).toHaveBeenCalledTimes(1);
+
+        handler.handleMessage({
+          type: MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
+          payload: { sessionIds: 'not-a-list' },
+        });
+        expect(organizer.onOrganizationChanged).toHaveBeenLastCalledWith([]);
+        expect(
+          organizationCache.onOrganizationChanged,
+        ).toHaveBeenLastCalledWith([]);
+
+        jest.advanceTimersByTime(250);
+        expect(chatStore.loadSessions).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
+  describe('stream snapshots (Phase 2)', () => {
+    it('replays an ordered snapshot through the existing stream path once', () => {
+      const first = { type: 'assistant_text', text: 'first' };
+      const second = { type: 'assistant_text', text: 'second' };
+
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2,
+          tabId: 'tab-1',
+          fromSequence: 4,
+          toSequence: 5,
+          events: [first, second],
+        },
+      });
+
+      expect(chatStore.processStreamEvent).toHaveBeenNthCalledWith(
+        1,
+        first,
+        'tab-1',
+        undefined,
+      );
+      expect(chatStore.processStreamEvent).toHaveBeenNthCalledWith(
+        2,
+        second,
+        'tab-1',
+        undefined,
+      );
+    });
+
+    it('requests the existing resume path for an overflow snapshot', () => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2,
+          tabId: 'tab-1',
+          sessionId: 'session-1',
+          fromSequence: 9,
+          toSequence: 9,
+          resyncRequired: true,
+        },
+      });
+
+      expect(chatStore.resyncStream).toHaveBeenCalledWith('tab-1', 'session-1');
+    });
+
+    it('passes the resync seed and applies only the events kept by the fence', () => {
+      const first = { eventType: 'message_start', id: 'start' };
+      const second = { eventType: 'text_delta', id: 'delta' };
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2, tabId: 'tab-1', sessionId: 'session-1',
+          fromSequence: 1, toSequence: 1, resyncRequired: true,
+          liveSeed: [first, second], liveSeedBlocks: { message: 1 },
+        },
+      });
+      const seed = chatStore.resyncStream.mock.calls[0][2];
+      expect(seed.events).toEqual([first, second]);
+      expect(seed.liveSeedBlocks).toEqual({ message: 1 });
+      seed.apply([second]);
+      expect(chatStore.processStreamEvent).toHaveBeenCalledTimes(1);
+      expect(chatStore.processStreamEvent).toHaveBeenCalledWith(
+        second, 'tab-1', 'session-1', { fanOut: false },
+      );
+      expect(streamRouter.routeStreamEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects liveSeed on an events snapshot', () => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2, tabId: 'tab-1', fromSequence: 1,
+          toSequence: 1, events: [], liveSeed: [],
+        },
+      });
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+      expect(chatStore.processStreamEvent).not.toHaveBeenCalled();
+    });
+
+    it('rejects a resync snapshot with a non-array liveSeed', () => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2, tabId: 'tab-1', sessionId: 'session-1',
+          fromSequence: 1, toSequence: 1, resyncRequired: true,
+          liveSeed: { eventType: 'message_start' },
+        },
+      });
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+    });
+
+    it.each([null, 42, { eventType: 42 }])('rejects a resync snapshot with a malformed seed element %p', (bad) => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2, tabId: 'tab-1', sessionId: 'session-1',
+          fromSequence: 1, toSequence: 1, resyncRequired: true,
+          liveSeed: [{ eventType: 'message_start' }, bad],
+        },
+      });
+      expect(chatStore.resyncStream).not.toHaveBeenCalled();
+    });
+
+    it('ignores malformed liveSeedBlocks while retaining the snapshot', () => {
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload: {
+          protocolVersion: 2, tabId: 'tab-1', sessionId: 'session-1',
+          fromSequence: 1, toSequence: 1, resyncRequired: true,
+          liveSeed: [{ eventType: 'message_start', id: 'start' }],
+          liveSeedBlocks: { message: -1 },
+        },
+      });
+      expect(consoleWarnSpy).toHaveBeenCalled();
+      expect(chatStore.resyncStream.mock.calls[0][2].liveSeedBlocks).toBeUndefined();
     });
   });
 });

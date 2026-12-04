@@ -23,8 +23,6 @@
 import { inject, injectable } from 'tsyringe';
 import { relative } from 'path';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
-import type { ModelSettings } from '@ptah-extension/settings-core';
 import type { AnalysisStreamPayload } from '@ptah-extension/shared';
 import {
   PTAH_CORE_SYSTEM_PROMPT,
@@ -36,12 +34,16 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type {
   InternalQueryService,
+  IWorkspaceLlmResolver,
+  ResolvedSetupSnapshot,
+  WorkspaceLlmSnapshot,
   SDKMessage,
   StreamEventEmitter,
   StreamEvent,
 } from '@ptah-extension/agent-sdk';
 import { AGENT_GENERATION_TOKENS } from '../../di/tokens';
 import type { AnalysisStorageService } from '../analysis-storage.service';
+import type { AnalysisFreshnessService } from '../analysis-freshness.service';
 import type { PromptDesignerAgent } from '../prompt-designer/prompt-designer-agent';
 import type { PromptCacheService } from '../prompt-designer/prompt-cache.service';
 import type {
@@ -63,6 +65,51 @@ import {
 } from '../../types/enhanced-prompts.types';
 import { EnhancedPromptsStateStore } from './enhanced-prompts-state-store';
 
+/**
+ * Ceiling for the project guidance prepended to EVERY CLI agent spawn.
+ *
+ * The generated prompt is unbounded — it grows with the workspace analysis —
+ * but `getProjectGuidanceContent` feeds the spawn prompt, which every vendor
+ * then resends on every tool call. 64 KiB bounds prompt memory while allowing full project guidance for non-argv channels.
+ */
+const PROJECT_GUIDANCE_MAX_BYTES = 64 * 1024;
+
+/** Appended in place of the dropped tail so the reader knows it is partial. */
+const PROJECT_GUIDANCE_TRUNCATION_NOTICE =
+  '\n\n[Project guidance truncated at 64 KiB.]';
+
+/**
+ * Cut `guidance` so the returned string stays within
+ * `PROJECT_GUIDANCE_MAX_BYTES` including the notice, preferring the last
+ * section heading before the budget and falling back to the last newline, so
+ * the tail is never a half sentence.
+ */
+function capProjectGuidance(guidance: string): string {
+  if (Buffer.byteLength(guidance, 'utf8') <= PROJECT_GUIDANCE_MAX_BYTES) {
+    return guidance;
+  }
+
+  const budget =
+    PROJECT_GUIDANCE_MAX_BYTES -
+    Buffer.byteLength(PROJECT_GUIDANCE_TRUNCATION_NOTICE, 'utf8');
+
+  // A byte budget is not a character count: step back until the slice fits.
+  let end = Math.min(guidance.length, budget);
+  while (
+    end > 0 &&
+    Buffer.byteLength(guidance.slice(0, end), 'utf8') > budget
+  ) {
+    end--;
+  }
+
+  const head = guidance.slice(0, end);
+  const sectionStart = head.lastIndexOf('\n#');
+  const boundary = sectionStart > 0 ? sectionStart : head.lastIndexOf('\n');
+  const kept = boundary > 0 ? head.slice(0, boundary) : head;
+
+  return `${kept.trimEnd()}${PROJECT_GUIDANCE_TRUNCATION_NOTICE}`;
+}
+
 /** What multi-phase enrichment actually used, recorded in the trace. */
 export interface MultiPhaseEnrichment {
   /** Absolute slug directory whose completed phases were used, or null. */
@@ -74,7 +121,7 @@ export interface MultiPhaseEnrichment {
 /** Trace target for one enhanced-prompt trace write. */
 type EnhancedPromptTraceWriter = Pick<
   AnalysisStorageService,
-  'writeEnhancedPromptTrace'
+  'writeEnhancedPromptTrace' | 'resolveAuthorizedAnalysisDir'
 >;
 
 /**
@@ -83,8 +130,10 @@ type EnhancedPromptTraceWriter = Pick<
 export interface EnhancedPromptsSdkConfig {
   mcpServerRunning: boolean;
   mcpPort?: number;
-  /** Model to use for generation. Overrides the `model.selected` config when provided. */
+  /** Model for non-setup callers. Setup calls dispatch through `route` instead. */
   model?: string;
+  /** Launch-pinned Setup provider, model and isolated auth, kept in memory only. */
+  route?: WorkspaceLlmSnapshot;
   /** Callback for real-time stream events (text, tool calls, thinking) */
   onStreamEvent?: (event: AnalysisStreamPayload) => void;
   /** Absolute paths to plugin directories */
@@ -174,11 +223,7 @@ const SERVICE_TAG = '[EnhancedPrompts]';
  * - SDK call via InternalQueryService for prompt generation
  * - Providing prompt content to SdkQueryOptionsBuilder
  */
-/**
- * Default timeout for generation lock (5 minutes)
- * Prevents deadlock if async exception escapes try/catch
- */
-const GENERATION_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
+const GENERATION_LOCK_GRACE_MS = 30 * 1000;
 
 /**
  * Ceiling on a single prompt-designer SDK query, covering the queue wait for a
@@ -186,6 +231,11 @@ const GENERATION_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
  * behind a long one-shot cannot block indefinitely.
  */
 const PROMPT_DESIGNER_TIMEOUT_MS = 10 * 60 * 1000;
+/** Allow designer timeout and workspace discovery before aborting a wedged run. */
+const GENERATION_LOCK_TIMEOUT_MS = PROMPT_DESIGNER_TIMEOUT_MS + 2 * 60 * 1000;
+/** Latest time a generation run can still hold the lock. */
+export const ENHANCED_PROMPTS_RUN_CEILING_MS =
+  GENERATION_LOCK_TIMEOUT_MS + GENERATION_LOCK_GRACE_MS;
 
 @injectable()
 export class EnhancedPromptsService {
@@ -193,12 +243,20 @@ export class EnhancedPromptsService {
    * Workspace-keyed state persistence (in-memory + globalState).
    */
   private readonly stateStore: EnhancedPromptsStateStore;
+  private readonly stateWrites = new Map<string, Promise<EnhancedPromptsState>>();
 
   /**
    * Generation lock with timeout-based auto-release
    */
   private isGenerating = false;
   private generationLockTimer: ReturnType<typeof setTimeout> | null = null;
+  private generationGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  private generationOwner: object | null = null;
+  private generationCommittingOwner: object | null = null;
+  private generationAbort: AbortController | null = null;
+  private generationOnTimeout: (() => void) | null = null;
+  private generationOnForceRelease: (() => void) | null = null;
+  private boundReservation: object | null = null;
 
   /**
    * Optional multi-phase analysis reader for enriching prompts with
@@ -219,10 +277,14 @@ export class EnhancedPromptsService {
     private readonly workspaceIntelligence: IWorkspaceIntelligence,
     @inject(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE)
     private readonly internalQueryService: InternalQueryService,
-    @inject(SETTINGS_TOKENS.MODEL_SETTINGS)
-    private readonly modelSettings: ModelSettings,
+    @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER)
+    private readonly workspaceLlm: IWorkspaceLlmResolver,
     @inject(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE)
     private readonly traceWriter: EnhancedPromptTraceWriter,
+    @inject(AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE, {
+      isOptional: true,
+    })
+    private readonly freshness: AnalysisFreshnessService | null = null,
   ) {
     this.stateStore = new EnhancedPromptsStateStore(this.context);
     this.cacheService.onInvalidation((event) => {
@@ -262,12 +324,33 @@ export class EnhancedPromptsService {
     }
 
     this.isGenerating = true;
+    const owner = {};
+    this.generationOwner = owner;
+    this.generationAbort = new AbortController();
     this.generationLockTimer = setTimeout(() => {
+      if (this.generationOwner !== owner) return;
       this.logger.warn(
-        'EnhancedPromptsService: Generation lock timed out, force releasing',
+        'EnhancedPromptsService: Generation lock timed out; waiting for release',
         { timeoutMs: GENERATION_LOCK_TIMEOUT_MS },
       );
-      this.releaseGenerationLock();
+      if (this.generationCommittingOwner !== owner) {
+        this.generationAbort?.abort();
+        this.generationOnTimeout?.();
+      }
+      this.generationGraceTimer = setTimeout(() => {
+        if (this.generationOwner !== owner) return;
+        this.logger.warn(
+          'EnhancedPromptsService: Timed-out run did not release lock; force releasing',
+          {
+            graceMs: GENERATION_LOCK_GRACE_MS,
+          },
+        );
+        try {
+          this.generationOnForceRelease?.();
+        } finally {
+          this.releaseGenerationLock(owner);
+        }
+      }, GENERATION_LOCK_GRACE_MS);
     }, GENERATION_LOCK_TIMEOUT_MS);
 
     return true;
@@ -276,11 +359,96 @@ export class EnhancedPromptsService {
   /**
    * Release generation lock and clear timeout
    */
-  private releaseGenerationLock(): void {
+  private releaseGenerationLock(
+    owner: object | null = this.generationOwner,
+  ): void {
+    if (!owner || this.generationOwner !== owner) return;
     this.isGenerating = false;
+    this.boundReservation = null;
+    this.generationOwner = null;
+    this.generationCommittingOwner = null;
+    this.generationAbort = null;
+    this.generationOnTimeout = null;
+    this.generationOnForceRelease = null;
     if (this.generationLockTimer) {
       clearTimeout(this.generationLockTimer);
       this.generationLockTimer = null;
+    }
+    if (this.generationGraceTimer) {
+      clearTimeout(this.generationGraceTimer);
+      this.generationGraceTimer = null;
+    }
+  }
+
+  get generationInProgress(): boolean {
+    return this.isGenerating;
+  }
+
+  acquireBoundGeneration(): object | null {
+    if (!this.acquireGenerationLock()) return null;
+    this.boundReservation = this.generationOwner;
+    return this.boundReservation;
+  }
+
+  releaseBoundGeneration(reservation: object): void {
+    if (this.boundReservation === reservation)
+      this.releaseGenerationLock(reservation);
+  }
+
+  async resolveGuidanceRoute(
+    workspacePath: string,
+  ): Promise<ResolvedSetupSnapshot> {
+    const resolution = await this.workspaceLlm.resolveSetup(workspacePath);
+    if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
+      throw new Error(
+        `Setup model for guidance could not be resolved (${resolution.cause})`,
+      );
+    }
+    return resolution.snapshot;
+  }
+
+  async resolveGuidanceSource(workspacePath: string, analysisDir?: string) {
+    if (!this.freshness)
+      return {
+        kind: 'workspace-discovery' as const,
+        reason: 'missing' as const,
+      };
+    try {
+      const status = await this.freshness.getStatus(workspacePath);
+      if (status.state !== 'fresh' || !status.analysisDir) {
+        return {
+          kind: 'workspace-discovery' as const,
+          reason:
+            status.reason === 'unreadable'
+              ? ('unreadable' as const)
+              : status.state === 'missing'
+                ? ('missing' as const)
+                : ('stale' as const),
+        };
+      }
+      const latest = this.traceWriter.resolveAuthorizedAnalysisDir(
+        workspacePath,
+        status.analysisDir,
+      );
+      if (!latest || (analysisDir && analysisDir !== latest))
+        return {
+          kind: 'workspace-discovery' as const,
+          reason: 'not-latest' as const,
+        };
+      return {
+        kind: 'verified-analysis' as const,
+        analysisDir: latest,
+        analysisRunId: '',
+      };
+    } catch (error: unknown) {
+      this.logger.error(
+        'Guidance freshness lookup failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return {
+        kind: 'workspace-discovery' as const,
+        reason: 'lookup-failed' as const,
+      };
     }
   }
 
@@ -292,10 +460,11 @@ export class EnhancedPromptsService {
    */
   async getStatus(workspacePath: string): Promise<EnhancedPromptsStatus> {
     const state = await this.stateStore.load(workspacePath);
+    const hasGeneratedPrompt = !!state.generatedPrompt?.trim();
     let cacheValid = false;
     let invalidationReason: string | undefined;
 
-    if (state.enabled && state.generatedPrompt) {
+    if (state.enabled && hasGeneratedPrompt) {
       const baseDependencyHash =
         await this.cacheService.computeDependencyHash(workspacePath);
       const dependencyHash = baseDependencyHash
@@ -310,7 +479,7 @@ export class EnhancedPromptsService {
 
     return {
       enabled: state.enabled,
-      hasGeneratedPrompt: !!state.generatedPrompt,
+      hasGeneratedPrompt,
       generatedAt: state.generatedAt,
       detectedStack: state.detectedStack,
       cacheValid,
@@ -335,13 +504,37 @@ export class EnhancedPromptsService {
     preComputedInput?: PromptDesignerInput,
     sdkConfig?: EnhancedPromptsSdkConfig,
     analysisDir?: string,
+    bound?: {
+      reservation: object;
+      signal: AbortSignal;
+      route: WorkspaceLlmSnapshot;
+      analysisDir?: string;
+      allowPhaseEnrichment?: boolean;
+      beforeCommit?: () => boolean;
+      onTimeout?: () => void;
+      onForceRelease?: () => void;
+    },
   ): Promise<EnhancedPromptsWizardResult> {
-    if (!this.acquireGenerationLock()) {
+    if (
+      bound
+        ? this.boundReservation !== bound.reservation
+        : !this.acquireGenerationLock()
+    ) {
       return {
         success: false,
         error: 'Generation already in progress',
       };
     }
+    const owner = this.generationOwner;
+    let generationCommitting = false;
+    const timeoutSignal = this.generationAbort?.signal;
+    const runAbort = new AbortController();
+    const abortRun = (): void => runAbort.abort();
+    timeoutSignal?.addEventListener('abort', abortRun, { once: true });
+    bound?.signal.addEventListener('abort', abortRun, { once: true });
+    if (timeoutSignal?.aborted || bound?.signal.aborted) abortRun();
+    this.generationOnTimeout = bound?.onTimeout ?? null;
+    this.generationOnForceRelease = bound?.onForceRelease ?? null;
 
     this.logger.info('EnhancedPromptsService: Starting wizard', {
       workspacePath,
@@ -350,6 +543,15 @@ export class EnhancedPromptsService {
     });
 
     try {
+      const ensureActive = (): void => {
+        if (runAbort.signal.aborted)
+          throw new Error(
+            timeoutSignal?.aborted
+              ? 'Guidance generation timed out'
+              : 'Guidance generation cancelled',
+          );
+      };
+      ensureActive();
       let detectedStack: DetectedStack;
       let input: PromptDesignerInput;
 
@@ -375,8 +577,10 @@ export class EnhancedPromptsService {
         let analysis: WorkspaceAnalysisResult;
         try {
           const projectInfo = await this.workspaceIntelligence.getProjectInfo();
+          ensureActive();
           const wsInfo =
             await this.workspaceIntelligence.getCurrentWorkspaceInfo();
+          ensureActive();
           const languageMap: Record<string, string> = {
             '.ts': 'TypeScript',
             '.tsx': 'TypeScript',
@@ -396,13 +600,24 @@ export class EnhancedPromptsService {
             if (lang) detectedLangs.add(lang);
           }
 
+          // Monorepo tools usually live in devDependencies (nx is a devDependency
+          // in most Nx workspaces). Match the exact package name or its scope so
+          // unrelated packages (onnx, next, nx-cloud) do not trigger detection.
+          const isMonorepoTool = (name: string): boolean =>
+            name === 'nx' ||
+            name === 'lerna' ||
+            name === 'turbo' ||
+            name.startsWith('@nx/') ||
+            name.startsWith('@nrwl/') ||
+            name.startsWith('@turbo/');
+
           analysis = {
             projectType: String(projectInfo.type),
             framework: wsInfo?.frameworks?.[0],
-            isMonorepo: projectInfo.dependencies.some(
-              (d) =>
-                d.includes('nx') || d.includes('lerna') || d.includes('turbo'),
-            ),
+            isMonorepo: [
+              ...projectInfo.dependencies,
+              ...projectInfo.devDependencies,
+            ].some(isMonorepoTool),
             monorepoType: undefined,
             dependencies: projectInfo.dependencies,
             devDependencies: projectInfo.devDependencies,
@@ -432,11 +647,15 @@ export class EnhancedPromptsService {
         });
         input = this.buildDesignerInput(workspacePath, analysis, config);
       }
-      const enrichment = await this.enrichWithMultiPhaseAnalysis(
-        input,
-        workspacePath,
-        analysisDir,
-      );
+      const enrichment =
+        bound && !bound.allowPhaseEnrichment
+          ? { analysisDirectory: null, phaseIds: [] }
+          : await this.enrichWithMultiPhaseAnalysis(
+              input,
+              workspacePath,
+              analysisDir,
+            );
+      ensureActive();
       onProgress?.({
         status: 'generating',
         message: 'Generating project-specific guidance...',
@@ -448,13 +667,17 @@ export class EnhancedPromptsService {
         workspacePath,
         sdkConfig,
         (progress) => {
+          if (runAbort.signal.aborted) return;
           const mappedProgress = 0.5 + (progress.progress || 0) * 0.004;
           onProgress?.({
             ...progress,
             progress: mappedProgress,
           });
         },
+        runAbort.signal,
+        bound?.route ?? sdkConfig?.route,
       );
+      ensureActive();
 
       if (!output) {
         return {
@@ -465,23 +688,17 @@ export class EnhancedPromptsService {
       const generatedPrompt = this.buildCombinedPrompt(output, sdkConfig);
       const baseHash =
         await this.cacheService.computeDependencyHash(workspacePath);
+      ensureActive();
       const configHash = baseHash
         ? `${baseHash}:pt${PTAH_CORE_SYSTEM_PROMPT_TOKENS}`
         : null;
-      const newState: EnhancedPromptsState = {
-        enabled: true,
-        generatedAt: new Date().toISOString(),
-        generatedPrompt,
-        detectedStack,
-        configHash,
-        workspacePath,
-      };
+      const generatedAt = new Date().toISOString();
 
       // The on-disk trace is the audit trail; global state is the runtime
       // cache. Write the trace FIRST — a failed trace means no success, no
       // state update and no cache entry.
       const traceMetadata: EnhancedPromptTraceMetadata = {
-        generatedAt: newState.generatedAt as string,
+        generatedAt,
         configHash: configHash ?? '',
         detectedStack,
         analysisDirectory: enrichment.analysisDirectory
@@ -494,6 +711,14 @@ export class EnhancedPromptsService {
         promptLength: generatedPrompt.length,
       };
       try {
+        ensureActive();
+        if (bound?.beforeCommit) {
+          if (!bound.beforeCommit())
+            throw new Error('Guidance generation cancelled');
+          generationCommitting = true;
+          if (this.generationOwner === owner)
+            this.generationCommittingOwner = owner;
+        }
         await this.traceWriter.writeEnhancedPromptTrace(
           workspacePath,
           enrichment.analysisDirectory,
@@ -512,11 +737,29 @@ export class EnhancedPromptsService {
           error: `Failed to persist the enhanced prompt trace: ${message}`,
         };
       }
-
-      await this.stateStore.save(workspacePath, newState);
+      if (!generationCommitting) ensureActive();
+      const newState = await this.updateState(workspacePath, (state) => {
+        if (!bound) ensureActive();
+        // A legacy generated prompt was enabled automatically, so false with
+        // an existing prompt records an earlier explicit opt-out.
+        const enabledPreference =
+          state.enabledPreference ??
+          (state.generatedPrompt?.trim() && !state.enabled ? false : undefined);
+        return {
+          enabled: enabledPreference ?? true,
+          enabledPreference,
+          generatedAt,
+          generatedPrompt,
+          detectedStack,
+          configHash,
+          workspacePath,
+        };
+      });
+      if (!generationCommitting) ensureActive();
       if (configHash) {
         await this.cacheService.set(workspacePath, configHash, output);
       }
+      if (!generationCommitting) ensureActive();
 
       onProgress?.({
         status: 'complete',
@@ -551,7 +794,10 @@ export class EnhancedPromptsService {
           error instanceof Error ? error.message : 'Unknown error occurred',
       };
     } finally {
-      this.releaseGenerationLock();
+      timeoutSignal?.removeEventListener('abort', abortRun);
+      bound?.signal.removeEventListener('abort', abortRun);
+      // The bound supervisor releases its reservation after terminal delivery.
+      if (!bound) this.releaseGenerationLock(owner);
     }
   }
 
@@ -562,14 +808,43 @@ export class EnhancedPromptsService {
    * @param enabled - New enabled state
    */
   async setEnabled(workspacePath: string, enabled: boolean): Promise<void> {
-    const state = await this.stateStore.load(workspacePath);
-    state.enabled = enabled;
-    await this.stateStore.save(workspacePath, state);
+    await this.updateState(workspacePath, (state) => ({
+      ...state,
+      enabled,
+      enabledPreference: enabled,
+    }));
 
     this.logger.info('EnhancedPromptsService: Toggled enabled state', {
       workspacePath,
       enabled,
     });
+  }
+
+  private async updateState(
+    workspacePath: string,
+    update: (state: EnhancedPromptsState) => EnhancedPromptsState,
+  ): Promise<EnhancedPromptsState> {
+    const previous = this.stateWrites.get(workspacePath);
+    const write = (async () => {
+      // A failed write leaves the last committed value available for retry.
+      await previous?.catch((error: unknown) => {
+        this.logger.warn('EnhancedPromptsService: Previous state write failed', {
+          workspacePath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      const state = update(await this.stateStore.load(workspacePath));
+      await this.stateStore.save(workspacePath, state);
+      return state;
+    })();
+    this.stateWrites.set(workspacePath, write);
+    try {
+      return await write;
+    } finally {
+      if (this.stateWrites.get(workspacePath) === write) {
+        this.stateWrites.delete(workspacePath);
+      }
+    }
   }
 
   /**
@@ -585,27 +860,17 @@ export class EnhancedPromptsService {
     request?: RegeneratePromptsRequest,
     onProgress?: (progress: PromptGenerationProgress) => void,
     sdkConfig?: EnhancedPromptsSdkConfig,
+    bound?: {
+      reservation: object;
+      signal: AbortSignal;
+      route: WorkspaceLlmSnapshot;
+      analysisDir?: string;
+      allowPhaseEnrichment?: boolean;
+      beforeCommit?: () => boolean;
+      onTimeout?: () => void;
+      onForceRelease?: () => void;
+    },
   ): Promise<RegeneratePromptsResponse> {
-    let analysisDir: string | undefined;
-    if (this.analysisReader) {
-      const analysis =
-        await this.analysisReader.findLatestMultiPhaseAnalysis(workspacePath);
-      if (analysis) {
-        analysisDir = analysis.slugDir;
-        this.logger.info(
-          'EnhancedPromptsService: Regenerate using existing analysis',
-          { analysisDir },
-        );
-      }
-    }
-
-    if (!analysisDir) {
-      return {
-        success: false,
-        error:
-          'No existing workspace analysis found. Please run the Setup Wizard first to analyze your workspace, then regenerate.',
-      };
-    }
     if (request?.force) {
       await this.cacheService.invalidate(workspacePath, 'manual');
     }
@@ -615,7 +880,8 @@ export class EnhancedPromptsService {
       onProgress,
       undefined,
       sdkConfig,
-      analysisDir,
+      bound?.analysisDir,
+      bound,
     );
 
     if (result.success) {
@@ -653,7 +919,7 @@ export class EnhancedPromptsService {
     if (!state.enabled) {
       return null;
     }
-    if (state.generatedPrompt) {
+    if (state.generatedPrompt?.trim()) {
       return state.generatedPrompt;
     }
     this.logger.info(
@@ -701,11 +967,19 @@ export class EnhancedPromptsService {
    *
    * Extracts the "## Project-Specific Guidance" section and all its subsections
    * (Project Context, Framework Guidelines, Coding Standards, Architecture Notes)
-   * while excluding PTAH_CORE_SYSTEM_PROMPT and PTAH_SYSTEM_PROMPT which are
-   * Claude-specific and not applicable to CLI agents (Codex, Copilot).
+   * while excluding the core Ptah prompt, which belongs to the host prompt
+   * assembly rather than project-specific CLI lane guidance.
+   *
+   * Bounded at {@link PROJECT_GUIDANCE_MAX_BYTES}: this string is prepended to
+   * every CLI spawn and resent with every tool call of that lane.
+   *
+   * A stored prompt without the marker (generated before the marker existed,
+   * or hand-edited) yields the whole prompt through the same cap, so a lane
+   * that used to receive guidance never drops to none (TASK_2026_597, R3.4).
    *
    * @param workspacePath - Workspace to get guidance for
-   * @returns Project-specific guidance content, or null if disabled/unavailable
+   * @returns Project-specific guidance content, or null when disabled or no
+   *   prompt has been generated
    */
   async getProjectGuidanceContent(
     workspacePath: string,
@@ -714,9 +988,10 @@ export class EnhancedPromptsService {
     if (!state.enabled || !state.generatedPrompt) return null;
     const marker = '## Project-Specific Guidance';
     const idx = state.generatedPrompt.indexOf(marker);
-    if (idx === -1) return null;
-
-    return state.generatedPrompt.substring(idx).trim();
+    const guidance = (
+      idx === -1 ? state.generatedPrompt : state.generatedPrompt.substring(idx)
+    ).trim();
+    return guidance ? capProjectGuidance(guidance) : null;
   }
 
   /**
@@ -741,10 +1016,14 @@ export class EnhancedPromptsService {
     workspacePath: string,
     sdkConfig?: EnhancedPromptsSdkConfig,
     onProgress?: (progress: PromptGenerationProgress) => void,
+    externalSignal?: AbortSignal,
+    route?: WorkspaceLlmSnapshot,
   ): Promise<PromptDesignerOutput | null> {
     const mcpServerRunning = false;
     const mcpPort = undefined;
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let abortFromExternal: (() => void) | undefined;
+    let timedOut = false;
 
     try {
       const {
@@ -768,15 +1047,26 @@ export class EnhancedPromptsService {
         message: 'Calling AI agent for guidance generation...',
         progress: 40,
       });
-      const configModel = this.modelSettings.selectedModel.get();
-      const model = sdkConfig?.model || configModel || 'default';
+      // Provider and model of ONE snapshot for this workspace — never the
+      // active workspace's model or the process-wide auth. A frontend model
+      // is kept only when that provider offers it.
+      const { model, auth } =
+        route ??
+        (await this.workspaceLlm.resolveForPath(workspacePath, {
+          requestedModel: sdkConfig?.model,
+        }));
       const abortController = new AbortController();
+      abortFromExternal = (): void => abortController.abort();
+      externalSignal?.addEventListener('abort', abortFromExternal, {
+        once: true,
+      });
+      if (externalSignal?.aborted) abortController.abort();
       // Arm the timeout BEFORE execute() so the budget covers the queue wait
       // for a concurrency slot, not just the stream after the handle resolves.
-      timeoutHandle = setTimeout(
-        () => abortController.abort(),
-        PROMPT_DESIGNER_TIMEOUT_MS,
-      );
+      timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        abortController.abort();
+      }, PROMPT_DESIGNER_TIMEOUT_MS);
       const handle = await this.internalQueryService.execute({
         cwd: workspacePath,
         model,
@@ -790,6 +1080,7 @@ export class EnhancedPromptsService {
           type: 'json_schema',
           schema: outputSchema,
         },
+        ...(auth ? { auth } : {}),
       });
 
       try {
@@ -833,7 +1124,10 @@ export class EnhancedPromptsService {
       });
     } finally {
       if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+      if (abortFromExternal)
+        externalSignal?.removeEventListener('abort', abortFromExternal);
     }
+    if (externalSignal?.aborted || timedOut) return null;
     onProgress?.({
       status: 'fallback',
       message: 'Using template-based guidance',
@@ -917,39 +1211,47 @@ export class EnhancedPromptsService {
       analysisDirectory: null,
       phaseIds: [],
     };
-    if (!this.analysisReader) {
+    if (!this.analysisReader || !this.freshness) {
       return none;
     }
 
     try {
-      let slugDir: string;
-      let manifest: {
-        phases: Record<string, { status: string; file: string }>;
-      };
-
-      if (explicitAnalysisDir) {
-        const manifestContent = await this.analysisReader.readPhaseFile(
-          explicitAnalysisDir,
-          'manifest.json',
+      const status = await this.freshness.getStatus(workspacePath);
+      const freshDir =
+        status.state === 'fresh' && status.analysisDir
+          ? this.traceWriter.resolveAuthorizedAnalysisDir(
+              workspacePath,
+              status.analysisDir,
+            )
+          : null;
+      const requestedDir = explicitAnalysisDir
+        ? this.traceWriter.resolveAuthorizedAnalysisDir(
+            workspacePath,
+            explicitAnalysisDir,
+          )
+        : freshDir;
+      if (!freshDir || requestedDir !== freshDir) {
+        this.logger.warn(
+          `${SERVICE_TAG} Analysis unavailable or stale; using workspace discovery`,
         );
-        if (!manifestContent) {
-          this.logger.warn(
-            `${SERVICE_TAG} No manifest found in explicit analysis dir`,
-            { explicitAnalysisDir },
-          );
-          return none;
-        }
-        slugDir = explicitAnalysisDir;
-        manifest = JSON.parse(manifestContent);
-      } else {
-        const multiPhase =
-          await this.analysisReader.findLatestMultiPhaseAnalysis(workspacePath);
-        if (!multiPhase) {
-          return none;
-        }
-        slugDir = multiPhase.slugDir;
-        manifest = multiPhase.manifest;
+        return none;
       }
+      const multiPhase =
+        await this.analysisReader.findLatestMultiPhaseAnalysis(workspacePath);
+      if (
+        !multiPhase ||
+        this.traceWriter.resolveAuthorizedAnalysisDir(
+          workspacePath,
+          multiPhase.slugDir,
+        ) !== freshDir
+      ) {
+        this.logger.warn(
+          `${SERVICE_TAG} Fresh analysis manifest unavailable; using workspace discovery`,
+        );
+        return none;
+      }
+      const slugDir = freshDir;
+      const manifest = multiPhase.manifest;
       const phaseFiles = [
         { key: 'project-profile', label: 'Project Profile', limit: 8_000 },
         {
@@ -1007,9 +1309,11 @@ export class EnhancedPromptsService {
         );
       }
       return { analysisDirectory: slugDir, phaseIds };
-    } catch (error: unknown) {
+    } catch (error) {
+      // degradation-audit: optional-capability - analysis enrichment is optional.
       this.logger.warn(`${SERVICE_TAG} Failed to read multi-phase analysis`, {
-        error: error instanceof Error ? error.message : String(error),
+        errorName: error instanceof Error ? error.name : typeof error,
+        errorMessage: error instanceof Error ? error.message : String(error),
       });
       return none;
     }

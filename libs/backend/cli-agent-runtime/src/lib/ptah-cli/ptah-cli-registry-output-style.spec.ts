@@ -39,20 +39,18 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     ...actual,
     getAnthropicProvider: jest.fn(() => ({
-      id: 'moonshot',
-      name: 'Moonshot (Kimi)',
-      baseUrl: 'https://api.moonshot.ai/anthropic/',
+      id: 'z-ai',
+      name: 'Z.AI (GLM)',
+      baseUrl: 'https://api.z.ai/api/anthropic',
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: { sonnet: 'kimi-tier-sonnet' },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
@@ -64,7 +62,7 @@ async function* emptyStream(): AsyncGenerator<never, void, unknown> {
 const BASE_CONFIG: PtahCliConfig = {
   id: 'pc-style-001',
   name: 'Style Test Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
@@ -73,14 +71,23 @@ const BASE_CONFIG: PtahCliConfig = {
 function buildHarness(outputStyleName: string | undefined): {
   registry: PtahCliRegistry;
   getCapturedSettings: () => Record<string, unknown> | undefined;
+  getCapturedExtraArgs: () => Record<string, string | null> | undefined;
 } {
   const logger = createMockLogger();
 
   let capturedSettings: Record<string, unknown> | undefined;
+  let capturedExtraArgs: Record<string, string | null> | undefined;
   const queryFn = jest.fn((args: { options?: Options }) => {
-    capturedSettings = args.options?.settings as
-      | Record<string, unknown>
-      | undefined;
+    capturedExtraArgs = args.options?.extraArgs;
+    // `options.settings` is a SERIALIZED flag tier since TASK_2026_402:
+    // `crossSessionInbound` rides along and the installed `Settings` interface
+    // models no such key, so `buildFlagSettingsArg` stringifies it. The
+    // assertions below are about the tier's CONTENT, so parse it back.
+    const raw = args.options?.settings;
+    capturedSettings =
+      typeof raw === 'string'
+        ? (JSON.parse(raw) as Record<string, unknown>)
+        : (raw as Record<string, unknown> | undefined);
     return emptyStream();
   });
 
@@ -108,6 +115,8 @@ function buildHarness(outputStyleName: string | undefined): {
     null as never, // compactionHookHandler
     null as never, // compactionConfigProvider
     {
+      resolveEffectiveTiers: jest.fn(specTierPreferences),
+      getCachedModelIds: jest.fn(() => null),
       getModelTiers: jest
         .fn()
         .mockReturnValue({ sonnet: null, opus: null, haiku: null }),
@@ -117,9 +126,10 @@ function buildHarness(outputStyleName: string | undefined): {
     } as unknown as never,
     {
       assembleSpawnOptions: jest.fn().mockResolvedValue({
+        builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
         mcpServers: {},
         hooks: undefined,
-        compactionControl: undefined,
+        autoCompact: {},
         systemPromptMode: 'append',
         systemPromptContent: undefined,
         outputStyleName,
@@ -130,7 +140,29 @@ function buildHarness(outputStyleName: string | undefined): {
     createFakeSdkProcessSpawner(), // processSpawner
   );
 
-  return { registry, getCapturedSettings: () => capturedSettings };
+  return {
+    registry,
+    getCapturedSettings: () => capturedSettings,
+    getCapturedExtraArgs: () => capturedExtraArgs,
+  };
+}
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
 }
 
 describe('PtahCliRegistry.spawnAgent — output-style flag tier', () => {
@@ -154,6 +186,42 @@ describe('PtahCliRegistry.spawnAgent — output-style flag tier', () => {
     // `'outputStyle' in settings` — not `settings.outputStyle === undefined`.
     // An explicit undefined key still overrides the user's own CLI setting.
     expect(settings && 'outputStyle' in settings).toBe(false);
+  });
+
+  it('asks the CLI to accept inbound peer turns, styled or not', async () => {
+    // Without `crossSessionInbound: 'accept'` a turn injected by a peer session
+    // is HELD until it expires, so a spawned agent could be messaged and never
+    // see it. The chat path already sends this; this is the spawn half.
+    for (const style of ['Terse', undefined]) {
+      const harness = buildHarness(style);
+      await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work');
+      expect(harness.getCapturedSettings()).toMatchObject({
+        crossSessionInbound: 'accept',
+      });
+    }
+  });
+
+  it('names the session from the reserved agent id (TASK_2026_402)', async () => {
+    const harness = buildHarness('Terse');
+
+    await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      agentId: 'abcdef12-3456-4789-8abc-def012345678',
+    });
+
+    // Composed by `buildSessionName`: prefix, workspace label, the agent's own
+    // (slugified) configured name, then the id's first six characters, which
+    // are what make the name unique.
+    const name = harness.getCapturedExtraArgs()?.['name'];
+    expect(typeof name).toBe('string');
+    expect(name).toMatch(/^ptah-.*-abcdef$/);
+  });
+
+  it('omits --name when no agent id was reserved, and does not warn about it', async () => {
+    const harness = buildHarness('Terse');
+
+    await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work');
+
+    expect(harness.getCapturedExtraArgs()?.['name']).toBeUndefined();
   });
 
   it('still disables SDK auto-memory, styled or not', async () => {

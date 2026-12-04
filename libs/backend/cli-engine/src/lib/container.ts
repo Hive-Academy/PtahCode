@@ -8,7 +8,7 @@
  * - DOES NOT call registerVsCodeCoreServices() (it imports the vscode module)
  * - Manually registers platform-agnostic vscode-core services
  * - Uses platform-cli providers instead of Electron or VS Code API wrappers
- * - Uses real LicenseService & AuthSecretsService (no runtime vscode dependency via `import type`)
+ * - Uses real AuthSecretsService (no runtime vscode dependency via `import type`)
  * - Provides a TUI-compatible OutputManager that delegates to IOutputChannel
  *
  * Phase-based registration order mirrors Electron container:
@@ -22,9 +22,13 @@
 
 import 'reflect-metadata';
 import * as path from 'path';
+import { listCliClaudeProjectFiles } from './claude-project-discovery';
 import * as os from 'os';
+import { registerSessionStoreServices } from '@ptah-extension/persistence-sqlite';
+import { runCliSessionStoreMigration } from './bootstrap/session-store-migration';
 import {
   container as globalContainer,
+  instanceCachingFactory,
   type DependencyContainer,
 } from 'tsyringe';
 
@@ -33,33 +37,44 @@ import {
   registerCliSettings,
   CliStateStorage,
   CliWorkspaceProvider,
+  CliEditorLauncher,
   type CliPlatformOptions,
 } from '@ptah-extension/platform-cli';
 import {
   PLATFORM_TOKENS,
   isFileBasedSettingKey,
   ContentDownloadService,
+    resolvePtahHomeDir,
+  migrateAgentBudgetSettings,
+  migrateSessionBudgetMeasure,
 } from '@ptah-extension/platform-core';
 import type {
   IFileDialog,
   IOutputChannel,
   IStateStorage,
-  ISecretStorage,
+  IProcessSpawner,
+  IFileSystemProvider,
   IWorkspaceProvider,
   IWorkspaceLifecycleProvider,
+  IHostAttentionIngress,
 } from '@ptah-extension/platform-core';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import type {
+  AgentModelSettings,
   CustomProviderStore,
   IActiveWorkspaceSource,
 } from '@ptah-extension/settings-core';
-import { TOKENS } from '@ptah-extension/vscode-core';
-import type { Logger } from '@ptah-extension/vscode-core';
+import type {
+  BackgroundWorkGovernor,
+  Logger,
+} from '@ptah-extension/vscode-core';
 import {
+  TOKENS,
   armDiagnostics,
   registerVsCodeCorePlatformAgnostic,
+  registerExtensionContextShim,
+  registerStateStorageAdapters,
 } from '@ptah-extension/vscode-core';
-import { LicenseService } from '@ptah-extension/vscode-core';
 import { GitInfoService } from '@ptah-extension/vscode-core';
 import {
   WorkspaceAwareStateStorage,
@@ -67,7 +82,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   registerWorkspaceIntelligenceServices,
-  TypeScriptDiagnosticsProvider,
+  registerTypeScriptDiagnosticsProvider,
 } from '@ptah-extension/workspace-intelligence';
 import {
   registerPluginMarketplaceServices,
@@ -76,14 +91,22 @@ import {
 import {
   registerSdkServices,
   SDK_TOKENS,
+  type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
   wireAgentAdapterAliases,
   HARNESS_PREFLIGHT_TOKEN,
+  type PluginLoaderService,
 } from '@ptah-extension/agent-sdk';
+import { SessionId, type IAgentAdapter } from '@ptah-extension/shared';
 import {
   registerHarnessSyncServices,
-  ALL_HARNESS_TARGET_FACTORIES,
   createPluginConfigSourceResolver,
   HARNESS_SYNC_TOKENS,
+  type IHarnessSourceResolver,
+  SkillSyncGate,
+  ManagedManifestStore,
+  createOrchestrationPhaseSources,
+  resolveHarnessWorkspaceRoot,
   type HarnessPluginConfigReader,
 } from '@ptah-extension/harness-sync';
 
@@ -95,23 +118,32 @@ import {
 } from './bootstrap/harness-boot';
 import { shutdownHostRuntime } from './bootstrap/shutdown-host-runtime.js';
 import { registerAuthProvidersServices } from '@ptah-extension/auth-providers';
+import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
+import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
+import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
+import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
+import { RepositoryIdentityResolver, ReadOnlyGit } from '@ptah-extension/task-end-hook';
+import { createCliGitReadRunner } from './usage/cli-git-read-runner';
 import {
   registerCliAgentRuntimeServices,
-  createHarnessCliDetector,
-  type HarnessCliDetectionReader,
+  AgentProcessManager,
+  createContainerHarnessCliDetector,
 } from '@ptah-extension/cli-agent-runtime';
-import type { PluginLoaderService } from '@ptah-extension/agent-sdk';
+import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
+import { registerLaneRoutingServices, LANE_ROUTING_TOKENS, PhaseDefinitionFileReader } from '@ptah-extension/lane-routing';
+import { startCliLaneOutcomes, wireLaneOutcomes } from './lane-outcomes-wiring';
 import {
   registerAgentGenerationServices,
   AGENT_GENERATION_TOKENS,
+  type EnhancedPromptsService,
+  type IMultiPhaseAnalysisReader,
 } from '@ptah-extension/agent-generation';
-import type {
-  EnhancedPromptsService,
-  IMultiPhaseAnalysisReader,
-} from '@ptah-extension/agent-generation';
+import { registerUserLayerCompositionServices } from '@ptah-extension/user-layer-composition';
 import {
   registerVsCodeLmToolsServices,
   BROWSER_CAPABILITIES_TOKEN,
+  TreeSitterCodeOutliner,
 } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionRpcHandlers,
@@ -119,7 +151,6 @@ import {
   ConfigRpcHandlers,
   AuthRpcHandlers,
   ContextRpcHandlers,
-  LicenseRpcHandlers,
   AutocompleteRpcHandlers,
   SubagentRpcHandlers,
   PluginRpcHandlers,
@@ -130,11 +161,12 @@ import {
   WorkspaceRpcHandlers,
   AgentRpcHandlers,
   FilePickerRpcHandlers,
+  CapabilityRpcHandlers,
   activateSessionLifecycleNotifier,
   registerChatServices,
-  registerHarnessServices,
   registerRpcSurface,
   registerSharedRpcHandlers,
+  type HostProfile,
 } from '@ptah-extension/rpc-handlers';
 import {
   CliOutputManagerAdapter,
@@ -145,12 +177,14 @@ import {
   CliPlatformAuth,
   CliSaveDialog,
   CliModelDiscovery,
+  createCliWorkspaceWatcherOptions,
 } from './platform';
 import { CliMessageTransport } from './transport/cli-message-transport';
 import { CliWebviewManagerAdapter } from './transport/cli-webview-manager-adapter';
 import { CliFireAndForgetHandler } from './transport/cli-fire-and-forget-handler';
 import { createCliRpcHostProfile } from './rpc/cli-host-profile';
 import { registerThothLibraries } from './thoth/register-thoth-libraries';
+import { registerBotsComposition } from './register-bots-composition';
 
 /**
  * Options for bootstrapping the CLI DI container.
@@ -183,6 +217,13 @@ export interface CliBootstrapOptions {
    * the only headless profile with the `filePicker` capability on.
    */
   filePicker?: IFileDialog;
+  /**
+   * RPC host profile for Phase 4. When given it is used as-is in place of
+   * `createCliRpcHostProfile(host)` (the remote worker supplies its own
+   * profile); when omitted the CLI/TUI profile for `host` is derived as
+   * before. Ignored under `bootstrapMode: 'minimal'`.
+   */
+  hostProfile?: HostProfile;
   /**
    * When true, emit `debug.di.phase` notifications via `pushAdapter` at the
    * start AND end of every numbered DI phase. Consumed by the JSON-RPC
@@ -221,6 +262,72 @@ export interface CliBootstrapResult {
  * Mirrors the Electron ElectronDIContainer but registers only platform-agnostic
  * services and uses CLI-compatible replacements for VS Code/Electron-specific ones.
  */
+/**
+ * The shutdown handle for a CLI boot that did NOT arm diagnostics (no
+ * `--verbose`). There is no sampler to stop, but the background-work governor
+ * is registered on every boot and still gates background lanes on the
+ * foreground signal, so exit must dispose it: queued background queries are
+ * cancelled instead of admitted (TASK_2026_437 C14). The governor is resolved
+ * at dispose time, so a command that never runs a background query constructs
+ * nothing early. Exported for its spec only.
+ */
+export function governorShutdownHandle(container: DependencyContainer): {
+  dispose(): void;
+} {
+  return {
+    dispose: () =>
+      container
+        .resolve<BackgroundWorkGovernor>(TOKENS.BACKGROUND_WORK_GOVERNOR)
+        .dispose(),
+  };
+}
+
+/**
+ * One `GitInfoService` per host (TASK_2026_576 RC13): its caches are
+ * invalidated by the worktree hook, the task sweep and the file-link policy,
+ * and the next `git:*` RPC must see that. `instanceCachingFactory` and not
+ * `{ lifecycle: Lifecycle.Singleton }` because tsyringe rejects a lifecycle on
+ * a factory provider. Exported for its spec only.
+ */
+export function registerGitInfoService(container: DependencyContainer): void {
+  container.register(TOKENS.GIT_INFO_SERVICE, {
+    useFactory: instanceCachingFactory(
+      (c) => new GitInfoService(c.resolve(TOKENS.LOGGER)),
+    ),
+  });
+}
+
+/**
+ * Binds the code outliner the tool-output capper looks up (optional token), as
+ * the VS Code and Electron hosts do. The parser is resolved lazily:
+ * workspace-intelligence registers it, and nothing is built until the capper
+ * first outlines a file. Exported for its spec only.
+ */
+export function registerCodeOutliner(container: DependencyContainer): void {
+  container.register(SDK_TOKENS.SDK_CODE_OUTLINER, {
+    useFactory: (c) =>
+      new TreeSitterCodeOutliner(c.resolve(TOKENS.TREE_SITTER_PARSER_SERVICE)),
+  });
+}
+
+export function attachCliHostAttention(
+  resolve: () => IHostAttentionIngress,
+  attach: (observer: IHostAttentionIngress) => { dispose(): void },
+  warn: (message: string) => void,
+): { dispose(): void } | undefined {
+  try {
+    return attach(resolve());
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - CLI host attention is an
+    // optional notification channel; the failure is warned and the CLI
+    // runs without it (undefined means "nothing to dispose").
+    warn(
+      `Host attention attach failed: ${error instanceof Error ? error.name : 'UnknownError'}`,
+    );
+    return undefined;
+  }
+}
+
 export class CliDIContainer {
   /**
    * The PtahFileSettingsManager instance shared with CliWorkspaceProvider.
@@ -235,7 +342,11 @@ export class CliDIContainer {
    * {@link _fileSettings} is: `apps/ptah-cli/src/main.ts` installs the
    * SIGINT/SIGTERM handlers but never sees a container — `withEngine` owns
    * every container it creates. A static is the only reference the signal
-   * handlers can reach. Undefined unless `setup({ verbose: true })` ran.
+   * handlers can reach. Under `setup({ verbose: true })` it is the armed
+   * diagnostics handle; without `--verbose` it disposes only the
+   * background-work governor, which every boot registers and which must stop
+   * admitting background work on shutdown whether or not the sampler ran.
+   * Undefined before `setup()`.
    */
   private static _diagnostics: { dispose(): void } | undefined;
 
@@ -253,6 +364,8 @@ export class CliDIContainer {
    */
   private static _container: DependencyContainer | undefined;
 
+  private static _attentionRegistration: { dispose(): void } | undefined;
+
   /**
    * Synchronously flush any pending file-based settings writes to disk.
    * Safe to call from process.on('exit', ...) — never throws.
@@ -263,8 +376,10 @@ export class CliDIContainer {
   }
 
   /**
-   * Stop the event-loop lag sampler. Safe from a signal handler — never
-   * throws, and a no-op when diagnostics were never armed.
+   * Stop the event-loop lag sampler (when armed) and dispose the
+   * background-work governor, so queued background queries are cancelled
+   * rather than admitted during exit. Safe from a signal handler — never
+   * throws, and a no-op before `setup()`.
    */
   static disposeDiagnostics(): void {
     try {
@@ -306,6 +421,9 @@ export class CliDIContainer {
   static async disposeHostRuntime(): Promise<void> {
     const container = CliDIContainer._container;
     CliDIContainer._container = undefined;
+    if (container?.isRegistered(UsageReconciliationService)) container.resolve(UsageReconciliationService).stop();
+    CliDIContainer._attentionRegistration?.dispose();
+    CliDIContainer._attentionRegistration = undefined;
     await shutdownHostRuntime(container);
   }
 
@@ -328,12 +446,37 @@ export class CliDIContainer {
     const appPath = options.appPath ?? __dirname;
     const workspacePath = options.workspacePath ?? process.cwd();
     const logsPath = options.logsPath ?? path.join(userDataPath, 'logs');
+    // File settings can materialize defaults during platform registration.
+    const budgetMigrationWarnings: string[] = [];
+    let budgetMigrationError: Error | undefined;
+    try {
+      migrateAgentBudgetSettings(userDataPath, {
+        warn: (message) => budgetMigrationWarnings.push(message),
+      });
+    } catch (error: unknown) {
+      budgetMigrationError = error instanceof Error ? error : new Error(String(error));
+    }
+    let measureMigrationError: Error | undefined;
+    try {
+      migrateSessionBudgetMeasure(userDataPath, {
+        warn: (message) => budgetMigrationWarnings.push(message),
+      });
+    } catch (error: unknown) {
+      measureMigrationError = error instanceof Error ? error : new Error(String(error));
+    }
 
     const platformOptions: CliPlatformOptions = {
       appPath,
       userDataPath,
       workspacePath,
       logsPath,
+      // `PLATFORM_TOKENS.WORKSPACE_WATCHER` (TASK_2026_437 C9): the forked
+      // watch host beside this bundle. Nothing forks until a consumer watches;
+      // a missing bundle degrades the watcher, never the boot.
+      workspaceWatchHost: createCliWorkspaceWatcherOptions(
+        container,
+        __dirname,
+      ),
     };
     const bootstrapMode: 'minimal' | 'full' = options.bootstrapMode ?? 'full';
     const host: 'cli' | 'tui' = options.host ?? 'cli';
@@ -377,11 +520,20 @@ export class CliDIContainer {
     const loggerAdapter = new CliLoggerAdapter(outputManager);
     const logger = loggerAdapter as unknown as Logger;
     container.register(TOKENS.LOGGER, { useValue: logger });
+    for (const message of budgetMigrationWarnings) logger.warn(message);
+    if (budgetMigrationError) logger.error('[CLI DI] Agent budget settings migration failed', budgetMigrationError);
+    if (measureMigrationError) logger.error('[CLI DI] Session budget measure migration failed', measureMigrationError);
 
     logger.info('[CLI DI] Starting service registration...');
     registerVsCodeCorePlatformAgnostic(container, logger, {
-      includeLicensingAndAuth: true,
+      includeAuthAndTelemetry: true,
     });
+
+    // One session store for every project, shared with the desktop app and
+    // tagged by host (PTAH-35). Bound before anything resolves the session
+    // metadata store; reads wait until the copy-forward below has run.
+    registerSessionStoreServices(container, logger, { host: 'cli' });
+    void runCliSessionStoreMigration(container, { userDataPath, logger });
 
     // Verbose-only, unlike the desktop hosts. A one-shot `ptah` invocation that
     // blocks the loop for 300 ms has not hung anything a user can perceive —
@@ -400,10 +552,10 @@ export class CliDIContainer {
           });
         },
       });
+    } else {
+      CliDIContainer._diagnostics = governorShutdownHandle(container);
     }
-    container.register(TOKENS.GIT_INFO_SERVICE, {
-      useFactory: (c) => new GitInfoService(c.resolve(TOKENS.LOGGER)),
-    });
+    registerGitInfoService(container);
     const defaultWorkspaceStoragePath = path.join(
       userDataPath,
       'workspace-storage',
@@ -559,66 +711,10 @@ export class CliDIContainer {
         error instanceof Error ? error : new Error(String(error)),
       );
     }
-    try {
-      const globalState = container.resolve<IStateStorage>(
-        PLATFORM_TOKENS.STATE_STORAGE,
-      );
-      const secretStorage = container.resolve<ISecretStorage>(
-        PLATFORM_TOKENS.SECRET_STORAGE,
-      );
-      const extensionContextShim = {
-        globalState: {
-          get: <T>(key: string): T | undefined => globalState.get<T>(key),
-          update: async (key: string, value: unknown): Promise<void> => {
-            await globalState.update(key, value);
-          },
-          keys: () => [] as readonly string[],
-          setKeysForSync: () => {
-            /* no-op in CLI */
-          },
-        },
-        secrets: {
-          get: async (key: string): Promise<string | undefined> =>
-            secretStorage.get(key),
-          store: async (key: string, value: string): Promise<void> =>
-            secretStorage.store(key, value),
-          delete: async (key: string): Promise<void> =>
-            secretStorage.delete(key),
-          onDidChange: (_listener: unknown) => ({
-            dispose: () => {
-              /* no-op: CLI has no secret change events */
-            },
-          }),
-        },
-        subscriptions: [] as { dispose: () => void }[],
-        extensionUri: { fsPath: appPath, scheme: 'file' },
-        globalStorageUri: { fsPath: userDataPath, scheme: 'file' },
-        extensionPath: appPath,
-        extensionMode: process.env['NODE_ENV'] === 'development' ? 2 : 1,
-      };
-      container.register(TOKENS.EXTENSION_CONTEXT, {
-        useValue: extensionContextShim,
-      });
-      logger.info(
-        '[CLI DI] EXTENSION_CONTEXT shim registered (delegates to platform storage)',
-      );
-    } catch (error) {
-      logger.error(
-        '[CLI DI] Failed to register EXTENSION_CONTEXT shim',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-    }
-    try {
-      const licenseService = container.resolve<LicenseService>(
-        TOKENS.LICENSE_SERVICE,
-      );
-      licenseService.seedCommunityStatus();
-    } catch (error) {
-      logger.warn(
-        '[CLI DI] Failed to seed community license (non-fatal)',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-    }
+    // The shim itself — and its own try/catch — belongs to `vscode-core`, which
+    // owns the token and the shape `AuthSecretsService` reads off it. Only the two
+    // paths are this host's.
+    registerExtensionContextShim(container, logger, { appPath, userDataPath });
 
     phaseEnd('1', phase1Start);
     const phase2Start = phaseStart('2');
@@ -626,41 +722,115 @@ export class CliDIContainer {
     // Override the Phase 0 diagnostics stub with the real TypeScript compiler
     // provider. Must come AFTER workspace-intelligence so IFileSystemProvider is
     // registered. registerVsCodeLmToolsServices (Phase 4) runs later.
-    const tsDiagsProvider = new TypeScriptDiagnosticsProvider(
-      container.resolve(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
-    );
-    container.register(PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER, {
-      useValue: tsDiagsProvider,
+    //
+    // The getter attaches the opt-in `go vet` checker (TASK_2026_559 Batch
+    // 37b1d, O2 §2 "DI timing"). It is lazy because `registerSdkServices`,
+    // which owns SDK_PROCESS_SPAWNER, runs a few lines below; the checker reads
+    // it at its first run. Consent stays off until the user grants it per
+    // workspace (`diagnostics:go-vet-consent-set`, served because this host's
+    // profile enables `goVetDiagnostics`), so nothing is spawned before that.
+    registerTypeScriptDiagnosticsProvider(container, logger, {
+      getProcessSpawner: () =>
+        container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
     });
-    logger.info(
-      '[CLI DI] Overrode DIAGNOSTICS_PROVIDER with TypeScriptDiagnosticsProvider',
-    );
     registerAuthProvidersServices(container, logger);
+    registerUsageAnalytics(container);
+    container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {
+      useFactory: (c) => new ClaudeJsonlUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+    });
+    container.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, {
+      useFactory: (c) => new CodexRolloutUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+    });
+    container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useToken: SqliteUsageCursorRepository });
+    container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
+      useFactory: (c) => ({
+        listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
+        listCodexRoots: async () => selectedCodexUsageRoots(),
+        listClaudeFiles: listCliClaudeProjectFiles,
+        listCodexFiles,
+        realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+      }),
+    });
+    container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+    container.registerSingleton(RepositoryIdentityBackfillService);
+    container.register<UsageRepositoryIdentityResolver>(REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver, {
+      useFactory: (c) => {
+        const runner = createCliGitReadRunner(c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER));
+        const resolver = new RepositoryIdentityResolver(
+          new ReadOnlyGit(runner),
+          (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+        );
+        return { resolve: async (file) => {
+          try {
+            const result = await resolver.resolve(file);
+            if (result.kind === 'ok') return { repositoryId: result.identity.repoId, worktreePath: file };
+            // Only a rejected git runner (timeout, spawn failure) can be transient,
+            // and only when the path still exists: a deleted worktree also rejects.
+            // Each other code is a definitive answer, so the row gets its retry mark.
+            if (result.error === 'common-dir-git-failed') {
+              let exists = true;
+              try {
+                await c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file);
+              } catch (error: unknown) {
+                if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+                exists = false;
+              }
+              if (exists) throw new Error(`Repository identity backfill probe failed: ${result.error}`);
+            }
+            logger.debug('Repository identity backfill could not resolve path');
+            return null;
+          } catch (error: unknown) {
+            const failure = error instanceof Error ? error : new Error(String(error));
+            logger.warn('Repository identity backfill probe failed', failure);
+            throw failure;
+          }
+        } };
+      },
+    });
     // MUST precede registerSdkServices: PluginLoaderService injects the
     // external consent store as its allowlist source.
     registerPluginMarketplaceServices(container, logger);
+    // Must be bound BEFORE registerSdkServices' capper is first resolved.
+    registerCodeOutliner(container);
     registerSdkServices(container, logger);
+    CliDIContainer._attentionRegistration?.dispose();
+    CliDIContainer._attentionRegistration = attachCliHostAttention(
+      () =>
+        container.resolve<IHostAttentionIngress>(
+          SDK_TOKENS.HOST_ATTENTION_COORDINATOR,
+        ),
+      (observer) => pushAdapter.setAttentionObserver(observer, logger),
+      (message) => logger.warn(message),
+    );
+    container.register(PLATFORM_TOKENS.EDITOR_LAUNCHER, {
+      useValue: new CliEditorLauncher(
+        container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+      ),
+    });
     // The CLI/TUI reconciler, its boot pass (`bootHarness`, fired from the
     // content-download callback below) and its session-start preflight.
     //
-    // Every target, in every host: a workspace is populated for the tools the
-    // USER has, not for the one running Ptah. Undetected CLIs are skipped at
-    // reconcile time, which is why the detector is the only host-specific part.
+    // Every target, in every host — the lib's own default. A workspace is
+    // populated for the tools the USER has, not for the one running Ptah, and
+    // undetected CLIs are skipped at reconcile time. The detector is likewise
+    // the lib's, and lazy, because `registerCliAgentRuntimeServices` (which
+    // owns `CLI_DETECTION_SERVICE`) runs below.
     registerHarnessSyncServices(container, logger, {
-      targets: ALL_HARNESS_TARGET_FACTORIES,
-      cliDetector: createHarnessCliDetector(() =>
-        container.isRegistered(TOKENS.CLI_DETECTION_SERVICE)
-          ? container.resolve<HarnessCliDetectionReader>(
-              TOKENS.CLI_DETECTION_SERVICE,
-            )
-          : null,
-      ),
-      sourceResolver: createPluginConfigSourceResolver(() =>
-        container.isRegistered(SDK_TOKENS.SDK_PLUGIN_LOADER)
-          ? container.resolve<HarnessPluginConfigReader>(
-              SDK_TOKENS.SDK_PLUGIN_LOADER,
-            )
-          : null,
+      cliDetector: createContainerHarnessCliDetector(container),
+      sourceResolver: createPluginConfigSourceResolver(
+        () =>
+          container.isRegistered(SDK_TOKENS.SDK_PLUGIN_LOADER)
+            ? container.resolve<HarnessPluginConfigReader>(
+                SDK_TOKENS.SDK_PLUGIN_LOADER,
+              )
+            : null,
+        undefined,
+        () =>
+          container.isRegistered(SETTINGS_TOKENS.AGENT_MODEL_SETTINGS)
+            ? container.resolve<AgentModelSettings>(
+                SETTINGS_TOKENS.AGENT_MODEL_SETTINGS,
+              )
+            : null,
       ),
       // Batch 3. Without this the CLI reconciled an EMPTY user layer forever:
       // `UserLayerMirrorService` was registered here and had no caller, so a
@@ -687,7 +857,61 @@ export class CliDIContainer {
     container.register(HARNESS_PREFLIGHT_TOKEN, {
       useToken: HARNESS_SYNC_TOKENS.PREFLIGHT,
     });
+    // Before phase 4 registerVsCodeLmToolsServices and registerRpcSurface.
+    // AgentRpcHandlers injects DECISION_MODEL_CONFIG.
+    container.register(LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER, {
+      useFactory: (c) => {
+        const userSkillsRoot = path.join(resolvePtahHomeDir(), 'user', 'skills');
+        const pluginsRoot = c.resolve<ContentDownloadService>(PLATFORM_TOKENS.CONTENT_DOWNLOAD).getPluginsPath();
+        const workspaceRoot = () => resolveHarnessWorkspaceRoot(
+          c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() ?? process.cwd(),
+        );
+        const sources = createOrchestrationPhaseSources({
+          resolveWorkspaceRoot: workspaceRoot,
+          userSkillsRoot,
+          pluginsRoot,
+          sourceResolver: c.resolve<IHarnessSourceResolver>(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER),
+          skillSyncGate: c.resolve<SkillSyncGate>(HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE),
+          manifestStore: c.resolve<ManagedManifestStore>(HARNESS_SYNC_TOKENS.MANIFEST_STORE),
+        });
+        return new PhaseDefinitionFileReader(
+          c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+          userSkillsRoot,
+          pluginsRoot,
+          sources.isCloneActive,
+          () => c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER).getWorkspaceRoot() == null
+            ? undefined
+            : sources.workspaceSkillsRoot(),
+          sources.isWorkspaceOwned,
+        );
+      },
+    });
+    registerLaneRoutingServices(container, logger);
+    wireLaneOutcomes(container, logger);
+    registerCliCodexLaneFactory(container, logger);
     registerCliAgentRuntimeServices(container, logger);
+    let permissionOwnerManager: AgentProcessManager | undefined;
+    const permissionOwnerLookup: SdkCliAgentOwnerLookup = {
+      findAgentInfo: (agentId) => permissionOwnerManager?.findAgentInfo(agentId),
+    };
+    container.registerInstance(SDK_TOKENS.SDK_CLI_AGENT_OWNER_LOOKUP, permissionOwnerLookup);
+    container.afterResolution(TOKENS.AGENT_PROCESS_MANAGER, (_token, resolved) => {
+      if (resolved instanceof AgentProcessManager) permissionOwnerManager = resolved;
+    });
+    const sessionLiveness: SdkSessionLivenessLookup = {
+      isSessionLive: (routingId: string): boolean => {
+        try {
+          const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
+          return adapter.isSessionActive(SessionId.from(routingId));
+        } catch {
+          // degradation-audit: optional-capability - the adapter is bound later in
+          // composition; resolving before then means no live session, the only
+          // truthful default for a child's parent-routing check.
+          return false;
+        }
+      },
+    };
+    container.registerInstance(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, sessionLiveness);
 
     wireAgentAdapterAliases(container);
 
@@ -704,6 +928,7 @@ export class CliDIContainer {
       );
     }
     registerAgentGenerationServices(container, logger);
+    registerUserLayerCompositionServices(container);
     container.register(AGENT_GENERATION_TOKENS.SETUP_WIZARD_SERVICE, {
       useValue: {
         startWizard: async () => {
@@ -716,26 +941,17 @@ export class CliDIContainer {
     );
 
     registerThothLibraries(container, logger);
+    registerBotsComposition(container, logger, bootstrapMode === 'full');
+    startCliLaneOutcomes(container, logger);
+    // TASK_2026_2254_b94b: transcript scans caused a main-process hang.
+    // A later transcript import must run off the main thread.
+    container.resolve(RepositoryIdentityBackfillService).start();
 
     phaseEnd('2', phase2Start);
     const phase3Start = phaseStart('3');
-    const workspaceStateStorage = container.resolve<IStateStorage>(
-      PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE,
-    );
-    const storageAdapter = {
-      get: <T>(key: string, defaultValue?: T): T | undefined => {
-        const value = workspaceStateStorage.get<T>(key);
-        return value !== undefined ? value : defaultValue;
-      },
-      set: async <T>(key: string, value: T): Promise<void> => {
-        await workspaceStateStorage.update(key, value);
-      },
-    };
-    container.register(TOKENS.STORAGE_SERVICE, { useValue: storageAdapter });
-    const globalStateStorage = container.resolve<IStateStorage>(
-      PLATFORM_TOKENS.STATE_STORAGE,
-    );
-    container.register(TOKENS.GLOBAL_STATE, { useValue: globalStateStorage });
+    // The adapter and the pass-through both belong to `vscode-core`, which owns
+    // STORAGE_SERVICE and GLOBAL_STATE.
+    registerStateStorageAdapters(container);
 
     phaseEnd('3', phase3Start);
     const phase3_5Start = phaseStart('3.5');
@@ -746,7 +962,7 @@ export class CliDIContainer {
       useValue: new CliPlatformAuth(),
     });
     container.register(TOKENS.SAVE_DIALOG_PROVIDER, {
-      useValue: new CliSaveDialog(),
+      useValue: new CliSaveDialog(logger),
     });
     container.register(TOKENS.MODEL_DISCOVERY, {
       useValue: new CliModelDiscovery(),
@@ -815,7 +1031,6 @@ export class CliDIContainer {
       container.registerSingleton(ConfigRpcHandlers);
       container.registerSingleton(AuthRpcHandlers);
       container.registerSingleton(ContextRpcHandlers);
-      container.registerSingleton(LicenseRpcHandlers);
       container.registerSingleton(AutocompleteRpcHandlers);
       container.registerSingleton(SubagentRpcHandlers);
       container.registerSingleton(PluginRpcHandlers);
@@ -824,10 +1039,16 @@ export class CliDIContainer {
       container.registerSingleton(ProviderRpcHandlers);
       container.registerSingleton(WebSearchRpcHandlers);
       container.registerSingleton(WorkspaceRpcHandlers);
+      // `capabilities:*` (TASK_2026_560, AC-3.1). It injects
+      // SDK_CAPABILITY_RESOLVER, which registerCliAgentRuntimeServices
+      // registered in Phase 2 above.
+      container.registerSingleton(CapabilityRpcHandlers);
       registerSharedRpcHandlers(container);
       activateSessionLifecycleNotifier(container);
 
-      logger.info('[CLI DI] Shared RPC handler classes registered (18)');
+      // 15 above + the 4 handler classes registerSharedRpcHandlers adds (its
+      // fifth registration, SessionLifecycleNotifier, is not a handler).
+      logger.info('[CLI DI] Shared RPC handler classes registered (19)');
 
       const enhancedPrompts = container.resolve<EnhancedPromptsService>(
         AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE,
@@ -900,7 +1121,6 @@ export class CliDIContainer {
       }
       try {
         registerChatServices(container);
-        registerHarnessServices(container);
         container.registerSingleton(AgentRpcHandlers);
         if (options.filePicker) {
           container.register(PLATFORM_TOKENS.FILE_DIALOG, {
@@ -908,7 +1128,10 @@ export class CliDIContainer {
           });
           container.registerSingleton(FilePickerRpcHandlers);
         }
-        registerRpcSurface(container, createCliRpcHostProfile(host));
+        registerRpcSurface(
+          container,
+          options.hostProfile ?? createCliRpcHostProfile(host),
+        );
       } catch (error) {
         logger.error(
           '[CLI DI] RPC method registration failed',

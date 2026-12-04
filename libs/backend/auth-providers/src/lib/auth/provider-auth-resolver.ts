@@ -5,30 +5,33 @@ import {
   TOKENS,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import { ALL_TIER_ENV_KEYS } from '@ptah-extension/agent-sdk';
+import {
+  ALL_TIER_ENV_KEYS,
+  buildTierCapabilityEnv,
+} from '@ptah-extension/agent-sdk';
 import type { OneShotAuthOverride } from '@ptah-extension/agent-sdk';
 import type { IProviderAuthResolver } from '@ptah-extension/agent-sdk';
-import type {
-  AuthEnv,
-  ProviderModelTier,
-  ProviderTierScope,
-} from '@ptah-extension/shared';
+import type { AuthEnv, ProviderTierScope } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   getAnthropicProvider,
   getProviderAuthEnvVar,
   getProviderBaseUrl,
+  isProviderSessionProviderId,
+  OLLAMA_CLOUD_DIRECT_BASE_URL,
   resolveStrategy,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
-import type { DerivedTierMap } from '../model-tier-derivation';
 import { CuratorProxyManager } from './curator-proxy-manager';
-import { ProviderAuthError } from './provider-auth.error';
+import {
+  ProviderAuthError,
+  unavailableProviderMessage,
+} from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
+import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
+import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
-import type { ICodexAuthService } from '../providers/codex/codex-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
 
 /**
@@ -39,7 +42,7 @@ import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-
  * they are the *chat* provider's mapping. Leaving them in place aims the
  * resolved provider's `haiku` tier at a model only the chat provider can serve
  * — a curator pinned to LM Studio would inherit Ollama Cloud's
- * `ministral-3:cloud`. Every key is cleared unconditionally and then
+ * `gpt-oss:20b-cloud`. Every key is cleared unconditionally and then
  * re-populated by {@link ProviderAuthResolver.buildTierValues} from the
  * resolved provider's own mapping, so absence here is a real "this provider
  * has no haiku tier" signal rather than a leftover.
@@ -68,6 +71,24 @@ const CHAT_AUTH_KEYS: ReadonlyArray<keyof AuthEnv> = [
   'ANTHROPIC_BASE_URL',
   ...ALL_TIER_ENV_KEYS,
 ];
+
+/**
+ * A draft connection the setup wizard asked `auth:verifyDraftConnection` to
+ * probe: the wire params minus the fields this class does not need (`probeId`,
+ * `model`, `timeoutMs`). See `rpc-auth.types.ts` for the wire shape.
+ */
+export interface DraftConnectionInput {
+  readonly providerId: string;
+  readonly authMode:
+    'apiKey' | 'oauth' | 'cli' | 'local-native' | 'local-proxy' | 'custom';
+  /**
+   * TRANSIENT: supplied only for key-carrying modes and held solely inside
+   * `DraftVerificationService`'s in-memory entry. Never persisted, never
+   * logged, never echoed back.
+   */
+  readonly credential?: { readonly kind: 'apiKey'; readonly value: string };
+  readonly baseUrl?: string;
+}
 
 /**
  * Builds the credential + tier snapshot for running one query on a provider
@@ -99,10 +120,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     private readonly providerModels: ProviderModelsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_PROXY_MANAGER)
     private readonly curatorProxyManager: CuratorProxyManager,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuth: ICopilotAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
-    private readonly codexAuth: ICodexAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH)
     private readonly openRouterAuth: IOpenRouterAuthService,
     /**
@@ -133,6 +150,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
 
     this.assertNotCoolingDown(providerId);
 
+    if (providerId === 'openai-codex') {
+      throw codexNativeRuntimeRequired();
+    }
+    if (isProviderSessionProviderId(providerId)) {
+      throw providerSessionNativeRuntimeRequired(providerId);
+    }
+    this.assertKnownProvider(providerId);
+
     if (requested.length === 0) {
       return null;
     }
@@ -140,18 +165,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       return null;
     }
 
-    // Past both returns `providerId === requested`, non-empty and not active.
-    const provider = getAnthropicProvider(providerId);
-    const isDirectAnthropic =
-      providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey';
-    if (isDirectAnthropic) {
+    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
       return this.resolveDirectAnthropic();
     }
     if (providerId === 'claudeCli') {
       return this.resolveCli();
     }
 
-    const strategy = resolveStrategy('thirdParty', provider);
+    const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
     if (strategy === 'cli') {
       return this.resolveCli();
     }
@@ -203,6 +224,44 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       retryAfterMs,
       `Provider quota exhausted; retrying in about ${minutes} min.`,
     );
+  }
+
+  /**
+   * Refuse a provider id the registry does not know, BEFORE the two
+   * `return null` ("ride the active provider") branches below — same
+   * placement reason as {@link assertNotCoolingDown}.
+   *
+   * `requested || activeProviderId` means an inherit call (`resolve('')`, or
+   * `resolve()` naming the already-active provider) is keyed on the id that
+   * would actually be dialled. Without this guard here, a session whose
+   * SAVED active `anthropicProviderId` is a retired id (for example the
+   * removed `kimi-code`) hits the `requested.length === 0` or
+   * `requested === activeProviderId` return first and gets back `null` —
+   * "usable, ride the active provider" — for a provider the registry no
+   * longer has a base URL or key for, instead of the fail-closed
+   * `ProviderAuthError` every other path through `resolve()` already gives
+   * it (see `resolveThirdPartyApiKey`, `buildDraftOverride`, and the test
+   * named for the retired `moonshot` id).
+   *
+   * Skips the Claude-native ids: `apiKey`/`ANTHROPIC_DIRECT_PROVIDER_ID` and
+   * `claudeCli` are never registry entries, and an empty `providerId` (no
+   * active provider configured yet) is not a retired id either.
+   */
+  private assertKnownProvider(providerId: string): void {
+    if (
+      !providerId ||
+      providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+      providerId === 'apiKey' ||
+      providerId === 'claudeCli'
+    ) {
+      return;
+    }
+    if (!getAnthropicProvider(providerId)) {
+      throw new ProviderAuthError(
+        providerId,
+        unavailableProviderMessage(providerId),
+      );
+    }
   }
 
   private async resolveDirectAnthropic(): Promise<OneShotAuthOverride> {
@@ -279,29 +338,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
   }
 
   private async assertProxyAuthenticated(providerId: string): Promise<void> {
-    if (providerId === 'github-copilot') {
-      const ok =
-        (await this.copilotAuth.isAuthenticated()) ||
-        (await this.copilotAuth.tryRestoreAuth());
-      if (!ok) {
-        throw new ProviderAuthError(
-          providerId,
-          'GitHub Copilot is not authenticated.',
-        );
-      }
-      return;
-    }
-    if (providerId === 'openai-codex') {
-      const authed = await this.codexAuth.isAuthenticated();
-      const fresh = authed ? await this.codexAuth.ensureTokensFresh() : false;
-      if (!authed || !fresh) {
-        throw new ProviderAuthError(
-          providerId,
-          'OpenAI Codex is not authenticated.',
-        );
-      }
-      return;
-    }
     if (providerId === 'openrouter') {
       if (!(await this.openRouterAuth.isAuthenticated())) {
         throw new ProviderAuthError(
@@ -385,24 +421,21 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): AuthEnv {
-    const defaults = getAnthropicProvider(providerId)?.defaultTiers;
     const overrides = this.providerModels.getModelTiers(providerId, scope);
-
-    // Lazy: a provider whose static data covers all three tiers never reads a
-    // catalogue at all.
-    let derived: DerivedTierMap | undefined;
-    const derivedFor = (tier: ProviderModelTier): string | undefined => {
-      derived ??= this.providerModels.getLiveDerivedTiers(providerId);
-      return derived[tier];
-    };
+    const effective = this.providerModels.resolveEffectiveTiers(
+      providerId,
+      overrides,
+    );
 
     const tiers: AuthEnv = {};
-    const sonnet = overrides.sonnet ?? defaults?.sonnet ?? derivedFor('sonnet');
-    const opus = overrides.opus ?? defaults?.opus ?? derivedFor('opus');
-    const haiku = overrides.haiku ?? defaults?.haiku ?? derivedFor('haiku');
+    const { sonnet, opus, haiku } = effective;
     if (sonnet) tiers.ANTHROPIC_DEFAULT_SONNET_MODEL = sonnet;
     if (opus) tiers.ANTHROPIC_DEFAULT_OPUS_MODEL = opus;
     if (haiku) tiers.ANTHROPIC_DEFAULT_HAIKU_MODEL = haiku;
+    Object.assign(
+      tiers,
+      buildTierCapabilityEnv(providerId, { opus, sonnet, haiku }),
+    );
 
     if (!haiku) {
       this.logger.warn(
@@ -415,12 +448,32 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     return tiers;
   }
 
+  /** The host-side saved endpoint for a provider (user override, else registry). */
+  getSavedBaseUrl(providerId: string): string {
+    return this.resolveProviderBaseUrl(providerId);
+  }
+
   private resolveProviderBaseUrl(providerId: string): string {
     const override = this.config.get<string>(`provider.${providerId}.baseUrl`);
     if (typeof override === 'string' && override.trim().length > 0) {
       return override.trim();
     }
     return getProviderBaseUrl(providerId);
+  }
+
+  /**
+   * Base URL for an `apiKey` draft. Ollama Cloud's registry URL is the local
+   * daemon, but a key means direct ollama.com access — the same switch
+   * LocalNativeStrategy makes at runtime. A saved URL override still wins.
+   */
+  private resolveDraftApiKeyBaseUrl(providerId: string): string {
+    if (providerId === 'ollama-cloud') {
+      const override = this.config.get<string>(
+        `provider.${providerId}.baseUrl`,
+      );
+      if (!override?.trim()) return OLLAMA_CLOUD_DIRECT_BASE_URL;
+    }
+    return this.resolveProviderBaseUrl(providerId);
   }
 
   /**
@@ -459,5 +512,151 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       base[key] = undefined;
     }
     return { ...base, ...values } as AuthEnv;
+  }
+
+  /**
+   * The credential + tier snapshot for probing a DRAFT connection
+   * (`auth:verifyDraftConnection`), assembled by the SAME machinery as
+   * {@link resolve}: {@link buildLaneEnv} strips the chat provider's ambient
+   * identity, {@link buildTierValues} layers the named provider's tiers back
+   * on, and {@link assertNotCoolingDown} gates a provider still cooling down
+   * from a 429. One env assembler, not a second one.
+   *
+   * ## Why this is not `resolve()` with a parameter
+   *
+   * `resolve()` reads the PERSISTED credential on every branch
+   * (`resolveDirectAnthropic`, `resolveThirdPartyApiKey`) — a draft's key is
+   * not persisted, so routing a draft through `resolve` would require writing
+   * it first, which is exactly what the draft flow must not do. This method
+   * re-routes the same strategy matrix off the draft's own `authMode`, reads
+   * the draft credential where one is needed, and delegates to the
+   * persisted-OAuth paths (`'oauth'`, `'local-proxy'`) where the credential is
+   * the OS token cache rather than a field the wizard holds.
+   *
+   * Never returns `null`, unlike `resolve()`: `null` there means "ride the
+   * active provider", and a draft probe must exercise the DRAFT, never the
+   * persisted route.
+   *
+   * @throws ProviderQuotaError when the draft's provider is still cooling down
+   *   — same gate, same semantics as `resolve()`.
+   * @throws ProviderAuthError when the draft cannot produce a usable
+   *   credential at all (no key for a key-carrying mode, no base URL for a
+   *   custom entry, proxy provider not signed in, proxy would not start).
+   */
+  async buildDraftOverride(
+    draft: DraftConnectionInput,
+  ): Promise<OneShotAuthOverride> {
+    const providerId = draft.providerId.trim();
+    if (providerId === 'openai-codex') {
+      throw codexNativeRuntimeRequired();
+    }
+    if (isProviderSessionProviderId(providerId)) {
+      throw providerSessionNativeRuntimeRequired(providerId);
+    }
+    const provider = getAnthropicProvider(providerId);
+
+    // Same gate as `resolve()`, keyed on the provider that would actually be
+    // dialled — the draft names exactly one, so there is no inherit case.
+    this.assertNotCoolingDown(providerId);
+
+    // Draft endpoints are per-query snapshots. Never start the persisted local
+    // proxy here: that would verify its old upstream instead of the draft.
+    if (
+      (draft.authMode === 'local-native' || draft.authMode === 'local-proxy') &&
+      draft.baseUrl?.trim()
+    ) {
+      const baseUrl = draft.baseUrl.trim();
+      const values: AuthEnv = {
+        ANTHROPIC_BASE_URL: baseUrl,
+        ...this.buildTierValues(providerId, 'mainAgent'),
+        ...(draft.credential?.value.trim()
+          ? {
+              [getProviderAuthEnvVar(providerId)]:
+                draft.credential.value.trim(),
+            }
+          : {}),
+      };
+      return { env: this.buildLaneEnv(values), baseUrl };
+    }
+
+    switch (draft.authMode) {
+      case 'cli':
+        return this.resolveCli();
+      // OAuth has no editable draft endpoint; use its authenticated proxy.
+      case 'oauth':
+        this.assertKnownProvider(providerId);
+        return this.resolveProxyProvider(providerId, 'mainAgent');
+      case 'local-proxy':
+        return this.resolveProxyProvider(providerId, 'mainAgent');
+      case 'local-native':
+        return this.resolveLocalNative(providerId, 'mainAgent');
+      case 'custom': {
+        const draftKey = draft.credential?.value.trim();
+        const draftBaseUrl = draft.baseUrl?.trim();
+        if (!draftKey) {
+          throw new ProviderAuthError(
+            providerId,
+            'A draft API key is required to verify this connection.',
+          );
+        }
+        if (!draftBaseUrl) {
+          throw new ProviderAuthError(
+            providerId,
+            'A base URL is required to verify a custom connection.',
+          );
+        }
+        const values: AuthEnv = {
+          ANTHROPIC_BASE_URL: draftBaseUrl,
+          [getProviderAuthEnvVar(providerId)]: draftKey,
+          ...this.buildTierValues(providerId, 'mainAgent'),
+        };
+        return { env: this.buildLaneEnv(values), baseUrl: draftBaseUrl };
+      }
+      case 'apiKey': {
+        const draftKey = draft.credential?.value.trim();
+        const isDirectAnthropic =
+          providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+          providerId === 'apiKey';
+        if (isDirectAnthropic) {
+          if (!draftKey) {
+            throw new ProviderAuthError(
+              ANTHROPIC_DIRECT_PROVIDER_ID,
+              'A draft API key is required to verify this connection.',
+            );
+          }
+          return { env: this.buildLaneEnv({ ANTHROPIC_API_KEY: draftKey }) };
+        }
+        if (!draftKey) {
+          // `getAnthropicProvider` answers undefined for a draft custom entry
+          // id, so the display name is optional here.
+          throw new ProviderAuthError(
+            providerId,
+            `A draft API key is required to verify the connection to ${
+              provider?.name ?? providerId
+            }.`,
+          );
+        }
+        const draftBaseUrl = draft.baseUrl?.trim();
+        // Same fail-closed guard as `resolveThirdPartyApiKey`: without a draft
+        // base URL, an id the registry does not know (a retired provider such
+        // as `moonshot`) would resolve through `getProviderBaseUrl` to the
+        // default provider's host and send the draft key there.
+        if (!draftBaseUrl && !provider) {
+          throw new ProviderAuthError(
+            providerId,
+            unavailableProviderMessage(providerId),
+          );
+        }
+        const baseUrl =
+          draftBaseUrl || this.resolveDraftApiKeyBaseUrl(providerId);
+        const authEnvVar = getProviderAuthEnvVar(providerId);
+        const values: AuthEnv = {
+          ANTHROPIC_BASE_URL: baseUrl,
+          [authEnvVar]: draftKey,
+          ...this.buildTierValues(providerId, 'mainAgent'),
+        };
+        return { env: this.buildLaneEnv(values), baseUrl };
+      }
+    }
   }
 }

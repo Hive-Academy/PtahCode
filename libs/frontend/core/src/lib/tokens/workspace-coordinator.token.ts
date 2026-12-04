@@ -17,10 +17,12 @@ export interface ConfirmDialogOptions {
  * Contract for workspace coordination across feature libraries.
  *
  * Implemented by WorkspaceCoordinatorService in the chat library, which
- * orchestrates TabManagerService, EditorService, and ConfirmationDialogService
- * during workspace switch/remove operations.
+ * orchestrates TabManagerService, the git-ui services (GitStatusService,
+ * GitBranchesService), and ConfirmationDialogService during workspace
+ * switch/remove operations. `@ptah-extension/editor` — the former source of
+ * `EditorService`, mentioned here before TASK_2026_385 Batch 4.1 — is gone.
  *
- * This token breaks the circular dependency between core and chat/editor:
+ * This token breaks the circular dependency between core and chat/git-ui:
  *   core (defines interface) ← chat (provides implementation)
  *   instead of: core → chat (circular)
  */
@@ -51,6 +53,12 @@ export interface IWorkspaceCoordinator {
 
   /** Get session IDs of actively streaming tabs in a workspace. */
   getStreamingSessionIds(workspacePath: string): SessionId[];
+
+  /**
+   * Get the session IDs of every tab in a workspace (streaming or idle),
+   * de-duplicated. Used to end all sessions of a workspace being removed.
+   */
+  getSessionIds(workspacePath: string): SessionId[];
 
   /** Show a confirmation dialog. Returns true if confirmed. */
   confirm(options: ConfirmDialogOptions): Promise<boolean>;

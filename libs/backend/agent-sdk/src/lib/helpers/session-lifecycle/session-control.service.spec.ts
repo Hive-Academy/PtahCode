@@ -18,6 +18,7 @@
  * teardown notifications are jest mocks.
  */
 
+import 'reflect-metadata';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import type {
@@ -26,10 +27,16 @@ import type {
   SessionId,
 } from '@ptah-extension/shared';
 
+import { formatExplicitUserStopContext } from '@ptah-extension/shared';
 import { SessionControl } from './session-control.service';
+import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
+import { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import { SessionRegistry } from './session-registry.service';
+import { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
 import type { IModelResolver } from '../../auth-env.port';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
+import type { CompactionConfig } from '../compaction-config-provider';
+import { A1_DEFAULT_WINDOW } from '../auto-compact-control';
 
 const KEY = 'tab_shared_key';
 const KEY_ID = KEY as SessionId;
@@ -57,10 +64,16 @@ interface Harness {
   markAllInterrupted: jest.Mock;
   notifyAll: jest.Mock;
   logger: Logger;
+  events: SdkAdapterEvents;
 }
 
-function makeHarness(): Harness {
+function makeHarness(
+  getCompactionConfig: (() => CompactionConfig) | null = null,
+  onTurnTerminal: ((sessionId: SessionId) => void) | null = null,
+  revokeMcpSubject: ((tabId: string) => void) | null = null,
+): Harness {
   const logger = makeLogger();
+  const events = new SdkAdapterEvents(logger);
   const registry = new SessionRegistry(logger);
 
   const cleanupPendingPermissions = jest.fn();
@@ -91,6 +104,10 @@ function makeHarness(): Harness {
     subagentRegistry,
     modelResolver,
     sessionEndRegistry,
+    getCompactionConfig,
+    onTurnTerminal,
+    revokeMcpSubject,
+    events,
   );
 
   return {
@@ -100,8 +117,620 @@ function makeHarness(): Harness {
     markAllInterrupted,
     notifyAll,
     logger,
+    events,
   };
 }
+
+/** Real builder bookkeeping over a store that models credential validity. */
+function makeCredentialBuilder() {
+  const live = new Set<string>();
+  const credentials = {
+    issue: jest.fn((_binding: unknown, subject: string) => {
+      live.add(subject);
+      return subject;
+    }),
+    revokeSubject: jest.fn((subject: string) => live.delete(subject)),
+  };
+  const ctor = SdkQueryOptionsBuilder as unknown as new (
+    ...args: unknown[]
+  ) => SdkQueryOptionsBuilder;
+  const builder = Object.assign(new ctor({ info: jest.fn() }), {
+    mcpCallerCredentials: credentials,
+  }) as unknown as Pick<SdkQueryOptionsBuilder, 'revokeMcpSubject'> & {
+    buildMcpServers(
+      running: boolean,
+      tabId: string,
+      profile: undefined,
+      cwd: string,
+      signal: AbortSignal,
+    ): unknown;
+  };
+  // The fake store returns the subject as the token value.
+  const issueFor = (signal: AbortSignal): string => {
+    builder.buildMcpServers(true, KEY, undefined, '/w', signal);
+    const results = credentials.issue.mock.results;
+    return results[results.length - 1].value as string;
+  };
+  return { live, builder, issueFor };
+}
+
+describe('SessionControl provider end ownership', () => {
+  it.each(['user-stop', 'unknown'] as const)('only attributes a trusted explicit stop (%s)', async (cause) => {
+    const { control, registry, notifyAll } = makeHarness();
+    const sdkId = 'sdk-explicit';
+    const record = registry.register(KEY, makeConfig(), new AbortController(), sdkId);
+    registry.markTurnStarted(record);
+
+    await control.endSession(KEY_ID, cause);
+    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause }));
+
+    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
+    expect(registry.takeStopContext(resumed)).toBe(
+      cause === 'user-stop' ? formatExplicitUserStopContext() : undefined,
+    );
+    expect(registry.takeStopContext(resumed)).toBeUndefined();
+  });
+
+  it('quiets the watchdog as soon as a bulk teardown begins', async () => {
+    jest.useFakeTimers();
+    try {
+      const { control, registry, notifyAll } = makeHarness();
+      const record = registry.register(KEY, makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(180_000, onTimeout);
+      record.activityHold = watchdog;
+      registry.markTurnStarted(record);
+      watchdog.start();
+      jest.advanceTimersByTime(179_999);
+      const disposing = control.disposeAllSessions('host-shutdown');
+      jest.advanceTimersByTime(1);
+      await disposing;
+      expect(onTimeout).not.toHaveBeenCalled();
+      expect(notifyAll).toHaveBeenCalledTimes(1);
+      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause: 'host-shutdown' }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('publishes a single typed end and records whether retry was zero-event (%s)', async (zeroEvents) => {
+    const { control, registry, notifyAll } = makeHarness();
+    const controller = new AbortController();
+    const sdkId = 'sdk-original';
+    const rec = registry.register(KEY, makeConfig(), controller, sdkId);
+    const watchdog = new NoActivityWatchdog(180_000, jest.fn());
+    rec.activityHold = watchdog;
+    if (!zeroEvents) {
+      watchdog.observe({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        session_id: sdkId,
+        uuid: '00000000-0000-0000-0000-000000000001',
+        tasks: [{ task_id: 'monitor', task_type: 'monitor', description: 'Monitor', ambient: true }],
+      });
+    }
+    const failure = new ProviderTurnEndError('provider-no-response');
+    expect(registry.recordProviderTurnEnd(rec, failure)).toBe(true);
+    controller.abort(failure);
+
+    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(true);
+    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(false);
+    expect(notifyAll).toHaveBeenCalledTimes(1);
+    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: sdkId,
+      cause: 'provider-no-response',
+      startedAt: failure.startedAt,
+      zeroOutwardEvents: zeroEvents,
+    }));
+
+    const unrelated = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-different');
+    expect(registry.takeStopContext(unrelated)).toBeUndefined();
+    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
+    expect(registry.takeStopContext(resumed)).toBe(failure.message);
+    expect(registry.takeStopContext(resumed)).toBeUndefined();
+  });
+});
+
+describe('SessionControl end causes', () => {
+  it('keeps user-stop for both consumers after session end and clears an earlier cause', async () => {
+    const h = makeHarness();
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    h.events.recordStopCause([KEY], 'parent-steer');
+
+    await h.control.endSession(KEY_ID, 'user-stop');
+
+    expect(h.events.peekStopCause(KEY)).toBe('user-stop');
+    expect(h.events.takeStopCause(KEY)).toBe('user-stop');
+    expect(h.events.peekStopCause(KEY)).toBeUndefined();
+    expect(h.events.takeStopCause(KEY)).toBeUndefined();
+  });
+
+  it('keeps a parallel host stop for both consumers after parent session end', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.turnInFlight = true;
+    rec.query = { interrupt: jest.fn().mockResolvedValue(undefined) } as never;
+
+    await Promise.all([
+      h.control.interruptCurrentTurn(KEY_ID, 'host-stop'),
+      h.control.endSession(KEY_ID, 'parent-stop'),
+    ]);
+
+    expect(h.events.peekStopCause(KEY)).toBe('host-stop');
+    expect(h.events.takeStopCause(KEY)).toBe('host-stop');
+  });
+  it('keeps a parallel host stop when the turn interrupt times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+      rec.turnInFlight = true;
+      rec.query = { interrupt: jest.fn(() => new Promise<void>(() => undefined)) } as never;
+      const ending = Promise.all([
+        h.control.interruptCurrentTurn(KEY_ID, 'host-stop'),
+        h.control.endSession(KEY_ID, 'parent-stop'),
+      ]);
+      await jest.advanceTimersByTimeAsync(5000);
+      await ending;
+      expect(h.events.takeStopCause(KEY)).toBe('host-stop');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it('does not clear a replacement record stop cause during old teardown', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    let finishInterrupt: (() => void) | undefined;
+    rec.query = { interrupt: jest.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; })) } as never;
+    const ending = h.control.endSession(KEY_ID, 'unknown');
+    await Promise.resolve();
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    h.events.recordStopCause([KEY], 'runtime-cap');
+    finishInterrupt?.();
+    await ending;
+    expect(h.events.takeStopCause(KEY)).toBe('runtime-cap');
+  });
+  it.each([
+    [undefined, 'unknown'],
+    ['user-stop', 'user-stop'],
+  ] as const)('endSession(%s) notifies %s', async (cause, expected) => {
+    const h = makeHarness();
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    await h.control.endSession(KEY_ID, cause);
+    expect(h.notifyAll).toHaveBeenCalledWith({
+      sessionId: KEY,
+      workspaceRoot: '/tmp/test',
+      cause: expected,
+    });
+  });
+
+  it('disposeAllSessions passes config-reinit to each session', async () => {
+    const h = makeHarness();
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    h.registry.register('other', makeConfig(), new AbortController());
+    await h.control.disposeAllSessions('config-reinit');
+    expect(h.notifyAll).toHaveBeenCalledTimes(2);
+    expect(h.notifyAll).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: 'config-reinit' }),
+    );
+  });
+});
+
+describe('SessionControl MCP credential teardown', () => {
+  it('still interrupts and aborts in order when diagnostic recording throws', async () => {
+    const h = makeHarness();
+    const controller = new AbortController();
+    const rec = h.registry.register(KEY, makeConfig(), controller);
+    const calls: string[] = [];
+    jest.spyOn(h.registry, 'recordAbort').mockImplementation(() => {
+      calls.push('diagnostic');
+      throw new Error('Recorder failed');
+    });
+    rec.query = {
+      interrupt: jest.fn().mockImplementation(async () => {
+        calls.push('interrupt');
+        throw new Error('Interrupt failed');
+      }),
+    } as unknown as typeof rec.query;
+    controller.signal.addEventListener('abort', () => calls.push('abort'));
+
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
+    expect(calls).toEqual(['diagnostic', 'interrupt', 'diagnostic', 'abort']);
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      '[SessionLifecycle] Failed to record host interrupt or abort',
+    );
+  });
+
+  it('revokes the routing tab on endSession', async () => {
+    const revoke = jest.fn();
+    const h = makeHarness(null, null, revoke);
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    await h.control.endSession(KEY_ID);
+    expect(revoke).toHaveBeenCalledWith(KEY);
+  });
+
+  it('revokes the routing tab when interrupt failure retires the record', async () => {
+    const revoke = jest.fn();
+    const h = makeHarness(null, null, revoke);
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.query = {
+      interrupt: jest.fn().mockRejectedValue(new Error('interrupt failed')),
+    } as unknown as typeof rec.query;
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
+    expect(revoke).toHaveBeenCalledWith(KEY);
+    expect(h.registry.find(KEY)).toBeUndefined();
+    const operations = h.registry.falseCancellation.recentAborts(rec);
+    expect(operations.map(({ origin }) => origin))
+      .toEqual(['control.interrupt-current-turn', 'control.retire-interrupted-record']);
+    expect(operations[1]).toMatchObject({
+      operationId: operations[0]?.operationId,
+      turnId: operations[0]?.turnId,
+      stopCause: 'internal-abort',
+    });
+  });
+
+  it('revokes every snapshotted tab on disposeAllSessions', async () => {
+    const revoke = jest.fn();
+    const h = makeHarness(null, null, revoke);
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    await h.control.disposeAllSessions();
+    expect(revoke).toHaveBeenCalledWith(KEY);
+  });
+
+  it('revokes again after disposeAllSessions aborts, so a token issued during the wait dies', async () => {
+    const abort = new AbortController();
+    const abortedAtRevoke: boolean[] = [];
+    const h = makeHarness(null, null, () =>
+      abortedAtRevoke.push(abort.signal.aborted),
+    );
+    h.registry.register(KEY, makeConfig(), abort);
+    await h.control.disposeAllSessions();
+    expect(abortedAtRevoke).toEqual([false, true]);
+  });
+
+  it('does not revoke a tab that a newer session took during disposeAllSessions', async () => {
+    const revoke = jest.fn();
+    const h = makeHarness(null, null, revoke);
+    const oldRec = h.registry.register(
+      KEY,
+      makeConfig(),
+      new AbortController(),
+    );
+    let releaseInterrupt: () => void = () => undefined;
+    oldRec.query = {
+      interrupt: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseInterrupt = resolve;
+          }),
+      ),
+    } as unknown as typeof oldRec.query;
+    const disposing = h.control.disposeAllSessions();
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    releaseInterrupt();
+    await disposing;
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the replacement credential when an old endSession finishes late', async () => {
+    const { live, builder, issueFor } = makeCredentialBuilder();
+    const h = makeHarness(null, null, (tabId) =>
+      builder.revokeMcpSubject(tabId),
+    );
+    const oldAbort = new AbortController();
+    const oldRec = h.registry.register(KEY, makeConfig(), oldAbort);
+    const oldToken = issueFor(oldAbort.signal);
+    let releaseInterrupt: () => void = () => undefined;
+    oldRec.query = {
+      interrupt: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseInterrupt = resolve;
+          }),
+      ),
+    } as unknown as typeof oldRec.query;
+
+    const ending = h.control.endSession(KEY_ID);
+    const newAbort = new AbortController();
+    h.registry.register(KEY, makeConfig(), newAbort);
+    const newToken = issueFor(newAbort.signal);
+    releaseInterrupt();
+    await ending;
+
+    expect(live.has(oldToken)).toBe(false);
+    expect(live.has(newToken)).toBe(true);
+  });
+
+  it('kills the credential of an evicted record and keeps the replacement credential', () => {
+    const { live, builder, issueFor } = makeCredentialBuilder();
+    const h = makeHarness(null, null, (tabId) =>
+      builder.revokeMcpSubject(tabId),
+    );
+    const TTL = 1_000;
+    h.registry.setClockForTesting(() => 0);
+    const oldAbort = new AbortController();
+    h.registry.register(KEY, makeConfig(), oldAbort);
+    // Initialization issued a token, but the query has not started yet.
+    const oldToken = issueFor(oldAbort.signal);
+
+    expect(h.registry.evictStale(TTL, TTL)).toBe(1);
+    expect(live.has(oldToken)).toBe(false);
+    // Initialization that resumes after the eviction issues no new token.
+    expect(() => issueFor(oldAbort.signal)).toThrow(
+      'Session ended before its Ptah MCP credential was issued.',
+    );
+
+    const newAbort = new AbortController();
+    h.registry.register(KEY, makeConfig(), newAbort);
+    const newToken = issueFor(newAbort.signal);
+    expect(live.has(newToken)).toBe(true);
+    expect(live.size).toBe(1);
+  });
+});
+
+describe('SessionControl unavailable settings', () => {
+  it.each([false, true])(
+    'reports typed unavailability (registered=%s)',
+    async (registered) => {
+      const h = makeHarness();
+      if (registered)
+        h.registry.register(KEY, makeConfig(), new AbortController());
+      for (const apply of [
+        () => h.control.setSessionModel(KEY_ID, 'model'),
+        () => h.control.setSessionPermissionLevel(KEY_ID, 'ask'),
+        () => h.control.setSessionEffort(KEY_ID, 'high'),
+      ]) {
+        await expect(apply()).rejects.toMatchObject({
+          name: 'SessionUnavailableError',
+          code: 'session-unavailable',
+        });
+      }
+    },
+  );
+});
+
+describe('SessionControl.interruptCurrentTurn', () => {
+  it('holds the watchdog while waiting for an explicit user interrupt', async () => {
+    jest.useFakeTimers();
+    try {
+      const { control, registry } = makeHarness();
+      const rec = registry.register(KEY, makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(180_000, onTimeout);
+      rec.activityHold = watchdog;
+      let finishInterrupt: (() => void) | undefined;
+      rec.query = {
+        interrupt: () => new Promise<void>((resolve) => { finishInterrupt = resolve; }),
+      } as typeof rec.query;
+      registry.markTurnStarted(rec);
+      watchdog.start();
+      jest.advanceTimersByTime(179_999);
+
+      const interrupt = control.interruptCurrentTurn(KEY_ID, 'user-stop');
+      jest.advanceTimersByTime(2);
+      expect(onTimeout).not.toHaveBeenCalled();
+      finishInterrupt?.();
+      await expect(interrupt).resolves.toBe(true);
+      expect(registry.takeStopContext(rec)).toBe(formatExplicitUserStopContext());
+
+      registry.markTurnStarted(rec);
+      jest.advanceTimersByTime(180_000);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('case 19: captures P before waking Q and keeps queued metadata', async () => {
+    let observed:
+      | {
+          retirement: string | null;
+          current: string | null;
+          awaiting: number | null;
+        }
+      | undefined;
+    const h = makeHarness(null, () => {
+      const record = h.registry.find(KEY);
+      observed = record
+        ? {
+            retirement: record.interruptRetirement,
+            current: record.currentTurnClientMessageId,
+            awaiting: record.interruptAwaitingResultYieldSequence,
+          }
+        : undefined;
+    });
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.currentTurnClientMessageId = 'P';
+    rec.turnInFlight = true;
+    const held = {
+      message: { uuid: 'q', origin: { kind: 'human' } },
+      clientMessageId: 'Q',
+    } as never;
+    rec.messageQueue.push(held);
+    rec.query = {
+      interrupt: jest.fn().mockResolvedValue(undefined),
+    } as unknown as typeof rec.query;
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(true);
+    expect(observed).toEqual({ retirement: 'P', current: null, awaiting: 0 });
+    expect(rec.messageQueue).toEqual([held]);
+  });
+  it('notifies the terminal hook after a successful interrupt', async () => {
+    const terminal = jest.fn();
+    const h = makeHarness(null, terminal);
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.currentTurnClientMessageId = 'P';
+    rec.turnInFlight = true;
+    rec.query = {
+      interrupt: jest.fn().mockResolvedValue(undefined),
+    } as unknown as typeof rec.query;
+
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(true);
+
+    expect(terminal).toHaveBeenCalledWith(KEY_ID, false);
+  });
+
+  it('leaves the next prompt untouched when the result lands during interrupt await', async () => {
+    const terminal = jest.fn();
+    const h = makeHarness(null, terminal);
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.currentTurnClientMessageId = 'P';
+    rec.turnInFlight = true;
+    let resolveInterrupt: (() => void) | undefined;
+    rec.query = {
+      interrupt: () =>
+        new Promise<void>((resolve) => {
+          resolveInterrupt = resolve;
+        }),
+    } as unknown as typeof rec.query;
+    const interruption = h.control.interruptCurrentTurn(KEY_ID);
+    rec.resultCount = 1;
+    rec.currentTurnClientMessageId = null;
+    rec.turnInFlight = false;
+    resolveInterrupt?.();
+    await expect(interruption).resolves.toBe(true);
+    expect(rec.interruptAwaitingResultYieldSequence).toBeNull();
+    expect(rec.interruptRetirement).toBeNull();
+    expect(terminal).not.toHaveBeenCalled();
+  });
+
+  it('does not arm retirement on an idle record', async () => {
+    const terminal = jest.fn();
+    const h = makeHarness(null, terminal);
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.query = {
+      interrupt: jest.fn().mockResolvedValue(undefined),
+    } as unknown as typeof rec.query;
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(true);
+    expect(rec.interruptAwaitingResultYieldSequence).toBeNull();
+    expect(rec.interruptRetirement).toBeNull();
+    expect(terminal).not.toHaveBeenCalled();
+  });
+
+  it('arms the late-result guard for an in-flight turn without a client id', async () => {
+    const terminal = jest.fn();
+    const h = makeHarness(null, terminal);
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.query = {
+      interrupt: jest.fn().mockResolvedValue(undefined),
+    } as unknown as typeof rec.query;
+    rec.turnInFlight = true;
+    rec.currentTurnClientMessageId = null;
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(true);
+    expect(rec.interruptAwaitingResultYieldSequence).toBe(0);
+    expect(rec.interruptRetirement).toBeNull();
+    expect(terminal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', () => {
+  function inFlight(h: Harness, interrupt: () => Promise<void>) {
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.turnInFlight = true;
+    rec.query = { interrupt: jest.fn(interrupt) } as never;
+    return rec;
+  }
+
+  it('logs and records send-now before calling interrupt()', async () => {
+    const h = makeHarness();
+    const record = jest.spyOn(h.events, 'recordStopCause');
+    const rec = inFlight(h, () => Promise.resolve());
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(true);
+
+    const interrupt = rec.query?.interrupt as unknown as jest.Mock;
+    expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+      {
+        sessionId: KEY, tabId: KEY, turnId: expect.any(String), turnSequence: 0, toolUseIds: [],
+        origin: 'control.interrupt-for-queued-follow-up', stopCause: 'send-now', operationId: expect.any(String),
+      },
+    ]);
+    expect(record).toHaveBeenCalledWith([KEY], 'send-now');
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      interrupt.mock.invocationCallOrder[0],
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      `[SessionLifecycle] Interrupting current turn to send a queued follow-up (send-now) for session: ${KEY}`,
+    );
+    expect(h.events.peekStopCause(KEY)).toBe('send-now');
+    expect(h.events.takeStopCause(KEY)).toBe('send-now');
+  });
+
+  it('records the cause under the real session id too', async () => {
+    const h = makeHarness();
+    const rec = inFlight(h, () => Promise.resolve());
+    rec.realSessionId = 'real-uuid';
+
+    await h.control.interruptForQueuedFollowUp(KEY_ID);
+
+    expect(h.events.takeStopCause('real-uuid')).toBe('send-now');
+  });
+
+  it('clears the cause and warns when interrupt() times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      inFlight(h, () => new Promise<void>(() => undefined));
+      const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+      await jest.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toBe(false);
+      expect(h.events.peekStopCause(KEY)).toBeUndefined();
+      expect(h.events.takeStopCause(KEY)).toBeUndefined();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        `[SessionLifecycle] Follow-up interrupt (send-now) timed out (3s) for session: ${KEY}`,
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('clears the cause when interrupt() throws', async () => {
+    const h = makeHarness();
+    inFlight(h, () => Promise.reject(new Error('interrupt failed')));
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+
+    expect(h.events.peekStopCause(KEY)).toBeUndefined();
+    expect(h.events.takeStopCause(KEY)).toBeUndefined();
+  });
+
+  it('does not clear a replacement record stop cause after a failed interrupt', async () => {
+    const h = makeHarness();
+    let fail: ((error: Error) => void) | undefined;
+    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    h.events.recordStopCause([KEY], 'runtime-cap');
+    fail?.(new Error('interrupt failed'));
+
+    await expect(pending).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBe('runtime-cap');
+  });
+
+  it('keeps a newer cause on the same record after a failed interrupt', async () => {
+    const h = makeHarness();
+    let fail: ((error: Error) => void) | undefined;
+    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+    // A cause-bearing interrupt of the same record while send-now waits.
+    h.events.recordStopCause([KEY], 'runtime-cap');
+    fail?.(new Error('interrupt failed'));
+
+    await expect(pending).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBe('runtime-cap');
+  });
+
+  it('records nothing when no turn is in flight', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.query = { interrupt: jest.fn().mockResolvedValue(undefined) } as never;
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBeUndefined();
+  });
+});
 
 describe('SessionControl.endSessionIfTokenMatches', () => {
   it('refuses a stale token and leaves the REPLACEMENT record intact', async () => {
@@ -172,6 +801,7 @@ describe('SessionControl.endSessionIfTokenMatches', () => {
     expect(h.notifyAll).toHaveBeenCalledWith({
       sessionId: KEY,
       workspaceRoot: '/tmp/test',
+      cause: 'unknown',
     });
   });
 
@@ -313,5 +943,691 @@ describe('SessionControl.endSession — teardown failure still deregisters', () 
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledWith(rec);
     expect(h.notifyAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SessionControl.applyAutoCompactConfig — live compaction.threshold change (TASK_2026_597 A1)', () => {
+  type FlagSettingsQuery = NonNullable<
+    ReturnType<SessionRegistry['register']>['query']
+  >;
+
+  function attachQuery(
+    h: Harness,
+    tabId: string,
+    baseUrl: string | undefined,
+    applyFlagSettings: jest.Mock,
+  ): void {
+    const rec = h.registry.register(
+      tabId,
+      makeConfig(),
+      new AbortController(),
+      undefined,
+      {
+        usageCostSource: 'unreported',
+        authEnv: baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {},
+      },
+    );
+    rec.query = { applyFlagSettings } as unknown as FlagSettingsQuery;
+  }
+
+  it('applies the new window to every live session through the flag layer', async () => {
+    const h = makeHarness();
+    const first = jest.fn().mockResolvedValue(undefined);
+    const second = jest.fn().mockResolvedValue(undefined);
+    attachQuery(h, 'tab_a', undefined, first);
+    attachQuery(h, 'tab_b', 'http://127.0.0.1:8123', second);
+
+    await h.control.applyAutoCompactConfig({
+      enabled: true,
+      contextTokenThreshold: 300_000,
+      envWindow: null,
+      toolOutputBudgetTokens: 2500,
+      subagentHandoffTokens: 150_000,
+      rotationSuggestTokens: 300_000,
+      subagentStopWeightedTokens: 3_000_000,
+    });
+
+    expect(first).toHaveBeenCalledWith({ autoCompactWindow: 300_000 });
+    expect(second).toHaveBeenCalledWith({ autoCompactWindow: 300_000 });
+  });
+
+  it('an unset threshold uses the first-party Claude default', async () => {
+    const h = makeHarness();
+    const apply = jest.fn().mockResolvedValue(undefined);
+    attachQuery(h, 'tab_a', undefined, apply);
+
+    await h.control.applyAutoCompactConfig({
+      enabled: true,
+      contextTokenThreshold: null,
+      envWindow: null,
+      toolOutputBudgetTokens: 2500,
+      subagentHandoffTokens: 150_000,
+      rotationSuggestTokens: 300_000,
+      subagentStopWeightedTokens: 3_000_000,
+    });
+
+    expect(apply).toHaveBeenCalledWith({ autoCompactWindow: null });
+  });
+
+  it('sends nothing while auto compaction is disabled', async () => {
+    const h = makeHarness();
+    const apply = jest.fn().mockResolvedValue(undefined);
+    attachQuery(h, 'tab_a', undefined, apply);
+
+    await h.control.applyAutoCompactConfig({
+      enabled: false,
+      contextTokenThreshold: 300_000,
+      envWindow: null,
+      toolOutputBudgetTokens: 2500,
+      subagentHandoffTokens: 150_000,
+      rotationSuggestTokens: 300_000,
+      subagentStopWeightedTokens: 3_000_000,
+    });
+
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('skips a registered session whose query has not started', async () => {
+    const h = makeHarness();
+    h.registry.register('tab_pending', makeConfig(), new AbortController());
+    const apply = jest.fn().mockResolvedValue(undefined);
+    attachQuery(h, 'tab_live', undefined, apply);
+
+    await h.control.applyAutoCompactConfig({
+      enabled: true,
+      contextTokenThreshold: 200_000,
+      envWindow: null,
+      toolOutputBudgetTokens: 2500,
+      subagentHandoffTokens: 150_000,
+      rotationSuggestTokens: 300_000,
+      subagentStopWeightedTokens: 3_000_000,
+    });
+
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('one session failing is logged and does not stop the others', async () => {
+    const h = makeHarness();
+    const failing = jest.fn().mockRejectedValue(new Error('control closed'));
+    const healthy = jest.fn().mockResolvedValue(undefined);
+    attachQuery(h, 'tab_fail', undefined, failing);
+    attachQuery(h, 'tab_ok', undefined, healthy);
+
+    await expect(
+      h.control.applyAutoCompactConfig({
+        enabled: true,
+        contextTokenThreshold: 200_000,
+        envWindow: null,
+        toolOutputBudgetTokens: 2500,
+        subagentHandoffTokens: 150_000,
+        rotationSuggestTokens: 300_000,
+        subagentStopWeightedTokens: 3_000_000,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(healthy).toHaveBeenCalledWith({ autoCompactWindow: 200_000 });
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to apply auto-compact window for tab_fail',
+      ),
+      expect.any(Error),
+    );
+  });
+
+  it('a session that never answers is abandoned after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      const hung = jest
+        .fn()
+        .mockReturnValue(new Promise<void>(() => undefined));
+      attachQuery(h, 'tab_hung', undefined, hung);
+
+      const done = h.control.applyAutoCompactConfig({
+        enabled: true,
+        contextTokenThreshold: 200_000,
+        envWindow: null,
+        toolOutputBudgetTokens: 2500,
+        subagentHandoffTokens: 150_000,
+        rotationSuggestTokens: 300_000,
+        subagentStopWeightedTokens: 3_000_000,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      await done;
+
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to apply auto-compact window for tab_hung',
+        ),
+        expect.objectContaining({
+          message: expect.stringContaining('timed out'),
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('SessionControl.applySessionAutoCompactWindow — E2-gated tighten (TASK_2026_597 N7)', () => {
+  type MirrorQuery = NonNullable<
+    ReturnType<SessionRegistry['register']>['query']
+  >;
+
+  const TAB = 'tab_budget';
+  const TAB_ID = TAB as SessionId;
+  const TARGET = 200_000;
+
+  function configOf(over: Partial<CompactionConfig> = {}): CompactionConfig {
+    return {
+      enabled: true,
+      contextTokenThreshold: null,
+      envWindow: null,
+      toolOutputBudgetTokens: 2500,
+      subagentHandoffTokens: 150_000,
+      rotationSuggestTokens: 300_000,
+      subagentStopWeightedTokens: 3_000_000,
+      ...over,
+    };
+  }
+
+  /**
+   * A query whose read-back follows the flag layer when `honours` is true:
+   * the threshold becomes the last window sent (minus a buffer), as the
+   * runtime would compute it. When false it never moves (E2 failure).
+   */
+  function attachQuery(
+    h: Harness,
+    opts: {
+      startThreshold?: number;
+      honours?: boolean;
+      withReadBack?: boolean;
+      baseUrl?: string;
+    } = {},
+  ): {
+    rec: ReturnType<SessionRegistry['register']>;
+    applyFlagSettings: jest.Mock;
+    getContextUsage: jest.Mock;
+  } {
+    const rec = h.registry.register(
+      TAB,
+      makeConfig(),
+      new AbortController(),
+      undefined,
+      {
+        usageCostSource: 'unreported',
+        authEnv: opts.baseUrl ? { ANTHROPIC_BASE_URL: opts.baseUrl } : {},
+      },
+    );
+    let threshold = opts.startThreshold ?? 967_000;
+    const applyFlagSettings = jest.fn(
+      async (s: { autoCompactWindow?: number | null }) => {
+        if (opts.honours !== false && typeof s.autoCompactWindow === 'number') {
+          threshold = s.autoCompactWindow - 13_000;
+        }
+      },
+    );
+    const getContextUsage = jest.fn(async () => ({
+      autoCompactThreshold: threshold,
+      isAutoCompactEnabled: true,
+    }));
+    rec.query = (opts.withReadBack === false
+      ? { applyFlagSettings }
+      : { applyFlagSettings, getContextUsage }) as unknown as MirrorQuery;
+    return { rec, applyFlagSettings, getContextUsage };
+  }
+
+  it('applies the window, reads it back and reports it applied', async () => {
+    const h = makeHarness(() => configOf());
+    const q = attachQuery(h);
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({ target: TARGET, applied: true });
+    expect(q.applyFlagSettings).toHaveBeenCalledWith({
+      autoCompactWindow: TARGET,
+    });
+    expect(q.getContextUsage).toHaveBeenCalledTimes(2);
+    expect(q.rec.autoCompactOverride).toBe(TARGET);
+  });
+
+  it('keeps the override when a compaction.threshold change re-applies the config', async () => {
+    const h = makeHarness(() => configOf());
+    const q = attachQuery(h);
+    await h.control.applySessionAutoCompactWindow(TAB_ID, TARGET);
+    q.applyFlagSettings.mockClear();
+
+    await h.control.applyAutoCompactConfig(
+      configOf({ contextTokenThreshold: 600_000 }),
+    );
+
+    expect(q.applyFlagSettings).toHaveBeenCalledWith({
+      autoCompactWindow: TARGET,
+    });
+    expect(q.applyFlagSettings).not.toHaveBeenCalledWith({
+      autoCompactWindow: 600_000,
+    });
+  });
+
+  it('a read-back miss restores the configured window (never null), drops the override and reports not-honoured with the model class', async () => {
+    const h = makeHarness(() => configOf({ contextTokenThreshold: 600_000 }));
+    const q = attachQuery(h, {
+      honours: false,
+      baseUrl: 'http://127.0.0.1:8123',
+    });
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'not-honoured',
+    });
+    // Regression (PR 3 review S-4): the user's compaction.threshold is what
+    // goes back.
+    expect(q.applyFlagSettings.mock.calls.map((c) => c[0])).toEqual([
+      { autoCompactWindow: TARGET },
+      { autoCompactWindow: 600_000 },
+    ]);
+    expect(q.rec.autoCompactOverride).toBeNull();
+    const warn = h.logger.warn as jest.Mock;
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('NOT honoured'),
+      expect.objectContaining({ modelClass: 'proxied', target: TARGET }),
+    );
+  });
+
+  it('a read-back miss clears the window back to the first-party Claude runtime default', async () => {
+    const h = makeHarness(() => configOf());
+    const q = attachQuery(h, { honours: false });
+
+    await h.control.applySessionAutoCompactWindow(TAB_ID, TARGET);
+
+    expect(q.applyFlagSettings.mock.calls.map((c) => c[0])).toEqual([
+      { autoCompactWindow: TARGET },
+      { autoCompactWindow: null },
+    ]);
+    expect(q.rec.autoCompactOverride).toBeNull();
+  });
+
+  it('a second read-back failure after the target was sent puts the configured window back and clears the override (M-2)', async () => {
+    const h = makeHarness(() => configOf({ contextTokenThreshold: 600_000 }));
+    const q = attachQuery(h);
+    q.getContextUsage
+      .mockResolvedValueOnce({
+        autoCompactThreshold: 967_000,
+        isAutoCompactEnabled: true,
+      })
+      .mockRejectedValueOnce(new Error('control closed'));
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'failed',
+    });
+    expect(q.applyFlagSettings.mock.calls.map((c) => c[0])).toEqual([
+      { autoCompactWindow: TARGET },
+      { autoCompactWindow: 600_000 },
+    ]);
+    expect(q.rec.autoCompactOverride).toBeNull();
+  });
+
+  it('when the put-back fails too, the target stays recorded because the runtime holds it (M-2)', async () => {
+    const h = makeHarness(() => configOf({ contextTokenThreshold: 600_000 }));
+    const q = attachQuery(h);
+    q.getContextUsage
+      .mockResolvedValueOnce({
+        autoCompactThreshold: 967_000,
+        isAutoCompactEnabled: true,
+      })
+      .mockRejectedValueOnce(new Error('control closed'));
+    q.applyFlagSettings
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('control closed'));
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'failed',
+    });
+    expect(q.rec.autoCompactOverride).toBe(TARGET);
+  });
+
+  it('a not-honoured put-back that fails keeps the target recorded and is not retried', async () => {
+    const h = makeHarness(() => configOf({ contextTokenThreshold: 600_000 }));
+    const q = attachQuery(h, { honours: false });
+    q.applyFlagSettings
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('control closed'));
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'failed',
+    });
+    expect(q.applyFlagSettings).toHaveBeenCalledTimes(2);
+    expect(q.rec.autoCompactOverride).toBe(TARGET);
+  });
+
+  it('skips with env-override when CLAUDE_CODE_AUTO_COMPACT_WINDOW pins the window', async () => {
+    const h = makeHarness(() => configOf({ envWindow: 400_000 }));
+    const q = attachQuery(h);
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'env-override',
+    });
+    expect(q.applyFlagSettings).not.toHaveBeenCalled();
+    expect(q.getContextUsage).not.toHaveBeenCalled();
+    expect(q.rec.autoCompactOverride).toBeUndefined();
+  });
+
+  it('skips with already-lower when the read-back threshold is already at or below the target', async () => {
+    const h = makeHarness(() => configOf());
+    const q = attachQuery(h, { startThreshold: TARGET });
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'already-lower',
+    });
+    expect(q.applyFlagSettings).not.toHaveBeenCalled();
+    expect(q.rec.autoCompactOverride).toBeUndefined();
+  });
+
+  it('a timeout gives failed and the session keeps the window it had', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness(() => configOf());
+      const q = attachQuery(h);
+      q.applyFlagSettings.mockReturnValue(new Promise<void>(() => undefined));
+
+      const done = h.control.applySessionAutoCompactWindow(TAB_ID, TARGET);
+      await jest.advanceTimersByTimeAsync(5000);
+      const result = await done;
+
+      expect(result).toEqual({
+        target: TARGET,
+        applied: false,
+        reason: 'failed',
+      });
+      expect(q.rec.autoCompactOverride).toBeNull();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to apply a session auto-compact window',
+        ),
+        expect.objectContaining({
+          message: expect.stringContaining('timed out'),
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a query without getContextUsage gives failed and sends nothing', async () => {
+    const h = makeHarness(() => configOf());
+    const q = attachQuery(h, { withReadBack: false });
+
+    const result = await h.control.applySessionAutoCompactWindow(
+      TAB_ID,
+      TARGET,
+    );
+
+    expect(result).toEqual({
+      target: TARGET,
+      applied: false,
+      reason: 'failed',
+    });
+    expect(q.applyFlagSettings).not.toHaveBeenCalled();
+  });
+
+  it('an unknown session gives failed', async () => {
+    const h = makeHarness(() => configOf());
+
+    await expect(
+      h.control.applySessionAutoCompactWindow(
+        'tab_missing' as SessionId,
+        TARGET,
+      ),
+    ).resolves.toEqual({ target: TARGET, applied: false, reason: 'failed' });
+  });
+
+  it('uses the shipped first-party Claude default', () => {
+    expect(A1_DEFAULT_WINDOW).toEqual({ claude: null, proxied: null });
+  });
+});
+
+describe('SessionControl.disposeSessionsForWorkspace — one workspace only', () => {
+  function register(
+    h: Harness,
+    tabId: string,
+    projectPath: string | undefined,
+  ): { abort: AbortController } {
+    const abort = new AbortController();
+    h.registry.register(
+      tabId,
+      { model: 'test-model', projectPath } as AISessionConfig,
+      abort,
+    );
+    return { abort };
+  }
+
+  it('ends the sessions of the given workspace and leaves every other workspace running', async () => {
+    const h = makeHarness();
+    const a1 = register(h, 'tab_a1', '/ws/project-a');
+    const a2 = register(h, 'tab_a2', '/ws/project-a/');
+    const b = register(h, 'tab_b', '/ws/project-b');
+    const none = register(h, 'tab_none', undefined);
+
+    expect(h.control.getSessionIdsForWorkspace('/ws/project-a').sort()).toEqual(
+      ['tab_a1', 'tab_a2'],
+    );
+
+    await h.control.disposeSessionsForWorkspace('/ws/project-a');
+
+    expect(a1.abort.signal.aborted).toBe(true);
+    expect(a2.abort.signal.aborted).toBe(true);
+    expect(h.registry.find('tab_a1')).toBeUndefined();
+    expect(h.registry.find('tab_a2')).toBeUndefined();
+
+    // Another workspace, and a session with no workspace, are untouched.
+    expect(b.abort.signal.aborted).toBe(false);
+    expect(none.abort.signal.aborted).toBe(false);
+    expect(h.registry.find('tab_b')).toBeDefined();
+    expect(h.registry.find('tab_none')).toBeDefined();
+    expect(h.cleanupPendingPermissions).not.toHaveBeenCalledWith('tab_b');
+
+    // Each ended session announces its own workspace end, and only those.
+    expect(h.notifyAll).toHaveBeenCalledTimes(2);
+    for (const [event] of h.notifyAll.mock.calls) {
+      expect(event.workspaceRoot).toMatch(/project-a/);
+    }
+  });
+
+  it('matches the workspace through path normalization (separators, trailing slash, drive-letter case)', async () => {
+    const h = makeHarness();
+    const win = process.platform === 'win32';
+    // The stored and the requested spelling of the SAME workspace differ.
+    const stored = win ? 'D:\\repo\\app' : '/repo//app';
+    const requested = win ? 'd:/repo/app/' : '/repo/app/';
+    const s = register(h, 'tab_norm', stored);
+
+    expect(h.control.getSessionIdsForWorkspace(requested)).toEqual([
+      'tab_norm',
+    ]);
+
+    await h.control.disposeSessionsForWorkspace(requested);
+    expect(s.abort.signal.aborted).toBe(true);
+  });
+
+  it('is a no-op for an empty path or a workspace with no sessions', async () => {
+    const h = makeHarness();
+    const b = register(h, 'tab_b', '/ws/project-b');
+
+    await h.control.disposeSessionsForWorkspace('');
+    await h.control.disposeSessionsForWorkspace('/ws/project-z');
+
+    expect(b.abort.signal.aborted).toBe(false);
+    expect(h.registry.find('tab_b')).toBeDefined();
+    expect(h.notifyAll).not.toHaveBeenCalled();
+  });
+
+  it('groups a worktree child session with the workspace whose auth it uses', async () => {
+    const h = makeHarness();
+    const parent = register(h, 'tab_parent', '/ws/b');
+    const childAbort = new AbortController();
+    h.registry.register(
+      'tab_child',
+      {
+        model: 'test-model',
+        workspaceId: '/ws/b',
+        projectPath: '/ws/b/.claude-worktrees/child',
+      } as AISessionConfig,
+      childAbort,
+    );
+
+    expect(h.control.getLiveWorkspaceRoots()).toEqual(['/ws/b']);
+    expect(
+      h.control.getSessionIdsForWorkspace('/ws/b/.claude-worktrees/child'),
+    ).toEqual([]);
+
+    await h.control.disposeSessionsForWorkspace('/ws/b');
+
+    expect(parent.abort.signal.aborted).toBe(true);
+    expect(childAbort.signal.aborted).toBe(true);
+  });
+});
+
+describe('SessionControl.disposeAllSessions — a session started mid-dispose survives', () => {
+  it('ends the snapshotted sessions and keeps one registered while interrupts were awaited', async () => {
+    const h = makeHarness();
+    const oldAbort = new AbortController();
+    const oldRec = h.registry.register('tab_old', makeConfig(), oldAbort);
+    h.registry.bindRealSessionId('tab_old', 'real-old');
+
+    // The interrupt is still pending when `chat:start` registers a new tab —
+    // the 2026-10-13 race where an MCP OAuth refresh re-initialized the
+    // adapter and the new session was then "not found".
+    let releaseInterrupt: () => void = () => undefined;
+    oldRec.query = {
+      interrupt: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseInterrupt = resolve;
+          }),
+      ),
+    } as unknown as typeof oldRec.query;
+
+    const disposing = h.control.disposeAllSessions();
+    const newAbort = new AbortController();
+    h.registry.register('tab_new', makeConfig(), newAbort);
+    releaseInterrupt();
+    await disposing;
+
+    expect(oldAbort.signal.aborted).toBe(true);
+    expect(h.registry.find('tab_old')).toBeUndefined();
+    expect(h.registry.find('real-old')).toBeUndefined();
+
+    expect(newAbort.signal.aborted).toBe(false);
+    expect(h.registry.find('tab_new')).toBeDefined();
+  });
+});
+
+describe('SessionControl.setSessionModel', () => {
+  it('changes the model of the live query once and ignores the same model', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    const setModel = jest.fn().mockResolvedValue(undefined);
+    rec.query = { setModel } as unknown as typeof rec.query;
+    rec.currentModel = 'model-a';
+
+    await h.control.setSessionModel(KEY_ID, 'model-b');
+    expect(setModel).toHaveBeenCalledTimes(1);
+    expect(setModel).toHaveBeenCalledWith('model-b');
+    expect(rec.currentModel).toBe('model-b');
+
+    // Every chat turn applies the model of its tab: the repeat is a no-op.
+    await h.control.setSessionModel(KEY_ID, 'model-b');
+    expect(setModel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SessionControl.setSessionEffort', () => {
+  it('applies a changed effort once and ignores the same effort', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    const applyFlagSettings = jest.fn().mockResolvedValue(undefined);
+    rec.query = { applyFlagSettings } as unknown as typeof rec.query;
+    rec.currentEffort = 'low';
+
+    await h.control.setSessionEffort(KEY_ID, 'high');
+    expect(applyFlagSettings).toHaveBeenCalledTimes(1);
+    expect(applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'high' });
+    expect(rec.currentEffort).toBe('high');
+
+    await h.control.setSessionEffort(KEY_ID, 'high');
+    expect(applyFlagSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not lower a session that started with max to xhigh', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(
+      KEY,
+      { ...makeConfig(), effort: 'max' } as AISessionConfig,
+      new AbortController(),
+    );
+    const applyFlagSettings = jest.fn().mockResolvedValue(undefined);
+    rec.query = { applyFlagSettings } as unknown as typeof rec.query;
+
+    await h.control.setSessionEffort(KEY_ID, 'max');
+
+    expect(applyFlagSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old effort when the SDK call fails', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    const applyFlagSettings = jest.fn().mockRejectedValue(new Error('down'));
+    rec.query = { applyFlagSettings } as unknown as typeof rec.query;
+    rec.currentEffort = 'low';
+
+    await expect(h.control.setSessionEffort(KEY_ID, 'high')).rejects.toThrow(
+      'down',
+    );
+    expect(rec.currentEffort).toBe('low');
   });
 });

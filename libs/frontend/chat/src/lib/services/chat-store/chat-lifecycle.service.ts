@@ -1,25 +1,24 @@
-import { Injectable, signal, inject } from '@angular/core';
-import {
-  ClaudeRpcService,
-  AuthStateService,
-  VSCodeService,
-} from '@ptah-extension/core';
-import { LicenseGetStatusResponse, SessionId } from '@ptah-extension/shared';
+import { Injectable, inject } from '@angular/core';
+import { AuthStateService, VSCodeService } from '@ptah-extension/core';
+import { SessionId } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { SessionLoaderService } from './session-loader.service';
 import { CompactionLifecycleService } from './compaction-lifecycle.service';
+import { FollowUpQueueService } from './follow-up-queue.service';
 import { SessionLivenessReconcilerService } from './session-liveness-reconciler.service';
 import { TabState } from '@ptah-extension/chat-types';
+import {
+  ProviderCarryOverService,
+  type CarryOverClaim,
+} from '../provider-carry-over.service';
 
 /**
  * ChatLifecycleService - Cross-cutting reactive lifecycle work.
  *
  * Responsibilities:
  * - bootstrap: kick off async initialization (loadSessions,
- *   restoreCliSessionsForActiveTab, loadAuthStatus, fetchLicenseStatus)
- *   after services are ready; flips ChatStore._servicesReady via callback
- * - License status fetch with 3-attempt linear backoff
- * - handleAgentSummaryChunk: route agent JSONL chunks to per-tab streaming state
+ *   restoreCliSessionsForActiveTab, loadAuthStatus) after services are
+ *   ready; flips ChatStore._servicesReady via callback
  * - handleSessionIdResolved: replace placeholder tab IDs with real SDK UUIDs
  * - handleChatError: 3-tier tab routing, error presentation + queue drop only
  *   (the ordered `turn_state` owns finalization / status / spinner)
@@ -29,19 +28,16 @@ import { TabState } from '@ptah-extension/chat-types';
  */
 @Injectable({ providedIn: 'root' })
 export class ChatLifecycleService {
-  private readonly claudeRpcService = inject(ClaudeRpcService);
   private readonly authState = inject(AuthStateService);
   private readonly vscodeService = inject(VSCodeService);
   private readonly tabManager = inject(TabManagerService);
   private readonly sessionLoader = inject(SessionLoaderService);
   private readonly compactionLifecycle = inject(CompactionLifecycleService);
+  private readonly followUps = inject(FollowUpQueueService);
   private readonly livenessReconciler = inject(
     SessionLivenessReconcilerService,
   );
-  private readonly _licenseStatus = signal<LicenseGetStatusResponse | null>(
-    null,
-  );
-  readonly licenseStatus = this._licenseStatus.asReadonly();
+  private readonly carryOver = inject(ProviderCarryOverService);
 
   /**
    * Eagerly initialize services via dynamic import
@@ -68,132 +64,8 @@ export class ChatLifecycleService {
       this.authState.loadAuthStatus().catch((err) => {
         console.error('[ChatStore] Failed to load auth status:', err);
       });
-      this.fetchLicenseStatus().catch((err) => {
-        console.error('[ChatStore] Failed to fetch license status:', err);
-      });
     } catch (error) {
       console.error('[ChatStore] Failed to initialize services:', error);
-    }
-  }
-
-  /**
-   * Fetch the current license status from the backend with retry logic.
-   * Called during initialization to populate the membership card (settings
-   * panel) with license/membership identity — there are no trial banners or
-   * gating UI; that surface was removed (licensing is identity-only).
-   *
-   * Linear backoff retry (3 attempts) to handle transient network failures.
-   * Without retry, the membership card would show stale/loading state for
-   * the entire session if the initial fetch fails.
-   *
-   * @param retries - Number of retry attempts (default: 3)
-   */
-  async fetchLicenseStatus(retries = 3): Promise<void> {
-    for (let attempt = 1; attempt <= retries; attempt++) {
-      try {
-        const result = await this.claudeRpcService.call(
-          'license:getStatus',
-          {} as Record<string, never>,
-        );
-
-        if (result.isSuccess()) {
-          this._licenseStatus.set(result.data);
-          return;
-        } else {
-          if (attempt === retries) {
-            console.error(
-              '[ChatStore] Failed to fetch license status after retries:',
-              result.error,
-            );
-            this._licenseStatus.set(null);
-          }
-        }
-      } catch (error) {
-        if (attempt === retries) {
-          console.error(
-            '[ChatStore] Error fetching license status after retries:',
-            error,
-          );
-          this._licenseStatus.set(null);
-        } else {
-          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
-        }
-      }
-    }
-  }
-
-  /**
-   * Handle agent summary chunk from backend file watcher
-   *
-   * This is called when the AgentSessionWatcherService detects new content
-   * in an agent's JSONL file during streaming. The summary content is
-   * stored in StreamingState.agentSummaryAccumulators for the tree builder
-   * to read at render time.
-   *
-   * Stores in StreamingState instead of sessionManager. The
-   * ExecutionTreeBuilderService reads from StreamingState, not
-   * sessionManager, so summary content must be stored in StreamingState for
-   * the UI to render it.
-   *
-   * Uses agentId (not toolUseId) as the lookup key because:
-   * - Hook fires with UUID-format toolUseId (e.g., "b4139c0d-...")
-   * - Complete message arrives with Anthropic format toolCallId (e.g., "toolu_012W...")
-   * - These don't match, but agentId (e.g., "adcecb2") is stable across both
-   *
-   * Also stores structured content blocks for proper interleaving.
-   *
-   * @param payload - Contains toolUseId, summaryDelta, agentId, and optionally contentBlocks
-   */
-  handleAgentSummaryChunk(payload: {
-    toolUseId: string;
-    summaryDelta: string;
-    agentId: string;
-    sessionId: string;
-    contentBlocks?: Array<{
-      type: 'text' | 'tool_ref';
-      text?: string;
-      toolUseId?: string;
-      toolName?: string;
-    }>;
-  }): void {
-    const { toolUseId, summaryDelta, agentId, sessionId, contentBlocks } =
-      payload;
-    const targetTabs = this.tabManager.findTabsBySessionId(
-      SessionId.from(sessionId),
-    );
-    let tabsWithStreaming = targetTabs.filter((t) => t.streamingState);
-    if (tabsWithStreaming.length === 0) {
-      // `findTabsBySessionId` resolves active-workspace tabs only. When the
-      // owning session is streaming in a BACKGROUND workspace its summary
-      // deltas would be silently dropped — resolve the owner across workspaces
-      // and write through the workspace-aware `setStreamingState` (which routes
-      // background tabs to the partition update path).
-      const lookup =
-        this.tabManager.findTabBySessionIdAcrossWorkspaces(sessionId);
-      if (lookup?.tab.streamingState) {
-        tabsWithStreaming = [lookup.tab];
-      }
-    }
-    if (tabsWithStreaming.length === 0) {
-      console.warn(
-        '[ChatStore] No tab with streamingState for summary chunk:',
-        { toolUseId, agentId, sessionId },
-      );
-      return;
-    }
-
-    for (const tab of tabsWithStreaming) {
-      const state = tab.streamingState;
-      if (!state) continue;
-      const currentSummary = state.agentSummaryAccumulators.get(agentId) || '';
-      const newSummary = currentSummary + summaryDelta;
-      state.agentSummaryAccumulators.set(agentId, newSummary);
-      if (contentBlocks && contentBlocks.length > 0) {
-        const currentBlocks = state.agentContentBlocksMap.get(agentId) || [];
-        const newBlocks = [...currentBlocks, ...contentBlocks];
-        state.agentContentBlocksMap.set(agentId, newBlocks);
-      }
-      this.tabManager.setStreamingState(tab.id, { ...state });
     }
   }
 
@@ -213,8 +85,22 @@ export class ChatLifecycleService {
   handleSessionIdResolved(data: {
     tabId: string;
     realSessionId: string;
+    /** A provider carry-over's request ID, when the host stamped one (R1). */
+    carryOverRequestId?: string;
   }): void {
-    const { tabId, realSessionId } = data;
+    const { tabId, realSessionId, carryOverRequestId } = data;
+
+    // A carry-over pending on this tab decides first (AC 7.6, 7.7): a skipped
+    // resolution binds nothing, not even through the active-tab fallback.
+    const claim = this.claimCarryOver(
+      tabId,
+      realSessionId,
+      carryOverRequestId,
+    );
+    if (claim === 'skip') {
+      this.refreshSessionsAfterResolution();
+      return;
+    }
 
     // Resolve the OWNING tab across ALL workspaces by tab id. Tab ids are
     // global UUIDs, so a background-workspace owner is invisible to the
@@ -226,6 +112,8 @@ export class ChatLifecycleService {
 
     if (owner) {
       this.tabManager.attachSession(owner.tab.id, realSessionId);
+      // The notice and the tab's release follow the attach (AC 4.1, 4.3).
+      if (claim === 'bind') this.carryOver.completeBinding(tabId);
     } else {
       // Last-resort fallback for the genuine "brand-new draft, tab id not yet
       // in any partition" case. Guarded by `!activeTab.claudeSessionId` so it
@@ -245,6 +133,36 @@ export class ChatLifecycleService {
         });
       }
     }
+    this.refreshSessionsAfterResolution();
+  }
+
+  /**
+   * The carry-over claim for a resolution. A throw counts as `'none'`, so a
+   * guard bug can never break normal session resolution.
+   */
+  private claimCarryOver(
+    tabId: string,
+    realSessionId: string,
+    requestId: string | undefined,
+  ): CarryOverClaim {
+    try {
+      return this.carryOver.claimSessionResolution(
+        tabId,
+        realSessionId,
+        requestId,
+      );
+    } catch (error) {
+      // degradation-audit: reported — a claim bug is logged and resolution continues as 'none'.
+      console.warn('[ChatStore] Carry-over claim failed; resolving as usual', {
+        tabId,
+        realSessionId,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return 'none';
+    }
+  }
+
+  private refreshSessionsAfterResolution(): void {
     this.sessionLoader.loadSessions().catch((err) => {
       console.warn(
         '[ChatStore] Failed to refresh sessions after ID resolved:',
@@ -268,6 +186,10 @@ export class ChatLifecycleService {
    * chunk batch before CHAT_ERROR owns those. `SESSION_TURN_FAILED` is an
    * unordered hook push and CHAT_ERROR trails the batch; either one finalizing
    * here could cut off the last delta still sitting in the batch buffer.
+   *
+   * The one exception is a session that never started
+   * ({@link settleFailedSessionStart}): it has no stream, so no `turn_state`
+   * will ever settle its tab.
    */
   handleChatError(data: {
     tabId?: string;
@@ -275,8 +197,11 @@ export class ChatLifecycleService {
     error: string;
   }): void {
     this.compactionLifecycle.clearCompactionState();
+    // A chat error for the tab ends any carry-over holding it.
+    if (data.tabId) this.carryOver.onChatError(data.tabId);
 
     console.error('[ChatStore] Chat error:', data);
+    if (this.settleFailedSessionStart(data)) return;
     let targetTabs: readonly TabState[] = [];
     if (data.tabId) {
       const directTab =
@@ -314,8 +239,44 @@ export class ChatLifecycleService {
       return;
     }
     for (const tab of targetTabs) {
-      this.tabManager.clearQueuedContentAndOptions(tab.id);
+      this.dropQueue(tab.id);
     }
+    this.refreshSessionsAfterError();
+  }
+
+  /**
+   * Nothing the renderer holds may start a turn on its own after a failed
+   * turn: those follow-ups become a composer draft. Items already in the
+   * backend queue are failed (or kept) by the backend itself.
+   */
+  private dropQueue(tabId: string): void {
+    this.followUps.draftHeld(tabId);
+  }
+
+  /**
+   * A failed start of an announced session (TASK_2026_655). The host adopts a
+   * handoff or agent child tab before it launches the SDK session; when the
+   * launch fails it sends `chat:error` with `sessionId` equal to the tab id,
+   * because no SDK session id exists. No `turn_state` follows, so this path
+   * settles the tab itself: idle, not live, with the reason in the transcript.
+   * Handled here, in any workspace partition, so the active-tab fallback
+   * below never touches an unrelated tab. Returns `true` when handled.
+   */
+  private settleFailedSessionStart(data: {
+    tabId?: string;
+    sessionId?: string;
+    error: string;
+  }): boolean {
+    if (!data.tabId || data.sessionId !== data.tabId) return false;
+    if (!this.tabManager.markSessionStartFailed(data.tabId, data.error)) {
+      return false;
+    }
+    this.dropQueue(data.tabId);
+    this.refreshSessionsAfterError();
+    return true;
+  }
+
+  private refreshSessionsAfterError(): void {
     this.sessionLoader.loadSessions().catch((err) => {
       console.warn('[ChatStore] Failed to refresh sessions after error:', err);
     });

@@ -92,10 +92,8 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     expected: string;
   }> = [
     { id: 'openrouter', type: 'apiKey', expected: 'api-key' },
-    { id: 'moonshot', type: 'apiKey', expected: 'api-key' },
     { id: 'z-ai', type: 'apiKey', expected: 'api-key' },
     { id: 'sakana', type: 'apiKey', expected: 'api-key' },
-    { id: 'github-copilot', type: 'oauth', expected: 'oauth-proxy' },
     { id: 'openai-codex', type: 'oauth', expected: 'oauth-proxy' },
     { id: 'ollama', type: 'local-native', expected: 'local-native' },
     { id: 'ollama-cloud', type: 'local-native', expected: 'local-native' },
@@ -130,5 +128,92 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     );
     expect(result.route).toBe('unresolved');
     expect(result.ready).toBe(false);
+  });
+});
+
+describe('resolveEffectiveAuthRoute — driver identity matches ActiveProviderResolver (TASK_2026_534)', () => {
+  const connected: EffectiveRouteProvider[] = [
+    { id: 'anthropic', type: 'apiKey', status: 'connected' },
+    { id: 'openrouter', type: 'apiKey', status: 'connected' },
+    { id: 'claude-cli', type: 'cli', status: 'connected' },
+  ];
+
+  it('apiKey drives direct Anthropic even when llm.defaultProvider and a stale selector disagree', () => {
+    const result = resolveEffectiveAuthRoute(
+      config({
+        authMethod: 'apiKey',
+        defaultProvider: 'openrouter',
+        anthropicProviderId: 'claude-cli',
+      }),
+      connected,
+    );
+    // Runtime: active-provider-resolver.ts returns ANTHROPIC_DIRECT_PROVIDER_ID for apiKey.
+    expect(result.driverProviderId).toBe('anthropic');
+    expect(result.route).toBe('api-key');
+    expect(result.ready).toBe(true);
+  });
+
+  it('thirdParty without a selector falls back to DEFAULT_PROVIDER_ID, not llm.defaultProvider', () => {
+    const result = resolveEffectiveAuthRoute(
+      config({
+        authMethod: 'thirdParty',
+        defaultProvider: 'anthropic',
+        anthropicProviderId: null,
+      }),
+      connected,
+    );
+    expect(result.driverProviderId).toBe('openrouter');
+    expect(result.ready).toBe(true);
+  });
+
+  it('thirdParty with a selector drives that provider', () => {
+    const result = resolveEffectiveAuthRoute(
+      config({
+        authMethod: 'thirdParty',
+        defaultProvider: 'openrouter',
+        anthropicProviderId: 'claude-cli',
+      }),
+      connected,
+    );
+    expect(result.driverProviderId).toBe('claude-cli');
+  });
+});
+
+describe('resolveEffectiveAuthRoute — raw un-normalised authMethod (pin 1)', () => {
+  /**
+   * The settings UI may hand the resolver a value exactly as the user or a
+   * legacy file stored it. `effective-route.ts` normalises with
+   * `trim().toLowerCase()` before matching, so case and whitespace must
+   * never change the verdict — and the blocker must echo the value it was
+   * actually given, not its normalised form.
+   */
+  it("normalises '  APIKEY  ' to the api-key route", () => {
+    const result = resolveEffectiveAuthRoute(
+      config({ authMethod: '  APIKEY  ' }),
+      [],
+    );
+    expect(result.route).toBe('api-key');
+    // No default provider pinned: the route falls back to the anthropic tile.
+    expect(result.driverProviderId).toBe('anthropic');
+  });
+
+  it("normalises ' OAuth ' through to the oauth-proxy route", () => {
+    const result = resolveEffectiveAuthRoute(
+      config({ authMethod: ' OAuth ', anthropicProviderId: 'openai-codex' }),
+      [{ id: 'openai-codex', type: 'oauth', status: 'connected' }],
+    );
+    expect(result.route).toBe('oauth-proxy');
+    expect(result.ready).toBe(true);
+  });
+
+  it('echoes an unrecognized raw value verbatim in the blocker', () => {
+    const result = resolveEffectiveAuthRoute(
+      config({ authMethod: '  MoonWalk  ' }),
+      [],
+    );
+    expect(result.route).toBe('unresolved');
+    expect(result.blockers).toEqual([
+      "authMethod is unset or unrecognized ('  MoonWalk  ')",
+    ]);
   });
 });

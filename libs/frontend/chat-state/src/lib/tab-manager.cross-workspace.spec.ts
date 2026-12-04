@@ -15,7 +15,7 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import { SessionId } from '@ptah-extension/shared';
+import { SessionId, createExecutionChatMessage } from '@ptah-extension/shared';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import {
   MODEL_REFRESH_CONTROL,
@@ -58,6 +58,59 @@ describe('TabManagerService — cross-workspace routing (TASK_2026_154)', () => 
     TestBed.resetTestingModule();
   });
 
+  describe('closeHandoffPredecessor', () => {
+    it('closes a stopped predecessor parked in a sleeping workspace', async () => {
+      service.switchWorkspace(WS_A);
+      const tabId = service.createTab('source');
+      const sdkId = SessionId.create();
+      service.attachSession(tabId, sdkId);
+      service.switchWorkspace(WS_B);
+      service.updateBackgroundTab(tabId, { status: 'sleeping' });
+      expect(await service.closeHandoffPredecessor(tabId, sdkId)).toBe(false);
+      expect(await service.closeHandoffPredecessor(tabId, sdkId, true)).toBe(true);
+      expect(service.findTabByIdAcrossWorkspaces(tabId)).toBeNull();
+    });
+    it('closes an unbound predecessor in a background workspace', async () => {
+      service.switchWorkspace(WS_A);
+      const tabId = service.createTab('source');
+      service.switchWorkspace(WS_B);
+      expect(await service.closeHandoffPredecessor(tabId, null)).toBe(true);
+      expect(service.findTabByIdAcrossWorkspaces(tabId)).toBeNull();
+    });
+
+    it('does not match a bound background tab when the expected SDK id is null', async () => {
+      service.switchWorkspace(WS_A);
+      const tabId = service.createTab('source');
+      service.attachSession(tabId, SessionId.create());
+      service.switchWorkspace(WS_B);
+      expect(await service.closeHandoffPredecessor(tabId, null)).toBe(false);
+      expect(service.findTabByIdAcrossWorkspaces(tabId)).not.toBeNull();
+    });
+
+    it('closes only the exact tab/session pair across workspaces', async () => {
+      service.switchWorkspace(WS_A);
+      const tabId = service.createTab('source');
+      const sdkId = SessionId.create();
+      service.attachSession(tabId, sdkId);
+      service.switchWorkspace(WS_B);
+      expect(await service.closeHandoffPredecessor(tabId, 'other')).toBe(false);
+      expect(service.findTabByIdAcrossWorkspaces(tabId)).not.toBeNull();
+      expect(await service.closeHandoffPredecessor(tabId, sdkId)).toBe(true);
+      expect(service.findTabByIdAcrossWorkspaces(tabId)).toBeNull();
+      expect(await service.closeHandoffPredecessor(tabId, sdkId)).toBe(false);
+    });
+  });
+
+  it('closeTab(id, true) skips the confirmation dialog for a busy tab', async () => {
+    service.switchWorkspace(WS_A);
+    const tabId = service.createTab('source');
+    service.markTabStreaming(tabId);
+    const confirm = jest.spyOn(TestBed.inject(ConfirmationDialogService), 'confirm');
+    await service.closeTab(tabId, true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.findTabByIdAcrossWorkspaces(tabId)).toBeNull();
+  });
+
   describe('findTabByIdAcrossWorkspaces', () => {
     it('resolves a tab in the active workspace', () => {
       service.switchWorkspace(WS_A);
@@ -88,6 +141,67 @@ describe('TabManagerService — cross-workspace routing (TASK_2026_154)', () => 
       service.createTab('a');
 
       expect(service.findTabByIdAcrossWorkspaces('nope')).toBeNull();
+    });
+  });
+
+  describe('user echo acknowledgement', () => {
+    const uuid = (n: number): string =>
+      `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
+
+    function prompt(id: string) {
+      return createExecutionChatMessage({
+        id,
+        role: 'user',
+        rawContent: id,
+        sessionId: SessionId.create(),
+      });
+    }
+
+    it.each([false, true])(
+      'acknowledges only the named prompt in its owning workspace (background=%s)',
+      (background) => {
+        service.switchWorkspace(WS_A);
+        const tabId = service.createTab('a');
+        service.setMessages(tabId, [prompt('first'), prompt('second')]);
+        if (background) {
+          service.switchWorkspace(WS_B);
+          service.createTab('b');
+        }
+
+        service.acknowledgeUserPrompt(tabId, 'second', uuid(2));
+        service.acknowledgeUserPrompt(tabId, 'second', uuid(3));
+        service.acknowledgeUserPrompt(tabId, 'missing', uuid(4));
+        service.acknowledgeUserPrompt(tabId, 'first', 'not-a-line-uuid');
+
+        const messages = service.findTabByIdAcrossWorkspaces(tabId)?.tab.messages;
+        expect(messages?.map((message) => message.nativeUuid)).toEqual([
+          undefined,
+          uuid(2),
+        ]);
+        if (background) {
+          expect(service.tabs().find((tab) => tab.id === tabId)).toBeUndefined();
+          expect(service.getWorkspaceTabs(WS_B)[0].messages).toEqual([]);
+        }
+      },
+    );
+
+    it('fallback skips pending ids and works for a background tab', () => {
+      service.switchWorkspace(WS_A);
+      const tabId = service.createTab('a');
+      service.setMessages(tabId, [prompt('pending'), prompt('start')]);
+      service.switchWorkspace(WS_B);
+
+      service.reconcileUserMessageNativeUuid(
+        tabId,
+        uuid(5),
+        new Set(['pending']),
+      );
+
+      expect(
+        service.findTabByIdAcrossWorkspaces(tabId)?.tab.messages.map((m) =>
+          m.nativeUuid,
+        ),
+      ).toEqual([undefined, uuid(5)]);
     });
   });
 
@@ -140,6 +254,61 @@ describe('TabManagerService — cross-workspace routing (TASK_2026_154)', () => 
       // tab id — assert it genuinely clears the spinner.
       service.markTabIdle(tabIdA);
       expect(service.isTabStreaming(tabIdA)).toBe(false);
+    });
+  });
+
+  // TASK_2026_592: closing a tab ends its session, so a workspace switch must
+  // never look like a close — it only parks tabs in a background partition.
+  describe('workspace switch never closes tabs (TASK_2026_592)', () => {
+    it('switching away and back emits no closedTab and keeps background tabs intact', () => {
+      const sessIdle = SessionId.create();
+      const sessLive = SessionId.create();
+
+      service.switchWorkspace(WS_A);
+      const idleTab = service.createTab('idle');
+      service.attachSession(idleTab, sessIdle);
+      const liveTab = service.createTab('live');
+      service.attachSession(liveTab, sessLive);
+      service.markStreaming(liveTab);
+      service.markTabStreaming(liveTab);
+      const liveSignal = service.createAbortController(liveTab);
+      expect(service.closedTab()).toBeNull();
+
+      service.switchWorkspace(WS_B);
+      service.createTab('b');
+
+      expect(service.closedTab()).toBeNull();
+      const parked = service.getWorkspaceTabs(WS_A);
+      expect(parked.map((t) => t.id).sort()).toEqual(
+        [idleTab, liveTab].sort(),
+      );
+      expect(parked.find((t) => t.id === idleTab)?.claudeSessionId).toBe(
+        sessIdle,
+      );
+      expect(parked.find((t) => t.id === liveTab)?.claudeSessionId).toBe(
+        sessLive,
+      );
+      expect(service.findTabBySessionId(sessIdle)?.id).toBe(idleTab);
+      // The in-flight stream of the parked tab is not aborted by the switch.
+      expect(liveSignal.aborted).toBe(false);
+
+      service.switchWorkspace(WS_A);
+
+      expect(service.closedTab()).toBeNull();
+      expect(
+        service
+          .tabs()
+          .map((t) => t.id)
+          .sort(),
+      ).toEqual([idleTab, liveTab].sort());
+      expect(
+        service.tabs().find((t) => t.id === idleTab)?.claudeSessionId,
+      ).toBe(sessIdle);
+      expect(
+        service.tabs().find((t) => t.id === liveTab)?.claudeSessionId,
+      ).toBe(sessLive);
+      expect(service.isTabStreaming(liveTab)).toBe(true);
+      expect(liveSignal.aborted).toBe(false);
     });
   });
 });

@@ -11,14 +11,15 @@
  *     absolute paths pass through unchanged. Missing workspacePath returns a
  *     structured error (never throws).
  *   - Open access: `runWizard` and `regenerate` dispatch straight into
- *     EnhancedPromptsService for every workspace (no license gating).
+ *     EnhancedPromptsService for every workspace (no gating).
  *   - Download: missing content returns a "generate first" error; a real
  *     content buffer is handed to `ISaveDialogProvider.showSaveAndWrite`
  *     with the expected filename/filters/title; user-cancelled save
  *     surfaces as a structured error, not a throw.
- *   - Never throws to the RPC boundary: handler surfaces errors as response
- *     objects (otherwise `handleMessage` would serialize them as generic
- *     failures — the UI relies on the structured `error` field).
+ *   - Expected Setup failures use `RpcUserError` with `SETUP_MODEL_INVALID`;
+ *     other handler failures keep their structured response objects.
+ *   - Other errors do not throw to the RPC boundary: the UI relies on the
+ *     structured `error` field.
  *
  * Mocking posture: direct constructor injection, no tsyringe container.
  *
@@ -127,23 +128,41 @@ import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
-import type { PluginLoaderService } from '@ptah-extension/agent-sdk';
+import type {
+  IWorkspaceLlmResolver,
+  PluginLoaderService,
+  ResolvedSetupSnapshot,
+} from '@ptah-extension/agent-sdk';
 import type {
   AnalysisStorageService,
   EnhancedPromptsService,
 } from '@ptah-extension/agent-generation';
+import { ENHANCED_PROMPTS_RUN_CEILING_MS } from '@ptah-extension/agent-generation';
+import type {
+  EnhancedPromptsGetStatusResponse,
+  EnhancedPromptsRegenerateResponse,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
 import { EnhancedPromptsRpcHandlers } from './enhanced-prompts-rpc.handlers';
+import { authorizeTabWorkspace } from './wizard-generation-binding';
+import type { WebviewBroadcaster } from '../harness/streaming';
+
+jest.mock('./wizard-generation-binding', () => ({
+  authorizeTabWorkspace: jest.fn(
+    async (host: string, binding: { workspacePath: string }) =>
+      host === binding.workspacePath ? host : null,
+  ),
+}));
 
 const WORKSPACE = '/fake/workspace';
 const ANALYSIS_ROOT = `${WORKSPACE}/.ptah/analysis`;
 
 type MockAnalysisStorage = jest.Mocked<
-  Pick<AnalysisStorageService, 'resolveAuthorizedAnalysisDir'>
+  Pick<AnalysisStorageService, 'resolveAuthorizedAnalysisDir' | 'loadManifest'>
 >;
 
 /**
@@ -153,6 +172,7 @@ type MockAnalysisStorage = jest.Mocked<
  */
 function createMockAnalysisStorage(): MockAnalysisStorage {
   return {
+    loadManifest: jest.fn().mockResolvedValue({ runId: 'analysis-run' }),
     resolveAuthorizedAnalysisDir: jest.fn(
       (workspacePath: string, candidate: string): string | null =>
         candidate.startsWith(`${workspacePath}/.ptah/analysis`) &&
@@ -175,8 +195,11 @@ type MockEnhancedPromptsService = jest.Mocked<
     | 'setEnabled'
     | 'regenerate'
     | 'getFullCombinedPromptContent'
+    | 'acquireBoundGeneration'
+    | 'releaseBoundGeneration'
+    | 'resolveGuidanceSource'
   >
->;
+> & { generationInProgress: boolean };
 
 function createMockEnhancedPromptsService(): MockEnhancedPromptsService {
   return {
@@ -185,6 +208,12 @@ function createMockEnhancedPromptsService(): MockEnhancedPromptsService {
     setEnabled: jest.fn(),
     regenerate: jest.fn(),
     getFullCombinedPromptContent: jest.fn(),
+    acquireBoundGeneration: jest.fn().mockReturnValue({}),
+    releaseBoundGeneration: jest.fn(),
+    resolveGuidanceSource: jest
+      .fn()
+      .mockResolvedValue({ kind: 'workspace-discovery', reason: 'missing' }),
+    generationInProgress: false,
   };
 }
 
@@ -199,6 +228,30 @@ function createMockPluginLoader(): MockPluginLoader {
       disabledSkillIds: [],
     }),
     resolvePluginPaths: jest.fn().mockReturnValue([]),
+  };
+}
+
+const DEFAULT_SETUP_ROUTE: ResolvedSetupSnapshot = {
+  providerId: 'openrouter',
+  model: 'anthropic/setup-default',
+  auth: { env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' } },
+};
+
+type MockWorkspaceLlmResolver = jest.Mocked<
+  Pick<IWorkspaceLlmResolver, 'resolveForPath' | 'resolveSetup'>
+>;
+
+function createMockWorkspaceLlmResolver(): MockWorkspaceLlmResolver {
+  return {
+    resolveForPath: jest.fn().mockResolvedValue({
+      providerId: 'anthropic',
+      model: 'chat-picker-model',
+      auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
+    }),
+    resolveSetup: jest.fn().mockResolvedValue({
+      kind: 'set',
+      snapshot: DEFAULT_SETUP_ROUTE,
+    }),
   };
 }
 
@@ -235,18 +288,22 @@ interface Harness {
   enhancedPrompts: MockEnhancedPromptsService;
   analysisStorage: MockAnalysisStorage;
   pluginLoader: MockPluginLoader;
+  workspaceLlm: MockWorkspaceLlmResolver;
   workspace: MockWorkspaceProvider;
   saveDialog: MockSaveDialog;
   container: MockContainer;
   sentry: MockSentryService;
 }
 
-function makeHarness(opts: { workspaceRoot?: string } = {}): Harness {
+function makeHarness(
+  opts: { workspaceRoot?: string; broadcaster?: WebviewBroadcaster } = {},
+): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const enhancedPrompts = createMockEnhancedPromptsService();
   const analysisStorage = createMockAnalysisStorage();
   const pluginLoader = createMockPluginLoader();
+  const workspaceLlm = createMockWorkspaceLlmResolver();
   const workspace = createMockWorkspaceProvider({
     folders: [opts.workspaceRoot ?? WORKSPACE],
   });
@@ -260,10 +317,11 @@ function makeHarness(opts: { workspaceRoot?: string } = {}): Harness {
     enhancedPrompts as unknown as EnhancedPromptsService,
     analysisStorage as unknown as AnalysisStorageService,
     pluginLoader as unknown as PluginLoaderService,
+    workspaceLlm as unknown as IWorkspaceLlmResolver,
     workspace as unknown as IWorkspaceProvider,
     saveDialog as unknown as ISaveDialogProvider,
     sentry as unknown as SentryService,
-    undefined,
+    opts.broadcaster,
     undefined,
   );
 
@@ -274,6 +332,7 @@ function makeHarness(opts: { workspaceRoot?: string } = {}): Harness {
     enhancedPrompts,
     analysisStorage,
     pluginLoader,
+    workspaceLlm,
     workspace,
     saveDialog,
     container,
@@ -297,13 +356,31 @@ async function call<TResult>(
   return response.data as TResult;
 }
 
+async function flushSetupResolution(): Promise<void> {
+  for (let index = 0; index < 6; index++) await Promise.resolve();
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe('EnhancedPromptsRpcHandlers', () => {
   describe('register()', () => {
-    it('registers all six enhancedPrompts RPC methods', () => {
+    it('routes cancel and run-state lookup to the prepared functions', async () => {
+      const h = makeHarness();
+      const cancel = jest
+        .spyOn(h.handlers, 'cancelGuidance')
+        .mockResolvedValue({ cancelled: false });
+      const lookup = jest
+        .spyOn(h.handlers, 'getGuidanceRunState')
+        .mockResolvedValue({ run: null });
+      h.handlers.register();
+      await call(h, 'enhancedPrompts:cancel', {});
+      await call(h, 'enhancedPrompts:getRunState', {});
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    });
+    it('registers all eight enhancedPrompts RPC methods', () => {
       const h = makeHarness();
       h.handlers.register();
 
@@ -313,6 +390,8 @@ describe('EnhancedPromptsRpcHandlers', () => {
           'enhancedPrompts:getPromptContent',
           'enhancedPrompts:getStatus',
           'enhancedPrompts:regenerate',
+          'enhancedPrompts:cancel',
+          'enhancedPrompts:getRunState',
           'enhancedPrompts:runWizard',
           'enhancedPrompts:setEnabled',
         ].sort(),
@@ -400,6 +479,372 @@ describe('EnhancedPromptsRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('enhancedPrompts:runWizard', () => {
+    const tabBinding = {
+      tabId: 'prompt-tab',
+      workflow: 'setup-project-prompt' as const,
+      workspacePath: WORKSPACE,
+    };
+
+    it('accepts a bound run, ignores client analysis, and resolves a lost start response', async () => {
+      const h = makeHarness();
+      h.enhancedPrompts.runWizard.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      h.handlers.register();
+      const first = await call<{
+        success: boolean;
+        accepted?: { runId: string; source: { kind: string } };
+      }>(h, 'enhancedPrompts:runWizard', {
+        workspacePath: WORKSPACE,
+        tabBinding,
+        analysisData: { hostile: true },
+      });
+      expect(first.accepted?.runId).toBeTruthy();
+      expect(first.accepted?.source.kind).toBe('workspace-discovery');
+      expect(h.enhancedPrompts.runWizard).toHaveBeenCalledWith(
+        WORKSPACE,
+        undefined,
+        expect.any(Function),
+        undefined,
+        expect.any(Object),
+        undefined,
+        expect.objectContaining({ reservation: expect.any(Object) }),
+      );
+      expect(
+        (await h.handlers.getGuidanceRunState({ tabBinding })).run?.binding
+          .runId,
+      ).toBe(first.accepted?.runId);
+      const second = await call<{ accepted?: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        { workspacePath: WORKSPACE, tabBinding },
+      );
+      expect(second.accepted?.runId).toBe(first.accepted?.runId);
+      expect(h.enhancedPrompts.runWizard).toHaveBeenCalledTimes(1);
+    });
+
+    it('broadcasts timed-out lifecycle when the service timeout ends a bound run', async () => {
+      const broadcaster: WebviewBroadcaster = {
+        broadcastMessage: jest.fn().mockResolvedValue(undefined),
+      };
+      const h = makeHarness({ broadcaster });
+      let onTimeout: (() => void) | undefined;
+      h.enhancedPrompts.runWizard.mockImplementation(
+        async (
+          _workspace,
+          _config,
+          _progress,
+          _input,
+          _sdk,
+          _analysisDir,
+          bound,
+        ) => {
+          onTimeout = bound?.onTimeout;
+          onTimeout?.();
+          return { success: false, error: 'Guidance generation timed out' };
+        },
+      );
+      h.handlers.register();
+      const response = await call<{ accepted?: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        {
+          workspacePath: WORKSPACE,
+          tabBinding,
+        },
+      );
+      expect(response.accepted?.runId).toBeTruthy();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(broadcaster.broadcastMessage).toHaveBeenCalledWith(
+        'setup-wizard:enhance-stream',
+        expect.objectContaining({
+          lifecycle: 'timed-out',
+          tabBinding: expect.objectContaining({
+            runId: response.accepted?.runId,
+          }),
+        }),
+      );
+      expect(
+        (
+          await h.handlers.getGuidanceRunState({
+            tabBinding,
+            runId: response.accepted?.runId,
+          })
+        ).run?.committedState,
+      ).toBe('unchanged');
+    });
+
+    it('broadcasts a failed terminal event when bound execution throws', async () => {
+      const broadcaster: WebviewBroadcaster = {
+        broadcastMessage: jest.fn().mockResolvedValue(undefined),
+      };
+      const h = makeHarness({ broadcaster });
+      h.enhancedPrompts.runWizard.mockRejectedValue(new Error('broken'));
+      h.handlers.register();
+      const response = await call<{ accepted: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        { workspacePath: WORKSPACE, tabBinding },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(broadcaster.broadcastMessage).toHaveBeenCalledWith(
+        'setup-wizard:enhance-stream',
+        expect.objectContaining({
+          lifecycle: 'failed',
+          tabBinding: expect.objectContaining({
+            runId: response.accepted.runId,
+          }),
+        }),
+      );
+    });
+
+    it('force release emits one terminal event and preserves the old run', async () => {
+      const broadcaster: WebviewBroadcaster = {
+        broadcastMessage: jest.fn().mockResolvedValue(undefined),
+      };
+      const h = makeHarness({ broadcaster });
+      let release: (value: { success: boolean }) => void = () => undefined;
+      let forceRelease: (() => void) | undefined;
+      h.enhancedPrompts.runWizard.mockImplementationOnce(
+        (_ws, _config, _progress, _input, _sdk, _dir, bound) => {
+          forceRelease = bound?.onForceRelease;
+          return new Promise((resolve) => {
+            release = resolve;
+          });
+        },
+      );
+      h.handlers.register();
+      const first = await call<{ accepted: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        { workspacePath: WORKSPACE, tabBinding },
+      );
+      forceRelease?.();
+      forceRelease?.();
+      h.enhancedPrompts.runWizard.mockImplementationOnce(
+        () => new Promise(() => undefined),
+      );
+      const second = await call<{ accepted: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        {
+          workspacePath: WORKSPACE,
+          tabBinding: { ...tabBinding, tabId: 'next' },
+        },
+      );
+      release({ success: false });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(
+        (
+          await h.handlers.getGuidanceRunState({
+            tabBinding,
+            runId: first.accepted.runId,
+          })
+        ).run,
+      ).toMatchObject({ status: 'timed-out', committedState: 'unknown' });
+      expect(second.accepted.runId).not.toBe(first.accepted.runId);
+      const terminal = (
+        broadcaster.broadcastMessage as jest.Mock
+      ).mock.calls.filter(
+        ([, event]) =>
+          event.tabBinding?.runId === first.accepted.runId &&
+          event.lifecycle === 'timed-out',
+      );
+      expect(terminal).toHaveLength(1);
+    });
+
+    it('uses the authorized canonical path for cancel and lookup', async () => {
+      const authorize = jest.mocked(authorizeTabWorkspace);
+      authorize.mockImplementation(async (host, binding) =>
+        host === WORKSPACE && binding.workspacePath === WORKSPACE
+          ? '/FAKE/workspace'
+          : null,
+      );
+      try {
+        const h = makeHarness();
+        h.enhancedPrompts.runWizard.mockImplementation(
+          () => new Promise(() => undefined),
+        );
+        h.handlers.register();
+        const response = await call<{ accepted: { runId: string } }>(
+          h,
+          'enhancedPrompts:runWizard',
+          { workspacePath: WORKSPACE, tabBinding },
+        );
+        expect(
+          (
+            await h.handlers.getGuidanceRunState({
+              tabBinding,
+              runId: response.accepted.runId,
+            })
+          ).run?.binding.workspacePath,
+        ).toBe('/FAKE/workspace');
+        expect(
+          (
+            await h.handlers.cancelGuidance({
+              tabBinding: { ...tabBinding, runId: response.accepted.runId },
+            })
+          ).outcome,
+        ).toBe('cancelled');
+      } finally {
+        authorize.mockImplementation(async (host, binding) =>
+          host === binding.workspacePath ? host : null,
+        );
+      }
+    });
+
+    it('rejects foreign tabs and foreign analysis before service preparation', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const foreign = await call<{ rejection?: { reason: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        {
+          workspacePath: WORKSPACE,
+          tabBinding: { ...tabBinding, workspacePath: '/other' },
+          analysisData: { hostile: true },
+        },
+      );
+      expect(foreign.rejection?.reason).toBe('workspace-mismatch');
+      const directory = await call<{ rejection?: { reason: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        {
+          workspacePath: WORKSPACE,
+          tabBinding,
+          analysisDir: '/foreign/analysis',
+        },
+      );
+      expect(directory.rejection?.reason).toBe('foreign-directory');
+      expect(h.enhancedPrompts.acquireBoundGeneration).not.toHaveBeenCalled();
+    });
+
+    it('reports an existing service lock as blocked before acceptance', async () => {
+      const h = makeHarness();
+      h.enhancedPrompts.acquireBoundGeneration.mockReturnValue(null);
+      h.handlers.register();
+      const result = await call<{ rejection?: { reason: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        { workspacePath: WORKSPACE, tabBinding },
+      );
+      expect(result.rejection?.reason).toBe('blocked');
+      expect(h.enhancedPrompts.runWizard).not.toHaveBeenCalled();
+    });
+
+    it('uses only the latest verified phase directory for a bound run', async () => {
+      const h = makeHarness();
+      const latest = `${ANALYSIS_ROOT}/latest`;
+      h.enhancedPrompts.resolveGuidanceSource.mockResolvedValue({
+        kind: 'verified-analysis',
+        analysisDir: latest,
+        analysisRunId: '',
+      });
+      h.enhancedPrompts.runWizard.mockResolvedValue({
+        success: false,
+        error: 'stopped',
+      });
+      h.handlers.register();
+      const result = await call<{
+        accepted?: { source: { kind: string; analysisRunId?: string } };
+      }>(h, 'enhancedPrompts:runWizard', {
+        workspacePath: WORKSPACE,
+        tabBinding,
+        analysisDir: latest,
+      });
+      expect(result.accepted?.source).toEqual({
+        kind: 'verified-analysis',
+        analysisDir: latest,
+        analysisRunId: 'analysis-run',
+      });
+      expect(h.enhancedPrompts.runWizard).toHaveBeenCalledWith(
+        WORKSPACE,
+        undefined,
+        expect.any(Function),
+        undefined,
+        expect.any(Object),
+        latest,
+        expect.any(Object),
+      );
+    });
+
+    it('falls back to workspace discovery for stale analysis and records the Setup model', async () => {
+      const h = makeHarness();
+      h.enhancedPrompts.resolveGuidanceSource.mockResolvedValue({
+        kind: 'workspace-discovery',
+        reason: 'stale',
+      });
+      h.workspaceLlm.resolveSetup.mockResolvedValue({
+        kind: 'set',
+        snapshot: {
+          providerId: 'openrouter',
+          model: 'supported-fallback',
+          auth: { env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' } },
+        },
+      });
+      h.enhancedPrompts.runWizard.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      h.handlers.register();
+      const result = await call<{
+        accepted?: {
+          source: { kind: string; reason?: string };
+          effectiveModel: string;
+        };
+      }>(h, 'enhancedPrompts:runWizard', {
+        workspacePath: WORKSPACE,
+        tabBinding,
+        model: 'unsupported',
+        analysisDir: `${ANALYSIS_ROOT}/old`,
+      });
+      expect(result.accepted?.source).toEqual({
+        kind: 'workspace-discovery',
+        reason: 'stale',
+      });
+      expect(result.accepted?.effectiveModel).toBe('supported-fallback');
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(h.enhancedPrompts.runWizard).toHaveBeenCalledWith(
+        WORKSPACE,
+        undefined,
+        expect.any(Function),
+        undefined,
+        expect.any(Object),
+        undefined,
+        expect.any(Object),
+      );
+    });
+
+    it('cancels only the exact bound run', async () => {
+      const h = makeHarness();
+      h.enhancedPrompts.runWizard.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      h.handlers.register();
+      const response = await call<{ accepted: { runId: string } }>(
+        h,
+        'enhancedPrompts:runWizard',
+        { workspacePath: WORKSPACE, tabBinding },
+      );
+      expect(
+        (
+          await h.handlers.cancelGuidance({
+            tabBinding: {
+              ...tabBinding,
+              runId: '00000000-0000-4000-8000-000000000000',
+            },
+          })
+        ).outcome,
+      ).toBe('not-running');
+      expect(
+        (
+          await h.handlers.cancelGuidance({
+            tabBinding: { ...tabBinding, runId: response.accepted.runId },
+          })
+        ).outcome,
+      ).toBe('cancelled');
+    });
+
     it('rejects missing workspacePath with structured error', async () => {
       const h = makeHarness();
       h.handlers.register();
@@ -606,6 +1051,74 @@ describe('EnhancedPromptsRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('enhancedPrompts:regenerate', () => {
+    it('blocks another tab during the post-run status read, then settles and broadcasts the first run', async () => {
+      const broadcaster: WebviewBroadcaster = {
+        broadcastMessage: jest.fn().mockResolvedValue(undefined),
+      };
+      const h = makeHarness({ broadcaster });
+      const reservation = {};
+      let held = false;
+      h.enhancedPrompts.acquireBoundGeneration.mockImplementation(() => {
+        if (held) return null;
+        held = true;
+        return reservation;
+      });
+      h.enhancedPrompts.releaseBoundGeneration.mockImplementation((owner) => {
+        if (owner === reservation) held = false;
+      });
+      let finishStatus: (value: Awaited<ReturnType<EnhancedPromptsService['getStatus']>>) => void = () => undefined;
+      h.enhancedPrompts.regenerate.mockImplementation(
+        () => new Promise((resolve) => {
+          finishStatus = (status) => resolve({ success: true, status });
+        }),
+      );
+      h.handlers.register();
+      const firstBinding = {
+        tabId: 'first-tab',
+        workflow: 'setup-project-prompt' as const,
+        workspacePath: WORKSPACE,
+      };
+      const first = await call<{ accepted?: { runId: string } }>(h, 'enhancedPrompts:regenerate', {
+        workspacePath: WORKSPACE,
+        tabBinding: firstBinding,
+      });
+      expect(first.accepted?.runId).toBeTruthy();
+      const second = await call<{ success: boolean; rejection?: { reason: string } }>(h, 'enhancedPrompts:regenerate', {
+        workspacePath: WORKSPACE,
+        tabBinding: { ...firstBinding, tabId: 'second-tab' },
+      });
+      expect(second).toMatchObject({ success: false, rejection: { reason: 'blocked' } });
+      expect(h.enhancedPrompts.regenerate).toHaveBeenCalledTimes(1);
+      finishStatus({ enabled: true, hasGeneratedPrompt: true, generatedAt: '2026-01-01T00:00:00Z', detectedStack: null, cacheValid: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await h.handlers.getGuidanceRunState({ tabBinding: firstBinding, runId: first.accepted?.runId })).run?.status).toBe('completed');
+      expect(held).toBe(false);
+      expect((broadcaster.broadcastMessage as jest.Mock).mock.calls.some(([, event]) => event.tabBinding?.runId === first.accepted?.runId && event.lifecycle === 'completed')).toBe(true);
+    });
+
+    it('ignores the bound client model and resolves Setup once', async () => {
+      const h = makeHarness();
+      h.enhancedPrompts.regenerate.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      h.handlers.register();
+      const response = await call<{ accepted?: { runId: string } }>(
+        h,
+        'enhancedPrompts:regenerate',
+        {
+          workspacePath: WORKSPACE,
+          tabBinding: {
+            tabId: 'prompt-tab',
+            workflow: 'setup-project-prompt',
+            workspacePath: WORKSPACE,
+          },
+          model: 'tab-model',
+        },
+      );
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(response.accepted?.runId).toBeTruthy();
+    });
     it('rejects missing workspacePath', async () => {
       const h = makeHarness();
       h.handlers.register();
@@ -663,6 +1176,437 @@ describe('EnhancedPromptsRpcHandlers', () => {
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/access denied/i);
       expect(h.enhancedPrompts.regenerate).not.toHaveBeenCalled();
+    });
+
+    describe('host-owned unbound regeneration state', () => {
+      const status = {
+        enabled: true,
+        hasGeneratedPrompt: true,
+        generatedAt: '2026-01-01T00:00:00Z',
+        detectedStack: null,
+        cacheValid: true,
+      };
+      type ServiceResult = Awaited<ReturnType<EnhancedPromptsService['regenerate']>>;
+
+      function ready(): Harness {
+        const h = makeHarness();
+        h.enhancedPrompts.getStatus.mockResolvedValue(status);
+        h.handlers.register();
+        return h;
+      }
+
+      function read(
+        h: Harness,
+        workspacePath = WORKSPACE,
+      ): Promise<EnhancedPromptsGetStatusResponse> {
+        return call(h, 'enhancedPrompts:getStatus', { workspacePath });
+      }
+
+      function begin(h: Harness): Promise<EnhancedPromptsRegenerateResponse> {
+        return call(h, 'enhancedPrompts:regenerate', { workspacePath: WORKSPACE });
+      }
+
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      it('reports the ISO start while a regenerate is pending', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockImplementation(() => {
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        const startedAt = new Date().toISOString();
+        void begin(h);
+        await flushSetupResolution();
+
+        expect((await read(h)).regenerationStartedAt).toBe(startedAt);
+      });
+
+      it('keeps the start through a forced regenerate pre-lock await', async () => {
+        const h = ready();
+        let finishInvalidation: () => void = () => {
+          throw new Error('Regeneration did not reach invalidation');
+        };
+        const invalidation = new Promise<void>((resolve) => {
+          finishInvalidation = resolve;
+        });
+        h.enhancedPrompts.regenerate.mockImplementation(async () => {
+          await invalidation;
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        const startedAt = new Date().toISOString();
+        void call<EnhancedPromptsRegenerateResponse>(h, 'enhancedPrompts:regenerate', {
+          workspacePath: WORKSPACE,
+          force: true,
+        });
+        await flushSetupResolution();
+        expect(h.enhancedPrompts.regenerate).toHaveBeenCalledWith(
+          WORKSPACE,
+          expect.objectContaining({ force: true }),
+          undefined,
+          expect.anything(),
+        );
+        expect((await read(h)).regenerationStartedAt).toBe(startedAt);
+
+        finishInvalidation();
+        await invalidation;
+        expect((await read(h)).regenerationStartedAt).toBe(startedAt);
+      });
+
+      it('rejects a second regenerate during the pre-lock gap and retains the first status', async () => {
+        const h = ready();
+        let finishInvalidation: () => void = () => {
+          throw new Error('Regeneration did not reach invalidation');
+        };
+        const invalidation = new Promise<void>((resolve) => {
+          finishInvalidation = resolve;
+        });
+        h.enhancedPrompts.regenerate.mockImplementation(async () => {
+          await invalidation;
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        const startedAt = new Date().toISOString();
+        void begin(h);
+        await flushSetupResolution();
+        expect(await begin(h)).toEqual({
+          success: false,
+          error: 'A regeneration is already running for this workspace.',
+        });
+        expect(h.enhancedPrompts.regenerate).toHaveBeenCalledTimes(1);
+        expect((await read(h)).regenerationStartedAt).toBe(startedAt);
+
+        finishInvalidation();
+        await invalidation;
+        expect((await read(h)).regenerationStartedAt).toBe(startedAt);
+      });
+
+      it('rejects a second regenerate for the same workspace', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockImplementation(() => {
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        void begin(h);
+        await flushSetupResolution();
+        expect(await begin(h)).toEqual({
+          success: false,
+          error: 'A regeneration is already running for this workspace.',
+        });
+        expect(h.enhancedPrompts.regenerate).toHaveBeenCalledTimes(1);
+      });
+
+      it('reconciles a never-settling run after its lock is released', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockImplementation(() => {
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        void begin(h);
+        await flushSetupResolution();
+        expect((await read(h)).regenerationStartedAt).not.toBeNull();
+        h.enhancedPrompts.generationInProgress = false;
+
+        expect((await read(h)).regenerationStartedAt).toBeNull();
+        void begin(h);
+        await flushSetupResolution();
+        expect(h.enhancedPrompts.regenerate).toHaveBeenCalledTimes(2);
+      });
+
+      it('reconciles a never-settling run at the run ceiling even if a lock is held', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockImplementation(() => {
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        void begin(h);
+        await flushSetupResolution();
+        jest.advanceTimersByTime(ENHANCED_PROMPTS_RUN_CEILING_MS + 1);
+
+        expect((await read(h)).regenerationStartedAt).toBeNull();
+      });
+
+      it('keeps a newer run visible when a reconciled run finishes late', async () => {
+        const h = ready();
+        let finishFirst: (result: ServiceResult) => void = () => {
+          throw new Error('First run did not start');
+        };
+        h.enhancedPrompts.regenerate
+          .mockImplementationOnce(
+            () => new Promise<ServiceResult>((resolve) => {
+              h.enhancedPrompts.generationInProgress = true;
+              finishFirst = resolve;
+            }),
+          )
+          .mockImplementationOnce(() => {
+            h.enhancedPrompts.generationInProgress = true;
+            return new Promise<ServiceResult>(() => undefined);
+          });
+
+        const first = begin(h);
+        await flushSetupResolution();
+        expect((await read(h)).regenerationStartedAt).not.toBeNull();
+        h.enhancedPrompts.generationInProgress = false;
+        expect((await read(h)).regenerationStartedAt).toBeNull();
+
+        jest.advanceTimersByTime(1);
+        const secondStartedAt = new Date().toISOString();
+        void begin(h);
+        await flushSetupResolution();
+        finishFirst({ success: true, status });
+
+        expect(await first).toMatchObject({ success: true, status });
+        expect((await read(h)).regenerationStartedAt).toBe(secondStartedAt);
+      });
+
+      it('clears the state after a successful regenerate', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockResolvedValue({ success: true, status });
+
+        expect((await begin(h)).success).toBe(true);
+        expect((await read(h)).regenerationStartedAt).toBeNull();
+      });
+
+      it('clears the state after the service throws', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockRejectedValue(new Error('failed'));
+
+        expect(await begin(h)).toMatchObject({ success: false, error: 'failed' });
+        expect((await read(h)).regenerationStartedAt).toBeNull();
+      });
+
+      it('does not report workspace A regeneration for workspace B', async () => {
+        const h = ready();
+        h.enhancedPrompts.regenerate.mockImplementation(() => {
+          h.enhancedPrompts.generationInProgress = true;
+          return new Promise<ServiceResult>(() => undefined);
+        });
+
+        void begin(h);
+        await flushSetupResolution();
+
+        expect((await read(h, '/other/workspace')).regenerationStartedAt).toBeNull();
+        expect((await read(h)).regenerationStartedAt).not.toBeNull();
+      });
+    });
+  });
+
+  describe('Setup model routing', () => {
+    type GuidanceMethod =
+      | 'enhancedPrompts:runWizard'
+      | 'enhancedPrompts:regenerate';
+
+    const operations: Array<{ method: GuidanceMethod; bound: boolean }> = [
+      { method: 'enhancedPrompts:runWizard', bound: false },
+      { method: 'enhancedPrompts:runWizard', bound: true },
+      { method: 'enhancedPrompts:regenerate', bound: false },
+      { method: 'enhancedPrompts:regenerate', bound: true },
+    ];
+    const tabBinding = {
+      tabId: 'setup-route-tab',
+      workflow: 'setup-project-prompt' as const,
+      workspacePath: WORKSPACE,
+    };
+
+    function params(bound: boolean, model: string): Record<string, unknown> {
+      return {
+        workspacePath: WORKSPACE,
+        model,
+        ...(bound ? { tabBinding } : {}),
+      };
+    }
+
+    function primeSuccessfulService(h: Harness): void {
+      h.enhancedPrompts.runWizard.mockResolvedValue({
+        success: true,
+        state: {
+          enabled: true,
+          generatedPrompt: 'hidden',
+          generatedAt: '2026-01-01T00:00:00Z',
+          detectedStack: null,
+          configHash: 'hash',
+          workspacePath: WORKSPACE,
+        },
+        summary: null,
+      } as unknown as Awaited<ReturnType<EnhancedPromptsService['runWizard']>>);
+      h.enhancedPrompts.regenerate.mockResolvedValue({
+        success: true,
+        status: {
+          enabled: true,
+          hasGeneratedPrompt: true,
+          generatedAt: '2026-01-01T00:00:00Z',
+          detectedStack: null,
+          cacheValid: true,
+        },
+      });
+    }
+
+    function expectSnapshotPassed(
+      h: Harness,
+      method: GuidanceMethod,
+      bound: boolean,
+      snapshot: ResolvedSetupSnapshot,
+    ): void {
+      const serviceCall =
+        method === 'enhancedPrompts:runWizard'
+          ? h.enhancedPrompts.runWizard.mock.calls[0]
+          : h.enhancedPrompts.regenerate.mock.calls[0];
+      expect(serviceCall).toBeDefined();
+      const configIndex = method === 'enhancedPrompts:runWizard' ? 4 : 3;
+      expect(serviceCall?.[configIndex]).toMatchObject({ route: snapshot });
+      expect(serviceCall?.[configIndex]).not.toHaveProperty('model');
+      if (bound) {
+        const boundIndex = method === 'enhancedPrompts:runWizard' ? 6 : 4;
+        expect(serviceCall?.[boundIndex]).toMatchObject({ route: snapshot });
+      }
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(h.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    }
+
+    it.each(operations)(
+      'Set row: $method bound=$bound dispatches the exact Setup snapshot',
+      async ({ method, bound }) => {
+        const h = makeHarness();
+        primeSuccessfulService(h);
+        h.handlers.register();
+        const pickerModel = 'chat-picker-conflict';
+        const tabOverrideModel = 'chat-tab-override-conflict';
+        h.workspaceLlm.resolveForPath.mockResolvedValue({
+          providerId: 'anthropic',
+          model: pickerModel,
+          auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
+        });
+
+        const response = await call<{
+          accepted?: { effectiveProvider: string; effectiveModel: string };
+        }>(h, method, params(bound, tabOverrideModel));
+
+        expectSnapshotPassed(h, method, bound, DEFAULT_SETUP_ROUTE);
+        if (bound) {
+          expect(response.accepted).toMatchObject({
+            effectiveProvider: DEFAULT_SETUP_ROUTE.providerId,
+            effectiveModel: DEFAULT_SETUP_ROUTE.model,
+          });
+        }
+        await flushSetupResolution();
+      },
+    );
+
+    it.each(operations)(
+      'Unset row: $method bound=$bound ignores conflicting picker and tab models',
+      async ({ method, bound }) => {
+        const h = makeHarness();
+        primeSuccessfulService(h);
+        h.handlers.register();
+        const workspaceRoute: ResolvedSetupSnapshot = {
+          providerId: 'anthropic',
+          model: 'workspace-selected-model',
+          auth: { env: { ANTHROPIC_API_KEY: 'workspace-auth' } },
+        };
+        const pickerModel = 'picker-model-conflict';
+        const tabOverrideModel = 'tab-model-conflict';
+        expect(pickerModel).not.toBe(workspaceRoute.model);
+        expect(tabOverrideModel).not.toBe(workspaceRoute.model);
+        expect(tabOverrideModel).not.toBe(pickerModel);
+        h.workspaceLlm.resolveForPath.mockResolvedValue({
+          providerId: workspaceRoute.providerId,
+          model: pickerModel,
+          auth: { env: { ANTHROPIC_API_KEY: 'picker-auth' } },
+        });
+        h.workspaceLlm.resolveSetup.mockResolvedValue({
+          kind: 'unset',
+          snapshot: workspaceRoute,
+        });
+
+        const response = await call<{
+          accepted?: { effectiveProvider: string; effectiveModel: string };
+        }>(h, method, params(bound, tabOverrideModel));
+
+        expectSnapshotPassed(h, method, bound, workspaceRoute);
+        if (bound) {
+          expect(response.accepted).toMatchObject({
+            effectiveProvider: workspaceRoute.providerId,
+            effectiveModel: workspaceRoute.model,
+          });
+        }
+        await flushSetupResolution();
+      },
+    );
+
+    it('resolves a rootless Setup snapshot without workspace fallback', async () => {
+      const h = makeHarness();
+
+      const route = await h.handlers['resolveSetupRoute'](undefined);
+
+      expect(route).toBe(DEFAULT_SETUP_ROUTE);
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledTimes(1);
+      expect(h.workspaceLlm.resolveSetup).toHaveBeenCalledWith(undefined);
+      expect(h.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    });
+
+    it.each(operations)(
+      'surfaces a Setup failure as SETUP_MODEL_INVALID for $method bound=$bound',
+      async ({ method, bound }) => {
+        const h = makeHarness();
+        h.workspaceLlm.resolveSetup.mockResolvedValue({
+          kind: 'invalid',
+          source: 'setup',
+          provider: 'openrouter',
+          model: 'stale-model',
+          cause: 'not-signed-in',
+        });
+        h.handlers.register();
+
+        const response = await h.rpcHandler.handleMessage({
+          method,
+          params: params(bound, 'legacy-client-model'),
+          correlationId: `invalid-${method}-${bound}`,
+        });
+
+        expect(response).toMatchObject({
+          success: false,
+          errorCode: 'SETUP_MODEL_INVALID',
+        });
+        expect(response.error).toContain('not-signed-in');
+        expect(response.error).toContain('provider=openrouter');
+        expect(h.enhancedPrompts.runWizard).not.toHaveBeenCalled();
+        expect(h.enhancedPrompts.regenerate).not.toHaveBeenCalled();
+        expect(h.sentry.captureException).not.toHaveBeenCalled();
+        if (bound) {
+          expect(h.enhancedPrompts.releaseBoundGeneration).toHaveBeenCalledTimes(
+            1,
+          );
+        }
+      },
+    );
+
+    it('does not expose a raw resolver error in the RPC response', async () => {
+      const h = makeHarness();
+      h.workspaceLlm.resolveSetup.mockRejectedValue(
+        new Error('raw-provider-error-with-secret'),
+      );
+      h.handlers.register();
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'enhancedPrompts:runWizard',
+        params: params(false, 'legacy-client-model'),
+        correlationId: 'setup-resolution-rejected',
+      });
+
+      expect(response).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(response.error).not.toContain('raw-provider-error-with-secret');
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
     });
   });
 

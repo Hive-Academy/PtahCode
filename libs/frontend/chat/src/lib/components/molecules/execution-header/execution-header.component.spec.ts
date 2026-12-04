@@ -1,0 +1,187 @@
+import { Component, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import {
+  AgentMonitorStore,
+  type MonitoredAgent,
+} from '@ptah-extension/chat-streaming';
+import {
+  ClaudeRpcService,
+  ProviderAccountsStateService,
+  type ProviderAccountsView,
+} from '@ptah-extension/core';
+import type { ProviderAccountsSnapshot } from '@ptah-extension/shared';
+import { AgentCardComponent } from '../agent-card/agent-card.component';
+import { ExecutionHeaderComponent } from './execution-header.component';
+
+@Component({
+  standalone: true,
+  imports: [ExecutionHeaderComponent],
+  template: `
+    <ptah-execution-header
+      kind="cli"
+      [toolCount]="2"
+      [showStats]="showStats"
+      [live]="true"
+      peek="Reading files"
+      [extraMeta]="['12 tokens']"
+      metaTone="warning"
+    >
+      <span executionHeaderStats data-testid="stats">Context 4%</span>
+      <button
+        executionHeaderActions
+        type="button"
+        aria-label="Resume codex session"
+      >
+        Resume
+      </button>
+    </ptah-execution-header>
+  `,
+})
+class HostComponent {
+  showStats = true;
+}
+
+describe('ExecutionHeaderComponent', () => {
+  it('shows stats, peek, meta, and actions in one column row', () => {
+    TestBed.configureTestingModule({ imports: [HostComponent] });
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    const row = root.querySelector<HTMLElement>(
+      '[data-test="execution-header-row"]',
+    )!;
+    const action = root.querySelector<HTMLButtonElement>(
+      '[executionHeaderActions]',
+    )!;
+    expect(
+      root.querySelector('ptah-execution-header')?.getAttribute('data-kind'),
+    ).toBe('cli');
+    // The bubble owns the turn label and its disclosure row; the header has neither.
+    expect(root.querySelector('ptah-turn-disclosure-row')).toBeNull();
+    expect(row.textContent).not.toContain('Worked for 2s');
+    // In the main chat column.
+    expect(row.parentElement?.classList.contains('mx-auto')).toBe(true);
+    expect(row.contains(root.querySelector('[data-testid="stats"]'))).toBe(
+      true,
+    );
+    expect(row.contains(action)).toBe(true);
+    expect(
+      root.querySelector('[data-test="execution-header-peek"]')?.textContent,
+    ).toBe('Reading files');
+    const meta = root.querySelector('[data-test="execution-header-meta"]');
+    expect(meta?.textContent).toBe('2 tools · 12 tokens');
+    expect(meta?.className).toContain('!text-warning');
+    expect(root.querySelector('[data-test="turn-disclosure-meta"]')).toBeNull();
+    expect(root.querySelector('[data-test="execution-header-details"]')).toBeNull();
+    expect(root.querySelector('[role="region"]')).toBeNull();
+    // No account input, no account badge.
+    expect(root.querySelector('[data-testid="lane-account"]')).toBeNull();
+  });
+});
+
+/**
+ * Electron's lane surfaces render the agent card flat, through this header
+ * (D1): the lane account badge must show here too, resolved the same way as
+ * the card header's.
+ */
+describe('ExecutionHeaderComponent — lane account in the flat agent card (U5)', () => {
+  const PROFILE = 'profile_work_0001';
+  const view = signal<Pick<ProviderAccountsView, 'status' | 'snapshot'>>({
+    status: 'idle',
+    snapshot: null,
+  });
+
+  function ready(...accounts: Array<{ profileId: string; label: string }>) {
+    view.set({
+      status: 'ready',
+      snapshot: {
+        accounts: accounts.map((a) => ({ ...a, provider: 'claude' })),
+      } as unknown as ProviderAccountsSnapshot,
+    });
+  }
+
+  function lane(overrides: Partial<MonitoredAgent> = {}): MonitoredAgent {
+    return {
+      agentId: 'agent-1',
+      cli: 'claude',
+      task: 'Do work',
+      status: 'completed',
+      startedAt: 0,
+      completedAt: 1000,
+      stdout: '',
+      stderr: '',
+      expanded: true,
+      segments: [],
+      streamEvents: [],
+      streamRevision: 0,
+      permissionQueue: [],
+      ...overrides,
+    };
+  }
+
+  function render(agent: MonitoredAgent): HTMLElement {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [AgentCardComponent],
+      providers: [
+        { provide: ProviderAccountsStateService, useValue: { state: () => view } },
+        { provide: AgentMonitorStore, useValue: { tick: () => 0 } },
+        { provide: ClaudeRpcService, useValue: {} },
+      ],
+    });
+    const fixture = TestBed.createComponent(AgentCardComponent);
+    fixture.componentRef.setInput('agent', agent);
+    fixture.componentRef.setInput('presentation', 'flat');
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function badge(el: HTMLElement): HTMLElement | null {
+    return el.querySelector<HTMLElement>(
+      'ptah-execution-header [data-test="execution-header-row"] [data-testid="lane-account"]',
+    );
+  }
+
+  beforeEach(() => view.set({ status: 'idle', snapshot: null }));
+
+  it('omits the named account from a flat lane', () => {
+    const label = 'A very long account label for the work subscription';
+    ready({ profileId: PROFILE, label });
+    const el = render(lane({ accountProfileId: PROFILE }));
+    const b = badge(el);
+    expect(el.querySelector('ptah-agent-card-header')).toBeNull();
+    expect(b).toBeNull();
+    expect(el.querySelector('ptah-execution-header')).toBeNull();
+    expect(el.textContent).not.toContain(PROFILE);
+  });
+
+  it('omits the ambient account from a flat lane', () => {
+    const el = render(lane({ accountProfileId: null }));
+    expect(badge(el)).toBeNull();
+  });
+
+  it('omits a removed account from a flat lane', () => {
+    ready({ profileId: 'profile_other_0002', label: 'Personal' });
+    const el = render(lane({ accountProfileId: PROFILE }));
+    expect(badge(el)).toBeNull();
+    expect(el.textContent).not.toContain(PROFILE);
+  });
+
+  it('shows nothing for a non-Claude lane or a corrupt binding', () => {
+    ready({ profileId: PROFILE, label: 'Work' });
+    expect(badge(render(lane({ cli: 'codex' })))).toBeNull();
+    expect(badge(render(lane({ accountProfileId: undefined })))).toBeNull();
+  });
+  it('removes the passive stats slot while retaining Resume', () => {
+    TestBed.configureTestingModule({ imports: [HostComponent] });
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.componentInstance.showStats = false;
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('[data-testid="stats"]')).toBeNull();
+    expect(
+      root.querySelector('[aria-label="Resume codex session"]'),
+    ).not.toBeNull();
+    expect(root.querySelector('[data-test="execution-header-details"]')).toBeNull();
+  });
+});

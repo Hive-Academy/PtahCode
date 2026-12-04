@@ -22,14 +22,24 @@ jest.mock('electron', () => ({
   app: { getVersion: jest.fn(() => '0.1.48') },
   net: { fetch: jest.fn() },
 }));
+jest.mock('../../config/build-identity', () => ({
+  isLocalProductionBuild: jest.fn(() => false),
+  isMicrosoftStoreBuild: jest.fn(() => false),
+}));
 
 import { app, net } from 'electron';
-import { UpdateManager } from './update-manager';
+import { MICROSOFT_STORE_URL, UpdateManager } from './update-manager';
 import type { UpdateLifecycleState } from '@ptah-extension/shared';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  isLocalProductionBuild,
+  isMicrosoftStoreBuild,
+} from '../../config/build-identity';
 
 const getVersion = app.getVersion as jest.Mock;
 const netFetch = net.fetch as unknown as jest.Mock;
+const localProductionBuild = isLocalProductionBuild as jest.Mock;
+const microsoftStoreBuild = isMicrosoftStoreBuild as jest.Mock;
 
 // Mirrors the private constants in update-manager.ts.
 const INITIAL_CHECK_DELAY_MS = 10_000;
@@ -99,7 +109,7 @@ function release(version: string, opts: ReleaseOpts = {}) {
   const tag = opts.tag ?? `electron-v${version}`;
   return {
     tag_name: tag,
-    html_url: `https://github.com/Hive-Academy/ptah-extension/releases/tag/${tag}`,
+    html_url: `https://github.com/Hive-Academy/PtahCode/releases/tag/${tag}`,
     published_at: '2026-06-01T00:00:00Z',
     body: opts.body === undefined ? `notes for ${version}` : opts.body,
     draft: opts.draft ?? false,
@@ -171,6 +181,8 @@ function setPlatform(value: NodeJS.Platform) {
 }
 
 beforeEach(() => {
+  localProductionBuild.mockReturnValue(false);
+  microsoftStoreBuild.mockReturnValue(false);
   getVersion.mockReturnValue('0.1.48');
   setPlatform('win32');
   delete process.env['NODE_ENV'];
@@ -195,6 +207,56 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('UpdateManager', () => {
+  describe('Microsoft Store gate', () => {
+    it('does not schedule automatic checks', async () => {
+      microsoftStoreBuild.mockReturnValue(true);
+      const { manager, logger } = createUpdateManager();
+
+      await manager.start();
+
+      expect(manager.getCheckInterval()).toBeNull();
+      expect(netFetch).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('Microsoft Store'),
+      );
+    });
+
+    it('does not run a manual check', async () => {
+      microsoftStoreBuild.mockReturnValue(true);
+      const { manager, webviewManager } = createUpdateManager();
+
+      await manager.triggerCheck();
+
+      expect(netFetch).not.toHaveBeenCalled();
+      expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
+      expect(manager.getCurrentState()).toEqual({ state: 'idle' });
+    });
+  });
+
+  describe('local-production gate', () => {
+    it('does not schedule automatic checks', async () => {
+      localProductionBuild.mockReturnValue(true);
+      const { manager, logger } = createUpdateManager();
+
+      await manager.start();
+
+      expect(manager.getCheckInterval()).toBeNull();
+      expect(netFetch).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('local-production'),
+      );
+    });
+
+    it('does not run a manual check', async () => {
+      localProductionBuild.mockReturnValue(true);
+      const { manager } = createUpdateManager();
+
+      await manager.triggerCheck();
+
+      expect(netFetch).not.toHaveBeenCalled();
+      expect(manager.getCurrentState()).toEqual({ state: 'idle' });
+    });
+  });
   describe('dev-mode gate', () => {
     it('returns early without fetching or setting an interval when NODE_ENV=development', async () => {
       process.env['NODE_ENV'] = 'development';
@@ -307,7 +369,29 @@ describe('UpdateManager', () => {
       );
     });
 
+    it('points win32 to the Microsoft Store when the release has no .exe', async () => {
+      setPlatform('win32');
+      mockFetchReleases([
+        release('2.0.0', {
+          assets: [
+            {
+              name: 'Ptah-2.0.0.dmg',
+              browser_download_url: 'https://dl.example/2.0.0.dmg',
+            },
+          ],
+        }),
+      ]);
+      const { manager, webviewManager } = createUpdateManager();
+
+      await manager.checkViaGitHub();
+
+      expect(availablePayload(webviewManager)?.downloadUrl).toBe(
+        MICROSOFT_STORE_URL,
+      );
+    });
+
     it('downloadUrl is null (falls back to releaseUrl) when no platform asset matches', async () => {
+      setPlatform('linux');
       mockFetchReleases([
         release('0.1.49', {
           assets: [

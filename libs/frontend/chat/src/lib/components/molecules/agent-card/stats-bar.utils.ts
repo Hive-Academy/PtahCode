@@ -1,29 +1,11 @@
-/**
- * Stats Bar Utilities
- *
- * Shared stats formatting and extraction for CLI agent output components.
- *
- * Provides:
- * - CliAgentStats interface (unified stats type for all CLI agents)
- * - formatTokens / formatDuration display helpers
- * - extractCodexStats — parses "Usage: N input, M output tokens" (accumulates multi-turn)
- * - extractCopilotStats — parses "Usage: {model}, {in} input, {out} output, ${cost}, {dur}s"
- */
+import {
+  addCliUsage,
+  isValidTokenCount,
+  type CliOutputSegment,
+} from '@ptah-extension/shared';
 
-import type { CliOutputSegment } from '@ptah-extension/shared';
-
-/** Minimal segment shape required by stats extraction (satisfied by CliOutputSegment) */
-export type StatsSegment = Pick<CliOutputSegment, 'type' | 'content'>;
-
-/** Extracted statistics from CLI agent info segments (unified type for all CLI agents) */
-export interface CliAgentStats {
-  readonly model?: string;
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly durationMs?: number;
-  /** Formatted cost string (e.g., "$1.0000") — only Copilot provides this */
-  readonly cost?: string;
-}
+export type CliAgentStats = NonNullable<CliOutputSegment['usage']>;
+export type PartialUsageTotals = Pick<CliAgentStats, 'inputTokens' | 'outputTokens' | 'totalTokens' | 'costUsd'> & { readonly partial: true };
 
 /**
  * Format a token count for compact display.
@@ -36,121 +18,54 @@ export function formatTokens(count: number): string {
   return count.toString();
 }
 
-/**
- * Format a duration in milliseconds for display.
- * Returns "250ms", "2.3s", or "1m 5s" depending on magnitude.
- */
-export function formatDuration(ms: number): string {
-  if (ms < 1000) {
-    return `${ms}ms`;
-  }
-  const seconds = ms / 1000;
-  if (seconds < 60) {
-    return `${seconds.toFixed(1)}s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round(seconds % 60);
-  return `${minutes}m ${remainingSeconds}s`;
+/** Shown in place of a value the provider did not report — never 0. */
+export const NOT_REPORTED = '—';
+
+/** {@link formatTokens}, or {@link NOT_REPORTED} when the count is missing. */
+export function formatOptionalTokens(count: number | undefined): string {
+  return isValidTokenCount(count) ? formatTokens(count) : NOT_REPORTED;
 }
 
 /**
- * Check if a segment is a usage/stats segment that should be shown
- * in the stats bar instead of the execution tree.
+ * Format an estimated USD cost as "~$x.xx est.". `null` (the model has no
+ * price) and `undefined` (no usage or model reported) both render as
+ * {@link NOT_REPORTED}.
  */
-export function isUsageSegment(segment: StatsSegment): boolean {
-  return segment.type === 'info' && segment.content.startsWith('Usage:');
+export function formatEstimatedCost(
+  costUsd: number | null | undefined,
+): string {
+  if (costUsd === null || costUsd === undefined) return NOT_REPORTED;
+  return `~$${costUsd.toFixed(2)} est.`;
+}
+
+export function isUsageSegment(segment: CliOutputSegment): boolean {
+  return segment.type === 'info' && segment.usage !== undefined;
 }
 
 /**
- * Extract statistics from Codex info-type segments.
- *
- * Codex emits usage as: "Usage: N input, M output tokens" (one per turn.completed).
- * Accumulates token counts across all matching segments (multi-turn support).
+ * Sum per-turn tokens; keep the latest reported model, cost and duration.
+ * Delegates to the shared `addCliUsage` fold, the single definition of lane
+ * usage summing.
  */
-export function extractCodexStats(
-  infoSegments: readonly StatsSegment[],
+export function extractCliAgentStats(
+  segments: readonly CliOutputSegment[],
 ): CliAgentStats | null {
-  if (infoSegments.length === 0) return null;
-
-  let totalInput = 0;
-  let totalOutput = 0;
-  let found = false;
-
-  for (const seg of infoSegments) {
-    const content = seg.content;
-    if (!content) continue;
-    const match = content.match(/(\d[\d,]*)\s*input.*?(\d[\d,]*)\s*output/i);
-    if (match) {
-      totalInput += parseInt(match[1].replace(/,/g, ''), 10);
-      totalOutput += parseInt(match[2].replace(/,/g, ''), 10);
-      found = true;
-    }
-  }
-
-  return found ? { inputTokens: totalInput, outputTokens: totalOutput } : null;
+  return segments.reduce<CliAgentStats | null>(
+    (stats, { usage }) => addCliUsage(stats, usage),
+    null,
+  );
 }
 
 /**
- * Extract statistics from Copilot info-type segments.
- *
- * Copilot emits usage in two known formats:
- * 1. "Usage: claude-sonnet-4, 1234 input, 567 output, $0.012, 3.5s"
- * 2. "Usage: model: gpt-5.3-codex, 80903 input, 4645 output, $1.0000, 64.6s"
- *
- * Accumulates token counts across all matching segments (multi-turn support).
- * Model and duration use the latest match.
+ * Returns only token and cost totals that are safe to fold from retained segments;
+ * context and cache fields are omitted on purpose and the result is partial (Req 8.4).
  */
-export function extractCopilotStats(
-  infoSegments: readonly StatsSegment[],
-): CliAgentStats | null {
-  if (infoSegments.length === 0) return null;
-
-  let totalInput = 0;
-  let totalOutput = 0;
-  let model: string | undefined;
-  let durationMs: number | undefined;
-  let costStr: string | undefined;
-  let found = false;
-
-  for (const seg of infoSegments) {
-    const content = seg.content;
-    if (!content || !content.startsWith('Usage:')) continue;
-    const inputMatch = content.match(/(\d[\d,]*)\s*input/i);
-    const outputMatch = content.match(/(\d[\d,]*)\s*output/i);
-    if (inputMatch && outputMatch) {
-      totalInput += parseInt(inputMatch[1].replace(/,/g, ''), 10);
-      totalOutput += parseInt(outputMatch[1].replace(/,/g, ''), 10);
-      found = true;
-    }
-    const modelPrefixMatch = content.match(/Usage:\s*model:\s*([^,]+)/i);
-    if (modelPrefixMatch) {
-      model = modelPrefixMatch[1].trim();
-    } else {
-      const firstFieldMatch = content.match(/Usage:\s*([^,]+)/i);
-      if (firstFieldMatch) {
-        const field = firstFieldMatch[1].trim();
-        if (!/^\d/.test(field)) {
-          model = field;
-        }
-      }
-    }
-    const costMatch = content.match(/\$(\d+\.\d+)/);
-    if (costMatch) {
-      costStr = `$${costMatch[1]}`;
-    }
-    const durMatch = content.match(/(\d+(?:\.\d+)?)s\s*$/);
-    if (durMatch) {
-      durationMs = Math.round(parseFloat(durMatch[1]) * 1000);
-    }
-  }
-
-  if (!found) return null;
-
-  return {
-    model,
-    inputTokens: totalInput,
-    outputTokens: totalOutput,
-    durationMs,
-    cost: costStr,
-  };
+export function usageTotalsFromSegments(
+  segments: readonly CliOutputSegment[],
+): PartialUsageTotals | null {
+  const stats = extractCliAgentStats(segments);
+  if (!stats) return null;
+  const { inputTokens, outputTokens, totalTokens, costUsd } = stats;
+  if ([inputTokens, outputTokens, totalTokens, costUsd].every((value) => value === undefined)) return null;
+  return { inputTokens, outputTokens, totalTokens, costUsd, partial: true };
 }

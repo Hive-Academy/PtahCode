@@ -71,14 +71,6 @@ export class WizardPhaseGeneration {
               progress: Math.min(percentComplete, 99),
             };
           }
-          if (item.status === 'in-progress') {
-            return {
-              ...item,
-              status: 'complete' as const,
-              progress: 100,
-            };
-          }
-
           return item;
         }),
       );
@@ -105,6 +97,7 @@ export class WizardPhaseGeneration {
       errors: payload.errors,
       warnings: payload.warnings,
       enhancedPromptsUsed: payload.enhancedPromptsUsed,
+      ...(payload.result ? { result: payload.result } : {}),
     };
 
     this.state.completionData.set(completionData);

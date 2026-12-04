@@ -12,7 +12,10 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
+import { PlanLimitsStore } from './plan-limits.store';
+import { getProviderSessionProfile } from '@ptah-extension/shared';
 import type {
+  SettingScope,
   AuthGetAuthStatusResponse,
   AuthSaveSettingsParams,
   AuthMethod,
@@ -20,10 +23,16 @@ import type {
   CustomProviderEntry,
   CustomProviderEntryInput,
   CustomProviderEntryChanges,
+  ProviderSessionAuthStatus,
+  ProviderSessionProfileId,
+  SessionId,
 } from '@ptah-extension/shared';
 
+type ProviderSessionStatusRows = Partial<
+  Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
+>;
+
 type ApplyTo = 'global' | 'app' | 'workspace';
-type SettingScope = 'global' | 'app' | 'workspace';
 
 /**
  * Outcome of an add/update/remove against `provider.custom.entries`.
@@ -92,11 +101,49 @@ const CUSTOM_ENTRY_TEST_TIMEOUT_MS = 20000;
  * await authState.saveAndTest({ authMethod: 'thirdParty', providerApiKey: 'sk-...' });
  * ```
  */
+/** Marks a failed first auth read: the next successful read always re-syncs. */
+const UNSYNCED_PROVIDER_IDENTITY = 'unsynced';
+
+/**
+ * The chat refusal an auth-required banner was raised for. Set only when the
+ * caller knows all three ids (a refused `chat:continue`), so a provider
+ * carry-over offer can be bound to it (TASK_2026_865).
+ */
+export interface AuthRequiredBannerOrigin {
+  sessionId: SessionId;
+  tabId: string;
+  workspacePath: string;
+}
+
+/** The auth-required banner shown on the chat surface. */
+export interface AuthRequiredBanner {
+  providerId: string | null;
+  message: string;
+  /** Increments on every `flagAuthRequired`; identifies this refusal. */
+  generation: number;
+  origin: AuthRequiredBannerOrigin | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class AuthStateService {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly modelState = inject(ModelStateService);
   private readonly effortState = inject(EffortStateService);
+  private readonly planLimits = inject(PlanLimitsStore);
+
+  /**
+   * `authMethod|activeProviderId` the model, effort and plan-limit state were
+   * last synced to; `null` before the first auth-status load, and
+   * {@link UNSYNCED_PROVIDER_IDENTITY} when that load failed.
+   */
+  private syncedProviderIdentity: string | null = null;
+
+  /** Bumped by every auth-status read: a response that a newer read superseded is discarded. */
+  private authReadSeq = 0;
+  /** The newest auth-status read: a superseded read resolves with its result. */
+  private latestAuthRead: Promise<boolean> = Promise.resolve(false);
+  /** A read applied a response whose provider re-sync has not run yet. */
+  private populatedUnsynced = false;
 
   /** Whether an Anthropic API key is configured in SecretStorage */
   private readonly _hasApiKey = signal(false);
@@ -130,15 +177,6 @@ export class AuthStateService {
   /** Success message from last operation */
   private readonly _successMessage = signal('');
 
-  /** Whether Copilot OAuth is authenticated */
-  private readonly _copilotAuthenticated = signal(false);
-
-  /** Connected GitHub username for Copilot OAuth */
-  private readonly _copilotUsername = signal<string | null>(null);
-
-  /** Whether a Copilot login is in progress */
-  private readonly _copilotLoggingIn = signal(false);
-
   /** Whether Codex CLI auth is authenticated */
   private readonly _codexAuthenticated = signal(false);
 
@@ -149,13 +187,20 @@ export class AuthStateService {
    * Active auth-required banner, set when a chat operation fails because the
    * provider needs (re-)authentication. Null when there is nothing to show.
    */
-  private readonly _authRequiredBanner = signal<{
-    providerId: string | null;
-    message: string;
-  } | null>(null);
+  private readonly _authRequiredBanner = signal<AuthRequiredBanner | null>(
+    null,
+  );
+
+  /** Last generation handed out by `flagAuthRequired` (TASK_2026_865). */
+  private authRequiredGeneration = 0;
 
   /** Whether Claude CLI is installed and detected on the system */
   private readonly _claudeCliInstalled = signal(false);
+
+  /** One row per provider-session profile the host admits (`auth:getAuthStatus`). */
+  private readonly _providerSessionStatus = signal<ProviderSessionStatusRows>(
+    {},
+  );
 
   /**
    * Whether ANY provider — not just the selected one — holds a key.
@@ -276,15 +321,6 @@ export class AuthStateService {
   /** Success message from last operation */
   readonly successMessage = this._successMessage.asReadonly();
 
-  /** Whether Copilot OAuth is authenticated */
-  readonly copilotAuthenticated = this._copilotAuthenticated.asReadonly();
-
-  /** Connected GitHub username */
-  readonly copilotUsername = this._copilotUsername.asReadonly();
-
-  /** Whether Copilot login is in progress */
-  readonly copilotLoggingIn = this._copilotLoggingIn.asReadonly();
-
   /** Whether Codex CLI auth is authenticated */
   readonly codexAuthenticated = this._codexAuthenticated.asReadonly();
 
@@ -296,6 +332,15 @@ export class AuthStateService {
 
   /** Whether Claude CLI is installed on the system */
   readonly claudeCliInstalled = this._claudeCliInstalled.asReadonly();
+
+  /** Provider-session status rows; a profile with no row is not offered by this host. */
+  readonly providerSessionStatus = this._providerSessionStatus.asReadonly();
+
+  /** The status row of a provider-session provider id, or null (not one, or not admitted). */
+  providerSessionRow(providerId: string | null): ProviderSessionAuthStatus | null {
+    const profile = providerId ? getProviderSessionProfile(providerId) : undefined;
+    return (profile && this._providerSessionStatus()[profile]) ?? null;
+  }
 
   /** Whether ANY provider holds a key (not just the selected one) */
   readonly hasAnyProviderKey = this._hasAnyProviderKey.asReadonly();
@@ -336,6 +381,19 @@ export class AuthStateService {
   });
 
   /**
+   * Provider that actually serves the main agent: `anthropic` for the
+   * Claude-native methods (whose stored `anthropicProviderId` is inactive and
+   * may still name a third-party provider), else the persisted provider.
+   * Matches `QuotaOwnerRef.providerId` for plan-limit owners.
+   */
+  readonly activeProviderId = computed(() => {
+    const method = this._persistedAuthMethod();
+    return method === 'apiKey' || method === 'claudeCli'
+      ? 'anthropic'
+      : this._persistedProviderId();
+  });
+
+  /**
    * The tile ID of the currently active (persisted) provider.
    * Returns 'claude' when persisted method is apiKey, otherwise the persisted provider ID.
    * Used to show an "Active" indicator on the correct tile, separate from the viewed tile.
@@ -360,7 +418,7 @@ export class AuthStateService {
   });
 
   /**
-   * Whether any credential is configured (API key, provider key, or Copilot OAuth).
+   * Whether any credential is configured (API key, provider key, or CLI sign-in).
    * Used by SettingsComponent to determine if authentication section shows status.
    */
   readonly hasAnyCredential = computed(
@@ -368,7 +426,9 @@ export class AuthStateService {
       this._hasApiKey() ||
       this._claudeCliInstalled() ||
       this.hasProviderKey() ||
-      this._copilotAuthenticated(),
+      Object.values(this._providerSessionStatus()).some(
+        (row) => row?.installed === true && row.authenticated,
+      ),
   );
 
   /**
@@ -400,7 +460,11 @@ export class AuthStateService {
       this._hasApiKey() ||
       this.hasProviderKey() ||
       this._hasAnyProviderKey() ||
-      this._copilotAuthenticated() ||
+      // An installed Copilot can retry ACP open after sign-in in the terminal.
+      this._providerSessionStatus().copilot?.installed === true ||
+      Object.values(this._providerSessionStatus()).some(
+        (row) => row?.installed === true && (row.authenticated || row.authenticationCheckedOnOpen),
+      ) ||
       this._codexAuthenticated() ||
       this._claudeCliInstalled() ||
       providerNeedsNoKey
@@ -430,7 +494,7 @@ export class AuthStateService {
   /**
    * Whether provider model mapping section should be shown.
    * ONLY when authMethod is 'thirdParty' AND the selected provider has credentials.
-   * For OAuth providers (e.g., GitHub Copilot): shown when OAuth is authenticated.
+   * For CLI sessions and other account sign-ins: shown when authenticated.
    * For API key providers: shown when a provider key is configured.
    */
   readonly showProviderModels = computed(() => {
@@ -438,11 +502,7 @@ export class AuthStateService {
     if (method === 'apiKey' || method === 'claudeCli') return false;
     if (method !== 'thirdParty') return false;
     const provider = this.selectedProvider();
-    if (provider?.authType === 'oauth') {
-      if (provider.id === 'github-copilot') return this._copilotAuthenticated();
-      if (provider.id === 'openai-codex') return this._codexAuthenticated();
-      return false;
-    }
+    if (provider?.authType === 'oauth') return this.oauthCredentialPresent(provider);
     if (provider?.authType === 'none') return true;
 
     return this.hasProviderKey();
@@ -468,15 +528,22 @@ export class AuthStateService {
     if (method === 'claudeCli') return this._claudeCliInstalled();
     if (method === 'apiKey') return this._hasApiKey();
     const provider = this.selectedProvider();
-    if (provider?.authType === 'oauth') {
-      if (provider.id === 'github-copilot') return this._copilotAuthenticated();
-      if (provider.id === 'openai-codex') return this._codexAuthenticated();
-      return false;
-    }
+    if (provider?.authType === 'oauth') return this.oauthCredentialPresent(provider);
     if (provider?.authType === 'none') return true;
 
     return this.hasProviderKey();
   });
+
+  /** An OAuth provider's credential: its sign-in. */
+  private oauthCredentialPresent(provider: AnthropicProviderInfo): boolean {
+    const session = getProviderSessionProfile(provider.id);
+    if (session) {
+      const row = this._providerSessionStatus()[session];
+      return row?.installed === true && (row.authenticated || row.authenticationCheckedOnOpen === true);
+    }
+    if (provider.id === 'openai-codex') return this._codexAuthenticated();
+    return false;
+  }
 
   /**
    * Currently selected provider info object from the available providers list.
@@ -594,8 +661,8 @@ export class AuthStateService {
    * Force refresh of auth status from backend.
    * Bypasses the _isLoaded guard to always re-fetch.
    */
-  async refreshAuthStatus(): Promise<void> {
-    await this.fetchAndPopulateAuthStatus();
+  refreshAuthStatus(): Promise<boolean> {
+    return this.fetchAndPopulateAuthStatus();
   }
 
   /**
@@ -1051,113 +1118,40 @@ export class AuthStateService {
   }
 
   /**
-   * Trigger GitHub OAuth login for Copilot provider.
-   * Calls auth:copilotLogin RPC which opens VS Code's GitHub sign-in.
-   */
-  async copilotLogin(): Promise<void> {
-    if (this._copilotLoggingIn()) return;
-
-    this._copilotLoggingIn.set(true);
-    this._connectionStatus.set('testing');
-    this._errorMessage.set('');
-    this._successMessage.set('');
-
-    try {
-      const result = await this.rpc.call(
-        'auth:copilotLogin',
-        {} as Record<string, never>,
-        { timeout: 120000 },
-      );
-
-      if (result.isSuccess() && result.data?.success) {
-        this._copilotAuthenticated.set(true);
-        this._copilotUsername.set(result.data.username ?? null);
-        this._connectionStatus.set('success');
-        this._successMessage.set(
-          `Connected to GitHub Copilot${
-            result.data.username ? ` as ${result.data.username}` : ''
-          }`,
-        );
-        const saveResult = await this.rpc.call('auth:saveSettings', {
-          authMethod: this._authMethod(),
-          anthropicProviderId: 'github-copilot',
-        });
-
-        if (saveResult.isSuccess()) {
-          this._persistedAuthMethod.set(this._authMethod());
-          this._persistedProviderId.set('github-copilot');
-        } else {
-          console.warn(
-            '[AuthStateService] Post-login saveSettings failed:',
-            saveResult.error,
-          );
-        }
-        try {
-          await Promise.all([
-            this.modelState.refreshModels(),
-            this.effortState.refreshEffort(),
-          ]);
-        } catch (refreshError) {
-          console.warn(
-            '[AuthStateService] Post-login model refresh failed:',
-            refreshError,
-          );
-        }
-      } else {
-        this._connectionStatus.set('error');
-        this._errorMessage.set(
-          result.data?.error ?? result.error ?? 'GitHub Copilot login failed',
-        );
-      }
-    } catch (error) {
-      console.error('[AuthStateService] copilotLogin error:', error);
-      this._connectionStatus.set('error');
-      this._errorMessage.set(
-        error instanceof Error ? error.message : 'GitHub Copilot login failed',
-      );
-    } finally {
-      this._copilotLoggingIn.set(false);
-    }
-  }
-
-  /**
-   * Disconnect from GitHub Copilot.
-   * Calls backend to clear Copilot auth state, then updates local signals.
-   */
-  async copilotLogout(): Promise<void> {
-    try {
-      await this.rpc.call('auth:copilotLogout', {} as Record<string, never>);
-    } catch (error) {
-      console.warn('[AuthStateService] copilotLogout RPC failed:', error);
-    }
-    this._copilotAuthenticated.set(false);
-    this._copilotUsername.set(null);
-    this._connectionStatus.set('idle');
-    this._successMessage.set('');
-  }
-
-  /**
-   * Trigger Codex CLI login via terminal.
-   * Calls auth:codexLogin RPC which opens a terminal running `codex login`.
-   */
-  async codexLogin(): Promise<void> {
-    await this.rpc.call('auth:codexLogin', {});
-  }
-
-  /**
    * Flag that a chat operation failed because the provider requires
    * (re-)authentication. Surfaces an inline banner on the chat surface. Called
    * from the chat orchestrator when an RPC returns errorCode 'AUTH_REQUIRED'.
    */
-  flagAuthRequired(providerId: string | null, message: string): void {
+  flagAuthRequired(
+    providerId: string | null,
+    message: string,
+    origin?: AuthRequiredBannerOrigin,
+  ): number {
     if (providerId === 'openai-codex') {
       this._codexTokenStale.set(true);
     }
-    this._authRequiredBanner.set({ providerId, message });
+    const generation = ++this.authRequiredGeneration;
+    this._authRequiredBanner.set({
+      providerId,
+      message,
+      generation,
+      origin: origin ?? null,
+    });
+    return generation;
   }
 
-  /** Dismiss the auth-required banner (user acknowledged or re-authenticated). */
-  clearAuthRequiredBanner(): void {
+  /**
+   * Dismiss the auth-required banner (user acknowledged or re-authenticated).
+   * With a `generation`, clears only while that banner is still the one
+   * showing, so a late caller never removes a newer refusal (TASK_2026_865).
+   */
+  clearAuthRequiredBanner(generation?: number): void {
+    if (
+      generation !== undefined &&
+      this._authRequiredBanner()?.generation !== generation
+    ) {
+      return;
+    }
     this._authRequiredBanner.set(null);
   }
 
@@ -1205,15 +1199,28 @@ export class AuthStateService {
    *
    * @returns true if the fetch succeeded, false otherwise
    */
-  private async fetchAndPopulateAuthStatus(): Promise<boolean> {
+  private fetchAndPopulateAuthStatus(): Promise<boolean> {
+    const read = this.readAuthStatus(++this.authReadSeq);
+    this.latestAuthRead = read;
+    return read;
+  }
+
+  private async readAuthStatus(seq: number): Promise<boolean> {
+    const superseded = () => seq !== this.authReadSeq;
     this._isLoading.set(true);
 
     try {
       const result = await this.rpc.call('auth:getAuthStatus', {});
+      // An older response must not overwrite the newer read's provider state
+      // or start a re-sync for a provider that is no longer active. Its caller
+      // gets the newer read's result, so it awaits the final state.
+      if (superseded()) return this.latestAuthRead;
 
       if (result.isSuccess() && result.data) {
         this.populateFromResponse(result.data);
-        await this.fetchAndPopulateScope();
+        this.populatedUnsynced = true;
+        await this.fetchAndPopulateScope(superseded);
+        if (superseded()) return this.latestAuthRead;
         return true;
       } else {
         console.error(
@@ -1226,6 +1233,7 @@ export class AuthStateService {
         return false;
       }
     } catch (error) {
+      if (superseded()) return this.latestAuthRead;
       console.error(
         '[AuthStateService] fetchAndPopulateAuthStatus error:',
         error,
@@ -1237,7 +1245,25 @@ export class AuthStateService {
       );
       return false;
     } finally {
-      this._isLoading.set(false);
+      // A superseded read leaves the loading state and the re-sync to the
+      // newer read.
+      if (!superseded()) this.finishAuthRead();
+    }
+  }
+
+  private finishAuthRead(): void {
+    this._isLoading.set(false);
+    // Not awaited: the re-sync waits on model, effort and quota reads, and
+    // the auth read (with its loading state) must not hold for them. Runs
+    // even when this read failed: a superseded read may have applied a new
+    // provider and left the re-sync to this one.
+    if (this.populatedUnsynced) {
+      this.populatedUnsynced = false;
+      void this.syncProviderDependents();
+    } else if (this.syncedProviderIdentity === null) {
+      // The boot read failed, so the boot model list may belong to a
+      // provider the next successful read no longer reports.
+      this.syncedProviderIdentity = UNSYNCED_PROVIDER_IDENTITY;
     }
   }
 
@@ -1260,16 +1286,11 @@ export class AuthStateService {
     this._providerKeyMap.set(
       new Map([[response.anthropicProviderId, response.hasOpenRouterKey]]),
     );
-    if (response.copilotAuthenticated !== undefined) {
-      this._copilotAuthenticated.set(response.copilotAuthenticated);
-    }
-    if (response.copilotUsername !== undefined) {
-      this._copilotUsername.set(response.copilotUsername ?? null);
-    }
     this._codexAuthenticated.set(response.codexAuthenticated ?? false);
     this._codexTokenStale.set(response.codexTokenStale ?? false);
     this._claudeCliInstalled.set(response.claudeCliInstalled ?? false);
     this._hasAnyProviderKey.set(response.hasAnyProviderKey ?? false);
+    this._providerSessionStatus.set(response.providerSessionStatus ?? {});
 
     // Clear a stale Codex auth banner once credentials are healthy again.
     const banner = this._authRequiredBanner();
@@ -1282,12 +1303,48 @@ export class AuthStateService {
     }
   }
 
-  private async fetchAndPopulateScope(): Promise<void> {
+  /**
+   * The one place the webview reacts to a provider switch, from any source:
+   * Settings (routing reassign, activation, save-and-test), a workspace
+   * switch, or a login. Every path ends in an `auth:getAuthStatus` read, so
+   * when the resolved provider identity differs from the last synced one, the
+   * model list (and with it the validity fallback for the selected model),
+   * the effort and the plan limits are re-read for the new provider.
+   *
+   * Without this a routing reassign refreshed only the auth status: the open
+   * session kept the previous provider's model list and selection, and the
+   * next turn went to the new provider with a model it cannot serve.
+   * `refreshModels` coalesces with a caller that refreshes on its own.
+   */
+  private async syncProviderDependents(): Promise<void> {
+    const identity = `${this._persistedAuthMethod()}|${this.activeProviderId()}`;
+    const previous = this.syncedProviderIdentity;
+    this.syncedProviderIdentity = identity;
+    if (previous === null || previous === identity) return;
+    try {
+      await Promise.all([
+        // Fresh: a models read already in flight may predate the switch.
+        this.modelState.refreshModels({ fresh: true }),
+        this.effortState.refreshEffort(),
+        this.planLimits.load({ providerId: this.activeProviderId() }),
+      ]);
+    } catch (error) {
+      console.warn(
+        '[AuthStateService] Re-sync after provider change failed:',
+        error,
+      );
+    }
+  }
+
+  private async fetchAndPopulateScope(
+    superseded: () => boolean,
+  ): Promise<void> {
     try {
       const result = await this.rpc.call(
         'auth:getScope',
         {} as Record<string, never>,
       );
+      if (superseded()) return;
       if (result.isSuccess() && result.data) {
         this._authScope.set(result.data.authMethodScope);
         this._providerScope.set(result.data.providerScope);

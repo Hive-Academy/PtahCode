@@ -3,6 +3,8 @@ import {
   Input,
   NgModule,
   ChangeDetectionStrategy,
+  signal,
+  provideZonelessChangeDetection,
 } from '@angular/core';
 
 jest.mock('ngx-markdown', () => {
@@ -47,6 +49,8 @@ jest.mock('ngx-markdown', () => {
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { MarkdownComponent } from 'ngx-markdown';
 import { ExecutionNodeComponent } from './execution-node.component';
+import { FILE_LINK_OPENER, SURFACE_ACTIVE } from '@ptah-extension/core';
+import { INCREMENTAL_STREAMING_PRESENTATION_ENABLED } from '../../../services/scroll-dirty.service';
 import type { ExecutionNode, ExecutionStatus } from '@ptah-extension/shared';
 
 /** The markdown stub, reached through the mocked module's export. */
@@ -88,8 +92,10 @@ describe('ExecutionNodeComponent — streamed markdown render throttle', () => {
    */
   let frameByHandle: Map<number, () => void>;
   let nextFrameHandle: number;
+  const surfaceActive = signal(true);
 
   beforeEach(() => {
+    surfaceActive.set(true);
     frames = [];
     cancelled = [];
     frameByHandle = new Map();
@@ -111,7 +117,18 @@ describe('ExecutionNodeComponent — streamed markdown render throttle', () => {
         cancelled.push(handle);
       });
 
-    TestBed.configureTestingModule({ imports: [ExecutionNodeComponent] });
+    TestBed.configureTestingModule({
+      imports: [ExecutionNodeComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: SURFACE_ACTIVE, useValue: surfaceActive },
+        { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
+        {
+          provide: INCREMENTAL_STREAMING_PRESENTATION_ENABLED,
+          useValue: false,
+        },
+      ],
+    });
     fixture = TestBed.createComponent(ExecutionNodeComponent);
   });
 
@@ -153,13 +170,33 @@ describe('ExecutionNodeComponent — streamed markdown render throttle', () => {
     ).renderedContent();
   }
 
-  function flipDisabled(): boolean {
-    return (
-      fixture.componentInstance as unknown as {
-        flipAnimationDisabled: () => boolean;
-      }
-    ).flipAnimationDisabled();
-  }
+  it('cancels a pending hidden frame and resumes with the latest content only', () => {
+    pushContent('queued', 'streaming');
+    const oldFrames = [...frames];
+    surfaceActive.set(false);
+    fixture.detectChanges();
+    pushContent('hidden latest', 'streaming');
+    oldFrames.forEach((frame) => frame());
+    fixture.detectChanges();
+    expect(published()).toBe('');
+    expect(cancelled.length).toBeGreaterThan(0);
+    surfaceActive.set(true);
+    fixture.detectChanges();
+    flushFrames();
+    expect(published()).toBe('hidden latest');
+    expect(renders()).toEqual(['hidden latest']);
+  });
+
+  it('publishes a turn finalized while hidden when reactivated', () => {
+    surfaceActive.set(false);
+    pushContent('final content', 'complete');
+    expect(published()).toBe('');
+    surfaceActive.set(true);
+    fixture.detectChanges();
+    expect(published()).toBe('final content');
+    flushFrames();
+    expect(renders()).toEqual(['final content']);
+  });
 
   it('coalesces 100 rapid deltas into a single markdown render', () => {
     let content = '';
@@ -222,32 +259,15 @@ describe('ExecutionNodeComponent — streamed markdown render throttle', () => {
     expect(renders()).toHaveLength(before);
   });
 
-  it('disables auto-animate FLIP while streaming and re-enables when settled', () => {
-    pushContent('body', 'streaming');
-    expect(flipDisabled()).toBe(true);
-
-    pushContent('body done', 'complete');
-    expect(flipDisabled()).toBe(false);
-  });
-
   it('treats a node with status "streaming" as streaming even without the bubble flag', () => {
     fixture.componentRef.setInput('node', makeNode('body', 'streaming'));
     fixture.componentRef.setInput('isStreaming', false);
     fixture.detectChanges();
 
-    expect(flipDisabled()).toBe(true);
     // Throttled, not rendered straight through.
     expect(renders()).toHaveLength(0);
     flushFrames();
     expect(renders()).toEqual(['body']);
-  });
-
-  it('keeps FLIP disabled through the finalize burst', () => {
-    pushContent('body done', 'complete');
-    fixture.componentRef.setInput('isFinalizing', true);
-    fixture.detectChanges();
-
-    expect(flipDisabled()).toBe(true);
   });
 
   it('cancels its queued frame on destroy, and that frame renders nothing if it fires anyway', () => {

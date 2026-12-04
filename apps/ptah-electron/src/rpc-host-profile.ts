@@ -10,9 +10,12 @@
 import type { DependencyContainer } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { GitInfoService, Logger } from '@ptah-extension/vscode-core';
-import { capabilities, type HostProfile } from '@ptah-extension/rpc-handlers';
-
-import { EditorRpcHandlers } from './services/rpc/handlers';
+import {
+  capabilities,
+  ElectronFileOpenRpcHandlers,
+  type HostProfile,
+} from '@ptah-extension/rpc-handlers';
+import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 
 export function createElectronRpcHostProfile(
   container: DependencyContainer,
@@ -25,25 +28,37 @@ export function createElectronRpcHostProfile(
       memory: true,
       skillSynthesis: true,
       cron: true,
+      review: true,
       gateway: true,
       voice: true,
       persistence: true,
       workspaceLifecycle: true,
+      editorLauncher: true,
       fileOpen: true,
       filePicker: true,
       filePickerImages: true,
       fileSystemAccess: true,
-      editorRevert: true,
-      editorHost: true,
+      fileViewer: true,
+      fileEditor: true,
       commandExecution: true,
-      layoutPersistence: true,
-      pty: true,
       appUpdater: true,
+      // Serves the `go vet` consent RPC; `phase-2-libraries.ts` attaches the
+      // checker it governs. Consent itself is off until the user grants it.
+      goVetDiagnostics: true,
+      // Serves `agent:getLanePlanLimits` (the `$limits` host source); its
+      // lookup is the `PtahAPIBuilder` bound in `phase-3-storage.ts`.
+      lanePlanLimits: true,
+      // Serves the `provider:*Account*` methods (Claude account management);
+      // `ProviderAccountService` is bound by the shared auth registration.
+      providerAccounts: true,
+      // Serves `git:watchRoots`; the `GitRootWatcherPool` behind it is bound
+      // in `phase-4-handlers.ts` and attached by the heavy boot.
+      gitRootWatch: true,
+      remoteMachines: true,
     }),
     hostHandlers: {
-      'host.fileOpen': EditorRpcHandlers,
-      'host.editorRevert': EditorRpcHandlers,
-      'host.editorPane': EditorRpcHandlers,
+      'host.fileOpen': ElectronFileOpenRpcHandlers,
+      'host.remoteMachines': MachinesRpcHandlers,
     },
     wiring: {
       worktree: true,
@@ -58,6 +73,9 @@ export function createElectronRpcHostProfile(
           const worktrees = await gitInfo.getWorktrees(data.cwd);
           return worktrees.find((w) => w.branch === data.name)?.path;
         } catch (error: unknown) {
+          // degradation-audit: optional-capability - worktree resolution is an
+          // enrichment over git metadata; undefined is the same answer as "no
+          // worktree matches that branch" and leaves the caller's own path.
           logger.warn(
             '[electron RPC] Failed to resolve worktree path',
             error instanceof Error ? error : new Error(String(error)),
@@ -65,7 +83,6 @@ export function createElectronRpcHostProfile(
           return undefined;
         }
       },
-      copilotPermission: true,
       persistCliSession: true,
       sdkSessionIdLookup: true,
       sessionMetadataEvents: false,

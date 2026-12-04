@@ -8,14 +8,16 @@ import { getMarkedExtensions } from './marked-extensions';
  *   2 — Decorative dividers
  *   3 — Enhanced headings
  *   4 — List cards
+ *   5 — File links
  */
-const EXTENSIONS_LENGTH = 5;
+const EXTENSIONS_LENGTH = 6;
 const EXT_INDEX = {
   callout: 0,
   code: 1,
   divider: 2,
   heading: 3,
   list: 4,
+  fileLink: 5,
 } as const;
 
 /** Build a fake parser context (`this`) for renderer hooks that call back
@@ -125,7 +127,7 @@ describe('callout extension', () => {
     expect(inline.raw).toBe('hello');
   });
 
-  it('renderer.blockquote returns false when no calloutType is tagged', () => {
+  it('renders an ordinary blockquote with its own direction', () => {
     const out = (
       rendererOf(ext()).blockquote as (
         this: unknown,
@@ -133,12 +135,12 @@ describe('callout extension', () => {
       ) => string | false
     ).call(makeParserCtx(), {
       type: 'blockquote',
-      tokens: [],
+      tokens: [{ type: 'paragraph' } as Tokens.Generic],
     } as Tokens.Blockquote);
-    expect(out).toBe(false);
+    expect(out).toBe('<blockquote dir="auto">\n[paragraph]</blockquote>\n');
   });
 
-  it('renderer.blockquote returns false for unknown callout types', () => {
+  it('renders unknown callout types as ordinary blockquotes', () => {
     const tok = {
       type: 'blockquote',
       tokens: [],
@@ -150,7 +152,7 @@ describe('callout extension', () => {
         token: Tokens.Blockquote,
       ) => string | false
     ).call(makeParserCtx(), tok);
-    expect(out).toBe(false);
+    expect(out).toBe('<blockquote dir="auto">\n</blockquote>\n');
   });
 
   it('renderer.blockquote wraps tagged blockquotes in a callout card', () => {
@@ -167,6 +169,8 @@ describe('callout extension', () => {
     ).call(makeParserCtx(), tok);
     expect(typeof out).toBe('string');
     expect(out as string).toContain('callout-tip');
+    expect(out as string).toContain('class="callout callout-tip" dir="auto"');
+    expect(out as string).toContain('class="callout-title" dir="ltr"');
     expect(out as string).toContain('Tip');
   });
 });
@@ -219,9 +223,10 @@ describe('code block header extension', () => {
     ).call(makeParserCtx(), {
       type: 'code',
       raw: '',
-      text: 'x',
+      text: 'a\nb\nc\nd',
       lang: '',
     } as Tokens.Code);
+    expect(out as string).toContain('code-block-header');
     expect(out as string).not.toContain('code-lang-badge');
   });
 
@@ -257,6 +262,65 @@ describe('code block header extension', () => {
     expect(out as string).toContain('&quot;');
     expect(out as string).not.toContain('<script>');
   });
+
+  it('leaves a fenced code block containing <ul> escaped', () => {
+    const out = (
+      rendererOf(ext()).code as (
+        this: unknown,
+        token: Tokens.Code,
+      ) => string | false
+    ).call(makeParserCtx(), {
+      type: 'code',
+      raw: '```html\n<ul>\n```',
+      text: '<ul>',
+      lang: 'html',
+    } as Tokens.Code);
+    expect(out as string).toContain('&lt;ul&gt;');
+    expect(out as string).not.toContain('<ul dir="auto">');
+  });
+
+  describe('short plain-text fences', () => {
+    const renderCode = (text: string, lang: string): string =>
+      (
+        rendererOf(ext()).code as (
+          this: unknown,
+          token: Tokens.Code,
+        ) => string | false
+      ).call(makeParserCtx(), {
+        type: 'code',
+        raw: '',
+        text,
+        lang,
+      } as Tokens.Code) as string;
+
+    it.each(['', 'text', 'plaintext', 'txt', 'TEXT'])(
+      'renders a short %p fence as a wrapped note with no header',
+      (lang) => {
+        const out = renderCode(
+          'Reported to the spawning session: wrote <two> files & more',
+          lang,
+        );
+        expect(out).toContain('class="code-block-note"');
+        expect(out).not.toContain('code-block-header');
+        expect(out).not.toContain('code-lang-badge');
+        expect(out).not.toContain('<pre');
+        expect(out).toContain('wrote &lt;two&gt; files &amp; more');
+      },
+    );
+
+    it('keeps the note up to three lines', () => {
+      expect(renderCode('a\nb\nc', 'text')).toContain('code-block-note');
+      expect(renderCode('a\nb\nc\nd', 'text')).not.toContain('code-block-note');
+      expect(renderCode('a\nb\nc\nd', 'text')).toContain('code-block-header');
+    });
+
+    it('leaves a short block with a code language as code', () => {
+      const out = renderCode('ls -la', 'bash');
+      expect(out).not.toContain('code-block-note');
+      expect(out).toContain('code-lang-badge');
+      expect(out).toContain('<pre>');
+    });
+  });
 });
 
 describe('decorative divider extension', () => {
@@ -285,6 +349,7 @@ describe('enhanced headings extension', () => {
     expect(out as string).toContain('<h1');
     expect(out as string).toContain('prose-heading-accented');
     expect(out as string).toContain('prose-heading-dot');
+    expect(out as string).toContain('class="prose-heading-accented" dir="auto"');
   });
 
   it('renders H2 with accented heading wrapper', () => {
@@ -300,6 +365,7 @@ describe('enhanced headings extension', () => {
     } as Tokens.Heading);
     expect(out as string).toContain('<h2');
     expect(out as string).toContain('prose-heading-accented');
+    expect(out as string).toContain('class="prose-heading-accented" dir="auto"');
   });
 
   it('renders H3 with bordered heading wrapper', () => {
@@ -315,6 +381,7 @@ describe('enhanced headings extension', () => {
     } as Tokens.Heading);
     expect(out as string).toContain('<h3');
     expect(out as string).toContain('prose-heading-bordered');
+    expect(out as string).toContain('class="prose-heading-bordered" dir="auto"');
   });
 
   it('returns false for H4-H6 (defer to default renderer)', () => {
@@ -352,7 +419,8 @@ describe('list card extension', () => {
       ],
     } as Tokens.List);
     expect(out as string).toContain('prose-list-card');
-    expect(out as string).toContain('<ul>');
+    expect(out as string).toContain('<ul dir="auto">');
+    expect(out as string).toContain('<li>[text]</li>');
   });
 
   it('wraps ordered lists in prose-list-card with <ol>', () => {
@@ -369,7 +437,7 @@ describe('list card extension', () => {
         { tokens: [{ type: 'text' } as Tokens.Generic] } as Tokens.ListItem,
       ],
     } as Tokens.List);
-    expect(out as string).toContain('<ol>');
+    expect(out as string).toContain('<ol dir="auto">');
   });
 
   it('emits a start attribute when ordered list does not start at 1', () => {
@@ -386,6 +454,107 @@ describe('list card extension', () => {
         { tokens: [{ type: 'text' } as Tokens.Generic] } as Tokens.ListItem,
       ],
     } as Tokens.List);
-    expect(out as string).toContain('start="5"');
+    expect(out as string).toContain('<ol dir="auto" start="5">');
+  });
+
+  it('renders nested lists with direction on each list container', () => {
+    const renderList = rendererOf(ext()).list as (
+      this: unknown,
+      token: Tokens.List,
+    ) => string | false;
+    const nested = {
+      type: 'list',
+      ordered: true,
+      start: 3,
+      items: [{ tokens: [{ type: 'text', text: 'nested' }] }],
+    } as Tokens.List;
+    const parent = {
+      type: 'list',
+      ordered: false,
+      start: 1,
+      items: [{ tokens: [nested] }],
+    } as Tokens.List;
+    const context = {
+      parser: {
+        parse: (tokens: Tokens.Generic[]) =>
+          tokens.map((token) => token.type === 'list'
+            ? renderList.call(context, token as Tokens.List)
+            : token.type === 'text' ? token['text'] : '').join(''),
+      },
+    };
+    const out = renderList.call(context, parent) as string;
+    expect(out).toContain('<ul dir="auto">');
+    expect(out).toContain('<ol dir="auto" start="3">');
+    expect(out).not.toContain('<li dir=');
+  });
+});
+
+describe('file link extension', () => {
+  const ext = () => getMarkedExtensions()[EXT_INDEX.fileLink];
+
+  const renderLink = (href: string): string | false =>
+    (
+      rendererOf(ext()).link as (
+        this: unknown,
+        token: Tokens.Link,
+      ) => string | false
+    ).call(makeParserCtx(), {
+      type: 'link',
+      raw: '',
+      href,
+      title: null,
+      text: 'label',
+      tokens: [{ type: 'text' } as Tokens.Generic],
+    } as Tokens.Link);
+
+  const anchorOf = (html: string): HTMLAnchorElement => {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const anchor = template.content.querySelector('a');
+    if (!anchor) throw new Error('no anchor rendered');
+    return anchor;
+  };
+
+  it.each([
+    'https://example.com/a.ts',
+    'mailto:a@example.com',
+    '#section',
+    'javascript:alert(1)',
+    '//host/x',
+  ])('returns false for the non-file link %s', (href) => {
+    expect(renderLink(href)).toBe(false);
+  });
+
+  it('renders a file link as an inert anchor carrying the original target', () => {
+    const out = renderLink('src/a.ts:12');
+    expect(typeof out).toBe('string');
+    const anchor = anchorOf(out as string);
+    expect(anchor.getAttribute('href')).toBe('#');
+    expect(anchor.getAttribute('data-ptah-file-href')).toBe('src/a.ts:12');
+    expect(anchor.getAttribute('title')).toBe('src/a.ts:12');
+    expect(anchor.getAttribute('class')).toBe('ptah-file-link');
+    // Link text still goes through the inline parser.
+    expect(out as string).toContain('<text>');
+  });
+
+  it('keeps a Windows drive target verbatim', () => {
+    const anchor = anchorOf(renderLink('C:\\x.ts:12:3') as string);
+    expect(anchor.getAttribute('data-ptah-file-href')).toBe('C:\\x.ts:12:3');
+  });
+
+  it('keeps a file URL target verbatim, still encoded', () => {
+    const anchor = anchorOf(renderLink('file:///C:/a%20b.ts') as string);
+    expect(anchor.getAttribute('data-ptah-file-href')).toBe(
+      'file:///C:/a%20b.ts',
+    );
+  });
+
+  it('escapes markup in the target so it cannot break out of the attribute', () => {
+    const href = 'src/"><img src=x onerror=alert(1)>.ts';
+    const out = renderLink(href) as string;
+    expect(out).not.toContain('"><img');
+    expect(out).toContain('&quot;&gt;&lt;img');
+    expect(anchorOf(out).getAttribute('data-ptah-file-href')).toBe(href);
+    expect(anchorOf(out).querySelector('img')).toBeNull();
   });
 });

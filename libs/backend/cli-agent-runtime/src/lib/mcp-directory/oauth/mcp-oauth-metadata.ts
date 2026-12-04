@@ -10,7 +10,7 @@
  * Discovery is PATH-AWARE (TASK_2026_375 B1.2). A host that serves many MCP
  * servers under different paths publishes nothing at its origin, so the
  * origin-only probes this file used to make found nothing and every such server
- * looked like "does not support OAuth". Measured on Smithery: the
+ * looked like "does not support OAuth". Measured on such a host: the
  * protected-resource document lives at
  * `/.well-known/oauth-protected-resource/<server path>` and the
  * authorization-server document at
@@ -19,7 +19,26 @@
  *
  * All network access goes through an injected `FetchLike` so the flow is
  * unit-testable without real HTTP. No secrets are logged.
+ *
+ * Every request is bounded twice: `withRequestTimeout` aborts any single
+ * request after `OAUTH_REQUEST_TIMEOUT_MS`, and the discovery functions accept
+ * a deadline `signal` that aborts the in-flight request and stops trying
+ * further candidate URLs once the whole phase has run out of time.
  */
+
+/** Upper bound for any single OAuth HTTP request (discovery, DCR, token). */
+export const OAUTH_REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Upper bound for everything `connect()` does before it waits for the browser
+ * callback: protected-resource discovery, auth-server metadata discovery and
+ * dynamic client registration together.
+ */
+export const OAUTH_DISCOVERY_DEADLINE_MS = 45_000;
+/**
+ * Upper bound for the advisory `probeDiscovery()`. It sits under the 30 s
+ * default RPC timeout of the frontend, so it must give up before that fires.
+ */
+export const OAUTH_PROBE_DEADLINE_MS = 25_000;
 
 /** Minimal fetch surface — satisfied by Node's global `fetch`. */
 export type FetchLike = (
@@ -28,6 +47,7 @@ export type FetchLike = (
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    signal?: AbortSignal;
   },
 ) => Promise<{
   ok: boolean;
@@ -42,12 +62,30 @@ export type FetchLike = (
   headers?: { get(name: string): string | null };
 }>;
 
+/**
+ * RFC 8414 authorization-server metadata. It deliberately carries no
+ * `scopes_supported`: that list names every scope the server knows, not the
+ * scopes a client may ask for, and requesting it is how Clerk answered
+ * `invalid_scope` for Higgsfield (TASK_2026_HIGGSFIELD). The scope comes from
+ * the protected resource instead; see {@link selectAuthorizationScope}.
+ */
 export interface AuthServerMetadata {
   issuer?: string;
   authorizationEndpoint: string;
   tokenEndpoint: string;
   registrationEndpoint?: string;
-  scopesSupported?: string[];
+}
+
+/**
+ * What the protected resource (the MCP server) told us about itself: the
+ * authorization server it trusts and the scopes it wants.
+ */
+export interface ProtectedResourceDiscovery {
+  authorizationServer: string;
+  /** The `scope` parameter of the server's 401 challenge, when it was read. */
+  challengeScope?: string;
+  /** RFC 9728 `scopes_supported` of the document that named the auth server. */
+  resourceScopes?: string[];
 }
 
 export interface RegisteredClient {
@@ -82,6 +120,65 @@ export class OAuthDiscoveryError extends Error {
   }
 }
 
+/** `name` of {@link OAuthTimeoutError}; classify by it the same way. */
+export const OAUTH_TIMEOUT_ERROR_NAME = 'OAuthTimeoutError';
+
+/**
+ * An OAuth request, or the discovery phase as a whole, ran out of time. It
+ * replaces the runtime's raw `AbortError` / `TimeoutError`, whose message
+ * ("This operation was aborted") means nothing to the user. `url` is the
+ * request that was cut off, kept for logs; it is not in the message.
+ */
+export class OAuthTimeoutError extends Error {
+  override readonly name = OAUTH_TIMEOUT_ERROR_NAME;
+
+  constructor(readonly url: string) {
+    super('The authorization server did not respond in time.');
+  }
+}
+
+/**
+ * Wrap a fetch so every request, including reading its body, is aborted after
+ * `timeoutMs`. A caller-supplied `init.signal` (a phase deadline) still
+ * applies; whichever fires first wins. Either abort surfaces as
+ * {@link OAuthTimeoutError}; every other failure propagates unchanged.
+ */
+export function withRequestTimeout(
+  fetchImpl: FetchLike,
+  timeoutMs: number = OAUTH_REQUEST_TIMEOUT_MS,
+): FetchLike {
+  return async (url, init) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, timeout])
+      : timeout;
+    const guard = async <T>(work: () => Promise<T>): Promise<T> => {
+      try {
+        return await work();
+      } catch (error: unknown) {
+        if (signal.aborted) throw new OAuthTimeoutError(url);
+        throw error;
+      }
+    };
+    const resp = await guard(() => fetchImpl(url, { ...init, signal }));
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      headers: resp.headers,
+      json: () => guard(() => resp.json()),
+      text: () => guard(() => resp.text()),
+    };
+  };
+}
+
+/** Stop a discovery phase whose deadline has passed. */
+function assertBeforeDeadline(
+  signal: AbortSignal | undefined,
+  url: string,
+): void {
+  if (signal?.aborted) throw new OAuthTimeoutError(url);
+}
+
 /**
  * The pathname of a URL with any trailing slash removed, or `''` when the URL
  * is at the root. `''` means "no path form applies", which is what both
@@ -106,24 +203,51 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+/** The non-empty strings of a JSON array, or undefined when there are none. */
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value.filter(
+    (item): item is string => typeof item === 'string' && item.length > 0,
+  );
+  return list.length > 0 ? list : undefined;
+}
+
+/** One RFC 9728 document: the auth server it names and the scopes it lists. */
+interface ProtectedResourceDocument {
+  authorizationServer: string;
+  scopesSupported?: string[];
+}
+
 /**
- * Read `authorization_servers[0]` from one RFC 9728 protected-resource metadata
- * document. Returns undefined for any failure — a missing document is the
- * normal case here, not an error.
+ * Read `authorization_servers[0]` and `scopes_supported` from one RFC 9728
+ * protected-resource metadata document. Returns undefined for any failure — a
+ * missing document is the normal case here, not an error. A body that is not
+ * JSON (an SPA answering every path with HTML 200) makes `json()` throw and
+ * counts as missing.
  */
 async function readProtectedResourceMetadata(
   prmUrl: string,
   fetchImpl: FetchLike,
-): Promise<string | undefined> {
+  signal: AbortSignal | undefined,
+): Promise<ProtectedResourceDocument | undefined> {
   try {
     const resp = await fetchImpl(prmUrl, {
       headers: { Accept: 'application/json' },
+      signal,
     });
     if (!resp.ok) return undefined;
     const body = asRecord(await resp.json());
     const servers = body['authorization_servers'];
     if (!Array.isArray(servers) || servers.length === 0) return undefined;
-    return str(servers[0]);
+    const authorizationServer = str(servers[0]);
+    if (!authorizationServer) return undefined;
+    return {
+      authorizationServer,
+      scopesSupported: stringList(body['scopes_supported']),
+    };
+    // degradation-audit: optional-capability - per the doc comment on this
+    // function, a missing protected-resource document is the normal case, not
+    // an error; the caller tries the next discovery candidate.
   } catch {
     return undefined;
   }
@@ -144,32 +268,84 @@ export function parseResourceMetadataChallenge(
 }
 
 /**
+ * Read the `scope` parameter out of a `WWW-Authenticate` challenge (RFC 6750
+ * §3). The name must start the header or follow a space or a comma, so
+ * `resource_metadata` and quoted values such as `"insufficient_scope"` never
+ * match.
+ */
+export function parseScopeChallenge(
+  header: string | null | undefined,
+): string | undefined {
+  if (!header) return undefined;
+  const match = /(?:^|[\s,])scope\s*=\s*(?:"([^"]*)"|([^\s,]+))/i.exec(header);
+  if (!match) return undefined;
+  return str((match[1] ?? match[2])?.trim());
+}
+
+/**
+ * The scope to request at the authorization endpoint, per the MCP
+ * authorization spec's scope selection: an explicit caller scope, else the
+ * `scope` of the server's 401 challenge, else the protected resource's
+ * `scopes_supported`, else none (the `scope` parameter is omitted). The
+ * authorization server's own `scopes_supported` is never a source.
+ */
+export function selectAuthorizationScope(
+  explicitScope: string | undefined,
+  resource: Pick<
+    ProtectedResourceDiscovery,
+    'challengeScope' | 'resourceScopes'
+  >,
+): string | undefined {
+  const explicit = explicitScope?.trim();
+  if (explicit) return explicit;
+  if (resource.challengeScope) return resource.challengeScope;
+  return resource.resourceScopes?.length
+    ? resource.resourceScopes.join(' ')
+    : undefined;
+}
+
+/** The two parameters of a 401 challenge that discovery uses. */
+interface ResourceChallenge {
+  resourceMetadataUrl?: string;
+  scope?: string;
+}
+
+/**
  * Ask the MCP server itself where its protected-resource metadata lives, by
  * reading the `WWW-Authenticate` challenge on its 401. This is the only route
  * that works when a host serves many servers under different paths and
  * publishes no document the client could have guessed.
  */
-async function discoverPrmUrlFromChallenge(
+async function readResourceChallenge(
   serverUrl: string,
   fetchImpl: FetchLike,
-): Promise<string | undefined> {
+  signal: AbortSignal | undefined,
+): Promise<ResourceChallenge | undefined> {
   try {
     const resp = await fetchImpl(serverUrl, {
       headers: { Accept: 'application/json, text/event-stream' },
+      signal,
     });
     if (resp.status !== 401) return undefined;
     const header =
       resp.headers?.get('WWW-Authenticate') ??
       resp.headers?.get('www-authenticate') ??
       null;
-    return parseResourceMetadataChallenge(header);
+    return {
+      resourceMetadataUrl: parseResourceMetadataChallenge(header),
+      scope: parseScopeChallenge(header),
+    };
+    // degradation-audit: optional-capability - one candidate in the multi-step
+    // discovery chain documented on `discoverAuthorizationServer`; a probe
+    // failure here just means the caller falls through to the next candidate.
   } catch {
     return undefined;
   }
 }
 
 /**
- * Discover the authorization server for an MCP server URL.
+ * Discover the authorization server for an MCP server URL, with the scopes the
+ * server asks for.
  *
  * Candidate order:
  *   1. RFC 9728 §3.1 path form — `/.well-known/oauth-protected-resource<path>`.
@@ -177,11 +353,22 @@ async function discoverPrmUrlFromChallenge(
  *   3. The `resource_metadata` URL advertised by the server's own 401.
  *   4. Fall back to the MCP server's origin. Many servers co-locate their OAuth
  *      endpoints, and RFC 8414 discovery below will confirm or reject it.
+ *
+ * The 401 challenge is ALWAYS read, after the documents: its `scope` is the
+ * first-choice request scope (see {@link selectAuthorizationScope}) and is
+ * often narrower than the document's `scopes_supported`. When steps 1-2 found
+ * a document, the challenge costs one extra unauthenticated request and
+ * contributes only its scope; a failed or absent challenge leaves
+ * `challengeScope` unset and discovery succeeds on the document alone.
+ *
+ * `signal` is the phase deadline: once it aborts, no further candidate is
+ * tried and the call rejects with {@link OAuthTimeoutError}.
  */
 export async function discoverAuthorizationServer(
   serverUrl: string,
   fetchImpl: FetchLike,
-): Promise<string> {
+  signal?: AbortSignal,
+): Promise<ProtectedResourceDiscovery> {
   const url = new URL(serverUrl);
   const base = url.origin;
   const path = significantPath(url);
@@ -192,31 +379,66 @@ export async function discoverAuthorizationServer(
   ]);
 
   for (const candidate of candidates) {
-    const found = await readProtectedResourceMetadata(candidate, fetchImpl);
-    if (found) return found;
+    assertBeforeDeadline(signal, serverUrl);
+    const found = await readProtectedResourceMetadata(
+      candidate,
+      fetchImpl,
+      signal,
+    );
+    if (found) {
+      // A passed deadline skips the optional challenge instead of failing a
+      // discovery that already has its answer; the next phase reports it.
+      const challenge = signal?.aborted
+        ? undefined
+        : await readResourceChallenge(serverUrl, fetchImpl, signal);
+      return {
+        authorizationServer: found.authorizationServer,
+        challengeScope: challenge?.scope,
+        resourceScopes: found.scopesSupported,
+      };
+    }
   }
 
-  const hinted = await discoverPrmUrlFromChallenge(serverUrl, fetchImpl);
-  if (hinted) {
-    const found = await readProtectedResourceMetadata(hinted, fetchImpl);
-    if (found) return found;
+  assertBeforeDeadline(signal, serverUrl);
+  const challenge = await readResourceChallenge(serverUrl, fetchImpl, signal);
+  const challengeScope = challenge?.scope;
+  if (challenge?.resourceMetadataUrl) {
+    assertBeforeDeadline(signal, serverUrl);
+    const found = await readProtectedResourceMetadata(
+      challenge.resourceMetadataUrl,
+      fetchImpl,
+      signal,
+    );
+    if (found) {
+      return {
+        authorizationServer: found.authorizationServer,
+        challengeScope,
+        resourceScopes: found.scopesSupported,
+      };
+    }
   }
 
-  return base;
+  assertBeforeDeadline(signal, serverUrl);
+  return { authorizationServer: base, challengeScope };
 }
 
 /**
  * Fetch RFC 8414 authorization-server metadata.
  *
  * When the authorization server carries a path
- * (`https://auth.smithery.ai/hubspot`) the RFC 8414 §3.1 path-insert forms are
+ * (`https://auth.mcp-host.example/hubspot`) the RFC 8414 §3.1 path-insert forms are
  * tried FIRST, then the OIDC Discovery 1.0 §4 form that appends the well-known
  * suffix to the issuer, and only then the two root documents. Returns the first
  * document that carries both an authorization and a token endpoint.
+ *
+ * `signal` is the phase deadline: once it aborts, no further candidate is
+ * tried and the call rejects with {@link OAuthTimeoutError} instead of the
+ * misleading {@link OAuthDiscoveryError}.
  */
 export async function discoverAuthServerMetadata(
   authServer: string,
   fetchImpl: FetchLike,
+  signal?: AbortSignal,
 ): Promise<AuthServerMetadata> {
   const issuer = new URL(authServer);
   const base = issuer.origin;
@@ -236,9 +458,11 @@ export async function discoverAuthServerMetadata(
   ]);
 
   for (const url of candidates) {
+    assertBeforeDeadline(signal, authServer);
     try {
       const resp = await fetchImpl(url, {
         headers: { Accept: 'application/json' },
+        signal,
       });
       if (!resp.ok) continue;
       const body = asRecord(await resp.json());
@@ -250,17 +474,13 @@ export async function discoverAuthServerMetadata(
           authorizationEndpoint,
           tokenEndpoint,
           registrationEndpoint: str(body['registration_endpoint']),
-          scopesSupported: Array.isArray(body['scopes_supported'])
-            ? (body['scopes_supported'] as unknown[]).filter(
-                (s): s is string => typeof s === 'string',
-              )
-            : undefined,
         };
       }
     } catch {
-      /* try next candidate */
+      /* try next candidate; a passed deadline is caught at the loop head */
     }
   }
+  assertBeforeDeadline(signal, authServer);
 
   // Name the authorization server the caller asked about, not its origin: the
   // path is what tells one path-hosted server from another on the same host.
@@ -270,15 +490,19 @@ export async function discoverAuthServerMetadata(
 /**
  * RFC 7591 dynamic client registration. Returns a public client (no secret)
  * when the server issues one — the PKCE flow does not require a client secret.
+ * `signal` is the phase deadline, forwarded to the request.
  */
 export async function registerClient(
   registrationEndpoint: string,
   redirectUri: string,
   fetchImpl: FetchLike,
   clientName = 'Ptah',
+  signal?: AbortSignal,
 ): Promise<RegisteredClient> {
+  assertBeforeDeadline(signal, registrationEndpoint);
   const resp = await fetchImpl(registrationEndpoint, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',

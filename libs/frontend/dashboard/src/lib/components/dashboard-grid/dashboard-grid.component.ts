@@ -1,64 +1,49 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import {
-  LucideAngularModule,
-  ArrowLeft,
-  Scale,
-  ChevronRight,
-} from 'lucide-angular';
-import {
-  AppStateManager,
-  WebviewNavigationService,
-} from '@ptah-extension/core';
-import { AnalyticsCardComponent } from '../analytics-card/analytics-card.component';
-import { BuildersCardComponent } from '../builders-card/builders-card.component';
-import { HarnessCardComponent } from '../harness-card/harness-card.component';
+import { AppStateManager } from '@ptah-extension/core';
+import { PlanLimitsPanelComponent } from '../plan-limits/plan-limits-panel.component';
 import { SkillSelectionCardComponent } from '../skill-selection-card/skill-selection-card.component';
+import { UsageDashboardComponent } from '../usage-dashboard/usage-dashboard.component';
+import { DashboardToolbarComponent } from './dashboard-toolbar.component';
+import { PtahPageHeaderComponent } from '@ptah-extension/ui';
 
 /**
  * DashboardGridComponent
  *
- * Top-level dashboard surface. Page chrome (header, "Back" navigation) lives
- * here; content is the session analytics card (cost, tokens, sessions). The
- * Thoth pillar stat tiles now live on the Thoth page (`ThothShellComponent`).
- *
- * `<ptah-skill-selection-card />` sits directly under it and is likewise silent
- * unless this workspace has never been asked which skills it wants. It is
- * SECOND rather than first deliberately: a shortfall in a harness the user
- * already configured outranks a question about one they have not, and only the
- * card above reports anything wrong.
- *
- * `<ptah-harness-card />` sits FIRST and renders nothing at all unless the
- * harness is actually blocked. It is placed above the analytics card because
- * it is the only card here that reports a problem, and it is the reason this
- * grid is now the boot-visible home for harness health — the disclosure used
- * to exist only inside the Marketplace Plugins popover.
+ * Top-level dashboard surface. Page chrome (header, the one toolbar, "Back"
+ * navigation) lives here. Row order: KPI strip, plan limits, daily usage +
+ * cost share, breakdown + top sessions, then skills. The usage
+ * dashboard owns the KPI and chart rows and projects the plan-limits panel
+ * between them, so limits show even while usage loads or fails.
  */
 @Component({
   selector: 'ptah-dashboard-grid',
   standalone: true,
   imports: [
-    LucideAngularModule,
-    HarnessCardComponent,
+    DashboardToolbarComponent,
+    PlanLimitsPanelComponent,
+    UsageDashboardComponent,
     SkillSelectionCardComponent,
-    AnalyticsCardComponent,
-    BuildersCardComponent,
+    PtahPageHeaderComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './dashboard-grid.component.html',
+  // This surface owns its own scrolling. Its root is `min-h-full`, so its
+  // content is designed to exceed the viewport and something must scroll it.
+  // The host is that something: `min-h-full` grows rather than scrolling, so
+  // the scroll container has to be a height-bounded ancestor, not the root div.
+  //
+  // It lives here and not on the shared router-outlet wrapper in
+  // `app-shell.component.html` on purpose. Before TASK_2026_524 batch 1 each
+  // surface carried its own box and only this one added `overflow-y-auto`;
+  // batch 1 collapsed the nine boxes into one and handed that scroll container
+  // to all nine. Keeping it here means a surface gets a scrollbar only if it
+  // asks for one.
+  host: { class: 'block h-full overflow-y-auto' },
 })
 export class DashboardGridComponent {
   private readonly appState = inject(AppStateManager);
-  private readonly navigation = inject(WebviewNavigationService);
-
-  readonly ArrowLeftIcon = ArrowLeft;
-  readonly ScaleIcon = Scale;
-  readonly ChevronRightIcon = ChevronRight;
 
   navigateBack(): void {
     this.appState.setCurrentView('chat');
-  }
-
-  conveneTribunal(): void {
-    void this.navigation.navigateToView('tribunal');
   }
 }

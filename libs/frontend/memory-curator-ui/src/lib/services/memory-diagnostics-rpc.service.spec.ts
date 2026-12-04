@@ -1,6 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService } from '@ptah-extension/core';
-import { MemoryDiagnosticsRpcService } from './memory-diagnostics-rpc.service';
+import type { MemoryDiagnosticsResult } from '@ptah-extension/shared';
+import {
+  MemoryDiagnosticsRpcService,
+  MemoryPausedError,
+} from './memory-diagnostics-rpc.service';
 
 describe('MemoryDiagnosticsRpcService', () => {
   let service: MemoryDiagnosticsRpcService;
@@ -20,6 +24,43 @@ describe('MemoryDiagnosticsRpcService', () => {
     service = TestBed.inject(MemoryDiagnosticsRpcService);
   });
 
+  const baseStorage = {
+    dbBytes: 0,
+    reclaimableBytes: 0,
+    autoVacuumIncremental: true,
+    observations: {
+      pendingRows: 0,
+      pendingBytes: 0,
+      oldestPendingAt: null,
+      stuckEligibleRows: 0,
+      processedRows: 0,
+      processedBytesEstimate: 0,
+      measuredAt: null,
+      quarantineLedgerRows: 0,
+      bootScanFailuresPending: 0,
+      bootScanFailuresGivenUp: 0,
+    },
+    retention: {
+      healthVerdict: 'healthy' as const,
+      enabled: true,
+      processedDays: 14,
+      stuckDays: 30,
+      lastRun: null,
+      lastCompletedAt: null,
+      nextDueAt: null,
+      lastSkippedAt: null,
+      lastSkipReason: null,
+    },
+    memoryLifecycle: {
+      enabled: true,
+      archiveAfterDays: 30,
+      deleteAfterDays: 60,
+      maxPerWorkspace: 25_000,
+      lastNote: null,
+      preview: null,
+    },
+  };
+
   const okResult = <T>(data: T) => ({
     success: true,
     isSuccess: () => true,
@@ -32,11 +73,9 @@ describe('MemoryDiagnosticsRpcService', () => {
   });
 
   it('diagnostics() targets memory:diagnostics with default workspaceRoot null', async () => {
-    const payload = {
+    const payload: MemoryDiagnosticsResult = {
       lastRunAt: null,
       lastRunStats: null,
-      lastDecayAt: null,
-      lastDecayStats: null,
       recentEvents: [],
       dbHealth: {
         memories: 0,
@@ -48,11 +87,21 @@ describe('MemoryDiagnosticsRpcService', () => {
         coherent: true,
         mismatches: [],
       },
+      storage: baseStorage,
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
+        userPromptSubmit: {
+          enabled: true,
+          cueList: [],
+          minPromptLength: 20,
+        },
+        postToolUse: { enabled: true },
+        turnComplete: { enabled: true },
+        episode: { enabled: true },
+        sessionEnd: { enabled: true },
+        maxCuratesPerHour: 20,
       },
     };
     rpcCall.mockResolvedValue(okResult(payload));
@@ -68,31 +117,38 @@ describe('MemoryDiagnosticsRpcService', () => {
   });
 
   it('diagnostics() forwards workspaceRoot + eventLimit', async () => {
-    rpcCall.mockResolvedValue(
-      okResult({
-        lastRunAt: null,
-        lastRunStats: null,
-        lastDecayAt: null,
-        lastDecayStats: null,
-        recentEvents: [],
-        dbHealth: {
-          memories: 0,
-          memory_chunks: 0,
-          memory_chunks_vec: 0,
-          memory_chunks_fts: 0,
-          code_symbols: 0,
-          code_symbols_vec: 0,
-          coherent: true,
-          mismatches: [],
+    const payload: MemoryDiagnosticsResult = {
+      lastRunAt: null,
+      lastRunStats: null,
+      recentEvents: [],
+      dbHealth: {
+        memories: 0,
+        memory_chunks: 0,
+        memory_chunks_vec: 0,
+        memory_chunks_fts: 0,
+        code_symbols: 0,
+        code_symbols_vec: 0,
+        coherent: true,
+        mismatches: [],
+      },
+      storage: baseStorage,
+      triggers: {
+        idleMs: 0,
+        turnThreshold: 0,
+        bootScan: true,
+        userPromptSubmit: {
+          enabled: true,
+          cueList: [],
+          minPromptLength: 20,
         },
-        triggers: {
-          preCompact: true,
-          idleMs: 0,
-          turnThreshold: 0,
-          bootScan: true,
-        },
-      }),
-    );
+        postToolUse: { enabled: true },
+        turnComplete: { enabled: true },
+        episode: { enabled: true },
+        sessionEnd: { enabled: true },
+        maxCuratesPerHour: 20,
+      },
+    };
+    rpcCall.mockResolvedValue(okResult(payload));
 
     await service.diagnostics('/ws', 25);
 
@@ -125,10 +181,42 @@ describe('MemoryDiagnosticsRpcService', () => {
     expect(result).toEqual(payload);
   });
 
+  it('runNow() throws MemoryPausedError on a PAUSED refusal and a plain Error otherwise', async () => {
+    rpcCall.mockResolvedValueOnce({
+      ...errResult('Memory is paused'),
+      errorCode: 'PAUSED',
+    });
+    const paused = service.runNow({ sessionId: 's', workspaceRoot: '/ws' });
+    await expect(paused).rejects.toBeInstanceOf(MemoryPausedError);
+    await expect(paused).rejects.toThrow('Memory is paused');
+
+    rpcCall.mockResolvedValueOnce(errResult('boom'));
+    const failed = service.runNow({ sessionId: 's', workspaceRoot: '/ws' });
+    await expect(failed).rejects.not.toBeInstanceOf(MemoryPausedError);
+    await expect(failed).rejects.toThrow('boom');
+  });
+
+  it('setTriggers() forwards the master switch alone as { triggers: {}, enabled }', async () => {
+    rpcCall.mockResolvedValue(
+      okResult({
+        triggers: { idleMs: 600000, turnThreshold: 20, bootScan: true },
+        enabled: false,
+      }),
+    );
+
+    const result = await service.setTriggers({ triggers: {}, enabled: false });
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'memory:setTriggers',
+      { triggers: {}, enabled: false },
+      expect.any(Object),
+    );
+    expect(result.enabled).toBe(false);
+  });
+
   it('setTriggers() forwards partial triggers DTO', async () => {
     const payload = {
       triggers: {
-        preCompact: false,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
@@ -137,12 +225,12 @@ describe('MemoryDiagnosticsRpcService', () => {
     rpcCall.mockResolvedValue(okResult(payload));
 
     const result = await service.setTriggers({
-      triggers: { preCompact: false },
+      triggers: { idleMs: 0 },
     });
 
     expect(rpcCall).toHaveBeenCalledWith(
       'memory:setTriggers',
-      { triggers: { preCompact: false } },
+      { triggers: { idleMs: 0 } },
       expect.any(Object),
     );
     expect(result).toEqual(payload);
@@ -151,7 +239,6 @@ describe('MemoryDiagnosticsRpcService', () => {
   it('getTriggers() calls memory:getTriggers with empty params', async () => {
     const payload = {
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
@@ -181,7 +268,7 @@ describe('MemoryDiagnosticsRpcService', () => {
         },
       ],
       totalCount: 1,
-      isStatic: true,
+      source: 'live',
     };
     rpcCall.mockResolvedValue(okResult(payload));
 
@@ -197,7 +284,7 @@ describe('MemoryDiagnosticsRpcService', () => {
 
   it('listModels() omits providerId when not supplied', async () => {
     rpcCall.mockResolvedValue(
-      okResult({ models: [], totalCount: 0, isStatic: false }),
+      okResult({ models: [], totalCount: 0, source: 'live' }),
     );
 
     await service.listModels();
@@ -212,7 +299,6 @@ describe('MemoryDiagnosticsRpcService', () => {
   it('setTriggers() forwards curatorProvider + curatorModel PATCH', async () => {
     const payload = {
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,

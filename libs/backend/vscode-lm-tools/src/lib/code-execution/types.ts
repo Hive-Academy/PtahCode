@@ -2,7 +2,7 @@
  * Code Execution API Type Definitions
  *
  * Provides type-safe interfaces for the Ptah Code Execution MCP server.
- * Supports 21 namespaces exposing VS Code extension capabilities to Claude CLI.
+ * Supports 22 namespaces exposing VS Code extension capabilities to Claude CLI.
  */
 
 import type {
@@ -10,20 +10,48 @@ import type {
   SpawnAgentResult,
   AgentProcessInfo,
   AgentOutput,
+  AgentMessageOutcome,
   CliDetectionResult,
+  PhaseKind,
 } from '@ptah-extension/shared';
+import type {
+  AgentReportDelivery,
+  AgentReportInput,
+  LaneLimitLookupOptions,
+  LaneLimitResult,
+  AgentWaitMode,
+  AgentWaitResult,
+  SpawnAdmission,
+  AgentMessageAckRequestState,
+  AgentMessageAckResult,
+} from '@ptah-extension/cli-agent-runtime';
+import type {
+  Approximation,
+  DiagnosticsCoverageFields,
+  LanguageCoverage,
+  NotCheckedFiles,
+  UnsupportedLanguageAnswer,
+} from '@ptah-extension/platform-core';
 import type {
   WorkspaceInfo,
   ProjectInfo,
   WorkspaceStructureAnalysis,
   StructuralSummaryResult,
+  GraphBuildState,
+  GraphCoverage,
 } from '@ptah-extension/workspace-intelligence';
 import type { HarnessNamespace } from './namespace-builders/harness-namespace.builder';
+import type { DashboardNamespace } from './namespace-builders/dashboard-namespace.builder';
+import type { SurfaceNamespace } from './namespace-builders/surface-namespace.builder';
+import type { SessionNamespace } from './namespace-builders/session-namespace.builder';
 import type { SkillNamespace } from './namespace-builders/skill-namespace.builder';
 import type { MemoryNamespace } from './namespace-builders/memory-namespace.builder';
 import type { CorpusNamespace } from './namespace-builders/corpus-namespace.builder';
 import type { CodeNamespace } from './namespace-builders/code-namespace.builder';
 import type { TasksNamespace } from './namespace-builders/tasks-namespace.builder';
+import type { CronNamespace } from './namespace-builders/cron-namespace.builder';
+import type { SessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
+import type { RouteNamespace } from './namespace-builders/route-namespace.builder';
 import type {
   WebSearchFailureReason,
   WebSearchProviderType,
@@ -31,7 +59,7 @@ import type {
 
 /**
  * Complete Ptah API surface exposed to executed TypeScript code
- * Provides 21 namespaces for comprehensive workspace intelligence
+ * Provides 22 namespaces for comprehensive workspace intelligence
  */
 export interface PtahAPI {
   workspace: WorkspaceNamespace;
@@ -45,6 +73,12 @@ export interface PtahAPI {
   ide: IDENamespace;
   orchestration: OrchestrationNamespace;
   agent: AgentNamespace;
+  /**
+   * Staffing decision for one engineering request (TASK_2026_646).
+   * NON-optional: an unregistered route service throws at call time rather
+   * than omitting the namespace.
+   */
+  route: RouteNamespace;
   git: GitNamespace;
   json: JsonNamespace;
   browser: BrowserNamespace;
@@ -57,6 +91,19 @@ export interface PtahAPI {
    * by hand — which is the failure mode this namespace exists to remove.
    */
   tasks: TasksNamespace;
+  /**
+   * Scheduled jobs (issue #1400). NON-optional: on a host without the
+   * scheduler every method returns a `refused` result that names the reason,
+   * so there is no host on which the namespace is missing.
+   */
+  cron: CronNamespace;
+  /**
+   * Per-user session organization (TASK_2026_580). NON-optional: without a
+   * recorder (VS Code) every method returns `organization-unavailable`, so
+   * there is no host on which the namespace is missing. Named
+   * `sessionOrganization` because TASK_2026_584 owns `session`.
+   */
+  sessionOrganization: SessionOrganizationNamespace;
   webSearch?: {
     search(
       query: string,
@@ -93,6 +140,25 @@ export interface PtahAPI {
     }>;
   };
   harness?: HarnessNamespace;
+  /**
+   * Declarative dashboard specs (TASK_2026_493_9f58). NON-optional: its one
+   * tool always returns a meaningful plain-text rendering, so it is useful on
+   * a host with no dashboard page (the CLI, VS Code) and there is no host on
+   * which it has to degrade. Its only collaborator is a broadcast callback.
+   */
+  dashboard: DashboardNamespace;
+  /**
+   * Declarative surface contract v2 (TASK_2026_538). NON-optional for the same
+   * reason as `dashboard`: without a surface state service it still validates
+   * and reports `unavailable`, and an anonymous caller gets plain text.
+   */
+  surface: SurfaceNamespace;
+  /**
+   * Child chat sessions of the calling session (TASK_2026_584). NON-optional:
+   * on a host without a session spawner every operation throws a NAMED error
+   * at call time, and `takeHeldCompletions` returns nothing.
+   */
+  session: SessionNamespace;
   memory?: MemoryNamespace;
   corpus?: CorpusNamespace;
   code?: CodeNamespace;
@@ -182,7 +248,32 @@ export interface DiagnosticsPayload {
   status: 'available' | 'unavailable';
   source: string;
   reason?: string;
+  /**
+   * What the answer covered (TASK_2026_559 Batch 25b), on both arms: the
+   * provider's own coverage, or, when the provider reports none (the VS Code
+   * provider reads whatever the installed language extensions publish),
+   * `checks: 'provider-defined'` with every count unknown. The formatter
+   * prints a bare "No issues found" only when this passes the clean-answer
+   * rule and the check is a type check.
+   */
+  coverage: LanguageCoverage;
+  /** The files the answer did not check, and why; absent when none. */
+  notChecked?: readonly NotCheckedFiles[];
+  /**
+   * The provider's opt-in `go vet` run, its unplaced findings count and its
+   * truncation flag (Batch 37b), forwarded as given on both arms. The
+   * formatter names each as a limitation; none of them is ever a clean answer.
+   */
+  goVet?: DiagnosticsCoverageFields['goVet'];
+  unmappedFindings?: number;
+  diagnosticsTruncated?: boolean;
   diagnostics: DiagnosticInfo[];
+  /**
+   * The `files` scope of the call as absolute paths, relative entries resolved
+   * against the session root the provider was given. Absent for an unscoped
+   * call. The formatter lists diagnostics in these files first and in full.
+   */
+  requestedFiles?: string[];
 }
 
 /**
@@ -226,18 +317,58 @@ export interface FilesNamespace {
   ) => Promise<Array<{ name: string; type: 'file' | 'directory' }>>;
 }
 
+export interface ResumeLaneRecord {
+  readonly cli: NonNullable<SpawnAgentRequest['cli']>;
+  readonly ptahCliId?: string;
+  readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
+}
+
 /**
  * Agent orchestration namespace
- * Enables spawning, monitoring, and steering CLI agents as background workers.
+ * Enables spawning, monitoring, and messaging CLI agents as background workers.
  * Supports fire-and-check async delegation pattern.
  */
 export interface AgentNamespace {
+  /** Resolve a transport caller ID to the parent ID stored on spawned lanes. */
+  resolveCallerParentId?: (rawCallerId: string) => string;
+
   /**
    * Spawn a CLI agent with a task
    * @param request - Spawn configuration (task, cli, timeout, files, taskFolder)
+   * @param force - Skip memory gate condition (the fixed concurrent cap still applies)
    * @returns Spawn result with agentId
    */
-  spawn: (request: SpawnAgentRequest) => Promise<SpawnAgentResult>;
+  spawn: (
+    request: SpawnAgentRequest,
+    force?: boolean,
+  ) => Promise<SpawnAgentResult>;
+  /** Check a configured provider selector against the registry used for spawn. */
+  hasConfiguredSpawnLane?: (ptahCliId: string, signal: AbortSignal) => Promise<boolean | undefined>;
+  /** Preview the effective limit model under the same trusted context as execution. */
+  spawnLimitModel?: (request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'>) => string | undefined;
+  beginSpawn: (request: SpawnAgentRequest) => SpawnAdmission;
+  executeSpawn: (
+    ticket: SpawnAdmission,
+    request: SpawnAgentRequest,
+    force?: boolean,
+  ) => Promise<SpawnAgentResult>;
+  markSpawnReplied: (ticket: SpawnAdmission) => boolean;
+  failSpawn: (ticket: SpawnAdmission, error: unknown) => void;
+
+  resumeRecord?: (cliSessionId: string) => Promise<ResumeLaneRecord | null>;
+
+  /**
+   * Optional plan-limit enrichment for agent tool transports.
+   *
+   * `options` lets a caller bound the lookup inside its own RPC deadline
+   * (TASK_2026_704): without it a cold Codex or Antigravity lane holds the
+   * lookup for the lookup service's own 12 s slow-lane budget, which outlives
+   * every webview caller. Callers that pass nothing keep that budget.
+   */
+  limits?: (
+    rows: readonly CliDetectionResult[],
+    options?: LaneLimitLookupOptions,
+  ) => Promise<readonly LaneLimitResult<CliDetectionResult>[] | undefined>;
 
   /**
    * Get status of a specific agent or all agents
@@ -249,17 +380,95 @@ export interface AgentNamespace {
   /**
    * Read agent output (stdout + stderr)
    * @param agentId - Agent ID
-   * @param tail - Optional: only return last N lines
+   * @param tail - Optional: lines per stream (default 200, the last ones)
+   * @param offset - Optional: 0-based first line of a forward window
    * @returns Agent output
    */
-  read: (agentId: string, tail?: number) => Promise<AgentOutput>;
+  read: (
+    agentId: string,
+    tail?: number,
+    offset?: number,
+  ) => Promise<AgentOutput>;
 
   /**
-   * Send steering instruction to agent stdin
+   * Send a message to a running agent.
+   *
+   * The delivery mechanism is chosen from the agent's own declared capability
+   * — never from its CLI name — and the mechanism that was used is REPORTED
+   * back in {@link AgentMessageOutcome.mode}. `unsupported` means nothing was
+   * delivered; `interrupt-resume` means the agent's in-flight turn was aborted
+   * and its partial work discarded. Neither is a plain success, so neither may
+   * be collapsed into `void`.
+   *
+   * The sender is taken from the MCP request context, never from arguments.
+   * An `idempotencyKey` makes a repeat of the same call return the first
+   * message (`deduplicated: true`); it needs a session identity.
+   *
    * @param agentId - Agent ID
-   * @param instruction - Text to send to stdin
+   * @param message - Text to deliver to the agent
    */
-  steer: (agentId: string, instruction: string) => Promise<void>;
+  message: (
+    agentId: string,
+    message: string,
+    delivery?: 'queue' | 'now' | 'steer',
+    allowPartialTurnLoss?: boolean,
+    idempotencyKey?: string,
+  ) => Promise<AgentMessageOutcome>;
+  /** Alias-aware: a message sent to an agent is found under its resumed id too. */
+  messageStatus: (
+    agentId: string,
+    messageId: string,
+  ) => Promise<
+    | import('@ptah-extension/shared').AgentDeliveryReceipt
+    | {
+        status: 'pending' | 'delivered' | 'failed' | 'unknown';
+        reason?: string;
+      }
+  >;
+  /**
+   * Retry or cancel a message the caller sent. A retry of a message that may
+   * already have run needs `confirmDuplicateRisk`.
+   */
+  control: (
+    agentId: string,
+    messageId: string,
+    action: 'retry' | 'cancel',
+    confirmDuplicateRisk?: boolean,
+  ) => Promise<
+    AgentMessageOutcome | import('@ptah-extension/shared').AgentDeliveryReceipt
+  >;
+  /**
+   * Acknowledge a message delivered to the calling lane. The lane is the one
+   * the MCP credential is bound to; without such a binding the result is
+   * `unattributed-caller`.
+   */
+  ack: (
+    messageId: string,
+    state: AgentMessageAckRequestState,
+    note?: string,
+  ) => Promise<
+    | AgentMessageAckResult
+    | {
+        readonly ok: false;
+        readonly messageId: string;
+        readonly code: 'unattributed-caller';
+      }
+  >;
+
+  /**
+   * Deliver a report to the session that started the reporter.
+   *
+   * The reporter is either a spawned agent (`agentId`, the `/agent/{id}` URL
+   * segment) or a child chat session started with `ptah_session_start`
+   * (`childSessionId`, the `/session/{id}` URL segment, TASK_2026_584). Both
+   * are supplied by the MCP transport, never by the calling model — a
+   * sender-supplied id would be forgeable by any same-user process.
+   *
+   * Returns `delivered: false` with a machine-readable `reason` whenever the
+   * report did not reach a session. It never reports a delivery it did not
+   * make.
+   */
+  report: (input: AgentReportInput) => Promise<AgentReportDelivery>;
 
   /**
    * Stop a running agent
@@ -275,15 +484,40 @@ export interface AgentNamespace {
   list: () => Promise<CliDetectionResult[]>;
 
   /**
-   * Wait for an agent to complete (polling)
+   * List the agent role names defined for the current workspace. Each name is
+   * a valid `role` for {@link AgentNamespace.spawn}.
+   * @returns Role names, or an empty array when no role source is wired
+   */
+  listRoles: () => Promise<string[]>;
+
+  /**
+   * Wait for one agent to end. Event-driven (`waitForAgents`), never polled.
    * @param agentId - Agent ID
-   * @param options - Poll interval (default: 2000ms), timeout (default: no timeout)
-   * @returns Final agent status
+   * @param options - timeout in ms (default and maximum: 900000, 15 minutes)
+   * @returns The agent's terminal status
+   * @throws When the agent is unknown or belongs to another workspace, when
+   *   it is still running at the timeout, or when the caller is cancelled:
+   *   `waitFor cancelled for agent <id>: the caller stopped waiting. The agent keeps running.`
    */
   waitFor: (
     agentId: string,
-    options?: { pollInterval?: number; timeout?: number },
+    options?: { timeout?: number },
   ) => Promise<AgentProcessInfo>;
+
+  /**
+   * Block until the given lanes end (`all`) or the first one does (`any`),
+   * or until `timeoutMs` (clamped to 0..900000) passes. A timeout is a
+   * partial result (`timedOut: true`), never an error; unknown ids and ids
+   * from another workspace are reported per id. Backs the execute_code `ptah.agent.waitForAgents` method.
+   * An aborted `signal` ends the wait early with `cancelled: true`; the
+   * lanes themselves keep running.
+   */
+  waitForAgents: (
+    agentIds: readonly string[],
+    mode: AgentWaitMode,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ) => Promise<AgentWaitResult>;
 }
 
 /**
@@ -727,11 +961,36 @@ export interface DependenciesNamespace {
    * Build an import-based dependency graph for the given files
    * @param filePaths - Absolute paths of files to include
    * @param workspaceRoot - Workspace root for relative path resolution
+   * @param discoveredFiles - Files found before `filePaths` was capped, so
+   *   {@link getGraphCoverage} can report the graph as incomplete; defaults
+   *   to `filePaths.length`
+   * @param options - `yieldToForeground` for a build nobody awaits: it waits
+   *   on the background-work governor before each chunk. Leave it unset when
+   *   awaiting the build inside a turn, or the turn waits for itself.
+   *   `generation` from {@link reserveGraphBuild}: the build runs under that
+   *   reservation instead of taking a new generation when it starts.
    * @returns The built dependency graph summary
    */
   buildGraph: (
     filePaths: string[],
     workspaceRoot: string,
+    discoveredFiles?: number,
+    options?: {
+      yieldToForeground?: boolean;
+      generation?: number;
+      /**
+       * Set when discovery stopped at this many files
+       * ({@link GraphSourceDiscovery.truncated}): the coverage census is
+       * `truncated`.
+       */
+      censusLimit?: number;
+      /**
+       * Set when discovery could not read part of the tree
+       * ({@link GraphSourceDiscovery.unreadable}): the coverage census is
+       * `unknown`, never clean.
+       */
+      censusUnknown?: boolean;
+    },
   ) => Promise<{
     nodeCount: number;
     edgeCount: number;
@@ -741,30 +1000,83 @@ export interface DependenciesNamespace {
   }>;
 
   /**
+   * Discover the source files a graph of `workspaceRoot` is built from: every
+   * file with an extension a language is recognised by (graph-capable or
+   * not, so the census counts what the graph cannot analyse), with the
+   * default workspace excludes and the vendor trees (`.venv`, `vendor`,
+   * `obj`, `bin`, ...) excluded inside the bounded walk.
+   * @param limit - Census limit (integer 1-50,000, default 50,000). One more
+   *   file than this is asked for; when it exists, discovery is `truncated`.
+   * @returns Absolute paths, at most `limit` of them.
+   */
+  discoverSourceFiles: (
+    workspaceRoot: string,
+    limit?: number,
+  ) => Promise<GraphSourceDiscovery>;
+
+  /**
+   * The `unsupported-language` answer for a file the dependency graph cannot
+   * hold (its language draws no graph edges on this host, or it is not
+   * source), or `undefined` when the graph can hold it. Decided by the
+   * extension alone.
+   */
+  unsupportedGraphLanguage: (
+    filePath: string,
+  ) => UnsupportedLanguageAnswer | undefined;
+
+  /**
+   * Reserve a build generation for `workspaceRoot` before discovering its
+   * files; pass it to {@link buildGraph} as `options.generation`. A later
+   * build or reservation of the root, or its eviction, supersedes it: a
+   * superseded build is never published.
+   */
+  reserveGraphBuild: (workspaceRoot: string) => number;
+
+  /**
+   * The root's current build generation (`undefined` when none, or after an
+   * eviction) and whether a build of it is running.
+   */
+  getGraphBuildState: (workspaceRoot: string) => GraphBuildState;
+
+  /**
    * Get dependencies of a file (what it imports)
    * @param filePath - Absolute file path
    * @param depth - Max traversal depth (1-3, default: 1)
-   * @returns Array of dependent file paths
+   * @returns Array of dependency file paths; `[]` only when the lookup ran
+   *   and found none
+   * @throws Error when no workspace is open for a relative path, or when the
+   *   dependency graph cannot answer
    */
   getDependencies: (filePath: string, depth?: number) => Promise<string[]>;
 
   /**
    * Get reverse dependencies (what files import this file)
    * @param filePath - Absolute file path
-   * @returns Array of file paths that import this file
+   * @returns Array of file paths that import this file; `[]` only when the
+   *   lookup ran and found none
+   * @throws Error when no workspace is open for a relative path, or when the
+   *   dependency graph cannot answer
    */
   getDependents: (filePath: string) => Promise<string[]>;
 
   /**
-   * Get exported symbols per file from the dependency graph
+   * Get exported symbols per file from the dependency graph.
+   *
+   * Without `query`: every entry, unpaged, as before. With `query`: one page
+   * of the entries under `pathPrefix`, ordered by path (see
+   * {@link SymbolIndexQuery}). An invalid `query` throws a `RangeError`.
    * @param workspaceRoot - Optional workspace root to scope the index to a
    *   single workspace's graph; omit to use the sole graph (or a merged union
-   *   when several workspaces are open).
-   * @returns Map entries of [filePath, exportedSymbolNames[]]
+   *   when several workspaces are open). A relative `pathPrefix` resolves
+   *   against it, else against the session's workspace root.
    */
-  getSymbolIndex: (
-    workspaceRoot?: string,
-  ) => Promise<Array<{ file: string; symbols: string[] }>>;
+  getSymbolIndex: {
+    (workspaceRoot?: string): Promise<SymbolIndexEntry[]>;
+    (
+      workspaceRoot: string | undefined,
+      query: SymbolIndexQuery,
+    ): Promise<SymbolIndexPage>;
+  };
 
   /**
    * Check if the dependency graph has been built
@@ -773,6 +1085,96 @@ export interface DependenciesNamespace {
    * @returns true if buildGraph() has been called
    */
   isBuilt: (workspaceRoot?: string) => Promise<boolean>;
+
+  /**
+   * How many files the graph was built from, against how many were
+   * discovered (`graphedFiles < discoveredFiles` means a cap dropped files),
+   * and its language `coverage`.
+   * @param workspaceRoot - That workspace's graph; omit for every graph
+   *   combined (the scope of the merged symbol index).
+   * @returns No file counts and an unknown `coverage` (census `unknown`,
+   *   never clean) when no graph is built
+   */
+  getGraphCoverage: (workspaceRoot?: string) => Promise<GraphQueryCoverage>;
+
+  /**
+   * Coverage of the graph that answers {@link getDependencies} and
+   * {@link getDependents} for `filePath` (resolved and routed the same way),
+   * and the graph's own spelling of the file when it holds it.
+   * @returns No file counts and an unknown `coverage` when no graph answers
+   *   that file
+   */
+  getGraphCoverageForFile: (filePath: string) => Promise<GraphFileCoverage>;
+}
+
+/** What {@link DependenciesNamespace.discoverSourceFiles} found. */
+export interface GraphSourceDiscovery {
+  /** Absolute paths of the discovered files, at most `limit`. */
+  files: string[];
+  /** More than `limit` files exist: the ones past it were never seen. */
+  truncated: boolean;
+  /** The census limit the discovery ran with. */
+  limit: number;
+  /**
+   * Paths discovery could not read (directories, links), by error code;
+   * absent when everything was read. `files` then holds only what was found,
+   * so the census is unknown.
+   */
+  unreadable?: { paths: number; byCode: Record<string, number> };
+}
+
+/** Coverage of the graph a dependency query is answered by. */
+export interface GraphQueryCoverage extends Partial<GraphCoverage> {
+  /** Language coverage of that graph; census `unknown` when none answers. */
+  coverage: LanguageCoverage;
+}
+
+/** {@link GraphQueryCoverage} for one queried file. */
+export interface GraphFileCoverage extends GraphQueryCoverage {
+  /**
+   * The graph's own spelling of the file (its node key), when the answering
+   * graph holds it; absent when the file is not in that graph.
+   */
+  nodePath?: string;
+}
+
+/** One file of the symbol index and the names it exports. */
+export interface SymbolIndexEntry {
+  file: string;
+  symbols: string[];
+  /**
+   * Export forms found in the file that could not be read (`line N:
+   * <source>`, e.g. `exports[key] = v`): `symbols` may be incomplete (it can
+   * be empty). The graph's coverage counts the file `failed`
+   * (`unsupported-syntax`). Absent when every export was read.
+   */
+  unextractedExports?: string[];
+}
+
+/** Paging and filtering of {@link DependenciesNamespace.getSymbolIndex}. */
+export interface SymbolIndexQuery {
+  /**
+   * Keep only files whose absolute path starts with this prefix: absolute, or
+   * relative to the workspace root. `\` and `/` are equivalent; Windows paths
+   * compare case-insensitively. `..` segments are rejected.
+   */
+  pathPrefix?: string;
+  /** Maximum entries in the page (integer, 1-1000, default 30). */
+  limit?: number;
+  /** Entries to skip, after the prefix filter (integer ≥ 0, default 0). */
+  offset?: number;
+}
+
+/** A page of the symbol index, ordered by path. */
+export interface SymbolIndexPage {
+  files: SymbolIndexEntry[];
+  /** Entries in `files`. */
+  count: number;
+  /** Entries matching `pathPrefix`, across all pages. */
+  total: number;
+  offset: number;
+  /** Offset of the next page; absent on the last page. */
+  nextOffset?: number;
 }
 
 /**
@@ -922,28 +1324,32 @@ export interface AstNamespace {
   /**
    * Query functions from a file
    * @param filePath - Absolute or relative file path
-   * @returns Array of function definitions
+   * @returns Parse status and coverage, then the function definitions
    */
-  queryFunctions: (filePath: string) => Promise<AstFunctionInfo[]>;
+  queryFunctions: (filePath: string) => Promise<AstFunctionsResult>;
 
   /**
    * Query classes from a file
    * @param filePath - Absolute or relative file path
-   * @returns Array of class definitions
+   * @returns Parse status and coverage, then the class definitions
    */
-  queryClasses: (filePath: string) => Promise<AstClassInfo[]>;
+  queryClasses: (filePath: string) => Promise<AstClassesResult>;
 
   /**
    * Query imports from a file
    * @param filePath - Absolute or relative file path
-   * @returns Array of import statements
+   * @returns Parse status and coverage, then the import statements
    */
-  queryImports: (filePath: string) => Promise<AstImportInfo[]>;
+  queryImports: (filePath: string) => Promise<AstImportsResult>;
 
   /**
    * Query exports from a file
    * @param filePath - Absolute or relative file path
    * @returns Array of export statements
+   * @throws When the file has export forms the extractor could not read
+   *   (the array would be incomplete): the message carries the coverage
+   *   (`unsupported-syntax`) and those forms; `analyze` returns the known
+   *   exports with the disclosure.
    */
   queryExports: (filePath: string) => Promise<AstExportInfo[]>;
 
@@ -955,9 +1361,53 @@ export interface AstNamespace {
 }
 
 /**
+ * Parse honesty every `ptah.ast` operation that parses a file reports first
+ * (`analyze` since Batch 24a; `parse`, `queryFunctions`, `queryClasses` and
+ * `queryImports` since Batch 24c), so a recovered parse never reads as a
+ * complete answer.
+ */
+export interface AstParseHonesty {
+  /** Recovery is a partial answer; unknown means parser metadata was absent. */
+  parseStatus: 'ok' | 'recovered' | 'unknown';
+  /** Bounded ERROR/MISSING tally; null when the original parse was not observed. */
+  errorNodeCount: number | null;
+  errorNodeCountCapped: boolean;
+  /** Serialized ahead of paths and lists so result budgets retain coverage. */
+  coverage: LanguageCoverage;
+}
+
+/** `ptah.ast.queryFunctions` result: parse honesty, then the functions. */
+export interface AstFunctionsResult extends AstParseHonesty {
+  file: string;
+  language: string;
+  functions: AstFunctionInfo[];
+}
+
+/** `ptah.ast.queryClasses` result: parse honesty, then the classes. */
+export interface AstClassesResult extends AstParseHonesty {
+  file: string;
+  language: string;
+  classes: AstClassInfo[];
+}
+
+/** `ptah.ast.queryImports` result: parse honesty, then the imports. */
+export interface AstImportsResult extends AstParseHonesty {
+  file: string;
+  language: string;
+  imports: AstImportInfo[];
+}
+
+/**
  * Complete code insights from AST analysis
  */
-export interface AstCodeInsights {
+export interface AstCodeInsights extends AstParseHonesty {
+  /**
+   * Export forms seen but not represented in `exports` (`line N: <source>`).
+   * Present only when non-empty; coverage then counts the file as failed with
+   * reason `unsupported-syntax`, so the answer is never clean.
+   */
+  unextractedExports?: string[];
+
   /** File that was analyzed */
   file: string;
 
@@ -995,6 +1445,12 @@ export interface AstFunctionInfo {
 
   /** Whether function is async */
   isAsync?: boolean;
+
+  /**
+   * Space-separated member modifiers of a TS/JS class method in source order
+   * (`private static`, `get`); only on `AstClassInfo.methods`, omitted when none.
+   */
+  modifiers?: string;
 }
 
 /**
@@ -1035,11 +1491,27 @@ export interface AstImportInfo {
  * Export information extracted from AST
  */
 export interface AstExportInfo {
-  /** Exported symbol name */
+  /**
+   * Exported name: a named default declaration keeps its name, any other
+   * default export is `default`, `export { a as b }` is `b`, `export *` is `*`.
+   */
   name: string;
 
-  /** Type of export (function, class, variable, type, interface, unknown) */
-  kind: 'function' | 'class' | 'variable' | 'type' | 'interface' | 'unknown';
+  /**
+   * Type of export. `unknown`: a binding exported without its declaration
+   * (`export { a }`, `export default a`); `namespace`: a TS namespace or
+   * `export * as ns`; `wildcard`: a plain `export *` (names live in `source`).
+   */
+  kind:
+    | 'function'
+    | 'class'
+    | 'variable'
+    | 'type'
+    | 'interface'
+    | 'enum'
+    | 'namespace'
+    | 'wildcard'
+    | 'unknown';
 
   /** Whether this is a default export */
   isDefault?: boolean;
@@ -1049,12 +1521,15 @@ export interface AstExportInfo {
 
   /** Source module if re-export */
   source?: string;
+
+  /** Local (or source-module) name when it differs from `name` */
+  localName?: string;
 }
 
 /**
  * Result of parsing a file to AST
  */
-export interface AstParseResult {
+export interface AstParseResult extends AstParseHonesty {
   /** File that was parsed */
   file: string;
 
@@ -1137,6 +1612,24 @@ export interface LSPNamespace {
     line: number,
     col: number,
   ) => Promise<Location[]>;
+
+  /**
+   * Definition lookup with how it was answered. Prefer this over
+   * `getDefinition`: an empty `locations` means "none found" only when
+   * `mechanism` is not `'none'` and nothing in the report qualifies it.
+   */
+  getDefinitionReport: (
+    file: string,
+    line: number,
+    col: number,
+  ) => Promise<LspLocationReport>;
+
+  /** Reference lookup with how it was answered (see `getDefinitionReport`). */
+  getReferencesReport: (
+    file: string,
+    line: number,
+    col: number,
+  ) => Promise<LspLocationReport>;
 
   /**
    * Get hover information for symbol at position (types, documentation)
@@ -1298,6 +1791,46 @@ export interface TestingNamespace {
    * @returns Coverage info or null if not available
    */
   getCoverage: (file: string) => Promise<CoverageInfo | null>;
+}
+
+/**
+ * How a definition or reference lookup was answered.
+ * - `provider-defined`: the host's own providers (VS Code language services);
+ *   the host did not describe its mechanism further.
+ * - `symbol-index`: the workspace code-symbol index.
+ * - `declaration-scan`: an index-free tree-sitter declaration scan, following
+ *   the file's imports.
+ * - `graph-scoped-scan`: a word scan narrowed to files the dependency graph
+ *   links to the declaration.
+ * - `text-scan`: a bounded word scan of workspace files.
+ * - `none`: no lookup mechanism exists on this host; nothing was searched.
+ */
+export type LspMechanism =
+  | 'provider-defined'
+  | 'symbol-index'
+  | 'declaration-scan'
+  | 'graph-scoped-scan'
+  | 'text-scan'
+  | 'none';
+
+/**
+ * A definition or reference answer that says how it was produced, so an empty
+ * list is never mistaken for "the symbol has none".
+ */
+export interface LspLocationReport {
+  locations: Location[];
+  mechanism: LspMechanism;
+  /** Registry language of the queried file, or `null` when none claims it. */
+  language: string | null;
+  /**
+   * Whether `mechanism` supports `language`; `null` when the host did not
+   * say (`provider-defined`).
+   */
+  languageSupported: boolean | null;
+  /** Approximations the answer rests on (e.g. `text-scan`). */
+  approximations: readonly Approximation[];
+  /** A scan or result cap was hit; more locations may exist. */
+  truncated?: boolean;
 }
 
 /**
@@ -1511,21 +2044,14 @@ export interface CoverageInfo {
  * Represents the current stage of an orchestration workflow
  */
 export type OrchestrationPhase =
-  | 'planning'
-  | 'design'
-  | 'implementation'
-  | 'qa'
-  | 'complete';
+  'planning' | 'design' | 'implementation' | 'qa' | 'complete';
 
 /**
  * Checkpoint type for orchestration workflow
  * Identifies the type of user approval checkpoint
  */
 export type CheckpointType =
-  | 'requirements'
-  | 'architecture'
-  | 'batch-complete'
-  | null;
+  'requirements' | 'architecture' | 'batch-complete' | null;
 
 /**
  * Checkpoint status for orchestration workflow
@@ -1581,9 +2107,7 @@ export interface OrchestrationState {
  * Determines what the orchestrator should do next
  */
 export type OrchestrationActionType =
-  | 'invoke-agent'
-  | 'present-checkpoint'
-  | 'complete';
+  'invoke-agent' | 'invoke-phase' | 'present-checkpoint' | 'complete';
 
 /**
  * Next action recommendation for orchestration workflow
@@ -1596,7 +2120,10 @@ export interface OrchestrationNextAction {
   /** Agent to invoke (when action is 'invoke-agent') */
   agent?: string;
 
-  /** Context to pass to the agent */
+  /** Phase to invoke (when action is 'invoke-phase') */
+  phaseKind?: PhaseKind;
+
+  /** Context to pass to the agent or phase */
   context?: Record<string, unknown>;
 
   /** Required inputs that must be available before proceeding */
@@ -1630,7 +2157,8 @@ export interface OrchestrationNamespace {
   ) => Promise<void>;
 
   /**
-   * Analyze current state and recommend the next action
+   * Analyze current state and recommend the next action. `invoke-phase` names a
+   * phase kind; `invoke-agent` names an available agent.
    * @param taskId - Task identifier
    * @returns Recommended next action for the orchestrator
    */

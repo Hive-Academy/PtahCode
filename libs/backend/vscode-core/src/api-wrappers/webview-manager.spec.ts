@@ -19,6 +19,12 @@ import { WebviewManager, type WebviewPanelConfig } from './webview-manager';
 // Module-level vscode mock
 // -------------------------------------------------------------------------
 jest.mock('vscode', () => ({
+  EventEmitter: jest.fn().mockImplementation(() => ({
+    event: jest.fn(),
+    fire: jest.fn(),
+    dispose: jest.fn(),
+  })),
+  Disposable: jest.fn().mockImplementation((dispose: () => void) => ({ dispose })),
   window: {
     createWebviewPanel: jest.fn(),
   },
@@ -373,6 +379,38 @@ describe('WebviewManager', () => {
   // sendMessage
   // ---------------------------------------------------------------------
   describe('sendMessage', () => {
+    it('observes before delivery and detaches only the registered observer', async () => {
+      manager.createWebviewPanel({ viewType: 'ptah.send', title: 'Send' });
+      const first = { observe: jest.fn() };
+      const second = { observe: jest.fn() };
+      const firstRegistration = manager.setAttentionObserver(first);
+      const secondRegistration = manager.setAttentionObserver(second);
+      firstRegistration.dispose();
+      panels[0].webview.postMessage.mockImplementationOnce(() => {
+        expect(second.observe).toHaveBeenCalledWith(MESSAGE_TYPES.CHAT_MESSAGE_CHUNK, { chunk: 'ok' });
+        return Promise.resolve(true);
+      });
+
+      await manager.sendMessage('ptah.send', MESSAGE_TYPES.CHAT_MESSAGE_CHUNK, { chunk: 'ok' });
+
+      expect(first.observe).not.toHaveBeenCalled();
+      expect(second.observe).toHaveBeenCalledTimes(1);
+      secondRegistration.dispose();
+      await manager.sendMessage('ptah.send', MESSAGE_TYPES.CHAT_MESSAGE_CHUNK, {});
+      expect(second.observe).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs only an observer error name and still delivers', async () => {
+      manager.createWebviewPanel({ viewType: 'ptah.send', title: 'Send' });
+      const error = new Error('private payload');
+      error.name = 'ObserverFailure';
+      manager.setAttentionObserver({ observe: () => { throw error; } });
+
+      await expect(manager.sendMessage('ptah.send', MESSAGE_TYPES.CHAT_MESSAGE_CHUNK, {})).resolves.toBe(true);
+
+      expect(logger.error).toHaveBeenCalledWith('[WebviewManager] Attention observer failed: ObserverFailure');
+      expect(panels[0].webview.postMessage).toHaveBeenCalledTimes(1);
+    });
     it('posts the message on the matching panel and resolves true', async () => {
       manager.createWebviewPanel({
         viewType: 'ptah.send',
@@ -407,6 +445,40 @@ describe('WebviewManager', () => {
           activeViews: expect.any(Array),
         }),
       );
+    });
+
+    it('returns false when postMessage resolves false (webview not live)', async () => {
+      manager.createWebviewPanel({
+        viewType: 'ptah.send.notlive',
+        title: 'Not live',
+      });
+      panels[0].webview.postMessage.mockResolvedValueOnce(false);
+
+      const result = await manager.sendMessage(
+        'ptah.send.notlive',
+        MESSAGE_TYPES.CHAT_MESSAGE_CHUNK,
+        {},
+      );
+
+      expect(result).toBe(false);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('returns false when a registered view postMessage resolves false', async () => {
+      const view = createMockView();
+      view.webview.postMessage.mockResolvedValueOnce(false);
+      manager.registerWebviewView(
+        'ptah.view.notlive',
+        view as unknown as vscode.WebviewView,
+      );
+
+      await expect(
+        manager.sendMessage(
+          'ptah.view.notlive',
+          MESSAGE_TYPES.CHAT_MESSAGE_CHUNK,
+          {},
+        ),
+      ).resolves.toBe(false);
     });
 
     it('returns false and logs an error when postMessage rejects', async () => {
@@ -490,6 +562,30 @@ describe('WebviewManager', () => {
   // broadcastMessage
   // ---------------------------------------------------------------------
   describe('broadcastMessage', () => {
+    it('posts a v2 stream snapshot unchanged through the VS Code boundary', async () => {
+      manager.createWebviewPanel({
+        viewType: 'ptah.stream-snapshot',
+        title: 'Stream snapshot',
+      });
+      const payload = {
+        protocolVersion: 2 as const,
+        tabId: 'tab-1',
+        fromSequence: 1,
+        toSequence: 1,
+        events: [],
+      };
+
+      await manager.broadcastMessage(
+        MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload,
+      );
+
+      expect(panels[0].webview.postMessage).toHaveBeenCalledWith({
+        type: MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
+        payload,
+      });
+    });
+
     it('sends the message to every registered panel and view', async () => {
       manager.createWebviewPanel({
         viewType: 'ptah.broadcast.panel',

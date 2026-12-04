@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS memories (
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL,
   last_used_at    INTEGER NOT NULL,
+  archived_at     INTEGER,
   expires_at      INTEGER,
   request         TEXT,
   investigated    TEXT,
@@ -114,7 +115,10 @@ CREATE TABLE IF NOT EXISTS memories (
   next_steps      TEXT,
   type            TEXT NOT NULL DEFAULT 'discovery',
   concepts_json   TEXT NOT NULL DEFAULT '[]',
-  files_json      TEXT NOT NULL DEFAULT '[]'
+  files_json      TEXT NOT NULL DEFAULT '[]',
+  quarantined_at  INTEGER,
+  quarantine_reason TEXT,
+  owner_bot_id    TEXT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(type);
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_concepts_fts USING fts5(
@@ -138,9 +142,14 @@ CREATE TABLE IF NOT EXISTS memory_chunks (
   ord         INTEGER NOT NULL,
   text        TEXT NOT NULL,
   token_count INTEGER NOT NULL,
-  created_at  INTEGER NOT NULL
+  created_at  INTEGER NOT NULL,
+  owned       INTEGER NOT NULL DEFAULT 0 CHECK (owned IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_memory ON memory_chunks(memory_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_owned_fts USING fts5(
+  text,
+  tokenize='porter unicode61'
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_chunks_fts USING fts5(
   text,

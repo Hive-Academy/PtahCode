@@ -31,13 +31,11 @@ export {
   CostBadgeComponent,
   DurationBadgeComponent,
   ElectronResizeHandleComponent,
-  ErrorAlertComponent,
   ExpandableContentComponent,
   FilePathLinkComponent,
   SidebarTabComponent,
   StatusBadgeComponent,
   StreamingQuotesComponent,
-  StreamingTextRevealComponent,
   ThemeToggleComponent,
   TokenBadgeComponent,
   ToolIconComponent,
@@ -54,6 +52,7 @@ export {
   ThinkingBlockComponent,
 } from '@ptah-extension/chat-ui';
 export * from './molecules/agent-card/agent-card.component';
+export * from './molecules/execution-header/execution-header.component';
 export * from './molecules/agent-continue-input/agent-continue-input.component';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
@@ -87,7 +86,6 @@ export {
  */
 export {
   DenyMessagePopoverComponent,
-  PermissionBadgeComponent,
   PermissionRequestCardComponent,
 } from '@ptah-extension/chat-ui';
 export * from './molecules/chat-input/chat-input.component';
@@ -96,24 +94,17 @@ export * from './molecules/send-to-messaging/send-to-messaging.component';
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
  * @ptah-extension/chat-ui in new code.
  */
-export {
-  AgentSelectorComponent,
-  AutopilotPopoverComponent,
-} from '@ptah-extension/chat-ui';
+export { AutopilotPopoverComponent } from '@ptah-extension/chat-ui';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
  * @ptah-extension/chat-ui in new code.
  */
-export {
-  SessionCostSummaryComponent,
-  SessionStatsSummaryComponent,
-  TabItemComponent,
-} from '@ptah-extension/chat-ui';
+export { SessionStatsSummaryComponent } from '@ptah-extension/chat-ui';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
  * @ptah-extension/chat-ui in new code.
  */
-export type { LiveModelStats, ModelUsageEntry } from '@ptah-extension/chat-ui';
+export type { LiveModelStats } from '@ptah-extension/chat-ui';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
  * @ptah-extension/chat-ui in new code.
@@ -124,25 +115,19 @@ export { CompactionNotificationComponent } from '@ptah-extension/chat-ui';
  * @ptah-extension/chat-ui in new code.
  */
 export {
-  SetupStatusWidgetComponent,
-  PluginStatusWidgetComponent,
-  PluginBrowserModalComponent,
-  PromptSuggestionsComponent,
   SkillShBrowserComponent,
   McpDirectoryBrowserComponent,
 } from '@ptah-extension/chat-ui';
 export * from './molecules/compact-session/compact-session-card.component';
 export * from './molecules/mcp-status-chip.component';
+export * from './molecules/peer-session-send';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
  * @ptah-extension/chat-ui in new code.
  */
 export {
   CompactSessionActivityComponent,
-  CompactSessionHeaderComponent,
-  CompactSessionInputComponent,
   CompactSessionStatsComponent,
-  CompactSessionTextComponent,
 } from '@ptah-extension/chat-ui';
 /**
  * @deprecated Re-exported from @ptah-extension/chat-ui. Import directly from
@@ -150,16 +135,23 @@ export {
  */
 export { generateAgentColor } from '@ptah-extension/chat-ui';
 export * from './organisms/execution/execution-node.component';
+export * from './organisms/subagent-lane/subagent-lane.component';
 export * from './organisms/execution/inline-agent-bubble.component';
 export * from './organisms/execution/agent-execution.component';
 export * from './organisms/message-bubble.component';
 export * from './organisms/transcript/chat-transcript.component';
 export * from './organisms/agent-monitor-panel.component';
-export * from './organisms/background-agent-tray.component';
 export * from './organisms/workspace-sidebar.component';
 export * from './templates/chat-view.component';
+export * from './templates/chat-session-layout.component';
+export { LANE_COLUMN_CLASS } from './molecules/execution-header/lane-column';
+export * from './templates/session-embed.component';
 export * from './templates/app-shell.component';
 export * from './templates/electron-shell.component';
-export * from './templates/electron-welcome.component';
+// `ElectronWelcomeComponent` is deliberately not exported: electron-shell
+// loads it inside `@defer`, and a static re-export here would put it (and its
+// vitals stores) back into the initial chunk.
 export * from './file-suggestions/file-tag.component';
 export * from './file-suggestions/unified-suggestions-dropdown.component';
+export * from './atoms/workflow-badge.component';
+export * from './molecules/harness-proposal-banner/harness-proposal-banner.component';

@@ -1,0 +1,42 @@
+{
+  "generatedAt": "2026-11-17T18:23:23.991Z",
+  "configHash": "",
+  "detectedStack": {
+    "languages": [
+      "TypeScript",
+      "JavaScript"
+    ],
+    "frameworks": [
+      "angular"
+    ],
+    "buildTools": [],
+    "testingFrameworks": [],
+    "additionalTools": [
+      "@agentclientprotocol/sdk",
+      "@angular/aria",
+      "@angular/common",
+      "@angular/compiler",
+      "@angular/core",
+      "@angular/forms",
+      "@angular/platform-browser",
+      "@angular/platform-server",
+      "@angular/router",
+      "@angular/ssr",
+      "@anthropic-ai/claude-agent-sdk",
+      "@anthropic-ai/sdk",
+      "@astrojs/starlight",
+      "@codemirror/commands",
+      "@codemirror/language"
+    ],
+    "projectType": "monorepo",
+    "configFiles": []
+  },
+  "analysisDirectory": ".ptah/analysis/ptah-extension",
+  "analysisPhaseIds": [
+    "project-profile",
+    "architecture-assessment",
+    "quality-audit",
+    "elevation-plan"
+  ],
+  "promptLength": 6847
+}

@@ -1,0 +1,693 @@
+import { PtahRichSelectComponent } from '@ptah-extension/ui';
+import { By as SelectBy } from '@angular/platform-browser';
+import { Component, signal } from '@angular/core';
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  AppStateManager,
+  ProvidersSettingsStateService,
+  type ProvidersConnection,
+  type ProvidersSettingsCommit,
+  type ProvidersSettingsSection,
+} from '@ptah-extension/core';
+import {
+  SAVE_REFUSED_MESSAGE,
+  SettingsSaveFeedbackService,
+} from '../feedback/settings-save-feedback.service';
+import {
+  AddCliInstanceModalComponent,
+  type CliInstanceEditTarget,
+} from './add-cli-instance-modal.component';
+
+const ready = <T>(data: T): ProvidersSettingsSection<T> => ({
+  status: 'ready',
+  data,
+  error: null,
+});
+const idle: ProvidersSettingsCommit = {
+  status: 'idle',
+  saved: [],
+  unsaved: [],
+  unconfirmed: [],
+  refreshFailed: false,
+  message: null,
+};
+const CONTEXT = { scopeKey: 'workspace', activePath: '/ws' };
+const KEY = 'sk-e2e-instance-key';
+
+const connection = (
+  id: string,
+  name: string,
+  authMode: ProvidersConnection['authMode'],
+): ProvidersConnection => ({
+  id,
+  name,
+  authMode,
+  hasKey: authMode === 'apiKey',
+  configured: true,
+  custom: false,
+  defaultsResolvable: true,
+  accountLabel: null,
+  tokenStale: false,
+});
+const CONNECTIONS: ProvidersConnection[] = [
+  connection('anthropic', 'Claude API', 'apiKey'),
+  connection('claude-cli', 'Claude (Subscription)', 'cli'),
+  connection('z-ai', 'Kimi Code', 'oauth'),
+  connection('requesty', 'Requesty', 'apiKey'),
+  connection('ollama-cloud', 'Ollama Cloud', 'local-native'),
+  connection('ollama', 'Ollama', 'local-native'),
+  connection('copilot-cli', 'GitHub Copilot', 'cli'),
+  connection('openai-codex', 'OpenAI Codex', 'oauth'),
+  { ...connection('openrouter', 'OpenRouter', 'apiKey'), hasKey: false, configured: false },
+];
+
+class StateStub {
+  readonly commit = signal<ProvidersSettingsCommit>(idle);
+  readonly connections = signal<
+    ProvidersSettingsSection<ProvidersConnection[]>
+  >(ready(CONNECTIONS));
+  readonly contextNow = signal<typeof CONTEXT | null>(CONTEXT);
+  readonly reviewContext = jest.fn(() => this.contextNow());
+  readonly cliAgents = signal<
+    ProvidersSettingsSection<{ id: string; name: string }[]>
+  >(ready([{ id: 'glm-1', name: 'Glm' }]));
+  readonly clearCliTest = jest.fn((_id: string) => undefined);
+  outcome: ProvidersSettingsCommit['status'] | 'refused' = 'saved';
+  readonly saveSettings = jest.fn(
+    async (_patch: unknown, _context: unknown) => {
+      if (this.outcome === 'refused') return false;
+      this.commit.set({ ...idle, status: this.outcome });
+      return true;
+    },
+  );
+}
+
+@Component({
+  standalone: true,
+  imports: [AddCliInstanceModalComponent],
+  template: `<ptah-add-cli-instance-modal
+    [open]="open()"
+    [editing]="editing()"
+    (created)="created.push($event)"
+    (closed)="open.set(false); closed = closed + 1"
+  />`,
+})
+class Host {
+  readonly open = signal(true);
+  readonly editing = signal<CliInstanceEditTarget | null>(null);
+  closed = 0;
+  readonly created: string[] = [];
+}
+
+describe('AddCliInstanceModalComponent', () => {
+  let fixture: ComponentFixture<Host>;
+  let state: StateStub;
+  let feedback: SettingsSaveFeedbackService;
+  const el = () =>
+    (document.querySelector('.cdk-dialog-container') as HTMLElement | null) ??
+    (fixture.nativeElement as HTMLElement);
+  const dialog = () => document.querySelector('.cdk-dialog-container');
+  const q = <T extends HTMLElement = HTMLElement>(id: string) =>
+    el().querySelector(`[data-testid="${id}"]`) as T | null;
+  const submit = () => q<HTMLButtonElement>('add-cli-instance-submit');
+  const selectControl = (id: string): PtahRichSelectComponent<string> =>
+    fixture.debugElement.query(SelectBy.css(`ptah-select[data-testid="${id}"]`))
+      .componentInstance;
+  async function flush() {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    fixture.detectChanges();
+  }
+  function type(id: string, value: string) {
+    const input = q<HTMLInputElement>(id);
+    if (!input) throw new Error(`no ${id}`);
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+  function choose(providerId: string) {
+    const select = selectControl('add-cli-instance-provider');
+    if (!select) throw new Error('no provider select');
+    select.value.set(providerId);
+    fixture.detectChanges();
+  }
+
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    };
+  });
+
+  function create(editing: CliInstanceEditTarget | null = null) {
+    fixture = TestBed.createComponent(Host);
+    fixture.componentInstance.editing.set(editing);
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => {
+    state = new StateStub();
+    TestBed.configureTestingModule({
+      imports: [Host],
+      providers: [
+        { provide: ProvidersSettingsStateService, useValue: state },
+        { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } },
+        SettingsSaveFeedbackService,
+      ],
+    });
+    feedback = TestBed.inject(SettingsSaveFeedbackService);
+  });
+  afterEach(() => {
+    feedback.dismiss();
+    TestBed.resetTestingModule();
+  });
+
+  describe('create', () => {
+    beforeEach(() => create());
+
+    it('is the titled "Add Ptah CLI Agent Instance" dialog, open', () => {
+      expect(dialog()).not.toBeNull();
+      expect(
+        dialog()?.getAttribute('aria-labelledby'),
+      ).toBe('add-cli-instance-title');
+      expect(q('add-cli-instance-modal')?.textContent).toContain(
+        'Add Ptah CLI Agent Instance',
+      );
+      expect(submit()?.textContent?.trim()).toBe('Create Instance');
+      expect(submit()?.disabled).toBe(true);
+    });
+
+    it('uses one real form submit for Enter and the footer action in the modal shell (B3.1)', () => {
+      const part = (name: string) =>
+        el().querySelector<HTMLElement>(`[data-ptah-modal-part="${name}"]`);
+      expect(el().querySelector('.modal-box')?.className).toContain(
+        'max-h-[var(--ptah-modal-max-h)]',
+      );
+      expect(part('header')?.contains(q('add-cli-instance-modal'))).toBe(true);
+      expect(part('header')?.classList.contains('shrink-0')).toBe(true);
+      const icon = q('add-cli-instance-title-icon');
+      expect(icon?.getAttribute('aria-hidden')).toBe('true');
+      expect(icon?.nextElementSibling?.id).toBe('add-cli-instance-title');
+      expect(
+        part('header')
+          ?.querySelector('button[aria-label="Close"]')
+          ?.querySelector('lucide-angular')
+          ?.getAttribute('aria-hidden'),
+      ).toBe('true');
+      expect(part('body')?.classList.contains('overflow-y-auto')).toBe(true);
+      expect(part('body')?.contains(q('add-cli-instance-form'))).toBe(true);
+      expect(part('footer')?.classList.contains('shrink-0')).toBe(true);
+      expect(part('footer')?.contains(submit())).toBe(true);
+      expect(submit()?.type).toBe('submit');
+      expect(submit()?.getAttribute('form')).toBe('add-cli-instance-form');
+      expect(q('add-cli-instance-form')?.id).toBe('add-cli-instance-form');
+      expect(part('body')?.querySelectorAll('button[type="submit"]')).toHaveLength(0);
+      expect(part('footer')?.querySelectorAll('button[type="submit"]')).toHaveLength(1);
+      const buttons = Array.from(
+        part('footer')?.querySelectorAll('button') ?? [],
+      ).map((button) => button.textContent?.trim());
+      expect(buttons).toEqual(['Cancel', 'Create Instance']);
+      expect(el().querySelector('.modal-box [class*="-mx-"]')).toBeNull();
+      expect(el().querySelector('.modal-box [class*="-mt-6"]')).toBeNull();
+      expect(el().querySelector('.modal-box [class*="-mb-6"]')).toBeNull();
+    });
+
+    it('keeps its footer toast only while open, so a closed modal leaves no second Undo in the page', () => {
+      expect(el().querySelectorAll('ptah-settings-toast').length).toBe(1);
+      fixture.componentInstance.open.set(false);
+      fixture.detectChanges();
+      expect(el().querySelectorAll('ptah-settings-toast').length).toBe(0);
+    });
+
+    it('offers Claude API and excludes native Copilot and Codex, with each modality', () => {
+      const options = Array.from(
+        selectControl('add-cli-instance-provider').options() ?? [],
+      ).map((option) => option.label);
+      expect(options).toEqual([
+        'Choose a provider connection…',
+        'Claude API · API key',
+        'Claude (Subscription) · CLI login',
+        'Kimi Code · OAuth',
+        'Requesty · API key',
+        'Ollama Cloud · Local server',
+        'Ollama · Local server',
+      ]);
+    });
+
+    it('creates Claude API with the saved connection key and no key payload', async () => {
+      state.connections.set(
+        ready(
+          CONNECTIONS.map((row) =>
+            row.id === 'anthropic' ? { ...row, hasKey: true } : row,
+          ),
+        ),
+      );
+      type('add-cli-instance-name', 'Claude-lane');
+      choose('anthropic');
+      expect(q('add-cli-instance-key')).toBeNull();
+      expect(submit()?.disabled).toBe(false);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            {
+              action: 'create',
+              params: {
+                name: 'Claude-lane',
+                providerId: 'anthropic-api',
+                credentialSource: 'shared-connection',
+              },
+            },
+          ],
+        },
+        CONTEXT,
+      );
+    });
+
+    it('offers provider setup when all connections are unavailable', () => {
+      state.connections.set(ready([]));
+      fixture.detectChanges();
+      expect(selectControl('add-cli-instance-provider').options()).toHaveLength(1);
+      const connect = Array.from(el().querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Connect a provider',
+      );
+      expect(connect).toBeDefined();
+      connect?.click();
+      expect(TestBed.inject(AppStateManager).requestSettingsTab).toHaveBeenCalledWith({
+        tab: 'providers',
+        section: 'more-providers',
+      });
+    });
+
+    it('supports a separate instance key for a connected Claude API provider', async () => {
+      type('add-cli-instance-name', 'Claude-lane');
+      choose('anthropic');
+      const separate = el().querySelectorAll<HTMLInputElement>(
+        'input[name="claude-source"]',
+      )[1];
+      separate.click();
+      fixture.detectChanges();
+      expect(submit()?.disabled).toBe(true);
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            {
+              action: 'create',
+              params: {
+                name: 'Claude-lane',
+                providerId: 'anthropic-api',
+                credentialSource: 'instance',
+                apiKey: KEY,
+              },
+            },
+          ],
+        },
+        CONTEXT,
+      );
+    });
+
+    it('requires a key for an API-key provider, masked with show/hide (#49)', () => {
+      type('add-cli-instance-name', 'Requesty-2');
+      choose('requesty');
+      expect(dialog()?.textContent).toContain(
+        'API key for this instance',
+      );
+      expect(q('add-cli-instance-key-help')?.textContent).toContain(
+        'Keys stored for the provider connection are not copied',
+      );
+      expect(submit()?.disabled).toBe(true);
+      type('add-cli-instance-key', KEY);
+      expect(q<HTMLInputElement>('add-cli-instance-key')?.type).toBe(
+        'password',
+      );
+      q<HTMLButtonElement>('add-cli-instance-toggle-visibility')?.click();
+      fixture.detectChanges();
+      expect(q<HTMLInputElement>('add-cli-instance-key')?.type).toBe('text');
+      expect(
+        q('add-cli-instance-toggle-visibility')?.getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(submit()?.disabled).toBe(false);
+    });
+
+    it.each([
+      [
+        'claude-cli',
+        'No API key needed — uses your local Claude login / subscription.',
+        false,
+      ],
+      [
+        'ollama',
+        'No API key needed — make sure Ollama is running locally.',
+        false,
+      ],
+      [
+        'ollama-cloud',
+        'Optional — run ollama signin to use Ollama Cloud',
+        true,
+      ],
+    ] as const)(
+      'gives %s its keyless / optional-key hint (#48)',
+      (providerId, hint, keyField) => {
+        type('add-cli-instance-name', 'Local');
+        choose(providerId);
+        expect(q('add-cli-instance-key-help')?.textContent).toContain(hint);
+        expect(!!q('add-cli-instance-key')).toBe(keyField);
+        expect(submit()?.disabled).toBe(false);
+      },
+    );
+
+    it('creates through saveSettings, then closes and drops the key (no Undo for a create)', async () => {
+      type('add-cli-instance-name', ' Kimi-2 ');
+      choose('z-ai');
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            {
+              action: 'create',
+              params: { name: 'Kimi-2', providerId: 'z-ai', apiKey: KEY },
+            },
+          ],
+        },
+        CONTEXT,
+      );
+      // M4: a stored key is not a checked one; the matrix runs the Test on `created`.
+      // Re-check N-1: the toast promises no Test (the matrix runs it only when it finds the new instance).
+      expect(feedback.toast()).toEqual({
+        tone: 'status',
+        message: 'Created Kimi-2. Key stored, not verified.',
+        canUndo: false,
+      });
+      expect(feedback.toast()?.message).not.toContain('Testing');
+      expect(fixture.componentInstance.created).toEqual(['Kimi-2']);
+      expect(fixture.componentInstance.closed).toBe(1);
+      // Reopened: an empty form, never the earlier key.
+      fixture.componentInstance.open.set(true);
+      fixture.detectChanges();
+      expect(q<HTMLInputElement>('add-cli-instance-name')?.value).toBe('');
+      expect(q('add-cli-instance-key')).toBeNull();
+    });
+
+    it('stays open with the form and key after a failed create (D15)', async () => {
+      state.outcome = 'failed';
+      type('add-cli-instance-name', 'Kimi-2');
+      choose('z-ai');
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(feedback.toast()?.tone).toBe('alert');
+      expect(feedback.toast()?.message).not.toContain('Saved');
+      expect(fixture.componentInstance.closed).toBe(0);
+      expect(q<HTMLInputElement>('add-cli-instance-key')?.value).toBe(KEY);
+    });
+
+    it('reports a refused create and stays open', async () => {
+      state.outcome = 'refused';
+      type('add-cli-instance-name', 'Local');
+      choose('ollama');
+      submit()?.click();
+      await flush();
+      expect(feedback.toast()?.message).toBe(SAVE_REFUSED_MESSAGE);
+      expect(fixture.componentInstance.closed).toBe(0);
+    });
+
+    it('S2: switching provider drops the typed key; a hidden key field is never submitted', async () => {
+      type('add-cli-instance-name', 'Kimi-2');
+      choose('z-ai');
+      type('add-cli-instance-key', KEY);
+      choose('ollama-cloud');
+      expect(q<HTMLInputElement>('add-cli-instance-key')?.value).toBe('');
+      type('add-cli-instance-key', KEY);
+      choose('ollama');
+      expect(q('add-cli-instance-key')).toBeNull();
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            {
+              action: 'create',
+              params: { name: 'Kimi-2', providerId: 'ollama', apiKey: '' },
+            },
+          ],
+        },
+        CONTEXT,
+      );
+      expect(JSON.stringify(state.saveSettings.mock.calls)).not.toContain(KEY);
+      expect(feedback.toast()?.message).toBe(
+        'Saved Ptah CLI instance Kimi-2 to All Ptah apps.',
+      );
+    });
+
+    it('M9: rejects a duplicate name, case-insensitively, with a fixed message', () => {
+      type('add-cli-instance-name', ' gLM ');
+      choose('ollama');
+      expect(q('add-cli-instance-name-error')?.textContent?.trim()).toBe(
+        'Another Ptah CLI instance already uses this name.',
+      );
+      expect(q('add-cli-instance-name')?.getAttribute('aria-invalid')).toBe(
+        'true',
+      );
+      expect(submit()?.disabled).toBe(true);
+      type('add-cli-instance-name', 'Glm-2');
+      expect(q('add-cli-instance-name-error')).toBeNull();
+      expect(submit()?.disabled).toBe(false);
+    });
+
+    it('M2: a refused create stays open even when an earlier commit says saved', async () => {
+      state.commit.set({ ...idle, status: 'saved' });
+      state.outcome = 'refused';
+      type('add-cli-instance-name', 'Local');
+      choose('ollama');
+      submit()?.click();
+      await flush();
+      expect(fixture.componentInstance.closed).toBe(0);
+      expect(fixture.componentInstance.created).toEqual([]);
+    });
+
+    it('writes nothing while the settings scopes are not loaded, or while another save runs (D3)', () => {
+      type('add-cli-instance-name', 'Local');
+      choose('ollama');
+      state.contextNow.set(null);
+      fixture.detectChanges();
+      expect(submit()?.disabled).toBe(true);
+      state.contextNow.set(CONTEXT);
+      state.commit.set({ ...idle, status: 'saving' });
+      fixture.detectChanges();
+      expect(submit()?.disabled).toBe(true);
+      expect(submit()?.textContent?.trim()).toBe('Saving…');
+    });
+
+    it('closes from Cancel and drops the typed key; a save already running still reports through the toast', async () => {
+      type('add-cli-instance-name', 'Kimi-2');
+      choose('z-ai');
+      type('add-cli-instance-key', KEY);
+      let release: (value: boolean) => void = () => undefined;
+      state.saveSettings.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            release = resolve;
+          }),
+      );
+      submit()?.click();
+      fixture.detectChanges();
+      Array.from(el().querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === 'Cancel')
+        ?.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.closed).toBe(1);
+      state.commit.set({ ...idle, status: 'saved' });
+      release(true);
+      await flush();
+      expect(feedback.toast()?.message).toBe(
+        'Created Kimi-2. Key stored, not verified.',
+      );
+      // It does not close (or reopen) again for that late result, nor report a create for the closed form.
+      expect(fixture.componentInstance.created).toEqual([]);
+      expect(fixture.componentInstance.closed).toBe(1);
+    });
+  });
+
+  describe('edit (#50)', () => {
+    const GLM: CliInstanceEditTarget = {
+      id: 'glm-1',
+      name: 'Glm',
+      providerId: 'z-ai',
+      providerName: 'Kimi Code',
+    };
+
+    it('shows the name and a replacement key; the provider is fixed', () => {
+      create(GLM);
+      expect(q('add-cli-instance-modal')?.textContent).toContain('Edit Glm');
+      expect(q<HTMLInputElement>('add-cli-instance-name')?.value).toBe('Glm');
+      expect(q('add-cli-instance-provider')).toBeNull();
+      expect(q('add-cli-instance-provider-fixed')?.textContent?.trim()).toBe(
+        'Kimi Code',
+      );
+      expect(el().textContent).toContain(
+        'Replacement API key (leave empty to keep the stored one)',
+      );
+      // Defect 4: an empty replacement keeps the stored key, so no "leave empty to use the connection" hint here.
+      expect(q('add-cli-instance-key-help')).toBeNull();
+      expect(el().textContent).not.toContain(
+        'Leave empty to use your Kimi Code connection',
+      );
+      expect(submit()?.textContent?.trim()).toBe('Save changes');
+      expect(submit()?.disabled).toBe(true);
+    });
+
+    it('renames through ptahCli:update with an Undo that writes the old name back', async () => {
+      create(GLM);
+      type('add-cli-instance-name', 'Glm-Main');
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            { action: 'update', params: { id: 'glm-1', name: 'Glm-Main' } },
+          ],
+        },
+        CONTEXT,
+      );
+      expect(feedback.toast()?.canUndo).toBe(true);
+      await feedback.undo();
+      expect(state.saveSettings).toHaveBeenLastCalledWith(
+        { cli: [{ action: 'update', params: { id: 'glm-1', name: 'Glm' } }] },
+        CONTEXT,
+      );
+    });
+
+    it('replaces only the key when the name is unchanged, with no Undo', async () => {
+      create(GLM);
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        { cli: [{ action: 'update', params: { id: 'glm-1', apiKey: KEY } }] },
+        CONTEXT,
+      );
+      expect(feedback.toast()).toEqual({
+        tone: 'status',
+        message: 'Saved Glm instance. Key stored, not verified.',
+        canUndo: false,
+      });
+      // M8: the last Test described the old key.
+      expect(state.clearCliTest).toHaveBeenCalledWith('glm-1');
+    });
+
+    it('moves a Claude API instance to its own key when a replacement key is entered', async () => {
+      create({
+        id: 'ca-1',
+        name: 'Claude',
+        providerId: 'anthropic-api',
+        providerName: 'Claude API',
+      });
+      expect(q('add-cli-instance-key-help')?.textContent).toContain(
+        'separate key for this instance',
+      );
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            {
+              action: 'update',
+              params: { id: 'ca-1', apiKey: KEY, credentialSource: 'instance' },
+            },
+          ],
+        },
+        CONTEXT,
+      );
+    });
+
+    it('M7: name and key are two writes; a saved rename with a failed key says exactly that', async () => {
+      create(GLM);
+      state.saveSettings.mockImplementationOnce(async () => {
+        state.commit.set({
+          ...idle,
+          status: 'partial',
+          saved: ['ptahCliAgents.glm-1.name'],
+          unsaved: ['ptahCliAgents.glm-1.apiKey'],
+        });
+        return true;
+      });
+      type('add-cli-instance-name', 'Glm-Main');
+      type('add-cli-instance-key', KEY);
+      submit()?.click();
+      await flush();
+      expect(state.saveSettings).toHaveBeenCalledWith(
+        {
+          cli: [
+            { action: 'update', params: { id: 'glm-1', name: 'Glm-Main' } },
+            { action: 'update', params: { id: 'glm-1', apiKey: KEY } },
+          ],
+        },
+        CONTEXT,
+      );
+      expect(feedback.toast()).toEqual({
+        tone: 'alert',
+        message: 'Name saved. The key was not saved.',
+        canUndo: false,
+      });
+      expect(fixture.componentInstance.closed).toBe(0);
+      expect(state.clearCliTest).toHaveBeenCalledWith('glm-1');
+    });
+
+    it.each([
+      ['unsaved', 'Key stored, not verified. The name was not saved.'],
+      [
+        'unconfirmed',
+        'Key stored, not verified. Could not confirm whether the name was saved; check it before retrying.',
+      ],
+    ] as const)(
+      're-check N-3: a rejected rename (%s) with a stored key says the key is stored, in fixed copy',
+      async (bucket, message) => {
+        create(GLM);
+        state.saveSettings.mockImplementationOnce(async () => {
+          state.commit.set({
+            ...idle,
+            status: 'partial',
+            saved: ['ptahCliAgents.glm-1.apiKey'],
+            [bucket]: ['ptahCliAgents.glm-1.name'],
+          });
+          return true;
+        });
+        type('add-cli-instance-name', 'Glm-Main');
+        type('add-cli-instance-key', KEY);
+        submit()?.click();
+        await flush();
+        expect(feedback.toast()).toEqual({
+          tone: 'alert',
+          message,
+          canUndo: false,
+        });
+        expect(fixture.componentInstance.closed).toBe(0);
+      },
+    );
+
+    it('M9: an edit may keep its own name but not take the name of another instance', () => {
+      state.cliAgents.set(
+        ready([
+          { id: 'glm-1', name: 'Glm' },
+          { id: 'k-1', name: 'Kimi' },
+        ]),
+      );
+      create(GLM);
+      expect(q('add-cli-instance-name-error')).toBeNull();
+      type('add-cli-instance-name', 'kimi');
+      expect(q('add-cli-instance-name-error')).not.toBeNull();
+      expect(submit()?.disabled).toBe(true);
+    });
+
+  });
+});

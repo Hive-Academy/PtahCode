@@ -36,6 +36,7 @@
  */
 
 import * as path from 'path';
+import type { Logger } from '@ptah-extension/vscode-core';
 import { FileType, isPathWithinRoots } from '@ptah-extension/platform-core';
 import type {
   IDiagnosticsProvider,
@@ -158,6 +159,9 @@ function resolveTypescriptModulePath(
   try {
     return require.resolve('typescript');
   } catch {
+    // degradation-audit: optional-capability - probe for this bundle's own
+    // typescript module; failure means no compiler is available anywhere,
+    // reported upstream as unavailable rather than thrown.
     return undefined;
   }
 }
@@ -178,6 +182,7 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
     private readonly fs: IFileSystemProvider,
     maxConfigs: number = DEFAULT_MAX_CONFIGS,
     private readonly platform: NodeJS.Platform = process.platform,
+    private readonly logger?: Pick<Logger, 'info' | 'warn'>,
   ) {
     this.maxConfigs = maxConfigs;
   }
@@ -243,6 +248,10 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
    * retries after this message either shares the same run or reads its result.
    * Abandoning it instead would make every retry start a SECOND full compile
    * beside the first, which is how a slow answer becomes a wedged machine.
+   *
+   * What a kept run occupies is its own lane only (`compute` passes the
+   * lane): a kept whole-workspace compile never delays a later scoped check,
+   * which runs on the compiler's other thread (TASK_2026_559 Batch 19).
    */
   private async withBudget(
     run: Promise<DiagnosticsResult>,
@@ -252,6 +261,9 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
     // after the budget already answered has no handler attached and surfaces as
     // an unhandled rejection. Attaching one here does not consume it: real
     // awaiters of `run` still receive the rejection.
+    // degradation-audit: optional-capability - this catch only silences an
+    // unhandled-rejection warning; the compile's real failure still reaches
+    // every real awaiter of `run` through Promise.race above.
     void run.catch(() => undefined);
 
     let timer: NodeJS.Timeout | undefined;
@@ -344,6 +356,16 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
     }
 
     const scoped = scopeFiles.length > 0;
+    // Admission is decided when the request starts, before its first await,
+    // and re-checked right before the worker is asked. A request that starts
+    // while the pool is being disposed is refused here and never admitted
+    // later (TASK_2026_559 Batch 19 r2, R2-S1).
+    const admission = tsDiagnosticsWorker.admissionToken();
+    if (admission === null) {
+      return unavailable(
+        'TypeScript type-check did not start: the diagnostics worker is being disposed.',
+      );
+    }
 
     // A scoped call never walks the workspace. Discovery is the whole cost this
     // path exists to avoid: it is a full recursive glob AND it feeds every
@@ -375,6 +397,19 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
       );
     }
 
+    // Discovery is the only await between admission and `run`, and `run`
+    // follows this check synchronously. If a disposal began in the meantime
+    // (finished or not), starting a compile now would create a thread after
+    // `dispose()` reported none left (TASK_2026_559 Batch 19 r1 S1). Nothing
+    // was checked, so this is `unavailable`, and it is not cached.
+    if (tsDiagnosticsWorker.admissionToken() !== admission) {
+      return unavailable(
+        'TypeScript type-check did not start: the diagnostics worker was disposed while its configs were being discovered.',
+      );
+    }
+
+    const lane = scoped ? 'scoped' : 'unscoped';
+    const started = performance.now();
     let outcome: TsDiagnosticsRunOutcome;
     try {
       outcome = await tsDiagnosticsWorker.run({
@@ -382,13 +417,35 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
         configPaths,
         normRoot,
         platform: this.platform,
+        // A scoped check must never wait behind a whole-workspace compile on
+        // the same compiler — including one `withBudget` already answered for
+        // and deliberately left running.
+        lane,
       });
     } catch (error: unknown) {
       // The worker died, timed out, or the compiler threw. Nothing was
       // checked, so the one answer that must not be given is a clean one.
       const msg = error instanceof Error ? error.message : String(error);
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+      ) {
+        this.logger?.warn(
+          'TypeScript diagnostics worker exceeded its memory cap',
+          { lane, reason: msg },
+        );
+      }
       return unavailable(`TypeScript type-check did not complete: ${msg}`);
     }
+
+    this.logger?.info('TypeScript diagnostics worker run completed', {
+      lane,
+      heapUsedMb: outcome.heapUsedMb,
+      heapTotalMb: outcome.heapTotalMb,
+      durationMs: Math.round(performance.now() - started),
+      programCount: outcome.programCount,
+    });
 
     // "At least one program was created" is a condition distinct from "no
     // errors occurred". If no program was ever built, nothing was type-checked
@@ -524,6 +581,10 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
     try {
       entries = await this.fs.readDirectory(dir);
     } catch {
+      // degradation-audit: optional-capability - a directory that cannot be
+      // read during the upward config walk is treated as owning no tsconfig;
+      // resolveOwningConfigs keeps walking up, and finding none anywhere is
+      // reported as unavailable, never a false clean.
       // A directory that cannot be read owns no config we can compile. The walk
       // continues upward; an empty result at every level is reported as
       // `unavailable`, never as a clean check.

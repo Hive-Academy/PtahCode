@@ -1,55 +1,18 @@
-<div class="bg-base-100 min-h-full p-4 space-y-5" data-testid="dashboard-grid">
-  <header class="flex items-center gap-3">
-    <button
-      type="button"
-      class="btn btn-sm btn-ghost btn-circle"
-      (click)="navigateBack()"
-      aria-label="Back to chat"
-    >
-      <lucide-angular
-        [img]="ArrowLeftIcon"
-        class="w-5 h-5"
-        aria-hidden="true"
-      ></lucide-angular>
-    </button>
-    <h2 class="text-xl font-bold">Dashboard</h2>
-  </header>
-
-  <button
-    type="button"
-    class="group flex w-full items-center gap-4 rounded-xl border border-base-300 bg-base-200/60 p-4 text-left transition-colors hover:border-primary/40 hover:bg-base-200 mb-2"
-    (click)="conveneTribunal()"
-    aria-label="Convene a Tribunal"
+<div class="min-h-full bg-surface-0" data-testid="dashboard-grid">
+  <ptah-page-header
+    title="Dashboard"
+    description="Usage, plan limits and spend across your providers"
+    backLabel="Back to chat"
+    (back)="navigateBack()"
   >
-    <span
-      class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
-    >
-      <lucide-angular
-        [img]="ScaleIcon"
-        class="w-5 h-5"
-        aria-hidden="true"
-      ></lucide-angular>
-    </span>
-    <span class="flex flex-col">
-      <span class="text-sm font-semibold text-base-content"
-        >Convene a Tribunal</span
-      >
-      <span class="text-xs text-base-content-muted"
-        >Put your AI vendors on one panel — Council, Forge, or Race.</span
-      >
-    </span>
-    <lucide-angular
-      [img]="ChevronRightIcon"
-      class="ml-auto w-4 h-4 text-base-content-muted transition-transform group-hover:translate-x-0.5"
-      aria-hidden="true"
-    ></lucide-angular>
-  </button>
+    <ptah-dashboard-toolbar actions />
+  </ptah-page-header>
 
-  <ptah-harness-card />
+  <div class="mx-auto flex w-full max-w-[1400px] flex-col gap-ptah-section p-ptah-surface">
+    <ptah-usage-dashboard>
+      <ptah-plan-limits-panel dashboardLimits />
+    </ptah-usage-dashboard>
 
-  <ptah-skill-selection-card />
-
-  <ptah-analytics-card />
-
-  <ptah-builders-card />
+    <ptah-skill-selection-card />
+  </div>
 </div>

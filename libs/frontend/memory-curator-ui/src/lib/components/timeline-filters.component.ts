@@ -8,6 +8,12 @@ import { CommonModule } from '@angular/common';
 import type { MemoryTypeWire } from '@ptah-extension/shared';
 
 import { TimelineStateService } from '../services/timeline-state.service';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahInputDirective,
+  PtahFieldComponent,
+} from '@ptah-extension/ui';
 
 interface TypeChip {
   readonly id: MemoryTypeWire;
@@ -35,21 +41,36 @@ const TYPE_CHIPS: readonly TypeChip[] = [
   selector: 'ptah-timeline-filters',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule],
+  imports: [
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahInputDirective,
+    PtahFieldComponent,
+    CommonModule,
+  ],
   template: `
     <div class="flex flex-col gap-2">
       <div class="flex flex-wrap items-center gap-2">
-        <input
-          type="search"
-          class="input input-sm input-bordered w-full md:max-w-md"
-          placeholder="Filter timeline (BM25 + filters)..."
-          [value]="state.query()"
-          (input)="onQueryInput($event)"
-          aria-label="Timeline search query"
-        />
+        <ptah-field
+          label="Timeline search query"
+          size="sm"
+          class="w-full md:max-w-md"
+        >
+          <input
+            type="search"
+            ptahInput
+            size="sm"
+            class="w-full md:max-w-md"
+            placeholder="Filter timeline (BM25 + filters)..."
+            [value]="state.query()"
+            (input)="onQueryInput($event)"
+            aria-label="Timeline search query"
+          />
+        </ptah-field>
         <button
           type="button"
-          class="btn btn-sm btn-primary"
+          ptahButton
+          variant="primary"
           [disabled]="state.loading()"
           (click)="onApply()"
           aria-label="Apply timeline filters"
@@ -61,7 +82,8 @@ const TYPE_CHIPS: readonly TypeChip[] = [
         </button>
         <button
           type="button"
-          class="btn btn-sm btn-ghost"
+          ptahButton
+          variant="ghost"
           (click)="onReset()"
           [disabled]="state.loading()"
           aria-label="Reset timeline filters"
@@ -78,9 +100,11 @@ const TYPE_CHIPS: readonly TypeChip[] = [
         @for (chip of typeChips; track chip.id) {
           <button
             type="button"
-            class="btn btn-xs"
-            [class.btn-primary]="state.typeFilter().includes(chip.id)"
-            [class.btn-ghost]="!state.typeFilter().includes(chip.id)"
+            ptahButton
+            size="xs"
+            [variant]="
+              state.typeFilter().includes(chip.id) ? 'primary' : 'ghost'
+            "
             [attr.aria-pressed]="state.typeFilter().includes(chip.id)"
             (click)="onTypeToggle(chip.id)"
           >
@@ -90,48 +114,66 @@ const TYPE_CHIPS: readonly TypeChip[] = [
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          class="input input-xs input-bordered w-full md:max-w-xs"
-          placeholder="Concepts (comma-separated)"
-          [value]="conceptInput()"
-          (change)="onConceptCommit($event)"
-          aria-label="Comma-separated concept filter"
-        />
-        <input
-          type="text"
-          class="input input-xs input-bordered w-full md:max-w-xs"
-          placeholder="Files (comma-separated)"
-          [value]="fileInput()"
-          (change)="onFileCommit($event)"
-          aria-label="Comma-separated file filter"
-        />
+        <ptah-field
+          label="Concepts (comma-separated)"
+          size="sm"
+          class="w-full md:max-w-xs"
+        >
+          <input
+            type="text"
+            ptahInput
+            size="xs"
+            class="w-full md:max-w-xs"
+            placeholder="Concepts (comma-separated)"
+            [value]="conceptInput()"
+            (change)="onConceptCommit($event)"
+            aria-label="Comma-separated concept filter"
+          />
+        </ptah-field>
+        <ptah-field
+          label="Files (comma-separated)"
+          size="sm"
+          class="w-full md:max-w-xs"
+        >
+          <input
+            type="text"
+            ptahInput
+            size="xs"
+            class="w-full md:max-w-xs"
+            placeholder="Files (comma-separated)"
+            [value]="fileInput()"
+            (change)="onFileCommit($event)"
+            aria-label="Comma-separated file filter"
+          />
+        </ptah-field>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs">
-        <label class="flex items-center gap-1">
-          <span class="text-base-content-muted">From</span>
+        <ptah-field label="From" size="sm">
           <input
             type="date"
-            class="input input-xs input-bordered"
+            ptahInput
+            size="xs"
             [value]="fromInput()"
             (change)="onFromChange($event)"
             aria-label="Date range from"
           />
-        </label>
-        <label class="flex items-center gap-1">
-          <span class="text-base-content-muted">To</span>
+        </ptah-field>
+        <ptah-field label="To" size="sm">
           <input
             type="date"
-            class="input input-xs input-bordered"
+            ptahInput
+            size="xs"
             [value]="toInput()"
             (change)="onToChange($event)"
             aria-label="Date range to"
           />
-        </label>
+        </ptah-field>
         @if (state.bm25Only()) {
           <span
-            class="badge badge-warning badge-sm"
+            ptahBadge
+            tone="warn"
+            size="sm"
             data-testid="timeline-bm25-only-badge"
             title="Vec embeddings unavailable for this run; results are BM25-only."
           >

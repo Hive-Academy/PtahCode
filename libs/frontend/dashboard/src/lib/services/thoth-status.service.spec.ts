@@ -1,8 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { MemoryRpcService } from '@ptah-extension/memory-curator-ui';
-import { SkillSynthesisRpcService } from '@ptah-extension/skill-synthesis-ui';
+import { MemoryDiagnosticsRpcService } from '@ptah-extension/memory-curator-ui/services';
 import { CronRpcService } from '@ptah-extension/cron-scheduler-ui';
 import { GatewayRpcService } from '@ptah-extension/messaging-gateway-ui';
 import {
@@ -13,7 +17,6 @@ import {
   type CronListResult,
   type MemoryStatsResult,
   type ScheduledJobDto,
-  type SkillSynthesisCandidateSummary,
 } from '@ptah-extension/shared';
 
 import { ThothStatusService } from './thoth-status.service';
@@ -39,12 +42,38 @@ function makeJob(over: Partial<ScheduledJobDto>): ScheduledJobDto {
     updatedAt: over.updatedAt ?? 0,
     lastRunAt: over.lastRunAt ?? null,
     nextRunAt: over.nextRunAt ?? null,
+    createdBy: over.createdBy ?? { kind: 'user' },
+    lastRunStatus: over.lastRunStatus ?? null,
   };
+}
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: unknown): void;
+}
+
+/** A promise the test settles by hand, to order overlapping responses. */
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Let every queued promise continuation run (an effect-started refresh). */
+function flushAsync(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe('ThothStatusService', () => {
   let memoryRpc: jest.Mocked<MemoryRpcService>;
-  let skillsRpc: jest.Mocked<SkillSynthesisRpcService>;
+  let memoryDiagnosticsRpc: { getTriggers: jest.Mock };
+  let settingsCall: jest.Mock;
+  let telemetryRead: jest.Mock;
   let cronRpc: jest.Mocked<CronRpcService>;
   let gatewayRpc: jest.Mocked<GatewayRpcService>;
   let vscode: VscodeStub;
@@ -54,9 +83,21 @@ describe('ThothStatusService', () => {
     memoryRpc = {
       stats: jest.fn(),
     } as unknown as jest.Mocked<MemoryRpcService>;
-    skillsRpc = {
-      listCandidates: jest.fn(),
-    } as unknown as jest.Mocked<SkillSynthesisRpcService>;
+    memoryDiagnosticsRpc = {
+      getTriggers: jest.fn(async () => ({ triggers: {}, enabled: true })),
+    };
+    telemetryRead = jest.fn(async () => ({
+      isSuccess: () => true,
+      data: { success: true, value: true },
+    }));
+    settingsCall = jest.fn((method: string, params: { key: string }) =>
+      params.key === 'skills.telemetry.enabled'
+        ? telemetryRead()
+        : Promise.resolve({
+            isSuccess: () => true,
+            data: { success: true, value: true },
+          }),
+    );
     cronRpc = {
       list: jest.fn(),
     } as unknown as jest.Mocked<CronRpcService>;
@@ -73,7 +114,11 @@ describe('ThothStatusService', () => {
         { provide: VSCodeService, useValue: vscode },
         { provide: AppStateManager, useValue: appState },
         { provide: MemoryRpcService, useValue: memoryRpc },
-        { provide: SkillSynthesisRpcService, useValue: skillsRpc },
+        {
+          provide: MemoryDiagnosticsRpcService,
+          useValue: memoryDiagnosticsRpc,
+        },
+        { provide: ClaudeRpcService, useValue: { call: settingsCall } },
         { provide: CronRpcService, useValue: cronRpc },
         { provide: GatewayRpcService, useValue: gatewayRpc },
       ],
@@ -91,16 +136,6 @@ describe('ThothStatusService', () => {
       lastCuratedAt: null,
     };
     memoryRpc.stats.mockResolvedValue(memStats);
-
-    const candidates: SkillSynthesisCandidateSummary[] = [
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { id: 'a' } as any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { id: 'b' } as any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { id: 'c' } as any,
-    ];
-    skillsRpc.listCandidates.mockResolvedValue(candidates);
 
     const cronList: CronListResult = {
       jobs: [
@@ -139,7 +174,7 @@ describe('ThothStatusService', () => {
     });
     expect(summary.skills).toEqual({
       available: true,
-      pendingCandidates: 3,
+      telemetryEnabled: true,
     });
     expect(summary.cron).toEqual({
       available: true,
@@ -169,10 +204,67 @@ describe('ThothStatusService', () => {
     expect(summary.lastUpdatedAt).not.toBeNull();
     expect(service.hasLoadedOnce()).toBe(true);
 
-    expect(skillsRpc.listCandidates).toHaveBeenCalledWith({
-      status: 'candidate',
+    expect(settingsCall).toHaveBeenCalledWith('settings:get', {
+      key: 'skills.telemetry.enabled',
     });
     expect(gatewayRpc.listBindings).toHaveBeenCalledWith({ status: 'pending' });
+  });
+
+  it('finishes the primary load while pause reads never settle, preserving a pushed gateway status on reopen', async () => {
+    memoryRpc.stats.mockResolvedValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      codeIndex: 0,
+      lastCuratedAt: null,
+    });
+    cronRpc.list.mockResolvedValue({ jobs: [] });
+    gatewayRpc.status.mockResolvedValue({ enabled: true, adapters: [] });
+    gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
+    const pausedMemory = deferred<{ triggers: object; enabled: boolean }>();
+    const pausedSkills = deferred<{
+      isSuccess: () => boolean;
+      data: { success: boolean; value: boolean };
+    }>();
+    memoryDiagnosticsRpc.getTriggers.mockReturnValue(pausedMemory.promise);
+    settingsCall.mockImplementation(
+      (method: string, params: { key: string }) =>
+        params.key === 'skillSynthesis.enabled'
+          ? pausedSkills.promise
+          : telemetryRead(),
+    );
+
+    const service = TestBed.inject(ThothStatusService);
+    await service.refresh();
+
+    expect(service.hasLoadedOnce()).toBe(true);
+    expect(service.summary().gateway).toMatchObject({
+      available: true,
+      pendingBindings: 0,
+    });
+
+    service.handleMessage({
+      type: MESSAGE_TYPES.GATEWAY_STATUS_CHANGED,
+      payload: {
+        status: {
+          enabled: true,
+          adapters: [
+            { platform: 'telegram', running: true },
+            { platform: 'discord', running: true },
+          ],
+        },
+      },
+    });
+    await service.refreshIfNeeded();
+
+    expect(gatewayRpc.status).toHaveBeenCalledTimes(1);
+    const gateway = service.summary().gateway;
+    expect(gateway.available).toBe(true);
+    if (gateway.available) {
+      expect(
+        gateway.platforms.filter((platform) => platform.state === 'running'),
+      ).toHaveLength(2);
+    }
   });
 
   it('returns desktop-only state for cron and gateway when not Electron', async () => {
@@ -185,7 +277,6 @@ describe('ThothStatusService', () => {
       codeIndex: 0,
       lastCuratedAt: null,
     });
-    skillsRpc.listCandidates.mockResolvedValue([]);
 
     const service = TestBed.inject(ThothStatusService);
     await service.refresh();
@@ -214,7 +305,6 @@ describe('ThothStatusService', () => {
       codeIndex: 0,
       lastCuratedAt: null,
     });
-    skillsRpc.listCandidates.mockResolvedValue([]);
 
     const service = TestBed.inject(ThothStatusService);
     await service.refreshIfNeeded();
@@ -222,7 +312,112 @@ describe('ThothStatusService', () => {
     await service.refreshIfNeeded();
 
     expect(memoryRpc.stats).toHaveBeenCalledTimes(1);
-    expect(skillsRpc.listCandidates).toHaveBeenCalledTimes(1);
+  });
+
+  it('refresh() reloads every pillar after the first load', async () => {
+    vscode.config.set({ isElectron: true });
+    memoryRpc.stats.mockResolvedValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      codeIndex: 0,
+      lastCuratedAt: null,
+    });
+    cronRpc.list.mockResolvedValue({ jobs: [] });
+    gatewayRpc.status.mockResolvedValue({ enabled: false, adapters: [] });
+    gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
+
+    const service = TestBed.inject(ThothStatusService);
+    await service.refreshIfNeeded();
+    await service.refresh();
+
+    expect(memoryRpc.stats).toHaveBeenCalledTimes(2);
+    expect(cronRpc.list).toHaveBeenCalledTimes(2);
+    expect(gatewayRpc.status).toHaveBeenCalledTimes(2);
+    expect(service.summary().skills).toEqual({
+      available: true,
+      telemetryEnabled: true,
+    });
+  });
+
+  it('shows the telemetry setting without a candidate count', async () => {
+    vscode.config.set({ isElectron: false });
+    memoryRpc.stats.mockResolvedValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      codeIndex: 0,
+      lastCuratedAt: null,
+    });
+    telemetryRead.mockResolvedValue({
+      isSuccess: () => true,
+      data: { success: true, value: false },
+    });
+    const service = TestBed.inject(ThothStatusService);
+    await service.refresh();
+    expect(service.summary().skills).toEqual({
+      available: true,
+      telemetryEnabled: false,
+    });
+    expect(service.pillars().skills).toMatchObject({
+      value: 'Off',
+      unit: '',
+      desc: 'Skill telemetry',
+    });
+    expect(settingsCall).toHaveBeenCalledWith('settings:get', {
+      key: 'skills.telemetry.enabled',
+    });
+  });
+
+  it('keeps a failed telemetry read isolated to the Skills tile', async () => {
+    vscode.config.set({ isElectron: false });
+    memoryRpc.stats.mockResolvedValue({
+      core: 1,
+      recall: 0,
+      archival: 0,
+      codeIndex: 0,
+      lastCuratedAt: null,
+    });
+    telemetryRead.mockRejectedValue(new Error('unavailable'));
+    const service = TestBed.inject(ThothStatusService);
+    await service.refresh();
+    expect(service.summary().skills).toEqual({
+      available: false,
+      reason: 'error',
+    });
+    expect(service.summary().memory.available).toBe(true);
+  });
+
+  it('drops a stale telemetry answer after a newer refresh', async () => {
+    vscode.config.set({ isElectron: false });
+    memoryRpc.stats.mockResolvedValue({
+      core: 0,
+      recall: 0,
+      archival: 0,
+      codeIndex: 0,
+      lastCuratedAt: null,
+    });
+    const oldRead = deferred<{
+      isSuccess: () => boolean;
+      data: { success: boolean; value: boolean };
+    }>();
+    telemetryRead.mockReturnValueOnce(oldRead.promise);
+    telemetryRead.mockResolvedValueOnce({
+      isSuccess: () => true,
+      data: { success: true, value: false },
+    });
+    const service = TestBed.inject(ThothStatusService);
+    const stale = service.refresh();
+    await service.refresh();
+    oldRead.resolve({
+      isSuccess: () => true,
+      data: { success: true, value: true },
+    });
+    await stale;
+    expect(service.summary().skills).toEqual({
+      available: true,
+      telemetryEnabled: false,
+    });
   });
 
   it('derives running state even when the master enabled flag is false', async () => {
@@ -235,7 +430,6 @@ describe('ThothStatusService', () => {
       codeIndex: 0,
       lastCuratedAt: null,
     });
-    skillsRpc.listCandidates.mockResolvedValue([]);
     cronRpc.list.mockResolvedValue({ jobs: [] });
     gatewayRpc.status.mockResolvedValue({
       enabled: false,
@@ -285,7 +479,6 @@ describe('ThothStatusService', () => {
         codeIndex: 0,
         lastCuratedAt: null,
       });
-      skillsRpc.listCandidates.mockResolvedValue([]);
       cronRpc.list.mockResolvedValue({ jobs: [] });
       gatewayRpc.status.mockResolvedValue({
         enabled: false,
@@ -360,7 +553,6 @@ describe('ThothStatusService', () => {
         codeIndex: 0,
         lastCuratedAt: null,
       });
-      skillsRpc.listCandidates.mockResolvedValue([]);
       cronRpc.list.mockResolvedValue({ jobs: [] });
       gatewayRpc.status.mockRejectedValue(new Error('gateway boom'));
       gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
@@ -420,7 +612,6 @@ describe('ThothStatusService', () => {
     beforeEach(() => {
       vscode.config.set({ isElectron: true });
       memoryRpc.stats.mockResolvedValue(emptyStats);
-      skillsRpc.listCandidates.mockResolvedValue([]);
       cronRpc.list.mockResolvedValue({ jobs: [] });
       gatewayRpc.status.mockResolvedValue({ enabled: false, adapters: [] });
       gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
@@ -458,7 +649,6 @@ describe('ThothStatusService', () => {
 
       expect(memoryRpc.stats).toHaveBeenCalledTimes(2);
       expect(memoryRpc.stats).toHaveBeenLastCalledWith('/ws-b');
-      expect(skillsRpc.listCandidates).toHaveBeenCalledTimes(2);
       expect(cronRpc.list).toHaveBeenCalledTimes(2);
     });
 
@@ -476,13 +666,60 @@ describe('ThothStatusService', () => {
 
       expect(memoryRpc.stats).toHaveBeenCalledTimes(1);
     });
+
+    it('still refreshes when the workspace closes (root becomes null)', async () => {
+      appState.workspaceInfo.set({ path: '/ws-a' });
+
+      const service = TestBed.inject(ThothStatusService);
+      TestBed.tick();
+      await service.refresh();
+
+      appState.workspaceInfo.set(null);
+      TestBed.tick();
+      await Promise.resolve();
+
+      expect(memoryRpc.stats).toHaveBeenCalledTimes(2);
+      expect(memoryRpc.stats).toHaveBeenLastCalledWith(null);
+      expect(cronRpc.list).toHaveBeenLastCalledWith({});
+    });
+
+    it('a workspace switch during an in-flight refresh keeps the new root result', async () => {
+      const staleStats = deferred<MemoryStatsResult>();
+      appState.workspaceInfo.set({ path: '/ws-a' });
+
+      const service = TestBed.inject(ThothStatusService);
+      TestBed.tick();
+
+      memoryRpc.stats.mockReturnValueOnce(staleStats.promise);
+      const stale = service.refresh();
+
+      memoryRpc.stats.mockResolvedValueOnce({ ...emptyStats, core: 7 });
+      appState.workspaceInfo.set({ path: '/ws-b' });
+      TestBed.tick();
+      await flushAsync();
+
+      staleStats.resolve({ ...emptyStats, core: 40 });
+      await stale;
+      await flushAsync();
+
+      const summary = service.summary();
+      expect(summary.skills).toEqual({
+        available: true,
+        telemetryEnabled: true,
+      });
+      expect(summary.memory).toEqual({
+        available: true,
+        totalFacts: 7,
+        queueLength: 0,
+      });
+      expect(memoryRpc.stats).toHaveBeenLastCalledWith('/ws-b');
+    });
   });
 
   it('isolates a failing pillar from the others', async () => {
     vscode.config.set({ isElectron: true });
 
     memoryRpc.stats.mockRejectedValue(new Error('memory boom'));
-    skillsRpc.listCandidates.mockResolvedValue([]);
     cronRpc.list.mockResolvedValue({ jobs: [] });
     gatewayRpc.status.mockResolvedValue({ enabled: false, adapters: [] });
     gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
@@ -496,5 +733,107 @@ describe('ThothStatusService', () => {
     expect(summary.skills.available).toBe(true);
     expect(summary.cron.available).toBe(true);
     expect(summary.gateway.available).toBe(true);
+  });
+
+  describe('pause flags (sidebar "Paused" badge)', () => {
+    function stubPillars(): void {
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      cronRpc.list.mockResolvedValue({ jobs: [] });
+      gatewayRpc.status.mockResolvedValue({
+        enabled: false,
+        adapters: [],
+      } as unknown as GatewayStatusResult);
+      gatewayRpc.listBindings.mockResolvedValue({
+        bindings: [],
+      } as unknown as GatewayListBindingsResult);
+    }
+
+    it('reads both master switches on refresh and marks the paused pillars', async () => {
+      stubPillars();
+      memoryDiagnosticsRpc.getTriggers.mockResolvedValue({
+        triggers: {},
+        enabled: false,
+      });
+      const service = TestBed.inject(ThothStatusService);
+
+      await service.refresh();
+
+      expect(service.summary().paused).toEqual({ memory: true, skills: false });
+      expect(service.pillars().memory.paused).toBe(true);
+      expect(service.pillars().skills.paused).toBe(false);
+      expect(service.pillars().cron.paused).toBe(false);
+    });
+
+    it('refreshPaused() re-reads only the two flags', async () => {
+      const service = TestBed.inject(ThothStatusService);
+      settingsCall.mockImplementation(
+        (method: string, params: { key: string }) =>
+          Promise.resolve({
+            isSuccess: () => true,
+            data: {
+              success: true,
+              value: params.key === 'skillSynthesis.enabled' ? false : true,
+            },
+          }),
+      );
+
+      await service.refreshPaused();
+
+      expect(service.pillars().skills.paused).toBe(true);
+      expect(memoryRpc.stats).not.toHaveBeenCalled();
+      expect(cronRpc.list).not.toHaveBeenCalled();
+    });
+
+    it('keeps the last known flag when a read fails', async () => {
+      const service = TestBed.inject(ThothStatusService);
+      memoryDiagnosticsRpc.getTriggers.mockResolvedValueOnce({
+        triggers: {},
+        enabled: false,
+      });
+      await service.refreshPaused();
+      expect(service.pillars().memory.paused).toBe(true);
+
+      memoryDiagnosticsRpc.getTriggers.mockRejectedValueOnce(new Error('down'));
+      await service.refreshPaused();
+
+      expect(service.pillars().memory.paused).toBe(true);
+    });
+
+    it('drops an older answer that a newer refreshPaused overtook', async () => {
+      const service = TestBed.inject(ThothStatusService);
+      const slow = deferred<{ triggers: object; enabled: boolean }>();
+      memoryDiagnosticsRpc.getTriggers.mockReturnValueOnce(slow.promise);
+
+      const first = service.refreshPaused(); // will answer "paused"
+      memoryDiagnosticsRpc.getTriggers.mockResolvedValueOnce({
+        triggers: {},
+        enabled: true,
+      });
+      await service.refreshPaused();
+      slow.resolve({ triggers: {}, enabled: false });
+      await first;
+
+      expect(service.pillars().memory.paused).toBe(false);
+    });
+
+    it('never reads the switches in VS Code, where neither feature runs', async () => {
+      vscode.config.set({ isElectron: false });
+      const service = TestBed.inject(ThothStatusService);
+
+      await service.refreshPaused();
+
+      expect(memoryDiagnosticsRpc.getTriggers).not.toHaveBeenCalled();
+      expect(settingsCall).not.toHaveBeenCalled();
+      expect(service.summary().paused).toEqual({
+        memory: false,
+        skills: false,
+      });
+    });
   });
 });

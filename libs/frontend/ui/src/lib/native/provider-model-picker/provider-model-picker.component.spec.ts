@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import type {
   ProviderListModelsResult,
   ProviderModelInfo,
@@ -19,6 +21,20 @@ import {
 } from './provider-model-picker.component';
 import { PROVIDER_MODELS_LOADER } from './provider-models-loader.port';
 
+// The searchable field's panel is positioned by Floating UI, which measures
+// real layout that jsdom does not have.
+jest.mock('@floating-ui/dom', () => {
+  const actual = jest.requireActual('@floating-ui/dom');
+  return {
+    ...actual,
+    computePosition: jest.fn().mockResolvedValue({ x: 0, y: 0 }),
+    autoUpdate: jest.fn().mockReturnValue(() => undefined),
+  };
+});
+
+/** The registry's providers viewed through the optional per-tier mapping only some of them declare. */
+const TIERED_PROVIDERS: readonly { readonly id: string; readonly name: string; readonly defaultTiers?: { readonly haiku?: string } }[] = ANTHROPIC_PROVIDERS;
+
 describe('ProviderModelPickerComponent', () => {
   let listModels: jest.Mock<Promise<ProviderListModelsResult>, [string?]>;
 
@@ -34,7 +50,7 @@ describe('ProviderModelPickerComponent', () => {
   const result = (models: ProviderModelInfo[]): ProviderListModelsResult => ({
     models,
     totalCount: models.length,
-    isStatic: true,
+    source: 'live',
   });
 
   beforeEach(async () => {
@@ -68,6 +84,38 @@ describe('ProviderModelPickerComponent', () => {
   function select(fixture: { nativeElement: unknown }, testId: string) {
     return el(fixture, testId) as HTMLSelectElement;
   }
+
+  it('keys a scoped catalog and its feedback to the current inherited or explicit provider', async () => {
+    let resolveOld!: (value: ProviderListModelsResult) => void;
+    listModels
+      .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ ...result([]), error: 'OpenRouter key required' })
+      .mockResolvedValueOnce(result([]));
+    const fixture = await create({ inheritedProvider: null, richSelect: true });
+    expect(listModels).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('inheritedProvider', { id: 'claude-cli', name: 'Claude (Subscription)' });
+    fixture.detectChanges();
+    expect(listModels.mock.calls).toEqual([['claude-cli']]);
+    fixture.componentRef.setInput('provider', 'openrouter');
+    fixture.componentRef.setInput('model', 'vendor/saved-model');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    resolveOld({ ...result([]), error: 'stale Claude error' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(el(fixture, 'provider-model-picker-model')?.textContent).toContain('vendor/saved-model');
+    expect(el(fixture, 'provider-model-picker-error')?.textContent).toContain('OpenRouter key required');
+    (el(fixture, 'provider-model-picker-retry') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(listModels.mock.calls).toEqual([['claude-cli'], ['openrouter'], ['openrouter']]);
+    expect(el(fixture, 'provider-model-picker-error')).toBeNull();
+    expect(el(fixture, 'provider-model-picker-empty')).not.toBeNull();
+    expect(el(fixture, 'provider-model-picker-model')?.textContent).toContain('vendor/saved-model');
+  });
 
   // ---------------------------------------------------------------------
   // P1-9 part (a) — the injector surface IS the cross-host guarantee.
@@ -315,13 +363,15 @@ describe('ProviderModelPickerComponent', () => {
       listModels.mockResolvedValue({
         models: [],
         totalCount: 0,
-        isStatic: false,
+        source: 'unavailable',
+        failureReason: 'auth-rejected',
         error: 'auth failed',
       });
       const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
       expect(el(fixture, 'provider-model-picker-error')?.textContent).toContain(
         'auth failed',
       );
+      expect(el(fixture, 'provider-model-picker-empty')).toBeNull();
     });
 
     it('surfaces a rejected load without letting it escape', async () => {
@@ -436,24 +486,23 @@ describe('ProviderModelPickerComponent', () => {
       expect(labelOf(fixture)).toBe("Default (active provider's sonnet tier)");
     });
 
-    it("names the chosen provider's own tier model when the registry declares one", async () => {
-      const entry = ANTHROPIC_PROVIDERS.find((p) => p.defaultTiers?.haiku);
+    it('shows the tier alias when a runtime mapping can override the static tier model', async () => {
+      const entry = TIERED_PROVIDERS.find((p) => p.defaultTiers?.haiku);
       expect(entry).toBeDefined();
+      listModels.mockResolvedValue(result([model({ id: 'custom-fast-model', name: 'Custom fast model' })]));
       const fixture = await create({ provider: entry?.id });
-      expect(labelOf(fixture)).toBe(
-        `Default (${entry?.defaultTiers?.haiku ?? ''})`,
-      );
+      expect(labelOf(fixture)).toBe(`Default (${entry?.name} haiku tier)`);
     });
 
     it('falls back to a named tier for a provider with no declared mapping', async () => {
-      const entry = ANTHROPIC_PROVIDERS.find((p) => !p.defaultTiers);
+      const entry = TIERED_PROVIDERS.find((p) => !p.defaultTiers);
       expect(entry).toBeDefined();
       const fixture = await create({ provider: entry?.id });
       expect(labelOf(fixture)).toBe(`Default (${entry?.name} haiku tier)`);
     });
 
     it('re-labels live when the user switches provider', async () => {
-      const withTiers = ANTHROPIC_PROVIDERS.find((p) => p.defaultTiers?.haiku);
+      const withTiers = TIERED_PROVIDERS.find((p) => p.defaultTiers?.haiku);
       const fixture = await create();
       expect(labelOf(fixture)).toBe("Default (active provider's haiku tier)");
 
@@ -464,7 +513,7 @@ describe('ProviderModelPickerComponent', () => {
       fixture.detectChanges();
 
       expect(labelOf(fixture)).toBe(
-        `Default (${withTiers?.defaultTiers?.haiku ?? ''})`,
+        `Default (${withTiers?.name} haiku tier)`,
       );
     });
   });
@@ -574,10 +623,12 @@ describe('ProviderModelPickerComponent', () => {
       );
 
       const fixture = TestBed.createComponent(ProviderModelPickerComponent);
+      fixture.componentRef.setInput('fixedProvider', ANTHROPIC_PROVIDERS[0].id);
       fixture.detectChanges();
       expect(select(fixture, 'provider-model-picker-model').disabled).toBe(
         true,
       );
+      expect(el(fixture, 'provider-model-picker-empty')).toBeNull();
 
       release(result([]));
       await fixture.whenStable();
@@ -640,6 +691,819 @@ describe('ProviderModelPickerComponent', () => {
       ).map((o) => o.value);
 
       expect(values.slice(1)).toEqual(ANTHROPIC_PROVIDERS.map((p) => p.id));
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Batch C extensions — fixed-provider mode, external identities, disabled
+  // state, catalog retry, arbitrary model entry, content slot. Everything
+  // below must stay reachable through inputs and public methods only: the
+  // injector-surface test above pins the single inject() call.
+  // ---------------------------------------------------------------------
+  describe('fixed-provider mode', () => {
+    const [first] = ANTHROPIC_PROVIDERS;
+
+    it('replaces the provider select with the fixed provider name', async () => {
+      const fixture = await create({ fixedProvider: first.id });
+
+      expect(el(fixture, 'provider-model-picker-provider')).toBeNull();
+      expect(
+        el(fixture, 'provider-model-picker-fixed-provider')?.textContent,
+      ).toContain(first.name);
+    });
+
+    it('falls back to the raw id when the registry does not know the fixed provider', async () => {
+      const fixture = await create({ fixedProvider: 'spec-fixed-unknown' });
+
+      expect(
+        el(
+          fixture,
+          'provider-model-picker-fixed-provider',
+        )?.textContent?.trim(),
+      ).toBe('spec-fixed-unknown');
+    });
+
+    it('points the catalogue load at the fixed provider', async () => {
+      await create({ fixedProvider: first.id });
+      expect(listModels).toHaveBeenCalledWith(first.id);
+    });
+
+    it('emits the fixed provider with the chosen model', async () => {
+      listModels.mockResolvedValue(result([model({ id: 'm-1', name: 'One' })]));
+      const fixture = await create({ fixedProvider: first.id });
+      const emitted: ProviderModelSelection[] = [];
+      fixture.componentInstance.selectionChange.subscribe((s) =>
+        emitted.push(s),
+      );
+
+      const modelSelect = select(fixture, 'provider-model-picker-model');
+      modelSelect.value = 'm-1';
+      modelSelect.dispatchEvent(new Event('change'));
+
+      expect(emitted).toEqual([{ provider: first.id, model: 'm-1' }]);
+    });
+  });
+
+  describe('externally supplied identities', () => {
+    const [first] = ANTHROPIC_PROVIDERS;
+
+    it('appends supplied identities after the registry options', async () => {
+      const fixture = await create({
+        extraProviders: [
+          { id: 'cli-opencode', name: 'OpenCode CLI' },
+          { id: first.id, name: 'Duplicate of a registry entry' },
+        ],
+      });
+      const values = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      ).map((o) => o.value);
+
+      // Registry wins on id collisions; extras dedupe among themselves.
+      expect(values.slice(1)).toEqual([
+        ...ANTHROPIC_PROVIDERS.map((p) => p.id),
+        'cli-opencode',
+      ]);
+    });
+
+    it('re-reads the registry when refreshProviders is called', async () => {
+      const fixture = await create();
+      expect(getAllAnthropicProviders().map((p) => p.id)).not.toContain(
+        'spec-refresh-gateway',
+      );
+
+      setCustomProviderEntries([
+        {
+          id: 'spec-refresh-gateway',
+          name: 'Spec Refresh Gateway',
+          baseUrl: 'https://gateway.invalid/v1',
+          lane: 'anthropic',
+          authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+          keyPrefix: '',
+          helpUrl: '',
+        },
+      ]);
+      // Without refreshProviders the merged registry is not signal-tracked —
+      // the rendered list must not change until the host asks for it.
+      fixture.detectChanges();
+      expect(
+        Array.from(
+          select(fixture, 'provider-model-picker-provider').options,
+        ).map((o) => o.value),
+      ).not.toContain('spec-refresh-gateway');
+
+      fixture.componentInstance.refreshProviders();
+      fixture.detectChanges();
+
+      expect(
+        Array.from(
+          select(fixture, 'provider-model-picker-provider').options,
+        ).map((o) => o.value),
+      ).toContain('spec-refresh-gateway');
+    });
+  });
+
+  describe('excluded providers', () => {
+    const [first, second] = ANTHROPIC_PROVIDERS;
+
+    function providerValues(fixture: { nativeElement: unknown }) {
+      return Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      ).map((o) => o.value);
+    }
+
+    it('excludes nothing by default', async () => {
+      const fixture = await create();
+      // The merged registry, since earlier specs may have added user-defined entries.
+      expect(providerValues(fixture).slice(1)).toEqual(
+        getAllAnthropicProviders().map((p) => p.id),
+      );
+    });
+
+    it('lists an excluded registry or supplied id that is not selected as disabled, with the reason', async () => {
+      const fixture = await create({
+        extraProviders: [{ id: 'cli-opencode', name: 'OpenCode CLI' }],
+        excludedProviders: [first.id, 'cli-opencode'],
+      });
+      const options = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      );
+      for (const [id, name] of [
+        [first.id, first.name],
+        ['cli-opencode', 'OpenCode CLI'],
+      ]) {
+        const option = options.find((o) => o.value === id);
+        expect(option?.disabled).toBe(true);
+        expect(option?.textContent?.trim()).toBe(`${name} (not supported here)`);
+      }
+      const allowed = options.find((o) => o.value === second.id);
+      expect(allowed?.disabled).toBe(false);
+      expect(allowed?.textContent?.trim()).toBe(second.name);
+    });
+
+    it('lists an excluded connected provider as disabled when the host supplies connections', async () => {
+      const fixture = await create({
+        connectedProviders: [
+          { id: second.id, name: second.name },
+          { id: 'kimi-cli', name: 'Kimi Code (CLI)' },
+        ],
+        excludedProviders: ['kimi-cli'],
+      });
+      const kimi = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      ).find((o) => o.value === 'kimi-cli');
+      expect(kimi?.disabled).toBe(true);
+      expect(kimi?.textContent?.trim()).toBe('Kimi Code (CLI) (not supported here)');
+    });
+
+    it('keeps and labels an excluded id when it is the selected provider', async () => {
+      const fixture = await create({
+        provider: first.id,
+        excludedProviders: [first.id],
+      });
+      const providerSelect = select(fixture, 'provider-model-picker-provider');
+      const option = Array.from(providerSelect.options).find(
+        (o) => o.value === first.id,
+      );
+      expect(option?.textContent?.trim()).toBe(
+        `${first.name} (not supported here)`,
+      );
+      expect(providerSelect.value).toBe(first.id);
+      // The pinned excluded option stays shown as the value, but cannot be chosen again.
+      expect(option?.disabled).toBe(true);
+      // Other options keep their plain names.
+      const other = Array.from(providerSelect.options).find(
+        (o) => o.value === second.id,
+      );
+      expect(other?.textContent?.trim()).toBe(second.name);
+    });
+
+    it('refuses a synthetic change to an excluded provider and restores the native value', async () => {
+      const fixture = await create({
+        provider: second.id,
+        excludedProviders: [first.id],
+      });
+      const emitted: unknown[] = [];
+      fixture.componentInstance.selectionChange.subscribe((value) => emitted.push(value));
+      const providerSelect = select(fixture, 'provider-model-picker-provider');
+      const excludedOption = Array.from(providerSelect.options).find((o) => o.value === first.id);
+      if (excludedOption) excludedOption.selected = true;
+      providerSelect.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(emitted).toEqual([]);
+      expect(providerSelect.value).toBe(second.id);
+    });
+  });
+
+  describe('disabled state', () => {
+    it('disables both selects (aria-disabled, still focusable; Batch 54.1) and hides the manual-entry disclosure', async () => {
+      const fixture = await create({ disabled: true });
+
+      for (const id of ['provider-model-picker-provider', 'provider-model-picker-model']) {
+        expect(select(fixture, id).getAttribute('aria-disabled')).toBe('true');
+        expect(select(fixture, id).disabled).toBe(false);
+      }
+      expect(el(fixture, 'provider-model-picker-manual-entry')).toBeNull();
+    });
+
+    it('a disabled select refuses a change and keeps its value; opening and keys are cancelled, Tab and Esc are not', async () => {
+      const changes: unknown[] = [];
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id, disabled: true });
+      fixture.componentInstance.selectionChange.subscribe((value) => changes.push(value));
+      const provider = select(fixture, 'provider-model-picker-provider');
+      const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      provider.dispatchEvent(mousedown);
+      expect(mousedown.defaultPrevented).toBe(true);
+      const arrow = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+      provider.dispatchEvent(arrow);
+      expect(arrow.defaultPrevented).toBe(true);
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      provider.dispatchEvent(escape);
+      expect(escape.defaultPrevented).toBe(false);
+      provider.value = '';
+      provider.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(provider.value).toBe(ANTHROPIC_PROVIDERS[0].id);
+      expect(changes).toEqual([]);
+    });
+
+    it('keeps both selects enabled by default', async () => {
+      const fixture = await create();
+
+      expect(select(fixture, 'provider-model-picker-provider').disabled).toBe(
+        false,
+      );
+      expect(select(fixture, 'provider-model-picker-model').disabled).toBe(
+        false,
+      );
+    });
+  });
+
+  describe('catalog retry', () => {
+    it('blocks cached rich-select choices until a same-provider retry finishes', async () => {
+      const cached = model({ id: 'cached-model' });
+      let finishRetry: ((value: ProviderListModelsResult) => void) | undefined;
+      const pending = new Promise<ProviderListModelsResult>((resolve) => { finishRetry = resolve; });
+      listModels
+        .mockResolvedValueOnce({ ...result([cached]), error: 'Catalogue unavailable' })
+        .mockReturnValueOnce(pending);
+      const fixture = await create({ provider: 'openrouter', richSelect: true });
+      const changed = jest.fn();
+      fixture.componentInstance.selectionChange.subscribe(changed);
+      const picker = fixture.debugElement.query(By.css('ptah-select[data-testid="provider-model-picker-model"]'));
+      const trigger = (picker.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('button[role="combobox"]');
+      expect(trigger?.disabled).toBe(false);
+
+      (el(fixture, 'provider-model-picker-retry') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(trigger?.disabled).toBe(true);
+      picker.triggerEventHandler('valueChange', cached.id);
+      expect(changed).not.toHaveBeenCalled();
+
+      const fresh = model({ id: 'fresh-model' });
+      finishRetry?.(result([fresh]));
+      await pending;
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(trigger?.disabled).toBe(false);
+      picker.triggerEventHandler('valueChange', fresh.id);
+      expect(changed).toHaveBeenCalledWith({ provider: 'openrouter', model: fresh.id });
+    });
+
+    it('offers a Retry action in the error row that re-runs the load', async () => {
+      listModels
+        .mockRejectedValueOnce(new Error('transport down'))
+        .mockResolvedValueOnce(result([model({ id: 'm-1', name: 'One' })]));
+
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+      expect(el(fixture, 'provider-model-picker-error')).not.toBeNull();
+      const callsAfterFirstLoad = listModels.mock.calls.length;
+
+      const retry = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-retry"]',
+      ) as HTMLButtonElement;
+      expect(retry).not.toBeNull();
+      retry.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(listModels.mock.calls.length).toBeGreaterThan(callsAfterFirstLoad);
+      expect(el(fixture, 'provider-model-picker-error')).toBeNull();
+      expect(
+        Array.from(select(fixture, 'provider-model-picker-model').options).map(
+          (o) => o.value,
+        ),
+      ).toEqual(['', 'm-1']);
+    });
+
+    it('disables retry while loading is blocked by the disabled state', async () => {
+      listModels.mockRejectedValue(new Error('transport down'));
+      const fixture = await create({
+        provider: ANTHROPIC_PROVIDERS[0].id,
+        disabled: true,
+      });
+      expect(el(fixture, 'provider-model-picker-error')).not.toBeNull();
+      // The whole control is inert in disabled mode: the Retry action is
+      // rendered but disabled, like the selects.
+      const retryDisabled = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-retry"]',
+      ) as HTMLButtonElement;
+      expect(retryDisabled.disabled).toBe(true);
+      expect(select(fixture, 'provider-model-picker-model').getAttribute('aria-disabled')).toBe(
+        'true',
+      );
+    });
+  });
+
+  describe('saved-list notice', () => {
+    const saved = (notice?: string): ProviderListModelsResult => ({
+      models: [model({ id: 'm-1', name: 'One' })],
+      totalCount: 1,
+      source: 'persisted',
+      failureReason: 'network',
+      savedAt: Date.UTC(2026, 10, 1),
+      notice,
+    });
+
+    it('shows the notice as a polite status row, with the saved list', async () => {
+      listModels.mockResolvedValue(saved('Showing the list saved on 1 Nov.'));
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+
+      const notice = el(fixture, 'provider-model-picker-notice');
+      expect(notice?.textContent).toContain('Showing the list saved on 1 Nov.');
+      expect(notice?.getAttribute('role')).toBe('status');
+      expect(el(fixture, 'provider-model-picker-error')).toBeNull();
+      expect(
+        Array.from(select(fixture, 'provider-model-picker-model').options).map(
+          (o) => o.value,
+        ),
+      ).toEqual(['', 'm-1']);
+    });
+
+    it('falls back to fixed copy when the saved list carries no notice text', async () => {
+      listModels.mockResolvedValue(saved());
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+      expect(el(fixture, 'provider-model-picker-notice')?.textContent).toContain(
+        'Showing the saved model list.',
+      );
+    });
+
+    it('hides the notice for a live list', async () => {
+      listModels.mockResolvedValue(result([model({ id: 'm-1', name: 'One' })]));
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+      expect(el(fixture, 'provider-model-picker-notice')).toBeNull();
+      expect(el(fixture, 'provider-model-picker-error')).toBeNull();
+    });
+
+    it('shows the error row, not the notice, when no usable list exists', async () => {
+      listModels.mockResolvedValue({
+        models: [],
+        totalCount: 0,
+        source: 'unavailable',
+        failureReason: 'network',
+        error: 'Could not reach the provider.',
+      });
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+      expect(el(fixture, 'provider-model-picker-notice')).toBeNull();
+      const error = el(fixture, 'provider-model-picker-error');
+      expect(error?.textContent).toContain('Could not reach the provider.');
+      expect(error?.getAttribute('role')).toBe('alert');
+    });
+
+    it('re-calls the loader from the notice Retry and clears the notice on a live answer', async () => {
+      listModels
+        .mockResolvedValueOnce(saved('Saved list.'))
+        .mockResolvedValueOnce(result([model({ id: 'm-2', name: 'Two' })]));
+      const fixture = await create({ provider: ANTHROPIC_PROVIDERS[0].id });
+      const callsAfterFirstLoad = listModels.mock.calls.length;
+
+      const retry = el(
+        fixture,
+        'provider-model-picker-notice-retry',
+      ) as HTMLButtonElement;
+      expect(retry.tagName).toBe('BUTTON');
+      expect(retry.classList).toContain('min-h-9');
+      retry.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(listModels.mock.calls.length).toBe(callsAfterFirstLoad + 1);
+      expect(el(fixture, 'provider-model-picker-notice')).toBeNull();
+      expect(
+        Array.from(select(fixture, 'provider-model-picker-model').options).map(
+          (o) => o.value,
+        ),
+      ).toEqual(['', 'm-2']);
+    });
+
+    it('disables the notice Retry when the picker is disabled', async () => {
+      listModels.mockResolvedValue(saved('Saved list.'));
+      const fixture = await create({
+        provider: ANTHROPIC_PROVIDERS[0].id,
+        disabled: true,
+      });
+      const retry = el(
+        fixture,
+        'provider-model-picker-notice-retry',
+      ) as HTMLButtonElement;
+      expect(retry.disabled).toBe(true);
+    });
+  });
+
+  describe('arbitrary model entry', () => {
+    const [first] = ANTHROPIC_PROVIDERS;
+
+    it('renders a pinned unknown id as not in current catalog', async () => {
+      listModels.mockResolvedValue(result([]));
+      const fixture = await create({
+        provider: first.id,
+        model: 'vendor/custom-id',
+      });
+
+      const modelSelect = select(fixture, 'provider-model-picker-model');
+      expect(modelSelect.value).toBe('vendor/custom-id');
+      const option = modelSelect.options[modelSelect.selectedIndex];
+      expect(option.textContent?.trim()).toBe(
+        'vendor/custom-id · not in current catalog',
+      );
+    });
+
+    it('accepts a manually entered model id and emits it', async () => {
+      const fixture = await create({ provider: first.id });
+      const emitted: ProviderModelSelection[] = [];
+      fixture.componentInstance.selectionChange.subscribe((s) =>
+        emitted.push(s),
+      );
+
+      const input = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-manual-input"]',
+      ) as HTMLInputElement;
+      input.value = 'vendor/manual-id';
+      input.dispatchEvent(new Event('input'));
+      // A CD pass is what applies [disabled]="manualApplyDisabled()" to the
+      // button — a click against the still-disabled DOM property is a no-op.
+      fixture.detectChanges();
+
+      const apply = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-manual-apply"]',
+      ) as HTMLButtonElement;
+      expect(apply.disabled).toBe(false);
+      apply.click();
+      fixture.detectChanges();
+
+      expect(emitted).toEqual([
+        { provider: first.id, model: 'vendor/manual-id' },
+      ]);
+      const modelSelect = select(fixture, 'provider-model-picker-model');
+      expect(modelSelect.value).toBe('vendor/manual-id');
+      expect(
+        modelSelect.options[modelSelect.selectedIndex].textContent?.trim(),
+      ).toBe('vendor/manual-id · not in current catalog');
+    });
+
+    it('keeps manual entry disabled until a provider is pinned', async () => {
+      const fixture = await create();
+
+      const input = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-manual-input"]',
+      ) as HTMLInputElement;
+      const apply = fixture.nativeElement.querySelector(
+        '[data-testid="provider-model-picker-manual-apply"]',
+      ) as HTMLButtonElement;
+      expect(input.disabled).toBe(true);
+      expect(apply.disabled).toBe(true);
+    });
+
+    it('hides the manual-entry disclosure entirely when the control is disabled', async () => {
+      const fixture = await create({ provider: first.id, disabled: true });
+      expect(el(fixture, 'provider-model-picker-manual-entry')).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // #38 — tool-use indicators, always on (both modes).
+  // ---------------------------------------------------------------------
+  describe('tool-use indicators (#38)', () => {
+    const [first] = ANTHROPIC_PROVIDERS;
+
+    it('summarises the catalogue as "N models · M support tool use"', async () => {
+      listModels.mockResolvedValue(
+        result([
+          model({ id: 'm-1', name: 'One', supportsToolUse: true }),
+          model({ id: 'm-2', name: 'Two', supportsToolUse: false }),
+          model({ id: 'm-3', name: 'Three', supportsToolUse: true }),
+        ]),
+      );
+      const fixture = await create({ provider: first.id });
+
+      expect(
+        el(
+          fixture,
+          'provider-model-picker-tooluse-summary',
+        )?.textContent?.trim(),
+      ).toBe('3 models · 2 support tool use');
+    });
+
+    it('does not show the empty-catalogue message when the summary renders', async () => {
+      const fixture = await create({ provider: first.id });
+      expect(el(fixture, 'provider-model-picker-tooluse-summary')).not.toBeNull();
+      expect(el(fixture, 'provider-model-picker-empty')).toBeNull();
+    });
+
+    it('V36-4: the summary label is base-content; the info colour is only on the icon and border', async () => {
+      listModels.mockResolvedValue(result([model({ id: 'm-1', name: 'One', supportsToolUse: true })]));
+      const fixture = await create({ provider: first.id });
+      const pill = el(fixture, 'provider-model-picker-tooluse-summary') as HTMLElement;
+      expect(pill.classList).toContain('text-base-content');
+      expect(pill.classList).not.toContain('text-info');
+      expect(pill.classList).toContain('border-info/40');
+      expect(pill.querySelector('svg')?.classList).toContain('text-info');
+    });
+
+    it('uses singular wording for one model', async () => {
+      listModels.mockResolvedValue(
+        result([model({ id: 'm-1', supportsToolUse: true })]),
+      );
+      const fixture = await create({ provider: first.id });
+
+      expect(
+        el(
+          fixture,
+          'provider-model-picker-tooluse-summary',
+        )?.textContent?.trim(),
+      ).toBe('1 model · 1 supports tool use');
+    });
+
+    it('counts only the loaded catalogue, not a pinned out-of-catalogue id', async () => {
+      listModels.mockResolvedValue(
+        result([model({ id: 'm-1', supportsToolUse: false })]),
+      );
+      const fixture = await create({
+        provider: first.id,
+        model: 'vendor/pinned',
+      });
+
+      expect(
+        el(
+          fixture,
+          'provider-model-picker-tooluse-summary',
+        )?.textContent?.trim(),
+      ).toBe('1 model · 0 support tool use');
+    });
+
+    it('shows an empty-catalogue message after a successful empty load', async () => {
+      listModels.mockResolvedValue(result([]));
+      const fixture = await create({ provider: first.id });
+      expect(el(fixture, 'provider-model-picker-tooluse-summary')).toBeNull();
+      expect(
+        el(fixture, 'provider-model-picker-empty')?.textContent?.trim(),
+      ).toBe('No models available from this provider.');
+    });
+
+    it('hides the summary and the empty message while a provider switch loads', async () => {
+      const [, second] = ANTHROPIC_PROVIDERS;
+      const fixture = await create({ provider: first.id });
+      expect(el(fixture, 'provider-model-picker-tooluse-summary')).not.toBeNull();
+
+      let release: (r: ProviderListModelsResult) => void = () => undefined;
+      listModels.mockReturnValue(
+        new Promise<ProviderListModelsResult>((resolve) => {
+          release = resolve;
+        }),
+      );
+      fixture.componentRef.setInput('provider', second.id);
+      fixture.detectChanges();
+      expect(listModels).toHaveBeenLastCalledWith(second.id);
+      expect(el(fixture, 'provider-model-picker-tooluse-summary')).toBeNull();
+      expect(el(fixture, 'provider-model-picker-empty')).toBeNull();
+
+      release(result([]));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(el(fixture, 'provider-model-picker-empty')).not.toBeNull();
+    });
+
+    it('shows the summary without requiresToolUse (not only as a warning)', async () => {
+      const fixture = await create({
+        provider: first.id,
+        requiresToolUse: false,
+      });
+      expect(
+        el(fixture, 'provider-model-picker-tooluse-summary'),
+      ).not.toBeNull();
+      expect(el(fixture, 'provider-model-picker-tooluse-warning')).toBeNull();
+    });
+
+    it('marks tool-capable options in the native select', async () => {
+      listModels.mockResolvedValue(
+        result([
+          model({ id: 'm-1', name: 'One', supportsToolUse: true }),
+          model({ id: 'm-2', name: 'Two', supportsToolUse: false }),
+        ]),
+      );
+      const fixture = await create({ provider: first.id });
+
+      const labels = Array.from(
+        select(fixture, 'provider-model-picker-model').options,
+      ).map((o) => o.textContent?.trim());
+      expect(labels.slice(1)).toEqual(['One · tool use', 'Two']);
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // #34 / D12 — opt-in search. Off by default so the Memory and Thoth
+  // Skills consumers keep the native select.
+  // ---------------------------------------------------------------------
+  describe('searchable (D12)', () => {
+    const [first] = ANTHROPIC_PROVIDERS;
+
+    beforeEach(() => {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', {
+        writable: true,
+        configurable: true,
+        value: jest.fn(),
+      });
+      listModels.mockResolvedValue(
+        result([
+          model({ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }),
+          model({
+            id: 'gpt-5-mini',
+            name: 'GPT-5 mini',
+            supportsToolUse: false,
+          }),
+          model({ id: 'kimi-k2', name: 'Kimi K2' }),
+        ]),
+      );
+    });
+
+    function search(fixture: { nativeElement: unknown }): HTMLInputElement {
+      return el(fixture, 'provider-model-picker-search') as HTMLInputElement;
+    }
+
+    function optionLabels(fixture: { nativeElement: unknown }): string[] {
+      return Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          '[role="option"] .truncate',
+        ),
+      ).map((o) => o.textContent?.trim() ?? '');
+    }
+
+    it('keeps the native select and renders no search field by default', async () => {
+      const fixture = await create({ provider: first.id, model: 'kimi-k2' });
+
+      const modelSelect = select(fixture, 'provider-model-picker-model');
+      expect(modelSelect).not.toBeNull();
+      expect(modelSelect.tagName).toBe('SELECT');
+      expect(modelSelect.value).toBe('kimi-k2');
+      expect(el(fixture, 'provider-model-picker-search')).toBeNull();
+    });
+
+    it('replaces the model select with the search field when enabled', async () => {
+      const fixture = await create({
+        provider: first.id,
+        model: 'kimi-k2',
+        searchable: true,
+        label: 'Main agent',
+      });
+
+      expect(el(fixture, 'provider-model-picker-model')).toBeNull();
+      const input = search(fixture);
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('Kimi K2');
+      expect(input.getAttribute('aria-label')).toBe('Main agent model');
+      // The provider control, summary and manual entry are unaffected.
+      expect(el(fixture, 'provider-model-picker-provider')).not.toBeNull();
+      expect(
+        el(fixture, 'provider-model-picker-tooluse-summary')?.textContent,
+      ).toContain('3 models · 2 support tool use');
+      expect(el(fixture, 'provider-model-picker-manual-entry')).not.toBeNull();
+    });
+
+    it('filters the catalogue by name or id as the user types', async () => {
+      const fixture = await create({ provider: first.id, searchable: true });
+      const input = search(fixture);
+
+      input.value = 'gpt';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(optionLabels(fixture)).toEqual(['GPT-5 mini']);
+
+      input.value = 'k2';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(optionLabels(fixture)).toEqual(['Kimi K2']);
+    });
+
+    it('emits the chosen model with the current provider', async () => {
+      const fixture = await create({ provider: first.id, searchable: true });
+      const emitted: ProviderModelSelection[] = [];
+      fixture.componentInstance.selectionChange.subscribe((s) =>
+        emitted.push(s),
+      );
+
+      const input = search(fixture);
+      input.value = 'sonnet';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      (
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[role="option"]',
+        ) as HTMLElement
+      ).click();
+      fixture.detectChanges();
+
+      expect(emitted).toEqual([
+        { provider: first.id, model: 'claude-sonnet-4' },
+      ]);
+      expect(search(fixture).value).toBe('Claude Sonnet 4');
+    });
+
+    it('keeps a pinned out-of-catalogue id visible and findable', async () => {
+      const fixture = await create({
+        provider: first.id,
+        model: 'vendor/custom-id',
+        searchable: true,
+      });
+      const input = search(fixture);
+      expect(input.value).toBe('vendor/custom-id · not in current catalog');
+
+      input.value = 'custom';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(optionLabels(fixture)).toEqual([
+        'vendor/custom-id · not in current catalog',
+      ]);
+    });
+
+    it('disables the search field while disabled', async () => {
+      const fixture = await create({
+        provider: first.id,
+        searchable: true,
+        disabled: true,
+      });
+      expect(search(fixture).getAttribute('aria-disabled')).toBe('true');
+      expect(search(fixture).readOnly).toBe(true);
+    });
+
+    it('disables the search field while the catalogue is loading', async () => {
+      let release: (r: ProviderListModelsResult) => void = () => undefined;
+      listModels.mockReturnValue(
+        new Promise<ProviderListModelsResult>((resolve) => {
+          release = resolve;
+        }),
+      );
+      const fixture = TestBed.createComponent(ProviderModelPickerComponent);
+      fixture.componentRef.setInput('searchable', true);
+      fixture.detectChanges();
+      expect(search(fixture).getAttribute('aria-disabled')).toBe('true');
+
+      release(result([]));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(search(fixture).disabled).toBe(false);
+    });
+  });
+
+  describe('content slot', () => {
+    @Component({
+      selector: 'ptah-spec-picker-slot-host',
+      standalone: true,
+      imports: [ProviderModelPickerComponent],
+      template: `
+        <ptah-provider-model-picker>
+          <p data-testid="projected-scope-row">Scope row</p>
+        </ptah-provider-model-picker>
+      `,
+    })
+    class PickerSlotHostComponent {}
+
+    beforeEach(async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [PickerSlotHostComponent],
+        providers: [
+          { provide: PROVIDER_MODELS_LOADER, useValue: { listModels } },
+        ],
+      }).compileComponents();
+    });
+
+    it('projects host content (e.g. a scope row) at the end of the picker', async () => {
+      const hostFixture = TestBed.createComponent(PickerSlotHostComponent);
+      hostFixture.detectChanges();
+      await hostFixture.whenStable();
+
+      const pickerSection = (
+        hostFixture.nativeElement as HTMLElement
+      ).querySelector('ptah-provider-model-picker');
+      expect(pickerSection).not.toBeNull();
+      // The slot sits at the end of the picker's <section>, so the projected
+      // row is that section's last element child.
+      const innerSection = pickerSection?.querySelector('section');
+      expect(innerSection?.lastElementChild?.tagName).toBe('P');
+      expect(
+        (hostFixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="projected-scope-row"]',
+        ),
+      ).not.toBeNull();
     });
   });
 });

@@ -53,6 +53,19 @@ export {
   validateBrowserUrl,
 } from './browser-namespace.builder';
 export {
+  canonicalPathInsideRoot,
+  evaluateFileUrl,
+  fileUrlFailsClosedLexically,
+  readContainedWorkspaceFile,
+  sameWorkspaceRoots,
+  toolMayReadPage,
+  ESCAPED_PAGE_MESSAGE,
+  FILE_URL_BLOCKED_MESSAGE,
+  MAX_CONTAINED_FILE_BYTES,
+  type ContainedFilePayload,
+  type FileUrlDecision,
+} from './browser-file-url';
+export {
   buildSkillNamespace,
   type SkillNamespaceDependencies,
   type SkillNamespace,
@@ -70,6 +83,7 @@ export {
 } from './corpus-namespace.builder';
 export {
   buildCodeNamespace,
+  startIndexFreshnessCheck,
   type CodeNamespaceDependencies,
   type CodeNamespace,
   type SymbolSearchResult,
@@ -94,3 +108,31 @@ export {
   type HarnessMcpInstaller,
   type HarnessMcpInstallOutcome,
 } from './harness-namespace.builder';
+export {
+  buildDashboardNamespace,
+  createDashboardBroadcast,
+  type DashboardBroadcast,
+  type DashboardDeliveryOutcome,
+  type DashboardNamespace,
+  type DashboardNamespaceDependencies,
+  type DashboardProposeSpecCaller,
+  type DashboardProposeSpecOutcome,
+  type DashboardSurfaceHost,
+} from './dashboard-namespace.builder';
+export {
+  buildSurfaceNamespace,
+  type SurfaceNamespace,
+  type SurfaceNamespaceDependencies,
+  type SurfaceCaller,
+  type SurfaceUpdateOutcome,
+  type SurfaceGetStateOutcome,
+} from './surface-namespace.builder';
+export {
+  buildCronNamespace,
+  readOnlyCronNamespace,
+  type CronNamespace,
+  type CronNamespaceDependencies,
+  type CronJobView,
+  type CronRunView,
+  type CronRefusal,
+} from './cron-namespace.builder';

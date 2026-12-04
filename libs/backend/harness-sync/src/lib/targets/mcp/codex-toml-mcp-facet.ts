@@ -29,17 +29,27 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { join } from 'path';
 import type {
   HarnessTargetId,
   McpInstallTarget,
   McpServerConfig,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 import { atomicWriteWithRetry } from '../../fs/atomic-write';
-import { withWindowsRetrySync } from '../../fs/windows-retry';
+import {
+  describeError,
+  errorCode,
+  withWindowsRetrySync,
+} from '../../fs/windows-retry';
 import { codexHomeConfigFile, type CodexHomeOptions } from './codex-home';
 import { withMcpConfigLock } from './mcp-config-lock';
-import type { IHarnessMcpFacet } from './mcp-facet.port';
+import type {
+  IHarnessMcpFacet,
+  McpFacetInspection,
+  McpSourceStatus,
+} from './mcp-facet.port';
 
 const TABLE_PREFIX = 'mcp_servers.';
 
@@ -78,6 +88,11 @@ export interface CodexTomlMcpFacetOptions extends CodexHomeOptions {
    * since one home file holds one port.
    */
   scope?: 'home' | 'workspace';
+  /**
+   * Receives a warning when the legacy read fails for a reason other than a
+   * missing file. Optional, so callers without a logger keep working.
+   */
+  logger?: Pick<Logger, 'warn'>;
 }
 
 export class CodexTomlMcpFacet implements IHarnessMcpFacet {
@@ -110,17 +125,58 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
     return parseMcpServerTables(this.readFile(workspaceRoot));
   }
 
+  /**
+   * The servers the file declares, and whether the file could be read at all.
+   *
+   * Goes through {@link readStatus}, never {@link readFile}: the legacy reader
+   * turns EACCES into an empty string, which would report an unreadable config
+   * as one that declares nothing (N9). The scanner itself never fails, so a
+   * readable file is always `ok`.
+   *
+   * **`ok` is "readable", not "fully understood".** {@link parseMcpServerTables}
+   * skips lines and table headers it cannot interpret (see the file header),
+   * so a present-but-exotic table can drop out of `servers` while the status
+   * stays `ok`. A caller that turns this inventory into a policy decision must
+   * not read "absent from `servers`" as "the user declared no such server".
+   * Quoted-key tables are the known case; parsing them is PR 2 (C4b).
+   *
+   * **No empty-file re-read, unlike `JsonMcpFacet.inspect`.** Batch 4 leaves
+   * this out on purpose:
+   * - The home scope is one global file, not a per-workspace one a project
+   *   tool rewrites on every save. Ptah's own writes to it are atomic
+   *   (temp+rename). A torn write by the user's editor or by Codex is possible
+   *   but rare, and it is accepted for PR 1.
+   * - TOML robustness as a whole (quoted keys, partial tables) is Batch 18's
+   *   job, and a torn-write rule belongs with it rather than half of it here.
+   * - PR 1 reports Codex lanes as "not enforced", so no policy decision rests
+   *   on an `ok`-and-empty answer from this facet yet.
+   *
+   * An empty file therefore reads as `ok` with no servers.
+   */
+  async inspect(workspaceRoot = ''): Promise<McpFacetInspection> {
+    const read = await this.readStatus(workspaceRoot);
+    if (read.status !== 'ok') {
+      return {
+        status: read.status,
+        ...(read.error === undefined ? {} : { error: read.error }),
+        servers: new Map(),
+      };
+    }
+    return { status: 'ok', servers: parseMcpServerTables(read.text) };
+  }
+
+  canonicalize(config: McpServerConfig): McpServerConfig {
+    // TOML carries no transport key; `toConfig` infers `sse` from the URL, so
+    // a round trip through the same renderer and parser is the honest answer.
+    return (
+      parseMcpServerTables(renderBlock('canonical', config)).get('canonical') ??
+      config
+    );
+  }
+
   /** Server names declared OUTSIDE any Ptah marker block. */
   foreignServerKeys(workspaceRoot = ''): Set<string> {
-    const content = this.readFile(workspaceRoot);
-    const owned = new Set(ownedServerKeys(content));
-    const foreign = new Set<string>();
-    for (const key of parseMcpServerTables(
-      stripAllOwnedBlocks(content),
-    ).keys()) {
-      if (!owned.has(key)) foreign.add(key);
-    }
-    return foreign;
+    return foreignServerKeysIn(this.readFile(workspaceRoot));
   }
 
   /**
@@ -144,35 +200,55 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
         new Error('Workspace-scoped ~/.codex config needs an open workspace'),
       );
     }
-    return withMcpConfigLock(path, () => {
-      const content = this.readFile(workspaceRoot);
-      if (this.foreignServerKeys(workspaceRoot).has(serverKey)) {
+    return withMcpConfigLock(path, async () => {
+      const content = this.readFileForWrite(path);
+      if (foreignServerKeysIn(content).has(serverKey)) {
         // Two tables with the same name is a TOML parse error, which would take
         // Codex down entirely. Refusing is the only safe answer; the target has
         // already classified this key as foreign and will report it.
-        return Promise.reject(
-          new Error(
-            `${this.configRelPath()} already declares [mcp_servers.${serverKey}] outside Ptah's block`,
-          ),
+        throw new Error(
+          `${this.configRelPath()} already declares [mcp_servers.${serverKey}] outside Ptah's block`,
         );
       }
       this.writeFile(
         workspaceRoot,
         spliceOwnedBlock(content, serverKey, renderBlock(serverKey, config)),
       );
-      return Promise.resolve();
     });
   }
 
   remove(workspaceRoot: string, serverKey: string): Promise<void> {
     const path = this.configPath(workspaceRoot);
     if (path === null) return Promise.resolve();
-    return withMcpConfigLock(path, () => {
-      const content = this.readFile(workspaceRoot);
+    return withMcpConfigLock(path, async () => {
+      const content = this.readFileForWrite(path);
       const next = spliceOwnedBlock(content, serverKey, null);
       if (next !== content) this.writeFile(workspaceRoot, next);
-      return Promise.resolve();
     });
+  }
+
+  /**
+   * The read the write path uses: strict where {@link readFile} is lenient.
+   *
+   * Only ENOENT reads as '' (Codex never configured), so a write creates the
+   * file. Any other failure is REFUSED: splicing one block into '' and writing
+   * that back would drop the user's whole config — every other server, model
+   * and sandbox setting. The message names the failure kind, never contents.
+   */
+  private readFileForWrite(path: string): string {
+    try {
+      return readFileSync(path, 'utf-8');
+    } catch (error: unknown) {
+      if (errorCode(error) === 'ENOENT') return '';
+      this.options.logger?.warn(
+        '[harness-sync] Codex MCP config unreadable; write refused',
+        { scope: this.scope, code: errorCode(error) },
+      );
+      throw new Error(
+        `Refusing to change ${this.configRelPath()}: the file exists but could not be read (${errorCode(error) ?? 'unknown error'}). Fix the file, then retry.`,
+        { cause: error },
+      );
+    }
   }
 
   private readFile(workspaceRoot = ''): string {
@@ -180,8 +256,41 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
     if (path === null) return '';
     try {
       return readFileSync(path, 'utf-8');
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing config.toml (Codex
+      // never configured) reads as ''; other read failures are logged at warn
+      // when a logger is passed and also read as ''. `inspect` reports them
+      // through `readStatus` as status 'error'.
+      if (errorCode(error) !== 'ENOENT') {
+        this.options.logger?.warn('[harness-sync] Codex MCP config unreadable', {
+          scope: this.scope,
+          code: errorCode(error),
+        });
+      }
       return '';
+    }
+  }
+
+  /**
+   * Read the config file, keeping the reason a read failed.
+   *
+   * Only ENOENT is `missing` — a machine where Codex was never configured.
+   * Every other failure (EACCES, EISDIR, a sharing violation) is `error`: the
+   * file exists and its contents are unknown. A workspace-scoped facet with no
+   * workspace has no file to read, which is `missing` too.
+   */
+  private async readStatus(workspaceRoot = ''): Promise<{
+    status: McpSourceStatus;
+    text: string;
+    error?: string;
+  }> {
+    const path = this.configPath(workspaceRoot);
+    if (path === null) return { status: 'missing', text: '' };
+    try {
+      return { status: 'ok', text: await readFile(path, 'utf-8') };
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return { status: 'missing', text: '' };
+      return { status: 'error', text: '', error: describeError(error) };
     }
   }
 
@@ -206,6 +315,16 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
     }
     atomicWriteWithRetry(path, content);
   }
+}
+
+/** Server names `content` declares OUTSIDE any Ptah marker block. */
+function foreignServerKeysIn(content: string): Set<string> {
+  const owned = new Set(ownedServerKeys(content));
+  const foreign = new Set<string>();
+  for (const key of parseMcpServerTables(stripAllOwnedBlocks(content)).keys()) {
+    if (!owned.has(key)) foreign.add(key);
+  }
+  return foreign;
 }
 
 // ------------------------------------------------------------------ rendering

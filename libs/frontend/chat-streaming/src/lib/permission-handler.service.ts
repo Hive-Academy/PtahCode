@@ -29,12 +29,14 @@ import {
   type AskUserQuestionResponse,
 } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { VSCodeService } from '@ptah-extension/core';
+import { NotificationService, VSCodeService } from '@ptah-extension/core';
+import { attentionRequestKey } from '@ptah-extension/shared';
 
 @Injectable({ providedIn: 'root' })
 export class PermissionHandlerService {
   private readonly tabManager = inject(TabManagerService);
   private readonly vscodeService = inject(VSCodeService);
+  private readonly notifications = inject(NotificationService);
 
   /**
    * Active permission requests awaiting user response
@@ -59,6 +61,16 @@ export class PermissionHandlerService {
    * without another routing pass.
    */
   private readonly _promptTargetTabs = new Map<string, readonly string[]>();
+  /** Surface-only routing is identified at attachment, before a tab can close. */
+  private readonly _surfaceOnlyPrompts = new Set<string>();
+
+  /**
+   * Reactive invalidation seam for routing metadata stored in the two maps.
+   * Consumers read this signal inside their computed projection before calling
+   * `targetTabsFor` / `questionTargetTabsFor`.
+   */
+  private readonly _routingTargetRevision = signal(0);
+  readonly routingTargetRevision = this._routingTargetRevision.asReadonly();
 
   /**
    * Decision broadcast.
@@ -140,6 +152,12 @@ export class PermissionHandlerService {
         this._questionRequests.update((reqs) =>
           reqs.filter((r) => r.timeoutAt <= 0 || r.timeoutAt > now),
         );
+        let targetsChanged = false;
+        for (const id of expiredIds) {
+          targetsChanged =
+            this._questionTargetTabs.delete(id) || targetsChanged;
+        }
+        if (targetsChanged) this.bumpRoutingTargetRevision();
       }
     });
   }
@@ -168,14 +186,21 @@ export class PermissionHandlerService {
 
   /**
    * Check if a request should be visible in the UI.
-   * Always returns true — permissions/questions must always be shown regardless
-   * of which tab is active. Each request carries its own sessionId for response
-   * routing, so the backend handles delivery to the correct session.
-   * Hiding permissions behind tab matching caused them to be silently dropped
-   * when the backend's sessionId (tabId) didn't match the tab's claudeSessionId.
+   * A prompt is answerable only on its verified target tab. Before the real
+   * SDK session ID is known, the tab ID itself is the routing session ID.
    */
-  private isRequestForActiveSession(_req: { sessionId?: string }): boolean {
-    return true;
+  private isRequestForActiveSession(req: { id: string; sessionId?: string; tabId?: string }): boolean {
+    this._routingTargetRevision();
+    const activeId = this.tabManager.activeTabId();
+    if (!activeId) return false;
+    const targets = this._promptTargetTabs.get(req.id) ?? this._questionTargetTabs.get(req.id);
+    if (targets?.length) return targets.includes(activeId);
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(activeId)?.tab;
+    if (!tab) return false;
+    if (req.tabId === activeId) {
+      return !req.sessionId || req.sessionId === activeId || req.sessionId === tab.claudeSessionId;
+    }
+    return req.sessionId !== undefined && req.sessionId === tab.claudeSessionId;
   }
 
   /**
@@ -266,9 +291,20 @@ export class PermissionHandlerService {
     if (sessionPermissions.length === 0) return [];
 
     const toolIdsInTree = this.toolIdsInExecutionTree();
+    const activeTabId = this.tabManager.activeTabId();
+    const liveTabIds = new Set<string>(
+      this.tabManager.tabs().map((tab) => tab.id),
+    );
+    this._routingTargetRevision();
 
     return sessionPermissions.filter((req) => {
-      if (this.hasSurfaceTargets(req.id)) return false;
+      if (this._surfaceOnlyPrompts.has(req.id)) return false;
+      // Routed to other tabs (e.g. a child session): those tabs show the card
+      // inline, so the active tab must not raise a duplicate fallback.
+      const targets = this._promptTargetTabs.get(req.id)?.filter((id) =>
+        liveTabIds.has(id),
+      );
+      if (!targets?.length || !targets.includes(activeTabId ?? '')) return false;
       if (!req.toolUseId) return true;
       return !toolIdsInTree.has(req.toolUseId);
     });
@@ -314,7 +350,10 @@ export class PermissionHandlerService {
     this._permissionRequests.update((requests) =>
       requests.filter((r) => r.id !== payload.id),
     );
-    this._promptTargetTabs.delete(payload.id);
+    if (this._promptTargetTabs.delete(payload.id)) {
+      this._surfaceOnlyPrompts.delete(payload.id);
+      this.bumpRoutingTargetRevision();
+    }
   }
 
   /**
@@ -332,6 +371,15 @@ export class PermissionHandlerService {
   attachPromptTargets(promptId: string, tabIds: readonly string[]): void {
     if (!tabIds || tabIds.length === 0) return;
     this._promptTargetTabs.set(promptId, [...tabIds]);
+    const liveTabIds = new Set<string>(
+      this.tabManager.tabs().map((tab) => tab.id),
+    );
+    if (tabIds.every((id) => !liveTabIds.has(id))) {
+      this._surfaceOnlyPrompts.add(promptId);
+    } else {
+      this._surfaceOnlyPrompts.delete(promptId);
+    }
+    this.bumpRoutingTargetRevision();
   }
 
   /**
@@ -352,11 +400,7 @@ export class PermissionHandlerService {
    * workflow on tabs/sessions that have no tab targets of their own.
    */
   hasSurfaceTargets(promptId: string): boolean {
-    const targets = this._promptTargetTabs.get(promptId);
-    if (!targets || targets.length === 0) return false;
-    return targets.every(
-      (id) => !this.tabManager.tabs().some((t) => t.id === id),
-    );
+    return this._surfaceOnlyPrompts.has(promptId);
   }
 
   /**
@@ -376,7 +420,18 @@ export class PermissionHandlerService {
     this._permissionRequests.update((requests) =>
       requests.filter((r) => r.id !== promptId),
     );
-    this._promptTargetTabs.delete(promptId);
+    if (this._promptTargetTabs.delete(promptId)) {
+      this._surfaceOnlyPrompts.delete(promptId);
+      this.bumpRoutingTargetRevision();
+    }
+  }
+
+  closeUnroutablePrompt(id: string): void {
+    this.vscodeService.postMessage({
+      type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+      payload: { id, kind: 'unroutable' },
+    });
+    this.cancelPrompt(id, null);
   }
 
   /**
@@ -384,9 +439,19 @@ export class PermissionHandlerService {
    *
    * Removes request from pending list and sends response to backend.
    *
+   * `tabId` is the tab the answer was given for (canvas header, card or lane
+   * view answer for a tab that is often not the active one). It is published
+   * as `decidingTabId` on `decisionPulse`; when omitted, the active tab is used.
+   *
    * Extracted from chat.store.ts:1344-1364
    */
-  handlePermissionResponse(response: PermissionResponse): void {
+  handlePermissionResponse(response: PermissionResponse, tabId?: string): boolean {
+    const pending = this._permissionRequests().find(request => request.id === response.id);
+    if (!pending) return false;
+    this.vscodeService.postMessage({
+      type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
+      response,
+    });
     if (response.decision === 'deny') {
       const originalRequest = this._permissionRequests().find(
         (r) => r.id === response.id,
@@ -396,7 +461,11 @@ export class PermissionHandlerService {
         originalRequest.agentToolCallId !== UNKNOWN_AGENT_TOOL_CALL_ID
           ? originalRequest.agentToolCallId
           : UNKNOWN_AGENT_TOOL_CALL_ID;
-      const bucket = this.hardDenyBucketFor(response.id, originalRequest);
+      const bucket = this.hardDenyBucketFor(
+        response.id,
+        originalRequest,
+        tabId,
+      );
       const ids = this._hardDenyToolUseIds.get(bucket) ?? new Set<string>();
       ids.add(denyId);
       this._hardDenyToolUseIds.set(bucket, ids);
@@ -404,18 +473,18 @@ export class PermissionHandlerService {
     this._permissionRequests.update((requests) =>
       requests.filter((r) => r.id !== response.id),
     );
-    const decidingTabId = this.tabManager.activeTabId() ?? null;
+    const decidingTabId = tabId ?? this.tabManager.activeTabId() ?? null;
     this._decisionSeq += 1;
     this._decisionPulse.set({
       seq: this._decisionSeq,
       promptId: response.id,
       decidingTabId,
     });
-    this._promptTargetTabs.delete(response.id);
-    this.vscodeService.postMessage({
-      type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE,
-      response,
-    });
+    if (this._promptTargetTabs.delete(response.id)) {
+      this._surfaceOnlyPrompts.delete(response.id);
+      this.bumpRoutingTargetRevision();
+    }
+    return true;
   }
 
   /**
@@ -426,11 +495,13 @@ export class PermissionHandlerService {
   private hardDenyBucketFor(
     promptId: string,
     request: PermissionRequest | undefined,
+    decidingTabId?: string,
   ): string {
     if (request?.sessionId) return request.sessionId;
     const tabId =
       request?.tabId ??
       this._promptTargetTabs.get(promptId)?.[0] ??
+      decidingTabId ??
       this.tabManager.activeTabId() ??
       '';
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
@@ -514,15 +585,19 @@ export class PermissionHandlerService {
    * @param response The user's answers to the questions
    */
   handleQuestionResponse(response: AskUserQuestionResponse): void {
-    this._questionRequests.update((requests) =>
-      requests.filter((r) => r.id !== response.id),
-    );
-
-    this._questionTargetTabs.delete(response.id);
+    if (!this._questionRequests().some(request => request.id === response.id)) return;
     this.vscodeService.postMessage({
       type: MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE,
       payload: response,
     });
+    this._questionRequests.update((requests) =>
+      requests.filter((r) => r.id !== response.id),
+    );
+    this.notifications.resolve(attentionRequestKey('question', response.id));
+
+    if (this._questionTargetTabs.delete(response.id)) {
+      this.bumpRoutingTargetRevision();
+    }
   }
 
   /**
@@ -541,7 +616,7 @@ export class PermissionHandlerService {
       return;
     }
     this._questionTargetTabs.set(questionId, [...tabIds]);
-    this._questionRequests.update((reqs) => reqs.slice());
+    this.bumpRoutingTargetRevision();
   }
 
   /**
@@ -556,7 +631,7 @@ export class PermissionHandlerService {
   /**
    * Question twin of `hasSurfaceTargets`. Returns `true` when the question
    * has attached targets AND none of them is a live tab id — i.e. every
-   * target is a non-tab surface (harness workflow, tribunal conductor,
+   * target is a non-tab surface (harness workflow,
    * wizard phase).
    *
    * Questions live in `_questionTargetTabs`, a different map from the
@@ -584,7 +659,9 @@ export class PermissionHandlerService {
    * a no-op.
    */
   clearQuestionTargets(questionId: string): void {
-    this._questionTargetTabs.delete(questionId);
+    if (this._questionTargetTabs.delete(questionId)) {
+      this.bumpRoutingTargetRevision();
+    }
   }
 
   /**
@@ -601,7 +678,10 @@ export class PermissionHandlerService {
     this._questionRequests.update((requests) =>
       requests.filter((r) => r.id !== questionId),
     );
-    this._questionTargetTabs.delete(questionId);
+    this.notifications.resolve(attentionRequestKey('question', questionId));
+    if (this._questionTargetTabs.delete(questionId)) {
+      this.bumpRoutingTargetRevision();
+    }
   }
 
   /**
@@ -616,7 +696,10 @@ export class PermissionHandlerService {
     this._questionRequests.update((requests) =>
       requests.filter((r) => r.id !== questionId),
     );
-    this._questionTargetTabs.delete(questionId);
+    this.notifications.resolve(attentionRequestKey('question', questionId));
+    if (this._questionTargetTabs.delete(questionId)) {
+      this.bumpRoutingTargetRevision();
+    }
   }
 
   /**
@@ -669,12 +752,24 @@ export class PermissionHandlerService {
     this._questionRequests.update((requests) =>
       requests.filter((r) => !owns(r)),
     );
+    for (const id of removedQuestionIds) {
+      this.notifications.resolve(attentionRequestKey('question', id));
+    }
 
+    let routingTargetsChanged = false;
     for (const id of removedIds) {
-      this._promptTargetTabs.delete(id);
+      this._surfaceOnlyPrompts.delete(id);
+      routingTargetsChanged =
+        this._promptTargetTabs.delete(id) || routingTargetsChanged;
     }
     for (const id of removedQuestionIds) {
-      this._questionTargetTabs.delete(id);
+      routingTargetsChanged =
+        this._questionTargetTabs.delete(id) || routingTargetsChanged;
     }
+    if (routingTargetsChanged) this.bumpRoutingTargetRevision();
+  }
+
+  private bumpRoutingTargetRevision(): void {
+    this._routingTargetRevision.update((revision) => revision + 1);
   }
 }

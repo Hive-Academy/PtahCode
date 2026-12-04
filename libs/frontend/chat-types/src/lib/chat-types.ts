@@ -10,6 +10,10 @@ import {
   SdkSessionCronSummary,
   SdkTerminalReason,
   GatewayPlatformId,
+  SessionStatsEntry,
+  SessionBudgetState,
+  type ChildSettingSource,
+  type ContextCapacity,
 } from '@ptah-extension/shared';
 
 /**
@@ -18,6 +22,8 @@ import {
  * Defined here (not in service file) to avoid circular dependencies with TabState.
  */
 export interface SendMessageOptions {
+  /** Workspace captured by a launch flow for its first chat turn. */
+  workspacePath?: string;
   /** Optional file paths to include */
   files?: string[];
   /** Optional inline images (pasted/dropped) */
@@ -26,21 +32,6 @@ export interface SendMessageOptions {
   effort?: EffortLevel;
   /** Explicit tab to send from (canvas tile isolation — overrides global activeTab) */
   tabId?: string;
-}
-
-/**
- * Content block from agent JSONL file - preserves interleaved structure.
- * Mirrors the backend AgentContentBlock type for frontend usage.
- */
-export interface AgentContentBlock {
-  /** Block type - text for narrative, tool_ref for tool position marker */
-  type: 'text' | 'tool_ref';
-  /** Text content (only for type: 'text') */
-  text?: string;
-  /** Tool use ID for correlation with SDK events (only for type: 'tool_ref') */
-  toolUseId?: string;
-  /** Tool name (only for type: 'tool_ref') */
-  toolName?: string;
 }
 
 /**
@@ -59,6 +50,21 @@ export interface NodeMaps {
  * Stores all streaming events as flat list with lookup maps for performance.
  */
 export interface StreamingState {
+  /** Per-state FIFO event limit; defaults to STREAMING_EVENT_CAP. */
+  eventCap?: number;
+  /** Frozen row preceding each resynced owner, keyed by the owner's start event id. */
+  readonly resyncOwnerPredecessors?: ReadonlyMap<string, string | null>;
+  /**
+   * Latest top-level TodoWrite, retained even when its start event is evicted.
+   * `input` is the write's input once known (on its start, or parsed from the
+   * input accumulator on its result or eviction), so eviction and compaction
+   * cannot drop the latest list.
+   */
+  latestTodoWrite?: {
+    readonly toolCallId: string;
+    readonly timestamp: number;
+    readonly input?: Readonly<Record<string, unknown>>;
+  };
   /** All streaming events indexed by event ID */
   events: Map<string, FlatStreamEventUnion>;
 
@@ -73,22 +79,6 @@ export interface StreamingState {
 
   /** Accumulated tool input for input-json-delta events, keyed by tool call ID */
   toolInputAccumulators: Map<string, string>;
-
-  /**
-   * Accumulated agent summary content from real-time file watcher.
-   * Keyed by toolCallId (agent's tool use ID).
-   * Updated via AGENT_SUMMARY_CHUNK events from backend.
-   * @deprecated Use agentContentBlocksMap for proper interleaving
-   */
-  agentSummaryAccumulators: Map<string, string>;
-
-  /**
-   * Structured content blocks from agent file watcher.
-   * Preserves the interleaved structure of text and tool_use blocks.
-   * Keyed by agentId (stable across hook and complete events).
-   * Frontend uses this to interleave text nodes between tool nodes.
-   */
-  agentContentBlocksMap: Map<string, AgentContentBlock[]>;
 
   /** Current message ID being built during streaming */
   currentMessageId: string | null;
@@ -152,7 +142,7 @@ export interface StreamingState {
    * Stores stats that arrive before finalizeCurrentMessage is called.
    */
   pendingStats?: {
-    cost: number;
+    cost: number | null;
     tokens: { input: number; output: number };
     duration: number;
   } | null;
@@ -169,8 +159,6 @@ export function createEmptyStreamingState(): StreamingState {
     toolCallMap: new Map(),
     textAccumulators: new Map(),
     toolInputAccumulators: new Map(),
-    agentSummaryAccumulators: new Map(),
-    agentContentBlocksMap: new Map(),
     currentMessageId: null,
     currentTokenUsage: null,
     eventsByMessage: new Map(),
@@ -208,7 +196,7 @@ let __streamingCapWarned = false;
  *   in production; subsequent evictions are silent to avoid log spam.
  * - On eviction, dependent collections are cascade-cleaned so the evicted
  *   eventId never lingers in `eventsByMessage`, `toolCallMap`,
- *   `textAccumulators`, `agentContentBlocksMap`, `messageEventIds` or
+ *   `textAccumulators`, `messageEventIds` or
  *   `messageRevisions`. Empty parent keys are dropped. O(1) amortized: every
  *   cleanup operation indexes into a Map by the known relation key, no full
  *   scans (the one `indexOf` is over root message ids, not events).
@@ -244,6 +232,7 @@ export function setStreamingEventCapped(
   state: StreamingState,
   event: FlatStreamEventUnion,
 ): void {
+  recordLatestTodoWrite(state, event);
   bumpRevisions(state, event.messageId);
   if (STRUCTURAL_EVENT_TYPES.has(event.eventType)) {
     markStructuralChange(state);
@@ -262,7 +251,8 @@ export function setStreamingEventCapped(
     replaceInMessageBucket(state, event, previous);
     return;
   }
-  if (state.events.size >= STREAMING_EVENT_CAP) {
+  const eventCap = state.eventCap ?? STREAMING_EVENT_CAP;
+  if (state.events.size >= eventCap) {
     const oldestKey = state.events.keys().next().value;
     if (oldestKey !== undefined) {
       const evicted = state.events.get(oldestKey);
@@ -277,12 +267,68 @@ export function setStreamingEventCapped(
       if (!__streamingCapWarned) {
         __streamingCapWarned = true;
         console.warn(
-          `[chat-types] StreamingState.events reached cap of ${STREAMING_EVENT_CAP}; evicting oldest events FIFO.`,
+          `[chat-types] StreamingState.events reached cap of ${eventCap}; evicting oldest events FIFO.`,
         );
       }
     }
   }
   state.events.set(event.id, event);
+}
+
+/**
+ * Track the latest top-level TodoWrite. A newer start replaces the marker (and
+ * its input); its result keeps the now-complete streamed input on the marker.
+ */
+function recordLatestTodoWrite(
+  state: StreamingState,
+  event: FlatStreamEventUnion,
+): void {
+  const marker = state.latestTodoWrite;
+  if (
+    event.eventType === 'tool_start' &&
+    event.toolName === 'TodoWrite' &&
+    !event.parentToolUseId &&
+    event.timestamp >= (marker?.timestamp ?? -Infinity)
+  ) {
+    const startInput =
+      event.toolInput && Object.keys(event.toolInput).length > 0
+        ? event.toolInput
+        : undefined;
+    state.latestTodoWrite = {
+      toolCallId: event.toolCallId,
+      timestamp: event.timestamp,
+      input:
+        startInput ??
+        (marker?.toolCallId === event.toolCallId ? marker.input : undefined),
+    };
+    return;
+  }
+  if (
+    event.eventType === 'tool_result' &&
+    event.toolCallId === marker?.toolCallId
+  ) {
+    retainLatestTodoInput(state);
+  }
+}
+
+/** Copy the latest TodoWrite's streamed input onto its marker, once it parses. */
+function retainLatestTodoInput(state: StreamingState): void {
+  const marker = state.latestTodoWrite;
+  if (!marker || marker.input) return;
+  const raw = state.toolInputAccumulators.get(`${marker.toolCallId}-input`);
+  if (!raw) return;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      state.latestTodoWrite = {
+        ...marker,
+        input: value as Record<string, unknown>,
+      };
+    }
+  } catch {
+    // degradation-audit: optional-capability - an input that does not parse
+    // is not kept; the todo summary then reports unknown, never a stale list.
+  }
 }
 
 /**
@@ -405,19 +451,14 @@ function cascadeCleanForEvictedEvent(
     if (ids) {
       const remaining = ids.filter((id) => id !== evicted.id);
       if (remaining.length === 0) {
+        if (toolCallId === state.latestTodoWrite?.toolCallId) {
+          retainLatestTodoInput(state);
+        }
         state.toolCallMap.delete(toolCallId);
         state.toolInputAccumulators.delete(`${toolCallId}-input`);
       } else {
         state.toolCallMap.set(toolCallId, remaining);
       }
-    }
-  }
-
-  if (evicted.eventType === 'agent_start') {
-    const agentId = (evicted as { agentId?: string }).agentId;
-    if (agentId) {
-      state.agentContentBlocksMap.delete(agentId);
-      state.agentSummaryAccumulators.delete(agentId);
     }
   }
 }
@@ -426,8 +467,26 @@ function cascadeCleanForEvictedEvent(
  * View mode for a tab - controls how the session is rendered.
  * 'full' = standard chat view with full message list and input
  * 'compact' = condensed card view with activity feed and mini input
+ *
+ * Tabs saved with the retired `'compact-tall'` mode are migrated on restore
+ * (`sanitizeRestoredTab` in chat-state, TASK_2026_583).
  */
 export type TabViewMode = 'full' | 'compact';
+
+/**
+ * True when the tab renders the compact card.
+ *
+ * This lives here rather than in `canvas` because the consumers sit on both
+ * sides of that dependency edge — `chat-view` decides whether to render the
+ * compact card at all, `tab-item` draws the tab affordance, and canvas
+ * projects geometry from it. `chat-types` is the common import for them.
+ */
+export function isCompactViewMode(mode: TabViewMode | undefined): boolean {
+  return mode === 'compact';
+}
+
+/** Ownership of a tab's current session title. */
+export type TitleOrigin = 'default' | 'auto' | 'user' | 'history';
 
 /**
  * Session lifecycle status values.
@@ -482,14 +541,47 @@ export interface SessionLoadResult {
 }
 
 /**
+ * Where an agent-started tab came from (TASK_2026_584).
+ *
+ * Set when a parent session started this tab's session with
+ * `ptah_session_start`. A fact of the session, not a live flag, so it is
+ * persisted with the tab (unlike `attachedBinding`).
+ */
+export interface TabAgentOrigin {
+  /** The parent's tab id: the tab the child badge and banner link back to. */
+  readonly parentTabId: string;
+  /** The parent's SDK session id, when it was known at start. */
+  readonly parentSessionId: string | null;
+  /** The label the parent gave the child. */
+  readonly label: string;
+  /** The git branch the child works on. */
+  readonly branch: string;
+  /** The child's git worktree, its working directory. */
+  readonly worktreePath: string;
+  readonly taskId?: string;
+  /** Epoch milliseconds the child was started at. */
+  readonly startedAt: number;
+  /** Resolved model id. Absent when the host default applies and its id is unknown. */
+  readonly model?: string;
+  /** Resolved effort. Absent when the host default applies. */
+  readonly effort?: EffortLevel;
+  readonly modelSource?: ChildSettingSource;
+  readonly effortSource?: ChildSettingSource;
+}
+
+/**
  * Represents a single tab/session in the multi-session UI
  */
 export interface TabState {
+  /** Display and host tag for a workflow session; validated on restore. */
+  workflow?: WorkflowKind;
   /** Unique tab identifier (frontend-generated) */
   id: TabId;
 
   /** Real Claude CLI session UUID (null if draft) */
   claudeSessionId: SessionId | null;
+  /** Stored canonical provider for the bound session, when known. */
+  providerId?: string;
 
   /**
    * Messaging-gateway attachment link (frontend-only, NOT persisted).
@@ -504,11 +596,35 @@ export interface TabState {
    */
   attachedBinding?: { bindingId: string; platform: GatewayPlatformId } | null;
 
+  /**
+   * Set when another session started this one with `ptah_session_start`
+   * (TASK_2026_584). Persisted; validated on restore. Absent on every tab the
+   * user opened.
+   */
+  agentOrigin?: TabAgentOrigin;
+
+  /** Persisted origin of a Command Center tab; never carries live voice state. */
+  commandCenterOrigin?: {
+    workspaceId: string;
+    createdAt: number;
+    version: 1;
+  };
+
   /** User-provided or auto-generated session name */
   name: string;
 
   /** Display title shown in tab UI (typically derived from name) */
   title: string;
+
+  /**
+   * Ownership of the current title.
+   *
+   * Optional only for persisted tabs written before session-title derivation
+   * existed. Restore sanitization upgrades a recognized placeholder/generated
+   * empty draft to `default`; custom names, sessions, and transcripts become
+   * `history` conservatively.
+   */
+  titleOrigin?: TitleOrigin;
 
   /** Tab order position */
   order: number;
@@ -524,6 +640,15 @@ export interface TabState {
 
   /** Messages for this session */
   messages: ExecutionChatMessage[];
+
+  /**
+   * Opaque cursor for the history page immediately before `messages`.
+   *
+   * `undefined` means this tab was not opened through paged history, `null`
+   * means the replayable start has been reached, and a string means an older
+   * page remains available.
+   */
+  olderHistoryCursor?: string | null;
 
   /** Current streaming state (flat events model, replaces executionTree) */
   streamingState: StreamingState | null;
@@ -552,33 +677,46 @@ export interface TabState {
   /**
    * Hidden preamble prepended to the BACKEND prompt of this tab's first
    * message only — never shown in the user's chat bubble. Consumed (cleared)
-   * when that first message is sent. Lets a configured surface (e.g. the
-   * Tribunal conductor) inject framing/spawn instructions while the user just
-   * types a plain objective into the normal chat input.
+   * when that first message is sent. Lets a configured surface inject framing
+   * instructions while the user types into the normal chat input.
    */
   firstMessagePreamble?: string | null;
 
   /**
-   * Preloaded stats from backend (for old sessions loaded from JSONL).
-   * Used to display cost/tokens for historical sessions without recalculation.
+   * The backend's session-lifetime accounting snapshot (TASK_2026_533): cost,
+   * all four token classes, per-model rows and the agent count. Installed as-is
+   * from `chat:resume` and from every `session:stats` broadcast, never added to
+   * or rebuilt from messages. `null`/absent means unavailable.
    */
-  preloadedStats?: {
-    totalCost: number | null;
-    tokens: {
-      input: number;
-      output: number;
-      cacheRead: number;
-      cacheCreation: number;
-    };
-    messageCount: number;
-  } | null;
+  sessionStats?: SessionStatsEntry | null;
+
+  /**
+   * The backend's session budget state, published beside `sessionStats` and
+   * computed from that snapshot. Installed only together with an accepted
+   * snapshot, so it never runs ahead of or behind the figures the chip shows.
+   * `null`/absent means no budget is known for the session.
+   */
+  sessionBudget?: SessionBudgetState | null;
+
+  /**
+   * The budget stage the backend observed on a live (provisional) snapshot
+   * during the current turn. Advisory and display only: it never blocks a
+   * send, and it counts only while the tab is streaming and `sessionBudget`
+   * is non-null. Cleared at the turn's result, when the budget is disabled,
+   * and whenever `sessionBudget` is reset for a new or rebound session.
+   * `null`/absent means no live stage is shown.
+   */
+  liveBudgetStage?: 'handoff' | 'limit' | null;
 
   /**
    * Live model stats from current session (updated after each turn completion).
    * Includes context window size for percentage calculation and model name.
-   * Used by SessionStatsSummaryComponent to display context usage.
+   * Used by SessionStatsSummaryComponent for the context badge only; it is not
+   * an accounting figure.
    */
   liveModelStats?: {
+    contextKnown?: boolean;
+    contextCapacity?: ContextCapacity;
     /** Primary model name (first model in modelUsage list) */
     model: string;
     /** Total context tokens used (input + output) */
@@ -626,12 +764,6 @@ export interface TabState {
   viewMode?: TabViewMode;
 
   /**
-   * Whether context compaction is currently in progress for this tab.
-   * Set to true on compaction_start, cleared on compaction_complete or error.
-   */
-  isCompacting?: boolean;
-
-  /**
    * Number of context compactions that occurred during this session.
    * Incremented on each compaction_complete event.
    */
@@ -677,6 +809,9 @@ export interface TabState {
    */
   lastTerminalReason?: SdkTerminalReason | null;
 
+  /** Advances once per newly stamped terminal reason; never decreases; meaningful only per tab. */
+  terminalFailureSeq?: number;
+
   /**
    * Revision of the last backend `turn_state` event applied to this tab
    * (`TabManagerService.applyTurnState`). An event whose `revision` is `<=`
@@ -698,19 +833,6 @@ export interface TabState {
   lastTurnStateSessionId?: string;
 
   /**
-   * Full per-model usage breakdown for collapsible display.
-   * Contains all models used in the session with their individual stats.
-   */
-  modelUsageList?: Array<{
-    model: string;
-    inputTokens: number;
-    outputTokens: number;
-    costUSD: number | null;
-    contextWindow: number;
-    cacheReadInputTokens?: number;
-  }> | null;
-
-  /**
    * Whether this tab's session has been activated in the SDK during the
    * current app run — i.e. it has (or recently had) a live `Query` handle
    * registered with `SessionLifecycleManager` on the backend.
@@ -726,6 +848,23 @@ export interface TabState {
    * Sentry NODE-NESTJS-2Y / 2N / 2X.
    */
   hasLiveSession?: boolean;
+}
+
+export type WorkflowKind =
+  | 'harness-configure'
+  | 'harness-new-project'
+  | 'setup-wizard-phase'
+  | 'setup-agent-generation'
+  | 'setup-project-prompt';
+
+export function isWorkflowKind(value: unknown): value is WorkflowKind {
+  return (
+    value === 'harness-configure' ||
+    value === 'harness-new-project' ||
+    value === 'setup-wizard-phase' ||
+    value === 'setup-agent-generation' ||
+    value === 'setup-project-prompt'
+  );
 }
 
 /**

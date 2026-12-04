@@ -1,3 +1,4 @@
+import { createFakeDriverLockCoordinator } from '../../../test-utils/fake-driver-lock-coordinator';
 /**
  * ChatSessionService — workspace authorization gate specs (PR-267 Fix #1).
  *
@@ -16,8 +17,8 @@
 
 import 'reflect-metadata';
 
-// `ChatSessionService` now imports `@ptah-extension/cli-agent-runtime` (for the
-// session-time Smithery override resolver), whose barrel transitively pulls
+// `ChatSessionService` imports `@ptah-extension/cli-agent-runtime` (for the
+// session child registry), whose barrel transitively pulls
 // `@ptah-extension/workspace-intelligence`. That lib's TreeSitter module
 // evaluates `import.meta.url` at top level — a construct ts-jest's CJS
 // transform cannot parse. Stub it (mirrors `mcp-directory-rpc.handlers.spec`).
@@ -56,11 +57,7 @@ import type {
   SubagentRegistryService,
 } from '@ptah-extension/vscode-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
-import type {
-  ChatStartParams,
-  ChatContinueParams,
-  ChatResumeParams,
-} from '@ptah-extension/shared';
+import type { ChatStartParams } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -120,6 +117,9 @@ function makeService(
       hasProviderKey: jest.fn().mockResolvedValue(false),
     } as never,
     {
+      resolveStoredModel: jest.fn(
+        (_path: string, model: string) => model || 'default',
+      ),
       resolveProviderProfileForWorkspace: jest
         .fn()
         .mockResolvedValue(undefined),
@@ -131,6 +131,17 @@ function makeService(
     // real registry is cheap and keeps the stub honest.
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    createFakeDriverLockCoordinator(),
   );
 }
 
@@ -170,7 +181,7 @@ describe('ChatSessionService — workspace authorization gate', () => {
 
       const result = await svc.startSession(params);
       // Must not be an "Access denied" error — may fail for other reasons
-      // (license, Ptah CLI dispatch) but not authorization.
+      // (Ptah CLI dispatch) but not authorization.
       if (!result.success) {
         expect((result as { error: string }).error).not.toMatch(
           /Access denied/,
@@ -179,44 +190,7 @@ describe('ChatSessionService — workspace authorization gate', () => {
     });
   });
 
-  describe('continueSession (chat:continue)', () => {
-    it('returns success:false with Access denied when renderer supplies unauthorized workspacePath', async () => {
-      const provider = createMockWorkspaceProvider({ folders: [OPEN_FOLDER] });
-      const svc = makeService(
-        provider as unknown as IWorkspaceProvider,
-        logger,
-      );
-
-      const params: ChatContinueParams = {
-        prompt: 'More',
-        sessionId: 'sess-1' as never,
-        tabId: 'tab1',
-        workspacePath: EVIL_PATH,
-      };
-
-      const result = await svc.continueSession(params);
-      expect(result.success).toBe(false);
-      expect((result as { error: string }).error).toMatch(/Access denied/);
-    });
-  });
-
-  describe('resumeSession (chat:resume)', () => {
-    it('returns success:false with Access denied when renderer supplies unauthorized workspacePath', async () => {
-      const provider = createMockWorkspaceProvider({ folders: [OPEN_FOLDER] });
-      const svc = makeService(
-        provider as unknown as IWorkspaceProvider,
-        logger,
-      );
-
-      const params: ChatResumeParams = {
-        sessionId: 'sess-1' as never,
-        tabId: 'tab1',
-        workspacePath: EVIL_PATH,
-      };
-
-      const result = await svc.resumeSession(params);
-      expect(result.success).toBe(false);
-      expect((result as { error: string }).error).toMatch(/Access denied/);
-    });
-  });
+  // chat:continue and chat:resume no longer take a folder from the caller:
+  // they act in the session's own folder, so a renderer path cannot steer
+  // them. chat-session-session-folder.spec.ts covers that.
 });

@@ -34,7 +34,7 @@ export interface ParsedRelease {
 }
 
 const GITHUB_API =
-  'https://api.github.com/repos/Hive-Academy/ptah-extension/releases';
+  'https://api.github.com/repos/Hive-Academy/PtahCode/releases';
 
 @Injectable({ providedIn: 'root' })
 export class GitHubReleaseService {
@@ -109,7 +109,7 @@ export class GitHubReleaseService {
       case 'windows':
         return lower.endsWith('.exe');
       case 'macos':
-        return lower.endsWith('.dmg') || lower.includes('-mac.zip');
+        return lower.endsWith('.dmg') || lower.endsWith('-mac.zip');
       case 'linux':
         return lower.endsWith('.appimage') || lower.endsWith('.deb');
     }

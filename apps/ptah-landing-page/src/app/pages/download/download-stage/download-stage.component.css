@@ -1,0 +1,153 @@
+/* The stage: one screen (below the 4rem fixed nav), atmosphere, and the centred copy. */
+:host {
+  display: block;
+  color: #e9ebef;
+  background: #08090c;
+}
+
+.dl-stage {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: flex;
+  min-height: 100svh;
+  --dl-stage-pad-top: calc(4rem + clamp(1.5rem, 6vh, 4.5rem));
+  --dl-stage-pad-bottom: clamp(0.75rem, 3vh, 2rem);
+  padding: var(--dl-stage-pad-top) 1.5rem var(--dl-stage-pad-bottom);
+  background: #08090c;
+}
+
+.dl-temple {
+  position: absolute;
+  z-index: -3;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 18%;
+  filter: saturate(0.7) brightness(0.85);
+  opacity: 0.5;
+}
+
+/* Vignette: dark edges and floor, the centre column left open for the light. */
+.dl-scrim {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 70% 90% at 50% 45%, transparent 35%, rgb(8 9 12 / 80%) 100%),
+    linear-gradient(0deg, #08090c 0%, rgb(8 9 12 / 30%) 30%, transparent 60%, rgb(8 9 12 / 75%));
+}
+
+.dl-scrim::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  opacity: 0.15;
+  background-image: repeating-linear-gradient(0deg, transparent 0 2px, rgb(255 255 255 / 10%) 3px, transparent 4px);
+}
+
+.dl-symbols {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.dl-symbol {
+  position: absolute;
+  width: clamp(3.5rem, min(7vw, 11vh), 7rem);
+  opacity: 0.32;
+  object-fit: contain;
+  mask-image: radial-gradient(circle, #000 48%, transparent 73%);
+}
+
+.dl-symbol.is-ankh { top: 18%; left: 4%; }
+.dl-symbol.is-scarab { top: 14%; right: 6%; opacity: 0.26; }
+.dl-symbol.is-eye { right: 3%; bottom: 30%; opacity: 0.34; }
+.dl-symbol.is-sun { left: 3%; bottom: 34%; opacity: 0.24; }
+
+.dl-stack {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 68rem;
+  margin: 0 auto;
+}
+
+/* The copy sits above the light; a soft ink halo behind it keeps the text readable on the beam. */
+.dl-copy {
+  position: relative;
+  z-index: 2;
+  max-width: 46rem;
+  /* Also what pushes the card down, so the beam falls a longer, visible distance before landing. */
+  margin-bottom: clamp(6rem, 37vh, 21rem);
+  text-align: center;
+  text-shadow: 0 1px 2px rgb(8 9 12 / 90%), 0 2px 22px rgb(8 9 12 / 95%);
+}
+
+.dl-copy::before {
+  position: absolute;
+  z-index: -1;
+  inset: -12% -8%;
+  content: '';
+  pointer-events: none;
+  background: radial-gradient(ellipse 50% 50% at 50% 50%, rgb(8 9 12 / 62%), rgb(8 9 12 / 30%) 60%, transparent 100%);
+}
+
+.dl-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 0 0 clamp(0.6rem, 2vh, 1.25rem);
+  color: #ffbb4d;
+  font-family: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  font-size: clamp(0.7rem, min(0.95vw, 1.45vh), 0.85rem);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.dl-mark {
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid rgb(245 165 36 / 45%);
+  border-radius: 0.45rem;
+  background: #fff;
+  object-fit: contain;
+}
+
+/* ~57% of the old clamp: fits "Download PtahCode" on one line at desktop width. */
+h1 {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(1.75rem, min(3.4vw, 5.2vh), 2.85rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 0.96;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.dl-lead {
+  max-width: 44ch;
+  margin: clamp(0.75rem, 2.4vh, 1.5rem) auto 0;
+  color: #f2f3f5;
+  font-size: clamp(0.9rem, min(1.15vw, 2vh), 1.05rem);
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+@media (max-width: 767px) {
+  /* A shorter fall on phones: the stage still has to fit without excess scrolling. */
+  .dl-copy {
+    margin-bottom: clamp(3rem, 10vh, 5rem);
+  }
+}

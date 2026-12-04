@@ -20,7 +20,10 @@ import 'reflect-metadata';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
+import type {
+  AuthEnv,
+  BackgroundTasksSnapshotEvent,
+} from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
 import type { IModelResolver } from './auth-env.port';
 import type { SessionLifecycleManager } from './helpers/session-lifecycle-manager';
@@ -28,6 +31,42 @@ import type { SessionLifecycleManager } from './helpers/session-lifecycle-manage
 import { SdkMessageTransformer } from './sdk-message-transformer';
 import { LiveUsageTracker } from './helpers/live-usage-tracker';
 import { SessionTurnStateRegistry } from './helpers/session-turn-state.registry';
+import { CompactionBoundaryGenerationRegistry } from './helpers/compaction-boundary-generation-registry';
+import { SubagentStopNotices } from './helpers/compaction/subagent-stop-notices';
+import { SdkAdapterEvents } from './helpers/sdk-adapter-events.service';
+import type { SDKBackgroundTasksChangedMessage } from './types/sdk-types/claude-sdk.types';
+
+describe('interrupted turn stop cause', () => {
+  it('emits the current cause once and leaves it available to the failure hook', () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const turns = new SessionTurnStateRegistry();
+    const transformer = new SdkMessageTransformer(
+      logger, makeAuthEnv(),
+      makeSubagentRegistry() as never,
+      makeModelResolver() as never,
+      makeSessionLifecycle([]) as never,
+      new LiveUsageTracker(), turns, new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(), undefined, events,
+    );
+    turns.markGenerating('sess-1');
+    events.recordStopCause(['sess-1'], 'user-stop');
+    const first = transformer.settleInterruptedTurn('sess-1' as never, 'prompt-1');
+    expect(first).toMatchObject({ stopCause: 'user-stop', terminalReason: 'aborted_streaming' });
+    expect(events.takeStopCause('sess-1')).toBe('user-stop');
+    turns.markGenerating('sess-1');
+    events.recordStopCause(['sess-1'], 'runtime-cap');
+    const [resultEvent] = transformer.transform(
+      { type: 'result', subtype: 'success', terminal_reason: 'aborted_tools' } as never,
+      'sess-1' as never,
+    );
+    expect(resultEvent).toMatchObject({ stopCause: 'runtime-cap', terminalReason: 'aborted_tools' });
+    expect(events.takeStopCause('sess-1')).toBe('runtime-cap');
+    turns.markGenerating('sess-1');
+    const second = transformer.settleInterruptedTurn('sess-1' as never, 'prompt-2');
+    expect(second).not.toHaveProperty('stopCause', 'user-stop');
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -130,23 +169,23 @@ describe('SdkMessageTransformer — compact_boundary (TASK_2026_109)', () => {
       lifecycle as unknown as SessionLifecycleManager,
       new LiveUsageTracker(),
       new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
     );
   }
 
-  it('A1 — resolves sessionId from active lifecycle ids when SDK omits session_id and no caller id is provided', () => {
+  it('A1 — does not claim an active session when SDK and caller omit session id', () => {
     transformer = build(['active-sess-7']);
 
     const events = transformer.transform(
       makeCompactBoundary({ trigger: 'auto', preTokens: 50000 }) as never,
-      // No caller-provided sessionId — must fall back to lifecycle.
+      // An active lifecycle session does not identify this caller.
       undefined,
     );
 
-    expect(events).toHaveLength(1);
-    const evt = events[0] as { eventType: string; sessionId: string };
-    expect(evt.eventType).toBe('compaction_complete');
-    expect(evt.sessionId).toBe('active-sess-7');
-    expect(lifecycle.getActiveSessionIds).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    expect(registry.pruneSession).not.toHaveBeenCalled();
+    expect(lifecycle.getActiveSessionIds).not.toHaveBeenCalled();
   });
 
   it('A4 — calls SubagentRegistry.pruneSession with the resolved id and clears the live token snapshot', () => {
@@ -180,7 +219,7 @@ describe('SdkMessageTransformer — compact_boundary (TASK_2026_109)', () => {
     // Now drive compact_boundary.
     transformer.transform(
       makeCompactBoundary({ trigger: 'auto', preTokens: 100000 }) as never,
-      undefined,
+      'active-sess-9' as never,
     );
 
     expect(registry.pruneSession).toHaveBeenCalledWith('active-sess-9');
@@ -204,6 +243,35 @@ describe('SdkMessageTransformer — compact_boundary (TASK_2026_109)', () => {
         'compact_boundary received without resolvable sessionId',
       ),
       expect.any(Object),
+    );
+  });
+
+  it('records the expected boundary generation only after resolving a session id', () => {
+    const boundaryRegistry = new CompactionBoundaryGenerationRegistry();
+    const localLifecycle = makeSessionLifecycle(['resolved-sess']);
+    const localTransformer = new SdkMessageTransformer(
+      makeLogger(),
+      makeAuthEnv(),
+      makeSubagentRegistry() as unknown as SubagentRegistryService,
+      makeModelResolver() as unknown as IModelResolver,
+      localLifecycle as unknown as SessionLifecycleManager,
+      new LiveUsageTracker(),
+      new SessionTurnStateRegistry(),
+      boundaryRegistry,
+      new SubagentStopNotices(),
+    );
+
+    const events = localTransformer.transform(
+      makeCompactBoundary({ trigger: 'manual', preTokens: 1000 }) as never,
+      'resolved-sess' as never,
+    );
+
+    expect(events).toHaveLength(1);
+    expect((events[0] as { eventType: string }).eventType).toBe(
+      'compaction_complete',
+    );
+    expect(boundaryRegistry.capturePendingExpectation('resolved-sess')).toEqual(
+      { kind: 'unverified' },
     );
   });
 });
@@ -249,8 +317,141 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
       lifecycle as unknown as SessionLifecycleManager,
       new LiveUsageTracker(),
       new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
     );
   }
+
+  it('correlates a Bash tool use to its task and prunes the command after completion', () => {
+    transformer = build();
+    transformer.recordBackgroundBashCommand(
+      'session-1',
+      'bash-tool',
+      'npm test -- --watch',
+    );
+    transformer.markNonAgentTask('bash-task', 'bash-tool', 'session-1');
+    expect(transformer.getBackgroundTaskCommand('session-1', 'bash-task')).toBe(
+      'npm test -- --watch',
+    );
+    transformer.retainBackgroundTaskCommands('session-1', ['bash-task']);
+    expect(transformer.getBackgroundTaskCommand('session-1', 'bash-task')).toBe(
+      'npm test -- --watch',
+    );
+    transformer.retainBackgroundTaskCommands('session-1', []);
+    expect(
+      transformer.getBackgroundTaskCommand('session-1', 'bash-task'),
+    ).toBeUndefined();
+  });
+
+  function snapshot(): SDKBackgroundTasksChangedMessage {
+    return {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      uuid: '00000000-0000-0000-0000-000000000001',
+      session_id: 'session-1',
+      tasks: [
+        {
+          task_id: 'bash-task',
+          task_type: 'local_bash',
+          description: 'Compile',
+        },
+      ],
+    };
+  }
+
+  function taskStarted() {
+    return {
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'bash-task',
+      tool_use_id: 'bash-tool',
+      session_id: 'session-1',
+      skip_transcript: false,
+      task_type: 'local_bash',
+    };
+  }
+
+  function bashToolUse() {
+    return makeAssistantWithToolUse({
+      toolUseId: 'bash-tool',
+      name: 'Bash',
+      input: { command: 'npm test -- --watch', run_in_background: true },
+    });
+  }
+
+  function snapshotsOf(
+    events: ReturnType<SdkMessageTransformer['transform']>,
+  ): BackgroundTasksSnapshotEvent[] {
+    return events.filter(
+      (event): event is BackgroundTasksSnapshotEvent =>
+        event.eventType === 'background_tasks_snapshot',
+    );
+  }
+
+  it('refreshes a snapshot when task_started links an earlier Bash tool use', () => {
+    transformer = build();
+    transformer.transform(bashToolUse() as never, 'session-1' as never);
+    expect(
+      snapshotsOf(transformer.transform(snapshot(), 'session-1' as never))[0]
+        .tasks[0].command,
+    ).toBeUndefined();
+    const refreshed = snapshotsOf(
+      transformer.transform(taskStarted() as never, 'session-1' as never),
+    );
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0].tasks[0].command).toBe('npm test -- --watch');
+  });
+
+  it('refreshes a snapshot when a late Bash tool use completes the task link', () => {
+    transformer = build();
+    transformer.transform(snapshot(), 'session-1' as never);
+    transformer.transform(taskStarted() as never, 'session-1' as never);
+    const refreshed = snapshotsOf(
+      transformer.transform(bashToolUse() as never, 'session-1' as never),
+    );
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0].tasks[0].command).toBe('npm test -- --watch');
+  });
+
+  for (const { name, messages } of [
+    {
+      name: 'task_started then tool_use',
+      messages: [taskStarted, bashToolUse],
+    },
+    {
+      name: 'tool_use then task_started',
+      messages: [bashToolUse, taskStarted],
+    },
+  ]) {
+    it(`includes the command when ${name} precedes the snapshot`, () => {
+      transformer = build();
+      for (const message of messages)
+        transformer.transform(message() as never, 'session-1' as never);
+      const emitted = snapshotsOf(
+        transformer.transform(snapshot(), 'session-1' as never),
+      );
+      expect(emitted[0].tasks[0].command).toBe('npm test -- --watch');
+    });
+  }
+
+  it('truncates long commands and clears command state on an empty snapshot', () => {
+    transformer = build();
+    transformer.recordBackgroundBashCommand(
+      'session-1',
+      'bash-tool',
+      'x'.repeat(2_100),
+    );
+    transformer.markNonAgentTask('bash-task', 'bash-tool', 'session-1');
+    const command = snapshotsOf(
+      transformer.transform(snapshot(), 'session-1' as never),
+    )[0].tasks[0].command;
+    expect(command).toHaveLength(2_000);
+    expect(command?.endsWith('…')).toBe(true);
+    transformer.transform({ ...snapshot(), tasks: [] }, 'session-1' as never);
+    expect(
+      transformer.getBackgroundTaskCommand('session-1', 'bash-task'),
+    ).toBeUndefined();
+  });
 
   it('Fix 1 — calls setTaskId(toolUseId, taskId) when task_started carries a tool_use_id', () => {
     transformer = build();
@@ -283,7 +484,69 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
     expect(registry.setTaskId).not.toHaveBeenCalled();
   });
 
-  it('Fix 2 — emits only one agent_start when task_started precedes the legacy assistant path for same tool_use_id', () => {
+  it('keeps the task → parent mapping of a background-announced task across compaction', () => {
+    transformer = build();
+    transformer.setTaskParent('task-bg', 'toolu_sendmessage', 'sess-a');
+    transformer.markBackgroundAnnounced('toolu_sendmessage', 'task_started');
+    transformer.setTaskParent('task-fg', 'toolu_task', 'sess-a');
+
+    transformer.clearStreamingState();
+
+    // A later task_notification without tool_use_id must still find its
+    // parent, or the announced tray entry never ends.
+    expect(transformer.getTaskParentToolUseId('task-bg', 'sess-a')).toBe(
+      'toolu_sendmessage',
+    );
+    expect(transformer.isBackgroundAnnounced('toolu_sendmessage')).toBe(true);
+    expect(
+      transformer.getTaskParentToolUseId('task-fg', 'sess-a'),
+    ).toBeUndefined();
+  });
+
+  it('keeps identical task ids isolated by session when notification omits tool_use_id', () => {
+    transformer = build();
+    Object.assign(registry, {
+      get: jest.fn().mockReturnValue(null),
+      peekPendingTeammateName: jest.fn().mockReturnValue(undefined),
+      update: jest.fn(),
+    });
+    transformer.transform(
+      makeTaskStarted({
+        taskId: 'task-shared',
+        toolUseId: 'toolu_session_a',
+        sessionId: 'sess-a',
+      }) as never,
+      'sess-a' as never,
+    );
+    transformer.transform(
+      makeTaskStarted({
+        taskId: 'task-shared',
+        toolUseId: 'toolu_session_b',
+        sessionId: 'sess-b',
+      }) as never,
+      'sess-b' as never,
+    );
+
+    const events = transformer.transform(
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'task-shared',
+        session_id: 'sess-a',
+        status: 'completed',
+      } as never,
+      'sess-a' as never,
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventType: 'agent_completed',
+      sessionId: 'sess-a',
+      parentToolUseId: 'toolu_session_a',
+    });
+  });
+
+  it('Fix 2 —emits only one agent_start when task_started precedes the legacy assistant path for same tool_use_id', () => {
     transformer = build();
 
     // SDK path fires first
@@ -329,6 +592,65 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
     );
     expect(agentStarts).toHaveLength(0);
   });
+});
+
+describe('SdkMessageTransformer — stopped task notices', () => {
+  it.each([
+    {
+      recorded: true,
+      expected: 'Ptah stopped `Explore`: The user did not stop it.',
+    },
+    { recorded: false, expected: 'Agent "Explore" was stopped by user' },
+  ])(
+    'uses the $recorded notice through transform',
+    ({ recorded, expected }) => {
+      const notices = new SubagentStopNotices();
+      if (recorded) {
+        notices.record('sess-stop', 'task-stop', expected);
+      }
+      const transformer = new SdkMessageTransformer(
+        makeLogger(),
+        makeAuthEnv(),
+        makeFullSubagentRegistry() as never,
+        makeModelResolver() as never,
+        makeSessionLifecycle(['sess-stop']) as never,
+        new LiveUsageTracker(),
+        new SessionTurnStateRegistry(),
+        new CompactionBoundaryGenerationRegistry(),
+        notices,
+      );
+
+      transformer.transform(
+        makeTaskStarted({
+          taskId: 'task-stop',
+          toolUseId: 'tool-stop',
+          sessionId: 'sess-stop',
+        }) as never,
+        'sess-stop' as never,
+      );
+      const events = transformer.transform(
+        {
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: 'task-stop',
+          tool_use_id: 'tool-stop',
+          session_id: 'sess-stop',
+          status: 'stopped',
+          summary: 'Agent "Explore" was stopped by user',
+        } as never,
+        'sess-stop' as never,
+      );
+
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            eventType: 'agent_completed',
+            summary: expected,
+          }),
+        ]),
+      );
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -423,6 +745,8 @@ describe('SdkMessageTransformer — workflow run correlation', () => {
       makeSessionLifecycle([]) as unknown as SessionLifecycleManager,
       new LiveUsageTracker(),
       new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
     );
   }
 
@@ -543,6 +867,8 @@ describe('SdkMessageTransformer — session id falls back to the SDK payload (TA
       makeSessionLifecycle(activeIds) as unknown as SessionLifecycleManager,
       new LiveUsageTracker(),
       new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
     );
   }
 
@@ -594,5 +920,724 @@ describe('SdkMessageTransformer — session id falls back to the SDK payload (TA
     for (const event of events) {
       expect(event.sessionId).toBeUndefined();
     }
+  });
+});
+
+/**
+ * TASK_2026_370 — the shared-state mechanism, and what `createIsolated` does
+ * about it.
+ *
+ * The streaming maps are keyed by `parent_tool_use_id || ''` — a CONTEXT, with
+ * no session dimension — so one instance serving two live sessions holds a
+ * single root slot for both. The first case below reproduces the corruption on
+ * the shared instance; the second pins that a per-stream copy removes it.
+ * `StreamTransformer` is what takes that copy (see its own spec).
+ */
+describe('SdkMessageTransformer — per-session isolation (TASK_2026_370)', () => {
+  function build(): SdkMessageTransformer {
+    return new SdkMessageTransformer(
+      makeLogger(),
+      makeAuthEnv(),
+      makeSubagentRegistry() as unknown as SubagentRegistryService,
+      makeModelResolver() as unknown as IModelResolver,
+      makeSessionLifecycle([]) as unknown as SessionLifecycleManager,
+      new LiveUsageTracker(),
+      new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
+    );
+  }
+
+  const messageStart = (messageId: string): unknown => ({
+    type: 'stream_event',
+    uuid: `uuid-${messageId}`,
+    event: {
+      type: 'message_start',
+      message: { id: messageId, model: 'claude-opus' },
+    },
+  });
+
+  const textDelta = (text: string): unknown => ({
+    type: 'stream_event',
+    uuid: `uuid-delta-${text}`,
+    event: {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text },
+    },
+  });
+
+  function messageIdsOf(events: unknown[]): string[] {
+    return events
+      .filter((e) => (e as { eventType: string }).eventType === 'text_delta')
+      .map((e) => (e as { messageId: string }).messageId);
+  }
+
+  it('stamps one session text with the OTHER session message id when a single instance serves both', () => {
+    const shared = build();
+
+    shared.transform(messageStart('msg-A') as never, 'sess-a' as never);
+    // Session B opens its own root message a moment later. Same slot.
+    shared.transform(messageStart('msg-B') as never, 'sess-b' as never);
+
+    const events = shared.transform(
+      textDelta('text from A') as never,
+      'sess-a' as never,
+    );
+
+    // A's text carries B's message id, so it renders in B's bubble.
+    expect(messageIdsOf(events)).toEqual(['msg-B']);
+  });
+
+  it('keeps each session on its own message id when each stream takes createIsolated()', () => {
+    const shared = build();
+    const streamA = shared.createIsolated();
+    const streamB = shared.createIsolated();
+
+    streamA.transform(messageStart('msg-A') as never, 'sess-a' as never);
+    streamB.transform(messageStart('msg-B') as never, 'sess-b' as never);
+
+    expect(
+      messageIdsOf(
+        streamA.transform(textDelta('text from A') as never, 'sess-a' as never),
+      ),
+    ).toEqual(['msg-A']);
+    expect(
+      messageIdsOf(
+        streamB.transform(textDelta('text from B') as never, 'sess-b' as never),
+      ),
+    ).toEqual(['msg-B']);
+  });
+
+  it('confines a compact boundary clearStreamingState to the session that compacted', () => {
+    const shared = build();
+    const streamA = shared.createIsolated();
+    const streamB = shared.createIsolated();
+
+    streamA.transform(messageStart('msg-A') as never, 'sess-a' as never);
+    streamB.transform(messageStart('msg-B') as never, 'sess-b' as never);
+
+    // A compacts. On the shared singleton this wiped BOTH sessions' maps.
+    streamA.transform(
+      makeCompactBoundary({ sessionId: 'sess-a', trigger: 'manual' }) as never,
+      'sess-a' as never,
+    );
+
+    // B's open message survived, so its next delta still resolves.
+    expect(
+      messageIdsOf(
+        streamB.transform(textDelta('text from B') as never, 'sess-b' as never),
+      ),
+    ).toEqual(['msg-B']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Background Task spawns: one started and no duplicate terminal event,
+// whatever order the tool_use, task_started and placeholder tool_result take.
+//
+// Explicit = `run_in_background: true` in the Task input. Implicit = the SDK
+// backgrounds the Task by default and omits that input, so only
+// `task_started.is_backgrounded` says so. Both have a registry record under
+// the Task tool_use id, so the SubagentStop path ends the tray entry and the
+// transformer must emit no background terminal event of its own.
+// ---------------------------------------------------------------------------
+
+describe('SdkMessageTransformer — background Task spawn event counts', () => {
+  const SESSION = 'sess-bg';
+  const TOOL_USE = 'toolu_bgtask';
+  const TASK = 'task-bgtask';
+
+  function build(): SdkMessageTransformer {
+    // No registry record exists yet: the SubagentStart hook that creates it
+    // usually fires after task_started and the placeholder tool_result.
+    const registry = {
+      ...makeFullSubagentRegistry(),
+      get: jest.fn().mockReturnValue(null),
+      hasHeldUnboundStarts: jest.fn().mockReturnValue(false),
+    };
+    return new SdkMessageTransformer(
+      makeLogger(),
+      makeAuthEnv(),
+      registry as unknown as SubagentRegistryService,
+      makeModelResolver() as unknown as IModelResolver,
+      makeSessionLifecycle([SESSION]) as unknown as SessionLifecycleManager,
+      new LiveUsageTracker(),
+      new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
+    );
+  }
+
+  const toolUse = (explicit: boolean) =>
+    makeAssistantWithToolUse({
+      toolUseId: TOOL_USE,
+      name: 'Task',
+      input: {
+        subagent_type: 'Explore',
+        description: 'Survey the repo',
+        prompt: 'p',
+        ...(explicit ? { run_in_background: true } : {}),
+      },
+    });
+
+  const taskStarted = () => ({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: TASK,
+    tool_use_id: TOOL_USE,
+    session_id: SESSION,
+    skip_transcript: false,
+    task_type: 'local_agent',
+    subagent_type: 'Explore',
+    description: 'Survey the repo',
+    is_backgrounded: true,
+  });
+
+  const placeholderResult = () => ({
+    type: 'user',
+    uuid: 'uuid-placeholder',
+    parent_tool_use_id: null,
+    message: {
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: TOOL_USE,
+          content:
+            'Async agent launched successfully.\nagentId: abc123 (internal ID)\nThe agent is working in the background.',
+        },
+      ],
+    },
+  });
+
+  const notification = () => ({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: TASK,
+    tool_use_id: TOOL_USE,
+    session_id: SESSION,
+    status: 'completed',
+    summary: 'done',
+  });
+
+  function run(messages: unknown[]): Array<{ eventType: string }> {
+    const transformer = build();
+    return messages.flatMap(
+      (m) =>
+        transformer.transform(m as never, SESSION as never) as Array<{
+          eventType: string;
+        }>,
+    );
+  }
+
+  const count = (events: Array<{ eventType: string }>, type: string) =>
+    events.filter((e) => e.eventType === type).length;
+
+  describe.each([
+    { label: 'explicit run_in_background', explicit: true },
+    { label: 'implicit (SDK default) backgrounding', explicit: false },
+  ])('$label', ({ explicit }) => {
+    it.each([
+      {
+        order: '(a) tool_use → task_started → placeholder tool_result',
+        messages: () => [
+          toolUse(explicit),
+          taskStarted(),
+          placeholderResult(),
+          notification(),
+        ],
+      },
+      {
+        order: '(b) tool_use → placeholder tool_result → task_started',
+        messages: () => [
+          toolUse(explicit),
+          placeholderResult(),
+          taskStarted(),
+          notification(),
+        ],
+      },
+    ])('$order emits one start and no transformer terminal', ({ messages }) => {
+      const events = run(messages());
+
+      expect(count(events, 'agent_start')).toBe(1);
+      expect(count(events, 'background_agent_started')).toBe(1);
+      expect(count(events, 'tool_result')).toBe(1);
+      expect(count(events, 'agent_completed')).toBe(1);
+      expect(count(events, 'background_agent_completed')).toBe(0);
+      expect(count(events, 'background_agent_stopped')).toBe(0);
+    });
+  });
+
+  it.each([
+    { label: 'explicit', explicit: true },
+    { label: 'implicit', explicit: false },
+  ])(
+    '$label: a user stop emits exactly one background_agent_stopped',
+    ({ explicit }) => {
+      const events = run([
+        toolUse(explicit),
+        placeholderResult(),
+        taskStarted(),
+        { ...notification(), status: 'stopped' },
+      ]);
+
+      expect(count(events, 'background_agent_started')).toBe(1);
+      expect(count(events, 'background_agent_stopped')).toBe(1);
+      expect(count(events, 'background_agent_completed')).toBe(0);
+    },
+  );
+
+  it('explicit (a): background_agent_started precedes the placeholder tool_result', () => {
+    const events = run([toolUse(true), taskStarted(), placeholderResult()]);
+    const types = events.map((e) => e.eventType);
+    expect(types.indexOf('background_agent_started')).toBeLessThan(
+      types.indexOf('tool_result'),
+    );
+  });
+
+  it('implicit (a): background_agent_started comes from task_started, before the tool_result', () => {
+    const events = run([toolUse(false), taskStarted(), placeholderResult()]);
+    const types = events.map((e) => e.eventType);
+    expect(types.indexOf('background_agent_started')).toBeLessThan(
+      types.indexOf('tool_result'),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// task_notification after a compact boundary (background agent status)
+//
+// Documents CURRENT behaviour; this path is unchanged. `agent_completed` is
+// the stream's only terminal signal for most background spawns, and a
+// notification that omits `tool_use_id` resolves its parent through the
+// task -> parent map. A compact boundary keeps that map only for a task this
+// transformer announced as background, so an unannounced task's late
+// notification without `tool_use_id` produces no `agent_completed`; the
+// frontend then relies on the SubagentStop backstop.
+// ---------------------------------------------------------------------------
+
+describe('SdkMessageTransformer — task_notification after compact_boundary', () => {
+  const SESSION = 'sess-compact';
+
+  function build(): SdkMessageTransformer {
+    return new SdkMessageTransformer(
+      makeLogger(),
+      makeAuthEnv(),
+      makeFullSubagentRegistry() as unknown as SubagentRegistryService,
+      makeModelResolver() as unknown as IModelResolver,
+      makeSessionLifecycle([]) as unknown as SessionLifecycleManager,
+      new LiveUsageTracker(),
+      new SessionTurnStateRegistry(),
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
+    );
+  }
+
+  function notification(
+    taskId: string,
+    extra: Record<string, unknown> = {},
+  ): unknown {
+    return {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: taskId,
+      status: 'completed',
+      summary: 'done',
+      output_file: '/tmp/out',
+      ...extra,
+    };
+  }
+
+  function completionsOf(events: unknown[]): Array<Record<string, unknown>> {
+    return events.filter(
+      (e) => (e as { eventType?: string }).eventType === 'agent_completed',
+    ) as Array<Record<string, unknown>>;
+  }
+
+  it('settles an announced background task whose notification omits tool_use_id', () => {
+    const transformer = build();
+    transformer.transform(
+      {
+        ...(makeTaskStarted({
+          taskId: 'task-bg',
+          toolUseId: 'toolu_bg',
+        }) as Record<string, unknown>),
+        task_type: 'local_agent',
+        is_backgrounded: true,
+      } as never,
+      SESSION as never,
+    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const completed = completionsOf(
+      transformer.transform(notification('task-bg') as never, SESSION as never),
+    );
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ parentToolUseId: 'toolu_bg' });
+  });
+
+  function shellTaskStarted(taskId: string, toolUseId: string): unknown {
+    return {
+      type: 'system',
+      subtype: 'task_started',
+      task_id: taskId,
+      tool_use_id: toolUseId,
+      session_id: SESSION,
+      skip_transcript: false,
+      task_type: 'local_bash',
+    };
+  }
+
+  function toolResultsOf(events: unknown[]): Array<Record<string, unknown>> {
+    return events.filter(
+      (e) => (e as { eventType?: string }).eventType === 'tool_result',
+    ) as Array<Record<string, unknown>>;
+  }
+
+  it('(a) background Bash shell settling after compact_boundary emits tool_result, not agent_completed', () => {
+    const transformer = build();
+    transformer.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_bash_bg',
+        name: 'Bash',
+        input: { command: 'npm run watch', run_in_background: true },
+      }) as never,
+      SESSION as never,
+    );
+    transformer.transform(
+      shellTaskStarted('task-bash-bg', 'toolu_bash_bg') as never,
+      SESSION as never,
+    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const events = transformer.transform(
+      notification('task-bash-bg', { tool_use_id: 'toolu_bash_bg' }) as never,
+      SESSION as never,
+    );
+
+    expect(completionsOf(events)).toHaveLength(0);
+    const results = toolResultsOf(events);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ toolCallId: 'toolu_bash_bg' });
+  });
+
+  it('(a) background PowerShell shell settling after compact_boundary emits tool_result, not agent_completed', () => {
+    const transformer = build();
+    transformer.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_pwsh_bg',
+        name: 'PowerShell',
+        input: { command: 'npm run watch', run_in_background: true },
+      }) as never,
+      SESSION as never,
+    );
+    // No task_started reaches this stream: only the tool_use identifies it.
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const events = transformer.transform(
+      notification('task-pwsh-bg', { tool_use_id: 'toolu_pwsh_bg' }) as never,
+      SESSION as never,
+    );
+
+    expect(completionsOf(events)).toHaveLength(0);
+    expect(toolResultsOf(events)).toHaveLength(1);
+  });
+
+  it('(a) background shell stopped by worker_restart in a fresh isolated stream emits no agent_completed', () => {
+    const root = build();
+    const first = root.createIsolated();
+    first.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_bash_restart',
+        name: 'Bash',
+        input: { command: 'node rec.mjs', run_in_background: true },
+      }) as never,
+      SESSION as never,
+    );
+    first.transform(
+      shellTaskStarted('task-bash-restart', 'toolu_bash_restart') as never,
+      SESSION as never,
+    );
+
+    const second = root.createIsolated();
+    const events = second.transform(
+      notification('task-bash-restart', {
+        tool_use_id: 'toolu_bash_restart',
+        status: 'stopped',
+        reason: 'worker_restart',
+        summary: 'Background command stopped',
+      }) as never,
+      SESSION as never,
+    );
+
+    expect(completionsOf(events)).toHaveLength(0);
+    const results = toolResultsOf(events);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      toolCallId: 'toolu_bash_restart',
+      isError: true,
+    });
+  });
+
+  it('(a) background shell notification without tool_use_id settles its Bash node after compact_boundary', () => {
+    const transformer = build();
+    transformer.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_bash_nolink',
+        name: 'Bash',
+        input: { command: 'npm run watch', run_in_background: true },
+      }) as never,
+      SESSION as never,
+    );
+    transformer.transform(
+      shellTaskStarted('task-bash-nolink', 'toolu_bash_nolink') as never,
+      SESSION as never,
+    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const events = transformer.transform(
+      notification('task-bash-nolink') as never,
+      SESSION as never,
+    );
+
+    expect(completionsOf(events)).toHaveLength(0);
+    const results = toolResultsOf(events);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ toolCallId: 'toolu_bash_nolink' });
+
+    // The launch link is cleared at completion: a repeated notification
+    // cannot settle the node a second time.
+    const repeated = transformer.transform(
+      notification('task-bash-nolink') as never,
+      SESSION as never,
+    );
+    expect(toolResultsOf(repeated)).toHaveLength(0);
+  });
+
+  it('(a) a shell mark in one session does not hide an agent with the same task_id in another session', () => {
+    const transformer = build();
+    const OTHER = 'sess-other';
+    transformer.transform(
+      shellTaskStarted('task-shared', 'toolu_shell_a') as never,
+      SESSION as never,
+    );
+    transformer.transform(
+      makeCompactBoundary({}) as never,
+      SESSION as never,
+    );
+    transformer.transform(
+      {
+        ...(makeTaskStarted({
+          taskId: 'task-shared',
+          toolUseId: 'toolu_agent_b',
+          sessionId: OTHER,
+        }) as Record<string, unknown>),
+        task_type: 'local_agent',
+      } as never,
+      OTHER as never,
+    );
+
+    const progress = transformer.transform(
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 'task-shared',
+        tool_use_id: 'toolu_agent_b',
+        session_id: OTHER,
+        description: 'working',
+        usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 },
+      } as never,
+      OTHER as never,
+    );
+    expect(
+      progress.filter(
+        (e) => (e as { eventType?: string }).eventType === 'agent_progress',
+      ),
+    ).toHaveLength(1);
+
+    const events = transformer.transform(
+      notification('task-shared', {
+        tool_use_id: 'toolu_agent_b',
+        session_id: OTHER,
+      }) as never,
+      OTHER as never,
+    );
+    const completed = completionsOf(events);
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ parentToolUseId: 'toolu_agent_b' });
+    expect(toolResultsOf(events)).toHaveLength(0);
+  });
+
+  it('(a) task_progress of a background shell in a fresh isolated stream emits no agent_progress', () => {
+    const root = build();
+    const first = root.createIsolated();
+    first.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_bash_prog',
+        name: 'Bash',
+        input: { command: 'node rec.mjs', run_in_background: true },
+      }) as never,
+      SESSION as never,
+    );
+
+    const second = root.createIsolated();
+    const events = second.transform(
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 'task-bash-prog',
+        tool_use_id: 'toolu_bash_prog',
+        session_id: SESSION,
+        description: 'running',
+        usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 },
+      } as never,
+      SESSION as never,
+    );
+
+    expect(
+      events.filter(
+        (e) => (e as { eventType?: string }).eventType === 'agent_progress',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('(c) foreground subagent settling after compact_boundary still emits agent_completed', () => {
+    const transformer = build();
+    transformer.transform(
+      makeAssistantWithToolUse({
+        toolUseId: 'toolu_agent_fg',
+        name: 'Agent',
+        input: { description: 'review', prompt: 'review it' },
+      }) as never,
+      SESSION as never,
+    );
+    transformer.transform(
+      makeTaskStarted({
+        taskId: 'task-agent-fg',
+        toolUseId: 'toolu_agent_fg',
+      }) as never,
+      SESSION as never,
+    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const completed = completionsOf(
+      transformer.transform(
+        notification('task-agent-fg', {
+          tool_use_id: 'toolu_agent_fg',
+        }) as never,
+        SESSION as never,
+      ),
+    );
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ parentToolUseId: 'toolu_agent_fg' });
+  });
+
+  it('drops an unannounced task notification without tool_use_id (current behaviour)', () => {
+    const transformer = build();
+    transformer.transform(
+      makeTaskStarted({ taskId: 'task-fg', toolUseId: 'toolu_fg' }) as never,
+      SESSION as never,
+    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
+
+    const events = transformer.transform(
+      notification('task-fg') as never,
+      SESSION as never,
+    );
+
+    expect(completionsOf(events)).toHaveLength(0);
+  });
+
+  it('emits a terminal event without transcript text for skip_transcript', () => {
+    const transformer = build();
+    const events = transformer.transform(
+      notification('task-skip', {
+        tool_use_id: 'toolu_skip',
+        skip_transcript: true,
+      }) as never,
+      SESSION as never,
+    );
+
+    const completed = completionsOf(events);
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ summary: '', outputFile: '' });
+  });
+
+  it('emits a second terminal after task_started reuses a task id and dedupes its exact duplicate', () => {
+    const transformer = build();
+    transformer.transform(
+      makeTaskStarted({
+        taskId: 'task-reused',
+        toolUseId: 'toolu_first',
+      }) as never,
+      SESSION as never,
+    );
+    const first = completionsOf(
+      transformer.transform(
+        notification('task-reused', { tool_use_id: 'toolu_first' }) as never,
+        SESSION as never,
+      ),
+    );
+
+    transformer.transform(
+      makeTaskStarted({
+        taskId: 'task-reused',
+        toolUseId: 'toolu_second',
+      }) as never,
+      SESSION as never,
+    );
+    const second = completionsOf(
+      transformer.transform(
+        notification('task-reused', { tool_use_id: 'toolu_second' }) as never,
+        SESSION as never,
+      ),
+    );
+    const duplicate = completionsOf(
+      transformer.transform(
+        notification('task-reused', { tool_use_id: 'toolu_second' }) as never,
+        SESSION as never,
+      ),
+    );
+
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(second[0]).toMatchObject({ parentToolUseId: 'toolu_second' });
+    expect(duplicate).toHaveLength(0);
+  });
+
+  it('emits a terminal for a differing tool_use_id and dedupes its exact duplicate', () => {
+    const transformer = build();
+    const first = completionsOf(
+      transformer.transform(
+        notification('task-new-parent', {
+          tool_use_id: 'toolu_original',
+        }) as never,
+        SESSION as never,
+      ),
+    );
+    const second = completionsOf(
+      transformer.transform(
+        notification('task-new-parent', {
+          tool_use_id: 'toolu_resumed',
+        }) as never,
+        SESSION as never,
+      ),
+    );
+    const duplicate = completionsOf(
+      transformer.transform(
+        notification('task-new-parent', {
+          tool_use_id: 'toolu_resumed',
+        }) as never,
+        SESSION as never,
+      ),
+    );
+
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(second[0]).toMatchObject({ parentToolUseId: 'toolu_resumed' });
+    expect(duplicate).toHaveLength(0);
   });
 });

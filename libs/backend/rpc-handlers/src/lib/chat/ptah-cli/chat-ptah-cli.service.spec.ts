@@ -80,13 +80,13 @@ function makeSuite(): Suite {
   const logger = createMockLogger();
 
   const profile: ProviderProfile = {
-    providerId: 'moonshot',
+    providerId: 'z-ai',
     authEnv: {
-      ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic/',
+      ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
       ANTHROPIC_AUTH_TOKEN: 'sk-test',
     },
     model: 'claude-sonnet-4-20250514',
-    baseUrl: 'https://api.moonshot.ai/anthropic/',
+    baseUrl: 'https://api.kimi.ai/coding/',
     cliJsPath: '/tmp/cli.js',
   };
 
@@ -105,8 +105,8 @@ function makeSuite(): Suite {
       {
         id: AGENT_ID,
         name: 'Test CLI Agent',
-        providerName: 'Moonshot',
-        providerId: 'moonshot',
+        providerName: 'Kimi Code',
+        providerId: 'z-ai',
         hasApiKey: true,
         hasStoredKey: true,
         status: 'available',
@@ -200,6 +200,34 @@ describe('ChatPtahCliService', () => {
       expect(out.tabId).toBe(TAB_UUID);
       expect(s.service.hasSession(TAB_UUID)).toBe(true);
       expect(s.service.getAgentId(TAB_UUID)).toBe(AGENT_ID);
+      expect(s.service.getSessionName(TAB_UUID)).toMatch(/^Session /);
+      expect(s.agentAdapter.startChatSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: undefined,
+          sessionName: s.service.getSessionName(TAB_UUID),
+        }),
+      );
+    });
+
+    it('retains the exact conversation name passed to startChatSession', async () => {
+      const s = makeSuite();
+      const conversationName = 'Review the billing flow';
+
+      await s.service.handleStart({
+        prompt: 'hi',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+        name: conversationName,
+      } as ChatStartParams);
+
+      expect(s.agentAdapter.startChatSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: conversationName,
+          sessionName: conversationName,
+        }),
+      );
+      expect(s.service.getSessionName(TAB_UUID)).toBe(conversationName);
     });
 
     it('returns failure result when registry.getProfile returns undefined', async () => {
@@ -247,6 +275,28 @@ describe('ChatPtahCliService', () => {
       expect(s.service.hasSession(TAB_UUID)).toBe(false);
     });
 
+    it('releases the proxy lease when a non-string name throws during resolution', async () => {
+      // `ChatStartParamsSchema` is `.passthrough()` and does not validate
+      // `name`, so a non-string value reaches `name?.trim()`. That throw must
+      // land inside the lease guard, not before it.
+      const s = makeSuite();
+
+      await expect(
+        s.service.handleStart({
+          prompt: 'hi',
+          tabId: TAB_UUID,
+          workspacePath: '/tmp/ws',
+          ptahCliId: AGENT_ID,
+          name: 42 as unknown as string,
+        } as ChatStartParams),
+      ).rejects.toBeInstanceOf(TypeError);
+
+      expect(s.registry.releaseProfile).toHaveBeenCalledTimes(1);
+      expect(s.registry.releaseProfile).toHaveBeenCalledWith(TAB_UUID);
+      expect(s.agentAdapter.startChatSession).not.toHaveBeenCalled();
+      expect(s.service.hasSession(TAB_UUID)).toBe(false);
+    });
+
     it('releases the proxy lease when the registry listing rejects before the spawn', async () => {
       const s = makeSuite();
       const boom = new Error('registry unreachable');
@@ -289,18 +339,16 @@ describe('ChatPtahCliService', () => {
     });
 
     /**
-     * TASK_2026_332. `ensureRegisteredForSubagents` used to resolve with
-     * `undefined` whether or not it wrote anything — every failure was absorbed
-     * into a warn two layers down — so this spawn passed `mcpServerRunning:
-     * true` while `.mcp.json` had no `ptah` key. The CLI then started believing
-     * it had Ptah tools and had none, with a warn line as the only trace.
+     * TASK_2026_332, kept after TASK_2026_979 B19 made the call a readiness
+     * answer: a server reported not ready (being torn down) must not be
+     * advertised to the spawn as running.
      */
-    it('spawns with mcpServerRunning FALSE when the .mcp.json entry was not written', async () => {
+    it('spawns with mcpServerRunning FALSE when the server is not ready', async () => {
       const s = makeSuite();
       s.sdkContext.isMcpServerRunning.mockReturnValue(true);
       s.codeExecutionMcp.ensureRegisteredForSubagents.mockResolvedValue({
         registered: false,
-        reason: 'lock-timeout',
+        reason: 'not-started',
       });
 
       await s.service.handleStart({
@@ -313,12 +361,12 @@ describe('ChatPtahCliService', () => {
       expect(s.agentAdapter.startChatSession).toHaveBeenCalledWith(
         expect.objectContaining({ mcpServerRunning: false }),
       );
-      // The spawn still happens — a contended config file must not cost the
-      // user their turn, which is why this reports instead of rejecting.
+      // The spawn still happens — an unready server must not cost the user
+      // their turn, which is why this reports instead of rejecting.
       expect(s.registry.releaseProfile).not.toHaveBeenCalled();
     });
 
-    it('spawns with mcpServerRunning TRUE once the entry is confirmed on disk', async () => {
+    it('spawns with mcpServerRunning TRUE once the server is ready', async () => {
       const s = makeSuite();
       s.sdkContext.isMcpServerRunning.mockReturnValue(true);
       s.codeExecutionMcp.ensureRegisteredForSubagents.mockResolvedValue({
@@ -454,14 +502,33 @@ describe('ChatPtahCliService', () => {
 
       const out = await s.service.handleAbort({
         sessionId: SESSION_UUID as SessionId,
+        source: 'stop-button',
       } as ChatAbortParams);
 
-      expect(s.agentAdapter.endSession).toHaveBeenCalledWith(SESSION_UUID);
+      expect(s.agentAdapter.endSession).toHaveBeenCalledWith(SESSION_UUID, 'user-stop');
       expect(out).toEqual({ success: true });
       expect(s.service.hasSession(SESSION_UUID)).toBe(false);
       // The lease was taken under the tab id at start; abort arrives under
       // the real session id and must release that same lease.
       expect(s.registry.releaseProfile).toHaveBeenCalledWith(TAB_UUID);
+    });
+
+    it('ends an unspecified abort as internal-abort', async () => {
+      const s = makeSuite();
+      await s.service.handleStart({
+        prompt: 'hi',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+      } as ChatStartParams);
+      s.service.trackSession(TAB_UUID, SESSION_UUID);
+
+      await s.service.handleAbort({ sessionId: SESSION_UUID as SessionId });
+
+      expect(s.agentAdapter.endSession).toHaveBeenCalledWith(
+        SESSION_UUID,
+        'internal-abort',
+      );
     });
   });
 

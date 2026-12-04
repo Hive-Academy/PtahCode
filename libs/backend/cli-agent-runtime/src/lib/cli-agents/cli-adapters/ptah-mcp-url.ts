@@ -10,10 +10,11 @@
  *
  * The segment is the same mechanism as the `/session/{id}` segment Ptah's own
  * SDK sessions send, and is parsed beside it in `vscode-lm-tools`'
- * `http-server.handler.ts`. The file-writer twin — for the persistent entries
- * in `.mcp.json` and the rival CLIs' config files — is `ptahMcpUrl` in
- * `vscode-lm-tools/.../mcp-http/ptah-mcp-slots.ts`. The two must produce the
- * same grammar; each names the other so a change to one finds both.
+ * `http-server.handler.ts`. The session-segment twin is `ptahMcpSessionUrl`
+ * in `@ptah-extension/codex-runtime` (`src/lib/codex-ptah-mcp.ts`). The two
+ * must produce the same workspace grammar; each names the other so a change
+ * to one finds both. (A third, file-writer twin went with the persistent
+ * `.mcp.json` entries in TASK_2026_979: Ptah writes no MCP config file.)
  *
  * `encodeURIComponent`, never hand-rolled escaping: a Windows root carries a
  * colon and backslashes, and the encoding turns every `/` in the directory
@@ -24,12 +25,35 @@
  * An empty working directory yields the bare URL: there is no folder to
  * declare, and a bare URL is the pre-existing "anonymous caller" shape the
  * server still accepts.
+ *
+ * ## The agent segment (TASK_2026_402)
+ *
+ * A spawned agent that wants to report back to the session that spawned it
+ * must NOT name itself: an id the child supplies is an id the child can forge,
+ * and `ptah_agent_report` would then be able to post into any session. So the
+ * id rides the URL Ptah itself built at spawn time:
+ *
+ *   http://localhost:PORT/agent/{id}/workspace/{root}
+ *
+ * The agent segment LEADS and the workspace segment stays TERMINAL — the same
+ * ordering rule `/session/{id}/workspace/{root}` already follows, so the server
+ * parses one closed grammar rather than two. `/workspace/{root}/agent/{id}` is
+ * rejected outright there, never half-parsed.
+ *
+ * Omitting `agentId` yields today's URL byte for byte; the server then treats
+ * the caller as unattributed and `ptah_agent_report` refuses with that reason
+ * rather than guessing.
  */
 export function ptahMcpServerUrl(
   port: number,
   workingDirectory: string,
+  agentId?: string,
 ): string {
   const base = `http://localhost:${port}`;
-  if (workingDirectory === '') return base;
-  return `${base}/workspace/${encodeURIComponent(workingDirectory)}`;
+  const scoped =
+    agentId === undefined || agentId === ''
+      ? base
+      : `${base}/agent/${encodeURIComponent(agentId)}`;
+  if (workingDirectory === '') return scoped;
+  return `${scoped}/workspace/${encodeURIComponent(workingDirectory)}`;
 }

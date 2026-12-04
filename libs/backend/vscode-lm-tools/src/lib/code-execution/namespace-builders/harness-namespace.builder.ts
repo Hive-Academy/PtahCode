@@ -12,22 +12,47 @@
 
 import * as path from 'path';
 import { existsSync } from 'fs';
-import { mkdir, writeFile, readFile } from 'fs/promises';
-import * as os from 'os';
+import { mkdir, writeFile } from 'fs/promises';
+import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
 import { z } from 'zod';
-import { HarnessConfigUpdatesSchema } from '@ptah-extension/shared/schemas';
+import {
+  HarnessConfigUpdatesSchema,
+  formatHarnessConfigIssue,
+} from '@ptah-extension/shared/schemas';
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
   HARNESS_PLUGIN_ID_PREFIX,
+  MCP_STDIO_APPROVAL_DENIED_COPY,
+  MCP_STDIO_APPROVAL_PENDING_COPY,
   MESSAGE_TYPES,
   buildSkillDescriptorId,
+  classifyMcpScope,
+  isCapabilityPolicyUnknownError,
+  mcpApprovalKindCopy,
   workspacePluginsDir,
+  type CapabilityScope,
   type HarnessConfig,
+  type HarnessConfigProposedPayload,
+  type HarnessProposal,
+  type InstalledMcpServer,
   type McpInstallResult,
   type McpInstallTarget,
   type McpServerConfig,
+  type PluginConfigState,
   type SkillShEntry,
 } from '@ptah-extension/shared';
+import {
+  listHarnessInstalledMcpServers,
+  type HarnessInstalledMcpServer,
+} from './harness-installed-mcp-servers';
+
+class HarnessConfigUpdatesError extends Error {
+  override name = 'HarnessConfigUpdatesError';
+}
+
+class HarnessProposalNoSessionError extends Error {
+  override name = 'HarnessProposalNoSessionError';
+}
 
 /**
  * Minimal skills.sh client surface the harness namespace consumes.
@@ -87,13 +112,39 @@ export interface HarnessSourceReport {
 export type HarnessSearchStatus = 'ok' | 'degraded';
 
 /**
- * Where an authored skill lives, and therefore where it loads.
+ * Where a harness install applies. `workspace` is the default for both
+ * `createSkill` and `installMcpServer`; `user` is the explicit opt-in.
  *
- * - `user` — `~/.ptah/plugins`, every workspace on this machine.
- * - `workspace` — `{ws}/.ptah/plugins`, this project only, and committable
- *   alongside `.ptah/specs` so it travels with the repository.
+ * - `user` — every workspace on this machine: a skill goes to
+ *   `~/.ptah/plugins`, an MCP server is recorded with global scope.
+ * - `workspace` — this project only: a skill goes to `{ws}/.ptah/plugins`
+ *   (committable alongside `.ptah/specs`), an MCP server is recorded against
+ *   this workspace and never writes home-folder CLI configs.
  */
 export type HarnessSkillScope = 'user' | 'workspace';
+
+/** The MCP install store's scope for a tool-facing harness scope. */
+function toCapabilityScope(scope: HarnessSkillScope): CapabilityScope {
+  return scope === 'user' ? 'global' : 'workspace';
+}
+
+/** Validate a caller-supplied scope; an absent one is the workspace default. */
+function resolveHarnessScope(scope: unknown): HarnessSkillScope {
+  if (scope === undefined) return 'workspace';
+  if (scope === 'user' || scope === 'workspace') return scope;
+  throw new Error(
+    `Invalid scope: "${String(scope)}". Expected "user" or "workspace".`,
+  );
+}
+
+/** A target whose config file lives in the user's home folder. */
+function isHomeTarget(target: McpInstallTarget): boolean {
+  return classifyMcpScope({ origin: 'harness-config', target }) === 'global';
+}
+
+/** Recovery hint appended to every no-workspace-folder refusal. */
+const NO_WORKSPACE_USER_HINT =
+  "or pass scope: 'user' to install for every workspace.";
 
 /** What `searchSkills` returns — never a bare array, see `HarnessSourceReport`. */
 export interface HarnessSkillsSearchResult {
@@ -124,7 +175,7 @@ export interface HarnessMcpSearchResult {
 }
 
 /**
- * Minimal MCP registry source surface (official or Smithery).
+ * Minimal MCP registry source surface (the official MCP Registry).
  */
 export interface HarnessMcpRegistrySource {
   listServers(options?: { query?: string; limit?: number }): Promise<{
@@ -148,21 +199,46 @@ export interface HarnessMcpInstaller {
     config: McpServerConfig,
     targets: McpInstallTarget[],
     workspaceRoot?: string,
+    scope?: CapabilityScope,
   ): Promise<McpInstallResult[]>;
+  /**
+   * The Installed-tab rows (`McpInstallService.listInstalled`). Its Ptah
+   * install intents feed `listInstalledMcpServers`; optional so a host or a
+   * spec with an install-only installer still lists the project files.
+   */
+  listInstalled?(workspaceRoot?: string): Promise<InstalledMcpServer[]>;
 }
 
 /**
- * Outcome of installMcpServer: the resolved identity of the install, the raw
- * per-target results, the deduped set of config files written, and any
+ * Outcome of installMcpServer: the resolved identity and scope of the install,
+ * the raw per-target results, the targets whose intent was recorded, and any
  * per-target failures surfaced as warnings rather than a hard throw.
+ *
+ * No config file is written (TASK_2026_979): the install is recorded in
+ * `~/.ptah/mcp-installed.json` and the MCP gateway serves it through Ptah's
+ * own `ptah` server, so the outcome names targets, not paths.
  */
 export interface HarnessMcpInstallOutcome {
   serverName: string;
   serverKey: string;
+  scope: HarnessSkillScope;
   targets: McpInstallTarget[];
-  installedPaths: string[];
+  /** Targets whose install intent was saved. */
+  recordedTargets: McpInstallTarget[];
   results: McpInstallResult[];
   warnings: string[];
+  /**
+   * The stdio command is recorded but waits for the user's one-time approval
+   * (#1506), so Ptah has started no process and the server is not callable
+   * yet. Absent for a remote server and for an already-approved command.
+   */
+  awaitingApproval?: boolean;
+  /**
+   * The user BLOCKED this stdio command earlier (#1506), so Ptah runs nothing
+   * and the decision stands. Never set together with
+   * {@link awaitingApproval}.
+   */
+  approvalBlocked?: boolean;
 }
 
 /** Environment / header maps carried on an MCP transport config. */
@@ -197,7 +273,15 @@ const McpServerConfigSchema = z.discriminatedUnion('type', [
 /** Boundary schema for the optional install-target list. */
 const McpInstallTargetsSchema = z
   .array(
-    z.enum(['vscode', 'claude', 'cursor', 'copilot', 'codex', 'antigravity']),
+    z.enum([
+      'vscode',
+      'claude',
+      'cursor',
+      'copilot',
+      'codex',
+      'antigravity',
+      'opencode',
+    ]),
   )
   .nonempty();
 
@@ -251,15 +335,92 @@ export interface HarnessSkillResult {
 export interface HarnessMcpServerResult {
   name: string;
   description?: string;
-  source: 'official' | 'smithery';
+  source: 'official';
+}
+
+/**
+ * The layered skill/plugin policy for one workspace: the workspace config with
+ * the global layer beneath it, its fingerprint, and the overlay it implies,
+ * from ONE snapshot (TASK_2026_560).
+ *
+ * A structural mirror of agent-sdk's `EffectivePluginConfig`; this lib must not
+ * import the agent-sdk class, so the shape is restated with the fields read
+ * here.
+ */
+export interface EffectivePluginConfigLike {
+  config: Pick<
+    PluginConfigState,
+    'enabledPluginIds' | 'disabledPluginIds' | 'disabledSkillIds'
+  >;
+  fingerprint: string;
+  overlayPluginPaths: string[];
+}
+
+/**
+ * The plugin-loader surface that reads the layered policy.
+ *
+ * `getEffectivePluginConfig` is the ONLY policy read a session-affecting caller
+ * may use. The loader's synchronous `resolveCurrentPluginPaths` and
+ * `getDisabledSkillIds` read the WORKSPACE layer only, so a global OFF on an
+ * opt-out plugin or a default-ON skill never reaches them.
+ *
+ * Rejects with an error `isCapabilityPolicyUnknownError` recognises when either
+ * layer cannot be read.
+ */
+export interface EffectivePluginPolicySource {
+  getEffectivePluginConfig(
+    workspaceRoot?: string,
+  ): Promise<EffectivePluginConfigLike>;
+}
+
+/**
+ * Plugin paths a spawned agent loads: the opt-in plugins the LAYERED policy
+ * turns on, so a global ON reaches the agent even when the workspace records
+ * nothing about the plugin.
+ *
+ * Restrictive on every failure: when the policy cannot be read (unknown, or any
+ * other rejection) or the paths cannot be resolved, the agent gets no plugin
+ * paths rather than a guess, and the reason is logged. `undefined` means "no
+ * plugins", matching the agent namespace's contract; a failure here never
+ * blocks the spawn itself.
+ */
+export async function resolveEffectivePluginPaths(
+  pluginLoader: EffectivePluginPolicySource & {
+    resolvePluginPaths(pluginIds: string[], workspaceRoot?: string): string[];
+  },
+  workspaceRoot: string | undefined,
+  logger: { warn(msg: string): void },
+): Promise<string[] | undefined> {
+  try {
+    const { config } =
+      await pluginLoader.getEffectivePluginConfig(workspaceRoot);
+    // A workspace-enabled id the layered config also records as disabled
+    // stays off, the same filter the loader applies when it builds the
+    // overlay.
+    const disabled = new Set(config.disabledPluginIds ?? []);
+    const enabledIds = config.enabledPluginIds.filter(
+      (id) => !disabled.has(id),
+    );
+    if (enabledIds.length === 0) return undefined;
+    return pluginLoader.resolvePluginPaths(enabledIds, workspaceRoot);
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged at warn below; the spawned agent
+    // gets no plugins, which is the fail-closed answer.
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(
+      isCapabilityPolicyUnknownError(error)
+        ? `[Harness] Capability policy is unknown; the spawned agent gets no plugins: ${message}`
+        : `[Harness] Plugin paths for the spawned agent could not be resolved; it gets no plugins: ${message}`,
+    );
+    return undefined;
+  }
 }
 
 /**
  * Dependencies required to build the harness namespace.
  */
 export interface HarnessNamespaceDependencies {
-  pluginLoader: {
-    resolveCurrentPluginPaths(): string[];
+  pluginLoader: EffectivePluginPolicySource & {
     discoverSkillsForPlugins(pluginPaths: string[]): Array<{
       skillId: string;
       descriptorId: string;
@@ -270,17 +431,35 @@ export interface HarnessNamespaceDependencies {
       sourceId: string;
       invocability: 'invocable' | 'not-invocable' | 'unknown';
     }>;
-    getDisabledSkillIds(): string[];
   };
   mcpRegistry: HarnessMcpRegistrySource;
   skillsDirectory?: HarnessSkillsDirectory;
-  smitheryRegistry?: HarnessMcpRegistrySource;
   /**
    * Optional — when absent, installMcpServer degrades to a clear error instead
    * of crashing the namespace.
    */
   mcpInstaller?: HarnessMcpInstaller;
   getWorkspaceRoot: () => string;
+  /**
+   * The workspace whose capability policy applies: the session's root, or
+   * `undefined` when none resolves so the loader reads the ACTIVE workspace.
+   * Separate from {@link getWorkspaceRoot}, whose home-directory fallback
+   * names a workspace with no stored policy and would silently drop the
+   * workspace layer.
+   */
+  getPolicyWorkspaceRoot: () => string | undefined;
+  getCallerSdkSessionId: () => string | undefined;
+  getProposingTurnStartedAt: (
+    sessionId: string,
+    workspaceRoot: string | undefined,
+  ) => { readonly turnStartedAt?: string; release(): void };
+  saveProposal: (
+    sessionId: string,
+    update: Partial<HarnessConfig>,
+    complete: boolean,
+    turnStartedAt?: string,
+    workspaceRoot?: string,
+  ) => Promise<HarnessProposal>;
   broadcast: (type: string, payload: unknown) => void;
   logger: {
     info(msg: string): void;
@@ -314,14 +493,13 @@ export interface HarnessNamespace {
     query: string,
     limit?: number,
   ): Promise<HarnessMcpSearchResult>;
-  listInstalledMcpServers(): Promise<
-    Array<{ name: string; config: Record<string, unknown>; source: string }>
-  >;
+  listInstalledMcpServers(): Promise<HarnessInstalledMcpServer[]>;
   installMcpServer(
     serverName: string,
     config: McpServerConfig,
     serverKey?: string,
     targets?: McpInstallTarget[],
+    scope?: HarnessSkillScope,
   ): Promise<HarnessMcpInstallOutcome>;
   proposeConfig(
     configUpdates: Partial<HarnessConfig>,
@@ -344,32 +522,22 @@ function sanitizeName(name: string): string {
 }
 
 /**
- * Round-robin the per-source lists into one window of at most `limit` rows,
- * dropping any server name already taken.
- *
- * Round-robin rather than concatenation is the point: every source gets an
- * equal share of a scarce window, so no source can starve the others however
- * many rows it returns.
+ * At most `limit` rows, in registry order, keeping the first row of each
+ * server name (the registry can list one server more than once).
  */
-function interleaveUnique(
-  lists: HarnessMcpServerResult[][],
+function firstUniqueByName(
+  servers: readonly HarnessMcpServerResult[],
   limit: number,
 ): HarnessMcpServerResult[] {
-  const merged: HarnessMcpServerResult[] = [];
+  const unique: HarnessMcpServerResult[] = [];
   const seen = new Set<string>();
-  const longest = Math.max(0, ...lists.map((list) => list.length));
-
-  for (let index = 0; index < longest && merged.length < limit; index++) {
-    for (const list of lists) {
-      if (merged.length >= limit) break;
-      const server = list[index];
-      if (!server || seen.has(server.name)) continue;
-      seen.add(server.name);
-      merged.push(server);
-    }
+  for (const server of servers) {
+    if (unique.length >= limit) break;
+    if (seen.has(server.name)) continue;
+    seen.add(server.name);
+    unique.push(server);
   }
-
-  return merged;
+  return unique;
 }
 
 /**
@@ -394,12 +562,16 @@ export function buildHarnessNamespace(
     pluginLoader,
     mcpRegistry,
     skillsDirectory,
-    smitheryRegistry,
     mcpInstaller,
     getWorkspaceRoot,
+    getPolicyWorkspaceRoot,
+    getCallerSdkSessionId,
+    getProposingTurnStartedAt,
+    saveProposal,
     broadcast,
     logger,
   } = deps;
+  let warnedMissingCallerRoot = false;
 
   return {
     async searchSkills(
@@ -412,25 +584,50 @@ export function buildHarnessNamespace(
         MAX_SKILLS_LIMIT,
       );
       const remoteOffset = Math.max(Math.trunc(offset ?? 0), 0);
-      // resolveCurrentPluginPaths() already unions the enabled bundled plugins
-      // with every harness-authored ptah-harness-* directory, so no ad-hoc
-      // merge is needed here.
-      const pluginPaths = pluginLoader.resolveCurrentPluginPaths();
-      const allSkills = pluginLoader.discoverSkillsForPlugins(pluginPaths);
-      const disabledIds = new Set(pluginLoader.getDisabledSkillIds());
 
-      const localResults: HarnessSkillResult[] = allSkills.map((skill) => ({
-        skillId: skill.skillId,
-        descriptorId: skill.descriptorId,
-        invocationName: skill.invocationName,
-        displayName: skill.displayName,
-        description: skill.description,
-        pluginId: skill.pluginId,
-        sourceId: skill.sourceId,
-        isDisabled: disabledIds.has(skill.skillId),
-        source: 'local',
-        invocability: skill.invocability,
-      }));
+      // The LAYERED policy, read once: its overlay (enabled opt-in plugins
+      // plus every opt-out plugin nobody turned off, globally or here) picks
+      // the plugins scanned, and its disabled ids mark the skills that are off.
+      // A policy that cannot be read lists NO local skill — unknown is never
+      // answered as "nothing is off" — and the marketplace half still runs.
+      let effective: EffectivePluginConfigLike | null = null;
+      let localFailure: string | null = null;
+      try {
+        effective = await pluginLoader.getEffectivePluginConfig(
+          getPolicyWorkspaceRoot(),
+        );
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        localFailure = isCapabilityPolicyUnknownError(error)
+          ? `Capability policy is unknown, so no local skill is listed: ${message}`
+          : `Capability policy could not be read, so no local skill is listed: ${message}`;
+        logger.warn(`[Harness] searchSkills: ${localFailure}`);
+      }
+
+      const localResults: HarnessSkillResult[] = [];
+      if (effective !== null) {
+        const disabledIds = new Set(effective.config.disabledSkillIds);
+        for (const skill of pluginLoader.discoverSkillsForPlugins(
+          effective.overlayPluginPaths,
+        )) {
+          const isDisabled = disabledIds.has(skill.skillId);
+          localResults.push({
+            skillId: skill.skillId,
+            descriptorId: skill.descriptorId,
+            invocationName: skill.invocationName,
+            displayName: skill.displayName,
+            description: skill.description,
+            pluginId: skill.pluginId,
+            sourceId: skill.sourceId,
+            isDisabled,
+            source: 'local',
+            // The loader stamps invocability from the WORKSPACE layer alone,
+            // so a global OFF would still read 'invocable'; the layered
+            // disabled set overrides it.
+            invocability: isDisabled ? 'not-invocable' : skill.invocability,
+          });
+        }
+      }
 
       const trimmedQuery = query?.trim() ?? '';
       const filteredLocal =
@@ -446,7 +643,14 @@ export function buildHarnessNamespace(
             });
 
       const sources: HarnessSourceReport[] = [
-        { source: 'local', status: 'ok', count: filteredLocal.length },
+        localFailure === null
+          ? { source: 'local', status: 'ok', count: filteredLocal.length }
+          : {
+              source: 'local',
+              status: 'failed',
+              count: 0,
+              error: localFailure,
+            },
       ];
 
       if (trimmedQuery.length === 0 || !skillsDirectory) {
@@ -463,8 +667,9 @@ export function buildHarnessNamespace(
           skills: filteredLocal,
           count: filteredLocal.length,
           // A source that was never consulted is not a failure — the caller
-          // asked for local skills and got every one of them.
-          status: 'ok',
+          // asked for local skills and got every one of them, unless the
+          // policy read failed and withheld them.
+          status: localFailure === null ? 'ok' : 'degraded',
           sources,
           offset: remoteOffset,
           limit: remoteLimit,
@@ -549,7 +754,8 @@ export function buildHarnessNamespace(
       return {
         skills,
         count: skills.length,
-        status: remoteFailure === null ? 'ok' : 'degraded',
+        status:
+          remoteFailure === null && localFailure === null ? 'ok' : 'degraded',
         sources,
         offset: page?.offset ?? remoteOffset,
         limit: page?.limit ?? remoteLimit,
@@ -573,21 +779,21 @@ export function buildHarnessNamespace(
         );
       }
 
-      const resolvedScope: HarnessSkillScope = scope ?? 'user';
-      if (resolvedScope !== 'user' && resolvedScope !== 'workspace') {
-        throw new Error(
-          `Invalid scope: "${String(scope)}". Expected "user" or "workspace".`,
-        );
-      }
+      const resolvedScope = resolveHarnessScope(scope);
 
       const pluginId = `${HARNESS_PLUGIN_ID_PREFIX}${sanitizedName}`;
-      const userPluginsDir = path.join(os.homedir(), '.ptah', 'plugins');
-      const workspacePluginsDirPath = workspacePluginsDir(getWorkspaceRoot());
+      const userPluginsDir = path.join(resolvePtahHomeDir(), 'plugins');
+      // The policy root, not getWorkspaceRoot(): that one falls back to the
+      // home folder, which would make "no folder open" look like a workspace
+      // and write a "workspace" skill into ~/.ptah/plugins.
+      const workspacePluginsDirPath = workspacePluginsDir(
+        getPolicyWorkspaceRoot(),
+      );
 
       if (resolvedScope === 'workspace' && workspacePluginsDirPath === null) {
         throw new Error(
           'Cannot create a workspace-scoped skill: no workspace folder is open. ' +
-            'Open a folder, or pass scope:"user" to write it to ~/.ptah/plugins instead.',
+            `Open a folder and retry, ${NO_WORKSPACE_USER_HINT}`,
         );
       }
 
@@ -662,8 +868,8 @@ export function buildHarnessNamespace(
 
       // `scope` is echoed on the result because the two write to different
       // roots and the caller cannot otherwise tell which it got — a default
-      // that silently went user-global is what made an agent believe it had
-      // scoped a project-specific skill to one project.
+      // that went user-global is what made an agent believe it had scoped a
+      // project-specific skill to one project.
       return {
         skillId: sanitizedName,
         skillPath: skillMdPath,
@@ -681,157 +887,50 @@ export function buildHarnessNamespace(
         1,
       );
 
-      /**
-       * Ask each source for a full window, then merge — `limit` describes the
-       * MERGED set, which is what the parameter name promises. Concatenating
-       * per-source windows instead meant a caller asking for 20 got 20 official
-       * rows and never saw Smithery at all, so raising the limit made the
-       * results worse.
-       */
-      const consult = async (
-        source: HarnessMcpServerResult['source'],
-        registry: HarnessMcpRegistrySource | undefined,
-      ): Promise<{
-        servers: HarnessMcpServerResult[];
-        report: HarnessSourceReport;
-        next_cursor?: string;
-      }> => {
-        if (!registry) {
-          return {
-            servers: [],
-            report: {
-              source,
-              status: 'unavailable',
-              count: 0,
-              error: `No ${source} registry is configured on this host.`,
-            },
-          };
-        }
-        try {
-          const result = await registry.listServers({
-            query,
-            limit: effectiveLimit,
-          });
-          return {
-            servers: result.servers.map((server) => ({
-              name: server.name,
-              description: server.description,
-              source,
-            })),
-            report: { source, status: 'ok', count: result.servers.length },
-            next_cursor: result.next_cursor,
-          };
-        } catch (error: unknown) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          logger.warn(
-            `[Harness] ${source} registry search failed: ${message}. Remaining sources are still returned, and the result is marked degraded.`,
-          );
-          return {
-            servers: [],
-            report: { source, status: 'failed', count: 0, error: message },
-          };
-        }
-      };
-
-      // The official source used to be awaited unguarded, so a registry outage
-      // took Smithery down with it.
-      const [official, smithery] = await Promise.all([
-        consult('official', mcpRegistry),
-        consult('smithery', smitheryRegistry),
-      ]);
-
-      const servers = interleaveUnique(
-        [official.servers, smithery.servers],
-        effectiveLimit,
-      );
-
-      const contributed = new Map<string, number>();
-      for (const server of servers) {
-        contributed.set(
-          server.source,
-          (contributed.get(server.source) ?? 0) + 1,
+      const source: HarnessMcpServerResult['source'] = 'official';
+      try {
+        const result = await mcpRegistry.listServers({
+          query,
+          limit: effectiveLimit,
+        });
+        const servers = firstUniqueByName(
+          result.servers.map((server) => ({
+            name: server.name,
+            description: server.description,
+            source,
+          })),
+          effectiveLimit,
         );
+        return {
+          servers,
+          count: servers.length,
+          status: 'ok',
+          sources: [{ source, status: 'ok', count: servers.length }],
+          next_cursor: result.next_cursor,
+        };
+      } catch (error: unknown) {
+        // A failure must not read as "the registry has nothing": it comes back
+        // as a `failed` source and a `degraded` call (see HarnessSourceReport).
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(
+          `[Harness] ${source} registry search failed: ${message}. The result is marked degraded.`,
+        );
+        return {
+          servers: [],
+          count: 0,
+          status: 'degraded',
+          sources: [{ source, status: 'failed', count: 0, error: message }],
+        };
       }
-
-      const sources = [official.report, smithery.report].map((report) =>
-        report.status === 'ok'
-          ? { ...report, count: contributed.get(report.source) ?? 0 }
-          : report,
-      );
-
-      return {
-        servers,
-        count: servers.length,
-        status: sources.some((report) => report.status === 'failed')
-          ? 'degraded'
-          : 'ok',
-        sources,
-        next_cursor: official.next_cursor,
-      };
     },
 
     async listInstalledMcpServers() {
-      const servers: Array<{
-        name: string;
-        config: Record<string, unknown>;
-        source: string;
-      }> = [];
-      const wsRoot = getWorkspaceRoot();
-      const vscodeMcpPath = path.join(wsRoot, '.vscode', 'mcp.json');
-      try {
-        if (existsSync(vscodeMcpPath)) {
-          const raw = await readFile(vscodeMcpPath, 'utf-8');
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          const mcpServers =
-            (parsed['servers'] as Record<string, unknown>) ??
-            (parsed['mcpServers'] as Record<string, unknown>) ??
-            {};
-
-          for (const [name, config] of Object.entries(mcpServers)) {
-            servers.push({
-              name,
-              config:
-                typeof config === 'object' && config !== null
-                  ? (config as Record<string, unknown>)
-                  : {},
-              source: '.vscode/mcp.json',
-            });
-          }
-        }
-      } catch (err) {
-        logger.warn(
-          `[Harness] Failed to read .vscode/mcp.json: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      const rootMcpPath = path.join(wsRoot, '.mcp.json');
-      try {
-        if (existsSync(rootMcpPath)) {
-          const raw = await readFile(rootMcpPath, 'utf-8');
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          const mcpServers =
-            (parsed['servers'] as Record<string, unknown>) ??
-            (parsed['mcpServers'] as Record<string, unknown>) ??
-            {};
-
-          for (const [name, config] of Object.entries(mcpServers)) {
-            servers.push({
-              name,
-              config:
-                typeof config === 'object' && config !== null
-                  ? (config as Record<string, unknown>)
-                  : {},
-              source: '.mcp.json',
-            });
-          }
-        }
-      } catch (err) {
-        logger.warn(
-          `[Harness] Failed to read .mcp.json: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-
-      return servers;
+      const listInstalled = mcpInstaller?.listInstalled?.bind(mcpInstaller);
+      return listHarnessInstalledMcpServers({
+        workspaceRoot: getWorkspaceRoot(),
+        logger,
+        ...(listInstalled === undefined ? {} : { installer: { listInstalled } }),
+      });
     },
 
     async installMcpServer(
@@ -839,6 +938,7 @@ export function buildHarnessNamespace(
       config: McpServerConfig,
       serverKey?: string,
       targets?: McpInstallTarget[],
+      scope?: HarnessSkillScope,
     ): Promise<HarnessMcpInstallOutcome> {
       if (!mcpInstaller) {
         throw new Error(
@@ -889,26 +989,55 @@ export function buildHarnessNamespace(
         resolvedTargets = [...parsedTargets.data];
       }
 
-      const workspaceRoot = getWorkspaceRoot();
-      if (!workspaceRoot) {
+      const resolvedScope = resolveHarnessScope(scope);
+
+      // The home-folder CLIs (codex, copilot, antigravity) are shared by
+      // every workspace, so they need the explicit user scope. Refused
+      // before anything is recorded.
+      if (resolvedScope === 'workspace') {
+        const homeTargets = resolvedTargets.filter(isHomeTarget);
+        if (homeTargets.length > 0) {
+          throw new Error(
+            `Use scope 'user' to install for home-folder CLIs (${homeTargets.join(', ')}). ` +
+              'A workspace-scoped install applies to project targets only.',
+          );
+        }
+      }
+
+      // The policy root, not getWorkspaceRoot(): its home-folder fallback
+      // would treat home as the workspace and record a workspace-scoped
+      // install against it.
+      const workspaceRoot = getPolicyWorkspaceRoot() || undefined;
+      if (!workspaceRoot && resolvedScope === 'workspace') {
         throw new Error(
-          'No workspace folder is open. Workspace-scoped MCP configs cannot be written — open a folder and retry.',
+          'No workspace folder is open. A workspace-scoped MCP install needs one — ' +
+            `open a folder and retry, ${NO_WORKSPACE_USER_HINT}`,
         );
       }
 
+      // A user-scope install with no folder open still records the global
+      // intent, which the MCP gateway serves in every workspace.
       const results = await mcpInstaller.install(
         trimmedName,
         resolvedKey,
         parsedConfig.data,
         resolvedTargets,
         workspaceRoot,
+        toCapabilityScope(resolvedScope),
       );
 
-      const installedPaths: string[] = [];
+      const recordedTargets: McpInstallTarget[] = [];
       const warnings: string[] = [];
+      let deferred = false;
+      let awaitingApproval = false;
+      let approvalBlocked = false;
       for (const result of results) {
         if (result.success) {
-          installedPaths.push(result.configPath);
+          recordedTargets.push(result.target);
+          if (result.awaitingApproval === true) awaitingApproval = true;
+          if (result.approvalBlocked === true) approvalBlocked = true;
+        } else if (result.deferred === true) {
+          deferred = true;
         } else {
           warnings.push(
             `Failed to install "${trimmedName}" to ${result.target}: ${result.error ?? 'unknown error'}`,
@@ -917,17 +1046,42 @@ export function buildHarnessNamespace(
       }
 
       logger.info(
-        `[Harness] installMcpServer "${trimmedName}" as "${resolvedKey}" -> ${resolvedTargets.join(', ')} ` +
-          `(${installedPaths.length} written, ${warnings.length} failed)`,
+        `[Harness] installMcpServer "${trimmedName}" as "${resolvedKey}" (${resolvedScope} scope) -> ${resolvedTargets.join(', ')} ` +
+          `(${recordedTargets.length} recorded, ${warnings.length} failed${deferred ? ', deferred until a folder opens' : ''})`,
       );
+      // A deferred result saved the intent; it is not a failure, so it gets
+      // one note instead of a warning per target.
+      if (deferred) {
+        warnings.push(
+          `"${trimmedName}" was saved for all workspaces. Ptah serves it in every workspace you open.`,
+        );
+      }
+      // #1506, #1569: the intent is saved, but Ptah serves it to nobody yet.
+      // Say so, so the agent reports the one-time approval instead of
+      // reporting a server that is ready to call.
+      const kind = mcpApprovalKindCopy(parsedConfig.data);
+      if (awaitingApproval) {
+        warnings.push(
+          `"${trimmedName}" is saved but not in use: it ${kind}. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+        );
+      } else if (approvalBlocked) {
+        // The user already refused this exact request. Report the decision and
+        // do not point at the Allow button again.
+        warnings.push(
+          `"${trimmedName}" is saved but not in use: it ${kind}. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+        );
+      }
 
       return {
         serverName: trimmedName,
         serverKey: resolvedKey,
+        scope: resolvedScope,
         targets: resolvedTargets,
-        installedPaths: Array.from(new Set(installedPaths)),
+        recordedTargets: Array.from(new Set(recordedTargets)),
         results,
         warnings,
+        ...(awaitingApproval ? { awaitingApproval: true } : {}),
+        ...(approvalBlocked ? { approvalBlocked: true } : {}),
       };
     },
 
@@ -938,24 +1092,61 @@ export function buildHarnessNamespace(
       const parsed = HarnessConfigUpdatesSchema.safeParse(configUpdates);
       if (!parsed.success) {
         const issues = parsed.error.issues
-          .map((i) => `${i.path.join('.')}: ${i.message}`)
+          .map((i) => formatHarnessConfigIssue(i.path.join('.'), i.message))
           .join('; ');
-        throw new Error(`Invalid configUpdates: ${issues}`);
+        throw new HarnessConfigUpdatesError(`Invalid configUpdates: ${issues}`);
       }
 
-      broadcast(MESSAGE_TYPES.HARNESS_CONFIG_PROPOSED, {
-        configUpdates: parsed.data,
-        isConfigComplete: isConfigComplete ?? false,
-      });
+      const validatedUpdate = parsed.data as Partial<HarnessConfig>;
 
-      const fieldCount = Object.keys(parsed.data).length;
-      logger.info(
-        `[Harness] proposeConfig applied ${fieldCount} field(s), complete=${isConfigComplete ?? false}`,
-      );
+      const sessionId = getCallerSdkSessionId();
+      if (!sessionId) {
+        throw new HarnessProposalNoSessionError(
+          'Harness proposal could not be saved: no SDK session is resolved. Retry after the session starts.',
+        );
+      }
+      const workspaceRoot = getPolicyWorkspaceRoot() || undefined;
+      if (!workspaceRoot && !warnedMissingCallerRoot) {
+        warnedMissingCallerRoot = true;
+        logger.warn(
+          '[Harness] No caller workspace root resolved; proposal storage uses the active workspace.',
+        );
+      }
+      const capture = getProposingTurnStartedAt(sessionId, workspaceRoot);
+      const turnStartedAt = capture.turnStartedAt;
+      try {
+        const proposal = await saveProposal(
+          sessionId,
+          validatedUpdate,
+          isConfigComplete ?? false,
+          turnStartedAt,
+          workspaceRoot,
+        );
+        const revision = proposal.revisions?.find(
+          (item) => item.updatedAt === proposal.updatedAt,
+        );
+        if (!revision) {
+          throw new Error('Saved harness proposal revision is missing.');
+        }
+        const payload: HarnessConfigProposedPayload = {
+          sessionId: proposal.sessionId,
+          configUpdates: revision.configUpdates,
+          isConfigComplete: revision.isConfigComplete,
+          revision,
+        };
+        broadcast(MESSAGE_TYPES.HARNESS_CONFIG_PROPOSED, payload);
 
-      return isConfigComplete
-        ? 'Configuration marked complete and pushed to the surface.'
-        : `Proposed ${fieldCount} configuration field(s) to the surface.`;
+        const fieldCount = Object.keys(revision.configUpdates).length;
+        logger.info(
+          `[Harness] proposeConfig applied ${fieldCount} field(s), complete=${revision.isConfigComplete}`,
+        );
+
+        return revision.isConfigComplete
+          ? 'Configuration marked complete and pushed to the surface.'
+          : `Proposed ${fieldCount} configuration field(s) to the surface.`;
+      } finally {
+        capture.release();
+      }
     },
   };
 }

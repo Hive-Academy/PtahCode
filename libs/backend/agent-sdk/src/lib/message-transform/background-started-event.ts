@@ -28,6 +28,7 @@ import type {
   TransformerSessionId,
 } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
+import { readTaskResultAgentIds } from './task-result-agent-binding';
 
 export interface BackgroundStartedEventParams {
   readonly toolCallId: string;
@@ -40,6 +41,33 @@ export interface BackgroundStartedEventParams {
   readonly helpers: TransformerHelpers;
 }
 
+/**
+ * The `background_agent_started` event for a placeholder tool_result of a
+ * `run_in_background: true` Task, or null when there is nothing to announce:
+ * the tool_use was not a tracked background spawn, or this stream already
+ * announced the task (a `task_started` with `is_backgrounded` can arrive
+ * first). Consumes the spawn's tracking entry and records the announcement
+ * as `task_tool`, so a later `task_started` / `task_updated` for the same
+ * task stays silent and no transformer terminal event is produced — the
+ * SubagentStop path ends this entry.
+ */
+export function takeBackgroundAgentStartedEvent(
+  params: BackgroundStartedEventParams,
+): BackgroundAgentStartedEvent | null {
+  const { toolCallId, state } = params;
+  if (!state.hasBackgroundTaskToolUseId(toolCallId)) {
+    return null;
+  }
+  const event = state.isBackgroundAnnounced(toolCallId)
+    ? null
+    : buildBackgroundAgentStartedEvent(params);
+  state.removeBackgroundTaskToolUseId(toolCallId);
+  if (event) {
+    state.markBackgroundAnnounced(toolCallId, 'task_tool');
+  }
+  return event;
+}
+
 export function buildBackgroundAgentStartedEvent(
   params: BackgroundStartedEventParams,
 ): BackgroundAgentStartedEvent {
@@ -50,6 +78,10 @@ export function buildBackgroundAgentStartedEvent(
   const outputText =
     typeof content === 'string' ? content : JSON.stringify(content);
   const outputFileMatch = outputText?.match(/output_file:\s*(.+?)(?:\n|$)/i);
+  // This event fires on the SDK's placeholder tool_result, which usually lands
+  // before the SubagentStart hook registers the record — but the placeholder
+  // text already carries the id, so read it from there.
+  const [placeholderAgentId] = readTaskResultAgentIds(content);
 
   return {
     id: generateEventId(),
@@ -61,7 +93,7 @@ export function buildBackgroundAgentStartedEvent(
     toolCallId,
     agentType: record?.agentType || spawn?.agentType || 'unknown',
     agentDescription: spawn?.agentDescription,
-    agentId: record?.agentId,
+    agentId: record?.agentId ?? placeholderAgentId,
     teammateName: record?.teammateName,
     outputFilePath: outputFileMatch?.[1]?.trim(),
     parentToolUseId,

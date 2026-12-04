@@ -1,295 +1,244 @@
 import {
-  Component,
-  inject,
   ChangeDetectionStrategy,
-  signal,
+  Component,
+  ElementRef,
   OnInit,
+  inject,
+  signal,
+  effect,
+  afterNextRender,
+  Injector,
+  untracked,
 } from '@angular/core';
-import {
-  LucideAngularModule,
-  Globe,
-  Key,
-  CheckCircle,
-  XCircle,
-  FlaskConical,
-} from 'lucide-angular';
 import { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  PtahBadgeDirective,
+  PtahSettingRowComponent,
+  PtahAlertComponent,
+} from '@ptah-extension/ui';
+import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import {
+  SettingsSectionStateComponent,
+  SettingsSectionReadyDirective,
+} from '../shared/settings-section-state.component';
+import { SettingsConnectionTestComponent } from '../shared/settings-connection-test.component';
+import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import { ProviderId, ProviderOption, ProviderTestResult, WebSearchProviderRowsComponent } from './web-search-provider-rows.component';
 
-type ProviderId = 'tavily' | 'serper' | 'exa';
+import { SearchVoiceSummaryStore } from './search-voice-summary.store';
 
-/**
- * Provider metadata for the UI
- */
-interface ProviderOption {
-  value: ProviderId;
-  label: string;
-  description: string;
-  signupUrl: string;
-}
-
-interface ProviderTestResult {
-  provider: string;
-  success: boolean;
-  error?: string;
-}
+type WriteResult = { ok: true } | { ok: false; message: string };
 
 const PROVIDER_OPTIONS: readonly ProviderOption[] = [
   {
     value: 'tavily',
     label: 'Tavily',
-    description:
-      'AI-optimized search API with built-in answer generation. Free tier: 1,000 searches/month.',
+    summary: 'AI-optimized search API with built-in answer generation.',
+    freeTier: 'Free tier: 1,000 searches/month.',
     signupUrl: 'https://tavily.com',
   },
   {
     value: 'serper',
     label: 'Serper',
-    description:
-      'Google Search API. Fast, reliable results. Free tier: 2,500 searches/month.',
+    summary: 'Google Search API. Fast, reliable results.',
+    freeTier: 'Free tier: 2,500 searches/month.',
     signupUrl: 'https://serper.dev',
   },
   {
     value: 'exa',
     label: 'Exa',
-    description:
-      'AI-powered semantic search engine. Free tier: 1,000 searches/month.',
+    summary: 'AI-powered semantic search engine.',
+    freeTier: 'Free tier: 1,000 searches/month.',
     signupUrl: 'https://exa.ai',
   },
 ] as const;
 
+/** One fixed sentence per action (F1): no host or transport text reaches the alert, popover or toast. */
+const LOAD_CONFIG_FAILED = 'Could not load the web search settings.';
+const SAVE_PROVIDERS_FAILED = 'Could not save the web search providers.';
+const SAVE_MAX_RESULTS_FAILED = 'Could not save the web search max results.';
 /**
- * WebSearchConfigComponent - Web search provider configuration panel.
- *
- * Lets the user select one or more search providers (Tavily, Serper, Exa)
- * to run in parallel, manage API keys per provider via SecretStorage, test
- * every configured provider, and configure max results.
- *
- * Cross-platform: works identically on VS Code and Electron.
- * API keys are never displayed in the UI.
+ * Used for the whole probe and for each failed provider row: the backend's per-provider `error` is a
+ * raw `Error.message` (`web-search-rpc.handlers.ts:202-207`), not a fixed reason.
  */
+const TEST_FAILED = 'The connection test failed.';
+
+function asProviderIds(values: readonly string[]): ProviderId[] {
+  return values.filter((value): value is ProviderId =>
+    PROVIDER_OPTIONS.some((option) => option.value === value),
+  );
+}
+
+function providerLabel(provider: ProviderId): string {
+  return (
+    PROVIDER_OPTIONS.find((option) => option.value === provider)?.label ??
+    provider
+  );
+}
+
+/** Web search provider cards. Writes retain feedback, rollback and inline key confirmation. */
 @Component({
   selector: 'ptah-web-search-config',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    SettingsBusyDisabledDirective,
+    PtahBadgeDirective,
+    PtahSettingRowComponent,
+    PtahAlertComponent,
+    SettingsConnectionTestComponent,
+    SettingsSectionStateComponent,
+    SettingsSectionReadyDirective,
+    WebSearchProviderRowsComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'mt-4 block' },
+  host: { class: 'block' },
   template: `
-    <div class="border border-secondary/30 rounded-md bg-secondary/5">
-      <div class="p-3">
-        <div class="flex items-center gap-1.5 mb-2">
-          <lucide-angular [img]="GlobeIcon" class="w-4 h-4 text-secondary" />
-          <h2 class="text-xs font-medium uppercase tracking-wide">
-            Web Search
-          </h2>
-        </div>
-
-        <p class="text-xs text-base-content-muted mb-3">
-          Enable web search for AI agents via the
-          <code class="text-[10px] bg-base-300 px-1 rounded"
-            >ptah_web_search</code
+    <section
+      class="border-b border-base-content/10 pb-7"
+      data-glass-surface="content"
+    >
+      <header class="web-search-header">
+        <h2 id="web-search-heading" tabindex="-1">Web search</h2>
+          <ptah-settings-connection-test
+            label="Test web search"
+            [state]="
+              isTesting()
+                ? 'running'
+                : testResult()
+                  ? testResult()?.success
+                    ? 'ok'
+                    : 'fail'
+                  : 'idle'
+            "
+            [message]="
+              testResult()
+                ? testResult()?.success
+                  ? 'Connection works'
+                  : TEST_FAILED
+                : null
+            "
+            testId="settings-web-search-test"
+            ariaLabel="Test web search connection"
+            (test)="testSearch()"
+          />
+        <p class="text-sm text-base-content-muted">Agents search through the selected providers. Keys stay encrypted on this device.</p>
+      </header>
+        @if (
+          errorMessage() === LOAD_CONFIG_FAILED ? null : errorMessage();
+          as message
+        ) {
+          <ptah-alert
+            tone="error"
+            [compact]="true"
+            role="alert"
+            data-testid="settings-web-search-error"
           >
-          MCP tool. Select one or more providers to run in parallel.
-        </p>
-
-        <!-- Error display -->
-        @if (errorMessage()) {
-          <div class="text-xs text-error mb-2">{{ errorMessage() }}</div>
+            {{ message }}
+          </ptah-alert>
         }
 
-        <!-- Provider selection -->
-        <div class="mb-3">
-          <span class="text-xs font-medium text-base-content-muted mb-1 block">
-            Search Providers
-          </span>
-          <div class="flex flex-col gap-2">
-            @for (opt of providerOptions; track opt.value) {
-              <div class="border border-secondary/20 rounded p-2">
-                <div class="flex items-center justify-between">
-                  <label class="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      class="checkbox checkbox-xs checkbox-secondary"
-                      [checked]="isSelected(opt.value)"
-                      (change)="toggleProvider(opt.value)"
-                      [attr.data-testid]="
-                        'settings-toggle-web-search-provider-' + opt.value
-                      "
-                    />
-                    <span class="text-xs font-medium">{{ opt.label }}</span>
-                  </label>
-                  @if (apiKeyConfigured()[opt.value]) {
-                    <span class="badge badge-success badge-xs gap-1">
-                      <lucide-angular
-                        [img]="CheckCircleIcon"
-                        class="w-2.5 h-2.5"
-                      />
-                      Key set
-                    </span>
-                  } @else {
-                    <span class="badge badge-ghost badge-xs gap-1">
-                      <lucide-angular [img]="XCircleIcon" class="w-2.5 h-2.5" />
-                      No key
-                    </span>
-                  }
-                </div>
+        <ptah-settings-section-state
+          [state]="
+            configLoaded()
+              ? 'ready'
+              : errorMessage() === LOAD_CONFIG_FAILED
+                ? 'error'
+                : 'loading'
+          "
+          [errorText]="LOAD_CONFIG_FAILED"
+          errorTestId="settings-web-search-error"
+          (retry)="loadConfig()"
+        >
+          <ng-template ptahSectionReady>
+             <ptah-web-search-provider-rows
+               [options]="providerOptions"
+               [selectedProviders]="selectedProviders()"
+               [apiKeyConfigured]="apiKeyConfigured()"
+               [activeKeyProvider]="activeKeyProvider()"
+               [confirmingClear]="confirmingClear()"
+               [testResults]="testResult()?.results ?? []"
+               [saving]="saving()"
+               [apiKeyInput]="apiKeyInput()"
+               [keyVisible]="keyVisible()"
+               (providerChange)="onProviderChange($event.provider, $event.event)"
+               (openKeyEditor)="openKeyEditor($event)"
+               (closeKeyEditor)="closeKeyEditor()"
+               (apiKeyChanged)="onApiKeyInput($event)"
+               (keyVisibilityToggle)="keyVisible.set(!keyVisible())"
+               (saveApiKey)="saveApiKey()"
+               (requestClear)="requestClear($event)"
+               (deleteApiKey)="deleteApiKey($event)"
+               (cancelClear)="cancelClear($event)"
+             />
 
-                <p class="text-[10px] text-base-content-muted mt-1">
-                  {{ opt.description }}
-                  <a
-                    [href]="opt.signupUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="link link-hover link-secondary"
-                  >
-                    Get API key
-                  </a>
-                </p>
+            <p class="selection-note text-xs text-base-content-muted">
+              At least one provider must stay selected.
+            </p>
 
-                <div class="mt-1.5">
-                  @if (activeKeyProvider() === opt.value) {
-                    <div class="flex gap-1.5">
-                      <input
-                        [id]="'web-search-api-key-' + opt.value"
-                        type="password"
-                        class="input input-bordered input-xs flex-1"
-                        placeholder="Enter API key..."
-                        [value]="apiKeyInput()"
-                        (input)="onApiKeyInput($event)"
-                        autocomplete="off"
-                      />
-                      <button
-                        class="btn btn-primary btn-xs"
-                        [disabled]="!apiKeyInput() || isSavingKey()"
-                        (click)="saveApiKey()"
-                        [attr.aria-label]="'Save API key for ' + opt.label"
-                      >
-                        @if (isSavingKey()) {
-                          <span
-                            class="loading loading-spinner loading-xs"
-                          ></span>
-                        } @else {
-                          Save
-                        }
-                      </button>
-                      <button
-                        class="btn btn-ghost btn-xs"
-                        (click)="closeKeyEditor()"
-                        aria-label="Cancel"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  } @else {
-                    <div class="flex gap-1.5">
-                      <button
-                        class="btn btn-outline btn-xs gap-1"
-                        (click)="openKeyEditor(opt.value)"
-                        [attr.aria-label]="'Manage API key for ' + opt.label"
-                      >
-                        <lucide-angular [img]="KeyIcon" class="w-3 h-3" />
-                        {{
-                          apiKeyConfigured()[opt.value]
-                            ? 'Update key'
-                            : 'Set key'
-                        }}
-                      </button>
-                      @if (apiKeyConfigured()[opt.value]) {
-                        <button
-                          class="btn btn-ghost btn-xs text-error"
-                          (click)="deleteApiKey(opt.value)"
-                          [attr.aria-label]="'Delete API key for ' + opt.label"
-                        >
-                          Clear
-                        </button>
-                      }
-                    </div>
-                  }
-                </div>
-              </div>
-            }
-          </div>
-        </div>
-
-        <!-- Test Connection -->
-        <div class="mb-3">
-          <div class="flex items-center gap-2 mb-1">
-            <button
-              class="btn btn-outline btn-xs gap-1"
-              [disabled]="isTesting()"
-              (click)="testSearch()"
-              aria-label="Test web search connection"
+            <ptah-setting-row
+              class="max-results-row"
+              label="Max results"
+              hint="Results each provider returns for one search."
+              controlId="web-search-max-results"
+              density="compact"
             >
-              @if (isTesting()) {
-                <span class="loading loading-spinner loading-xs"></span>
-              } @else {
-                <lucide-angular [img]="FlaskConicalIcon" class="w-3 h-3" />
-              }
-              <span>Test Connection</span>
-            </button>
-          </div>
-          @if (testResult()) {
-            <div class="flex flex-col gap-0.5">
-              @for (r of testResult()!.results; track r.provider) {
-                <span
-                  class="text-xs flex items-center gap-1"
-                  [class.text-success]="r.success"
-                  [class.text-error]="!r.success"
-                >
-                  <lucide-angular
-                    [img]="r.success ? CheckCircleIcon : XCircleIcon"
-                    class="w-3 h-3"
-                  />
-                  {{ r.provider }}: {{ r.success ? 'works' : r.error }}
-                </span>
-              }
-            </div>
-          }
-        </div>
+              <input
+                id="web-search-max-results"
+                type="range"
+                min="1"
+                max="20"
+                [value]="maxResults()"
+                [ptahBusyDisabled]="saving()"
+                (change)="onMaxResultsChange($event)"
+                class="max-results range range-xs range-primary min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                data-testid="settings-web-search-max-results"
+              />
+              <span
+                ptahBadge
+                appearance="outline"
+                count
+                class="text-base-content"
+                aria-hidden="true"
+                >{{ maxResults() }}</span
+              >
+              <span class="text-xs text-base-content-muted whitespace-nowrap"
+                >per search</span
+              >
+            </ptah-setting-row>
+          </ng-template>
+        </ptah-settings-section-state>
 
-        <!-- Max Results -->
-        <div>
-          <div class="flex items-center justify-between mb-1">
-            <label
-              for="web-search-max-results"
-              class="text-xs font-medium text-base-content-muted"
-            >
-              Max Results
-            </label>
-            <span class="text-xs text-base-content-muted">
-              {{ maxResults() }}
-            </span>
-          </div>
-          <input
-            id="web-search-max-results"
-            type="range"
-            min="1"
-            max="20"
-            [value]="maxResults()"
-            (change)="onMaxResultsChange($event)"
-            class="range range-xs range-secondary"
-          />
-          <div
-            class="flex justify-between text-[10px] text-base-content-muted px-0.5"
-          >
-            <span>1</span>
-            <span>5</span>
-            <span>10</span>
-            <span>15</span>
-            <span>20</span>
-          </div>
-        </div>
-      </div>
-    </div>
+    </section>
+  `,
+  styles: `
+    .web-search-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--ptah-gap-label) var(--ptah-gap-controls); margin-bottom: var(--ptah-gap-heading); }
+    .web-search-header h2 { font-size: var(--ptah-text-section-title-size); line-height: var(--ptah-text-section-title-leading); font-weight: var(--ptah-text-section-title-weight); }
+    .web-search-header p { grid-column: 1 / -1; }
+    .max-results { width: 16rem; max-width: 100%; }
+    .selection-note { margin-top: var(--ptah-gap-label); }
+    /* Divider and row gap between the provider grid note and the next setting. */
+    .max-results-row { margin-top: var(--ptah-gap-field); border-top: var(--ptah-border-width) solid var(--ptah-border-color); }
+    @media (max-width: 639px) { .max-results { width: 100%; } }
+
+    :host-context([data-glass='on']) [data-glass-surface='content'] {
+      padding: 1.25rem;
+    }
   `,
 })
 export class WebSearchConfigComponent implements OnInit {
   private readonly rpcService = inject(ClaudeRpcService);
-  readonly GlobeIcon = Globe;
-  readonly KeyIcon = Key;
-  readonly CheckCircleIcon = CheckCircle;
-  readonly XCircleIcon = XCircle;
-  readonly FlaskConicalIcon = FlaskConical;
+  private readonly feedback = inject(SettingsSaveFeedbackService);
+  private readonly summary = inject(SearchVoiceSummaryStore, { optional: true });
+  private readonly injector = inject(Injector);
+  private readonly keysLoading = signal(true);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  readonly TEST_FAILED = TEST_FAILED;
+  readonly LOAD_CONFIG_FAILED = LOAD_CONFIG_FAILED;
   readonly providerOptions = PROVIDER_OPTIONS;
+
+  /** Save triggers are disabled while any settings write is in flight (D3). */
+  readonly saving = this.feedback.saving;
 
   readonly selectedProviders = signal<ReadonlySet<ProviderId>>(new Set());
   readonly apiKeyConfigured = signal<Record<ProviderId, boolean>>({
@@ -299,9 +248,10 @@ export class WebSearchConfigComponent implements OnInit {
   });
   readonly activeKeyProvider = signal<ProviderId | null>(null);
   readonly apiKeyInput = signal('');
+  readonly keyVisible = signal(false);
+  readonly confirmingClear = signal<ProviderId | null>(null);
   readonly maxResults = signal(5);
   readonly isTesting = signal(false);
-  readonly isSavingKey = signal(false);
   readonly testResult = signal<{
     success: boolean;
     results: ProviderTestResult[];
@@ -309,19 +259,36 @@ export class WebSearchConfigComponent implements OnInit {
   readonly errorMessage = signal<string | null>(null);
   readonly configLoaded = signal(false);
 
+  constructor() {
+    effect(() => {
+      const selected = this.providerOptions.filter(opt => this.selectedProviders().has(opt.value));
+      const ready = selected.filter(opt => this.apiKeyConfigured()[opt.value]).length;
+      const missing = selected.find(opt => !this.apiKeyConfigured()[opt.value]);
+      const failed = this.errorMessage() === LOAD_CONFIG_FAILED;
+      const loading = !this.configLoaded() || this.keysLoading();
+      untracked(() => this.summary?.report('web-search', failed
+        ? { value: 'Error', tone: 'error' }
+        : loading ? { value: 'Loading', tone: 'idle' }
+        : { value: `${ready} of 3 ready`, meta: missing ? `${missing.label} needs a key` : 'All selected have keys', tone: ready === 0 ? 'error' : missing ? 'warn' : 'ok' }));
+    });
+  }
+
   isSelected(provider: ProviderId): boolean {
     return this.selectedProviders().has(provider);
+  }
+
+  resultFor(provider: ProviderId): ProviderTestResult | undefined {
+    return this.testResult()?.results.find((r) => r.provider === provider);
   }
 
   async ngOnInit(): Promise<void> {
     await this.loadConfig();
   }
 
-  /**
-   * Load current configuration and API key status from backend
-   */
+  /** Loads the provider selection, max results and every key status. */
   async loadConfig(): Promise<void> {
     this.errorMessage.set(null);
+    this.keysLoading.set(true);
 
     try {
       const configResult = await this.rpcService.call(
@@ -329,51 +296,68 @@ export class WebSearchConfigComponent implements OnInit {
         {} as Record<string, never>,
       );
       if (configResult.isSuccess()) {
-        const providers = configResult.data.providers as ProviderId[];
-        this.selectedProviders.set(new Set(providers));
+        this.selectedProviders.set(
+          new Set(asProviderIds(configResult.data.providers)),
+        );
         this.maxResults.set(configResult.data.maxResults);
         this.configLoaded.set(true);
       } else {
         this.configLoaded.set(false);
-        this.errorMessage.set(
-          configResult.error ?? 'Failed to load web search configuration',
-        );
+        this.errorMessage.set(LOAD_CONFIG_FAILED);
       }
-    } catch (error: unknown) {
+    } catch {
+      // A thrown transport error gets the same fixed sentence.
       this.configLoaded.set(false);
-      this.errorMessage.set(
-        error instanceof Error
-          ? error.message
-          : 'Failed to load web search configuration',
-      );
+      this.errorMessage.set(LOAD_CONFIG_FAILED);
     }
 
     await this.loadApiKeyStatuses();
+    this.keysLoading.set(false);
   }
 
-  /**
-   * Check API key status for every provider
-   */
+  /** Reads the key status of every provider; an unreadable status shows as "No key". */
   async loadApiKeyStatuses(): Promise<void> {
+    let statusReadFailed = false;
     const entries = await Promise.all(
       this.providerOptions.map(async (opt) => {
-        const result = await this.rpcService.call('webSearch:getApiKeyStatus', {
-          provider: opt.value,
-        });
-        return [
-          opt.value,
-          result.isSuccess() && result.data.configured,
-        ] as const;
+        try {
+          const result = await this.rpcService.call(
+            'webSearch:getApiKeyStatus',
+            { provider: opt.value },
+          );
+          if (!result.isSuccess()) statusReadFailed = true;
+          return [
+            opt.value,
+            result.isSuccess() && result.data.configured,
+          ] as const;
+        } catch {
+          // degradation-audit: reported - one fixed alert covers all failed key-status reads.
+          statusReadFailed = true;
+          return [opt.value, false] as const;
+        }
       }),
     );
+    if (statusReadFailed)
+      this.feedback.announce(
+        'Could not read the web search key status.',
+        'alert',
+      );
     this.apiKeyConfigured.set(
       Object.fromEntries(entries) as Record<ProviderId, boolean>,
     );
   }
 
   /**
-   * Toggle a provider's selection. Refuses to leave zero providers selected.
+   * Checkbox change handler. The DOM checkbox has already flipped; once the save settles (or is
+   * refused) it is set back to the saved selection so the control never shows an unsaved state.
    */
+  async onProviderChange(provider: ProviderId, event: Event): Promise<void> {
+    const checkbox = event.target as HTMLInputElement;
+    await this.toggleProvider(provider);
+    checkbox.checked = this.isSelected(provider);
+  }
+
+  /** Saves the selection with one provider added or removed. Refuses to leave none selected. */
   async toggleProvider(provider: ProviderId): Promise<void> {
     if (!this.configLoaded()) {
       this.errorMessage.set(
@@ -383,104 +367,115 @@ export class WebSearchConfigComponent implements OnInit {
     }
 
     const previous = this.selectedProviders();
-    const current = new Set(previous);
-
-    if (current.has(provider)) {
-      if (current.size === 1) {
+    const next = new Set(previous);
+    if (next.has(provider)) {
+      if (next.size === 1) {
         this.errorMessage.set('At least one provider must stay selected.');
         return;
       }
-      current.delete(provider);
+      next.delete(provider);
     } else {
-      current.add(provider);
+      next.add(provider);
     }
 
     this.errorMessage.set(null);
-    this.selectedProviders.set(current);
-    this.testResult.set(null);
-
-    const saved = await this.saveConfig({ providers: Array.from(current) });
-    if (!saved) {
-      this.selectedProviders.set(previous);
-    }
+    await this.feedback.saveGeneric({
+      label: 'web search providers',
+      write: () => this.writeProviders(next, previous),
+      undo: () => this.writeProviders(previous, next),
+    });
   }
 
   openKeyEditor(provider: ProviderId): void {
     this.activeKeyProvider.set(provider);
     this.apiKeyInput.set('');
-    this.errorMessage.set(null);
+    this.keyVisible.set(false);
+    this.confirmingClear.set(null);
   }
 
+  /** Cancel, Escape and successful save drop the typed key and restore trigger focus. */
   closeKeyEditor(): void {
+    const provider = this.activeKeyProvider();
     this.activeKeyProvider.set(null);
+    afterNextRender(() => {
+      this.host.nativeElement.querySelector<HTMLButtonElement>(`[data-testid="settings-web-search-key-btn-${provider}"]`)?.focus();
+    }, { injector: this.injector });
     this.apiKeyInput.set('');
+    this.keyVisible.set(false);
   }
 
   onApiKeyInput(event: Event): void {
-    const value = (event.target as HTMLInputElement).value;
-    this.apiKeyInput.set(value);
+    this.apiKeyInput.set((event.target as HTMLInputElement).value);
   }
 
-  /**
-   * Save the API key for the currently active provider row
-   */
+  /** Saves the inline key (S-explicit, no Undo). The editor closes only on success. */
   async saveApiKey(): Promise<void> {
     const provider = this.activeKeyProvider();
-    const apiKey = this.apiKeyInput();
-    if (!provider || !apiKey) return;
+    const apiKey = this.apiKeyInput().trim();
+    if (!provider || !apiKey || this.saving()) return;
 
-    this.isSavingKey.set(true);
-    this.errorMessage.set(null);
+    await this.feedback.saveGeneric({
+      label: `${providerLabel(provider)} API key`,
+      write: async () => {
+        const result = await this.writeKey(provider, apiKey);
+        if (result.ok) {
+          this.apiKeyConfigured.update((prev) => ({
+            ...prev,
+            [provider]: true,
+          }));
+          this.testResult.set(null);
+          this.closeKeyEditor();
+        }
+        return result;
+      },
+      undo: null,
+    });
+  }
 
-    try {
-      const result = await this.rpcService.call('webSearch:setApiKey', {
-        provider,
-        apiKey,
-      });
-
-      if (result.isSuccess()) {
-        this.apiKeyConfigured.update((prev) => ({
-          ...prev,
-          [provider]: true,
-        }));
-        this.closeKeyEditor();
-        this.testResult.set(null);
-      } else {
-        this.errorMessage.set(result.error ?? 'Failed to save API key');
-      }
-    } catch {
-      this.errorMessage.set('Failed to save API key');
-    } finally {
-      this.isSavingKey.set(false);
-    }
+  /** Opens the row's inline Clear confirm; a failure from an earlier attempt is dropped. */
+  requestClear(provider: ProviderId): void {
+    this.confirmingClear.set(provider);
   }
 
   /**
-   * Delete the API key for a provider
+   * Cancel and Esc close the confirm and return focus to the row's Clear button (P8). Esc stops here
+   * only when it closed the confirm, so an enclosing overlay does not also close.
    */
+  cancelClear(provider: ProviderId, event?: Event): void {
+    if (this.confirmingClear() !== provider) return;
+    event?.stopPropagation();
+    this.confirmingClear.set(null);
+    this.host.nativeElement
+      .querySelector<HTMLButtonElement>(
+        `[data-testid="settings-web-search-clear-btn-${provider}"]`,
+      )
+      ?.focus();
+  }
+
+  /** Clears a provider's key after the inline confirm (S-confirm, no Undo). */
   async deleteApiKey(provider: ProviderId): Promise<void> {
     this.errorMessage.set(null);
 
-    try {
-      const result = await this.rpcService.call('webSearch:deleteApiKey', {
-        provider,
-      });
-
-      if (result.isSuccess()) {
-        this.apiKeyConfigured.update((prev) => ({
-          ...prev,
-          [provider]: false,
-        }));
-        this.testResult.set(null);
-      }
-    } catch {
-      this.errorMessage.set('Failed to delete API key');
-    }
+    await this.feedback.saveGeneric({
+      label: `removal of the ${providerLabel(provider)} API key`,
+      write: async () => {
+        const result = await this.removeKey(provider);
+        if (result.ok) {
+          this.confirmingClear.set(null);
+          this.apiKeyConfigured.update((prev) => ({
+            ...prev,
+            [provider]: false,
+          }));
+          this.testResult.set(null);
+        }
+        // FM-5: a failed Clear keeps the confirm open; the toast names the failure.
+        return result;
+      },
+      undo: null,
+    });
   }
 
-  /**
-   * Test every configured provider and show a per-provider pass/fail line
-   */
+  /** Probes every stored key and shows the outcome in each row's Status cell (a probe, not a write). */
   async testSearch(): Promise<void> {
     this.isTesting.set(true);
     this.testResult.set(null);
@@ -491,69 +486,112 @@ export class WebSearchConfigComponent implements OnInit {
         'webSearch:test',
         {} as Record<string, never>,
       );
-
       if (result.isSuccess()) {
         this.testResult.set({
           success: result.data.success,
           results: result.data.results,
         });
       } else {
-        this.errorMessage.set(result.error ?? 'Test failed');
+        this.feedback.announce(TEST_FAILED, 'alert');
       }
     } catch {
-      this.errorMessage.set('Test request failed');
+      // degradation-audit: reported - a thrown transport error gets the same fixed alert toast.
+      this.feedback.announce(TEST_FAILED, 'alert');
     } finally {
       this.isTesting.set(false);
     }
   }
 
-  /**
-   * Handle max results slider change
-   */
+  /** Saves max results on release (`change`). The slider is set back to the saved value afterwards. */
   async onMaxResultsChange(event: Event): Promise<void> {
-    const value = (event.target as HTMLInputElement).valueAsNumber;
+    const slider = event.target as HTMLInputElement;
+    const value = slider.valueAsNumber;
     const previous = this.maxResults();
-    this.maxResults.set(value);
+    if (value !== previous) {
+      this.errorMessage.set(null);
+      await this.feedback.saveGeneric({
+        label: 'web search max results',
+        write: () => this.writeMaxResults(value, previous),
+        undo: () => this.writeMaxResults(previous, value),
+      });
+    }
+    slider.value = String(this.maxResults());
+  }
 
-    const saved = await this.saveConfig({ maxResults: value });
-    if (!saved) {
-      this.maxResults.set(previous);
+  /** Shows `next` while it saves; puts `fallback` back when the write fails (D15). */
+  private async writeProviders(
+    next: ReadonlySet<ProviderId>,
+    fallback: ReadonlySet<ProviderId>,
+  ): Promise<WriteResult> {
+    this.selectedProviders.set(next);
+    this.testResult.set(null);
+    const result = await this.saveConfig(
+      { providers: Array.from(next) },
+      SAVE_PROVIDERS_FAILED,
+    );
+    if (!result.ok) this.selectedProviders.set(fallback);
+    return result;
+  }
+
+  private async writeMaxResults(
+    next: number,
+    fallback: number,
+  ): Promise<WriteResult> {
+    this.maxResults.set(next);
+    const result = await this.saveConfig(
+      { maxResults: next },
+      SAVE_MAX_RESULTS_FAILED,
+    );
+    if (!result.ok) this.maxResults.set(fallback);
+    return result;
+  }
+
+  private async writeKey(
+    provider: ProviderId,
+    apiKey: string,
+  ): Promise<WriteResult> {
+    const failed: WriteResult = {
+      ok: false,
+      message: `Could not save the ${providerLabel(provider)} API key.`,
+    };
+    try {
+      const result = await this.rpcService.call('webSearch:setApiKey', {
+        provider,
+        apiKey,
+      });
+      return result.isSuccess() && result.data.success ? { ok: true } : failed;
+    } catch {
+      return failed;
     }
   }
 
-  /**
-   * Save configuration via RPC. Returns whether the backend stored it, so
-   * callers can revert an optimistic UI change on failure.
-   *
-   * The backend handler uses a runtime duck-type check: both VscodeWorkspaceProvider
-   * and ElectronWorkspaceProvider expose setConfiguration(), so this works on
-   * both platforms via a single code path.
-   */
-  private async saveConfig(params: {
-    providers?: string[];
-    maxResults?: number;
-  }): Promise<boolean> {
-    this.errorMessage.set(null);
+  private async removeKey(provider: ProviderId): Promise<WriteResult> {
+    const failed: WriteResult = {
+      ok: false,
+      message: `Could not clear the ${providerLabel(provider)} API key.`,
+    };
+    try {
+      const result = await this.rpcService.call('webSearch:deleteApiKey', {
+        provider,
+      });
+      return result.isSuccess() && result.data.success ? { ok: true } : failed;
+    } catch {
+      return failed;
+    }
+  }
 
+  /** `webSearch:setConfig`; a failure returns `failedMessage` for the toast (V8). */
+  private async saveConfig(
+    params: { providers?: string[]; maxResults?: number },
+    failedMessage: string,
+  ): Promise<WriteResult> {
+    this.errorMessage.set(null);
     try {
       const result = await this.rpcService.call('webSearch:setConfig', params);
-
-      if (result.isSuccess()) {
-        return true;
-      }
-
-      this.errorMessage.set(
-        result.error ??
-          'Could not save setting. You can also change it in VS Code Settings (Ctrl+,).',
-      );
-      return false;
-    } catch (error: unknown) {
-      this.errorMessage.set(
-        error instanceof Error
-          ? error.message
-          : 'Could not save setting. You can also change it in VS Code Settings (Ctrl+,).',
-      );
-      return false;
+      if (result.isSuccess() && result.data.success) return { ok: true };
+    } catch {
+      // A thrown transport error is reported like a refused write.
     }
+    return { ok: false, message: failedMessage };
   }
 }

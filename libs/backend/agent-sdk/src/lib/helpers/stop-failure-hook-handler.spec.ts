@@ -1,10 +1,14 @@
 import 'reflect-metadata';
+import { TURN_RECAP_MAX_CHARS } from '@ptah-extension/shared';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { HookInput } from '../types/sdk-types/claude-sdk.types';
 import { StopFailureHookHandler } from './stop-failure-hook-handler';
 import { SdkAdapterEvents } from './sdk-adapter-events.service';
-import { SessionTurnStateRegistry } from './session-turn-state.registry';
+import {
+  SessionTurnStateRegistry,
+  toTurnStateEvent,
+} from './session-turn-state.registry';
 
 function makeLogger(): jest.Mocked<Logger> {
   return {
@@ -33,6 +37,26 @@ function getHookCallback(
 }
 
 describe('StopFailureHookHandler', () => {
+  it('forwards a recorded stop cause once', async () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const captured: Array<{ stopCause?: string }> = [];
+    events.onTurnFailed((event) => captured.push(event));
+    const fn = getHookCallback(new StopFailureHookHandler(logger, events), 'sess-1', '/workspace');
+    const input = { hook_event_name: 'StopFailure', error: 'rate_limit' } as unknown as HookInput;
+    events.recordStopCause(['tab-1', 'sess-1'], 'parent-steer');
+    await fn(input, undefined, { signal: new AbortController().signal });
+    await fn(input, undefined, { signal: new AbortController().signal });
+    expect(captured[0].stopCause).toBe('parent-steer');
+    expect(events.peekStopCause('sess-1')).toBe('parent-steer');
+    expect(events.peekStopCause('sess-1')).toBeUndefined();
+    expect(captured[1].stopCause).toBeUndefined();
+    expect(events.takeStopCause('tab-1')).toBeUndefined();
+    events.recordStopCause(['tab-1', 'sess-1'], 'runtime-cap');
+    events.clearStopCause('tab-1');
+    await fn(input, undefined, { signal: new AbortController().signal });
+    expect(captured[2].stopCause).toBeUndefined();
+  });
   it('happy path: forwards SDK fields onto SdkAdapterTurnFailedEvent', async () => {
     const logger = makeLogger();
     const events = new SdkAdapterEvents(logger);
@@ -262,6 +286,56 @@ describe('StopFailureHookHandler', () => {
     ]);
   });
 
+  it('emits turnFailed carrying the open turn revision, read before settleTurn (TASK_2026_2378 review finding 1)', async () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const turnState = new SessionTurnStateRegistry();
+    const generating = turnState.markGenerating('sess-1');
+    const busListener = jest.fn();
+    events.onTurnFailed(busListener);
+    const handler = new StopFailureHookHandler(logger, events, turnState);
+    const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+    const input = {
+      hook_event_name: 'StopFailure',
+      error: 'rate_limit',
+    } as unknown as HookInput;
+    await fn(input, undefined, { signal: new AbortController().signal });
+
+    expect(busListener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnRevision: generating?.revision,
+        source: 'hook',
+      }),
+    );
+  });
+
+  it('emits turnFailed with a freshly-opened turnRevision when the hook is the first to observe this turn (TASK_2026_2378 D11)', async () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const turnState = new SessionTurnStateRegistry();
+    const busListener = jest.fn();
+    events.onTurnFailed(busListener);
+    const handler = new StopFailureHookHandler(logger, events, turnState);
+    const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+    const input = {
+      hook_event_name: 'StopFailure',
+      error: 'rate_limit',
+    } as unknown as HookInput;
+    await fn(input, undefined, { signal: new AbortController().signal });
+
+    // No turn was open before this hook ran, so the hook itself opens one
+    // (TASK_2026_2378 D11) — the hook is the FIRST source to observe this
+    // turn, not a late reader of a stale 0.
+    expect(busListener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnRevision: turnState.openTurn('sess-1'),
+        source: 'hook',
+      }),
+    );
+  });
+
   it('listener throw inside emitTurnFailed does not propagate (safeEmit)', async () => {
     const logger = makeLogger();
     const events = new SdkAdapterEvents(logger);
@@ -302,6 +376,51 @@ describe('StopFailureHookHandler', () => {
 });
 
 describe('StopFailureHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_360)', () => {
+  it.each([
+    undefined,
+    '',
+    'Partial.',
+    'x'.repeat(TURN_RECAP_MAX_CHARS),
+    'x'.repeat(TURN_RECAP_MAX_CHARS + 50),
+  ])(
+    'bounds the recap before recording the failure snapshot (%#)',
+    async (message) => {
+      const turnState = new SessionTurnStateRegistry();
+      const record = jest.spyOn(turnState, 'recordFailure');
+      const handler = new StopFailureHookHandler(
+        makeLogger(),
+        undefined,
+        turnState,
+      );
+      const fn = getHookCallback(handler, 'sess-1', '/workspace');
+      await fn(
+        {
+          hook_event_name: 'StopFailure',
+          session_id: 'sess-1',
+          transcript_path: '/transcript.jsonl',
+          cwd: '/workspace',
+          error: 'rate_limit',
+          last_assistant_message: message,
+        },
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      const expected = message?.slice(0, TURN_RECAP_MAX_CHARS) ?? null;
+      expect(record).toHaveBeenCalledWith(
+        'sess-1',
+        expect.objectContaining({
+          lastAssistantMessage: expected,
+        }),
+      );
+      const state = turnState.settleTurn('sess-1', 'api_error');
+      expect(state.lastAssistantMessage).toBe(expected);
+      expect(toTurnStateEvent('sess-1', state).lastAssistantMessage).toBe(
+        expected,
+      );
+    },
+  );
+
   it('records the failure without changing the phase, so result settles to failed', async () => {
     const logger = makeLogger();
     const turnState = new SessionTurnStateRegistry();
@@ -315,7 +434,7 @@ describe('StopFailureHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_
         session_id: 'sess-1',
         cwd: '/workspace',
         error: 'rate_limit',
-        terminal_reason: 'model_error',
+        last_assistant_message: 'Partial response.',
       } as unknown as HookInput,
       undefined,
       { signal: new AbortController().signal },
@@ -326,7 +445,8 @@ describe('StopFailureHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_
     expect(turnState.settleTurn('sess-1')).toMatchObject({
       phase: 'failed',
       error: 'rate_limit',
-      terminalReason: 'model_error',
+      terminalReason: null,
+      lastAssistantMessage: 'Partial response.',
     });
   });
 

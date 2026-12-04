@@ -10,6 +10,7 @@
  */
 
 import 'reflect-metadata';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 
 /**
  * `probeStackToolchain` lives behind the `workspace-intelligence` barrel, and
@@ -23,7 +24,10 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 }));
 
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
-import type { ToolchainProbeResult } from '@ptah-extension/shared';
+import type {
+  HarnessStartNewProjectResult,
+  ToolchainProbeResult,
+} from '@ptah-extension/shared';
 
 import type {
   Logger,
@@ -36,7 +40,10 @@ import {
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import type { PluginLoaderService } from '@ptah-extension/agent-sdk';
-import type { HarnessPropagationService } from '@ptah-extension/harness-sync';
+import type {
+  HarnessPropagationService,
+  SkillSyncGate,
+} from '@ptah-extension/harness-sync';
 import type { HarnessHealth, SkillSummary } from '@ptah-extension/shared';
 import { summarizeHarnessHealth } from '@ptah-extension/shared';
 import type {
@@ -50,8 +57,12 @@ import {
 } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { DependencyContainer } from 'tsyringe';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { HarnessRpcHandlers } from './harness-rpc.handlers';
+import { HarnessProposalStore } from '../harness/config/harness-proposal-store.service';
 import type { HarnessHealthRpcService } from '../harness/health/harness-health-rpc.service';
 import type { HarnessSkillSelectionRpcService } from '../harness/selection/harness-skill-selection-rpc.service';
 import type { HarnessWorkspaceContextService } from '../harness/workspace/harness-workspace-context.service';
@@ -125,6 +136,8 @@ interface Suite {
     Pick<
       PluginLoaderService,
       | 'getWorkspacePluginConfig'
+      | 'getEffectivePluginConfig'
+      | 'discoverSkillsForPlugins'
       | 'resolvePluginPaths'
       | 'saveWorkspacePluginConfig'
     >
@@ -144,6 +157,7 @@ interface Suite {
   fsService: Mocked<HarnessFsService>;
   mcpInstall: Mocked<HarnessMcpInstallService>;
   skillInstall: Mocked<HarnessSkillInstallService>;
+  skillSyncGate: jest.Mocked<Pick<SkillSyncGate, 'keepSelected' | 'resolve'>>;
 }
 
 /**
@@ -163,7 +177,7 @@ function cleanHealth(): HarnessHealth {
   };
 }
 
-function buildSuite(): Suite {
+function buildSuite(folders: string[] = ['/ws']): Suite {
   const logger = createMockLogger();
   const rpc = createMockRpcHandler();
   const sentry = createMockSentryService();
@@ -173,15 +187,18 @@ function buildSuite(): Suite {
       enabledPluginIds: [],
       disabledSkillIds: [],
     }),
+    getEffectivePluginConfig: jest.fn(),
+    getWorkspacePluginConfigForWrite: jest.fn(async () =>
+      pluginLoader.getWorkspacePluginConfig(),
+    ),
+    discoverSkillsForPlugins: jest.fn(),
     resolvePluginPaths: jest.fn().mockReturnValue([]),
     saveWorkspacePluginConfig: jest.fn().mockResolvedValue(undefined),
   } as unknown as Suite['pluginLoader'];
   const harnessPropagation = {
     propagate: jest.fn().mockResolvedValue(cleanHealth()),
   } as unknown as Suite['harnessPropagation'];
-  const workspaceProvider = createMockWorkspaceProvider({
-    folders: ['/ws'],
-  }) as unknown as IWorkspaceProvider;
+  const workspaceProvider = createMockWorkspaceProvider({ folders });
   const platformCommands = createMockPlatformCommands();
   const container = createMockContainer();
 
@@ -195,7 +212,26 @@ function buildSuite(): Suite {
     }),
     getAvailableAgents: jest.fn().mockReturnValue([]),
     discoverAvailableSkills: jest.fn().mockReturnValue([]),
+    isWorkspaceEffectivelyEmpty: jest.fn().mockResolvedValue(false),
   } as unknown as Mocked<HarnessWorkspaceContextService>;
+  pluginLoader.getEffectivePluginConfig.mockImplementation(async () => ({
+    config: pluginLoader.getWorkspacePluginConfig(),
+    fingerprint: 'test',
+    overlayPluginPaths: ['/plugins'],
+  }));
+  pluginLoader.discoverSkillsForPlugins.mockImplementation(() =>
+    workspaceContext.discoverAvailableSkills().map((skill) => ({
+      skillId: skill.id,
+      descriptorId: skill.descriptorId,
+      invocationName: skill.invocationName,
+      displayName: skill.name,
+      description: skill.description,
+      pluginId: skill.sourceId,
+      sourceId: skill.sourceId,
+      source: skill.provenance,
+      invocability: skill.invocability,
+    })),
+  );
 
   const suggestion = {
     buildSuggestionFromPersona: jest.fn().mockResolvedValue({
@@ -266,7 +302,7 @@ function buildSuite(): Suite {
   const mcpInstall = {
     installServers: jest
       .fn()
-      .mockResolvedValue({ installedPaths: [], warnings: [] }),
+      .mockResolvedValue({ recordedServers: [], warnings: [] }),
   } as unknown as Mocked<HarnessMcpInstallService>;
 
   const skillInstall = {
@@ -331,6 +367,21 @@ function buildSuite(): Suite {
     }),
   } as unknown as HarnessSkillSelectionRpcService;
 
+  const allowedSlugs = new Set<string>();
+  const skillSyncGate = {
+    keepSelected: jest.fn((_cwd: string, slugs: readonly string[]) => {
+      for (const slug of slugs) {
+        allowedSlugs.add(slug);
+      }
+      return true;
+    }),
+    resolve: jest.fn(() => ({
+      mode: 'selected' as const,
+      slugs: Array.from(allowedSlugs),
+      derived: false,
+    })),
+  } as unknown as Suite['skillSyncGate'];
+
   const handlers = new HarnessRpcHandlers(
     logger as unknown as Logger,
     rpc as unknown as RpcHandler,
@@ -354,6 +405,7 @@ function buildSuite(): Suite {
     skillInstall,
     healthService,
     skillSelection,
+    skillSyncGate as unknown as SkillSyncGate,
   );
 
   return {
@@ -377,6 +429,7 @@ function buildSuite(): Suite {
     fsService,
     mcpInstall,
     skillInstall,
+    skillSyncGate,
   };
 }
 
@@ -601,12 +654,107 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       const suite = buildSuite();
       suite.handlers.register();
       const result = await getHandler(suite.rpc, 'harness:initialize')({});
-      expect(suite.workspaceContext.resolveWorkspaceContext).toHaveBeenCalled();
+      expect(
+        suite.workspaceContext.resolveWorkspaceContext,
+      ).toHaveBeenCalledWith(undefined);
       expect(suite.configStore.loadPresetsFromDisk).toHaveBeenCalled();
       expect(result).toMatchObject({
         workspaceContext: { projectName: 'demo' },
         existingPresets: [],
         workspaceRoot: '/ws',
+        workspaceEffectivelyEmpty: false,
+      });
+      expect(
+        suite.workspaceContext.isWorkspaceEffectivelyEmpty,
+      ).toHaveBeenCalledWith('/ws');
+    });
+
+    it('harness:initialize reports non-empty if the emptiness hint fails', async () => {
+      const suite = buildSuite();
+      suite.workspaceContext.isWorkspaceEffectivelyEmpty.mockRejectedValue(
+        new Error('cannot read workspace'),
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(suite.rpc, 'harness:initialize')({});
+
+      expect(result).toMatchObject({ workspaceEffectivelyEmpty: false });
+    });
+
+    it('harness:initialize rejects a pinned root outside the open folders', async () => {
+      const suite = buildSuite();
+      suite.handlers.register();
+      await expect(
+        getHandler(
+          suite.rpc,
+          'harness:initialize',
+        )({ workspaceRoot: '/other' }),
+      ).rejects.toThrow('not an open workspace folder');
+      expect(
+        suite.workspaceContext.resolveWorkspaceContext,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('harness:initialize accepts a differently cased Windows folder with a trailing separator', async () => {
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', {
+        value: 'win32',
+        configurable: true,
+      });
+      try {
+        const folder = 'C:\\Users\\Ann\\MyApp';
+        const suite = buildSuite([folder]);
+        suite.handlers.register();
+        const response = await getHandler(
+          suite.rpc,
+          'harness:initialize',
+        )({
+          workspaceRoot: 'c:\\users\\ann\\myapp\\',
+        });
+        expect(
+          suite.workspaceContext.resolveWorkspaceContext,
+        ).toHaveBeenCalledWith(folder);
+        expect(response).toMatchObject({ workspaceRoot: folder });
+      } finally {
+        Object.defineProperty(process, 'platform', {
+          value: platform,
+          configurable: true,
+        });
+      }
+    });
+
+    it('harness:initialize resolves a pinned open folder while another folder is active', async () => {
+      const activeRoot = join(tmpdir(), 'harness-active');
+      const pinnedRoot = join(tmpdir(), 'harness-pinned');
+      const suite = buildSuite([activeRoot, pinnedRoot]);
+      const pinnedContext = {
+        projectName: 'other',
+        projectType: 'python',
+        frameworks: [],
+        languages: ['Python'],
+      };
+      suite.workspaceContext.resolveWorkspaceContext.mockResolvedValueOnce(
+        pinnedContext,
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:initialize',
+      )({
+        workspaceRoot: pinnedRoot,
+      });
+
+      expect(
+        suite.workspaceContext.resolveWorkspaceContext,
+      ).toHaveBeenCalledWith(pinnedRoot);
+      expect(
+        suite.workspaceContext.isWorkspaceEffectivelyEmpty,
+      ).toHaveBeenCalledWith(pinnedRoot);
+      expect(result).toMatchObject({
+        workspaceRoot: pinnedRoot,
+        workspaceContext: pinnedContext,
+        existingPresets: [],
       });
     });
 
@@ -642,6 +790,65 @@ describe('HarnessRpcHandlers (thin facade)', () => {
     );
   });
 
+  interface MissingAiCase {
+    method: string;
+    params: Record<string, unknown>;
+    stub: (suite: Suite) => void;
+  }
+
+  it.each<MissingAiCase>([
+    {
+      method: 'harness:design-agents',
+      params: { persona, existingAgents: [] },
+      stub: (suite) =>
+        suite.subagentDesign.designSubagentFleet.mockResolvedValueOnce(
+          undefined as never,
+        ),
+    },
+    {
+      method: 'harness:generate-skills',
+      params: { persona, existingSkills: [], harnessSubagents: [] },
+      stub: (suite) =>
+        suite.skillGeneration.generateSkillSpecs.mockResolvedValueOnce(
+          undefined as never,
+        ),
+    },
+    {
+      method: 'harness:generate-document',
+      params: { config, workspaceContext: {} },
+      stub: (suite) =>
+        suite.documentGeneration.generateComprehensiveDocument.mockResolvedValueOnce(
+          undefined as never,
+        ),
+    },
+    {
+      method: 'harness:analyze-intent',
+      params: { input: 'a sufficiently detailed harness request' },
+      stub: (suite) =>
+        suite.suggestion.analyzeIntent.mockResolvedValueOnce(
+          undefined as never,
+        ),
+    },
+  ])('$method returns a failed RPC envelope for a missing AI response', async ({ method, params, stub }) => {
+    const suite = buildSuite();
+    stub(suite);
+    suite.handlers.register();
+
+    const response = await suite.rpc.handleMessage({
+      method,
+      params,
+      correlationId: `missing-${method}`,
+    });
+
+    expect(response).toMatchObject({
+      success: false,
+      error: 'The AI request did not complete successfully',
+    });
+    expect(suite.logger.debug).not.toHaveBeenCalledWith(
+      `RPC: ${method} success`,
+    );
+  });
+
   describe('harness:start-new-project', () => {
     const VALID_INTAKE = {
       what: 'A booking tool for physiotherapy clinics',
@@ -654,7 +861,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       'WizardWebviewLifecycleService',
     );
 
-    it('enables the SaaS plugin, reconciles the harness, focuses chat, broadcasts, and disposes the wizard panel', async () => {
+    it('returns the handoff after enabling plugins, reconciliation, focus and disposal', async () => {
       const suite = buildSuite();
       const broadcastMessage = jest.fn().mockResolvedValue(undefined);
       const disposeWebview = jest.fn();
@@ -672,12 +879,27 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toEqual(
+        expect.objectContaining({
+          success: true,
+          intake: VALID_INTAKE,
+          seedPrompt: expect.stringContaining('saas-workspace-initializer'),
+          plugins: {
+            enabledBundled: ['ptah-nx-saas'],
+            missingExternal: [],
+            availableSkillIds: NODE_TS_SKILLS,
+          },
+        }),
+      );
       expect(suite.pluginLoader.saveWorkspacePluginConfig).toHaveBeenCalledWith(
         {
-          enabledPluginIds: ['ptah-nx-saas'],
+          enabledPluginIds: ['ptah-nx-saas', 'ptah-core'],
           disabledSkillIds: [],
         },
+      );
+      expect(suite.skillSyncGate.keepSelected).toHaveBeenCalledWith(
+        '/ws',
+        NODE_TS_SKILLS,
       );
       // Enabling a plugin changes the desired state, so the copies in
       // {ws}/.claude have to be rebuilt before the agent's first turn. The
@@ -687,21 +909,113 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         '/ws',
         'harness:start-new-project',
       );
-      expect(suite.platformCommands.focusChat).toHaveBeenCalled();
-      expect(broadcastMessage).toHaveBeenCalledWith(
-        'harness:open-workflow',
-        expect.objectContaining({
-          mode: 'new-project',
-          seedPrompt: expect.stringContaining('saas-workspace-initializer'),
-        }),
+      expect(
+        suite.skillSyncGate.keepSelected.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        suite.harnessPropagation.propagate.mock.invocationCallOrder[0],
       );
+      expect(suite.platformCommands.focusChat).toHaveBeenCalled();
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(disposeWebview).toHaveBeenCalledWith('ptah.setupWizard');
+      expect(
+        suite.platformCommands.focusChat.mock.invocationCallOrder[0],
+      ).toBeLessThan(disposeWebview.mock.invocationCallOrder[0]);
     });
 
-    it('skips plugin enablement + harness reconcile when ptah-nx-saas is already enabled', async () => {
+    it('honors globally disabled plugins when enabling the project profile', async () => {
+      const suite = buildSuite();
+      suite.pluginLoader.getEffectivePluginConfig.mockResolvedValue({
+        config: {
+          enabledPluginIds: [],
+          disabledPluginIds: ['ptah-core', 'ptah-nx-saas'],
+          disabledSkillIds: [],
+        },
+        fingerprint: 'global-disable',
+        overlayPluginPaths: [],
+      });
+      suite.pluginLoader.discoverSkillsForPlugins.mockReturnValue([]);
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_SKILLS),
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({
+        intake: VALID_INTAKE,
+      });
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(
+        suite.pluginLoader.saveWorkspacePluginConfig,
+      ).not.toHaveBeenCalled();
+      expect(payload.plugins.enabledBundled).toEqual([]);
+      expect(payload.plugins.availableSkillIds).toEqual([]);
+      expect(payload.seedPrompt).not.toContain('saas-workspace-initializer');
+    });
+
+    it('excludes globally disabled skills from the seed prompt', async () => {
+      const suite = buildSuite();
+      suite.pluginLoader.getEffectivePluginConfig.mockResolvedValue({
+        config: {
+          enabledPluginIds: ['ptah-nx-saas'],
+          disabledSkillIds: ['saas-workspace-initializer'],
+        },
+        fingerprint: 'global-skill-disable',
+        overlayPluginPaths: ['/plugins'],
+      });
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_SKILLS),
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({
+        intake: VALID_INTAKE,
+      });
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(payload.plugins.availableSkillIds).not.toContain(
+        'saas-workspace-initializer',
+      );
+      expect(payload.seedPrompt).not.toContain('`saas-workspace-initializer`');
+      expect(payload.plugins.availableSkillIds).toContain(
+        'nx-workspace-architect',
+      );
+    });
+
+    it('resolves the skill gate at the normalized workspace root', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'ptah-harness-rpc-'));
+      const child = join(root, 'nested');
+      mkdirSync(join(root, '.ptah'));
+      mkdirSync(child);
+      try {
+        const suite = buildSuite([child]);
+        suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+          installedSkills(...NODE_TS_SKILLS),
+        );
+        suite.handlers.register();
+        await getHandler(
+          suite.rpc,
+          'harness:start-new-project',
+        )({ intake: VALID_INTAKE });
+        expect(suite.skillSyncGate.resolve).toHaveBeenCalledWith(root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('skips plugin enablement when ptah-nx-saas and ptah-core are already enabled, while still allowlisting skills and reconciling', async () => {
       const suite = buildSuite();
       suite.pluginLoader.getWorkspacePluginConfig.mockReturnValue({
-        enabledPluginIds: ['ptah-nx-saas'],
+        enabledPluginIds: ['ptah-nx-saas', 'ptah-core'],
         disabledSkillIds: [],
       });
       suite.container.__register(WEBVIEW_MANAGER, {
@@ -717,14 +1031,21 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toEqual(expect.objectContaining({ success: true }));
       expect(
         suite.pluginLoader.saveWorkspacePluginConfig,
       ).not.toHaveBeenCalled();
-      expect(suite.harnessPropagation.propagate).not.toHaveBeenCalled();
+      expect(suite.skillSyncGate.keepSelected).toHaveBeenCalledWith(
+        '/ws',
+        NODE_TS_SKILLS,
+      );
+      expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
+        '/ws',
+        'harness:start-new-project',
+      );
     });
 
-    it('returns success even when broadcast / dispose services are missing (best-effort)', async () => {
+    it('returns success when the wizard disposal service is missing', async () => {
       const suite = buildSuite();
       suite.handlers.register();
 
@@ -733,7 +1054,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toEqual(expect.objectContaining({ success: true }));
       expect(suite.pluginLoader.saveWorkspacePluginConfig).toHaveBeenCalled();
     });
 
@@ -754,13 +1075,13 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       });
     });
 
-    it('broadcasts the intake alongside a seed prompt built from it', async () => {
+    it('returns the intake alongside a seed prompt built from it', async () => {
       const suite = buildSuite();
       const broadcastMessage = jest.fn().mockResolvedValue(undefined);
       suite.container.__register(WEBVIEW_MANAGER, { broadcastMessage });
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({
@@ -772,7 +1093,11 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         },
       });
 
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       // The user's own words must survive into the agent's first turn …
       expect(payload.seedPrompt).toContain(
         'A booking tool for physiotherapy clinics',
@@ -821,7 +1146,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       return broadcastMessage;
     }
 
-    it('enables the profile’s BUNDLED plugin, not the hardcoded SaaS one', async () => {
+    it('enables the profile’s BUNDLED plugin and ptah-core, not the hardcoded SaaS one', async () => {
       const suite = buildSuite();
       withBroadcast(suite);
       suite.handlers.register();
@@ -832,7 +1157,10 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       )({ intake: DOTNET_INTAKE });
 
       expect(suite.pluginLoader.saveWorkspacePluginConfig).toHaveBeenCalledWith(
-        { enabledPluginIds: ['ptah-dotnet'], disabledSkillIds: [] },
+        {
+          enabledPluginIds: ['ptah-dotnet', 'ptah-core'],
+          disabledSkillIds: [],
+        },
       );
     });
 
@@ -841,7 +1169,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       const broadcastMessage = withBroadcast(suite);
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({ intake: DOTNET_INTAKE });
@@ -855,7 +1183,17 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         'external:dotnet/skills/dotnet',
       );
 
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
+      expect(payload.plugins.enabledBundled).toEqual(['ptah-dotnet']);
+      expect(payload.plugins.missingExternal).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ plugin: 'dotnet-template-engine' }),
+        ]),
+      );
       expect(payload.seedPrompt).toContain('`dotnet-template-engine`');
       expect(payload.seedPrompt).toContain('do not try to install or invoke');
     });
@@ -870,12 +1208,16 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       });
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({ intake: DOTNET_INTAKE });
 
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).not.toContain('are NOT installed');
     });
 
@@ -887,7 +1229,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       );
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({ intake: DOTNET_INTAKE });
@@ -895,11 +1237,16 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(probeStackToolchain).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'dotnet' }),
       );
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).toContain('is NOT installed');
       expect(payload.seedPrompt).toContain(
         'Install the .NET SDK 8.0 or newer.',
       );
+      expect(payload.toolchain).toEqual(DOTNET_NOT_INSTALLED);
     });
 
     it('does NOT probe for Node/TypeScript, whose runtime is already running', async () => {
@@ -939,7 +1286,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       const broadcastMessage = withBroadcast(suite);
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({
@@ -955,7 +1302,11 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         suite.pluginLoader.saveWorkspacePluginConfig,
       ).not.toHaveBeenCalled();
       expect(probeStackToolchain).not.toHaveBeenCalled();
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).toContain('Elixir + Phoenix');
     });
 
@@ -993,12 +1344,16 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       );
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).not.toContain('saas-workspace-initializer');
       expect(payload.seedPrompt).toContain(
         'No preset Stage A skill is installed',
@@ -1017,12 +1372,16 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       );
       suite.handlers.register();
 
-      await getHandler(
+      const result = await getHandler(
         suite.rpc,
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      const [, payload] = broadcastMessage.mock.calls[0];
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).not.toContain('saas-workspace-initializer');
       // The architect is still enabled, so it is still named — the two skills
       // are gated independently.
@@ -1042,12 +1401,74 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         'harness:start-new-project',
       )({ intake: VALID_INTAKE });
 
-      expect(result).toEqual({ success: true });
-      const [, payload] = broadcastMessage.mock.calls[0];
+      expect(result).toEqual(expect.objectContaining({ success: true }));
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
       expect(payload.seedPrompt).toContain(
         'No preset Stage A skill is installed',
       );
       expect(payload.seedPrompt).not.toContain('saas-workspace-initializer');
+    });
+
+    it('logs a warning and omits Stage A and domain skills when keepSelected fails', async () => {
+      const suite = buildSuite();
+      const broadcastMessage = withBroadcast(suite);
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_SKILLS),
+      );
+      suite.skillSyncGate.keepSelected.mockReturnValue(false);
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE });
+
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(broadcastMessage).not.toHaveBeenCalled();
+      expect(suite.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Skill allowlist write failed'),
+        expect.objectContaining({
+          workspaceRoot: '/ws',
+          slugs: NODE_TS_SKILLS,
+        }),
+      );
+      expect(payload.plugins.availableSkillIds).toEqual([]);
+      expect(payload.seedPrompt).not.toContain('saas-workspace-initializer');
+      expect(payload.seedPrompt).not.toContain('nx-workspace-architect');
+      expect(payload.seedPrompt).not.toContain('ddd-architecture');
+      expect(payload.seedPrompt).toContain(
+        'name the bounded contexts directly from the domain model',
+      );
+    });
+
+    it('filters discovered skills against the SkillSyncGate allowlist in selected mode', async () => {
+      const suite = buildSuite();
+      withBroadcast(suite);
+      suite.workspaceContext.discoverAvailableSkills.mockReturnValue(
+        installedSkills(...NODE_TS_SKILLS, 'unrelated-extra-skill'),
+      );
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:start-new-project',
+      )({ intake: VALID_INTAKE });
+
+      const payload = result as Extract<
+        HarnessStartNewProjectResult,
+        { success: true }
+      >;
+      expect(payload.plugins.availableSkillIds).toEqual(NODE_TS_SKILLS);
+      expect(payload.plugins.availableSkillIds).not.toContain(
+        'unrelated-extra-skill',
+      );
     });
 
     it('rejects an intake with no brief without touching plugin config', async () => {
@@ -1066,6 +1487,117 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         suite.pluginLoader.saveWorkspacePluginConfig,
       ).not.toHaveBeenCalled();
       expect(suite.platformCommands.focusChat).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('harness:get-proposal', () => {
+    it('accepts the open Windows folder spelling and rejects another root before store access', async () => {
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', {
+        value: 'win32',
+        configurable: true,
+      });
+      try {
+        const folder = 'C:\\Users\\Ann\\MyApp';
+        const suite = buildSuite([folder]);
+        const get = jest.fn().mockResolvedValue(null);
+        suite.container.__register(Symbol.for('PlatformHarnessProposalStore'), {
+          get,
+        });
+        suite.handlers.register();
+        await getHandler(
+          suite.rpc,
+          'harness:get-proposal',
+        )({
+          sessionId: 'session',
+          workspaceRoot: 'c:\\users\\ann\\myapp\\',
+        });
+        expect(get).toHaveBeenCalledWith('session', folder);
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:get-proposal',
+          )({
+            sessionId: 'session',
+            workspaceRoot: 'C:\\Other',
+          }),
+        ).rejects.toThrow('not an open workspace folder');
+        expect(get).toHaveBeenCalledTimes(1);
+      } finally {
+        Object.defineProperty(process, 'platform', {
+          value: platform,
+          configurable: true,
+        });
+      }
+    });
+    it.each([
+      {},
+      { sessionId: '' },
+      { sessionId: '   ' },
+      { sessionId: 'x'.repeat(257) },
+      { sessionId: 'valid', workspaceRoot: 'relative/other' },
+    ])('rejects invalid params before resolving the store', async (params) => {
+      const suite = buildSuite();
+      suite.handlers.register();
+      await expect(
+        getHandler(suite.rpc, 'harness:get-proposal')(params),
+      ).rejects.toThrow();
+      expect(suite.container.resolve).not.toHaveBeenCalledWith(
+        Symbol.for('PlatformHarnessProposalStore'),
+      );
+    });
+
+    it('reads the proposal from the same workspace root used for the write', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ptah-proposal-rpc-'));
+      try {
+        const suite = buildSuite([root]);
+        const provider = createMockWorkspaceProvider({ folders: [root] });
+        const store = new HarnessProposalStore(
+          suite.logger as unknown as Logger,
+          provider as unknown as IWorkspaceProvider,
+        );
+        const written = await store.save(
+          'sdk-session',
+          {},
+          false,
+          undefined,
+          root,
+        );
+        suite.container.__register(
+          Symbol.for('PlatformHarnessProposalStore'),
+          store,
+        );
+        suite.handlers.register();
+
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:get-proposal',
+          )({
+            sessionId: ' sdk-session ',
+          }),
+        ).resolves.toEqual({ proposal: written });
+        provider.__state.setFolders([root, join(root, 'other')]);
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:get-proposal',
+          )({
+            sessionId: 'sdk-session',
+            workspaceRoot: root,
+          }),
+        ).resolves.toEqual({ proposal: written });
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:get-proposal',
+          )({
+            sessionId: 'absent',
+          }),
+        ).resolves.toEqual({ proposal: null });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     });
   });
 
@@ -1213,7 +1745,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
     });
 
     it('explicit pinned workspaceRoot wins over the active workspace', async () => {
-      const suite = buildSuite();
+      const suite = buildSuite(['/ws', '/pinned/workspace']);
       const subagents = [
         {
           id: 'sentiment-watchdog',
@@ -1294,7 +1826,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
     });
 
     it('accepts a clean absolute workspaceRoot', async () => {
-      const suite = buildSuite();
+      const suite = buildSuite(['/ws', '/pinned/workspace']);
       const config = normalizedConfig();
       suite.configStore.normalizeHarnessConfig.mockReturnValue(config as never);
       suite.handlers.register();
@@ -1373,7 +1905,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       expect(result.warnings).toContain('Failed to sync harness skills: EBUSY');
     });
 
-    it('installs recorded MCP servers and reports the written config paths', async () => {
+    it('records MCP servers and reports no config path, because none is written', async () => {
       const suite = buildSuite();
       const servers = [
         {
@@ -1384,7 +1916,7 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         },
       ];
       suite.mcpInstall.installServers.mockResolvedValue({
-        installedPaths: ['/ws/.mcp.json', '/ws/.vscode/mcp.json'],
+        recordedServers: ['github'],
         warnings: [],
       });
       const config = normalizedConfig({
@@ -1400,16 +1932,16 @@ describe('HarnessRpcHandlers (thin facade)', () => {
         servers,
         '/ws',
       );
-      expect(result.appliedPaths).toEqual(
-        expect.arrayContaining(['/ws/.mcp.json', '/ws/.vscode/mcp.json']),
-      );
+      expect(result.appliedPaths).not.toContain('/ws/.mcp.json');
+      expect(result.appliedPaths).not.toContain('/ws/.vscode/mcp.json');
+      expect(result.appliedPaths).not.toContain('github');
       expect(result.warnings).toEqual([]);
     });
 
     it('propagates MCP install warnings into the apply response', async () => {
       const suite = buildSuite();
       suite.mcpInstall.installServers.mockResolvedValue({
-        installedPaths: [],
+        recordedServers: [],
         warnings: [
           'MCP server "legacy" has no transport config and was not installed. Add it to the workspace manually.',
         ],
@@ -1570,6 +2102,25 @@ describe('HarnessRpcHandlers (thin facade)', () => {
   });
 
   describe('harness:workflow-prompt', () => {
+    it('passes a context-only Configure request to the composer', async () => {
+      const suite = buildSuite();
+      suite.handlers.register();
+
+      const result = await getHandler(
+        suite.rpc,
+        'harness:workflow-prompt',
+      )({
+        mode: 'configure-harness',
+        contextOnly: true,
+      });
+
+      expect(result).toEqual({ prompt: 'WORKFLOW PROMPT' });
+      expect(suite.workflowPrompt.composePrompt).toHaveBeenCalledWith({
+        mode: 'configure-harness',
+        contextOnly: true,
+      });
+    });
+
     it('returns the prompt composed by HarnessWorkflowPromptService', async () => {
       const suite = buildSuite();
       suite.workflowPrompt.composePrompt.mockResolvedValueOnce({

@@ -15,12 +15,17 @@
  * would close a source→target→source loop in which every reconcile re-mirrors
  * its own output. Rival CLIs get agents in Batch 2, from the user layer, into
  * their own directories.
+ *
+ * **`{ws}/.mcp.json` is never written** (TASK_2026_979, decision row 10). MCP
+ * servers reach Claude through the Ptah gateway at session start, so this
+ * target plans no MCP row. An old `kind: 'mcp'` manifest row is dropped when
+ * the manifest loads (D1); the config entry it named stays on disk.
  */
 
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'fs';
 import type { Stats } from 'fs';
 import { rm, unlink } from 'fs/promises';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import type {
   HarnessFacetMatrix,
   HarnessTargetHealth,
@@ -53,17 +58,23 @@ import type {
   HarnessPlan,
   HarnessPlanRemove,
   HarnessPlanWrite,
+  HarnessRetiredSources,
   IHarnessTarget,
 } from './harness-target.port';
 import { isQuarantineEntry } from '../quarantine/quarantine';
-import { isMigratableLink } from './link-ownership';
-import { createMcpFacet } from './mcp/mcp-facet.registry';
-import type { IHarnessMcpFacet } from './mcp/mcp-facet.port';
 import {
-  applyMcpFacet,
-  planMcpFacet,
-  type McpFacetPlan,
-} from './mcp/mcp-facet-planner';
+  prepareOwnedOverwrite,
+  publishFailureReason,
+} from './artifact-retirement';
+import { isMigratableLink } from './link-ownership';
+import {
+  createGitTrackingProbe,
+  removeRetiredCopy,
+  retiredSourceItemId,
+  type GitTrackingProbe,
+} from './retirement-proof';
+import { isLinkedWorktreeRoot } from '../workspace/linked-worktree';
+import { keepsTrackedCopy } from './linked-worktree-guard';
 
 const SKILLS_REL = '.claude/skills';
 const COMMANDS_REL = '.claude/commands';
@@ -81,9 +92,14 @@ function toAbsolute(workspaceRoot: string, relPath: string): string {
   return join(workspaceRoot, ...relPath.split('/'));
 }
 
-/** `{ws}/.mcp.json` — read by Claude Code, the `claude` binary and ptah-cli. */
-function defaultClaudeMcpFacet(): IHarnessMcpFacet {
-  return createMcpFacet('claude');
+function hasGitMarker(workspaceRoot: string): boolean {
+  let current = workspaceRoot;
+  while (true) {
+    if (existsSync(join(current, '.git'))) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
 }
 
 export class ClaudeTarget implements IHarnessTarget {
@@ -100,17 +116,14 @@ export class ClaudeTarget implements IHarnessTarget {
     skills: 'supported',
     commands: 'supported',
     agents: 'source-managed',
-    mcp: 'supported',
+    mcp: 'unsupported',
   };
 
-  private readonly mcpFacet: IHarnessMcpFacet;
+  /** Answers rule 3 of the retired-copy proof (D-D7) for skills and commands. */
+  private readonly probeGitTracking: GitTrackingProbe =
+    createGitTrackingProbe();
 
-  constructor(
-    private readonly manifestStore: ManagedManifestStore,
-    mcpFacet: IHarnessMcpFacet = defaultClaudeMcpFacet(),
-  ) {
-    this.mcpFacet = mcpFacet;
-  }
+  constructor(private readonly manifestStore: ManagedManifestStore) {}
 
   /**
    * Always true. Claude Code reads `{ws}/.claude/` in any workspace, and the
@@ -130,18 +143,7 @@ export class ClaudeTarget implements IHarnessTarget {
     for (const command of desired.commands) {
       keys.set(`${COMMANDS_REL}/${command.slug}.md`, command.contentHash);
     }
-    for (const server of this.desiredMcp(desired)) {
-      keys.set(
-        `${this.mcpFacet.configRelPath()}#${server.serverKey}`,
-        server.contentHash,
-      );
-    }
     return keys;
-  }
-
-  /** MCP servers the user asked for on THIS target. */
-  private desiredMcp(desired: HarnessDesiredState) {
-    return desired.mcp.filter((server) => server.targets.includes(this.id));
   }
 
   async plan(
@@ -149,6 +151,7 @@ export class ClaudeTarget implements IHarnessTarget {
     workspaceRoot: string,
     manifest: ManagedManifest,
     signal?: AbortSignal,
+    retired?: HarnessRetiredSources,
   ): Promise<HarnessPlan> {
     const hashOptions: ContentHashOptions = { signal };
     const migrations: HarnessMigration[] = [];
@@ -182,6 +185,7 @@ export class ClaudeTarget implements IHarnessTarget {
     );
 
     const writes: HarnessPlanWrite[] = [];
+    const keptLocalEdit: string[] = [];
     let unchanged = 0;
 
     for (const skill of desired.skills) {
@@ -212,6 +216,12 @@ export class ClaudeTarget implements IHarnessTarget {
         unchanged++;
         continue;
       }
+      if (outcome === 'kept') {
+        // The owned entry stays exactly as the manifest has it, old hash
+        // included, so the next pass finds the same edit and keeps it again.
+        keptLocalEdit.push(relPath);
+        continue;
+      }
       writes.push({
         relPath,
         kind: 'skill',
@@ -219,7 +229,6 @@ export class ClaudeTarget implements IHarnessTarget {
         hash: skill.contentHash,
         isDirectory: true,
         reason: outcome.reason,
-        overwritesLocalEdit: outcome.overwritesLocalEdit,
       });
     }
 
@@ -248,6 +257,12 @@ export class ClaudeTarget implements IHarnessTarget {
         unchanged++;
         continue;
       }
+      if (outcome === 'kept') {
+        // The owned entry stays exactly as the manifest has it, old hash
+        // included, so the next pass finds the same edit and keeps it again.
+        keptLocalEdit.push(relPath);
+        continue;
+      }
       writes.push({
         relPath,
         kind: 'command',
@@ -255,22 +270,25 @@ export class ClaudeTarget implements IHarnessTarget {
         hash: command.contentHash,
         isDirectory: false,
         reason: outcome.reason,
-        overwritesLocalEdit: outcome.overwritesLocalEdit,
       });
     }
 
-    const mcpPlan = this.planMcp(desired, workspaceRoot, baseEntries);
-
+    const retiredSkillRoots = retired?.skillSourceRoots ?? [];
     for (const relPath of Object.keys(baseEntries)) {
       if (desiredRel.has(relPath)) continue;
       const entry = baseEntries[relPath];
-      // MCP entries live inside a shared config file and are swept by the facet
-      // planner, which knows which config file each key belongs to.
-      if (entry.kind === 'mcp' || mcpPlan.ownedKeys.has(relPath)) continue;
+      // A copy of a retired skills.sh root is no longer desired because its
+      // source is gone, not because the user deselected it: apply removes it
+      // only on proof (D-2) instead of snapshot-deleting it.
+      const retiredItemId = retiredSourceItemId(
+        entry.source,
+        retiredSkillRoots,
+      );
       removals.push({
         relPath,
         kind: entry.kind,
         isDirectory: relPath.startsWith(`${SKILLS_REL}/`),
+        ...(retiredItemId === undefined ? {} : { retiredItemId }),
       });
     }
 
@@ -289,30 +307,18 @@ export class ClaudeTarget implements IHarnessTarget {
 
     return {
       target: this.id,
-      writes: [...writes, ...mcpPlan.writes],
-      removals: [...removals, ...mcpPlan.removals],
-      foreign: [...foreign, ...mcpPlan.foreign],
-      blocked: [...blocked, ...mcpPlan.blocked],
+      writes,
+      removals,
+      foreign,
+      blocked,
       collisions: desired.collisions,
       migrations,
       adopted,
+      keptLocalEdit,
       baseEntries,
-      unchanged: unchanged + mcpPlan.unchanged,
-      expected: desiredRel.size + mcpPlan.expected,
+      unchanged,
+      expected: desiredRel.size,
     };
-  }
-
-  private planMcp(
-    desired: HarnessDesiredState,
-    workspaceRoot: string,
-    baseEntries: ManagedEntries,
-  ): McpFacetPlan {
-    return planMcpFacet(
-      this.mcpFacet,
-      this.desiredMcp(desired),
-      workspaceRoot,
-      baseEntries,
-    );
   }
 
   async apply(
@@ -323,8 +329,9 @@ export class ClaudeTarget implements IHarnessTarget {
       written: {},
       removed: [],
       writeFailed: [],
-      overwrittenLocalEdit: [],
+      keptLocalEdit: [],
     };
+    const linkedWorktree = await isLinkedWorktreeRoot(workspaceRoot);
 
     // Junctions first: a desired slug whose copy is about to be written must
     // not still be a link, or the copy would land inside the SOURCE directory.
@@ -345,7 +352,41 @@ export class ClaudeTarget implements IHarnessTarget {
     }
 
     for (const removal of plan.removals) {
-      if (removal.kind === 'mcp') continue;
+      if (
+        await keepsTrackedCopy(
+          linkedWorktree,
+          workspaceRoot,
+          removal.relPath,
+          this.probeGitTracking,
+        )
+      ) {
+        (result.releasedTracked ??= []).push(removal.relPath);
+        continue;
+      }
+      if (removal.retiredItemId !== undefined) {
+        await removeRetiredCopy({
+          workspaceRoot,
+          removal,
+          itemId: removal.retiredItemId,
+          baseEntries: plan.baseEntries,
+          probeGitTracking: this.probeGitTracking,
+          result,
+        });
+        continue;
+      }
+      if (removal.kind === 'command') {
+        const tracking = await this.probeGitTracking(
+          workspaceRoot,
+          removal.relPath,
+        );
+        if (
+          tracking === 'tracked' ||
+          (tracking === 'unverifiable' && hasGitMarker(workspaceRoot))
+        ) {
+          (result.releasedTracked ??= []).push(removal.relPath);
+          continue;
+        }
+      }
       const absolute = toAbsolute(workspaceRoot, removal.relPath);
       try {
         await removeManaged(absolute, removal.isDirectory);
@@ -359,43 +400,14 @@ export class ClaudeTarget implements IHarnessTarget {
     }
 
     for (const write of plan.writes) {
-      if (write.kind === 'mcp') continue;
-      const absolute = toAbsolute(workspaceRoot, write.relPath);
-      try {
-        if (write.isDirectory) {
-          await copyDirectory(write.source, absolute);
-        } else {
-          await copySingleFile(
-            write.source,
-            absolute,
-            join(workspaceRoot, ...COMMANDS_REL.split('/')),
-          );
-        }
-        // Recorded ONLY after the write succeeded: a manifest entry for a file
-        // that is not on disk is exactly the record corruption E21 forbids.
-        result.written[write.relPath] = managedEntry(
-          write.hash,
-          write.source,
-          write.kind,
-        );
-        if (write.overwritesLocalEdit) {
-          result.overwrittenLocalEdit.push(write.relPath);
-        }
-      } catch (error: unknown) {
-        result.writeFailed.push({
-          relPath: write.relPath,
-          reason: describeError(error),
-        });
-      }
+      await this.applyWrite(
+        write,
+        workspaceRoot,
+        plan.baseEntries,
+        result,
+        linkedWorktree,
+      );
     }
-
-    await applyMcpFacet(
-      this.mcpFacet,
-      plan.writes.filter((write) => write.kind === 'mcp'),
-      plan.removals.filter((removal) => removal.kind === 'mcp'),
-      workspaceRoot,
-      result,
-    );
 
     // Last: the legacy manifest is the only proof of ownership for adopted
     // command copies until the new manifest lands, and the reconciler persists
@@ -414,12 +426,93 @@ export class ClaudeTarget implements IHarnessTarget {
   }
 
   /**
+   * Write one skill or command copy without losing a save the user made after
+   * the plan (TASK_2026_701 P1 review A1; D8).
+   *
+   * The plan only schedules an `update` for an owned copy that still held what
+   * Ptah wrote, but editor saves are not serialized by the workspace lock, so
+   * the plan is not trusted for that. The owned copy is detached into history
+   * and decided on there, exactly as `WorkspaceHarnessTarget.applyWrite` does:
+   * Ptah's own bytes are discarded, an edit saved since the plan is put back
+   * and reported kept (its manifest entry keeps the old hash because nothing
+   * lands in `written`), and the replacement is published with an EXCLUSIVE
+   * create. A `create` is exclusive too, so a file or directory the user put at
+   * a path the plan saw empty is never replaced.
+   */
+  private async applyWrite(
+    write: HarnessPlanWrite,
+    workspaceRoot: string,
+    baseEntries: ManagedEntries,
+    result: HarnessApplyResult,
+    linkedWorktree: boolean,
+  ): Promise<void> {
+    const owned = baseEntries[write.relPath];
+    if (
+      write.reason === 'update' &&
+      (await keepsTrackedCopy(
+        linkedWorktree,
+        workspaceRoot,
+        write.relPath,
+        this.probeGitTracking,
+      ))
+    ) {
+      (result.releasedTracked ??= []).push(write.relPath);
+      return;
+    }
+    if (write.reason === 'update' && owned !== undefined) {
+      const gate = await prepareOwnedOverwrite({
+        workspaceRoot,
+        relPath: write.relPath,
+        isDirectory: write.isDirectory,
+        ownedHash: owned.hash,
+      });
+      if (gate.kind === 'failed') {
+        result.writeFailed.push({
+          relPath: write.relPath,
+          reason: gate.reason,
+        });
+        return;
+      }
+      if (gate.kind === 'kept-local-edit') {
+        result.keptLocalEdit.push(write.relPath);
+        return;
+      }
+    }
+
+    const absolute = toAbsolute(workspaceRoot, write.relPath);
+    try {
+      if (write.isDirectory) {
+        await copyDirectory(write.source, absolute);
+      } else {
+        await copySingleFile(
+          write.source,
+          absolute,
+          join(workspaceRoot, ...COMMANDS_REL.split('/')),
+          true,
+        );
+      }
+      // Recorded ONLY after the write succeeded: a manifest entry for a file
+      // that is not on disk is exactly the record corruption E21 forbids.
+      result.written[write.relPath] = managedEntry(
+        write.hash,
+        write.source,
+        write.kind,
+      );
+    } catch (error: unknown) {
+      result.writeFailed.push({
+        relPath: write.relPath,
+        reason: publishFailureReason(write.relPath, error),
+      });
+    }
+  }
+
+  /**
    * The two directories Claude Code reads that this target OWNS (E23).
    *
    * `.claude/agents` is absent, and that absence is the same decision made
    * everywhere else in this file: it is a SOURCE the user-layer mirror reads
    * FROM, so it holds files the user authored and must stay tracked.
-   * `{ws}/.mcp.json` is absent because it is a config file teams commit.
+   * `{ws}/.mcp.json` is absent because this target never writes it.
    */
   managedDirs(): readonly string[] {
     return [SKILLS_REL, COMMANDS_REL];
@@ -457,10 +550,15 @@ export class ClaudeTarget implements IHarnessTarget {
    * Ownership + drift decision for one entry.
    *
    * Returns `'foreign'` when the path exists and Ptah cannot prove it wrote it,
-   * `'unchanged'` when the on-disk hash already equals the desired hash, and a
-   * write descriptor otherwise.
+   * `'unchanged'` when the on-disk hash already equals the desired hash,
+   * `'kept'` when an owned copy no longer holds what Ptah wrote, and a write
+   * descriptor otherwise.
    *
-   * Two rules here are about NOT destroying the user's work:
+   * Three rules here are about NOT destroying the user's work:
+   *
+   * - **A hand-edited owned copy is kept** (D8). It is never written over, and
+   *   its manifest entry keeps the old hash, so every later pass reaches the
+   *   same answer until the user chooses to replace it.
    *
    * - **A symlink is unlinked only when it points into a declared source root.**
    *   A leftover `SkillJunctionService` junction resolves inside `~/.ptah/**`
@@ -484,9 +582,7 @@ export class ClaudeTarget implements IHarnessTarget {
     sourceRoots: readonly string[],
     hashOptions: ContentHashOptions,
   ): Promise<
-    | 'foreign'
-    | 'unchanged'
-    | { reason: 'create' | 'update'; overwritesLocalEdit: boolean }
+    'foreign' | 'unchanged' | 'kept' | { reason: 'create' | 'update' }
   > {
     throwIfPassAborted(hashOptions.signal);
     const absolute = toAbsolute(workspaceRoot, relPath);
@@ -497,11 +593,11 @@ export class ClaudeTarget implements IHarnessTarget {
       if (!migrations.some((m) => m.path === absolute)) {
         migrations.push({ kind: 'unlink-junction', path: absolute });
       }
-      return { reason: 'create', overwritesLocalEdit: false };
+      return { reason: 'create' };
     }
 
     if (stat === null) {
-      return { reason: 'create', overwritesLocalEdit: false };
+      return { reason: 'create' };
     }
 
     const actual = await hashOnDisk(absolute);
@@ -513,11 +609,9 @@ export class ClaudeTarget implements IHarnessTarget {
     }
 
     if (actual === desiredHash) return 'unchanged';
+    if (actual !== null && actual !== owned.hash) return 'kept';
 
-    return {
-      reason: 'update',
-      overwritesLocalEdit: actual !== null && actual !== owned.hash,
-    };
+    return { reason: 'update' };
   }
 
   /**
@@ -638,6 +732,8 @@ function lstatSyncOrNull(path: string): Stats | null {
   try {
     return lstatSync(path);
   } catch {
+    // degradation-audit: optional-capability - target stat is a presence probe,
+    // and null routes the path through the normal create-or-repair plan.
     return null;
   }
 }

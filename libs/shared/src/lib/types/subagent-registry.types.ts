@@ -6,6 +6,9 @@
  * uses these types to maintain in-memory state of all subagents.
  */
 
+import type { SubagentPromptCacheTtl } from './rpc/rpc-agents.types';
+import type { FlatStreamEventUnion } from './execution/stream-background';
+
 /**
  * Subagent lifecycle status
  *
@@ -50,6 +53,16 @@ export interface SubagentRecord {
    * Set when SubagentStart hook fires.
    */
   readonly startedAt: number;
+
+  /**
+   * Timestamp (Unix epoch ms) of the last activity the registry saw for this
+   * subagent: set on registration and on every registry update.
+   *
+   * Absent when no activity was observed in this process (a record replayed
+   * from history, or restored without a carried value); such a record is
+   * treated as having a cold prompt cache.
+   */
+  lastActivityAt?: number;
 
   /**
    * Timestamp (Unix epoch ms) when the subagent was interrupted.
@@ -132,6 +145,32 @@ export interface SubagentRecord {
    * route subagent:stop calls via Query.stopTask(taskId).
    */
   taskId?: string;
+
+  /**
+   * Set when the user dismissed this interrupted subagent's resume banner
+   * (chat:dismiss-resumable-subagents). A dismissed record is never returned to
+   * the webview again, but it is still described to the model once, on the
+   * next chat:continue, and then retired. Persisted with the durable resume
+   * snapshot so a restart does not show it again.
+   */
+  dismissed?: boolean;
+}
+
+/**
+ * Prompt-cache state of a subagent, derived from its last activity and the
+ * effective subagent prompt-cache TTL.
+ */
+export interface SubagentCacheInfo {
+  /** `'warm'` while the idle time is below the TTL; otherwise `'cold'`. */
+  readonly cacheState: 'warm' | 'cold';
+  /** TTL the SDK uses for subagent prompt caching. */
+  readonly effectiveTtl: SubagentPromptCacheTtl;
+  /**
+   * Milliseconds since the last recorded activity. `0` when the activity
+   * timestamp is in the future, and also when no activity was recorded (the
+   * state is then `'cold'` because the idle time is unknown).
+   */
+  readonly idleMs: number;
 }
 
 /**
@@ -155,8 +194,14 @@ export interface SubagentQueryParams {
  * Result of the subagent:query RPC method
  */
 export interface SubagentQueryResult {
-  /** Array of subagent records matching the query */
-  readonly subagents: SubagentRecord[];
+  /**
+   * Array of subagent records matching the query. Each record carries its
+   * prompt-cache state; `cacheInfo` is optional so a webview built before the
+   * field existed still parses the result.
+   */
+  readonly subagents: Array<
+    SubagentRecord & { readonly cacheInfo?: SubagentCacheInfo }
+  >;
 }
 
 /**
@@ -179,14 +224,6 @@ export interface SubagentStopParams {
   readonly sessionId: string;
   /** SDK task_id from SDKTaskStartedMessage */
   readonly taskId: string;
-}
-
-/**
- * Parameters for subagent:interrupt RPC method
- */
-export interface SubagentInterruptParams {
-  /** Session to interrupt */
-  readonly sessionId: string;
 }
 
 /**
@@ -220,43 +257,22 @@ export interface SubagentCommandResult {
   readonly ok: true;
 }
 
-/**
- * A single UI-friendly message from a subagent's historical transcript.
- *
- * Normalized down from the SDK's `SessionMessage` shape: text content blocks are
- * concatenated into `text`, tool noise is dropped, and only user/assistant turns
- * are surfaced. Consumed by the subagent transcript viewer.
- */
-export interface SubagentTranscriptMessage {
-  /** The turn author. System messages are filtered out during normalization. */
-  readonly role: 'user' | 'assistant';
-  /** Rendered text content (text blocks concatenated). */
-  readonly text: string;
-  /** ISO-8601 timestamp when available on the transcript line; omitted otherwise. */
-  readonly timestamp?: string;
-}
-
-/**
- * Parameters for the subagent:transcript RPC method.
- *
- * Reads a subagent's full historical transcript on demand via the SDK's
- * `getSubagentMessages(sessionId, agentId, { limit, offset })`.
- */
-export interface SubagentTranscriptParams {
-  /** Parent session UUID that owns the subagent. */
+/** Request a bounded page of structured SDK subagent history. */
+export interface SubagentHistoryPageParams {
   readonly sessionId: string;
-  /** SDK subagent id (the short-hex `agentId`). */
-  readonly agentId: string;
-  /** Maximum number of messages to return. */
-  readonly limit?: number;
-  /** Number of messages to skip from the start. */
-  readonly offset?: number;
+  readonly toolCallId: string;
+  readonly agentId?: string;
+  readonly cursor?: string;
+  readonly maxBytes?: number;
 }
 
-/**
- * Result of the subagent:transcript RPC method.
- */
-export interface SubagentTranscriptResult {
-  /** Normalized transcript messages in chronological order. */
-  readonly messages: SubagentTranscriptMessage[];
+/** Structured history page returned by `subagent:history-page`. */
+export interface SubagentHistoryPageResult {
+  readonly status: 'ok' | 'not-found' | 'unresolved';
+  readonly agentId: string | null;
+  readonly events: FlatStreamEventUnion[];
+  readonly nextCursor: string | null;
+  readonly done: boolean;
+  readonly truncated: boolean;
+  readonly clippedEvents: number;
 }

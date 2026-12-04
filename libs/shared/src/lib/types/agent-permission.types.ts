@@ -7,14 +7,16 @@
  *
  * Permission Flow:
  *   CopilotSdkAdapter (onPreToolUse hook)
- *     -> CopilotPermissionBridge (emits event)
+ *     -> the agent permission handler (emits event)
  *     -> RPC Layer (broadcasts to webview)
  *     -> AgentMonitorStore (renders dialog)
  *     -> User clicks Allow/Deny
  *     -> RPC Layer (routes back to extension)
- *     -> CopilotPermissionBridge (resolves Promise)
+ *     -> the agent permission handler (resolves Promise)
  *     -> SDK hook returns decision
  */
+
+import type { PermissionResponse } from './permission.types';
 
 /**
  * Permission request from a CLI agent (Copilot SDK onPreToolUse hook).
@@ -29,6 +31,12 @@ export interface AgentPermissionRequest {
 
   /** Agent that is requesting permission (branded AgentId as string) */
   readonly agentId: string;
+
+  /** Parent captured from the live lane at dispatch. Older SDK lane payloads may omit it. */
+  readonly parentSessionId?: string;
+
+  /** Lane process start timestamp; distinguishes a resumed lane from a stale card. */
+  readonly laneGeneration?: string;
 
   /** Permission kind from SDK: "shell", "write", "mcp", "read", "url" */
   readonly kind: string;
@@ -64,4 +72,28 @@ export interface AgentPermissionDecision {
 
   /** Optional reason for the decision (e.g., "User denied", "Timed out") */
   readonly reason?: string;
+}
+
+/**
+ * A lane user's answer to a permission card, sent as the params of
+ * `agent:permissionResponse`.
+ *
+ * A superset of `AgentPermissionDecision`: it carries every decision the main
+ * chat permission card offers (`PermissionResponse['decision']`) and the
+ * optional edited tool input. The RPC handler validates it with a strict
+ * schema and narrows it to `AgentPermissionDecision` before it reaches the
+ * Copilot bridge, which keeps its `allow | deny` contract.
+ */
+export interface LanePermissionResponse {
+  /** Must match requestId from the corresponding permission request */
+  readonly requestId: string;
+
+  /** allow (once), deny, always_allow (create rule) or deny_with_message */
+  readonly decision: PermissionResponse['decision'];
+
+  /** Optional reason; the message text for `deny_with_message` */
+  readonly reason?: string;
+
+  /** Tool input the user edited before approval */
+  readonly modifiedInput?: PermissionResponse['modifiedInput'];
 }

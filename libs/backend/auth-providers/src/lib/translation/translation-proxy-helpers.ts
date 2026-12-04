@@ -9,6 +9,35 @@
  */
 
 import * as http from 'http';
+import { z } from 'zod';
+import type { Logger } from '@ptah-extension/vscode-core';
+
+const responsesUsageSchema = z.object({
+  input_tokens: z.number().nonnegative().optional(),
+  output_tokens: z.number().nonnegative().optional(),
+  input_tokens_details: z.object({
+    cached_tokens: z.number().nonnegative().optional(),
+  }).nullish(),
+}).nullish();
+
+/** Responses input includes cache hits; Anthropic input excludes them.
+ * Output already includes reasoning tokens, so never add reasoning details.
+ */
+export function translateResponsesUsage(value: unknown): {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+} {
+  const usage = responsesUsageSchema.parse(value);
+  const input = usage?.input_tokens ?? 0;
+  const cached = usage?.input_tokens_details?.cached_tokens;
+  const cacheRead = Math.min(input, cached ?? 0);
+  return {
+    input_tokens: input - cacheRead,
+    output_tokens: usage?.output_tokens ?? 0,
+    ...(cached !== undefined ? { cache_read_input_tokens: cacheRead } : {}),
+  };
+}
 
 /** Maximum request body size (50 MB) */
 export const MAX_BODY_SIZE = 50 * 1024 * 1024;
@@ -93,11 +122,21 @@ export function buildUpstreamUrl(baseEndpoint: string, path: string): URL {
 
 /**
  * Safely parse JSON, returning the parsed value or an empty object on failure.
+ * When a logger is passed, a parse failure is logged at warn (error name only,
+ * never the input text).
  */
-export function safeJsonParse(str: string): Record<string, unknown> {
+export function safeJsonParse(
+  str: string,
+  logger?: Pick<Logger, 'warn'>,
+): Record<string, unknown> {
   try {
     return JSON.parse(str);
-  } catch {
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged at warn when a logger is passed
+    // (the translation proxy passes one); the caller gets an empty object.
+    logger?.warn('[TranslationProxy] Could not parse tool-call arguments JSON', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
     return {};
   }
 }

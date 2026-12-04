@@ -36,6 +36,20 @@ describe('SdkRuntimeStateService', () => {
     expect(svc.getCliJsPath()).toBeNull();
   });
 
+  it('keeps the CLI version paired with its path', () => {
+    const svc = make();
+    expect(svc.getCliVersion()).toBeUndefined();
+    svc.setCliJsPath('/a/cli.js', '2.1.333');
+    expect(svc.getCliVersion()).toBe('2.1.333');
+    svc.setCliJsPath('/b/cli.js');
+    expect(svc.getCliVersion()).toBeUndefined();
+    svc.setCliJsPath(null, '2.1.333');
+    expect(svc.getCliVersion()).toBeUndefined();
+    svc.setCliJsPath('/a/cli.js', '2.1.333');
+    svc.reset();
+    expect(svc.getCliVersion()).toBeUndefined();
+  });
+
   it('returns initializing health before any set call', () => {
     const svc = make();
     expect(svc.getHealth().status).toBe('initializing');

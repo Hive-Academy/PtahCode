@@ -8,16 +8,33 @@ async function openWebSearchSection(ui: UiDriver): Promise<void> {
 }
 
 test.describe('Settings', () => {
+  /**
+   * The default (first) settings tab is now the consolidated Providers page:
+   * tab id `claude-auth` is retained, but it renders `ptah-providers-settings`
+   * (`settings.component.html:73-112`) instead of the old authentication
+   * editor that carried `settings-section-auth`. Coverage moved, not dropped:
+   * the old assertion proved the default tab actually mounted content; the
+   * new ones prove the same against the new page by asserting its Background
+   * connections section header (`providers-connections-heading`), not just the
+   * shell. The Background models header (`assignments-heading`) is asserted on
+   * the same Providers tab after opening the roles details.
+   */
   test('settings renders', async ({ ui }) => {
     await ui.goto('settings');
 
     const page = ui.page;
 
     await expect(page.locator('ptah-settings')).toBeVisible();
-    await expect(
-      page.locator('[data-testid="settings-section-auth"]'),
-    ).toBeVisible();
+    await expect(page.locator('ptah-providers-settings')).toBeVisible();
+    await expect(page.locator('#providers-connections-heading')).toBeVisible();
     await expect(page.locator('[data-testid="settings-back"]')).toBeVisible();
+
+    // `assignments-heading` sits on the Providers tab inside the Background
+    // Background model roles are always visible on Providers.
+    await expect(page.locator('[data-testid="consumer-table"]')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="assignments-heading"]'),
+    ).toBeVisible();
   });
 
   test('toggle persists (round-trip)', async ({ ui }) => {

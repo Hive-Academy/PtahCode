@@ -12,17 +12,29 @@
 import {
   Component,
   ChangeDetectionStrategy,
+  computed,
   inject,
   input,
 } from '@angular/core';
+import { Router } from '@angular/router';
 import { LucideAngularModule, FolderOpen, FolderPlus, X } from 'lucide-angular';
-import { ElectronLayoutService } from '@ptah-extension/core';
+import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
 import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
+import { McpServersCardComponent } from '../molecules/mcp-servers-card.component';
 
 @Component({
   selector: 'ptah-workspace-sidebar',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    LucideAngularModule,
+    McpServersCardComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
@@ -35,12 +47,16 @@ import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
     }
   `,
   template: `
+    <!-- surface-1 panel. The single edge is border-r; the sessions
+         sidebar does not add a matching border-l. Header, list and footer
+         share a 12px inset (px-3) so the label, row tiles and Add Folder
+         box start on one edge. Row type stays text-[13px]. -->
     <div
-      class="flex flex-col h-full bg-base-200 border-r border-base-content/10"
+      class="flex flex-col h-full bg-surface-1 border-r border-surface-border"
       [style.width.px]="width()"
     >
       <!-- Workspace label -->
-      <div class="px-3 pt-2.5 pb-1">
+      <div class="px-3 pt-3 pb-2">
         <span
           class="text-[10px] font-semibold uppercase tracking-wider text-base-content-muted"
         >
@@ -49,26 +65,32 @@ import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
       </div>
 
       <!-- Folder list -->
-      <div class="flex-1 overflow-y-auto px-2">
+      <div
+        class="overflow-y-auto px-3 py-3"
+        style="flex: 0 1 auto"
+        data-glass-surface="plate"
+      >
         @for (
           folder of layout.workspaceFolders();
           track folder.path;
           let i = $index
         ) {
           <div
-            class="sidebar-item group relative flex items-center gap-2 px-2 py-2 rounded-md cursor-pointer transition-colors duration-150 mb-0.5 hover:bg-base-300"
-            [class.bg-base-300]="i === layout.activeWorkspaceIndex()"
+            class="sidebar-item group relative flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors duration-150 mb-0.5 hover:bg-surface-2"
+            [class.sidebar-item-active]="i === layout.activeWorkspaceIndex()"
             [class.text-primary]="i === layout.activeWorkspaceIndex()"
             (click)="layout.switchWorkspace(i)"
             [title]="folder.path"
           >
             <lucide-angular
               [img]="FolderOpenIcon"
-              class="w-4 h-4 flex-shrink-0"
+              class="w-3.5 h-3.5 flex-shrink-0"
               [class.text-primary]="i === layout.activeWorkspaceIndex()"
               [class.opacity-50]="i !== layout.activeWorkspaceIndex()"
             />
-            <span class="text-sm truncate flex-1">{{ folder.name }}</span>
+            <span class="text-[13px] font-medium truncate flex-1">{{
+              folder.name
+            }}</span>
             @if (liveness.liveWorkspaces().has(folder.path)) {
               <span
                 class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse flex-shrink-0"
@@ -78,10 +100,14 @@ import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
             }
             <!-- Remove button (hover reveal) -->
             <button
-              class="remove-btn opacity-0 btn btn-ghost btn-xs btn-square p-0 min-h-0 w-5 h-5 text-base-content-muted hover:text-error transition-opacity duration-200"
+              ptahIconButton
+              label="Remove workspace"
+              variant="ghost"
+              size="xs"
+              density="compact"
+              tone="muted-danger"
+              class="remove-btn opacity-0 transition-opacity duration-200"
               (click)="onRemoveFolder($event, i)"
-              title="Remove workspace"
-              aria-label="Remove workspace"
             >
               <lucide-angular [img]="XIcon" class="w-3 h-3" />
             </button>
@@ -103,9 +129,14 @@ import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
       </div>
 
       <!-- Add folder button -->
-      <div class="p-2 border-t border-base-content/10">
+      <div class="mt-auto px-3 py-3 border-t border-surface-border">
         <button
-          class="btn btn-ghost btn-sm w-full gap-2 text-base-content-muted hover:text-base-content justify-start"
+          ptahButton
+          variant="ghost"
+          size="sm"
+          density="compact"
+          align="start"
+          class="w-full gap-2 text-base-content-muted hover:text-base-content"
           (click)="layout.addFolder()"
           aria-label="Add workspace folder"
         >
@@ -113,12 +144,39 @@ import { SessionLivenessRegistry } from '@ptah-extension/chat-state';
           <span class="text-xs">Add Folder</span>
         </button>
       </div>
+      <div class="px-3 pb-3">
+        <ptah-mcp-servers-card />
+      </div>
+      @if (isDevInstance()) {
+        <!-- Dev instance only (electron:serve): link to the design-system gallery. -->
+        <div class="px-3 pb-3">
+          <button
+            ptahButton
+            variant="ghost"
+            size="sm"
+            density="compact"
+            align="start"
+            class="w-full"
+            data-testid="workspace-sidebar-ui-gallery-link"
+            (click)="openUiGallery()"
+          >
+            <span class="text-xs">UI gallery</span>
+          </button>
+        </div>
+      }
     </div>
   `,
 })
 export class WorkspaceSidebarComponent {
   protected readonly layout = inject(ElectronLayoutService);
   protected readonly liveness = inject(SessionLivenessRegistry);
+  private readonly vscode = inject(VSCodeService);
+  private readonly router = inject(Router);
+
+  /** True only in the unpackaged Electron dev instance. Hidden by default. */
+  protected readonly isDevInstance = computed(
+    () => this.vscode.config().isDevInstance === true,
+  );
 
   /** Sidebar width in pixels (controlled by parent via resize handle) */
   readonly width = input<number>(220);
@@ -126,8 +184,12 @@ export class WorkspaceSidebarComponent {
   readonly FolderPlusIcon = FolderPlus;
   readonly XIcon = X;
 
+  openUiGallery(): void {
+    void this.router.navigateByUrl('/ui-gallery');
+  }
+
   onRemoveFolder(event: Event, index: number): void {
     event.stopPropagation();
-    this.layout.removeFolder(index);
+    void this.layout.removeFolder(index);
   }
 }

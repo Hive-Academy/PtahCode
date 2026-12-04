@@ -23,11 +23,18 @@
  *
  */
 
-import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type {
+  AgentCompletedEvent,
+  BackgroundAgentStartedEvent,
+  FlatStreamEventUnion,
+} from '@ptah-extension/shared';
 import {
   calculateMessageCost,
   isAgentDispatchTool,
+  laneEnvelopePeerLabel,
+  parseLaneEnvelope,
 } from '@ptah-extension/shared';
+import { formatLocalCommandOutput } from '@ptah-extension/shared/mcp-apps-contracts';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import { inject, injectable } from 'tsyringe';
 import { SDK_TOKENS } from '../../di/tokens';
@@ -42,7 +49,110 @@ import type {
   ContentBlock,
   SessionHistoryMessage,
 } from './history.types';
-import { isInterruptSentinelText } from '../../types/sdk-types/claude-sdk.types';
+import {
+  isInterruptSentinelText,
+  isSyntheticNoResponsePlaceholder,
+  SDK_SYNTHETIC_MODEL,
+} from '../../types/sdk-types/claude-sdk.types';
+import {
+  isHiddenTranscriptRecord,
+  isSkillOrMetaContent,
+  isSkillOrMetaText,
+} from '../../message-transform/message-transform-helpers';
+import {
+  buildHistoricalBackgroundStartedEvent,
+  buildHistoricalBackgroundTerminalEvent,
+  isFinalBackgroundToolResult,
+  readReplayBackgroundSpawn,
+} from './replay-background-events';
+
+export interface HistoryReplayCollector {
+  blockOwners: Map<FlatStreamEventUnion, string>;
+  syntheticToolResults: Set<FlatStreamEventUnion>;
+}
+
+interface TaskNotification {
+  taskId: string;
+  toolUseId?: string;
+  status: AgentCompletedEvent['status'];
+  summary: string;
+  outputFile: string;
+}
+
+/** Extract only the small, known fields of an untrusted CLI notification. */
+function parseTaskNotification(text: string): TaskNotification | null {
+  const root = '<task-notification>';
+  const endRoot = '</task-notification>';
+  const head = text.slice(0, 65_536).trimStart();
+  if (!head.startsWith(root)) return null;
+  const bodyStart = root.length;
+  const bodyEnd = head.indexOf(endRoot, bodyStart);
+  const body = head.slice(bodyStart, bodyEnd < 0 ? undefined : bodyEnd);
+  const field = (
+    tag: string,
+    limit: number,
+    allowTruncated = false,
+  ): string | null => {
+    const startTag = `<${tag}>`;
+    const endTag = `</${tag}>`;
+    const start = body.indexOf(startTag);
+    if (start < 0) return null;
+    const valueStart = start + startTag.length;
+    const end = body.indexOf(endTag, valueStart);
+    if (
+      (end < 0 && !allowTruncated) ||
+      (!allowTruncated && end - valueStart > limit)
+    )
+      return null;
+    return body
+      .slice(
+        valueStart,
+        Math.min(end < 0 ? body.length : end, valueStart + limit),
+      )
+      .trim();
+  };
+  const taskId = field('task-id', 128);
+  const toolUseId = field('tool-use-id', 128);
+  const statusText = field('status', 32);
+  if (!taskId || !/^[A-Za-z0-9_-]+$/.test(taskId)) return null;
+  if (toolUseId !== null && !/^[A-Za-z0-9_-]+$/.test(toolUseId)) return null;
+  const status =
+    statusText === 'completed'
+      ? 'completed'
+      : statusText === 'failed' || statusText === 'error'
+        ? 'failed'
+        : statusText === 'killed' || statusText === 'stopped'
+          ? 'stopped'
+          : null;
+  if (!status) return null;
+  return {
+    taskId,
+    toolUseId: toolUseId || undefined,
+    status,
+    summary: field('summary', 240, true) ?? '',
+    outputFile: field('output-file', 2048, true) ?? '',
+  };
+}
+
+/** True when assistant content is only interrupt-sentinel text blocks. */
+function isInterruptSentinelOnlyContent(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((block: unknown) => {
+      if (typeof block !== 'object' || block === null) return false;
+      const { type, text } = block as {
+        readonly type?: unknown;
+        readonly text?: unknown;
+      };
+      return (
+        type === 'text' &&
+        typeof text === 'string' &&
+        isInterruptSentinelText(text)
+      );
+    })
+  );
+}
 
 /**
  * Service for replaying session history as stream events.
@@ -62,6 +172,34 @@ export class SessionReplayService {
     private readonly modelResolver: IModelResolver,
   ) {}
 
+  private localCommandText(msg: SessionHistoryMessage): string | undefined {
+    const content: unknown =
+      msg.type === 'system' && msg.subtype === 'local_command'
+        ? (msg as { readonly content?: unknown }).content
+        : msg.type === 'user'
+          ? msg.message?.content
+          : undefined;
+    return typeof content === 'string' ? content : undefined;
+  }
+
+  private isToolSourced(msg: SessionHistoryMessage): boolean {
+    return 'sourceToolUseID' in msg && msg.sourceToolUseID !== undefined;
+  }
+
+  private localCommandName(
+    msg: SessionHistoryMessage | undefined,
+  ): 'usage' | 'context' | undefined {
+    if (!msg || isHiddenTranscriptRecord(msg) || this.isToolSourced(msg))
+      return undefined;
+    const text = this.localCommandText(msg);
+    if (!text || text.includes('<local-command-stdout>')) return undefined;
+    const command =
+      /(?:^|\n)\s*<command-name>\/(usage|context)<\/command-name>/.exec(
+        text,
+      )?.[1];
+    return command === 'usage' || command === 'context' ? command : undefined;
+  }
+
   /**
    * Main replay function - converts JSONL messages to FlatStreamEventUnion events.
    *
@@ -80,8 +218,13 @@ export class SessionReplayService {
     sessionId: string,
     mainMessages: SessionHistoryMessage[],
     agentSessions: AgentSessionData[],
+    collector?: HistoryReplayCollector,
   ): FlatStreamEventUnion[] {
     const events: FlatStreamEventUnion[] = [];
+    const recordBlock = (messageId: string | undefined): void => {
+      if (messageId)
+        collector?.blockOwners.set(events[events.length - 1], messageId);
+    };
     let eventIndex = 0;
     let startIndex = 0;
     for (let i = mainMessages.length - 1; i >= 0; i--) {
@@ -106,28 +249,120 @@ export class SessionReplayService {
       taskToolUses,
       agentDataMap,
     );
+    const emittedAgentStarts = new Map<string, { agentId?: string }>();
+    // Background Task spawns of this replay, keyed by the Task tool_use id —
+    // the correlation a later notification needs to settle the tray chip.
+    const backgroundSpawns = new Map<string, BackgroundAgentStartedEvent>();
+    const completedBackgroundToolIds = new Set<string>();
+    const completedTaskIds = new Set<string>();
     const allToolResults =
       this.correlationService.extractAllToolResults(effectiveMessages);
     let currentMessageId: string | null = null;
-    let currentMessageTimestamp: number = Date.now();
+    let currentMessageTimestamp = 0;
+    const recordTimestamps = effectiveMessages.map((msg) =>
+      Date.parse(msg.timestamp ?? ''),
+    );
+    let precedingTimestamp = recordTimestamps.find(Number.isFinite);
+    let latestEmittedTimestamp = -Infinity;
+    let checkedEventCount = 0;
     let blockIndex = 0;
     let messageSequence = 0;
     let currentMessageUsage: MessageUsageData | undefined;
 
-    for (const msg of effectiveMessages) {
+    for (const [msgIndex, msg] of effectiveMessages.entries()) {
+      const recordTimestamp = recordTimestamps[msgIndex];
+      if (Number.isFinite(recordTimestamp))
+        precedingTimestamp = recordTimestamp;
+
+      const stdout = this.localCommandText(msg)?.match(
+        /^\s*<local-command-stdout>([\s\S]*)<\/local-command-stdout>\s*$/,
+      )?.[1];
+      if (stdout !== undefined) {
+        if (
+          isHiddenTranscriptRecord(msg) ||
+          this.isToolSourced(msg) ||
+          isSkillOrMetaText(stdout.trimStart())
+        )
+          continue;
+        const command = this.localCommandName(effectiveMessages[msgIndex - 1]);
+        if (!command) continue;
+        const commandCard = formatLocalCommandOutput(stdout, command);
+        if (commandCard === stdout) continue;
+        if (currentMessageId) {
+          events.push(
+            this.eventFactory.createMessageComplete(
+              sessionId,
+              currentMessageId,
+              eventIndex++,
+              currentMessageTimestamp + messageSequence * 0.001,
+              currentMessageUsage,
+            ),
+          );
+          currentMessageId = null;
+          blockIndex = 0;
+          messageSequence = 0;
+          currentMessageUsage = undefined;
+        }
+        const cardMessageId = `cmd_${msg.uuid ?? this.eventFactory.generateId()}`;
+        let cardTimestamp = recordTimestamp;
+        if (!Number.isFinite(cardTimestamp)) {
+          // The preceding record's events can extend past its record timestamp.
+          for (; checkedEventCount < events.length; checkedEventCount++) {
+            const timestamp = events[checkedEventCount].timestamp;
+            if (Number.isFinite(timestamp)) {
+              latestEmittedTimestamp = Math.max(
+                latestEmittedTimestamp,
+                timestamp,
+              );
+            }
+          }
+          const afterEvents = latestEmittedTimestamp + 0.001;
+          cardTimestamp = Math.max(
+            precedingTimestamp ?? afterEvents,
+            afterEvents,
+          );
+          if (!Number.isFinite(cardTimestamp)) cardTimestamp = 0;
+        }
+        events.push(
+          this.eventFactory.createMessageStart(
+            sessionId,
+            cardMessageId,
+            'assistant',
+            eventIndex++,
+            cardTimestamp,
+          ),
+          this.eventFactory.createTextDelta(
+            sessionId,
+            cardMessageId,
+            commandCard,
+            0,
+            eventIndex++,
+            cardTimestamp + 0.001,
+          ),
+          this.eventFactory.createMessageComplete(
+            sessionId,
+            cardMessageId,
+            eventIndex++,
+            cardTimestamp + 0.002,
+          ),
+        );
+        continue;
+      }
       if (!msg.type || !['user', 'assistant'].includes(msg.type)) {
         continue;
       }
 
       if (msg.type === 'user' && msg.message?.content) {
-        if (msg.isMeta === true) continue;
+        if (isHiddenTranscriptRecord(msg)) continue;
+        if (this.isToolSourced(msg)) continue;
+        const contentRaw = msg.message.content;
         if (
-          (msg as unknown as Record<string, unknown>)['sourceToolUseID'] !==
-          undefined
+          isSkillOrMetaContent(
+            msg as unknown as Parameters<typeof isSkillOrMetaContent>[0],
+          )
         ) {
           continue;
         }
-        const contentRaw = msg.message.content;
         if (
           Array.isArray(contentRaw) &&
           contentRaw.length > 0 &&
@@ -136,7 +371,74 @@ export class SessionReplayService {
           continue;
         }
         const rawText = this.eventFactory.extractTextContent(contentRaw);
-        if (rawText && rawText.trimStart().startsWith('<task-notification>')) {
+        if (
+          rawText &&
+          rawText.slice(0, 1024).trimStart().startsWith('<task-notification>')
+        ) {
+          // A typed user message may contain an XML-looking example.
+          if (msg.origin?.kind === 'human' || msg.turnOrigin === 'human')
+            continue;
+          const notification = parseTaskNotification(rawText);
+          if (notification) {
+            const correlatedToolUseId = notification.toolUseId
+              ? undefined
+              : [...taskToAgentMap].find(
+                  ([, agentFileId]) =>
+                    agentFileId === `agent-${notification.taskId}` ||
+                    agentFileId === notification.taskId,
+                )?.[0];
+            const toolUseId = notification.toolUseId ?? correlatedToolUseId;
+            const started = toolUseId
+              ? emittedAgentStarts.get(toolUseId)
+              : undefined;
+            if (
+              toolUseId &&
+              started &&
+              !completedTaskIds.has(notification.taskId)
+            ) {
+              completedTaskIds.add(notification.taskId);
+              const notificationTimestamp = precedingTimestamp ?? 0;
+              const event: AgentCompletedEvent = {
+                id: `history-task-${msg.uuid ?? `${notification.taskId}-${eventIndex}`}`,
+                eventType: 'agent_completed',
+                timestamp: notificationTimestamp,
+                sessionId,
+                source: 'history',
+                messageId: `task_${notification.taskId}`,
+                parentToolUseId: toolUseId,
+                taskId: notification.taskId,
+                status: notification.status,
+                summary: notification.summary,
+                outputFile: notification.outputFile,
+                agentId: started.agentId,
+              };
+              events.push(event);
+              eventIndex++;
+              // A background Task's chip was announced by the replayed
+              // `background_agent_started`; the same correlated notification
+              // also settles it with a background terminal event. A final
+              // Task result may have settled it earlier; a launch placeholder
+              // alone never does.
+              const backgroundStarted = backgroundSpawns.get(toolUseId);
+              if (
+                backgroundStarted &&
+                !completedBackgroundToolIds.has(toolUseId)
+              ) {
+                completedBackgroundToolIds.add(toolUseId);
+                events.push(
+                  buildHistoricalBackgroundTerminalEvent({
+                    sessionId,
+                    messageId: `task_${notification.taskId}`,
+                    timestamp: notificationTimestamp + 0.001,
+                    started: backgroundStarted,
+                    status: notification.status,
+                    summary: notification.summary,
+                  }),
+                );
+                eventIndex++;
+              }
+            }
+          }
           continue;
         }
         if (isInterruptSentinelText(rawText)) {
@@ -161,15 +463,27 @@ export class SessionReplayService {
         const content = this.eventFactory.extractTextContent(
           msg.message.content,
         );
-        const timestamp = msg.timestamp
-          ? new Date(msg.timestamp).getTime()
-          : Date.now();
+        const timestamp = precedingTimestamp ?? 0;
         let userSeq = 0;
         const imageCount = Array.isArray(msg.message.content)
           ? (msg.message.content as ContentBlock[]).filter(
               (b) => b.type === 'image',
             ).length
           : 0;
+        // The CLI does not write a peer `origin` to the transcript, so a peer
+        // turn (lane report, lane completion) is recognised by its envelope.
+        // Only a root record can be a peer turn into this session, and a
+        // record the CLI marks as typed by the human never is, even when its
+        // text is an envelope.
+        const typedByHuman =
+          msg.origin?.kind === 'human' || msg.turnOrigin === 'human';
+        const envelope =
+          content &&
+          !typedByHuman &&
+          !msg.isSidechain &&
+          !msg.parent_tool_use_id
+            ? parseLaneEnvelope(content)
+            : null;
 
         events.push(
           this.eventFactory.createMessageStart(
@@ -179,6 +493,7 @@ export class SessionReplayService {
             eventIndex++,
             timestamp + userSeq++ * 0.001,
             imageCount > 0 ? imageCount : undefined,
+            envelope ? { label: laneEnvelopePeerLabel(envelope) } : undefined,
           ),
         );
         if (content) {
@@ -202,9 +517,16 @@ export class SessionReplayService {
           ),
         );
       } else if (msg.type === 'assistant' && msg.message?.content) {
-        const msgTimestamp = msg.timestamp
-          ? new Date(msg.timestamp).getTime()
-          : Date.now();
+        // Entries the SDK wrote itself, not the model: the resume placeholder
+        // and an interrupt-sentinel-only entry. Skipped before the message
+        // start so neither opens an empty assistant bubble.
+        if (
+          isSyntheticNoResponsePlaceholder(msg.message) ||
+          isInterruptSentinelOnlyContent(msg.message.content)
+        ) {
+          continue;
+        }
+        const msgTimestamp = precedingTimestamp ?? 0;
         if (!currentMessageId) {
           currentMessageId = msg.uuid || this.eventFactory.generateId();
           currentMessageTimestamp = msgTimestamp;
@@ -231,17 +553,16 @@ export class SessionReplayService {
           const tokenUsage = extractTokenUsage(msgUsage);
           if (tokenUsage) {
             const priced = this.modelResolver.resolveForCost(msgModel);
-            const cost =
-              calculateMessageCost(
-                priced.modelId,
-                {
-                  input: tokenUsage.input,
-                  output: tokenUsage.output,
-                  cacheHit: tokenUsage.cacheRead,
-                  cacheCreation: tokenUsage.cacheCreation,
-                },
-                priced.pricing,
-              ) ?? 0;
+            const cost = calculateMessageCost(
+              priced.modelId,
+              {
+                input: tokenUsage.input,
+                output: tokenUsage.output,
+                cacheHit: tokenUsage.cacheRead,
+                cacheCreation: tokenUsage.cacheCreation,
+              },
+              priced.pricing,
+            );
             if (!currentMessageUsage) {
               currentMessageUsage = {
                 tokenUsage: {
@@ -260,7 +581,13 @@ export class SessionReplayService {
                   (currentMessageUsage.tokenUsage?.output ?? 0) +
                   tokenUsage.output,
               };
-              currentMessageUsage.cost = (currentMessageUsage.cost ?? 0) + cost;
+              const currentCost = currentMessageUsage.cost;
+              currentMessageUsage.cost =
+                currentCost === null ||
+                currentCost === undefined ||
+                cost === null
+                  ? null
+                  : currentCost + cost;
             }
           }
         }
@@ -275,12 +602,17 @@ export class SessionReplayService {
                 this.eventFactory.createTextDelta(
                   sessionId,
                   currentMessageId,
-                  block.text,
+                  // Claude Code persists local command stdout (/usage,
+                  // /context) as synthetic assistant text; match live.
+                  msgModel === SDK_SYNTHETIC_MODEL
+                    ? formatLocalCommandOutput(block.text)
+                    : block.text,
                   blockIndex++,
                   eventIndex++,
                   currentMessageTimestamp + messageSequence++ * 0.001,
                 ),
               );
+              recordBlock(msg.message.id);
             } else if (block.type === 'thinking' && block.thinking) {
               events.push(
                 this.eventFactory.createThinkingDelta(
@@ -292,6 +624,7 @@ export class SessionReplayService {
                   currentMessageTimestamp + messageSequence++ * 0.001,
                 ),
               );
+              recordBlock(msg.message.id);
             } else if (block.type === 'tool_use') {
               const toolResult = block.id
                 ? allToolResults.get(block.id)
@@ -311,12 +644,17 @@ export class SessionReplayService {
                     currentMessageTimestamp + messageSequence++ * 0.001,
                   ),
                 );
+                recordBlock(msg.message.id);
                 const correlatedAgentFileId = block.id
                   ? taskToAgentMap.get(block.id) || null
                   : null;
                 const agentId = correlatedAgentFileId
                   ? correlatedAgentFileId.replace(/^agent-/, '')
                   : null;
+
+                emittedAgentStarts.set(toolCallId, {
+                  agentId: agentId ?? undefined,
+                });
 
                 events.push(
                   this.eventFactory.createAgentStart(
@@ -330,6 +668,31 @@ export class SessionReplayService {
                     agentId ?? undefined, // Real agentId from correlated agent file
                   ),
                 );
+                // A `run_in_background: true` Task replays a historical
+                // `background_agent_started` BEFORE the placeholder
+                // tool_result, mirroring the live stream order the frontend
+                // accumulator relies on (the tool_result branch checks
+                // `isBackgroundAgent` against the chip this event creates).
+                // Foreground tasks emit nothing here.
+                const backgroundSpawn = readReplayBackgroundSpawn(
+                  toolCallId,
+                  block.input,
+                  toolResult?.content,
+                );
+                const backgroundStarted = backgroundSpawn
+                  ? buildHistoricalBackgroundStartedEvent({
+                      sessionId,
+                      messageId: currentMessageId,
+                      timestamp:
+                        currentMessageTimestamp + messageSequence++ * 0.001,
+                      spawn: backgroundSpawn,
+                    })
+                  : null;
+                if (backgroundStarted) {
+                  backgroundSpawns.set(toolCallId, backgroundStarted);
+                  events.push(backgroundStarted);
+                  eventIndex++;
+                }
                 const agentData = correlatedAgentFileId
                   ? agentDataMap.get(correlatedAgentFileId)
                   : undefined;
@@ -340,6 +703,7 @@ export class SessionReplayService {
                     toolCallId,
                     agentData.executionMessages,
                     currentMessageTimestamp + messageSequence++ * 0.001,
+                    collector,
                   );
                   messageSequence += nestedEvents.length;
                   events.push(...nestedEvents);
@@ -356,6 +720,27 @@ export class SessionReplayService {
                       currentMessageTimestamp + messageSequence++ * 0.001,
                     ),
                   );
+                  if (
+                    backgroundStarted &&
+                    isFinalBackgroundToolResult(
+                      toolResult.content,
+                      backgroundStarted,
+                    )
+                  ) {
+                    completedBackgroundToolIds.add(toolCallId);
+                    events.push(
+                      buildHistoricalBackgroundTerminalEvent({
+                        sessionId,
+                        messageId: currentMessageId,
+                        timestamp:
+                          currentMessageTimestamp + messageSequence++ * 0.001,
+                        started: backgroundStarted,
+                        status: toolResult.isError ? 'failed' : 'completed',
+                        summary: toolResult.content,
+                      }),
+                    );
+                    eventIndex++;
+                  }
                 } else if (
                   agentData &&
                   agentData.executionMessages.length > 0
@@ -397,6 +782,9 @@ export class SessionReplayService {
                       currentMessageTimestamp + messageSequence++ * 0.001,
                     ),
                   );
+                  collector?.syntheticToolResults.add(
+                    events[events.length - 1],
+                  );
                 }
               } else {
                 events.push(
@@ -410,6 +798,7 @@ export class SessionReplayService {
                     currentMessageTimestamp + messageSequence++ * 0.001,
                   ),
                 );
+                recordBlock(msg.message.id);
 
                 if (toolResult) {
                   events.push(
@@ -445,6 +834,37 @@ export class SessionReplayService {
     return events;
   }
 
+  /** Resolve the SDK agent file associated with one parent Task tool use. */
+  correlateAgentId(
+    toolCallId: string,
+    mainMessages: SessionHistoryMessage[],
+    agentSessions: AgentSessionData[],
+  ): string | null {
+    const tasks = this.correlationService.extractTaskToolUses(mainMessages);
+    const agents = this.correlationService.buildAgentDataMap(agentSessions);
+    return (
+      this.correlationService
+        .correlateAgentsToTasks(tasks, agents)
+        .get(toolCallId) ?? null
+    );
+  }
+
+  replayAgentToStreamEvents(
+    sessionId: string,
+    toolCallId: string,
+    messages: SessionHistoryMessage[],
+  ): FlatStreamEventUnion[] {
+    // Preserve-mode fallbacks must remain stable between page requests.
+    return this.processAgentMessages(
+      sessionId,
+      toolCallId,
+      messages,
+      0,
+      undefined,
+      true,
+    );
+  }
+
   /**
    * Process agent session messages and convert to nested events.
    *
@@ -467,36 +887,69 @@ export class SessionReplayService {
     parentToolUseId: string,
     messages: SessionHistoryMessage[],
     parentTimestamp: number,
+    collector?: HistoryReplayCollector,
+    preserveJsonlIdentity = false,
   ): FlatStreamEventUnion[] {
     const events: FlatStreamEventUnion[] = [];
     let eventIndex = 0;
     let sequence = 0;
     const toolResults = this.correlationService.extractAllToolResults(messages);
+    let previousId: string | null = null;
+    let runningBlockIndex = 0;
 
-    for (const msg of messages) {
+    for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+      const msg = messages[messageIndex];
       if (msg.type !== 'assistant' || !msg.message?.content) continue;
 
       const content = msg.message.content;
       if (!Array.isArray(content)) continue;
-      const agentMessageId = `agent_msg_${parentToolUseId}_${eventIndex}_${Math.floor(
-        parentTimestamp,
-      )}`;
-      const messageTimestamp = parentTimestamp + sequence++ * 0.0001;
-      let blockIndex = 0;
-      events.push(
-        this.eventFactory.createAgentMessageStart(
-          sessionId,
-          agentMessageId,
-          eventIndex++,
-          messageTimestamp,
-          parentToolUseId,
-        ),
-      );
+      const jsonlTimestamp = msg.timestamp ? Date.parse(msg.timestamp) : NaN;
+      const eventTime = (): number =>
+        preserveJsonlIdentity && Number.isFinite(jsonlTimestamp)
+          ? jsonlTimestamp
+          : parentTimestamp + sequence++ * 0.0001;
+      const continued =
+        preserveJsonlIdentity &&
+        !!msg.message.id &&
+        msg.message.id === previousId;
+      const agentMessageId = preserveJsonlIdentity
+        ? (msg.message.id ??
+          `agent_msg_${parentToolUseId}_${messageIndex}_${msg.uuid ?? 'line'}`)
+        : `agent_msg_${parentToolUseId}_${eventIndex}_${Math.floor(parentTimestamp)}`;
+      let blockIndex = continued ? runningBlockIndex : 0;
+      if (!continued) {
+        events.push(
+          this.eventFactory.createAgentMessageStart(
+            sessionId,
+            agentMessageId,
+            eventIndex++,
+            eventTime(),
+            parentToolUseId,
+          ),
+        );
+      }
 
       for (const block of content as ContentBlock[]) {
-        const eventTimestamp = parentTimestamp + sequence++ * 0.0001;
+        const eventTimestamp = eventTime();
 
-        if (block.type === 'text' && block.text) {
+        if (block.type === 'thinking' && block.thinking) {
+          events.push(
+            this.eventFactory.createAgentThinkingDelta(
+              sessionId,
+              agentMessageId,
+              block.thinking,
+              blockIndex++,
+              eventIndex++,
+              eventTimestamp,
+              parentToolUseId,
+            ),
+          );
+          if (msg.message.id)
+            collector?.blockOwners.set(
+              events[events.length - 1],
+              msg.message.id,
+            );
+        } else if (block.type === 'text' && block.text) {
           events.push(
             this.eventFactory.createAgentTextDelta(
               sessionId,
@@ -508,9 +961,20 @@ export class SessionReplayService {
               parentToolUseId,
             ),
           );
+          if (msg.message.id) {
+            collector?.blockOwners.set(
+              events[events.length - 1],
+              msg.message.id,
+            );
+          }
         } else if (block.type === 'tool_use') {
+          if (preserveJsonlIdentity) blockIndex++;
           const toolResult = block.id ? toolResults.get(block.id) : undefined;
-          const toolCallId = block.id || this.eventFactory.generateId();
+          const toolCallId =
+            block.id ||
+            (preserveJsonlIdentity
+              ? `agent_tool_${parentToolUseId}_${messageIndex}_${eventIndex}`
+              : this.eventFactory.generateId());
 
           events.push(
             this.eventFactory.createAgentToolStart(
@@ -524,9 +988,15 @@ export class SessionReplayService {
               parentToolUseId,
             ),
           );
+          if (msg.message.id) {
+            collector?.blockOwners.set(
+              events[events.length - 1],
+              msg.message.id,
+            );
+          }
 
           if (toolResult) {
-            const resultTimestamp = parentTimestamp + sequence++ * 0.0001;
+            const resultTimestamp = eventTime();
             events.push(
               this.eventFactory.createAgentToolResult(
                 sessionId,
@@ -540,6 +1010,28 @@ export class SessionReplayService {
               ),
             );
           }
+        } else if (
+          preserveJsonlIdentity &&
+          block.type === 'tool_result' &&
+          block.tool_use_id
+        ) {
+          blockIndex++;
+          const output =
+            typeof block.content === 'string'
+              ? block.content
+              : JSON.stringify(block.content ?? '');
+          events.push(
+            this.eventFactory.createAgentToolResult(
+              sessionId,
+              agentMessageId,
+              block.tool_use_id,
+              output,
+              block.is_error ?? false,
+              eventIndex++,
+              eventTimestamp,
+              parentToolUseId,
+            ),
+          );
         }
       }
 
@@ -558,31 +1050,52 @@ export class SessionReplayService {
           agentMessageUsage = {
             tokenUsage: { input: tokenUsage.input, output: tokenUsage.output },
             model: agentMsgModel || undefined,
-            cost:
-              calculateMessageCost(
-                priced.modelId,
-                {
-                  input: tokenUsage.input,
-                  output: tokenUsage.output,
-                  cacheHit: tokenUsage.cacheRead,
-                  cacheCreation: tokenUsage.cacheCreation,
-                },
-                priced.pricing,
-              ) ?? 0,
+            cost: calculateMessageCost(
+              priced.modelId,
+              {
+                input: tokenUsage.input,
+                output: tokenUsage.output,
+                cacheHit: tokenUsage.cacheRead,
+                cacheCreation: tokenUsage.cacheCreation,
+              },
+              priced.pricing,
+            ),
           };
         }
       }
-      const completeTimestamp = parentTimestamp + sequence++ * 0.0001;
-      events.push(
-        this.eventFactory.createAgentMessageComplete(
-          sessionId,
-          agentMessageId,
-          eventIndex++,
-          completeTimestamp,
-          parentToolUseId,
-          agentMessageUsage, // Pass usage data for per-message stats
-        ),
-      );
+      runningBlockIndex = blockIndex;
+      previousId = msg.message.id ?? null;
+      let next: SessionHistoryMessage | undefined;
+      for (
+        let nextIndex = messageIndex + 1;
+        nextIndex < messages.length;
+        nextIndex++
+      ) {
+        const candidate = messages[nextIndex];
+        if (
+          candidate.type === 'assistant' &&
+          Array.isArray(candidate.message?.content)
+        ) {
+          next = candidate;
+          break;
+        }
+      }
+      const continues =
+        preserveJsonlIdentity &&
+        !!previousId &&
+        next?.message?.id === previousId;
+      if (!continues) {
+        events.push(
+          this.eventFactory.createAgentMessageComplete(
+            sessionId,
+            agentMessageId,
+            eventIndex++,
+            eventTime(),
+            parentToolUseId,
+            agentMessageUsage,
+          ),
+        );
+      }
     }
 
     return events;

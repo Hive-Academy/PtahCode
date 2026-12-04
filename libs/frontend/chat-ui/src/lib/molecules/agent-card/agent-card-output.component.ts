@@ -1,3 +1,4 @@
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 /**
  * Agent Card Output Component
  *
@@ -6,21 +7,53 @@
  */
 
 import {
+  signal,
+  inject,
   Component,
+  computed,
   input,
   effect,
+  untracked,
   ChangeDetectionStrategy,
+  DestroyRef,
   ElementRef,
   viewChild,
 } from '@angular/core';
 import { NgClass } from '@angular/common';
 import { MarkdownModule } from 'ngx-markdown';
+import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
 import type { RenderSegment, StderrSegment } from './agent-card.types';
+import { LaneResultCardComponent } from '../lane-result/lane-result-card.component';
+import { LaneResultPipe } from '../lane-result/lane-result.pipe';
+
+interface KeyedRenderSegment {
+  readonly key: string;
+  readonly segment: RenderSegment;
+}
+
+/** The last segment's text while it is still streaming. */
+interface TailText {
+  readonly index: number;
+  readonly content: string;
+}
+
+/**
+ * Minimum time between two markdown renders of the streaming tail segment.
+ * Only the last text segment changes while output streams; earlier segments
+ * are final and render once.
+ */
+const TAIL_MARKDOWN_THROTTLE_MS = 150;
 
 @Component({
   selector: 'ptah-agent-card-output',
   standalone: true,
-  imports: [MarkdownModule, NgClass],
+  imports: [
+    SurfaceMarkdownPipe,
+    MarkdownModule,
+    NgClass,
+    LaneResultPipe,
+    LaneResultCardComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // `.ptah-superpower-badge` and `.ptah-gold-border` are defined once globally
   // in apps/ptah-extension-webview/src/styles.css, keyed off the theme-aware
@@ -36,10 +69,15 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
   template: `
     <div
       #outputContainer
-      class="border-t border-base-content/5 h-full overflow-y-auto"
+      [class]="
+        embedded()
+          ? ''
+          : 'border-t border-base-content/5 h-full overflow-y-auto'
+      "
     >
       <div class="p-2 space-y-1.5">
-        @for (segment of segments(); track $index) {
+        @for (keyedSegment of keyedSegments(); track keyedSegment.key) {
+          @let segment = keyedSegment.segment;
           @switch (segment.type) {
             @case ('heading') {
               <div class="flex items-center gap-1.5 mt-2.5 mb-1 first:mt-0">
@@ -89,8 +127,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
                   >
                     <pre
                       class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                      >{{ segment.content }}</pre
-                    >
+                      >{{ segment.content }}</pre>
                   </div>
                 }
               </div>
@@ -131,8 +168,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
                   >
                     <pre
                       class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                      >{{ segment.content }}</pre
-                    >
+                      >{{ segment.content }}</pre>
                   </div>
                 }
               </div>
@@ -147,10 +183,10 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
                   >
                 </div>
                 @if (segment.content) {
-                  <div
-                    class="px-2 py-1 max-h-32 overflow-y-auto prose prose-xs prose-invert max-w-none agent-prose"
-                  >
-                    <markdown [data]="segment.content" />
+                  <div class="px-2 py-1 max-h-32 overflow-y-auto">
+                    <pre
+                      class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
+                      >{{ segment.content }}</pre>
                   </div>
                 }
               </div>
@@ -168,8 +204,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
                   <div class="px-2 py-1 max-h-32 overflow-y-auto">
                     <pre
                       class="text-[10px] font-mono text-error/80 whitespace-pre-wrap break-words m-0 leading-relaxed"
-                      >{{ segment.content }}</pre
-                    >
+                      >{{ segment.content }}</pre>
                   </div>
                 }
               </div>
@@ -178,8 +213,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
               <div class="bg-error/10 rounded px-2 py-1 border border-error/20">
                 <pre
                   class="text-[10px] font-mono text-error whitespace-pre-wrap break-words m-0 leading-relaxed"
-                  >{{ segment.content }}</pre
-                >
+                  >{{ segment.content }}</pre>
               </div>
             }
             @case ('info') {
@@ -188,8 +222,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
               >
                 <pre
                   class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                  >{{ segment.content }}</pre
-                >
+                  >{{ segment.content }}</pre>
               </div>
             }
             @case ('command') {
@@ -200,8 +233,7 @@ import type { RenderSegment, StderrSegment } from './agent-card.types';
                   <pre
                     class="text-[10px] font-mono text-neutral-content whitespace-pre-wrap break-words m-0 leading-relaxed"
                   >
-$ {{ segment.toolName }}</pre
-                  >
+$ {{ segment.toolName }}</pre>
                 </div>
                 @if (segment.content) {
                   <div
@@ -209,8 +241,7 @@ $ {{ segment.toolName }}</pre
                   >
                     <pre
                       class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                      >{{ segment.content }}</pre
-                    >
+                      >{{ segment.content }}</pre>
                   </div>
                 }
                 @if (segment.exitCode !== undefined && segment.exitCode !== 0) {
@@ -260,8 +291,7 @@ $ {{ segment.toolName }}</pre
                 >
                   <pre
                     class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                    >{{ segment.content }}</pre
-                  >
+                    >{{ segment.content }}</pre>
                 </div>
               </details>
             }
@@ -271,15 +301,30 @@ $ {{ segment.toolName }}</pre
               >
                 <pre
                   class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                  >{{ segment.content }}</pre
-                >
+                  >{{ segment.content }}</pre>
               </div>
             }
             @case ('text') {
               @if (segment.content.trim()) {
-                <div class="prose prose-xs prose-invert max-w-none agent-prose">
-                  <markdown [data]="segment.content" />
-                </div>
+                <!-- Trailing WROTE lines become a result card, parsed from
+                     the raw text; the markdown gets the rest. -->
+                @let source = markdownSource(segment, $index);
+                @let lane = source | laneResult;
+                @if (lane ? lane.body.trim() : true) {
+                  <div
+                    class="prose prose-xs prose-invert max-w-none agent-prose"
+                  >
+                    <markdown
+                      [data]="
+                        (lane ? lane.body : source)
+                          | surfaceMarkdown: surfaceActive()
+                      "
+                    />
+                  </div>
+                }
+                @if (lane) {
+                  <ptah-lane-result-card [result]="lane" />
+                }
               }
             }
           }
@@ -291,8 +336,7 @@ $ {{ segment.toolName }}</pre
             >
               <pre
                 class="text-[10px] font-mono text-error whitespace-pre-wrap break-words m-0 leading-relaxed"
-                >{{ seg.content }}</pre
-              >
+                >{{ seg.content }}</pre>
             </div>
           } @else {
             <div
@@ -300,8 +344,7 @@ $ {{ segment.toolName }}</pre
             >
               <pre
                 class="text-[10px] font-mono text-base-content-muted whitespace-pre-wrap break-words m-0 leading-relaxed"
-                >{{ seg.content }}</pre
-              >
+                >{{ seg.content }}</pre>
             </div>
           }
         }
@@ -310,8 +353,49 @@ $ {{ segment.toolName }}</pre
   `,
 })
 export class AgentCardOutputComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   readonly segments = input.required<RenderSegment[]>();
+  readonly embedded = input(false);
   readonly stderrSegments = input.required<StderrSegment[]>();
+  /**
+   * Segments keyed by position and type. Output grows by appending (or by
+   * extending the last segment), so every existing view keeps its key and is
+   * reused; only a type change at an index, or a front trim, re-creates views.
+   */
+  readonly keyedSegments = computed<readonly KeyedRenderSegment[]>(() =>
+    this.segments().map((segment, index) => ({
+      key: `${index}:${segment.type}`,
+      segment,
+    })),
+  );
+
+  /** The last segment's text, when the last segment is text. */
+  private readonly liveTail = computed<TailText | null>(
+    () => {
+      const segments = this.segments();
+      const index = segments.length - 1;
+      const last = segments[index];
+      return last?.type === 'text' ? { index, content: last.content } : null;
+    },
+    {
+      equal: (a, b) =>
+        a === b ||
+        (a !== null &&
+          b !== null &&
+          a.index === b.index &&
+          a.content === b.content),
+    },
+  );
+
+  /**
+   * What the tail's markdown renders: the live tail, at most once per
+   * {@link TAIL_MARKDOWN_THROTTLE_MS}, always with the latest content on the
+   * trailing edge.
+   */
+  private readonly renderedTail = signal<TailText | null>(null);
+  private tailTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastTailRenderAt = 0;
   private readonly outputContainer =
     viewChild<ElementRef<HTMLDivElement>>('outputContainer');
 
@@ -324,8 +408,60 @@ export class AgentCardOutputComponent {
     return match ? match[1].replace(/_/g, ' ') : toolName;
   }
 
+  /**
+   * Markdown source for a text segment. The streaming tail reads the
+   * throttled copy; every other segment (including a former tail, the moment
+   * a new segment follows it) binds its own, final content.
+   */
+  protected markdownSource(segment: RenderSegment, index: number): string {
+    const rendered = this.renderedTail();
+    return rendered !== null &&
+      rendered.index === index &&
+      index === this.segments().length - 1
+      ? rendered.content
+      : segment.content;
+  }
+
+  private applyTail(tail: TailText | null): void {
+    this.renderedTail.set(tail);
+    this.lastTailRenderAt = Date.now();
+  }
+
+  private clearTailTimer(): void {
+    if (this.tailTimer !== null) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = null;
+    }
+  }
+
   constructor() {
+    inject(DestroyRef).onDestroy(() => this.clearTailTimer());
+
     effect(() => {
+      const tail = this.liveTail();
+      const shown = untracked(this.renderedTail);
+      // A new tail segment (or none) renders at once; only growth of the same
+      // segment is throttled.
+      if (tail === null || shown === null || shown.index !== tail.index) {
+        this.clearTailTimer();
+        this.applyTail(tail);
+        return;
+      }
+      if (shown.content === tail.content || this.tailTimer !== null) return;
+      const wait =
+        TAIL_MARKDOWN_THROTTLE_MS - (Date.now() - this.lastTailRenderAt);
+      if (wait <= 0) {
+        this.applyTail(tail);
+        return;
+      }
+      this.tailTimer = setTimeout(() => {
+        this.tailTimer = null;
+        this.applyTail(untracked(this.liveTail));
+      }, wait);
+    });
+
+    effect(() => {
+      if (this.embedded()) return;
       this.segments();
       this.stderrSegments();
       this.scrollTrigger();

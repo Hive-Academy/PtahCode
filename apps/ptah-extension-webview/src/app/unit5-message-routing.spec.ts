@@ -4,7 +4,7 @@
  * Batch 4 does two things that could silently break push-message delivery:
  *   1. It flips `TASKS_VIEW_COMPONENT`, `HARNESS_BUILDER_COMPONENT` and
  *      `SETUP_HUB_COMPONENT` to deferred `LazyViewLoader` arrows, so neither
- *      `tasks-ui`'s board nor `harness-builder`'s two views are in the initial
+ *      `tasks-ui`'s board nor the former harness-builder views are in the initial
  *      bundle any more.
  *   2. It repoints two composition-root imports from the libs' WIDE barrels to
  *      new services-only barrels (`@ptah-extension/tasks-ui/services`,
@@ -26,8 +26,7 @@
  * effect on each service.
  *
  * Crucially, it does all of that WITHOUT ever instantiating
- * `TasksViewComponent`, `HarnessBuilderViewComponent`, `SetupHubComponent` or
- * `WizardViewComponent` — i.e. it reproduces the exact condition R4 is about:
+ * `TasksViewComponent`, the removed setup views — i.e. it reproduces the exact condition R4 is about:
  * the app sitting on chat with those views never opened.
  *
  * `SetupWizardStateService` is included even though the wizard was NOT deferred
@@ -35,13 +34,19 @@
  * sits in the same provider block and is worth pinning.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
-  AppStateManager,
   ClaudeRpcService,
+  FILE_LINK_OPENER,
   MESSAGE_HANDLERS,
   MessageRouterService,
+  SurfaceRouterService,
+  SURFACE_ACTIVE,
+  surfaceActiveFor,
   VSCodeService,
 } from '@ptah-extension/core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
@@ -54,13 +59,23 @@ import {
 // inverted-dependency `MODEL_REFRESH_CONTROL` token. `app.config.ts:181` binds
 // it with this exact helper, so the spec uses the same one rather than a
 // hand-rolled stub — same precedent as `thoth-message-routing.spec.ts`.
-import { provideModelRefreshControl } from '@ptah-extension/chat';
+import {
+  HarnessChatProposalStore,
+  provideHarnessChatProposalStore,
+  provideModelRefreshControl,
+} from '@ptah-extension/chat';
+import { HarnessHealthStore } from '@ptah-extension/marketplace/services';
 
 // The three services under test, each imported through the SAME specifier
-// `app.config.ts` uses after Batch 4. If a narrow barrel ever stops exporting
-// one of them, this file fails to compile — the cheapest possible R4 check.
-import { TasksStore } from '@ptah-extension/tasks-ui/services';
-import { HarnessWorkflowMessageHandler } from '@ptah-extension/harness-builder/services';
+// `app.config.ts` uses. If an entry point ever stops exporting one of them,
+// this file fails to compile — the cheapest possible R4 check.
+// TASK_2026_871: `TasksStore` is no longer a bootstrap handler (it lives in
+// the lazy board chunk); `tasks:changed` lands on the eager feed, which relays
+// it to the store once the board has opened.
+// TASK_2026_933: `HarnessWorkflowMessageHandler` was replaced at bootstrap by
+// `provideHarnessChatProposalStore()` so `harness:config-proposed` broadcasts
+// land in `HarnessChatProposalStore` even before a chat session mounts.
+import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 import { SetupWizardStateService } from '@ptah-extension/setup-wizard';
 
 /**
@@ -70,7 +85,6 @@ import { SetupWizardStateService } from '@ptah-extension/setup-wizard';
  */
 const WIRE = {
   tasksChanged: 'tasks:changed',
-  harnessOpenWorkflow: 'harness:open-workflow',
   harnessConfigProposed: 'harness:config-proposed',
   wizardScanProgress: 'setup-wizard:scan-progress',
 } as const;
@@ -106,17 +120,42 @@ function dispatch(type: string, payload?: unknown): void {
   );
 }
 
-describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub never opened (R4)', () => {
+async function flushProposalStore(
+  store: HarnessChatProposalStore,
+): Promise<void> {
+  // Allow the router's scheduled drain, then await the store's pending queue.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await store.handleMessage({ type: '__test_flush__' });
+}
+
+describe('initial setup bundle boundary', () => {
+  it('does not route or import any harness-builder symbols in app.routes.ts or app.config.ts', () => {
+    const routes = readFileSync(join(__dirname, 'app.routes.ts'), 'utf8');
+    const config = readFileSync(join(__dirname, 'app.config.ts'), 'utf8');
+    for (const name of [
+      'HarnessBuilderViewComponent',
+      'HarnessBuilderSidebarComponent',
+      'SetupHubComponent',
+      'HarnessWorkflowMessageHandler',
+    ]) {
+      expect(routes).not.toContain(name);
+      expect(config).not.toContain(name);
+    }
+    expect(routes).not.toContain('@ptah-extension/harness-builder');
+    expect(config).not.toContain('@ptah-extension/harness-builder');
+  });
+});
+
+describe('Unit 5 push-message delivery with tasks and onboarding never opened (R4)', () => {
   let router: MessageRouterService;
-  let tasks: TasksStore;
-  let harness: HarnessWorkflowMessageHandler;
+  let tasks: TasksChangedFeed;
+  let proposals: HarnessChatProposalStore;
   let wizard: SetupWizardStateService;
-  let appState: AppStateManager;
   let rpcCall: jest.Mock;
 
   beforeEach(() => {
-    // TasksStore reacts to `tasks:changed` by firing a `tasks:get` RPC. Stubbing
-    // the RPC service is what makes that reaction *observable* without a board.
+    // Root services built here (model list, effort) issue RPCs at construction;
+    // the stub keeps them off the wire.
     rpcCall = jest.fn().mockResolvedValue({
       isSuccess: () => false,
       data: null,
@@ -127,8 +166,21 @@ describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub 
       providers: [
         { provide: VSCodeService, useValue: makeVscodeStub() },
         {
+          provide: SurfaceRouterService,
+          useValue: { currentSurface: signal('chat') },
+        },
+        { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
+        {
+          provide: HarnessHealthStore,
+          useValue: { refresh: jest.fn().mockResolvedValue(undefined) },
+        },
+        // Required port with no default provider (`app.config.ts` binds it to
+        // `FileLinkRouterService`); stubbed rather than dragged in, which would
+        // defeat this spec's "no deferred component" premise.
+        { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
+        {
           provide: ClaudeRpcService,
-          useValue: { call: rpcCall, openFile: jest.fn() },
+          useValue: { call: rpcCall },
         },
         // SetupWizardStateService registers a streaming surface on construction.
         {
@@ -150,12 +202,12 @@ describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub 
         ...provideModelRefreshControl(),
         MessageRouterService,
         // Mirrors app.config.ts exactly — same token, same useExisting shape.
-        { provide: MESSAGE_HANDLERS, useExisting: TasksStore, multi: true },
         {
           provide: MESSAGE_HANDLERS,
-          useExisting: HarnessWorkflowMessageHandler,
+          useExisting: TasksChangedFeed,
           multi: true,
         },
+        ...provideHarnessChatProposalStore(),
         {
           provide: MESSAGE_HANDLERS,
           useExisting: SetupWizardStateService,
@@ -164,21 +216,9 @@ describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub 
       ],
     });
 
-    tasks = TestBed.inject(TasksStore);
-    // The surface gate (tasks-ui guideline 9): `TasksStore` drops a
-    // `tasks:changed` push when no Tasks surface is mounted, because a full
-    // `.ptah/specs` scan to repaint a board nobody is looking at is waste and
-    // the surface re-fetches on mount. That gate would make this file's
-    // delivery assertion unobservable, so the spec stands in for the mount with
-    // the SAME lifecycle call `TasksViewComponent`'s constructor makes —
-    // `attachSurface()` loads nothing and renders nothing. R4 is unharmed: the
-    // deferred component is still never instantiated and the store is still
-    // reached only through `@ptah-extension/tasks-ui/services`, which is exactly
-    // what the lazy-loader + narrow-barrel swap could have broken.
-    tasks.attachSurface();
-    harness = TestBed.inject(HarnessWorkflowMessageHandler);
+    tasks = TestBed.inject(TasksChangedFeed);
+    proposals = TestBed.inject(HarnessChatProposalStore);
     wizard = TestBed.inject(SetupWizardStateService);
-    appState = TestBed.inject(AppStateManager);
     // Constructing the router builds the handler map, which reads
     // handledMessageTypes off all three services. A dropped registration or a
     // barrel that no longer resolves the class explodes here.
@@ -194,50 +234,55 @@ describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub 
     expect(router).toBeTruthy();
     const registered = TestBed.inject(MESSAGE_HANDLERS);
     expect(registered).toEqual(
-      expect.arrayContaining([tasks, harness, wizard]),
+      expect.arrayContaining([tasks, proposals, wizard]),
     );
   });
 
   it('the shared constants hold the exact strings the backend broadcasts', () => {
-    expect(MESSAGE_TYPES.HARNESS_OPEN_WORKFLOW).toBe(WIRE.harnessOpenWorkflow);
     expect(MESSAGE_TYPES.HARNESS_CONFIG_PROPOSED).toBe(
       WIRE.harnessConfigProposed,
     );
   });
 
-  it('routes tasks:changed to TasksStore, which fires the tasks:get refresh', () => {
-    // Other root services (model list, effort) issue their own RPCs at
-    // construction, so clear first and assert on the `tasks:get` method
-    // specifically rather than on "was the mock touched at all".
-    rpcCall.mockClear();
-    expect(
-      rpcCall.mock.calls.filter((c) => c[0] === 'tasks:board'),
-    ).toHaveLength(0);
+  it('routes tasks:changed to the eager TasksChangedFeed, which relays it raw', () => {
+    const relayed: unknown[] = [];
+    tasks.listenRaw((payload) => relayed.push(payload));
 
-    // No `workspaceRoot` in the payload takes TasksStore's "refresh the active
-    // workspace, best effort" branch, which is unconditional — so this asserts
-    // message DELIVERY rather than incidentally asserting workspace state.
+    // No `workspaceRoot`: the feed's validated stream drops it, but the raw
+    // relay (what the lazily constructed `TasksStore` listens on) still gets
+    // it — the store's "refresh the active workspace" branch depends on that.
     dispatch(WIRE.tasksChanged, {});
+    dispatch(WIRE.tasksChanged, { workspaceRoot: '/ws/a', reason: 'watcher' });
 
-    // The push reached TasksStore and it acted on it. Asserting the RPC — not
-    // the provider list — is what proves delivery with the board never opened.
-    expect(
-      rpcCall.mock.calls.filter((c) => c[0] === 'tasks:board').length,
-    ).toBeGreaterThan(0);
+    expect(relayed).toEqual([
+      {},
+      { workspaceRoot: '/ws/a', reason: 'watcher' },
+    ]);
+    expect(tasks.changes()?.change).toEqual({
+      workspaceRoot: '/ws/a',
+      reason: 'watcher',
+    });
   });
 
-  it('routes harness:open-workflow to HarnessWorkflowMessageHandler', () => {
-    expect(appState.harnessWorkflowRequest()).toBeNull();
-
-    dispatch(WIRE.harnessOpenWorkflow, {
-      mode: 'new-project',
-      seedPrompt: 'delivered',
+  it('routes harness:config-proposed to HarnessChatProposalStore', async () => {
+    dispatch(WIRE.harnessConfigProposed, {
+      sessionId: 'session-a',
+      configUpdates: {
+        name: 'Delivered Team',
+      },
+      isConfigComplete: true,
     });
+    await flushProposalStore(proposals);
+    expect(proposals.proposalFor('session-a')?.configUpdates.name).toBe(
+      'Delivered Team',
+    );
+    expect(proposals.proposalFor('session-a')?.isConfigComplete).toBe(true);
+  });
 
-    const req = appState.harnessWorkflowRequest();
-    expect(req).not.toBeNull();
-    expect(req?.mode).toBe('new-project');
-    expect(req?.seedPrompt).toBe('delivered');
+  it('drops a malformed harness:config-proposed payload without throwing', async () => {
+    dispatch(WIRE.harnessConfigProposed, { sessionId: '' });
+    await flushProposalStore(proposals);
+    expect(proposals.proposals().size).toBe(0);
   });
 
   it('routes setup-wizard:scan-progress to SetupWizardStateService', () => {
@@ -256,21 +301,28 @@ describe('Unit 5 push-message delivery with tasks / harness-builder / setup-hub 
     expect(progress?.detections).toEqual(['angular']);
   });
 
-  it('keeps every registration live across a second dispatch of each type', () => {
-    rpcCall.mockClear();
+  it('keeps every registration live across a second dispatch of each type', async () => {
+    const relayed: unknown[] = [];
+    tasks.listenRaw((payload) => relayed.push(payload));
 
     dispatch(WIRE.tasksChanged, {});
-    dispatch(WIRE.harnessOpenWorkflow, { mode: 'configure-harness' });
+    dispatch(WIRE.harnessConfigProposed, {
+      sessionId: 'session-b',
+      configUpdates: { name: 'Second Team' },
+      isConfigComplete: false,
+    });
     dispatch(WIRE.wizardScanProgress, {
       filesScanned: 1,
       totalFiles: 2,
       detections: [],
     });
 
-    expect(
-      rpcCall.mock.calls.filter((c) => c[0] === 'tasks:board').length,
-    ).toBeGreaterThan(0);
-    expect(appState.harnessWorkflowRequest()?.mode).toBe('configure-harness');
+    await flushProposalStore(proposals);
+
+    expect(relayed).toEqual([{}]);
+    expect(proposals.proposalFor('session-b')?.configUpdates.name).toBe(
+      'Second Team',
+    );
     expect(wizard.scanProgress()?.totalFiles).toBe(2);
   });
 });

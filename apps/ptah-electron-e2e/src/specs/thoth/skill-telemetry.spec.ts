@@ -21,16 +21,15 @@ import {
  *     → `SkillTriggerService.onPostToolUse` (toolName === 'Skill')
  *     → `extractSkillSlug` (strips leading '/')
  *     → `SkillInvocationRecorder.recordSkillEvent`
- *     → `SkillCandidateStore.recordSkillEvent`  (INSERT skill_invocation_events)
+ *     → SQLite `skill_invocation_events` insert
  *   Read-back: `skillSynthesis:invocationStats` RPC → `getInvocationStats(slug)`.
  *
  * ── Why this is gated / CI-skippable ──────────────────────────────────────
  * The write half of the pipeline is fed by the SDK `PostToolUse` hook, which
  * only fires during a real model turn. The DI container that owns the callback
  * registry is module-scoped inside the packed `main.mjs` and is NOT reachable
- * from Playwright's `electronApp.evaluate()` (the same limitation documented in
- * `license-watcher.spec.ts`). There is no production RPC that records a skill
- * event directly. So the only honest, non-instrumented trigger is a real
+ * from Playwright's `electronApp.evaluate()`. There is no production RPC that
+ * records a skill event directly. So the only honest, non-instrumented trigger is a real
  * `/caveman` turn — which needs provider auth and a network round-trip, and is
  * therefore flaky/unsuitable for headless CI.
  *
@@ -72,8 +71,7 @@ test.describe('@nightly Thoth — skill-invocation telemetry (P0)', () => {
   }) => {
     await mainWindow.waitForLoadState('domcontentloaded');
 
-    // Baseline: capture the existing row count for this slug. The DB is the
-    // shared real ~/.ptah/state/ptah.sqlite, so prior runs may have rows.
+    // Baseline: capture the existing row count in this launch's isolated DB.
     const before = await readInvocationStatsViaRpc(rpcBridge, SKILL_SLUG);
     if (before === null) {
       throw new Error(
@@ -153,3 +151,5 @@ test.describe('@nightly Thoth — skill-invocation telemetry (P0)', () => {
     }
   });
 });
+
+

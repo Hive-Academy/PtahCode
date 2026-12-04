@@ -17,7 +17,7 @@
  *     bubbling the exception to the RPC boundary.
  *
  *   - `auth:getAuthStatus`: Legacy `authMethod` values like 'vscode-lm' /
- *     'auto' are normalised to 'apiKey'; 'openrouter' is normalised to
+ *     'auto' are normalised to 'claudeCli'; 'openrouter' is normalised to
  *     'thirdParty'.
  *
  *   - `auth:saveSettings`: Empty-string credentials delete, non-empty
@@ -46,7 +46,6 @@ import 'reflect-metadata';
 import type {
   ConfigManager,
   IAuthSecretsService,
-  LicenseService, // used only for structural compatibility assertions
   Logger,
   SentryService,
 } from '@ptah-extension/vscode-core';
@@ -61,13 +60,10 @@ import {
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import {
-  createMockAuthProvider,
   createMockPlatformCommands,
-  type MockAuthProvider,
   type MockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import type {
@@ -75,12 +71,14 @@ import type {
   SdkAgentAdapter,
 } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
-  CopilotLoginOptions,
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import { CodexLoginService } from '@ptah-extension/auth-providers';
+import type { ICodexLoginService, ICodexReadinessReader } from '@ptah-extension/auth-providers';
+import type { CodexLoginState } from '@ptah-extension/shared';
+import type { IProcessSpawner, SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import {
   createMockLogger,
   type MockLogger,
@@ -88,6 +86,8 @@ import {
 import type { ClaudeCliHealth } from '@ptah-extension/shared';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
+import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
+import { createFakeCodexLogin, createFakeCodexReadiness } from '../../test-utils/codex-fakes';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 
 // ---------------------------------------------------------------------------
@@ -98,6 +98,7 @@ import { AuthRpcHandlers } from './auth-rpc.handlers';
 
 interface MockScopeResolver {
   read: jest.Mock<unknown, [string, boolean?]>;
+  isStored: jest.Mock<boolean, [string, boolean?]>;
   hasOverride: jest.Mock<boolean, [string, boolean?]>;
   write: jest.Mock<
     Promise<void>,
@@ -137,6 +138,11 @@ function createMockScopeResolver(opts: {
     if (activePath && workspaceStore.has(key)) return workspaceStore.get(key);
     return globalStore.get(key);
   });
+
+  // Stored at some tier exactly when `read` resolves a value for the key.
+  const isStored = jest.fn(
+    (key: string, appScopable = false) => read(key, appScopable) !== undefined,
+  );
 
   const hasOverride = jest.fn((key: string, appScopable = false) => {
     if (appScopable && appStore.has(key)) return true;
@@ -194,6 +200,7 @@ function createMockScopeResolver(opts: {
 
   return {
     read,
+    isStored,
     hasOverride,
     write,
     clearOverride,
@@ -210,7 +217,9 @@ function createMockScopeResolver(opts: {
 // Narrow mock surfaces — only what the handler touches
 // ---------------------------------------------------------------------------
 
-type MockSdkAdapter = jest.Mocked<Pick<SdkAgentAdapter, 'getHealth' | 'reset'>>;
+type MockSdkAdapter = jest.Mocked<
+  Pick<SdkAgentAdapter, 'getHealth' | 'reset' | 'applyWorkspaceAuthChange'>
+>;
 
 function createMockSdkAdapter(
   initial: { status?: 'available' | 'error' | 'initializing' } = {},
@@ -223,6 +232,10 @@ function createMockSdkAdapter(
       errorMessage: status === 'error' ? 'bad auth' : undefined,
     }),
     reset: jest.fn().mockResolvedValue(undefined),
+    // Runs the handler's writes, as the real adapter does inside its window.
+    applyWorkspaceAuthChange: jest.fn(
+      async (_workspacePath: string, write: () => Promise<void>) => write(),
+    ),
   };
 }
 
@@ -240,20 +253,6 @@ function createMockProviderModels(): MockProviderModels {
     }),
     setModelTier: jest.fn().mockResolvedValue(undefined),
   };
-}
-
-type MockCopilot = jest.Mocked<
-  Pick<CopilotAuthService, 'isAuthenticated' | 'login' | 'logout'>
->;
-
-function createMockCopilot(): MockCopilot {
-  return {
-    isAuthenticated: jest.fn().mockResolvedValue(false),
-    login: jest.fn().mockResolvedValue(true),
-    // Async on purpose: `logout()` persists the Ptah logout tombstone
-    // (TASK_2026_172 Issue 2), so the handler must await it.
-    logout: jest.fn().mockResolvedValue(undefined),
-  } as unknown as MockCopilot;
 }
 
 type MockCodex = jest.Mocked<
@@ -338,16 +337,15 @@ interface Harness {
   authSecrets: MockAuthSecretsService;
   sdkAdapter: MockSdkAdapter;
   providerModels: MockProviderModels;
-  copilot: MockCopilot;
   codex: MockCodex;
   platformCommands: MockPlatformCommands;
-  platformAuth: MockAuthProvider;
   cliDetector: MockCliDetector;
   sentry: MockSentryService;
   scopeResolver: MockScopeResolver;
   webviewManager: MockWebviewManager;
   adapterEvents: MockAdapterEvents;
   authCommandRunner?: MockAuthCommandRunner;
+  codexLogin?: ICodexLoginService;
 }
 
 function makeHarness(
@@ -372,6 +370,9 @@ function makeHarness(
     };
     /** When true, `runAuthCommand` rejects instead of resolving. */
     authCommandThrows?: boolean;
+    codexLogin?: ICodexLoginService;
+    codexReadiness?: ICodexReadinessReader;
+    providerSessionAuth?: import('../chat/provider-session-host/provider-session-auth-status').ProviderSessionAuthStatusProbe;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -387,7 +388,6 @@ function makeHarness(
   });
   const sdkAdapter = createMockSdkAdapter({ status: opts.sdkStatus });
   const providerModels = createMockProviderModels();
-  const copilot = createMockCopilot();
   const codex = createMockCodex();
   const platformCommands = createMockPlatformCommands();
   const webviewManager = createMockWebviewManager();
@@ -404,7 +404,6 @@ function makeHarness(
     ).runAuthCommand = authCommandRunner;
   }
 
-  const platformAuth = createMockAuthProvider();
   const cliDetector = createMockCliDetector();
   const sentry = createMockSentryService();
   const scopeResolver = createMockScopeResolver({
@@ -427,15 +426,21 @@ function makeHarness(
     sdkAdapter as unknown as SdkAgentAdapter,
     providerModels as unknown as ProviderModelsService,
     activeProviderResolver,
-    copilot as unknown as CopilotAuthService,
     codex as unknown as ICodexAuthService,
     platformCommands as unknown as IPlatformCommands,
-    platformAuth as unknown as IPlatformAuthProvider,
     cliDetector as unknown as ClaudeCliDetector,
     sentry as unknown as SentryService,
     scopeResolver as unknown as WorkspaceScopeResolver,
+    // Draft verification is not exercised by this harness: every probe path
+    // has its own coverage. Present only to keep the positional list aligned.
+    {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
+    new ConnectionCheckRecorder(),
     webviewManager as unknown as import('@ptah-extension/vscode-core').WebviewManager,
     adapterEvents as unknown as import('@ptah-extension/agent-sdk').SdkAdapterEvents,
+    undefined,
+    opts.codexLogin,
+    opts.codexReadiness,
+    opts.providerSessionAuth,
   );
 
   return {
@@ -446,32 +451,46 @@ function makeHarness(
     authSecrets,
     sdkAdapter,
     providerModels,
-    copilot,
     codex,
     platformCommands,
-    platformAuth,
     cliDetector,
     sentry,
     scopeResolver,
     webviewManager,
     adapterEvents,
+    codexLogin: opts.codexLogin,
     ...(authCommandRunner ? { authCommandRunner } : {}),
   };
+}
+
+/** Include Error messages/stacks, which ordinary JSON serialization omits. */
+function diagnosticText(h: Harness): string {
+  return JSON.stringify(
+    [
+      ...h.logger.debug.mock.calls,
+      ...h.logger.info.mock.calls,
+      ...h.logger.warn.mock.calls,
+      ...h.logger.error.mock.calls,
+      ...h.sentry.captureException.mock.calls,
+    ],
+    (_key, value: unknown) =>
+      value instanceof Error
+        ? { name: value.name, message: value.message, stack: value.stack }
+        : value,
+  );
 }
 
 /** Total probe/secret-store invocations across every source `computeAuthStatus` reads. */
 function probeCounts(h: Harness): {
   cli: number;
-  copilot: number;
   codex: number;
   secrets: number;
 } {
   return {
     cli: h.cliDetector.performHealthCheck.mock.calls.length,
-    copilot: h.copilot.isAuthenticated.mock.calls.length,
     codex: h.codex.getTokenStatus.mock.calls.length,
     secrets:
-      h.authSecrets.hasCredential.mock.calls.length +
+      h.authSecrets.getCredential.mock.calls.length +
       h.authSecrets.hasProviderKey.mock.calls.length,
   };
 }
@@ -529,10 +548,6 @@ async function call<TResult>(
 // Tests
 // ---------------------------------------------------------------------------
 
-// Silence unused-imports: LicenseService alias is documented but not needed;
-// keep as a no-op symbol reference to protect the import-order lint rule.
-void (0 as unknown as LicenseService | undefined);
-
 describe('AuthRpcHandlers', () => {
   describe('register()', () => {
     // Pre-existing: handler now also registers `auth:getStatus` and
@@ -544,9 +559,6 @@ describe('AuthRpcHandlers', () => {
       expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual(
         [
           'auth:codexLogin',
-          'auth:copilotLogin',
-          'auth:copilotLogout',
-          'auth:copilotStatus',
           'auth:getApiKeyStatus',
           'auth:getAuthStatus',
           'auth:getHealth',
@@ -586,8 +598,6 @@ describe('AuthRpcHandlers', () => {
         configSeed: { authMethod: 'apiKey' },
         credentialsSeed: { apiKey: 'sk-ant-abc' },
       });
-      h.copilot.isAuthenticated.mockResolvedValue(true);
-      h.platformAuth.getGitHubUsername.mockResolvedValue('octocat');
       h.codex.getTokenStatus.mockResolvedValue({
         authenticated: true,
         stale: false,
@@ -598,8 +608,6 @@ describe('AuthRpcHandlers', () => {
         hasApiKey: boolean;
         authMethod: string;
         availableProviders: Array<{ id: string }>;
-        copilotAuthenticated: boolean;
-        copilotUsername?: string;
         codexAuthenticated: boolean;
         codexTokenStale: boolean;
         claudeCliInstalled: boolean;
@@ -607,8 +615,6 @@ describe('AuthRpcHandlers', () => {
 
       expect(result.hasApiKey).toBe(true);
       expect(result.authMethod).toBe('apiKey');
-      expect(result.copilotAuthenticated).toBe(true);
-      expect(result.copilotUsername).toBe('octocat');
       expect(result.codexAuthenticated).toBe(true);
       expect(result.codexTokenStale).toBe(false);
       expect(result.claudeCliInstalled).toBe(true);
@@ -617,7 +623,31 @@ describe('AuthRpcHandlers', () => {
       expect(result.availableProviders[0]).toHaveProperty('id');
     });
 
-    it('normalises legacy authMethod "vscode-lm" to "apiKey"', async () => {
+    it('carries no provider-session rows when the host binds no probe', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<Record<string, unknown>>(h, 'auth:getAuthStatus');
+      expect(result).not.toHaveProperty('providerSessionStatus');
+    });
+
+    it('carries one provider-session row per admitted profile', async () => {
+      const row = {
+        installed: true,
+        authenticated: false,
+        signInHint: 'run `grok login`',
+      };
+      const h = makeHarness({
+        providerSessionAuth: { probe: jest.fn(async () => ({ grok: row })) },
+      });
+      h.handlers.register();
+      const result = await call<{ providerSessionStatus?: unknown }>(
+        h,
+        'auth:getAuthStatus',
+      );
+      expect(result.providerSessionStatus).toEqual({ grok: row });
+    });
+
+    it('normalises legacy authMethod "vscode-lm" to "claudeCli"', async () => {
       const h = makeHarness({ configSeed: { authMethod: 'vscode-lm' } });
       h.handlers.register();
 
@@ -625,7 +655,7 @@ describe('AuthRpcHandlers', () => {
         h,
         'auth:getAuthStatus',
       );
-      expect(result.authMethod).toBe('apiKey');
+      expect(result.authMethod).toBe('claudeCli');
     });
 
     it('normalises "openrouter" to "thirdParty"', async () => {
@@ -639,20 +669,6 @@ describe('AuthRpcHandlers', () => {
       expect(result.authMethod).toBe('thirdParty');
     });
 
-    it('tolerates Copilot auth check failure without failing the whole response', async () => {
-      const h = makeHarness();
-      h.copilot.isAuthenticated.mockRejectedValue(new Error('copilot down'));
-      h.handlers.register();
-
-      const result = await call<{
-        copilotAuthenticated: boolean;
-        codexAuthenticated: boolean;
-      }>(h, 'auth:getAuthStatus');
-
-      expect(result.copilotAuthenticated).toBe(false);
-      // Codex + CLI unaffected
-      expect(result.codexAuthenticated).toBe(false);
-    });
 
     it('tolerates Codex auth check failure without failing the whole response', async () => {
       const h = makeHarness();
@@ -664,8 +680,8 @@ describe('AuthRpcHandlers', () => {
         codexTokenStale: boolean;
       }>(h, 'auth:getAuthStatus');
 
-      expect(result.codexAuthenticated).toBe(false);
-      expect(result.codexTokenStale).toBe(false);
+      expect(result.codexAuthenticated).toBeUndefined();
+      expect(result.codexTokenStale).toBeUndefined();
     });
 
     it('tolerates Claude CLI detection failure without failing the whole response', async () => {
@@ -710,8 +726,6 @@ describe('AuthRpcHandlers', () => {
   describe('auth:getAuthStatus caching', () => {
     it('coalesces concurrent calls into ONE probe set and resolves both to equal payloads', async () => {
       const h = makeHarness({ credentialsSeed: { apiKey: 'sk-ant-abc' } });
-      h.copilot.isAuthenticated.mockResolvedValue(true);
-      h.platformAuth.getGitHubUsername.mockResolvedValue('octocat');
       h.handlers.register();
 
       const [first, second] = await Promise.all([
@@ -721,9 +735,9 @@ describe('AuthRpcHandlers', () => {
 
       expect(first).toEqual(second);
       expect(h.cliDetector.performHealthCheck).toHaveBeenCalledTimes(1);
-      expect(h.copilot.isAuthenticated).toHaveBeenCalledTimes(1);
       expect(h.codex.getTokenStatus).toHaveBeenCalledTimes(1);
-      expect(h.authSecrets.hasCredential).toHaveBeenCalledTimes(1);
+      // One read serves both `hasApiKey` and `apiKeyHint` (Batch 28c).
+      expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
     });
 
     it('serves a second call within the TTL with ZERO probe or secret-store work', async () => {
@@ -760,9 +774,6 @@ describe('AuthRpcHandlers', () => {
 
         expect(h.codex.getTokenStatus.mock.calls.length).toBeGreaterThan(
           before.codex,
-        );
-        expect(h.copilot.isAuthenticated.mock.calls.length).toBeGreaterThan(
-          before.copilot,
         );
       } finally {
         jest.useRealTimers();
@@ -841,8 +852,6 @@ describe('AuthRpcHandlers', () => {
         run: (h) =>
           call(h, 'auth:setApiKey', { provider: 'z-ai', apiKey: 'sk-new' }),
       },
-      { name: 'auth:copilotLogin', run: (h) => call(h, 'auth:copilotLogin') },
-      { name: 'auth:copilotLogout', run: (h) => call(h, 'auth:copilotLogout') },
       {
         name: 'auth:clearWorkspaceOverride',
         run: (h) => call(h, 'auth:clearWorkspaceOverride'),
@@ -976,8 +985,8 @@ describe('AuthRpcHandlers', () => {
 
     it('does not repopulate the cache with a payload computed before a mutating RPC call', async () => {
       const h = makeHarness();
-      const copilotProbe = createDeferred<boolean>();
-      h.copilot.isAuthenticated.mockReturnValueOnce(copilotProbe.promise);
+      const codexProbe = createDeferred<{ authenticated: boolean; stale: boolean }>();
+      h.codex.getTokenStatus.mockReturnValueOnce(codexProbe.promise);
       h.handlers.register();
 
       const inFlight = call<{ codexAuthenticated: boolean }>(
@@ -986,7 +995,7 @@ describe('AuthRpcHandlers', () => {
       );
       // The whole probe set is fanned out synchronously by one `Promise.all`,
       // so a copilot call proves codex has already read the OLD mock too.
-      await flushUntil(() => h.copilot.isAuthenticated.mock.calls.length === 1);
+      await flushUntil(() => h.codex.getTokenStatus.mock.calls.length === 1);
 
       // A key write lands mid-probe and invalidates.
       await call(h, 'auth:setApiKey', {
@@ -998,7 +1007,7 @@ describe('AuthRpcHandlers', () => {
         stale: false,
       });
 
-      copilotProbe.resolve(false);
+      codexProbe.resolve({ authenticated: false, stale: false });
       const stale = await inFlight;
       expect(stale.codexAuthenticated).toBe(false);
 
@@ -1127,7 +1136,7 @@ describe('AuthRpcHandlers', () => {
         jest.advanceTimersByTime(5_001);
         const result = await pending;
 
-        expect(result.codexAuthenticated).toBe(false);
+        expect(result.codexAuthenticated).toBeUndefined();
         // The point of the timeout: every other field is still the real answer.
         expect(result.claudeCliInstalled).toBe(true);
       } finally {
@@ -1246,6 +1255,99 @@ describe('AuthRpcHandlers', () => {
   // -------------------------------------------------------------------------
   // auth:saveSettings
   // -------------------------------------------------------------------------
+
+  describe('auth:setDirectAnthropicApiKey', () => {
+    it('stores a trimmed key without changing settings, route, environment, or logs', async () => {
+      const h = makeHarness({ configSeed: { authMethod: 'claudeCli' } });
+      h.handlers.register();
+      const key = 'sk-ant-secret-direct-123';
+      const beforeEnv = process.env['ANTHROPIC_API_KEY'];
+
+      const result = await call<{ success: boolean; error?: string }>(
+        h,
+        'auth:setDirectAnthropicApiKey',
+        { apiKey: `  ${key}  ` },
+      );
+
+      expect(result).toEqual({ success: true });
+      expect(h.authSecrets.setCredential).toHaveBeenCalledWith('apiKey', key);
+      expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.scopeResolver.clearMoreSpecific).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+      expect(process.env['ANTHROPIC_API_KEY']).toBe(beforeEnv);
+      expect(diagnosticText(h)).not.toContain(key);
+      const status = await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus');
+      expect(status.hasApiKey).toBe(true);
+    });
+
+    it('refreshes an active workspace Claude API adapter without changing auth scopes', async () => {
+      const h = makeHarness({
+        configSeed: { authMethod: 'claudeCli' },
+        workspaceOverrides: { authMethod: 'apiKey' },
+      });
+      h.handlers.register();
+      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: 'new-secret' })).toEqual({ success: true });
+      expect(h.sdkAdapter.reset).toHaveBeenCalledTimes(1);
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.scopeResolver.clearMoreSpecific).not.toHaveBeenCalled();
+      expect(diagnosticText(h)).not.toContain('new-secret');
+    });
+
+    it('reports a saved key when active adapter refresh fails', async () => {
+      const h = makeHarness({ workspaceOverrides: { authMethod: 'apiKey' } });
+      h.sdkAdapter.reset.mockRejectedValueOnce(new Error('sensitive refresh failure'));
+      h.handlers.register();
+      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: 'new-secret' })).toEqual({
+        success: true,
+        error: 'API key saved, but the active agent could not refresh.',
+      });
+      expect(h.authSecrets.setCredential).toHaveBeenCalledWith('apiKey', 'new-secret');
+      expect(h.logger.error).toHaveBeenCalledWith('RPC: auth:setDirectAnthropicApiKey adapter refresh failed', expect.any(Error));
+      expect(diagnosticText(h)).not.toContain('new-secret');
+      expect(diagnosticText(h)).not.toContain('sensitive refresh failure');
+    });
+
+    it('deletes only the direct secret for null', async () => {
+      const h = makeHarness({ credentialsSeed: { apiKey: 'old-secret' } });
+      h.handlers.register();
+      expect((await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey).toBe(true);
+
+      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: null })).toEqual({ success: true });
+      expect(h.authSecrets.deleteCredential).toHaveBeenCalledWith('apiKey');
+      expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+      expect((await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey).toBe(false);
+    });
+
+    it.each([
+      { apiKey: '' },
+      { apiKey: '   ' },
+      { apiKey: 7 },
+      {},
+      { apiKey: 'sk-ant-secret-invalid', extra: true },
+      { apiKey: 'x'.repeat(513) },
+      { apiKey: `  ${'x'.repeat(511)}` },
+    ])('rejects malformed input without echoing it: %j', async (params) => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<{ success: boolean; error?: string }>(
+        h,
+        'auth:setDirectAnthropicApiKey',
+        params,
+      );
+      expect(result).toEqual({ success: false, error: 'Invalid API key request.' });
+      expect(result.error).not.toContain('sk-ant-secret-invalid');
+      expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
+      expect(h.authSecrets.deleteCredential).not.toHaveBeenCalled();
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+      expect(diagnosticText(h)).not.toContain('sk-ant-secret-invalid');
+    });
+  });
 
   describe('auth:saveSettings', () => {
     it('rejects an unknown authMethod via the Zod schema', async () => {
@@ -1372,6 +1474,66 @@ describe('AuthRpcHandlers', () => {
       );
       expect(h.scopeResolver.globalStore.has('authMethod')).toBe(false);
     });
+
+    it('a workspace-scoped save ends only the sessions of that workspace and never resets the adapter', async () => {
+      const h = makeHarness({ activePath: '/ws/project-a' });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'auth:saveSettings', {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openrouter',
+        providerApiKey: 'sk-or-new',
+        applyTo: 'workspace',
+      });
+
+      expect(result.success).toBe(true);
+      // A full reset disposes every session of every workspace.
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).toHaveBeenCalledWith(
+        '/ws/project-a',
+        expect.any(Function),
+      );
+      // The writes (including the secret that fires the config watcher) run
+      // inside the adapter's workspace window.
+      expect(h.scopeResolver.workspaceStore.get('anthropicProviderId')).toBe(
+        'openrouter',
+      );
+      expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(
+        'openrouter',
+        'sk-or-new',
+      );
+    });
+
+    it('a workspace-scoped save with no active workspace is refused and writes nothing', async () => {
+      const h = makeHarness({ activePath: undefined });
+      h.handlers.register();
+
+      await expect(
+        call(h, 'auth:saveSettings', {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openrouter',
+          applyTo: 'workspace',
+        }),
+      ).rejects.toThrow('Open a workspace to save settings for it.');
+
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+    });
+
+    it('a global save still resets the adapter (it affects every workspace)', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      await call(h, 'auth:saveSettings', {
+        authMethod: 'apiKey',
+        applyTo: 'global',
+      });
+
+      expect(h.sdkAdapter.reset).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1470,6 +1632,29 @@ describe('AuthRpcHandlers', () => {
       );
       // Overrides gone → reads now fall through to the global tier.
       expect(h.scopeResolver.workspaceStore.has('authMethod')).toBe(false);
+      // Only this workspace's sessions end; every other workspace keeps going.
+      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).toHaveBeenCalledWith(
+        '/ws/project-c',
+        expect.any(Function),
+      );
+    });
+
+    it('with no active workspace, clears the app-level override and resets the adapter', async () => {
+      const h = makeHarness({ activePath: undefined });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(
+        h,
+        'auth:clearWorkspaceOverride',
+      );
+
+      expect(result.success).toBe(true);
+      expect(h.scopeResolver.clearOverride).toHaveBeenCalledWith(
+        'authMethod',
+        true,
+      );
+      expect(h.sdkAdapter.applyWorkspaceAuthChange).not.toHaveBeenCalled();
       expect(h.sdkAdapter.reset).toHaveBeenCalledTimes(1);
     });
   });
@@ -1479,6 +1664,92 @@ describe('AuthRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('auth:testConnection', () => {
+    it('reports an SDK error without a message as a connection failure, not a timeout', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = makeHarness();
+        h.sdkAdapter.getHealth.mockReturnValue({
+          status: 'error',
+          lastCheck: Date.now(),
+        });
+        h.handlers.register();
+        const pending = call<
+          import('@ptah-extension/shared').AuthTestConnectionResponse
+        >(h, 'auth:testConnection');
+        await jest.runAllTimersAsync();
+        const result = await pending;
+        expect(result.success).toBe(false);
+        expect(result.errorMessage).toBe('Could not test the connection.');
+        expect(result.health?.errorMessage).toBeUndefined();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each(['throw', 'error', 'available', 'final-read'] as const)(
+      'keeps secret-like SDK error text out of results, logs and Sentry (%s)',
+      async (failure) => {
+        jest.useFakeTimers();
+        try {
+          const secret = 'sk-test-CONNECTION-SECRET';
+          const h = makeHarness();
+          h.handlers.register();
+          if (failure === 'throw') {
+            h.sdkAdapter.getHealth.mockImplementation(() => {
+              throw new Error(`SDK rejected ${secret}`);
+            });
+          } else {
+            h.sdkAdapter.getHealth.mockReturnValue({
+              status: failure === 'available' ? 'available' : 'error',
+              lastCheck: Date.now(),
+              errorMessage: `SDK rejected ${secret}`,
+            });
+            if (failure === 'final-read') {
+              h.sdkAdapter.getHealth.mockImplementation(() => {
+                throw new Error(`SDK rejected ${secret}`);
+              });
+              for (let attempt = 0; attempt < 5; attempt++) {
+                h.sdkAdapter.getHealth.mockReturnValueOnce({
+                  status: 'initializing',
+                  lastCheck: Date.now(),
+                });
+              }
+            }
+          }
+          const pending = call<{
+            success: boolean;
+            errorMessage?: string;
+          }>(h, 'auth:testConnection');
+          await jest.runAllTimersAsync();
+          const result = await pending;
+          expect(result.success).toBe(failure === 'available');
+          expect(result.errorMessage).toBe(
+            failure === 'available'
+              ? undefined
+              : 'Could not test the connection.',
+          );
+          for (const text of [JSON.stringify(result), diagnosticText(h)]) {
+            expect(text).not.toContain(secret);
+            expect(text).not.toContain('SDK rejected');
+          }
+          if (failure === 'throw' || failure === 'final-read') {
+            expect(h.logger.error).toHaveBeenCalledWith(
+              'RPC: auth:testConnection failed',
+              { errorType: 'Error' },
+            );
+            expect(h.sentry.captureException).toHaveBeenCalledWith(
+              expect.objectContaining({
+                message: 'auth:testConnection failed (Error)',
+              }),
+              { errorSource: 'AuthRpcHandlers.registerTestConnection' },
+            );
+          }
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
     it('returns success as soon as SDK health reports available', async () => {
       // Speed up the retry backoff; see the timeout test for rationale.
       const realSetTimeout = global.setTimeout;
@@ -1518,6 +1789,10 @@ describe('AuthRpcHandlers', () => {
 
       try {
         const h = makeHarness({ sdkStatus: 'error' });
+        h.sdkAdapter.getHealth.mockReturnValue({
+          status: 'initializing',
+          lastCheck: Date.now(),
+        });
         h.handlers.register();
 
         const result = await call<{
@@ -1526,7 +1801,7 @@ describe('AuthRpcHandlers', () => {
         }>(h, 'auth:testConnection');
 
         expect(result.success).toBe(false);
-        expect(result.errorMessage).toBeDefined();
+        expect(result.errorMessage).toBe('Connection test timed out');
         // Exponential-backoff loop invokes setTimeout once per attempt.
         expect(global.setTimeout).toHaveBeenCalledTimes(5);
       } finally {
@@ -1535,220 +1810,66 @@ describe('AuthRpcHandlers', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Copilot flows
-  // -------------------------------------------------------------------------
-
-  describe('auth:copilotLogin', () => {
-    it('returns username on successful login and resets the adapter', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockResolvedValue(true);
-      h.platformAuth.getGitHubUsername.mockResolvedValue('octocat');
-      h.handlers.register();
-
-      const result = await call<{ success: boolean; username?: string }>(
-        h,
-        'auth:copilotLogin',
+  describe('auth:setApiKey error text (Batch 12b)', () => {
+    const FAKE_KEY = 'sk-test-FAKEKEY123';
+    const leakyError = () =>
+      new Error(
+        `keychain write of ${FAKE_KEY} failed at C:\\Users\\someone\\.ptah\\settings.json`,
       );
 
-      expect(result.success).toBe(true);
-      expect(result.username).toBe('octocat');
-      expect(h.sdkAdapter.reset).toHaveBeenCalled();
-    });
+    it.each([
+      [
+        'saving a key',
+        FAKE_KEY,
+        'setProviderKey',
+        'Could not save the API key.',
+      ],
+      [
+        'clearing a key',
+        '',
+        'deleteProviderKey',
+        'Could not delete the stored key.',
+      ],
+      [
+        'clearing a blank key',
+        '   ',
+        'deleteProviderKey',
+        'Could not delete the stored key.',
+      ],
+    ] as const)(
+      'returns fixed text and never the key or path when %s fails',
+      async (_label, apiKey, method, expectedError) => {
+        const h = makeHarness();
+        (h.authSecrets[method] as jest.Mock).mockRejectedValue(leakyError());
+        h.handlers.register();
 
-    /**
-     * Regression: the device code was surfaced only through
-     * `IUserInteraction.showInformationMessage`, which the CLI implements as
-     * `console.log` — swallowed by the TUI's console capture. `login()` then
-     * blocks polling for up to five minutes, so the user saw a bare spinner.
-     * The handler must hand `login()` an observer that broadcasts the code the
-     * moment it exists.
-     */
-    it('broadcasts auth:deviceCode as soon as the device code is known', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockImplementation(async (opts?: CopilotLoginOptions) => {
-        opts?.onDeviceCode?.({
-          deviceCode: 'opaque-device-code',
-          userCode: 'ABCD-1234',
-          verificationUri: 'https://github.com/login/device',
-          interval: 5,
-          expiresIn: 900,
+        const response = await h.rpcHandler.handleMessage({
+          method: 'auth:setApiKey',
+          params: { provider: 'z-ai', apiKey },
+          correlationId: 'corr-leak',
         });
-        return true;
-      });
-      h.handlers.register();
 
-      await call<{ success: boolean }>(h, 'auth:copilotLogin');
-
-      expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith(
-        'auth:deviceCode',
-        {
-          provider: 'github-copilot',
-          userCode: 'ABCD-1234',
-          verificationUri: 'https://github.com/login/device',
-          expiresInSeconds: 900,
-        },
-      );
-    });
-
-    it('never broadcasts the opaque deviceCode polling key to the UI', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockImplementation(async (opts?: CopilotLoginOptions) => {
-        opts?.onDeviceCode?.({
-          deviceCode: 'secret-polling-key',
-          userCode: 'ABCD-1234',
-          verificationUri: 'https://github.com/login/device',
-          interval: 5,
-          expiresIn: 900,
+        const serialized = JSON.stringify(response);
+        expect(serialized).not.toContain(FAKE_KEY);
+        expect(serialized).not.toContain('someone');
+        expect(serialized).not.toContain('settings.json');
+        expect(response.data).toEqual({
+          success: false,
+          error: expectedError,
         });
-        return true;
-      });
-      h.handlers.register();
-
-      await call<{ success: boolean }>(h, 'auth:copilotLogin');
-
-      const broadcast = JSON.stringify(
-        h.webviewManager.broadcastMessage.mock.calls,
-      );
-      expect(broadcast).not.toContain('secret-polling-key');
-    });
-
-    it('completes the login even when the broadcast rejects', async () => {
-      const h = makeHarness();
-      h.webviewManager.broadcastMessage.mockRejectedValue(
-        new Error('no surface attached'),
-      );
-      h.copilot.login.mockImplementation(async (opts?: CopilotLoginOptions) => {
-        opts?.onDeviceCode?.({
-          deviceCode: 'd',
-          userCode: 'ABCD-1234',
-          verificationUri: 'https://github.com/login/device',
-          interval: 5,
-          expiresIn: 900,
-        });
-        return true;
-      });
-      h.handlers.register();
-
-      const result = await call<{ success: boolean }>(h, 'auth:copilotLogin');
-
-      expect(result.success).toBe(true);
-    });
-
-    it('emits no device-code broadcast when login resolves without one (file-based restore)', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockResolvedValue(true);
-      h.handlers.register();
-
-      await call<{ success: boolean }>(h, 'auth:copilotLogin');
-
-      expect(h.webviewManager.broadcastMessage).not.toHaveBeenCalled();
-    });
-
-    it('returns a structured failure when Copilot login returns false', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockResolvedValue(false);
-      h.handlers.register();
-
-      const result = await call<{ success: boolean; error?: string }>(
-        h,
-        'auth:copilotLogin',
-      );
-
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/github login failed/i);
-      expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
-    });
-
-    it('captures thrown login errors and returns a structured failure (not an RPC throw)', async () => {
-      const h = makeHarness();
-      h.copilot.login.mockRejectedValue(new Error('network down'));
-      h.handlers.register();
-
-      const result = await call<{ success: boolean; error?: string }>(
-        h,
-        'auth:copilotLogin',
-      );
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('network down');
-      expect(h.sentry.captureException).toHaveBeenCalled();
-    });
-  });
-
-  describe('auth:copilotLogout', () => {
-    it('invokes copilot.logout() and returns success=true', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-
-      const result = await call<{ success: boolean }>(h, 'auth:copilotLogout');
-
-      expect(result.success).toBe(true);
-      expect(h.copilot.logout).toHaveBeenCalledTimes(1);
-    });
-
-    /**
-     * `logout()` persists a logout tombstone. A fire-and-forget call would
-     * report success before the write landed — and lose it entirely if the
-     * host exited right after — so the handler must await it.
-     */
-    it('awaits logout() before reporting success', async () => {
-      const h = makeHarness();
-      let settled = false;
-      h.copilot.logout.mockImplementation(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        settled = true;
-      });
-      h.handlers.register();
-
-      const result = await call<{ success: boolean }>(h, 'auth:copilotLogout');
-
-      expect(settled).toBe(true);
-      expect(result.success).toBe(true);
-    });
-
-    it('reports failure when the tombstone write rejects', async () => {
-      const h = makeHarness();
-      h.copilot.logout.mockRejectedValue(new Error('settings store offline'));
-      h.handlers.register();
-
-      const result = await call<{ success: boolean }>(h, 'auth:copilotLogout');
-
-      expect(result.success).toBe(false);
-      expect(h.sentry.captureException).toHaveBeenCalled();
-    });
-  });
-
-  describe('auth:copilotStatus', () => {
-    it('returns authenticated=false when Copilot reports no auth', async () => {
-      const h = makeHarness();
-      h.copilot.isAuthenticated.mockResolvedValue(false);
-      h.handlers.register();
-
-      const result = await call<{
-        authenticated: boolean;
-        username?: string;
-      }>(h, 'auth:copilotStatus');
-
-      expect(result.authenticated).toBe(false);
-      expect(result.username).toBeUndefined();
-      expect(h.platformAuth.getGitHubUsername).not.toHaveBeenCalled();
-    });
-
-    it('returns the GitHub username when authenticated', async () => {
-      const h = makeHarness();
-      h.copilot.isAuthenticated.mockResolvedValue(true);
-      h.platformAuth.getGitHubUsername.mockResolvedValue('octocat');
-      h.handlers.register();
-
-      const result = await call<{
-        authenticated: boolean;
-        username?: string;
-      }>(h, 'auth:copilotStatus');
-
-      expect(result.authenticated).toBe(true);
-      expect(result.username).toBe('octocat');
-    });
+        expect(diagnosticText(h)).not.toContain(FAKE_KEY);
+        expect(diagnosticText(h)).not.toContain('someone');
+        expect(diagnosticText(h)).not.toContain('settings.json');
+        expect(h.logger.error).toHaveBeenCalledWith(
+          'RPC: auth:setApiKey failed',
+          { errorType: 'Error' },
+        );
+        expect(h.sentry.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'auth:setApiKey failed (Error)' }),
+          { errorSource: 'AuthRpcHandlers.registerSetApiKey' },
+        );
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -1756,17 +1877,106 @@ describe('AuthRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('auth:codexLogin', () => {
-    it('opens a terminal running `codex login --device-auth` when the platform has one', async () => {
+    it.each([null, 'bad', [], { mode: 'unknown' }, { restart: 'yes' }])(
+      'rejects invalid params before starting login', async params => {
+        const login = createFakeCodexLogin();
+        const h = makeHarness({ codexLogin: login });
+        h.handlers.register();
+        const response = await h.rpcHandler.handleMessage({
+          method: 'auth:codexLogin', params: params as Record<string, unknown>, correlationId: 'invalid-codex-login',
+        });
+        expect(response).toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
+        expect(login.start).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reports a fixed failure without a service or runner', async () => {
       const h = makeHarness();
       h.handlers.register();
 
       const result = await call<{ success: boolean }>(h, 'auth:codexLogin');
 
-      expect(result.success).toBe(true);
-      expect(h.platformCommands.openTerminal).toHaveBeenCalledWith(
-        'Codex Login',
-        'codex login --device-auth',
-      );
+      expect(result.success).toBe(false);
+      expect(h.platformCommands.openTerminal).not.toHaveBeenCalled();
+    });
+
+    it.each(['running', 'awaiting-user', 'succeeded', 'failed', 'cancelled'] as const)(
+      'maps %s to the RPC response and broadcasts state', async (status) => {
+        const state: CodexLoginState = { attemptId: 'fake-1', mode: 'device', status,
+          ...(status === 'failed' ? { errorCode: 'timeout' as const, error: 'Codex sign-in timed out. Try again.' } : {}) };
+        const login = createFakeCodexLogin(state);
+        const h = makeHarness({ codexLogin: login, codexReadiness: createFakeCodexReadiness() });
+        h.handlers.register();
+        const result = await call<{ success: boolean; error?: string; state?: CodexLoginState }>(
+          h, 'auth:codexLogin', { mode: 'device', restart: true },
+        );
+        expect(login.start).toHaveBeenCalledWith({ mode: 'device', restart: true }, expect.any(Function));
+        expect(result.state).toEqual(state);
+        expect(result.success).toBe(status !== 'failed' && status !== 'cancelled');
+        expect(result.error).toBe(status === 'failed' ? state.error : undefined);
+        expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith('auth:codexLoginStatus', state);
+        if (status === 'succeeded') {
+          expect(h.codex.clearCache).toHaveBeenCalled();
+          expect(h.sdkAdapter.reset).toHaveBeenCalled();
+        }
+      },
+    );
+
+    it('cancels during start and returns cancelled', async () => {
+      const login = createFakeCodexLogin();
+      let resolveStart!: (state: CodexLoginState) => void;
+      login.start.mockImplementation(jest.fn<Promise<CodexLoginState>, [
+        { mode?: 'browser' | 'device'; restart?: boolean }, (state: CodexLoginState) => void,
+      ]>(async (_options, onState) => {
+        onState({ attemptId: 'fake-1', mode: 'browser', status: 'starting' });
+        return new Promise<CodexLoginState>(resolve => { resolveStart = resolve; });
+      }));
+      login.cancel.mockReturnValue(true);
+      const h = makeHarness({ codexLogin: login }); h.handlers.register();
+      const pending = call<{ success: boolean; state?: CodexLoginState }>(h, 'auth:codexLogin');
+      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: true });
+      resolveStart({ attemptId: 'fake-1', mode: 'browser', status: 'cancelled' });
+      expect(await pending).toMatchObject({ success: false, state: { status: 'cancelled' } });
+    });
+
+    it('returns cancelled when the real service is cancelled in the spawn tick', async () => {
+      let resolvePid!: (pid: number | null) => void;
+      const whenSpawned = new Promise<number | null>(resolve => { resolvePid = resolve; });
+      const child: SpawnedProcessHandle = {
+        stdin: null, stdout: null, stderr: null, whenSpawned, pid: undefined,
+        killed: false, exitCode: null, kill: jest.fn<boolean, [NodeJS.Signals?]>(() => true),
+        on: jest.fn(), once: jest.fn(), off: jest.fn(),
+      };
+      const spawner: IProcessSpawner = { spawnProcess: jest.fn(() => child) };
+      const login = new CodexLoginService({
+        selection: async () => ({ selected: { path: '/fake/codex', version: '1.0.0', source: 'installed', reason: 'test' } }),
+        codexAuth: { clearCache: jest.fn(), getSignInOutcome: jest.fn(async () => 'signed-in' as const) },
+        spawner,
+        userInteraction: { openExternal: jest.fn(async () => true) },
+        logger: { info: jest.fn(), warn: jest.fn() },
+        fileExists: async () => false,
+        killTree: async () => undefined,
+      });
+      const h = makeHarness({ codexLogin: login }); h.handlers.register();
+      const pending = call<{ success: boolean; state?: CodexLoginState }>(h, 'auth:codexLogin');
+      for (let tick = 0; tick < 20 && (spawner.spawnProcess as jest.Mock).mock.calls.length === 0; tick++) {
+        await Promise.resolve();
+      }
+      expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
+      resolvePid(42);
+      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: true });
+      expect(await pending).toMatchObject({ success: false, state: { status: 'cancelled' } });
+      const statuses = h.webviewManager.broadcastMessage.mock.calls
+        .filter(([type]) => type === 'auth:codexLoginStatus')
+        .map(([, state]) => (state as CodexLoginState).status);
+      expect(statuses.filter(status => status === 'cancelled')).toHaveLength(1);
+      expect(statuses.at(-1)).toBe('cancelled');
+      await login.dispose();
+    });
+
+    it('returns false when no login can be cancelled', async () => {
+      const h = makeHarness(); h.handlers.register();
+      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: false });
     });
 
     /**
@@ -1998,6 +2208,115 @@ describe('AuthRpcHandlers', () => {
       expect(result.providerScope).toBe('app');
       expect(result.runtime).toBe('vscode');
       expect(result.authMethodScope).toBe('global');
+    });
+  });
+
+  // TASK_2026_534 review #1: the route's driver must be the provider the
+  // runtime (ActiveProviderResolver) actually uses, never llm.defaultProvider.
+  describe('auth:getEffectiveRoute driver identity', () => {
+    function routeHarness(configSeed: Record<string, unknown>) {
+      const h = makeHarness({
+        configSeed,
+        credentialsSeed: { apiKey: 'sk-ant-x' },
+        providerKeysSeed: { openrouter: 'or-key' },
+      });
+      h.handlers.register();
+      // The route composes llm:getProviderStatus (registered by LlmRpcHandlers in the app).
+      // Report the same llm.defaultProvider the seed stores, as the real handler does,
+      // so a resolver that trusted it would pick that provider.
+      h.rpcHandler.registerMethod('llm:getProviderStatus', async () => ({
+        defaultProvider:
+          (configSeed['llm.defaultProvider'] as string | undefined) ??
+          'openrouter',
+        providers: [
+          {
+            name: 'anthropic',
+            authType: 'apiKey',
+            hasApiKey: true,
+            isLocal: false,
+            requiresProxy: false,
+          },
+          {
+            name: 'openrouter',
+            authType: 'apiKey',
+            hasApiKey: true,
+            isLocal: false,
+            requiresProxy: false,
+          },
+        ],
+      }));
+      return h;
+    }
+    function runtimeProvider(h: Harness): string {
+      return new ActiveProviderResolver(
+        h.scopeResolver as unknown as WorkspaceScopeResolver,
+      ).resolveActiveAuth().providerId;
+    }
+
+    it('apiKey with a conflicting llm.defaultProvider reports direct Anthropic, like the runtime', async () => {
+      const h = routeHarness({
+        authMethod: 'apiKey',
+        'llm.defaultProvider': 'openrouter',
+        anthropicProviderId: 'claude-cli',
+      });
+      const route = await call<{ driverProviderId: string; ready: boolean }>(
+        h,
+        'auth:getEffectiveRoute',
+        { refresh: true },
+      );
+      expect(route.driverProviderId).toBe('anthropic');
+      expect(route.driverProviderId).toBe(runtimeProvider(h));
+      expect(route.ready).toBe(true);
+      // Nothing was written to hide the mismatch.
+      expect(h.scopeResolver.write).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    });
+
+    it('thirdParty with no selector reports the runtime fallback provider', async () => {
+      const h = routeHarness({
+        authMethod: 'thirdParty',
+        'llm.defaultProvider': 'anthropic',
+      });
+      const route = await call<{ driverProviderId: string }>(
+        h,
+        'auth:getEffectiveRoute',
+        { refresh: true },
+      );
+      expect(route.driverProviderId).toBe(runtimeProvider(h));
+      expect(route.driverProviderId).toBe('openrouter');
+    });
+  });
+
+  describe('auth:getEffectiveRoute key-optional providers', () => {
+    it('reports a key-optional provider with a stored key as connected, and one without as skipped', async () => {
+      const h = makeHarness({ configSeed: { authMethod: 'apiKey' } });
+      h.handlers.register();
+      h.rpcHandler.registerMethod('llm:getProviderStatus', async () => ({
+        defaultProvider: 'anthropic',
+        providers: [
+          {
+            name: 'ollama-cloud',
+            authType: 'none',
+            hasApiKey: true,
+            isLocal: false,
+            requiresProxy: false,
+          },
+          {
+            name: 'lm-studio',
+            authType: 'none',
+            hasApiKey: false,
+            isLocal: true,
+            requiresProxy: true,
+          },
+        ],
+      }));
+      const route = await call<{
+        providers: Array<{ id: string; status: string }>;
+      }>(h, 'auth:getEffectiveRoute', { refresh: true });
+      const status = (id: string) =>
+        route.providers.find((p) => p.id === id)?.status;
+      expect(status('ollama-cloud')).toBe('connected');
+      expect(status('lm-studio')).toBe('skipped');
     });
   });
 });

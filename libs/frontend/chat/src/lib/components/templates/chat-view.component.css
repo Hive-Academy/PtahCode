@@ -1,13 +1,20 @@
 :host {
   display: block;
   height: 100%;
+  position: relative;
+}
+
+/* ==========================================================================
+   Shell: the size container for the chat column and the agent sidebar.
+   ========================================================================== */
+.cs-shell {
+  container-type: inline-size;
 }
 
 /* Custom scrollbar for message container
    Uses VS Code variables when available (extension webview),
    falls back to Anubis theme (Electron desktop) via global styles.css */
-:host ::ng-deep .overflow-y-auto,
-.chat-scroll-container {
+:host ::ng-deep .overflow-y-auto {
   overflow-anchor: none;
   scrollbar-width: thin;
   scrollbar-color: var(
@@ -15,21 +22,6 @@
       oklch(var(--bc) / 0.2)
     )
     var(--vscode-scrollbar-shadow, transparent);
-}
-
-.chat-scroll-container {
-  display: block;
-  min-height: 0;
-  height: 100%;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.chat-scroll-content {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  width: 100%;
 }
 
 /* Browser-native windowing: off-screen bubbles skip layout + paint, giving
@@ -42,51 +34,24 @@
 }
 
 /* Webkit fallback */
-:host ::ng-deep .overflow-y-auto::-webkit-scrollbar,
-.chat-scroll-container::-webkit-scrollbar {
+:host ::ng-deep .overflow-y-auto::-webkit-scrollbar {
   width: 8px;
 }
 
-:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-track,
-.chat-scroll-container::-webkit-scrollbar-track {
+:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-track {
   background: var(--vscode-scrollbar-shadow, transparent);
 }
 
-:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-thumb,
-.chat-scroll-container::-webkit-scrollbar-thumb {
+:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-thumb {
   background: var(--vscode-scrollbarSlider-background, oklch(var(--bc) / 0.2));
   border-radius: 4px;
 }
 
-:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-thumb:hover,
-.chat-scroll-container::-webkit-scrollbar-thumb:hover {
+:host ::ng-deep .overflow-y-auto::-webkit-scrollbar-thumb:hover {
   background: var(
     --vscode-scrollbarSlider-hoverBackground,
     oklch(var(--bc) / 0.35)
   );
-}
-
-/* Soft cubic-bezier easing — Material "standard" curve, gentler than ease-out */
-:host {
-  --ptah-ease-soft: cubic-bezier(0.22, 0.61, 0.36, 1);
-  --ptah-ease-gentle-in: cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* Collapsible input area animation */
-.input-collapse-wrapper {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 260ms var(--ptah-ease-soft);
-  overflow: hidden;
-}
-
-.input-collapse-wrapper.input-collapsed {
-  grid-template-rows: 0fr;
-}
-
-.input-collapse-wrapper > :first-child {
-  min-height: 0;
-  overflow: hidden;
 }
 
 /* ==========================================================================
@@ -137,27 +102,51 @@
 }
 
 .banner-enter {
-  animation: ptahFadeSlideIn 260ms var(--ptah-ease-soft) both;
+  animation: ptahFadeSlideIn var(--ptah-motion-in) var(--ptah-ease-soft) backwards;
 }
 
 .banner-leave {
-  animation: ptahFadeSlideOut 180ms var(--ptah-ease-gentle-in) both;
+  animation: ptahFadeSlideOut var(--ptah-motion-out) var(--ptah-ease-gentle-in) both;
 }
 
 .fade-enter {
-  animation: ptahFadeIn 240ms var(--ptah-ease-soft) both;
+  animation: ptahFadeIn var(--ptah-motion-in) var(--ptah-ease-soft) both;
 }
 
 .fade-leave {
-  animation: ptahFadeOut 160ms var(--ptah-ease-gentle-in) both;
+  animation: ptahFadeOut var(--ptah-motion-out) var(--ptah-ease-gentle-in) both;
+}
+
+/* Inspector rows enter during the tab's entrance window. */
+@keyframes ptahStaggerLeft {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+:host(.is-entering) ::ng-deep .st-r {
+  animation: ptahStaggerLeft var(--ptah-motion-in) var(--ptah-ease-soft) backwards;
+  animation-delay: calc(60ms + min(var(--i, 6), 6) * var(--ptah-stagger-step));
+}
+
+/* Global styles zero durations under reduced motion but not delays. */
+@media (prefers-reduced-motion: reduce) {
+  :host(.is-entering) ::ng-deep .st-r {
+    animation: none !important;
+    animation-delay: 0ms !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .banner-enter,
   .banner-leave,
   .fade-enter,
-  .fade-leave,
-  .input-collapse-wrapper {
+  .fade-leave {
     animation: none !important;
     transition: none !important;
   }

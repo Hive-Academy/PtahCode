@@ -14,6 +14,7 @@ import { PlatformTokenFormComponent } from './platform-token-form.component';
 import { AllowListEditorComponent } from './allow-list-editor.component';
 import { DiscordIntegrationKitComponent } from './discord-integration-kit.component';
 import { PlatformBindingsPanelComponent } from './platform-bindings-panel.component';
+import { PtahButtonDirective, PtahSurfaceDirective } from '@ptah-extension/ui';
 
 export interface PlatformCardConfig {
   readonly id: GatewayPlatformId;
@@ -31,6 +32,8 @@ export interface PlatformCardConfig {
     AllowListEditorComponent,
     DiscordIntegrationKitComponent,
     PlatformBindingsPanelComponent,
+    PtahButtonDirective,
+    PtahSurfaceDirective,
   ],
   template: `
     <div
@@ -54,9 +57,7 @@ export interface PlatformCardConfig {
               Save a bot token to start the {{ config().label }} adapter.
             </p>
           </div>
-          <div
-            class="max-w-2xl space-y-4 rounded-lg border border-base-content/10 bg-base-100/40 p-4"
-          >
+          <div ptahSurface variant="surface-2" class="max-w-2xl space-y-4 rounded-lg">
             <ptah-platform-token-form
               [platform]="config().id"
               [label]="config().label"
@@ -69,7 +70,7 @@ export interface PlatformCardConfig {
             >
               <button
                 type="button"
-                class="btn btn-outline btn-sm"
+                ptahButton
                 [disabled]="!canSendTest()"
                 (click)="onSendTest()"
               >
@@ -97,9 +98,7 @@ export interface PlatformCardConfig {
               Control who can reach this adapter and approve pairing requests.
             </p>
           </div>
-          <div
-            class="max-w-2xl space-y-4 rounded-lg border border-base-content/10 bg-base-100/40 p-4"
-          >
+          <div ptahSurface variant="surface-2" class="max-w-2xl space-y-4 rounded-lg">
             <ptah-allow-list-editor
               [platform]="config().id"
               [label]="config().label"
@@ -122,9 +121,7 @@ export interface PlatformCardConfig {
                 servers.
               </p>
             </div>
-            <div
-              class="max-w-2xl rounded-lg border border-base-content/10 bg-base-100/40 p-4"
-            >
+            <div ptahSurface variant="surface-2" class="max-w-2xl rounded-lg">
               <ptah-discord-integration-kit />
             </div>
           </section>

@@ -17,6 +17,9 @@
  *     curator, and leaks no interval when it gives up.
  */
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import { BootCoordinator, createEmptyBootRefs } from './boot-coordinator';
 
 /** Minimal stand-in for the curator ref — the barrier only tests for null. */
@@ -429,5 +432,378 @@ describe('BootCoordinator — warmup barrier', () => {
     await Promise.resolve();
 
     expect(warmup).toHaveBeenCalledTimes(1);
+  });
+
+  describe('skipWarmup (PTAH_E2E gate, TASK_2026_389)', () => {
+    it('arms no timer, never runs the warmup and never logs the 30 s timeout', () => {
+      const log = jest
+        .spyOn(console, 'log')
+        .mockImplementation(() => undefined);
+      const coordinator = new BootCoordinator({ skipWarmup: true });
+      const warmup = jest.fn();
+
+      coordinator.armWarmup(warmup);
+      coordinator.notifyWindowLoaded();
+      expect(jest.getTimerCount()).toBe(0);
+
+      // Even a curator that does appear must not open a skipped barrier.
+      coordinator.refs.memoryCurator =
+        fakeCurator() as unknown as typeof coordinator.refs.memoryCurator;
+      coordinator.notifyWindowLoaded();
+      jest.advanceTimersByTime(60_000);
+
+      expect(warmup).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+      expect(console.warn).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('Embedder warmup skipped'),
+      );
+    });
+
+    it('logs the skip once when armed repeatedly', () => {
+      const log = jest
+        .spyOn(console, 'log')
+        .mockImplementation(() => undefined);
+      const coordinator = new BootCoordinator({ skipWarmup: true });
+
+      coordinator.armWarmup(jest.fn());
+      coordinator.armWarmup(jest.fn());
+
+      expect(log).toHaveBeenCalledTimes(1);
+    });
+
+    it('arms the barrier as before when skipWarmup is false', () => {
+      const coordinator = new BootCoordinator({ skipWarmup: false });
+      const warmup = jest.fn();
+      coordinator.refs.memoryCurator =
+        fakeCurator() as unknown as typeof coordinator.refs.memoryCurator;
+
+      coordinator.armWarmup(warmup);
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+      coordinator.notifyWindowLoaded();
+      jest.advanceTimersByTime(3000);
+
+      expect(warmup).toHaveBeenCalledTimes(1);
+    });
+
+    it('is wired from PTAH_E2E at the composition point in main.ts', () => {
+      const mainSource = readFileSync(join(__dirname, '..', 'main.ts'), 'utf8');
+      expect(mainSource).toMatch(
+        /new BootCoordinator\(\{\s*skipWarmup: process\.env\['PTAH_E2E'\] === '1',\s*\}\)/,
+      );
+    });
+  });
+});
+
+describe('BootCoordinator — phase state (TASK_2026_380)', () => {
+  beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('starts at `starting` / `warming` with a boot-start instant', () => {
+    const coordinator = new BootCoordinator();
+
+    const snapshot = coordinator.snapshot();
+
+    expect(snapshot.phase).toBe('starting');
+    expect(snapshot.readiness).toBe('warming');
+    expect(snapshot.startedAt).toBe(coordinator.startedAt);
+    expect(snapshot.detail).toBeUndefined();
+  });
+
+  it('emits once per distinct phase', () => {
+    const emit = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange(emit);
+
+    coordinator.setPhase('database', 'Opening the database');
+    coordinator.setPhase('harness', 'Syncing skills and agents');
+
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit.mock.calls[0][0]).toEqual({
+      readiness: 'warming',
+      phase: 'database',
+      detail: 'Opening the database',
+      startedAt: coordinator.startedAt,
+    });
+  });
+
+  it('emits ZERO times for a repeat of the current phase', () => {
+    // Edge-triggered. The renderer contract is one message per transition, so
+    // a call site inside a retry loop must not become a progress tick.
+    const emit = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange(emit);
+
+    coordinator.setPhase('database');
+    emit.mockClear();
+    coordinator.setPhase('database', 'a different detail');
+
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('reflects the last phase in `snapshot()`', () => {
+    const coordinator = new BootCoordinator();
+
+    coordinator.setPhase('sessions', 'Importing recent sessions');
+
+    expect(coordinator.snapshot()).toEqual({
+      readiness: 'warming',
+      phase: 'sessions',
+      detail: 'Importing recent sessions',
+      startedAt: coordinator.startedAt,
+    });
+  });
+
+  it('does not propagate a throwing emitter into the boot path', () => {
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange(() => {
+      throw new Error('webview manager exploded');
+    });
+
+    expect(() => coordinator.setPhase('database')).not.toThrow();
+    // The state transition still happened — the emit is a side effect of it,
+    // not a precondition for it.
+    expect(coordinator.snapshot().phase).toBe('database');
+  });
+
+  it('tolerates a phase change with no emitter registered', () => {
+    const coordinator = new BootCoordinator();
+
+    expect(() => coordinator.setPhase('index')).not.toThrow();
+    expect(coordinator.snapshot().phase).toBe('index');
+  });
+
+  it('moves to `settled` / `ready` when the post-window boot resolves', async () => {
+    const emit = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange(emit);
+
+    coordinator.setPhase('index', 'Starting background services');
+    coordinator.startPostWindow(async () => undefined);
+    await coordinator.awaitCompletion(1000);
+
+    expect(coordinator.snapshot()).toEqual({
+      readiness: 'ready',
+      phase: 'settled',
+      startedAt: coordinator.startedAt,
+    });
+    expect(emit).toHaveBeenLastCalledWith(coordinator.snapshot());
+  });
+
+  it('KEEPS the last phase when the boot fails', async () => {
+    // "Failed during `harness`" is the only thing the renderer can say about
+    // where a boot died; overwriting it with `settled` would throw that away.
+    const emit = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange(emit);
+
+    coordinator.setPhase('harness', 'Syncing skills and agents');
+    coordinator.startPostWindow(async () => {
+      throw new Error('boot blew up');
+    });
+    await coordinator.awaitCompletion(1000);
+
+    expect(coordinator.snapshot()).toEqual({
+      readiness: 'failed',
+      phase: 'harness',
+      detail: 'Syncing skills and agents',
+      startedAt: coordinator.startedAt,
+    });
+  });
+});
+
+describe('BootCoordinator — degradation summary (TASK_2026_383)', () => {
+  it('fires the armed summary exactly once when the boot settles', async () => {
+    const summary = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(summary);
+
+    coordinator.startPostWindow(async () => undefined);
+    await coordinator.awaitCompletion(1000);
+
+    // ONE line per boot, not one per degradation. A boot with forty degraded
+    // capabilities that printed forty lines would reproduce the invisibility
+    // the whole task exists to remove.
+    expect(summary).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires the summary after the terminal phase is already written', async () => {
+    const phaseAtSummary: string[] = [];
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(() => {
+      phaseAtSummary.push(coordinator.snapshot().phase);
+    });
+
+    coordinator.startPostWindow(async () => undefined);
+    await coordinator.awaitCompletion(1000);
+
+    // The summary narrates a transition that has already happened, so it is
+    // structurally incapable of being upstream of it.
+    expect(phaseAtSummary).toEqual(['settled']);
+  });
+
+  it('still fires the summary when the boot FAILS', async () => {
+    // The failed boot is the one whose degradations a reader most needs.
+    // Hanging the line off the success branch alone would hide them at exactly
+    // the moment they matter.
+    const summary = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(summary);
+
+    coordinator.setPhase('harness');
+    coordinator.startPostWindow(async () => {
+      throw new Error('boot blew up');
+    });
+    await coordinator.awaitCompletion(1000);
+
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(coordinator.snapshot().readiness).toBe('failed');
+    expect(coordinator.snapshot().phase).toBe('harness');
+  });
+
+  it('does not let a throwing summary disturb the terminal transition', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(() => {
+      throw new Error('logger exploded');
+    });
+
+    coordinator.startPostWindow(async () => undefined);
+    await expect(coordinator.awaitCompletion(1000)).resolves.toBeUndefined();
+
+    expect(coordinator.snapshot()).toEqual({
+      readiness: 'ready',
+      phase: 'settled',
+      startedAt: coordinator.startedAt,
+    });
+    expect(warn).toHaveBeenCalledWith(
+      '[BootCoordinator] degradation summary failed (non-fatal):',
+      'logger exploded',
+    );
+    warn.mockRestore();
+  });
+
+  it('does not let a throwing summary strand the persistence gate', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(() => {
+      throw new Error('logger exploded');
+    });
+
+    coordinator.startPostWindow(async () => undefined);
+    await coordinator.awaitCompletion(1000);
+
+    await expect(coordinator.whenPersistenceSettled()).resolves.toEqual({
+      sqliteOpen: false,
+    });
+    warn.mockRestore();
+  });
+
+  it('still fires the summary exactly once when a quit aborts the boot', async () => {
+    // The third terminal case beside settle and fail, and the one `will-quit`
+    // actually takes. `abort()` does NOT settle the post-window promise itself
+    // (`boot-coordinator.ts` — it fires the signal and releases the persistence
+    // gate); the in-flight boot observes `abortSignal` and returns, which is
+    // what this `fn` reproduces. The summary rides the same `.finally()` as the
+    // other two branches, so a quit still gets exactly one line.
+    const summary = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(summary);
+
+    coordinator.startPostWindow(
+      async () =>
+        new Promise<void>((resolve) => {
+          if (coordinator.abortSignal.aborted) {
+            resolve();
+            return;
+          }
+          coordinator.abortSignal.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        }),
+    );
+
+    expect(summary).not.toHaveBeenCalled();
+    coordinator.abort();
+    await coordinator.awaitCompletion(1000);
+
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(coordinator.snapshot().phase).toBe('settled');
+  });
+
+  it('does not delay the bounded drain when the summary throws on the abort path', async () => {
+    // `handleWillQuit` gives the aborted boot ~2 s and then disposes regardless.
+    // A summary that throws during that window must cost nothing: the drain has
+    // to return on the boot's own timing, not on the diagnostic's.
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(() => {
+      throw new Error('logger exploded mid-quit');
+    });
+
+    coordinator.startPostWindow(
+      async () =>
+        new Promise<void>((resolve) => {
+          coordinator.abortSignal.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        }),
+    );
+
+    coordinator.abort();
+    const startedAt = Date.now();
+    await expect(coordinator.awaitCompletion(2000)).resolves.toBeUndefined();
+
+    // Returned on the boot's timing, nowhere near the 2000 ms budget.
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    expect(warn).toHaveBeenCalledWith(
+      '[BootCoordinator] degradation summary failed (non-fatal):',
+      'logger exploded mid-quit',
+    );
+    warn.mockRestore();
+  });
+
+  it('leaves the summary UNFIRED when an aborted boot never observes the signal', async () => {
+    // The honest limit of the guarantee, pinned rather than assumed. The
+    // summary hangs off the post-window promise's `.finally()`, so a boot body
+    // that ignores `abortSignal` and is still pending when `will-quit`'s drain
+    // expires takes its line with it. That is deliberate — a summary emitted
+    // from a timeout would describe a boot that is still running — and it is
+    // why the summary is best-effort on a quit, not guaranteed.
+    const summary = jest.fn();
+    const coordinator = new BootCoordinator();
+    coordinator.armBootSummary(summary);
+
+    coordinator.startPostWindow(async () => new Promise<void>(() => undefined));
+
+    coordinator.abort();
+    await coordinator.awaitCompletion(20);
+
+    expect(summary).not.toHaveBeenCalled();
+    // The gate is still released, so no consumer is stranded by the quit.
+    await expect(coordinator.whenPersistenceSettled()).resolves.toEqual({
+      sqliteOpen: false,
+    });
+  });
+
+  it('tolerates a boot with no summary armed', async () => {
+    const coordinator = new BootCoordinator();
+    coordinator.startPostWindow(async () => undefined);
+
+    await expect(coordinator.awaitCompletion(1000)).resolves.toBeUndefined();
+    expect(coordinator.snapshot().phase).toBe('settled');
   });
 });

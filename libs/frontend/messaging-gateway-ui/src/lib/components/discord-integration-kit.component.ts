@@ -8,6 +8,11 @@ import {
 import type { GatewayRegisterDiscordCommandsResult } from '@ptah-extension/shared';
 
 import { GatewayStateService } from '../services/gateway-state.service';
+import {
+  PtahButtonDirective,
+  PtahInputDirective,
+  PtahCheckboxDirective,
+} from '@ptah-extension/ui';
 
 const DISCORD_INVITE_PERMISSIONS = '292057779200';
 
@@ -43,6 +48,7 @@ interface RegisterFeedback {
 @Component({
   selector: 'ptah-discord-integration-kit',
   standalone: true,
+  imports: [PtahButtonDirective, PtahInputDirective, PtahCheckboxDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-col gap-4" data-testid="gateway-discord-integration">
@@ -54,7 +60,10 @@ interface RegisterFeedback {
           <input
             type="text"
             autocomplete="off"
-            class="input input-sm input-bordered w-full font-mono"
+            ptahInput
+            size="sm"
+            tone="mono"
+            class="w-full"
             placeholder="e.g. 1512896140939362527"
             data-testid="gateway-discord-appid"
             [value]="discordAppIdValue()"
@@ -63,7 +72,7 @@ interface RegisterFeedback {
           />
           <button
             type="button"
-            class="btn btn-sm btn-outline"
+            ptahButton
             data-testid="gateway-discord-appid-save"
             (click)="onSaveDiscordAppId()"
           >
@@ -75,7 +84,7 @@ interface RegisterFeedback {
       <div class="flex flex-wrap items-center gap-2">
         @if (discordInviteUrl(); as url) {
           <a
-            class="btn btn-sm btn-outline"
+            ptahButton
             [href]="url"
             target="_blank"
             rel="noopener noreferrer"
@@ -90,7 +99,7 @@ interface RegisterFeedback {
         }
         <button
           type="button"
-          class="btn btn-sm btn-outline"
+          ptahButton
           data-testid="gateway-discord-register"
           [disabled]="registering()"
           (click)="onRegisterDiscordCommands()"
@@ -134,7 +143,9 @@ interface RegisterFeedback {
           </span>
           <button
             type="button"
-            class="btn btn-xs btn-ghost"
+            ptahButton
+            variant="ghost"
+            size="xs"
             data-testid="gateway-discord-guilds-refresh"
             (click)="onRefreshGuilds()"
           >
@@ -154,7 +165,8 @@ interface RegisterFeedback {
             >
               <input
                 type="checkbox"
-                class="checkbox checkbox-xs"
+                ptahCheckbox
+                size="xs"
                 [checked]="isGuildAllowed(g.id)"
                 (change)="onToggleGuild(g.id)"
                 [attr.aria-label]="'Allow server ' + g.name"

@@ -8,8 +8,8 @@
   Plus the always-visible per-pipeline toggle row at the bottom.
 -->
 
-<section class="workspace-indexing border border-secondary/30 rounded-md bg-secondary/5">
-  <div class="p-3 space-y-3">
+<section class="workspace-indexing surface-1 rounded-xl" data-testid="workspace-indexing-section">
+  <div class="p-[var(--ptah-surface-pad)] space-y-[var(--ptah-gap-group)]">
     <!-- Section header -->
     <div class="flex items-center gap-1.5">
       <lucide-angular [img]="RefreshCwIcon" class="w-4 h-4 text-secondary" />
@@ -18,6 +18,27 @@
       </h2>
     </div>
 
+    @let message = actionMessage();
+    @if (message) {
+      @if (message.tone === 'error') {
+        <div
+          class="alert alert-error text-xs p-2"
+          role="alert"
+          data-testid="indexing-action-message"
+        >
+          {{ message.text }}
+        </div>
+      } @else {
+        <div
+          class="alert alert-info text-xs p-2"
+          role="status"
+          data-testid="indexing-action-message"
+        >
+          {{ message.text }}
+        </div>
+      }
+    }
+
     @let state = uiState();
     @switch (state.kind) {
       <!-- =========================================================== -->
@@ -25,7 +46,7 @@
       <!-- =========================================================== -->
       @case ('loading') {
         <div class="state-block" data-testid="state-loading">
-          <p class="text-xs text-base-content-muted">Loading status…</p>
+          <ptah-state-panel state="loading" title="Loading status" />
         </div>
       }
 
@@ -34,10 +55,7 @@
       <!-- =========================================================== -->
       @case ('no-workspace') {
         <div class="state-block" data-testid="state-no-workspace">
-          <h3 class="text-sm font-semibold mb-1">No workspace open</h3>
-          <p class="text-xs text-base-content-muted">
-            Open a folder to manage indexing.
-          </p>
+          <ptah-state-panel state="empty" title="No workspace open" body="Open a folder to manage indexing." />
         </div>
       }
 
@@ -52,20 +70,30 @@
             this workspace. Files are read on your machine and nothing is
             uploaded. Indexing runs only when you trigger it.
           </p>
+          @if (lastRunSummary(); as summary) {
+            <p
+              class="text-xs text-base-content-muted mb-3"
+              data-testid="last-run-summary"
+            >
+              {{ summary }}
+            </p>
+          }
 
-          <div class="flex flex-wrap gap-2 mb-3">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onStart(false)"
               aria-label="Index now"
+              [disabled]="isBusy()"
+              [busy]="isBusy()"
             >
               <lucide-angular [img]="PlayIcon" class="w-3 h-3" />
               <span>Index now</span>
             </button>
             <button
               type="button"
-              class="btn btn-ghost btn-xs"
+              ptahButton variant="ghost" size="xs"
               (click)="onAcknowledgeDisclosure()"
             >
               Learn what gets indexed
@@ -74,7 +102,7 @@
 
           @if (showFirstRunDisclosure()) {
             <div
-              class="rounded-md border border-base-300 bg-base-200 p-2 text-xs"
+              class="rounded-md border border-base-300 bg-base-200 p-[var(--ptah-space-2)] text-xs"
               data-testid="callout-privacy-disclosure"
             >
               <p class="font-medium mb-1">What Ptah indexes</p>
@@ -93,30 +121,69 @@
       <!-- =========================================================== -->
       @case ('indexing') {
         <div class="state-block" data-testid="state-indexing">
-          <h3 class="text-sm font-semibold mb-1">Indexing workspace…</h3>
+          @if (backgroundOnly()) {
+            <h3 class="text-sm font-semibold mb-1" data-testid="indexing-header">
+              Background scan in progress (startup or file changes)
+            </h3>
+          } @else {
+            <h3 class="text-sm font-semibold mb-1" data-testid="indexing-header">
+              Indexing workspace…
+            </h3>
+          }
           <p class="text-xs text-base-content-muted mb-2">
-            {{ state.percent }}% — {{ state.label || 'preparing…' }}
+            {{ state.percent }}%
+            @if (state.processed !== undefined && state.total !== undefined) {
+              ({{ state.processed }} of {{ state.total }} files)
+            }
+            — {{ state.label || 'preparing…' }}
           </p>
 
           <!-- Progress bar — determinate when total is known, indeterminate otherwise -->
+          <div class="mb-3">
           @if (state.totalKnown) {
-            <progress
-              class="progress progress-primary w-full h-2 mb-3"
+            <ptah-meter
               [value]="state.percent"
-              max="100"
+              [max]="100"
+              label="Indexing progress"
+              [hideLabel]="true"
+              [showValue]="false"
+              [valueText]="state.percent + '%'"
+              barRole="progressbar"
+              tone="accent"
+              size="md"
               data-testid="progress-determinate"
-            ></progress>
+            />
           } @else {
-            <progress
-              class="progress progress-primary w-full h-2 mb-3"
+            <ptah-meter
+              [value]="0"
+              [max]="100"
+              label="Indexing progress"
+              [hideLabel]="true"
+              [showValue]="false"
+              [indeterminate]="true"
+              tone="accent"
+              size="md"
               data-testid="progress-indeterminate"
-            ></progress>
+            />
           }
+          </div>
 
-          <div class="flex flex-wrap gap-2 mb-2">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
+            @if (backgroundOnly()) {
+              <button
+                type="button"
+                ptahButton variant="primary" size="xs"
+                (click)="onStart(true)"
+                aria-label="Re-index workspace"
+                data-testid="indexing-join-background"
+              >
+                <lucide-angular [img]="RefreshCwIcon" class="w-3 h-3" />
+                <span>Re-index</span>
+              </button>
+            }
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onPause()"
               aria-label="Pause indexing"
             >
@@ -125,7 +192,7 @@
             </button>
             <button
               type="button"
-              class="btn btn-ghost btn-xs gap-1"
+              ptahButton variant="ghost" size="xs"
               (click)="onCancel()"
               aria-label="Cancel indexing"
             >
@@ -134,9 +201,9 @@
             </button>
           </div>
 
-          <div class="alert text-xs p-2" data-testid="callout-indexing">
-            You can keep working. Indexing continues in the background.
-          </div>
+          <div class="alert text-xs p-[var(--ptah-space-2)]" data-testid="callout-indexing">
+You can keep working. Indexing continues in the background.
+</div>
         </div>
       }
 
@@ -152,10 +219,10 @@
             Resume to finish, or cancel to discard progress.
           </p>
 
-          <div class="flex flex-wrap gap-2 mb-2">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onResume()"
               aria-label="Resume indexing"
             >
@@ -164,7 +231,7 @@
             </button>
             <button
               type="button"
-              class="btn btn-ghost btn-xs gap-1"
+              ptahButton variant="ghost" size="xs"
               (click)="onCancel()"
               aria-label="Cancel indexing"
             >
@@ -173,13 +240,9 @@
             </button>
           </div>
 
-          <div
-            class="alert alert-warning text-xs p-2"
-            data-testid="callout-paused"
-          >
-            Paused indexing means search results may be incomplete until you
-            resume.
-          </div>
+          <div class="alert alert-warning text-xs p-[var(--ptah-space-2)]" data-testid="callout-paused">
+Paused indexing means search results may be incomplete until you resume.
+</div>
         </div>
       }
 
@@ -194,13 +257,23 @@
             {{ formatRelativeTime(state.lastIndexedAt) }}. Workspace is up
             to date.
           </p>
+          @if (lastRunSummary(); as summary) {
+            <p
+              class="text-xs text-base-content-muted mb-3"
+              data-testid="last-run-summary"
+            >
+              {{ summary }}
+            </p>
+          }
 
-          <div class="flex flex-wrap gap-2 mb-2">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onStart(true)"
               aria-label="Re-index workspace"
+              [disabled]="isBusy()"
+              [busy]="isBusy()"
             >
               <lucide-angular [img]="RefreshCwIcon" class="w-3 h-3" />
               <span>Re-index</span>
@@ -209,13 +282,9 @@
 
           <!-- Non-git workspace fallback callout -->
           @if (state.isNonGit) {
-            <div
-              class="alert text-xs p-2"
-              data-testid="callout-non-git"
-            >
-              This workspace is not a git repository. Ptah cannot auto-detect
-              upstream changes — re-index manually after large edits.
-            </div>
+            <div class="alert text-xs p-[var(--ptah-space-2)]" data-testid="callout-non-git">
+This workspace is not a git repository. Ptah cannot auto-detect upstream changes — re-index manually after large edits.
+</div>
           }
         </div>
       }
@@ -235,20 +304,30 @@
             <code>{{ shortSha(state.currentSha) }}</code
             >.
           </p>
+          @if (lastRunSummary(); as summary) {
+            <p
+              class="text-xs text-base-content-muted mb-3"
+              data-testid="last-run-summary"
+            >
+              {{ summary }}
+            </p>
+          }
 
-          <div class="flex flex-wrap gap-2 mb-2">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onStart(true)"
               aria-label="Re-index workspace"
+              [disabled]="isBusy()"
+              [busy]="isBusy()"
             >
               <lucide-angular [img]="RefreshCwIcon" class="w-3 h-3" />
               <span>Re-index</span>
             </button>
             <button
               type="button"
-              class="btn btn-ghost btn-xs gap-1"
+              ptahButton variant="ghost" size="xs"
               (click)="onDismissStale()"
               aria-label="Dismiss stale notice"
             >
@@ -258,13 +337,9 @@
           </div>
 
           <!-- Git-detection-limit warning (mandatory) -->
-          <div
-            class="alert alert-warning text-xs p-2"
-            data-testid="callout-stale-warning"
-          >
-            Uncommitted edits are not detected. Commit or stash, then re-index
-            for accurate results.
-          </div>
+          <div class="alert alert-warning text-xs p-[var(--ptah-space-2)]" data-testid="callout-stale-warning">
+Uncommitted edits are not detected. Commit or stash, then re-index for accurate results.
+</div>
         </div>
       }
 
@@ -275,22 +350,33 @@
         <div class="state-block" data-testid="state-error">
           <h3 class="text-sm font-semibold mb-1">Indexing failed</h3>
           <p class="text-xs text-base-content-muted mb-3">
-            {{ state.message }}. Your previous index is still available.
+            A manual index run did not finish. Your previous index is still
+            available.
           </p>
+          @if (lastRunSummary(); as summary) {
+            <p
+              class="text-xs text-base-content-muted mb-3"
+              data-testid="last-run-summary"
+            >
+              {{ summary }}
+            </p>
+          }
 
-          <div class="flex flex-wrap gap-2 mb-2">
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)] mb-[var(--ptah-gap-heading)]">
             <button
               type="button"
-              class="btn btn-primary btn-xs gap-1"
+              ptahButton variant="primary" size="xs"
               (click)="onStart(true)"
               aria-label="Try indexing again"
+              [disabled]="isBusy()"
+              [busy]="isBusy()"
             >
               <lucide-angular [img]="RefreshCwIcon" class="w-3 h-3" />
               <span>Try again</span>
             </button>
             <button
               type="button"
-              class="btn btn-ghost btn-xs gap-1"
+              ptahButton variant="ghost" size="xs"
               (click)="onCopyErrorDetails(state.message)"
               aria-label="Copy error details"
             >
@@ -301,41 +387,53 @@
 
           <div
             class="alert alert-error text-xs p-2"
+            role="alert"
             data-testid="callout-error"
           >
-            {{ state.message }}
+            Indexing failed. See the logs for details.
           </div>
         </div>
       }
     }
 
+    <details class="text-xs" data-testid="indexing-how-it-works-toggle">
+      <summary class="cursor-pointer font-medium">How this works</summary>
+      <p class="text-base-content-muted mt-1" data-testid="indexing-how-it-works">
+        Ptah parses the source files in this workspace into symbols and stores
+        them in a local database, then keeps them current as files change.
+        Re-index runs a full scan; on a large repository this can take a long
+        time, and progress shows here while you can pause or cancel. If a
+        startup or file-change scan is already running, Re-index joins it. Code
+        search tools and memory search read this index.
+      </p>
+    </details>
+
     <!-- =========================================================== -->
     <!-- Per-pipeline toggle row (always visible)                    -->
     <!-- =========================================================== -->
     <div
-      class="border-t border-base-300 pt-3 space-y-2"
+      class="border-t border-base-300 pt-[var(--ptah-gap-group)] space-y-[var(--ptah-gap-field)]"
       data-testid="pipeline-toggles"
     >
       <!-- Code symbol index toggle -->
       <div class="flex items-start gap-2">
         <lucide-angular [img]="CodeIcon" class="w-4 h-4 mt-0.5 text-secondary" />
         <div class="flex-1">
-          <label class="flex items-center justify-between gap-2 cursor-pointer">
-            <span class="text-xs font-medium">Code symbol index</span>
+          <ptah-field label="Code symbol index" appearance="stacked"
+            [hint]="workspaceRoot() ? 'Indexes function and class symbols across your workspace for fast navigation. Disable if you only use chat.' : 'Open a workspace to change indexing.'">
             <input
               type="checkbox"
-              class="toggle toggle-xs toggle-primary"
+              ptahToggle
+              ptahFieldControl
+              ptahFieldTrailing
+              size="xs"
               [checked]="symbolsEnabled()"
               [disabled]="!workspaceRoot()"
               (change)="onTogglePipeline('symbols', !symbolsEnabled())"
               data-testid="toggle-symbols"
               aria-label="Toggle code symbol indexing"
             />
-          </label>
-          <p class="text-[10px] text-base-content-muted mt-0.5">
-            Indexes function and class symbols across your workspace for fast
-            navigation. Disable if you only use chat.
-          </p>
+          </ptah-field>
           @if (!symbolsEnabled()) {
             <p
               class="text-[10px] text-warning mt-1"
@@ -351,22 +449,21 @@
       <div class="flex items-start gap-2">
         <lucide-angular [img]="BrainIcon" class="w-4 h-4 mt-0.5 text-secondary" />
         <div class="flex-1">
-          <label class="flex items-center justify-between gap-2 cursor-pointer">
-            <span class="text-xs font-medium">Chat memory extraction</span>
+          <ptah-field label="Chat memory extraction" appearance="stacked"
+            [hint]="workspaceRoot() ? 'Saves useful facts from chats so Ptah remembers them later. Runs only when a chat compacts; never scans your files.' : 'Open a workspace to change memory extraction.'">
             <input
               type="checkbox"
-              class="toggle toggle-xs toggle-primary"
+              ptahToggle
+              ptahFieldControl
+              ptahFieldTrailing
+              size="xs"
               [checked]="memoryEnabled()"
               [disabled]="!workspaceRoot()"
               (change)="onTogglePipeline('memory', !memoryEnabled())"
               data-testid="toggle-memory"
               aria-label="Toggle chat memory extraction"
             />
-          </label>
-          <p class="text-[10px] text-base-content-muted mt-0.5">
-            Saves useful facts from chats so Ptah remembers them later. Runs
-            only when a chat compacts; never scans your files.
-          </p>
+          </ptah-field>
           @if (!memoryEnabled()) {
             <p
               class="text-[10px] text-warning mt-1"

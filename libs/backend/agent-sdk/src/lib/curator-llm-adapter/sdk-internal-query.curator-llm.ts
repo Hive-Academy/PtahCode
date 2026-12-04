@@ -3,6 +3,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   type ICuratorLLM,
+  type CuratorCallOptions,
   type CuratorExtraction,
   type ExtractedMemoryDraft,
   type ResolvedMemoryDraft,
@@ -13,10 +14,17 @@ import {
   type IMcpServerStatus,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import type { ProviderSessionProviderId } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
 import type { InternalQueryService } from '../internal-query';
+import {
+  MEMORY_CURATOR_QUERY_LANE,
+  USER_ACTION_QUERY_LANE,
+} from '../internal-query/internal-query-concurrency-gate';
 import type { OneShotAuthOverride } from '../helpers/sdk-query-runner.service';
 import type { IProviderAuthResolver } from '../auth/provider-auth-resolver.port';
+import type { IWorkspaceLlmResolver } from '../auth/workspace-llm-resolver.port';
+import { isNativeRuntimeRefusal } from '../errors';
 import {
   isAssistantMessage,
   isErrorResult,
@@ -39,6 +47,15 @@ import {
 } from './extract.schema';
 import { ResolvedDraftSchema, ResolvedResponseSchema } from './resolve.schema';
 import { CuratorLlmQueryError } from './curator-llm-query.error';
+import type { ModelDispatchRoute } from './model-dispatch-provenance';
+import {
+  classifyThrownNetworkFailure,
+  QueryNetworkObserver,
+  type NetworkFailureSignal,
+} from '../internal-query/network-failure';
+
+/** Providers whose native runtime refuses Ptah's internal model calls. */
+type NativeRuntimeProviderId = 'openai-codex' | ProviderSessionProviderId;
 
 const CURATOR_MODEL_SECTION = 'ptah';
 const CURATOR_MODEL_KEY = 'memory.curatorModel';
@@ -80,17 +97,28 @@ const PROVIDER_QUOTA_ERROR_NAME = 'ProviderQuotaError';
 /**
  * What `resolveCuratorAuth` decided. `'ride-active'` is the pre-existing
  * `undefined` — either nothing to override, or the documented auth fallback —
- * and `'cooling-down'` is the new quota stop.
+ * and `'cooling-down'` is the quota stop. `'unsupported-provider'` is the
+ * deliberate Codex or provider-session native-runtime refusal: do not go, and
+ * do not ride active.
  *
- * A discriminated result rather than a second `undefined` because the two mean
+ * A discriminated result rather than a second `undefined` because the arms mean
  * opposite things to the caller: one says "go, on the active provider", the
- * other says "do not go at all". Collapsing them into `undefined` is precisely
+ * others say "do not go at all". Collapsing them into `undefined` is precisely
  * how a quota stall would walk straight into the fallback.
  */
 type CuratorAuthDecision =
   | { readonly kind: 'ride-active' }
-  | { readonly kind: 'override'; readonly auth: OneShotAuthOverride }
-  | { readonly kind: 'cooling-down'; readonly providerId: string };
+  | {
+      readonly kind: 'override';
+      readonly auth: OneShotAuthOverride;
+      /** The provider whose snapshot `auth` is. Not the active provider. */
+      readonly providerId: string;
+    }
+  | { readonly kind: 'cooling-down'; readonly providerId: string }
+  | {
+      readonly kind: 'unsupported-provider';
+      readonly providerId: NativeRuntimeProviderId;
+    };
 
 /**
  * What one `runQuery` call produced.
@@ -120,7 +148,23 @@ type CuratorQueryOutcome =
       readonly toolNames: readonly string[];
     }
   | { readonly kind: 'silent' }
-  | { readonly kind: 'cooling-down'; readonly providerId: string };
+  | { readonly kind: 'cooling-down'; readonly providerId: string }
+  /**
+   * The provider never answered: a network-class failure, read off the stream
+   * or a thrown socket error (TASK_2026_437 C14 f). The `claude` subprocess
+   * ends a request it gave up retrying with an error assistant message, whose
+   * text is NOT the model's answer — reading it as `text` parsed zero drafts
+   * and reported a clean empty extraction.
+   */
+  | { readonly kind: 'unreachable'; readonly signal: NetworkFailureSignal }
+  /**
+   * The deliberate Codex or provider-session refusal. No query was sent, or the runner refused
+   * before a model id was resolved. Same shape as the auth decision.
+   */
+  | {
+      readonly kind: 'unsupported-provider';
+      readonly providerId: NativeRuntimeProviderId;
+    };
 
 /**
  * What the curator asks for when the user has pinned no explicit model.
@@ -197,7 +241,33 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     private readonly resolver: IProviderAuthResolver | null = null,
     @inject(PLATFORM_TOKENS.MCP_SERVER_STATUS, { isOptional: true })
     private readonly mcpServerStatus: IMcpServerStatus | null = null,
+    /**
+     * Provider snapshot for the curated session's OWN workspace. Used when no
+     * curator provider is pinned (`''` = inherit): the pass inherits the
+     * provider of the workspace it curates, not of whichever is active when
+     * the queued pass finally runs.
+     */
+    @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, { isOptional: true })
+    private readonly workspaceLlm: IWorkspaceLlmResolver | null = null,
   ) {}
+
+  /**
+   * One warn, logs only. The raw message stays here and never rides the
+   * stalled result.
+   */
+  private skipUnsupportedProvider(error: {
+    readonly message: string;
+    readonly providerId: NativeRuntimeProviderId;
+  }): {
+    readonly kind: 'unsupported-provider';
+    readonly providerId: NativeRuntimeProviderId;
+  } {
+    this.logger.warn(
+      '[memory-curator] curator provider not supported for background curation; pass skipped',
+      { providerId: error.providerId, error: error.message },
+    );
+    return { kind: 'unsupported-provider', providerId: error.providerId };
+  }
 
   private resolveCuratorProviderId(): string {
     const rawProvider = this.workspace.getConfiguration<string>(
@@ -208,13 +278,24 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     return (typeof rawProvider === 'string' ? rawProvider : '').trim();
   }
 
-  private async resolveCuratorAuth(): Promise<CuratorAuthDecision> {
-    if (!this.resolver) return { kind: 'ride-active' };
+  private async resolveCuratorAuth(
+    workspaceRoot: string | undefined,
+  ): Promise<CuratorAuthDecision> {
+    if (!this.resolver && !this.workspaceLlm) return { kind: 'ride-active' };
     const curatorProviderId = this.resolveCuratorProviderId();
+    if (curatorProviderId.length === 0 && this.workspaceLlm) {
+      return this.inheritWorkspaceProvider(workspaceRoot);
+    }
+    if (!this.resolver) return { kind: 'ride-active' };
     try {
       const auth = await this.resolver.resolve(curatorProviderId);
-      return auth ? { kind: 'override', auth } : { kind: 'ride-active' };
+      return auth
+        ? { kind: 'override', auth, providerId: curatorProviderId }
+        : { kind: 'ride-active' };
     } catch (error: unknown) {
+      if (isNativeRuntimeRefusal(error)) {
+        return this.skipUnsupportedProvider(error);
+      }
       if (error instanceof Error && error.name === PROVIDER_QUOTA_ERROR_NAME) {
         // The quota branch. See the constants' docblock for why this does NOT
         // reuse the auth fallback below: the provider a fallback would ride is
@@ -236,11 +317,51 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     }
   }
 
-  private resolveQueryCwd(): string {
-    const root = this.workspace.getWorkspaceRoot();
-    return typeof root === 'string' && root.trim().length > 0
-      ? root
-      : os.homedir();
+  /**
+   * No curator provider pinned: inherit the provider of the curated session's
+   * workspace (a rootless session: the app/global provider), never the
+   * active workspace's. A provider cooling down from a 429 stalls the pass,
+   * exactly as the pinned-provider path does.
+   */
+  private async inheritWorkspaceProvider(
+    workspaceRoot: string | undefined,
+  ): Promise<CuratorAuthDecision> {
+    let snapshot: Awaited<
+      ReturnType<IWorkspaceLlmResolver['resolveForPath']>
+    >;
+    try {
+      snapshot = await (
+        this.workspaceLlm as IWorkspaceLlmResolver
+      ).resolveForPath(workspaceRoot);
+    } catch (error: unknown) {
+      if (isNativeRuntimeRefusal(error)) {
+        return this.skipUnsupportedProvider(error);
+      }
+      throw error;
+    }
+    if (snapshot.cooldownMs !== undefined && snapshot.cooldownMs > 0) {
+      this.logger.warn(
+        '[memory-curator] the workspace provider is rate-limited; skipping this curation pass until its quota refills',
+        { providerId: snapshot.providerId },
+      );
+      return { kind: 'cooling-down', providerId: snapshot.providerId };
+    }
+    return snapshot.auth
+      ? {
+          kind: 'override',
+          auth: snapshot.auth,
+          providerId: snapshot.providerId,
+        }
+      : { kind: 'ride-active' };
+  }
+
+  /**
+   * The curated session's workspace — queued work runs there even after
+   * another workspace became active. A session without one runs in the home
+   * directory rather than borrowing the active workspace.
+   */
+  private resolveQueryCwd(workspaceRoot: string | undefined): string {
+    return workspaceRoot ?? os.homedir();
   }
 
   private resolveCuratorModel(): string {
@@ -271,17 +392,35 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
   async extract(
     transcript: string,
     signal?: AbortSignal,
+    options: CuratorCallOptions = {},
   ): Promise<CuratorExtraction> {
     const outcome = await this.runQuery(
       EXTRACT_SYSTEM_PROMPT,
       buildExtractUserPrompt(transcript),
       signal,
+      options,
     );
     if (outcome.kind === 'cooling-down') {
       return {
         status: 'stalled',
         reason: 'provider-cooling-down',
         providerId: outcome.providerId,
+      };
+    }
+    if (outcome.kind === 'unsupported-provider') {
+      return {
+        status: 'stalled',
+        reason: 'provider-unsupported',
+        providerId: outcome.providerId,
+      };
+    }
+    // Dispatched, never answered. The model read nothing, so the input is kept
+    // exactly as for a quota stall; the caller backs its background passes off.
+    if (outcome.kind === 'unreachable') {
+      return {
+        status: 'stalled',
+        reason: 'provider-unreachable',
+        providerId: this.resolveCuratorProviderId(),
       };
     }
     // `tools-only` and `silent` both produced no JSON, and neither is an empty
@@ -325,6 +464,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     drafts: readonly ExtractedMemoryDraft[],
     related: readonly { id: string; subject: string | null; content: string }[],
     signal?: AbortSignal,
+    options: CuratorCallOptions = {},
   ): Promise<readonly ResolvedMemoryDraft[]> {
     if (drafts.length === 0) return [];
     if (related.length === 0) {
@@ -334,8 +474,13 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       RESOLVE_SYSTEM_PROMPT,
       buildResolveUserPrompt(drafts, related),
       signal,
+      options,
     );
-    if (outcome.kind === 'cooling-down') {
+    if (
+      outcome.kind === 'cooling-down' ||
+      outcome.kind === 'unreachable' ||
+      outcome.kind === 'unsupported-provider'
+    ) {
       return drafts.map((d) => ({ ...d, mergeTargetId: null }));
     }
     if (outcome.kind === 'tools-only') {
@@ -354,10 +499,37 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     return this.parseResolved(outcome.text, drafts);
   }
 
+  /**
+   * Inert. Ride-active does not name a provider; the runner reads the
+   * auth env it actually dials, and only when a tap is registered.
+   */
+  private dispatchRoute(
+    decision: Exclude<
+      CuratorAuthDecision,
+      { kind: 'cooling-down' } | { kind: 'unsupported-provider' }
+    >,
+    laneId: string,
+  ): ModelDispatchRoute {
+    if (decision.kind === 'override') {
+      return {
+        providerSource: 'override',
+        overrideProviderId: decision.providerId,
+        component: 'memory-curator',
+        laneId,
+      };
+    }
+    return {
+      providerSource: 'ride-active',
+      component: 'memory-curator',
+      laneId,
+    };
+  }
+
   private async runQuery(
     systemPromptAppend: string,
     prompt: string,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    options: CuratorCallOptions,
   ): Promise<CuratorQueryOutcome> {
     const abortController = new AbortController();
     if (signal) {
@@ -368,7 +540,12 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
         });
     }
     try {
-      const decision = await this.resolveCuratorAuth();
+      const workspaceRoot =
+        typeof options.workspaceRoot === 'string' &&
+        options.workspaceRoot.trim().length > 0
+          ? options.workspaceRoot
+          : undefined;
+      const decision = await this.resolveCuratorAuth(workspaceRoot);
       if (decision.kind === 'cooling-down') {
         // Stop, before the query rather than after it — the point of the gate
         // is that the second and later passes cost zero upstream requests.
@@ -381,10 +558,21 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
         // caller inspects instead.
         return { kind: 'cooling-down', providerId: decision.providerId };
       }
+      if (decision.kind === 'unsupported-provider') {
+        return {
+          kind: 'unsupported-provider',
+          providerId: decision.providerId,
+        };
+      }
       const auth = decision.kind === 'override' ? decision.auth : undefined;
+      const model = this.resolveCuratorModel();
+      const laneId =
+        options.userInitiated === true
+          ? USER_ACTION_QUERY_LANE
+          : MEMORY_CURATOR_QUERY_LANE;
       const handle = await this.internalQuery.execute({
-        cwd: this.resolveQueryCwd(),
-        model: this.resolveCuratorModel(),
+        cwd: this.resolveQueryCwd(workspaceRoot),
+        model,
         prompt,
         systemPromptAppend,
         // Was hard-coded false (defect 13). The curator reads and writes memory
@@ -399,9 +587,13 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
         // internal one-shot shared a single host-wide slot, so a curation pass
         // queued behind an unrelated skill-synthesis lane call and back again
         // — nine times on one boot (`tmp/logs/log.log:938 … 1424`).
-        lane: 'memory-curator',
+        // A user-initiated pass (`memory:runNow`) takes the ungoverned
+        // `user-action` lane instead, so a click never waits behind the
+        // governor or a wizard call (C14, Batch 16b).
+        lane: laneId,
         abortController,
         auth,
+        dispatch: this.dispatchRoute(decision, laneId),
       });
       // The text of the LAST assistant message, not the concatenation of every
       // one of them (TASK_2026_376 R1, logic finding 1).
@@ -426,7 +618,9 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       let toolUses = 0;
       const toolNames: string[] = [];
       let hitTurnCeiling = false;
+      const network = new QueryNetworkObserver();
       for await (const msg of handle.stream as AsyncIterable<SDKMessage>) {
+        network.observe(msg);
         if (isAssistantMessage(msg)) {
           let messageText = '';
           for (const block of msg.message.content) {
@@ -452,6 +646,14 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
           break;
         }
       }
+      const verdict = network.verdict();
+      if (verdict.kind === 'network-failure') {
+        this.logger.debug(
+          '[memory-curator] curator provider unreachable; its error reply is not an answer',
+          { signal: verdict.signal },
+        );
+        return { kind: 'unreachable', signal: verdict.signal };
+      }
       if (hitTurnCeiling) {
         this.logger.warn(
           '[memory-curator] curator run stopped at its turn ceiling; the model had more tool work queued than the budget allows',
@@ -463,7 +665,18 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       if (toolUses > 0) return { kind: 'tools-only', toolUses, toolNames };
       return { kind: 'silent' };
     } catch (error: unknown) {
+      if (isNativeRuntimeRefusal(error)) {
+        return this.skipUnsupportedProvider(error);
+      }
       const message = error instanceof Error ? error.message : String(error);
+      const signal = classifyThrownNetworkFailure(error);
+      if (signal) {
+        this.logger.debug(
+          '[memory-curator] curator provider unreachable; query threw a network error',
+          { signal, error: message },
+        );
+        return { kind: 'unreachable', signal };
+      }
       this.logger.warn('[memory-curator] curator LLM query failed', {
         error: message,
       });
@@ -525,6 +738,9 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
           try {
             return JSON.parse(slice);
           } catch {
+            // degradation-audit: optional-capability - brace scanning over LLM
+            // prose is a probe; a slice that does not parse is not the JSON
+            // object, and null means "no JSON here" for the caller's fallback.
             return null;
           }
         }

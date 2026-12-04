@@ -29,6 +29,7 @@ import {
 } from '@ptah-extension/chat-types';
 import type {
   AgentProgressEvent,
+  BackgroundTasksSnapshotEvent,
   AgentStartEvent,
   FlatStreamEventUnion,
   MessageCompleteEvent,
@@ -47,7 +48,9 @@ import { BatchedUpdateService } from './batched-update.service';
 import { MessageFinalizationService } from './message-finalization.service';
 import { TurnStateApplier } from './turn-state-applier.service';
 import { BackgroundAgentStore } from './background-agent.store';
+import { BackgroundTaskStore } from './background-task.store';
 import { AgentMonitorStore } from './agent-monitor.store';
+import { SubagentExecutionStore } from './subagent-execution.store';
 
 // ---------- Helpers --------------------------------------------------------
 
@@ -167,6 +170,7 @@ function messageComplete(
 
 describe('StreamingHandlerService', () => {
   let service: StreamingHandlerService;
+  let claim: jest.Mock<boolean, [FlatStreamEventUnion]>;
   let tabsSignal: ReturnType<typeof signal<TabState[]>>;
   let activeTabIdSignal: ReturnType<typeof signal<string | null>>;
   let tabManager: jest.Mocked<
@@ -191,7 +195,10 @@ describe('StreamingHandlerService', () => {
     >
   >;
   let batchedUpdate: jest.Mocked<
-    Pick<BatchedUpdateService, 'scheduleUpdate' | 'flushSync'>
+    Pick<
+      BatchedUpdateService,
+      'scheduleUpdate' | 'flushSync' | 'clearPendingUpdates'
+    >
   >;
   let finalization: jest.Mocked<
     Pick<
@@ -223,6 +230,7 @@ describe('StreamingHandlerService', () => {
   let consoleError: jest.SpyInstance;
 
   beforeEach(() => {
+    claim = jest.fn().mockReturnValue(false);
     tabsSignal = signal<TabState[]>([makeTab()]);
     activeTabIdSignal = signal<string | null>(TAB_ID);
 
@@ -283,6 +291,10 @@ describe('StreamingHandlerService', () => {
       markTabStreaming: jest.fn(),
       isTabStreaming: jest.fn().mockReturnValue(false),
       findTabBySessionIdAcrossWorkspaces: jest.fn(() => null),
+      findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => {
+        const tab = tabsSignal().find((t) => t.id === tabId);
+        return tab ? { tab, workspacePath: 'D:/repo' } : null;
+      }),
       updateBackgroundTab: jest.fn(() => false),
     } as unknown as jest.Mocked<
       Pick<
@@ -315,8 +327,12 @@ describe('StreamingHandlerService', () => {
     batchedUpdate = {
       scheduleUpdate: jest.fn(),
       flushSync: jest.fn(),
+      clearPendingUpdates: jest.fn(),
     } as jest.Mocked<
-      Pick<BatchedUpdateService, 'scheduleUpdate' | 'flushSync'>
+      Pick<
+        BatchedUpdateService,
+        'scheduleUpdate' | 'flushSync' | 'clearPendingUpdates'
+      >
     >;
 
     finalization = {
@@ -371,6 +387,7 @@ describe('StreamingHandlerService', () => {
     TestBed.configureTestingModule({
       providers: [
         StreamingHandlerService,
+        { provide: SubagentExecutionStore, useValue: { claim } },
         // EventDeduplicationService is a pure utility — use the real one so
         // the source-priority logic is exercised end-to-end through the
         // streaming handler.
@@ -401,6 +418,72 @@ describe('StreamingHandlerService', () => {
     }
     return tab.streamingState;
   }
+
+  it('routes a task snapshot by claudeSessionId without creating streaming state', () => {
+    const other = makeTab({ id: 'other-tab', claudeSessionId: ORPHAN_SESSION_ID, streamingState: null });
+    const owner = makeTab({ streamingState: null });
+    tabsSignal.set([other, owner]);
+    activeTabIdSignal.set('other-tab');
+    const event: BackgroundTasksSnapshotEvent = {
+      id: 'snapshot-1',
+      eventType: 'background_tasks_snapshot',
+      timestamp: 1,
+      sessionId: SESSION_ID,
+      messageId: 'background-tasks-' + SESSION_ID,
+      tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+    };
+
+    service.processStreamEvent(event);
+
+    expect(TestBed.inject(BackgroundTaskStore).tasksForSession(SESSION_ID)).toEqual(event.tasks);
+    expect(TestBed.inject(BackgroundTaskStore).tasksForSession(ORPHAN_SESSION_ID)).toEqual([]);
+    expect(tabManager.setStreamingState).not.toHaveBeenCalled();
+    expect(tabsSignal().every((tab) => tab.streamingState === null)).toBe(true);
+  });
+
+  it('claims once before resolving tabs and leaves a late subagent event off the tab', () => {
+    const event = textDelta({ id: 'late-subagent', messageId: 'child-message' });
+    const retained: FlatStreamEventUnion[] = [];
+    claim.mockImplementation((received) => {
+      retained.push(received);
+      return true;
+    });
+    tabsSignal.set([makeTab({ streamingState: null })]);
+
+    expect(service.processStreamEvent(event, TAB_ID)).toBeNull();
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(retained).toEqual([event]);
+    expect(tabManager.setStreamingState).not.toHaveBeenCalled();
+    expect(tabsSignal()[0].streamingState).toBeNull();
+    expect(tabManager.findTabsBySessionId).not.toHaveBeenCalled();
+  });
+
+  it('forwards the compact-boundary measurement unchanged', () => {
+    const measurement = {
+      source: 'sdk-compact-metadata' as const,
+      boundaryId: 'A',
+      preTokens: 1000,
+      postTokens: 600,
+    };
+    const result = service.processStreamEvent(
+      {
+        id: 'compact-A',
+        eventType: 'compaction_complete',
+        timestamp: 10,
+        sessionId: SESSION_ID,
+        messageId: 'compaction-A',
+        trigger: 'auto',
+        boundaryId: 'A',
+        measurement,
+      },
+      TAB_ID,
+    );
+    expect(result?.measurement).toBe(measurement);
+    expect(result?.boundaryId).toBe('A');
+    // The pre-compaction state queued for this tab must not flush over the
+    // replacement.
+    expect(batchedUpdate.clearPendingUpdates).toHaveBeenCalledWith(TAB_ID);
+  });
 
   describe('agent_start', () => {
     it('stores the event and registers the agent with SessionManager', () => {
@@ -512,17 +595,116 @@ describe('StreamingHandlerService', () => {
       expect(result).toBeNull();
     });
 
-    it('flushes queued content on a terminal end_turn message_complete', () => {
+    it('holds queued content until turn_state even after end_turn message_complete', () => {
       service.processStreamEvent(msgStart(), TAB_ID);
       const result = service.processStreamEvent(
         messageComplete({ stopReason: 'end_turn' }),
         TAB_ID,
       );
 
-      expect(result).toEqual({
-        tabId: TAB_ID,
-        queuedContent: 'follow up question',
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('recordUserPromptBoundary', () => {
+    const prompt = {
+      id: 'msg_prompt',
+      role: 'user',
+      timestamp: 50,
+    } as ExecutionChatMessage;
+
+    it('adds a user root to the live tree of an active tab', () => {
+      service.processStreamEvent(msgStart(), TAB_ID);
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+
+      const state = currentState();
+      expect(state.messageEventIds).toContain('msg_prompt');
+      expect(state.currentMessageId).toBe(MESSAGE_ID);
+      expect(batchedUpdate.scheduleUpdate).toHaveBeenCalledWith(TAB_ID, state);
+    });
+
+    it('writes a background-workspace tab through its partition', () => {
+      service.processStreamEvent(msgStart(), TAB_ID);
+      const backgroundTab = tabsSignal()[0];
+      tabsSignal.set([]);
+      (
+        tabManager as unknown as { findTabByIdAcrossWorkspaces: jest.Mock }
+      ).findTabByIdAcrossWorkspaces.mockReturnValue({
+        tab: backgroundTab,
+        workspacePath: 'D:/other',
       });
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+
+      const update = (
+        tabManager as unknown as { updateBackgroundTab: jest.Mock }
+      ).updateBackgroundTab;
+      expect(update).toHaveBeenCalledWith(TAB_ID, {
+        streamingState: expect.objectContaining({
+          messageEventIds: expect.arrayContaining(['msg_prompt']),
+        }),
+      });
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the tab has no live tree', () => {
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+
+      // `makeTab` holds an empty state: no `message_start`, so no live turn.
+      expect(currentState().messageEventIds).toEqual([]);
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
+    });
+
+    it('removes the boundary of a prompt that was never delivered', () => {
+      service.processStreamEvent(msgStart(), TAB_ID);
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.removeUserPromptBoundary(TAB_ID, 'msg_prompt');
+
+      const state = currentState();
+      expect(state.messageEventIds).toEqual([MESSAGE_ID]);
+      expect(state.eventsByMessage.has('msg_prompt')).toBe(false);
+      expect(batchedUpdate.scheduleUpdate).toHaveBeenCalledWith(TAB_ID, state);
+    });
+
+    it('removes a background-workspace boundary through its partition', () => {
+      service.processStreamEvent(msgStart(), TAB_ID);
+      service.recordUserPromptBoundary(TAB_ID, prompt);
+      const backgroundTab = tabsSignal()[0];
+      tabsSignal.set([]);
+      (
+        tabManager as unknown as { findTabByIdAcrossWorkspaces: jest.Mock }
+      ).findTabByIdAcrossWorkspaces.mockReturnValue({
+        tab: backgroundTab,
+        workspacePath: 'D:/other',
+      });
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.removeUserPromptBoundary(TAB_ID, 'msg_prompt');
+
+      const update = (
+        tabManager as unknown as { updateBackgroundTab: jest.Mock }
+      ).updateBackgroundTab;
+      expect(update).toHaveBeenCalledWith(TAB_ID, {
+        streamingState: expect.objectContaining({
+          messageEventIds: [MESSAGE_ID],
+        }),
+      });
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
+    });
+
+    it('publishes nothing when there is no boundary to remove', () => {
+      service.processStreamEvent(msgStart(), TAB_ID);
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.removeUserPromptBoundary(TAB_ID, 'msg_prompt');
+
+      expect(currentState().messageEventIds).toEqual([MESSAGE_ID]);
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
     });
   });
 
@@ -670,6 +852,40 @@ describe('StreamingHandlerService', () => {
       expect(tabManager.markStreaming).not.toHaveBeenCalled();
     });
 
+    it('does NOT mint a StreamingState for a settled tab on agent_progress (TASK_2026_382 review B5)', () => {
+      // The latch: `agent_progress` writes nothing into `StreamingState`, but
+      // minting one for it left a settled tab holding an empty tree with a null
+      // `currentMessageId` — which `finalizeCurrentMessage` early-returns on,
+      // so nothing could ever clear it, and every busy predicate read it as a
+      // live turn. The tab could then neither send nor stop.
+      tabManager.isTabStreaming.mockReturnValue(false);
+      tabsSignal.set([makeTab({ status: 'loaded', streamingState: null })]);
+      tabManager.setStreamingState.mockClear();
+      batchedUpdate.scheduleUpdate.mockClear();
+
+      service.processStreamEvent(agentProgress(), TAB_ID);
+
+      // The store still gets the event — only the tab write is gone.
+      expect(agentMonitorStore.onAgentProgress).toHaveBeenCalled();
+      expect(tabManager.setStreamingState).not.toHaveBeenCalled();
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
+      expect(
+        tabsSignal().find((t) => t.id === TAB_ID)?.streamingState,
+      ).toBeNull();
+    });
+
+    it('still mints a StreamingState for an event that writes one (text_delta)', () => {
+      tabsSignal.set([makeTab({ status: 'streaming', streamingState: null })]);
+      tabManager.setStreamingState.mockClear();
+
+      service.processStreamEvent(textDelta(), TAB_ID);
+
+      expect(tabManager.setStreamingState).toHaveBeenCalled();
+      expect(
+        tabsSignal().find((t) => t.id === TAB_ID)?.streamingState,
+      ).not.toBeNull();
+    });
+
     it('binds the session on the fresh-tab hijack without writing status', () => {
       const freshTab = makeTab({
         claudeSessionId: undefined,
@@ -712,6 +928,19 @@ describe('StreamingHandlerService', () => {
       expect(turnStateApplier.apply).toHaveBeenCalledWith(event, TAB_ID);
     });
 
+    it('releases no queued prompt at an accepted terminal turn_state (TASK_2026_884)', () => {
+      tabsSignal.update((tabs) => [
+        {
+          ...tabs[0],
+          queuedContent: '  next please  ',
+          lastTurnStateRevision: 1,
+        } as TabState,
+      ]);
+      const event = turnState();
+      expect(service.processStreamEvent(event, TAB_ID)).toBeNull();
+      expect(turnStateApplier.apply).toHaveBeenCalledWith(event, TAB_ID);
+    });
+
     it('never stores the event in StreamingState nor schedules a UI update', () => {
       service.processStreamEvent(turnState(), TAB_ID);
 
@@ -719,12 +948,14 @@ describe('StreamingHandlerService', () => {
       expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalled();
     });
 
-    it('intercepts before tab resolution — no lookups, no missing-tab warning', () => {
+    it('does not warn when an unrouted terminal state has no queue owner', () => {
       tabsSignal.set([]);
 
       service.processStreamEvent(turnState());
 
       expect(turnStateApplier.apply).toHaveBeenCalledTimes(1);
+      // The applier owns status updates. Terminal states never enter the
+      // normal stream accumulator or try to release a renderer queue.
       expect(tabManager.findTabsBySessionId).not.toHaveBeenCalled();
       expect(consoleWarn).not.toHaveBeenCalled();
     });
@@ -771,6 +1002,37 @@ describe('StreamingHandlerService', () => {
       );
     });
 
+    it('target-only replay writes only to the explicit tab', () => {
+      const tabA = makeTab({
+        id: 'tab-a',
+        claudeSessionId: SESSION_ID,
+        streamingState: createEmptyStreamingState(),
+      });
+      const tabB = makeTab({
+        id: 'tab-b',
+        claudeSessionId: SESSION_ID,
+        streamingState: createEmptyStreamingState(),
+      });
+      tabsSignal.set([tabA, tabB]);
+      tabManager.findTabsBySessionId.mockReturnValue([tabA, tabB]);
+
+      service.processStreamEvent(textDelta(), 'tab-b', SESSION_ID, {
+        isReplay: true,
+        fanOut: false,
+      });
+
+      expect(tabA.streamingState?.events.size).toBe(0);
+      expect(tabB.streamingState?.events.size).toBeGreaterThan(0);
+      expect(batchedUpdate.scheduleUpdate).not.toHaveBeenCalledWith(
+        'tab-a',
+        expect.anything(),
+      );
+      expect(batchedUpdate.scheduleUpdate).toHaveBeenCalledWith(
+        'tab-b',
+        expect.anything(),
+      );
+    });
+
     it('handleSessionStats stashes pendingStats on every bound streaming tab and does not finalize', () => {
       const tabA = makeTab({
         id: 'tab-a',
@@ -789,12 +1051,12 @@ describe('StreamingHandlerService', () => {
 
       const result = service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.1,
+        turnCost: 0.1,
         tokens: { input: 5, output: 5 },
         duration: 100,
       });
 
-      expect(result).toBeNull();
+      expect(result).toBeUndefined();
       const expectedStats = {
         cost: 0.1,
         tokens: { input: 5, output: 5 },
@@ -844,12 +1106,12 @@ describe('StreamingHandlerService', () => {
 
       const result = service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.25,
+        turnCost: 0.25,
         tokens: { input: 5, output: 5 },
         duration: 200,
       });
 
-      expect(result).toBeNull();
+      expect(result).toBeUndefined();
       expect(tab.streamingState?.pendingStats).toEqual({
         cost: 0.25,
         tokens: { input: 5, output: 5 },
@@ -879,7 +1141,7 @@ describe('StreamingHandlerService', () => {
 
       service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.5,
+        turnCost: 0.5,
         tokens: { input: 11, output: 13 },
         duration: 250,
       });
@@ -914,7 +1176,7 @@ describe('StreamingHandlerService', () => {
 
       service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.75,
+        turnCost: 0.75,
         tokens: { input: 42, output: 17 },
         duration: 333,
       });
@@ -932,7 +1194,7 @@ describe('StreamingHandlerService', () => {
       );
     });
 
-    it('reports the queued follow-up only when the tab is already finalized', () => {
+    it('releases nothing from stats once the tab is finalized (TASK_2026_884)', () => {
       const tab = makeTab({
         id: TAB_ID,
         claudeSessionId: SESSION_ID,
@@ -946,12 +1208,12 @@ describe('StreamingHandlerService', () => {
 
       const result = service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.1,
+        turnCost: 0.1,
         tokens: { input: 1, output: 1 },
         duration: 10,
       });
 
-      expect(result).toEqual({ tabId: TAB_ID, queuedContent: 'next please' });
+      expect(result).toBeUndefined();
     });
 
     it('stashes onto a background-partition tab while it streams, patches once finalized', () => {
@@ -978,7 +1240,7 @@ describe('StreamingHandlerService', () => {
 
       service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.2,
+        turnCost: 0.2,
         tokens: { input: 2, output: 2 },
         duration: 20,
       });
@@ -1007,7 +1269,7 @@ describe('StreamingHandlerService', () => {
       });
       service.handleSessionStats({
         sessionId: SESSION_ID,
-        cost: 0.3,
+        turnCost: 0.3,
         tokens: { input: 3, output: 3 },
         duration: 30,
       });
@@ -1017,6 +1279,121 @@ describe('StreamingHandlerService', () => {
           expect.objectContaining({ id: 'asst-msg-1', cost: 0.3 }),
         ]),
       );
+    });
+  });
+
+  // TASK_2026_575: `session:stats` carries `turnCost`, the turn's OWN spend
+  // (one payload per new turn), while the session total lives only in the
+  // backend snapshot. A message footer must show its own turn, never the
+  // session total, and an unknown (`null`) cost must stay unknown — never $0.
+  describe('per-turn cost (TASK_2026_575)', () => {
+    /** The backend snapshot total after turn 2 — the header's figure. */
+    const SESSION_TOTAL_AFTER_TURN_2 = 15;
+
+    const turnResult = (
+      turnCost: number | null,
+      tokens: { input: number; output: number },
+      duration: number,
+    ) => ({ sessionId: SESSION_ID, turnCost, tokens, duration });
+
+    const assistant = (id: string) => ({
+      id,
+      role: 'assistant' as const,
+      content: `response ${id}`,
+    });
+    const user = (id: string) => ({
+      id,
+      role: 'user' as const,
+      content: `prompt ${id}`,
+    });
+
+    const finalizedTab = (messages: unknown[]) =>
+      makeTab({
+        id: TAB_ID,
+        claudeSessionId: SESSION_ID,
+        streamingState: null,
+        status: 'loaded',
+        messages,
+      } as Partial<TabState>);
+
+    const costsOf = (): Array<number | null | undefined> =>
+      (tabsSignal().find((t) => t.id === TAB_ID)?.messages ?? [])
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.cost);
+
+    it('gives each finalized assistant message its own turn cost (10 then 5), never the session total', () => {
+      tabsSignal.set([finalizedTab([user('u1'), assistant('a1')])]);
+
+      service.handleSessionStats(
+        turnResult(10, { input: 100, output: 10 }, 1000),
+      );
+      expect(costsOf()).toEqual([10]);
+
+      // Turn 2 finalizes a second assistant message; its stats land on it.
+      tabsSignal.update((tabs) =>
+        tabs.map((t) =>
+          t.id === TAB_ID
+            ? ({
+                ...t,
+                messages: [...t.messages, user('u2'), assistant('a2')],
+              } as TabState)
+            : t,
+        ),
+      );
+      service.handleSessionStats(turnResult(5, { input: 50, output: 5 }, 500));
+
+      const costs = costsOf();
+      expect(costs).toEqual([10, 5]);
+      // The last footer is that turn's own spend, not the session total.
+      expect(costs[costs.length - 1]).not.toBe(SESSION_TOTAL_AFTER_TURN_2);
+    });
+
+    it('stashes the turn cost as pendingStats.cost while the tab still streams', () => {
+      const state = createEmptyStreamingState();
+      tabsSignal.set([
+        makeTab({
+          id: TAB_ID,
+          claudeSessionId: SESSION_ID,
+          streamingState: state,
+          status: 'streaming',
+        }),
+      ]);
+
+      service.handleSessionStats(turnResult(5, { input: 50, output: 5 }, 500));
+
+      expect(state.pendingStats).toEqual({
+        cost: 5,
+        tokens: { input: 50, output: 5 },
+        duration: 500,
+      });
+    });
+
+    it('keeps an unknown turn cost (null) as null on the finalized message, never 0', () => {
+      tabsSignal.set([
+        finalizedTab([user('u1'), { ...assistant('a1'), cost: 0 }]),
+      ]);
+
+      service.handleSessionStats(turnResult(null, { input: 7, output: 3 }, 90));
+
+      const [cost] = costsOf();
+      expect(cost).toBeNull();
+      expect(cost).not.toBe(0);
+    });
+
+    it('keeps an unknown turn cost (null) as null in pendingStats while streaming', () => {
+      const state = createEmptyStreamingState();
+      tabsSignal.set([
+        makeTab({
+          id: TAB_ID,
+          claudeSessionId: SESSION_ID,
+          streamingState: state,
+          status: 'streaming',
+        }),
+      ]);
+
+      service.handleSessionStats(turnResult(null, { input: 7, output: 3 }, 90));
+
+      expect(state.pendingStats?.cost).toBeNull();
     });
   });
 
@@ -1086,7 +1463,7 @@ describe('StreamingHandlerService', () => {
       expect(() =>
         service.handleSessionStats({
           sessionId: '',
-          cost: 1,
+          turnCost: 1,
           tokens: { input: 1, output: 1 },
           duration: 1,
         }),

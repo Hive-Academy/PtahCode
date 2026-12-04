@@ -11,6 +11,13 @@ import type {
   CustomProviderEntryChanges,
   CustomProviderEntryInput,
 } from '../../providers/provider-registry';
+import type {
+  OwnerLimitEvidence,
+  PlanLimitCooldown,
+  PlanLimitWindow,
+  PlanLimitsSnapshot,
+  QuotaOwnerRef,
+} from '../plan-limit.types';
 
 /** Model tier for provider model mapping */
 export type ProviderModelTier = 'sonnet' | 'opus' | 'haiku';
@@ -56,6 +63,8 @@ export interface ProviderModelInfo {
   description: string;
   /** Maximum context length in tokens */
   contextLength: number;
+  /** Present only for a positive finite capacity returned by the provider. */
+  contextLengthSource?: 'provider';
   /** Whether the model supports tool use (required for AI agents) */
   supportsToolUse: boolean;
   /**
@@ -75,7 +84,47 @@ export interface ProviderModelInfo {
   cacheReadCostPerToken?: number;
   /** Cost per cache creation/write token in USD (from provider API) */
   cacheCreationCostPerToken?: number;
+  /**
+   * Present only when the vendor's row did not report tool support.
+   * `supportsToolUse` is then `false`, and a `toolUseOnly` filter keeps the
+   * row: unknown is not "no".
+   */
+  toolUseUnknown?: true;
+  /**
+   * OpenCode only: the upstream API the live row reported. Persisted with the
+   * list so requests can be routed while the gateway catalog is cold.
+   */
+  upstreamProtocol?: 'messages' | 'chat/completions' | 'responses';
 }
+
+/**
+ * Where a returned model list came from.
+ *
+ * - `'live'`: fetched from the vendor just now.
+ * - `'persisted'`: the live fetch failed; this is the list saved from the last
+ *   successful live fetch.
+ * - `'unavailable'`: no usable list; `models` is empty.
+ */
+export type ProviderModelListSource = 'live' | 'persisted' | 'unavailable';
+
+/**
+ * Why a live model list could not be used. Closed set: the text shown for a
+ * reason is fixed copy, never relayed vendor or error text.
+ *
+ * `'no-key'`, `'not-signed-in'` and `'auth-rejected'` are credential reasons:
+ * a persisted list is never shown for them.
+ */
+export type ModelListFailureReason =
+  | 'no-key'
+  | 'not-signed-in'
+  | 'auth-rejected'
+  | 'timeout'
+  | 'network'
+  | 'http-error'
+  | 'bad-response'
+  | 'empty'
+  | 'no-live-source'
+  | 'unexpected';
 
 /** Parameters for provider:listModels RPC method */
 export interface ProviderListModelsParams {
@@ -91,9 +140,18 @@ export interface ProviderListModelsResult {
   models: ProviderModelInfo[];
   /** Total count before filtering */
   totalCount: number;
-  /** Whether the model list is static (no Refresh needed) */
-  isStatic?: boolean;
-  /** Error message when models couldn't be loaded (e.g., auth failure) */
+  /** Where `models` came from. */
+  source: ProviderModelListSource;
+  /** Set when `source` is `'persisted'` or `'unavailable'`. */
+  failureReason?: ModelListFailureReason;
+  /** `source: 'persisted'` only: epoch ms at which the saved list was fetched. */
+  savedAt?: number;
+  /** `source: 'persisted'` only: fixed-copy sentence explaining the saved list. */
+  notice?: string;
+  /**
+   * `source: 'unavailable'` only (then `models` is empty): fixed-copy sentence
+   * saying why no usable list exists.
+   */
   error?: string;
 }
 
@@ -148,6 +206,73 @@ export interface ProviderClearModelTierResult {
   success: boolean;
   error?: string;
 }
+
+export interface ProviderGetAccountUsageParams {
+  providerId: string;
+  refresh?: boolean;
+}
+
+export type ProviderAccountUsageStatus =
+  | 'available'
+  | 'unsupported-auth'
+  | 'unsupported-config'
+  | 'provider-unsupported'
+  | 'cli-unavailable'
+  | 'cli-version-unsupported'
+  | 'service-unavailable'
+  | 'stale'
+  /** The route has an owner but no source that reports its limits. */
+  | 'no-usage-source';
+
+export interface ProviderGetAccountUsageResult {
+  readonly status: ProviderAccountUsageStatus;
+  readonly providerId: string;
+  readonly fetchedAt?: number;
+  readonly staleSince?: number;
+  readonly account?: { readonly planType: string };
+  readonly quota?: {
+    readonly primary?: {
+      readonly usedPercent: number;
+      readonly windowDurationMins?: number | null;
+      readonly resetsAt?: number | null;
+    };
+    readonly secondary?: {
+      readonly usedPercent: number;
+      readonly windowDurationMins?: number | null;
+      readonly resetsAt?: number | null;
+    };
+  };
+  readonly activity?: {
+    readonly lifetimeTokens?: string | null;
+    readonly dailyUsage: ReadonlyArray<{
+      readonly startDate: string;
+      readonly tokens: string;
+    }>;
+  };
+  /** Plan-limit view of the same owner (TASK_2026_596). */
+  readonly owner?: QuotaOwnerRef;
+  readonly windows?: readonly PlanLimitWindow[];
+  readonly ownerEvidence?: readonly OwnerLimitEvidence[];
+  readonly cooldown?: PlanLimitCooldown;
+  readonly windowSetEstablished?: boolean;
+}
+
+/**
+ * Parameters for provider:getPlanLimits. Every field narrows or extends the
+ * owners returned; none carries a credential or a credential reference.
+ */
+export interface ProviderGetPlanLimitsParams {
+  /** The dashboard's selected provider. */
+  providerId?: string;
+  /** Sessions whose owner and model scope the view shows. */
+  sessionIds?: string[];
+  /** Opaque owner keys of runs shown in the view, for owners discovery no longer lists. */
+  ownerKeys?: string[];
+  /** Bypass reader caches. */
+  refresh?: boolean;
+}
+
+export type ProviderGetPlanLimitsResult = PlanLimitsSnapshot;
 // ---------------------------------------------------------------------------
 // User-defined provider entries — TASK_2026_236
 //
@@ -250,9 +375,8 @@ export type OpenRouterClearModelTierResult = ProviderClearModelTierResult;
 export type LlmProviderName =
   | 'anthropic'
   | 'openrouter'
-  | 'moonshot'
   | 'z-ai'
-  | 'github-copilot'
+  | 'copilot-cli'
   | 'openai-codex'
   | string; // Allow future providers without type updates
 

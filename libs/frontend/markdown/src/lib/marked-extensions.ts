@@ -6,8 +6,11 @@
  * 3. Decorative Dividers — gold gradient hr with centered diamond ornament
  * 4. Enhanced Headings — gold dot for H1/H2, left-border accent for H3
  * 5. Step List — ordered lists rendered as step cards with numbered circles
+ * 6. File Links — links to files become inert anchors that carry the original
+ *    target in `data-ptah-file-href` for the document click listener
  */
 import { type MarkedExtension, type Tokens } from 'marked';
+import { MARKDOWN_FILE_HREF_ATTR, parseFileLinkHref } from './file-link-target';
 
 /* ==========================================================================
    Extension 1: Callout Cards (existing — unchanged)
@@ -74,20 +77,18 @@ function createCalloutExtension(): MarkedExtension {
         const calloutType = (token as unknown as Record<string, unknown>)[
           'calloutType'
         ] as string | undefined;
-        if (!calloutType) return false; // Fall back to default renderer
-
-        const meta = CALLOUT_TYPES[calloutType];
-        if (!meta) return false;
-
-        const typeLower = calloutType.toLowerCase();
         const body = (
           this as { parser: { parse: (tokens: Tokens.Generic[]) => string } }
         ).parser.parse(token.tokens);
+        const meta = calloutType ? CALLOUT_TYPES[calloutType] : undefined;
+        if (!calloutType || !meta) return `<blockquote dir="auto">\n${body}</blockquote>\n`;
 
-        return `<div class="callout callout-${typeLower}">
+        const typeLower = calloutType.toLowerCase();
+
+        return `<div class="callout callout-${typeLower}" dir="auto">
   <div class="callout-header">
     <span class="callout-dot"></span>
-    <span class="callout-title">${meta.title}</span>
+    <span class="callout-title" dir="ltr">${meta.title}</span>
   </div>
   <div class="callout-body">${body}</div>
 </div>\n`;
@@ -167,12 +168,31 @@ const LANG_DISPLAY_NAMES: Record<string, string> = {
   txt: 'Plain Text',
 };
 
+/** Fence languages that mean "no code, just text". */
+const PLAIN_TEXT_LANGS = new Set(['', 'text', 'plaintext', 'txt']);
+
+/** A plain-text fence of at most this many lines reads as a note. */
+const PLAIN_NOTE_MAX_LINES = 3;
+
+/**
+ * A short fence with no code language is prose an agent fenced (a report
+ * line, a summary): it renders as a wrapped note, not a scrolling code box.
+ */
+function isPlainTextNote(lang: string, lineCount: number): boolean {
+  return (
+    PLAIN_TEXT_LANGS.has(lang.trim().toLowerCase()) &&
+    lineCount <= PLAIN_NOTE_MAX_LINES
+  );
+}
+
 /**
  * Code Block Header Extension
  *
  * Replaces the old collapsible-only code extension.
  * Every fenced code block gets a header bar with language badge.
  * Long blocks (15+ lines) also get a <details> collapse wrapper.
+ * A short plain-text block (`isPlainTextNote`) is a wrapped note instead:
+ * no header, escaped text, `white-space: pre-wrap`.
  */
 function createCodeBlockHeaderExtension(): MarkedExtension {
   return {
@@ -182,6 +202,10 @@ function createCodeBlockHeaderExtension(): MarkedExtension {
         const lang = token.lang || '';
         const lineCount = text.split('\n').length;
         const escapedCode = escapeHtml(text);
+
+        if (isPlainTextNote(lang, lineCount)) {
+          return `<div class="code-block-note">${escapedCode}</div>\n`;
+        }
 
         const displayLang = lang
           ? LANG_DISPLAY_NAMES[lang.toLowerCase()] || lang
@@ -263,11 +287,11 @@ function createEnhancedHeadingsExtension(): MarkedExtension {
         ).parser.parseInline(token.tokens);
 
         if (depth === 1 || depth === 2) {
-          return `<h${depth} class="prose-heading-accented"><span class="prose-heading-dot"></span>${text}</h${depth}>\n`;
+          return `<h${depth} class="prose-heading-accented" dir="auto"><span class="prose-heading-dot"></span>${text}</h${depth}>\n`;
         }
 
         if (depth === 3) {
-          return `<h3 class="prose-heading-bordered">${text}</h3>\n`;
+          return `<h3 class="prose-heading-bordered" dir="auto">${text}</h3>\n`;
         }
         return false;
       },
@@ -303,10 +327,45 @@ function createListCardExtension(): MarkedExtension {
 
         if (token.ordered) {
           const startAttr = token.start !== 1 ? ` start="${token.start}"` : '';
-          return `<div class="prose-list-card"><ol${startAttr}>\n${body}\n</ol></div>\n`;
+          return `<div class="prose-list-card"><ol dir="auto"${startAttr}>\n${body}\n</ol></div>\n`;
         }
 
-        return `<div class="prose-list-card"><ul>\n${body}\n</ul></div>\n`;
+        return `<div class="prose-list-card"><ul dir="auto">\n${body}\n</ul></div>\n`;
+      },
+    },
+  };
+}
+
+/* ==========================================================================
+   Extension 6: File Links
+   ========================================================================== */
+
+/**
+ * File Link Extension
+ *
+ * Renders a link whose destination names a file (see `parseFileLinkHref`) as
+ * `<a href="#" data-ptah-file-href="<original target>">`. The rewrite happens
+ * before DOMPurify runs, so the URI allowlist stays unchanged: the sentinel
+ * `#` passes it, and the original target travels in a data attribute. The
+ * anchor stays focusable, so Enter fires the click the document listener
+ * handles, and if interception ever fails `#` keeps navigation in-page.
+ *
+ * The data attribute is transport, not trust. Every other link returns
+ * `false` and keeps marked's default rendering.
+ */
+function createFileLinkExtension(): MarkedExtension {
+  return {
+    renderer: {
+      link(this: unknown, token: Tokens.Link): string | false {
+        if (!parseFileLinkHref(token.href)) return false;
+
+        const text = (
+          this as {
+            parser: { parseInline: (tokens: Tokens.Generic[]) => string };
+          }
+        ).parser.parseInline(token.tokens);
+        const target = escapeHtml(token.href);
+        return `<a href="#" ${MARKDOWN_FILE_HREF_ATTR}="${target}" title="${target}" class="ptah-file-link">${text}</a>`;
       },
     },
   };
@@ -339,5 +398,6 @@ export function getMarkedExtensions(): MarkedExtension[] {
     createDecorativeDividerExtension(),
     createEnhancedHeadingsExtension(),
     createListCardExtension(),
+    createFileLinkExtension(),
   ];
 }

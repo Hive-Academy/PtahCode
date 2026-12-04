@@ -1,0 +1,70 @@
+import type {
+  RouteCalibration,
+  RouteSpawnFacts,
+  SpawnRoutingSummary,
+  TaskType,
+} from '@ptah-extension/shared';
+import type { PHASE_KINDS } from './contracts/route-decide-args.schema';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
+
+export interface RankForSpawnInput {
+  readonly task: string;
+  /** Real phase id when re-ranking a host-verified route. */
+  readonly phaseId?: string;
+  readonly phaseKind?: (typeof PHASE_KINDS)[number];
+  readonly pin?: string;
+  /** Effective model the pinned lane would run. */
+  readonly requestModel?: string;
+  readonly sourceOverride?: RouteSpawnFacts['source'];
+  readonly callerSessionId?: string;
+  readonly calibration?: RouteCalibration | null;
+  readonly deadlineAtMs?: number;
+  /** Earlier authors from host-verified route history. */
+  readonly earlierAuthors?: readonly KnownPhaseExecutor[];
+}
+
+type SpawnPick = {
+  readonly facts: RouteSpawnFacts;
+  readonly executor: { readonly cli?: string; readonly ptahCliId?: string };
+  readonly alternative: SpawnRoutingSummary['alternative'];
+};
+
+export type RankForSpawnResult =
+  | ({ readonly kind: 'chosen' } & SpawnPick)
+  | ({
+      readonly kind: 'pin-held';
+      readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible';
+    } & SpawnPick)
+  | {
+      readonly kind: 'unavailable';
+      readonly cause: 'unknown-lane' | 'no-ranking';
+      readonly reason: string;
+    };
+
+export const REMINDER_PHASES = [
+  ['p1', 'plan'],
+  ['p2', 'implement'],
+  ['p3', 'review'],
+  ['p4', 'research'],
+  ['p5', 'tests'],
+  ['p6', 'docs'],
+] as const;
+
+export interface RankReminderInput {
+  readonly sessionId: string;
+  readonly request: string;
+  readonly taskType: TaskType;
+  readonly depth: 'Full' | 'Partial' | 'Minimal';
+  readonly calibration: RouteCalibration | null;
+  readonly deadlineAtMs?: number;
+}
+
+export interface RouteRef {
+  readonly routeId: string;
+  readonly phases: ReadonlyArray<{
+    readonly phaseId: string;
+    readonly kind: string;
+    readonly laneLabel: string | null;
+  }>;
+  readonly lanes: readonly string[];
+}

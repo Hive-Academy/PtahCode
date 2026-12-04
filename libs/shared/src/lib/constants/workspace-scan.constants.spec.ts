@@ -1,17 +1,22 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import {
-  TREE_HIDDEN_DIRS,
+  AGENT_WORKTREE_DIR,
+  NESTED_WORKSPACE_PATH_RULES,
   WATCH_IGNORED_DIRS,
   isExcludedWorkspacePath,
+  toWorkspaceExcludeGlobs,
 } from './workspace-scan.constants';
 
 /**
  * The exact nine names that lived in `HIDDEN_SKIP` in
  * `apps/ptah-electron/src/services/rpc/handlers/editor-rpc.handlers.ts:70-80`
- * before TASK_2026_173 batch 5 deleted it.
+ * before TASK_2026_173 batch 5 deleted it, plus the `node_modules`/`dist`
+ * check that sat beside it. `TREE_HIDDEN_DIRS` was this exact union until
+ * TASK_2026_385 Phase 4 collapsed it into `WATCH_IGNORED_DIRS` (the file
+ * explorer that consumed it, and its RPC surface `EditorRpcHandlers`, are
+ * gone). Kept here purely as the reference oracle for the
+ * no-silent-shrinkage test below.
  */
-const LEGACY_HIDDEN_SKIP = new Set([
+const LEGACY_TREE_HIDDEN_DIRS = new Set([
   '.git',
   '.hg',
   '.svn',
@@ -21,181 +26,71 @@ const LEGACY_HIDDEN_SKIP = new Set([
   '.tmp',
   '.temp',
   '.nx',
+  'node_modules',
+  'dist',
 ]);
 
-/**
- * The tree builder's *previous* two-check filter, reproduced verbatim from
- * `editor-rpc.handlers.ts:855-860` as it stood before batch 5:
- *
- * ```ts
- * if (entry.name === 'node_modules' || entry.name === 'dist') continue;
- * if (entry.name.startsWith('.') && HIDDEN_SKIP.has(entry.name)) continue;
- * ```
- *
- * Kept here purely as the reference oracle for the visibility-invariance
- * test below. It is NOT a second maintained exclusion list — it is frozen
- * history, and the test that consumes it fails the moment the shipped
- * behaviour diverges from it.
- */
-function legacyTreeSkips(entryName: string): boolean {
-  if (entryName === 'node_modules' || entryName === 'dist') return true;
-  if (entryName.startsWith('.') && LEGACY_HIDDEN_SKIP.has(entryName)) {
-    return true;
-  }
-  return false;
-}
-
 describe('workspace-scan.constants', () => {
-  describe('set relations', () => {
-    it('TREE_HIDDEN_DIRS is a subset of WATCH_IGNORED_DIRS', () => {
-      for (const name of TREE_HIDDEN_DIRS) {
+  describe('WATCH_IGNORED_DIRS', () => {
+    it('still contains every name the pre-collapse TREE_HIDDEN_DIRS held (no silent shrinkage)', () => {
+      for (const name of LEGACY_TREE_HIDDEN_DIRS) {
         expect(WATCH_IGNORED_DIRS.has(name)).toBe(true);
       }
-      expect(WATCH_IGNORED_DIRS.size).toBeGreaterThanOrEqual(
-        TREE_HIDDEN_DIRS.size,
-      );
     });
 
-    it('the watch set adds exactly one name beyond the tree set: .angular', () => {
-      const extra = [...WATCH_IGNORED_DIRS].filter(
-        (name) => !TREE_HIDDEN_DIRS.has(name),
-      );
-      expect(extra).toEqual(['.angular']);
+    it('still contains .angular, the pre-collapse watch-only addition', () => {
+      expect(WATCH_IGNORED_DIRS.has('.angular')).toBe(true);
     });
 
-    it('TREE_HIDDEN_DIRS is exactly the union of the two pre-batch-5 tree checks', () => {
-      const expected = new Set([...LEGACY_HIDDEN_SKIP, 'node_modules', 'dist']);
-      expect([...TREE_HIDDEN_DIRS].sort()).toEqual([...expected].sort());
+    /**
+     * TASK_2026_385 Phase 4. `coverage` and `tmp` are the only genuinely new
+     * names added by the collapse — see the module doc for why the old
+     * "never exclude a plausible source directory" argument no longer applies
+     * to them now that no file explorer renders off this set.
+     */
+    it('excludes coverage and tmp output (new in the Phase 4 collapse)', () => {
+      expect(
+        isExcludedWorkspacePath('coverage/lcov.info', WATCH_IGNORED_DIRS),
+      ).toBe(true);
+      expect(isExcludedWorkspacePath('tmp/x', WATCH_IGNORED_DIRS)).toBe(true);
     });
 
-    it('does NOT speculatively exclude plausible source directories (R-9)', () => {
-      for (const name of ['out', 'build', 'coverage', '.next', '.turbo']) {
-        expect(TREE_HIDDEN_DIRS.has(name)).toBe(false);
+    it('does NOT exclude plausible source directories (R-9)', () => {
+      for (const name of ['out', 'build', '.next', '.turbo']) {
         expect(WATCH_IGNORED_DIRS.has(name)).toBe(false);
       }
     });
 
-    it('.angular is watch-ignored but NOT tree-hidden (Option B: visibility unchanged)', () => {
-      expect(TREE_HIDDEN_DIRS.has('.angular')).toBe(false);
-      expect(WATCH_IGNORED_DIRS.has('.angular')).toBe(true);
-    });
-  });
-
-  /**
-   * TASK_2026_173 batch 5 / Option B: the file tree must render exactly the
-   * same set of directories before and after the shared-predicate migration.
-   * `buildFileTree`'s filter is a pure function of `entry.name`, so proving
-   * the old and new predicates agree on every name proves the rendered tree
-   * is unchanged.
-   */
-  describe('tree visibility is byte-identical to the pre-batch-5 behaviour', () => {
-    const corpus = [
-      // every name in either legacy check
-      ...LEGACY_HIDDEN_SKIP,
-      'node_modules',
-      'dist',
-      // dot-directories the tree deliberately still SHOWS
-      '.angular',
-      '.claude',
-      '.agent',
-      '.vscode',
-      '.github',
-      '.husky',
-      '.ptah',
-      '.gitignore',
-      '.editorconfig',
-      '.env',
-      // ordinary source directories
-      'src',
-      'apps',
-      'libs',
-      'out',
-      'build',
-      'coverage',
-      '.next',
-      '.turbo',
-      'distribution',
-      'node_modules_backup',
-      'index.ts',
-      '',
-    ];
-
-    it.each(corpus)(
-      'renders %p identically under old and new filters',
-      (name) => {
-        expect(isExcludedWorkspacePath(name, TREE_HIDDEN_DIRS)).toBe(
-          legacyTreeSkips(name),
-        );
-      },
-    );
-
-    it('the dot gate was a no-op: every legacy HIDDEN_SKIP name starts with "."', () => {
-      for (const name of LEGACY_HIDDEN_SKIP) {
-        expect(name.startsWith('.')).toBe(true);
-      }
-    });
-  });
-
-  /**
-   * TASK_2026_207. The M3 perf harness
-   * (`apps/ptah-electron-e2e/src/specs/editor/perf-m3-watcher-churn.script.mjs`)
-   * hand-maintains its own `IGNORED_DIRS` copy of `WATCH_IGNORED_DIRS`. The
-   * copy is justified — the harness is plain `.mjs` run by bare `node`, and
-   * importing this TypeScript module would drag it into the build graph and
-   * forfeit the "zero product-code change" property that makes the M3
-   * before/after numbers comparable — but until now its only safeguard was a
-   * comment asking the next editor to remember.
-   *
-   * This reads the harness as TEXT and parses the literal out, so the guard
-   * costs the harness nothing at run time while making the comment's promise
-   * an enforced invariant. Drift here corrupts a future measurement, never
-   * production behaviour, which is exactly why it would otherwise go
-   * unnoticed until someone trusted a bad number.
-   */
-  describe('M3 perf harness IGNORED_DIRS copy', () => {
-    const HARNESS_PATH = path.resolve(
-      __dirname,
-      '../../../../..',
-      'apps/ptah-electron-e2e/src/specs/editor/perf-m3-watcher-churn.script.mjs',
-    );
-
-    /** Names inside the harness's `const IGNORED_DIRS = new Set([...])`. */
-    function harnessIgnoredDirs(): string[] {
-      const source = fs.readFileSync(HARNESS_PATH, 'utf8');
-      const literal = source.match(
-        /const IGNORED_DIRS = new Set\(\[([\s\S]*?)\]\)/,
-      );
-      if (!literal) {
-        throw new Error(
-          `Could not find "const IGNORED_DIRS = new Set([...])" in ${HARNESS_PATH}. ` +
-            'If the harness was restructured, update this guard — do not delete it.',
-        );
-      }
-      return [...literal[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
-    }
-
-    it('the harness file is where this guard expects it', () => {
-      expect(fs.existsSync(HARNESS_PATH)).toBe(true);
-    });
-
-    it('mirrors WATCH_IGNORED_DIRS exactly', () => {
-      expect(harnessIgnoredDirs().sort()).toEqual(
-        [...WATCH_IGNORED_DIRS].sort(),
-      );
-    });
-
-    it('lists each name once', () => {
-      const names = harnessIgnoredDirs();
-      expect(new Set(names).size).toBe(names.length);
+    /**
+     * Pin of EXISTING behaviour, not a new capability: `.nx` was already a
+     * member of `TREE_HIDDEN_DIRS`/`WATCH_IGNORED_DIRS` before this collapse,
+     * and the segment-level match in `isExcludedWorkspacePath` already caught
+     * a nested `cache` directory under it. This test states that out loud so
+     * a future edit cannot mistake the collapse for the reason `.nx/cache`
+     * writes go unwatched.
+     */
+    it('a write under .nx/cache is excluded (pin of existing behaviour)', () => {
+      expect(
+        isExcludedWorkspacePath(
+          '.nx/cache/terminalOutputs/abc',
+          WATCH_IGNORED_DIRS,
+        ),
+      ).toBe(true);
+      expect(
+        isExcludedWorkspacePath(
+          '.nx\\cache\\terminalOutputs\\abc',
+          WATCH_IGNORED_DIRS,
+        ),
+      ).toBe(true);
     });
   });
 
   describe('isExcludedWorkspacePath', () => {
     it('matches a bare single segment', () => {
-      expect(isExcludedWorkspacePath('node_modules', TREE_HIDDEN_DIRS)).toBe(
+      expect(isExcludedWorkspacePath('node_modules', WATCH_IGNORED_DIRS)).toBe(
         true,
       );
-      expect(isExcludedWorkspacePath('src', TREE_HIDDEN_DIRS)).toBe(false);
+      expect(isExcludedWorkspacePath('src', WATCH_IGNORED_DIRS)).toBe(false);
     });
 
     it('matches on POSIX separators', () => {
@@ -248,14 +143,14 @@ describe('workspace-scan.constants', () => {
 
     it('does not match a prefix of a longer segment', () => {
       expect(
-        isExcludedWorkspacePath('distribution/a.ts', TREE_HIDDEN_DIRS),
+        isExcludedWorkspacePath('distribution/a.ts', WATCH_IGNORED_DIRS),
       ).toBe(false);
       expect(
-        isExcludedWorkspacePath('node_modules_backup/a.ts', TREE_HIDDEN_DIRS),
+        isExcludedWorkspacePath('node_modules_backup/a.ts', WATCH_IGNORED_DIRS),
       ).toBe(false);
-      expect(isExcludedWorkspacePath('src/distant.ts', TREE_HIDDEN_DIRS)).toBe(
-        false,
-      );
+      expect(
+        isExcludedWorkspacePath('src/distant.ts', WATCH_IGNORED_DIRS),
+      ).toBe(false);
     });
 
     it('returns false for an empty path', () => {
@@ -269,13 +164,163 @@ describe('workspace-scan.constants', () => {
       );
     });
 
-    it('excludes .angular under the watch policy but not the tree policy', () => {
+    it('excludes .angular at any depth', () => {
       expect(
         isExcludedWorkspacePath('.angular/cache/x.tmp', WATCH_IGNORED_DIRS),
       ).toBe(true);
+    });
+
+    it('without rules, keeps single-segment behaviour (worktrees are not excluded)', () => {
       expect(
-        isExcludedWorkspacePath('.angular/cache/x.tmp', TREE_HIDDEN_DIRS),
+        isExcludedWorkspacePath('.claude-worktrees/x/a.ts', WATCH_IGNORED_DIRS),
+      ).toBe(false);
+      expect(
+        isExcludedWorkspacePath('.claude/worktrees/x/a.ts', WATCH_IGNORED_DIRS),
       ).toBe(false);
     });
   });
+
+  describe('NESTED_WORKSPACE_PATH_RULES (INV-2)', () => {
+    it('holds exactly the two agent worktree locations, built from the single literal', () => {
+      expect(AGENT_WORKTREE_DIR).toBe('.claude-worktrees');
+      expect(NESTED_WORKSPACE_PATH_RULES).toEqual([
+        [AGENT_WORKTREE_DIR],
+        ['.claude', 'worktrees'],
+      ]);
+    });
+
+    const EMPTY_DIRS: ReadonlySet<string> = new Set();
+
+    /** [path, excluded] — the INV-2 table. */
+    const TABLE: ReadonlyArray<readonly [string, boolean]> = [
+      // Ptah worktree dir, root and nested, both separators
+      ['.claude-worktrees', true],
+      ['.claude-worktrees/x/a.ts', true],
+      ['.claude-worktrees\\x\\a.ts', true],
+      ['pkg/.claude-worktrees/y', true],
+      ['pkg\\.claude-worktrees\\y', true],
+      ['a/b/c/.claude-worktrees/d/e/f.ts', true],
+      // Claude Code worktree dir: two consecutive segments
+      ['.claude/worktrees', true],
+      ['.claude/worktrees/x/a.ts', true],
+      ['.claude\\worktrees\\x\\a.ts', true],
+      ['.claude/worktrees\\x/a.ts', true],
+      ['pkg/.claude/worktrees/y/b.ts', true],
+      ['pkg\\.claude\\worktrees\\y\\b.ts', true],
+      ['/.claude//worktrees/x', true],
+      ['D:\\projects\\repo\\.claude\\worktrees\\x\\a.ts', true],
+      // `.claude` itself and its tracked siblings stay watched
+      ['.claude', false],
+      ['.claude/', false],
+      ['.claude/commands/x.md', false],
+      ['.claude\\commands\\x.md', false],
+      ['.claude/skills/foo/SKILL.md', false],
+      ['.claude/agents/backend.md', false],
+      ['.claude/settings.json', false],
+      // Segments must be consecutive and whole
+      ['worktrees/x', false],
+      ['.claude/x/worktrees/y', false],
+      ['worktrees/.claude/y', false],
+      ['.claude/worktrees-old/x', false],
+      ['.claude-worktrees-backup/x', false],
+      ['my.claude/worktrees/x', false],
+      ['src/.claude-worktrees.ts', false],
+      // ASCII case-insensitive on every platform (NTFS; the 09-14 incident was win32)
+      ['.Claude/Worktrees/x', true],
+      ['.CLAUDE-WORKTREES/x', true],
+      ['.Claude-Worktrees/x', true],
+      ['.CLAUDE/Worktrees/x', true],
+      ['pkg\\.Claude\\WORKTREES\\y', true],
+      ['.Claude/Commands/x.md', false],
+      ['', false],
+    ];
+
+    it.each(TABLE)('segment predicate: %s → %s', (path, excluded) => {
+      expect(
+        isExcludedWorkspacePath(path, EMPTY_DIRS, NESTED_WORKSPACE_PATH_RULES),
+      ).toBe(excluded);
+    });
+
+    it.each(TABLE)(
+      'derived globs agree with the predicate: %s → %s',
+      (path, excluded) => {
+        if (path === '') return;
+        const globs = toWorkspaceExcludeGlobs(NESTED_WORKSPACE_PATH_RULES);
+        // The globs match the directory's CONTENTS (`/**`); probe with a child
+        // so the directory itself is covered, and normalize separators the
+        // way glob consumers do.
+        const probe = `${path.replace(/\\/g, '/').replace(/\/+$/, '')}/child`;
+        const matched = globs.some((glob) =>
+          globToRegExp(glob).test(probe.replace(/\/{2,}/g, '/')),
+        );
+        expect(matched).toBe(excluded);
+      },
+    );
+
+    it('combines with the single-segment set', () => {
+      expect(
+        isExcludedWorkspacePath(
+          'src/node_modules/x',
+          WATCH_IGNORED_DIRS,
+          NESTED_WORKSPACE_PATH_RULES,
+        ),
+      ).toBe(true);
+      expect(
+        isExcludedWorkspacePath(
+          'src/app/main.ts',
+          WATCH_IGNORED_DIRS,
+          NESTED_WORKSPACE_PATH_RULES,
+        ),
+      ).toBe(false);
+    });
+
+    it('an empty rule never excludes everything', () => {
+      expect(isExcludedWorkspacePath('src/a.ts', EMPTY_DIRS, [[]])).toBe(false);
+    });
+  });
+
+  describe('toWorkspaceExcludeGlobs', () => {
+    it('derives one any-depth, case-insensitive glob per rule', () => {
+      expect(toWorkspaceExcludeGlobs(NESTED_WORKSPACE_PATH_RULES)).toEqual([
+        '**/.[cC][lL][aA][uU][dD][eE]-[wW][oO][rR][kK][tT][rR][eE][eE][sS]/**',
+        '**/.[cC][lL][aA][uU][dD][eE]/[wW][oO][rR][kK][tT][rR][eE][eE][sS]/**',
+      ]);
+    });
+
+    it('skips empty rules and empty names instead of emitting a catch-all', () => {
+      expect(toWorkspaceExcludeGlobs([[], [''], ['a', '', 'b1']])).toEqual([
+        '**/[aA]/[bB]1/**',
+      ]);
+    });
+  });
 });
+
+/**
+ * Minimal glob → RegExp for the drift check above. `shared` is
+ * zero-dependency, so picomatch is not available here; the derived globs only
+ * use a leading `**\/`, literal names, `[...]` letter classes and a trailing
+ * `/**`. No `i` flag: case-insensitivity must come from the glob itself.
+ */
+function globToRegExp(glob: string): RegExp {
+  let source = '';
+  for (let i = 0; i < glob.length; i++) {
+    const char = glob[i];
+    const classEnd = char === '[' ? glob.indexOf(']', i + 1) : -1;
+    if (classEnd > i + 1) {
+      const members = glob.slice(i + 1, classEnd);
+      source += `[${members.replace(/[\\\]^-]/g, '\\$&')}]`;
+      i = classEnd;
+    } else if (glob.startsWith('**/', i)) {
+      source += '(?:.*/)?';
+      i += 2;
+    } else if (glob.startsWith('/**', i) && i + 3 === glob.length) {
+      source += '/.*';
+      i += 2;
+    } else if (char === '*') {
+      source += '[^/]*';
+    } else {
+      source += char.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(`^${source}$`);
+}

@@ -23,8 +23,8 @@
  *   2. Resolves + normalizes the workspace root (param ?? active workspace) and
  *      gates a caller-SUPPLIED root through `isAuthorizedWorkspace` →
  *      RpcUserError('UNAUTHORIZED_WORKSPACE'). See `resolveRoot`.
- *   3. Warms the index lazily (`index.ensureStarted`).
- *   4. Delegates to the index / writer / registry generator.
+ *   3. Warms the index lazily when the method relies on the derived index.
+ *   4. Delegates to the owning task service.
  *   5. Sanitizes failures — never forwards raw fs error messages (which carry
  *      absolute paths) to the client (R4.4).
  *
@@ -44,6 +44,7 @@ import {
   TASK_SPECS_TOKENS,
   normalizeWorkspaceRoot,
   type TaskIndexService,
+  type TaskDigestService,
   type TaskIndexChangeEvent,
   type TaskWriterService,
   type TaskDoctorService,
@@ -71,10 +72,14 @@ import {
   type TasksListResult,
   type TasksGetParams,
   type TasksGetResult,
+  type TasksGetDigestParams,
+  type TasksGetDigestResult,
   type TasksGetArtifactParams,
   type TasksGetArtifactResult,
-  type TasksGetRoundJudgeParams,
-  type TasksGetRoundJudgeResult,
+  type TasksReadFolderMarkdownParams,
+  type TasksReadFolderMarkdownResult,
+  type TasksListFolderEntriesParams,
+  type TasksListFolderEntriesResult,
   type TasksCreateParams,
   type TasksCreateResult,
   type TasksSweepParams,
@@ -108,8 +113,10 @@ import {
 import {
   TasksListParamsSchema,
   TasksGetParamsSchema,
+  TasksGetDigestParamsSchema,
   TasksGetArtifactParamsSchema,
-  TasksGetRoundJudgeParamsSchema,
+  TasksReadFolderMarkdownParamsSchema,
+  TasksListFolderEntriesParamsSchema,
   TasksCreateParamsSchema,
   TasksSweepParamsSchema,
   TasksUpdateStatusParamsSchema,
@@ -264,8 +271,10 @@ export class TasksRpcHandlers {
   static readonly METHODS = [
     'tasks:list',
     'tasks:get',
+    'tasks:getDigest',
     'tasks:getArtifact',
-    'tasks:getRoundJudge',
+    'tasks:readFolderMarkdown',
+    'tasks:listFolderEntries',
     'tasks:create',
     'tasks:sweepFinished',
     'tasks:updateStatus',
@@ -300,6 +309,8 @@ export class TasksRpcHandlers {
     private readonly sweep: TaskSweepService,
     @inject(SETTINGS_TOKENS.TASKS_SETTINGS)
     private readonly tasksSettings: TasksSettings,
+    @inject(TASK_SPECS_TOKENS.TASK_DIGEST)
+    private readonly digest: TaskDigestService,
   ) {
     // Push every derived-index change to all webviews.
     this.index.onDidChangeIndex((event) => {
@@ -310,8 +321,10 @@ export class TasksRpcHandlers {
   register(): void {
     this.registerList();
     this.registerGet();
+    this.registerGetDigest();
     this.registerGetArtifact();
-    this.registerGetRoundJudge();
+    this.registerReadFolderMarkdown();
+    this.registerListFolderEntries();
     this.registerCreate();
     this.registerSweepFinished();
     this.registerUpdateStatus();
@@ -616,11 +629,12 @@ export class TasksRpcHandlers {
    * filter spec (FR-C1.5). **No new RPC method, therefore no
    * `ALLOWED_METHOD_PREFIXES` edit** (BR-1).
    *
-   * The three facet bags are handed to the index untouched. Folding them into
-   * one spec and running the predicate happens in ONE place — the store — so
-   * the MCP `ptah_task_list` path, which reaches the store with only
-   * `status`/`type`, goes through the identical predicate rather than a second
-   * comparison that agrees with it today.
+   * The three facet bags are handed to the index untouched; the store folds
+   * them into one spec and runs the shared `filterTasks` predicate. The MCP
+   * `ptah_task_list` path reads the index UNFILTERED (its paging cursor must
+   * not depend on filter membership) and applies `status`/`type` itself
+   * through the same `mergeStatusTypeFacets` + `filterTasks` pair — one
+   * predicate, not a second comparison that agrees with it today.
    */
   private registerList(): void {
     this.rpcHandler.registerMethod<TasksListParams, TasksListResult>(
@@ -654,6 +668,24 @@ export class TasksRpcHandlers {
           return { task };
         } catch (error: unknown) {
           throw this.sanitize(error, 'tasks:get', 'Failed to read task.');
+        }
+      },
+    );
+  }
+
+  private registerGetDigest(): void {
+    this.rpcHandler.registerMethod<TasksGetDigestParams, TasksGetDigestResult>(
+      'tasks:getDigest',
+      async (params) => {
+        const parsed = this.parse(TasksGetDigestParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        try {
+          await this.index.ensureStarted(root);
+          const digest = await this.digest.getDigest(root, parsed.taskId);
+          return { digest };
+        } catch (error: unknown) {
+          const invalidCarrier = error instanceof Error && 'code' in error && error.code === 'INVALID_TASK_CARRIER';
+          throw this.sanitize(error, 'tasks:getDigest', invalidCarrier ? 'Invalid task carrier.' : 'Failed to read task digest.');
         }
       },
     );
@@ -695,50 +727,24 @@ export class TasksRpcHandlers {
     });
   }
 
-  /**
-   * Read ONE Crucible judge report out of a task folder
-   * (`tasks:getRoundJudge`).
-   *
-   * Exists as its own method rather than as a widened `tasks:getArtifact`
-   * because `round-N-judge.md` cannot be a `DocFile` — `N` is a parameter, so
-   * the set is open where `DocFile` is closed. Widening `file` to a free
-   * string to fit it in would have traded the enum boundary for a sanitiser
-   * across every document read in the namespace. Here the boundary is the
-   * PARAMETER SHAPE: a bounded integer goes in, `roundJudgeFile()` composes
-   * the name on the far side, and no caller input ever reaches the path join
-   * as a fragment.
-   *
-   * A missing report is `content: null` and a SUCCESS. An unjudged round is
-   * the ordinary state of a Crucible in progress — round 2 has no report while
-   * round 1 is still being revised — so reporting it as an error would make
-   * every live run look broken.
-   *
-   * The round is echoed in the result so a slow response cannot be rendered
-   * under whichever round the panel has since advanced to.
-   */
-  private registerGetRoundJudge(): void {
-    this.rpcHandler.registerMethod<
-      TasksGetRoundJudgeParams,
-      TasksGetRoundJudgeResult
-    >('tasks:getRoundJudge', async (params) => {
-      const parsed = this.parse(TasksGetRoundJudgeParamsSchema, params);
-      const root = this.resolveRoot(parsed.workspaceRoot);
-      try {
-        await this.index.ensureStarted(root);
-        const content = await this.index.readRoundJudge(
-          root,
-          parsed.taskId,
-          parsed.round,
-        );
-        return { round: parsed.round, content };
-      } catch (error: unknown) {
-        throw this.sanitize(
-          error,
-          'tasks:getRoundJudge',
-          'Failed to read judge report.',
-        );
-      }
-    });
+  private registerReadFolderMarkdown(): void {
+    this.rpcHandler.registerMethod<TasksReadFolderMarkdownParams, TasksReadFolderMarkdownResult>(
+      'tasks:readFolderMarkdown', async (params) => {
+        const parsed = this.parse(TasksReadFolderMarkdownParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        return this.index.readFolderMarkdown(root, parsed.taskId, parsed.file);
+      },
+    );
+  }
+
+  private registerListFolderEntries(): void {
+    this.rpcHandler.registerMethod<TasksListFolderEntriesParams, TasksListFolderEntriesResult>(
+      'tasks:listFolderEntries', async (params) => {
+        const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        return this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
+      },
+    );
   }
 
   /**
@@ -1174,11 +1180,11 @@ export class TasksRpcHandlers {
     written: string[],
   ): Promise<TasksBulkResultItem> {
     try {
-      const detail = await this.index.getDetail(root, taskId);
+      // degradation-audit: optional-capability - a failed detail probe leaves classification to the writer.
+      const detail = await this.index.getDetail(root, taskId).catch(() => null);
 
-      // `getDetail` collapses THREE situations into `null`: no carrier, a
-      // carrier that no longer parses, and a read that failed outright. The
-      // writer distinguishes the first two (`TASK_NOT_FOUND` vs
+      // A missing or unparseable carrier yields `null`, and a failed detail
+      // probe is treated the same way. The writer distinguishes the first two (`TASK_NOT_FOUND` vs
       // `TASK_EXCLUDED`) and refuses without writing in every one of them, so
       // the accurate answer is to let it say which — guessing `TASK_NOT_FOUND`
       // here would tell a user their broken task does not exist.
@@ -1332,8 +1338,13 @@ export class TasksRpcHandlers {
     root: string,
     taskId: string,
   ): Promise<{ currentStatus?: TaskStatus }> {
-    const detail = await this.index.getDetail(root, taskId);
-    return detail ? { currentStatus: detail.status } : {};
+    try {
+      const detail = await this.index.getDetail(root, taskId);
+      return detail ? { currentStatus: detail.status } : {};
+    } catch {
+      // degradation-audit: optional-capability - conflict status enrichment may fail without changing the conflict result.
+      return {};
+    }
   }
 
   private registerGenerateRegistry(): void {

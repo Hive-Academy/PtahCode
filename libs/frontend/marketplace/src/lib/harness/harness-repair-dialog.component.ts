@@ -7,6 +7,11 @@ import {
   output,
   signal,
 } from '@angular/core';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahCheckboxDirective,
+} from '@ptah-extension/ui';
 import { LucideAngularModule, FolderInput, X } from 'lucide-angular';
 import type {
   HarnessRepairBlockedPath,
@@ -29,7 +34,7 @@ interface RepairCandidate {
 /**
  * Plain-language outcome for every value of {@link HarnessRepairOutcome}.
  *
- * Exhaustive by type, so a seventh outcome added to the wire contract fails to
+ * Exhaustive by type, so a new outcome added to the wire contract fails to
  * compile here rather than rendering an empty cell. Each string says what
  * happened to the USER'S content, because that is the only thing they were
  * asked to risk — "the pass did not write" is Ptah's problem; "your directory
@@ -44,8 +49,8 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
   'restore-failed':
     'Moved aside, Ptah did not install its copy, and your content could not be put back. It is in the quarantine folder named below and nowhere else.',
   'not-blocked': 'No longer blocked, so Ptah refused it and left it untouched.',
-  'not-a-path':
-    'A server key inside a config file you also write, not a file. There is nothing to move aside, so this one does not apply.',
+  'changed-since-approval':
+    'Kept: changed since approval. It no longer matches what you approved, so Ptah left it exactly as it is.',
 };
 
 /**
@@ -97,11 +102,10 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
  *
  * ### What it does not re-implement
  *
- * A blocked MCP fragment key (`.mcp.json#github`) is refused by the backend as
- * `not-a-path`. This dialog does NOT filter those out client-side. The
- * predicate lives in `harness-sync` and cannot be imported here, and copying it
- * would put a second definition of "is this a file" on the far side of the
- * wire — the same duplication rule that keeps `missing ∩ foreign` in
+ * The dialog does not decide which rows are repairable. The backend re-derives
+ * the blocked set and refuses anything outside it as `not-blocked`; copying
+ * that rule here would put a second definition on the far side of the wire —
+ * the same duplication rule that keeps `missing ∩ foreign` in
  * `@ptah-extension/shared`. The row is offered, the backend refuses it, and the
  * refusal is rendered in plain language. Nothing is moved either way.
  *
@@ -113,7 +117,12 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
 @Component({
   selector: 'ptah-harness-repair-dialog',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    PtahIconButtonDirective,
+    PtahButtonDirective,
+    PtahCheckboxDirective,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <dialog
@@ -149,12 +158,13 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
             </div>
           </div>
           <button
-            class="btn btn-sm btn-circle btn-ghost shrink-0"
+            ptahIconButton
+            label="Close without moving anything"
+            class="shrink-0"
             type="button"
             data-testid="harness-repair-close"
             [disabled]="busy()"
             (click)="close()"
-            aria-label="Close without moving anything"
           >
             <lucide-angular [img]="XIcon" class="w-4 h-4" aria-hidden="true" />
           </button>
@@ -207,7 +217,9 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
                   {{ selected().length }} of {{ candidates().length }} selected
                 </span>
                 <button
-                  class="btn btn-ghost btn-xs"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
                   type="button"
                   data-testid="harness-repair-select-all"
                   [disabled]="busy()"
@@ -226,7 +238,9 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
                       [attr.data-path]="candidate.key"
                     >
                       <input
-                        class="checkbox checkbox-xs mt-0.5 shrink-0"
+                        ptahCheckbox
+                        size="xs"
+                        class="mt-0.5 shrink-0"
                         type="checkbox"
                         data-testid="harness-repair-checkbox"
                         [attr.data-path]="candidate.key"
@@ -296,7 +310,9 @@ const OUTCOME_TEXT: Readonly<Record<HarnessRepairOutcome, string>> = {
 
         <div class="modal-action mt-3">
           <button
-            class="btn btn-ghost btn-sm"
+            ptahButton
+            variant="ghost"
+            size="sm"
             type="button"
             data-testid="harness-repair-cancel"
             [disabled]="busy()"

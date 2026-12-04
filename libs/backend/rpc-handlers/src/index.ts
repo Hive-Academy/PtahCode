@@ -6,8 +6,31 @@
  * used by both VS Code and Electron applications.
  */
 
+export { SessionDriverLockCoordinator } from './lib/chat/session/session-driver-lock-coordinator';
+export { SessionHandoffCloser } from './lib/handlers/session-handoff-closer';
+export {
+  SKILL_RECOMMENDATION_SERVICE,
+  SKILL_JUDGE_SERVICE,
+  SKILL_DRAFT_GENERATION_SERVICE,
+  SKILL_PROJECT_GUIDANCE_SERVICE,
+  SKILL_SELECTION_SERVICE,
+  SKILL_CONSENT_SERVICE,
+} from './lib/di/tokens';
+export {
+  SkillJudgeService,
+  SkillDraftGenerationService,
+  type SkillJudgeInputItem,
+  type SkillJudgeRequest,
+} from './lib/skills-sh/services';
+
 export {
   AgentRpcHandlers,
+  AgentMessageRpcHandlers,
+  AgentOutcomeRpcHandlers,
+  CapabilityMatrixRpcHandlers,
+  RoutingEvidenceRpcHandlers,
+  AnalyticsRpcHandlers,
+  DecisionModelCatalogRpcHandlers,
   CommandRpcHandlers,
   FileSystemRpcHandlers,
   FilePickerRpcHandlers,
@@ -17,13 +40,14 @@ export {
   AutocompleteRpcHandlers,
   SubagentRpcHandlers,
   LlmRpcHandlers,
+  BootRpcHandlers,
   PluginRpcHandlers,
   PtahCliRpcHandlers,
   SetupRpcHandlers,
   WizardGenerationRpcHandlers,
   ConfigRpcHandlers,
-  LicenseRpcHandlers,
   ChatRpcHandlers,
+  ConfigScopeRpcHandlers,
   AuthRpcHandlers,
   EnhancedPromptsRpcHandlers,
   QualityRpcHandlers,
@@ -31,28 +55,66 @@ export {
   WebSearchRpcHandlers,
   HarnessRpcHandlers,
   McpDirectoryRpcHandlers,
+  CapabilityRpcHandlers,
   OutputStyleRpcHandlers,
   SkillsShRpcHandlers,
   GitRpcHandlers,
   WorkspaceRpcHandlers,
   SettingsRpcHandlers,
+  AttentionRpcHandlers,
+  UsageRpcHandlers,
   MemoryRpcHandlers,
   MemRpcHandlers,
   CorpusRpcHandlers,
   SkillsSynthesisRpcHandlers,
   CronRpcHandlers,
+  ReviewRpcHandlers,
   EmbedderRpcHandlers,
   GatewayRpcHandlers,
   VoiceRpcHandlers,
-  LayoutRpcHandlers,
-  TerminalRpcHandlers,
   UpdateRpcHandlers,
+  GitWatchRpcHandlers,
   PersistenceRpcHandlers,
   mintResetChallengeToken,
   IndexingRpcHandlers,
   TasksRpcHandlers,
+  SessionOrganizationRpcHandlers,
+  SessionHandoffChainRpcHandlers,
+  LanePlanLimitsRpcHandlers,
   asAuthCommandRunner,
+  ElectronFileOpenRpcHandlers,
+  EditorRpcHandlers,
+  FileViewRpcHandlers,
+  FileEditRpcHandlers,
+  FileLinkRootPolicy,
+  CREDENTIAL_DENY_LIST,
+  isCredentialPath,
 } from './lib/handlers';
+// Provider accounts (TASK_2026_712), next to LanePlanLimitsRpcHandlers above.
+// Imported from its file: `lib/handlers/index.ts` is outside Batch 27b.
+export { ProviderAccountRpcHandlers } from './lib/handlers/provider-account-rpc.handlers';
+// Provider-session delete release (TASK_2026_2297 P8), bound by Electron.
+export {
+  SESSION_DELETE_TOKENS,
+  type ProviderSessionDeleteRelease,
+} from './lib/handlers/session-rpc.handlers';
+/**
+ * Path-policy surface exported for the HOSTS that must apply the same rules.
+ *
+ * `FileOpenRpcParamsSchema` and `checkLinkedPathForm` are consumed by the VS
+ * Code `file:open` handler, which lives in the app rather than this library.
+ * Exporting them keeps ONE definition of the wire shape and the form gate —
+ * a second copy in the host is exactly how the two drift into disagreeing
+ * about what a safe path looks like.
+ */
+export { FileOpenRpcParamsSchema } from './lib/handlers/file-open-rpc.schema';
+export {
+  checkLinkedPathForm,
+  type LinkedFileResolution,
+} from './lib/handlers/workspace-file-path';
+export { ArtifactRpcHandlers } from './lib/handlers/artifact-rpc.handlers';
+export { DisplayWindowRpcHandlers } from './lib/handlers/display-window-rpc.handlers';
+export { GitWindowRpcHandlers } from './lib/handlers/git-window-rpc.handlers';
 export type {
   DbHealthResult,
   DbHealthParams,
@@ -70,12 +132,33 @@ export type {
 } from '@ptah-extension/platform-core';
 export * from './lib/host-profile';
 export * from './lib/verify-and-report';
+export { migrateCursorApiKeyToSecrets } from './lib/migrations/cursor-api-key-migration';
+export { runCursorApiKeyMigration } from './lib/migrations/run-cursor-api-key-migration';
 export {
   registerSharedRpcHandlers,
   activateSessionLifecycleNotifier,
 } from './lib/register-shared-rpc-handlers';
+/** Registered by `registerSharedRpcHandlers`; exported for the DI guards. */
+export { RecentWorkspacesService } from './lib/services/recent-workspaces.service';
+export { InstallScopeMigrationService } from './lib/install-scope/install-scope-migration.service';
+export { InstallScopeNoticeRpcHandlers } from './lib/install-scope/install-scope-notice-rpc.handlers';
+/**
+ * Key prefix of the per-session turn change sets. Exported for the Electron
+ * worker storage, which keeps keys with this prefix out of its startup cache.
+ */
+export {
+  TURN_CHANGE_SETS_BLOB,
+  TURN_CHANGE_SETS_KEY_PREFIX,
+} from './lib/chat/change-set/turn-change-set.store';
 export { HARNESS_TOKENS, registerHarnessServices } from './lib/harness';
 export { CHAT_TOKENS, registerChatServices } from './lib/chat';
+export { ParentActivationHostAdapter } from './lib/chat/session/parent-activation-host.adapter';
+/** Host pre-flight routing (TASK_2026_857); registered by Electron only. */
+export {
+  HostRoutingCoordinator,
+  type AdmitUserTurnInput,
+} from './lib/chat/host-routing/host-routing.coordinator';
+export { registerHostRouting } from './lib/chat/host-routing/register-host-routing';
 export { isAuthorizedWorkspace } from './lib/utils/workspace-authorization';
 
 /**
@@ -98,3 +181,90 @@ export {
   AgentResumeCliSessionParamsSchema,
   type AgentResumeCliSessionInput,
 } from './lib/handlers/agent-rpc.schema';
+export {
+  createCodexChatHostPorts,
+  type CodexChatHostPorts,
+  type CodexChatHostPortsDeps,
+} from './lib/chat/codex-host/codex-chat-host-ports';
+export {
+  createChatRuntimeAdmission,
+  type ChatRuntimeAdmissionDeps,
+} from './lib/chat/session/chat-runtime-admission';
+export { resolveSavedCodexPermissionLevel } from './lib/chat/codex-host/codex-saved-permission-level';
+export {
+  createCodexChatUserQuestions,
+  type CodexChatUserQuestionsDeps,
+} from './lib/chat/codex-host/codex-chat-user-questions';
+export {
+  createNativeSessionControls,
+  createLegacySessionControlPorts,
+  type NativeSessionControlsDeps,
+  type LegacySessionControlPortsDeps,
+  type SessionControlPersistenceDeps,
+  type SessionControlSettings,
+} from './lib/chat/codex-host/native-session-controls';
+export {
+  createCodexChatEventCallbacks,
+  type CodexChatEventCallbacksDeps,
+} from './lib/chat/codex-host/codex-chat-event-callbacks';
+export {
+  createCodexSessionSettingsRecord,
+  type CodexSessionSettingsRecordDeps,
+  CodexSessionSettingsError,
+} from './lib/chat/codex-host/codex-session-settings-record';
+export {
+  createLegacyCodexSessionSettings,
+  type LegacyCodexSessionSettingsDeps,
+} from './lib/chat/codex-host/codex-legacy-session-settings';
+export {
+  ProviderSessionPool,
+  ProviderSessionHistoryError,
+  PROVIDER_SESSION_MAX_LIVE,
+  type ProviderSessionPoolDeps,
+  type ProviderSessionPoolRuntime,
+  type ProviderSessionPoolRequest,
+  type ProviderSessionPoolOpenContext,
+  type ProviderSessionPoolReleaseReason,
+  type ProviderSessionHistoryErrorReason,
+} from './lib/chat/provider-session-host/provider-session-pool';
+export type {
+  ProviderSessionPidEntry,
+  ProviderSessionPidLedger,
+} from './lib/chat/provider-session-host/provider-session-pid-ledger';
+export {
+  createProviderSessionOpenRequests,
+  type ProviderSessionOpenInput,
+  type ProviderSessionOpenRequestDeps,
+  type ProviderSessionOpenRequests,
+} from './lib/chat/provider-session-host/provider-session-open-request';
+export {
+  createProviderSessionChatHostPorts,
+  type ProviderSessionChatHostPorts,
+  type ProviderSessionChatHostPortsDeps,
+} from './lib/chat/provider-session-host/provider-session-chat-host-ports';
+export {
+  createProviderSessionApprovalPresentation,
+  type ProviderSessionApprovalPresentation,
+  type ProviderSessionApprovalPresentationPorts,
+} from './lib/chat/provider-session-host/provider-session-approval-presentation';
+export {
+  createProviderSessionHistoryPort,
+  type ProviderSessionHistoryPortDeps,
+} from './lib/chat/provider-session-host/provider-session-history-port';
+export {
+  createProviderSessionAuthStatusProbe,
+  type ProviderSessionAuthLane,
+  type ProviderSessionAuthProfile,
+  type ProviderSessionAuthStatusProbe,
+  type ProviderSessionAuthStatusRows,
+} from './lib/chat/provider-session-host/provider-session-auth-status';
+export {
+  createProviderSessionNativeControls,
+  type ProviderSessionNativeControlsDeps,
+} from './lib/chat/provider-session-host/provider-session-native-controls';
+
+export { registerBotAdapters } from './lib/bots/register-bot-adapters';
+export {
+  BotsRpcHandlers,
+  type BotApplicationResolver,
+} from './lib/handlers/bots-rpc.handlers';

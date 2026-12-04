@@ -1,282 +1,146 @@
-import {
-  Component,
-  input,
-  signal,
-  computed,
-  effect,
-  untracked,
-  inject,
-  ChangeDetectionStrategy,
-} from '@angular/core';
-import { LucideAngularModule, SendHorizontal, X } from 'lucide-angular';
-import {
-  AgentMonitorStore,
-  type MonitoredAgent,
-} from '@ptah-extension/chat-streaming';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { LucideAngularModule, Play, Square } from 'lucide-angular';
+import type { MonitoredAgent } from '@ptah-extension/chat-streaming';
+import { isAgentBudgetStopReason, type CliAdapterManifest } from '@ptah-extension/shared';
+import { COMPOSER_STOP_BUTTON_CLASS } from '@ptah-extension/chat-ui';
+import { laneGuardStopText } from '../agent-card/agent-card-header.component';
+import { LaneComposerComponent } from '../lane-composer/lane-composer.component';
+import type { LaneStateChip } from '../lane-composer/lane-composer-labels';
+import { PtahTooltipDirective } from '@ptah-extension/ui';
 
+/**
+ * Hosts the lane composer for the agent card panel and the canvas lane view.
+ * It owns the visibility rules (no field while starting or without a way to
+ * continue; Stop alone then) and the lane state (Stopping…, Stopped,
+ * Interrupted, Stop failed). The state is a chip inside the composer's
+ * toolbar, never a line under it: main chat has no lines under its input,
+ * and lines there pushed the lane panel past its height (two scrollbars).
+ * The canvas (`composer`) mount puts Stop / Resume session into the toolbar.
+ */
 @Component({
   selector: 'ptah-agent-continue-input',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [LaneComposerComponent, LucideAngularModule, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (visible()) {
-      <div
-        class="flex flex-col gap-1.5 border-t border-base-content/10 px-2.5 py-2"
-      >
-        <span class="text-[11px] font-medium text-base-content-muted">
-          {{ subtitle() }}
-        </span>
-        <div class="flex items-end gap-1.5">
-          <textarea
-            class="textarea textarea-bordered textarea-sm flex-1 min-h-[2.25rem] resize-none text-xs"
-            rows="1"
-            placeholder="Send a follow-up…"
-            [disabled]="disabled()"
-            [value]="draft()"
-            (input)="onInput($event)"
-            (keydown.enter)="onEnter($event)"
-          ></textarea>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary btn-square"
-            [disabled]="sendDisabled()"
-            (click)="submit()"
-          >
-            @if (submitting()) {
-              <span class="loading loading-spinner loading-xs"></span>
-            } @else {
-              <lucide-angular [img]="SendIcon" class="w-3.5 h-3.5" />
-            }
-          </button>
-        </div>
-        @if (queued(); as pending) {
-          <button
-            type="button"
-            class="flex items-start gap-1.5 rounded border border-base-content/10 bg-base-200/60 px-2 py-1 text-left text-[11px] text-base-content-muted hover:bg-base-200"
-            title="Click to edit — puts the message back in the box"
-            (click)="unqueue()"
-          >
-            <lucide-angular
-              [img]="CancelIcon"
-              class="w-3 h-3 mt-0.5 shrink-0"
-            />
-            <span class="flex-1">
-              <span class="font-medium">Queued</span> — sends when this run
-              finishes: {{ pending }}
-            </span>
-          </button>
-        }
-        @if (error(); as message) {
-          <span class="text-[11px] text-warning">{{ message }}</span>
+    @if (
+      visible() || agent().status === 'starting' ||
+      (variant() === 'composer' &&
+        (agent().status === 'running' ||
+          agent().status === 'starting' ||
+          laneState()))
+    ) {
+      <div class="flex items-center gap-2 pb-2">
+        @if (visible()) {
+          <ptah-lane-composer
+            class="min-w-0 flex-1"
+            [agentId]="agent().agentId"
+            [laneLabel]="agent().displayName || agent().cli"
+            [cli]="agent().displayName || agent().cli"
+            [stopped]="!active()"
+            [showLaneControls]="variant() === 'composer'"
+            [resumable]="!!agent().cliSessionId"
+            [stopPending]="stopBusy()"
+            [resumePending]="resumePending()"
+            [laneState]="laneState()"
+            (stopRequested)="stopRequested.emit($event)"
+            (resumeRequested)="resumeRequested.emit($event)"
+            (accepted)="messageAccepted.emit()"
+          />
+        } @else if (variant() === 'composer' || agent().status === 'starting') {
+          <!-- No message field: Stop (or Resume session) stands alone. -->
+          @if (active()) {
+            <button type="button" [class]="stopButtonClass" aria-label="Stop generating" title="Stop generating"
+              [disabled]="stopBusy()" (click)="stopRequested.emit($event)">
+              @if (stopBusy()) { <span class="loading loading-spinner loading-xs"></span> }
+              @else { <lucide-angular [img]="SquareIcon" class="w-3.5 h-3.5" aria-hidden="true" /> }
+            </button>
+          } @else if (agent().cliSessionId) {
+            <button type="button" [class]="stopButtonClass" [attr.aria-label]="'Resume ' + agent().cli + ' session'"
+              title="Resume session" [disabled]="resumePending()" (click)="resumeRequested.emit($event)">
+              @if (resumePending()) { <span class="loading loading-spinner loading-xs"></span> }
+              @else { <lucide-angular [img]="PlayIcon" class="w-3.5 h-3.5" aria-hidden="true" /> }
+            </button>
+          }
+          <!-- No composer card here: the state chip sits beside the button, on the same row. -->
+          @if (laneState(); as state) {
+            <span class="min-w-0 truncate text-xs" [class.text-state-idle]="state.tone === 'idle'"
+              [class.text-state-need]="state.tone === 'need'" [class.text-state-err]="state.tone === 'err'"
+              tabindex="0" [attr.role]="state.tone === 'err' ? 'alert' : 'status'" [ptahTooltip]="state.detail"
+              data-testid="lane-state-chip">{{ state.label }}@if (state.detail !== state.label) {<span class="sr-only">: {{ state.detail }}</span>}</span>
+          }
         }
       </div>
     }
   `,
 })
 export class AgentContinueInputComponent {
-  private readonly store = inject(AgentMonitorStore);
-
   readonly agent = input.required<MonitoredAgent>();
-
-  readonly SendIcon = SendHorizontal;
-  readonly CancelIcon = X;
-
-  protected readonly draft = signal('');
-  protected readonly submitting = signal(false);
-  protected readonly error = signal<string | null>(null);
-
-  /**
-   * Follow-up typed while the agent was still running, held here until the run
-   * ends (TASK_2026_294 follow-up).
-   *
-   * The backend refuses `agent:continue` on a running agent with `busy`, and
-   * this box used to be disabled outright for the whole run — so steering a
-   * working agent was impossible and the typed text was lost. The queue lives
-   * in the component for the same reason chat's lives in `TabManagerService`:
-   * the message has not been sent, so nothing downstream should know about it
-   * yet.
-   */
-  protected readonly queued = signal<string | null>(null);
-
-  protected readonly visible = computed(
-    () => this.agent().supportsContinuation === true,
-  );
-
-  /**
-   * Only an in-flight send blocks the box. A RUNNING agent no longer does —
-   * typing during a run is the whole point; the message queues instead.
-   */
-  protected readonly disabled = computed(() => this.submitting());
-
-  /**
-   * Send the held follow-up as soon as the agent leaves `running`.
-   *
-   * Tracks `agent()` alone; `queued` is read and cleared through `untracked` so
-   * writing it cannot re-trigger this effect.
-   */
-  private readonly flushOnIdle = effect(() => {
+  /** `composer`: the canvas lane view (Stop / Resume in the toolbar, terminal status). */
+  readonly variant = input<'panel' | 'composer'>('panel');
+  readonly stopPending = input(false);
+  readonly resumePending = input(false);
+  readonly stopRequested = output<Event>();
+  /** The lane accepted a message the user sent from this composer. */
+  readonly messageAccepted = output<void>();
+  readonly resumeRequested = output<Event>();
+  protected readonly SquareIcon = Square;
+  protected readonly PlayIcon = Play;
+  protected readonly stopButtonClass = COMPOSER_STOP_BUTTON_CLASS;
+  protected readonly active = computed(() => {
     const status = this.agent().status;
-    if (status === 'running') return;
-    const pending = untracked(() => this.queued());
-    if (!pending) return;
-    untracked(() => this.queued.set(null));
-    void this.deliver(pending);
+    return status === 'running' || status === 'starting';
   });
-
-  /**
-   * The backend dropped the process record, so a follow-up has to go through a
-   * session resume. Only true when there is a session to resume with — without
-   * `cliSessionId` there is no path at all, and saying "resumes the session"
-   * would promise one.
-   */
-  protected readonly resumesInstead = computed(
-    () =>
-      this.agent().continuationExpired === true && !!this.agent().cliSessionId,
-  );
-
-  protected readonly subtitle = computed(() => {
-    if (this.agent().status === 'running')
-      return 'Agent is working — your message queues until it finishes';
-    return this.resumesInstead()
-      ? 'Send a follow-up — resumes the session'
-      : 'Send a follow-up';
+  /** The user pressed Stop and the lane's process has not exited yet. */
+  protected readonly stopping = computed(() => this.agent().stopRequestedAt !== undefined);
+  protected readonly stopBusy = computed(() => this.stopPending() || this.stopping());
+  /** The lane state chip, or null while the lane runs normally. */
+  protected readonly laneState = computed((): LaneStateChip | null => laneStateChip(this.agent()));
+  protected readonly visible = computed(() => {
+    const agent = this.agent();
+    if (agent.status === 'starting') return false;
+    if (agent.supportsContinuation === true || !!agent.cliSessionId) return true;
+    // A running lane takes a message when it steers or continues. The host's
+    // effective snapshot is taken at spawn, before an ACP (Grok) session is
+    // set up, so it says `continuation: unsupported` and `supportsContinuation`
+    // is false until the first turn ends. The adapter's declared manifest says
+    // what the lane can do once the session exists, so either set counts (F3).
+    // The composer's delivery previews still decide what a send does.
+    return agent.status === 'running' &&
+      (takesMessages(agent.effectiveCapabilities?.messaging) || takesMessages(agent.potentialCapabilities?.messaging));
   });
+}
 
-  protected readonly sendDisabled = computed(
-    () => this.disabled() || this.draft().trim().length === 0,
-  );
-
-  protected onInput(event: Event): void {
-    this.draft.set((event.target as HTMLTextAreaElement).value);
+/**
+ * The lane state as the composer chip. Order: a failed Stop (announced), a
+ * pending stop, then the terminal status with the host's reason. A running
+ * lane has no chip.
+ */
+export function laneStateChip(agent: MonitoredAgent): LaneStateChip | null {
+  if (agent.stopError) {
+    return { label: 'Stop failed', detail: `Stop failed: ${agent.stopError}`, tone: 'err' };
   }
-
-  protected onEnter(event: Event): void {
-    const keyboardEvent = event as KeyboardEvent;
-    if (keyboardEvent.shiftKey) return;
-    keyboardEvent.preventDefault();
-    void this.submit();
+  // Same words as the dock pill: "Stopping…" until the process exits.
+  if (agent.stopRequestedAt !== undefined) {
+    return { label: 'Stopping…', detail: 'Stopping: waiting for the lane process to exit.', tone: 'idle' };
   }
+  if (agent.status === 'running' || agent.status === 'starting' || agent.status === 'completed') return null;
+  // A user stop reads stopped even when an older host reports it as failed.
+  const failed = agent.status === 'failed' && !agent.stoppedByUser;
+  const budget = isAgentBudgetStopReason(agent.stopReason);
+  const status = failed ? 'Failed' : agent.status === 'timeout' ? 'Timed out'
+    : budget ? 'Stopped by Ptah budget monitor'
+      : agent.stoppedByUser ? 'Stopped by you' : 'Stopped';
+  const reason = laneGuardStopText(agent.stopReason);
+  const detail = [status, reason].filter(Boolean).join(' · ');
+  const label = failed ? 'Failed' : agent.status === 'timeout' ? 'Timed out'
+    : budget ? 'Budget stop'
+      : agent.stopReason === 'host-restart' ? 'Interrupted'
+        : 'Stopped';
+  return { label, detail, tone: failed || agent.status === 'timeout' ? 'err' : budget ? 'need' : 'idle' };
+}
 
-  protected async submit(): Promise<void> {
-    const message = this.draft().trim();
-    if (message.length === 0 || this.disabled()) return;
-
-    if (this.agent().status === 'running') {
-      this.enqueue(message);
-      return;
-    }
-    this.draft.set('');
-    await this.deliver(message);
-  }
-
-  /**
-   * Put a queued message back in the box so it can be edited or dropped.
-   * Mirrors `ChatStore.moveQueueToInput`.
-   */
-  protected unqueue(): void {
-    const pending = this.queued();
-    if (!pending) return;
-    this.queued.set(null);
-    const draft = this.draft().trim();
-    this.draft.set(draft ? `${pending}\n${draft}` : pending);
-  }
-
-  /**
-   * Hold a follow-up for the end of the current run, coalescing repeats into
-   * one message the same way `ConversationService.queueOrAppendMessage` does —
-   * a second thought should not become a second turn.
-   */
-  private enqueue(message: string): void {
-    this.error.set(null);
-    this.queued.update((existing) =>
-      existing ? `${existing}\n${message}` : message,
-    );
-    this.draft.set('');
-  }
-
-  /**
-   * Actually send a follow-up. Shared by the direct send and the queue flush.
-   */
-  private async deliver(message: string): Promise<void> {
-    this.submitting.set(true);
-    this.error.set(null);
-    try {
-      // A card whose record we already know is gone skips the round trip that
-      // can only answer `not_found` and resumes straight away.
-      if (this.resumesInstead()) {
-        await this.sendByResuming(message);
-        return;
-      }
-
-      const result = await this.store.continueAgent(
-        this.agent().agentId,
-        message,
-      );
-      if (result.ok) {
-        return;
-      }
-      if (result.code === 'busy') {
-        // The card's status had not caught up with the backend yet. Re-queue
-        // rather than erroring — the flush effect retries at the real turn end.
-        this.enqueue(message);
-      } else if (result.code === 'not_found' || result.code === 'released') {
-        // `not_found`: the record aged out (or the host restarted) without us
-        // hearing about it. `released`: the record is still there but its
-        // process was reclaimed after idling, so there is nothing in memory to
-        // continue INTO. Either way the CONVERSATION is still on disk, so resume
-        // it rather than telling the user to start over and lose the context.
-        await this.sendByResuming(message);
-      } else {
-        this.restoreUndelivered(message);
-        this.error.set('Could not send the follow-up. Try again.');
-      }
-    } catch (error: unknown) {
-      this.restoreUndelivered(message);
-      this.error.set(
-        error instanceof Error
-          ? error.message
-          : 'Could not send the follow-up. Try again.',
-      );
-    } finally {
-      this.submitting.set(false);
-    }
-  }
-
-  /**
-   * Put a message that failed to send back in the box. Without this a queued
-   * follow-up that fails at flush time is gone — the user never retyped it and
-   * never saw it leave, which is the loss this whole change exists to stop.
-   */
-  private restoreUndelivered(message: string): void {
-    const draft = this.draft().trim();
-    this.draft.set(draft ? `${message}\n${draft}` : message);
-  }
-
-  /**
-   * Deliver the follow-up by resuming the CLI-native session. The resumed run
-   * arrives as a fresh agent card (a new `agentId`), which replaces this one —
-   * so the draft is cleared here and this component is on its way out.
-   */
-  private async sendByResuming(message: string): Promise<void> {
-    if (!this.agent().cliSessionId) {
-      this.restoreUndelivered(message);
-      this.error.set('Agent expired and has no session to resume.');
-      return;
-    }
-
-    const resumed = await this.store.resumeAgentWithMessage(
-      this.agent(),
-      message,
-    );
-    if (resumed.ok) {
-      return;
-    }
-    this.restoreUndelivered(message);
-    this.error.set(
-      resumed.error
-        ? `Could not resume the session: ${resumed.error}`
-        : 'Could not resume the session. Try again.',
-    );
-  }
+/** A lane that steers or continues can take a message while it runs. */
+function takesMessages(messaging: CliAdapterManifest['messaging'] | undefined): boolean {
+  return messaging?.steer.state === 'supported' || messaging?.continuation.state === 'supported';
 }

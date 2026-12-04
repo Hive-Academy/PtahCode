@@ -10,20 +10,9 @@
 
 import 'reflect-metadata';
 import { describe, it, expect } from '@jest/globals';
-import { readdirSync } from 'fs';
-import { join } from 'path';
 import { Logger } from '@ptah-extension/vscode-core';
 import { AgentRecommendationService } from './agent-recommendation.service';
 import type { DeepProjectAnalysis } from '../types/analysis.types';
-
-const TEMPLATES_DIR = join(__dirname, '..', '..', '..', 'templates', 'agents');
-
-function templateIdsOnDisk(): string[] {
-  return readdirSync(TEMPLATES_DIR)
-    .filter((f) => f.endsWith('.template.md'))
-    .map((f) => f.replace('.template.md', ''))
-    .sort();
-}
 
 function createService(): AgentRecommendationService {
   const logger = {
@@ -43,40 +32,58 @@ const MINIMAL_ANALYSIS = {
 } as unknown as DeepProjectAnalysis;
 
 describe('AgentRecommendationService', () => {
-  it('offers exactly one recommendation per agent template on disk (no template silently absent)', () => {
+  it('offers no built-in agent recommendations after template retirement', () => {
     const service = createService();
     const recommendations = service.calculateRecommendations(MINIMAL_ANALYSIS);
     const recommendedIds = recommendations.map((r) => r.agentId).sort();
+    expect(recommendedIds).toEqual([]);
 
-    // Every template on disk must be reachable through the wizard picker.
-    for (const id of templateIdsOnDisk()) {
-      expect(recommendedIds).toContain(id);
-    }
   });
 
-  it('includes visual-reviewer and video-director (previously drifted out of the catalog)', () => {
+  it('excludes retired verification roles from the catalog', () => {
     const service = createService();
     const recommendedIds = service
       .calculateRecommendations(MINIMAL_ANALYSIS)
       .map((r) => r.agentId);
 
-    expect(recommendedIds).toContain('visual-reviewer');
-    expect(recommendedIds).toContain('video-director');
+    for (const retired of [
+      'senior-tester',
+      'code-style-reviewer',
+      'code-logic-reviewer',
+      'visual-reviewer',
+      'project-manager',
+      'software-architect',
+      'researcher-expert',
+      'modernization-detector',
+      'technical-content-writer',
+      'ui-ux-designer',
+    ]) {
+      expect(recommendedIds).not.toContain(retired);
+    }
   });
 
-  it('recommends every agent at max relevance except opt-in specialists', () => {
+  it('does not recommend retired implementation roles', () => {
+    const ids = createService()
+      .calculateRecommendations(MINIMAL_ANALYSIS)
+      .map((recommendation) => recommendation.agentId);
+    for (const retired of [
+      'backend-developer',
+      'frontend-developer',
+      'devops-engineer',
+    ]) {
+      expect(ids).not.toContain(retired);
+    }
+  });
+
+  it('recommends every agent at max relevance', () => {
     const service = createService();
     const recommendations = service.calculateRecommendations(MINIMAL_ANALYSIS);
 
-    expect(recommendations.length).toBeGreaterThan(0);
+    expect(recommendations.length).toBe(0);
     for (const rec of recommendations) {
       expect(rec.relevanceScore).toBe(100);
     }
-    // Opt-in specialists are offered but not pre-selected.
-    const byId = new Map(recommendations.map((r) => [r.agentId, r]));
-    expect(byId.get('video-director')?.recommended).toBe(false);
     for (const rec of recommendations) {
-      if (rec.agentId === 'video-director') continue;
       expect(rec.recommended).toBe(true);
     }
   });

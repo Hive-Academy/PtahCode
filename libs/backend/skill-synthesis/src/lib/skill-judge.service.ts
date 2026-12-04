@@ -36,12 +36,26 @@
  * Runs at the promotion gate and at the suggestion-pass gate — NOT at candidate
  * creation time.
  */
+import type { QueryOrigin } from './internal-query.interface';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type { SkillCandidateRow, SkillSynthesisSettings } from './types';
 import type { JudgeCriterionScores, JudgeStatus } from './types';
 import { SKILL_SYNTHESIS_TOKENS } from './di/tokens';
 import type { LaneRun, LaneRunnerService } from './lanes/lane-runner.service';
+
+/** Settings required by the judge gate and its callers. */
+export type JudgeGateSettings = Pick<
+  SkillSynthesisSettings,
+  'judgeEnabled' | 'minJudgeScore'
+>;
+
+// Shipped defaults of the retired skillSynthesis.judgeEnabled / minJudgeScore keys
+// (platform-core/src/file-settings-keys.ts), used by the manual enhancement preview.
+export const MANUAL_PREVIEW_JUDGE_SETTINGS: Readonly<JudgeGateSettings> = {
+  judgeEnabled: true,
+  minJudgeScore: 6.0,
+};
 
 /**
  * The five criteria of a `scored` verdict, every one of them populated.
@@ -149,13 +163,17 @@ export class SkillJudgeService {
    * rather than `prompt` because `maxInputChars` clips `prompt`, and a clipped
    * lens turns the second panellist silently back into the first — see
    * `gates/judge-lens.ts`.
+   *
+   * @param origin `userInitiated: true` when an RPC-driven flow is waiting on
+   * this verdict — see {@link QueryOrigin}.
    */
   async judge(
     candidate: SkillCandidateRow,
     body: string,
-    settings: SkillSynthesisSettings,
+    settings: JudgeGateSettings,
     context?: string,
     lens?: string,
+    origin?: QueryOrigin,
   ): Promise<JudgeDecision> {
     if (!settings.judgeEnabled) {
       return disabled(JUDGE_REASONS.disabled);
@@ -168,6 +186,7 @@ export class SkillJudgeService {
         systemPromptAppend: withLens(lens),
         prompt: buildJudgePrompt(candidate, body, context),
         outputSchema: JUDGE_VERDICT_JSON_SCHEMA,
+        userInitiated: origin?.userInitiated,
       });
     } catch (error: unknown) {
       // Former fail-open site 3. `LaneRunner` converts timeouts and cancellation
@@ -261,6 +280,8 @@ export function readJudgeVerdictObject(
     const parsed: unknown = JSON.parse(match[0]);
     return isPlainObject(parsed) ? parsed : null;
   } catch {
+    // degradation-audit: optional-capability - Parsing embedded JSON is a
+    // heuristic fallback; null records that no judge object was recoverable.
     return null;
   }
 }

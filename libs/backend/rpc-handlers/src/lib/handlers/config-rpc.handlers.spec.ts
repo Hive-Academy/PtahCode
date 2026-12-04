@@ -13,19 +13,16 @@
  *     disabled at startup, the seeded level MUST collapse to 'ask' regardless
  *     of what was previously saved.
  *
- *   - `config:model-switch`: Persists the selected model to ConfigManager and
- *     optionally syncs it to an active SDK session. Sync failures are
- *     swallowed (warned, not thrown) so the config write still wins.
+ *   - `config:model-switch`: Applies the live change before persisting the
+ *     selection. Application failures reject without saving.
  *
- *   - `config:model-get`: legacy bare-tier values are resolved to full IDs
- *     and re-saved; Claude IDs and `'default'` pass through unchanged
- *     (SDK owns tier resolution).
+ *   - `config:model-get`: a pure read. The stored value is returned
+ *     verbatim and nothing is written (a read used to re-save at the
+ *     global scope and wipe the workspace override).
  *
- *   - `config:autopilot-toggle`: Permission level persists to ConfigManager,
- *     is mirrored to SdkPermissionHandler, AND is mapped/mirrored to any
- *     active SDK session (`mapPermissionToSdkMode` — ask→default,
- *     auto-edit→acceptEdits, yolo→bypassPermissions, plan→plan). When
- *     disabled, the SDK session is reset to 'default' so canUseTool runs.
+ *   - `config:autopilot-toggle`: Sends frontend levels through runtime
+ *     controls before saving. The SDK owns legacy permission aliases;
+ *     yolo keeps callbacks active using SDK default mode.
  *
  *   - `config:models-list`: Merges SDK-supported models (tier shortcuts)
  *     with the /v1/models API response, dedupes by id, projects tier
@@ -45,6 +42,7 @@
  */
 
 import 'reflect-metadata';
+import { SessionUnavailableError } from '@ptah-extension/agent-sdk';
 
 import type {
   ConfigManager,
@@ -62,18 +60,29 @@ import {
 import type {
   SdkAgentAdapter,
   SdkPermissionHandler,
+  SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import type {
   ModelResolver,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import {
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  type AuthEnv,
+  type PermissionLevel,
+} from '@ptah-extension/shared';
+import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
-import type {
-  ModelSettings,
-  ReasoningSettings,
+import type { IDisposable } from '@ptah-extension/platform-core';
+import {
+  ModelSettings as RealModelSettings,
+  WorkspaceScopeResolver,
+  type IActiveWorkspaceSource,
+  type ISettingsStore,
+  type ModelSettings,
+  type ReasoningSettings,
 } from '@ptah-extension/settings-core';
 
 import {
@@ -112,7 +121,13 @@ function createMockSdkAdapter(): MockSdkAdapter {
 }
 
 type MockProviderModels = jest.Mocked<
-  Pick<ProviderModelsService, 'getModelTiers' | 'resolveActiveProviderId'>
+  Pick<
+    ProviderModelsService,
+    | 'getModelTiers'
+    | 'resolveActiveProviderId'
+    | 'getCachedModelIds'
+    | 'fetchModels'
+  >
 >;
 
 function createMockProviderModels(): MockProviderModels {
@@ -121,6 +136,12 @@ function createMockProviderModels(): MockProviderModels {
       .fn()
       .mockReturnValue({ default: null, fast: null, reasoning: null }),
     resolveActiveProviderId: jest.fn().mockReturnValue('anthropic'),
+    getCachedModelIds: jest.fn().mockReturnValue(null),
+    fetchModels: jest.fn().mockResolvedValue({
+      models: [],
+      totalCount: 0,
+      source: 'live',
+    }),
   };
 }
 
@@ -155,19 +176,31 @@ interface MockPricingProvider {
   ensureHydrated: jest.Mock;
 }
 
+interface MockLifecycle {
+  /** Live session records by id; `find` returns undefined for any other id. */
+  levels: Map<string, string>;
+  find: jest.Mock;
+}
+
 interface Harness {
   handlers: ConfigRpcHandlers;
   pricingProvider: MockPricingProvider;
+  lifecycle: MockLifecycle;
   logger: MockLogger;
   rpcHandler: MockRpcHandler;
   configManager: MockConfigManager;
   sdkAdapter: MockSdkAdapter;
+  nativePermissions: {
+    getPermissionLevel: jest.Mock<PermissionLevel | undefined, [string]>;
+  };
   providerModels: MockProviderModels;
   permissionHandler: MockPermissionHandler;
   modelResolver: MockModelResolver;
   sentry: MockSentryService;
   modelSettings: MockModelSettings;
   reasoningSettings: MockReasoningSettings;
+  /** The object the handler copies for either scope. */
+  authEnv: AuthEnv;
 }
 
 function makeHarness(
@@ -175,12 +208,24 @@ function makeHarness(
     configSeed?: Record<string, unknown>;
     modelSelected?: string;
     reasoningEffort?: string;
+    /** A real settings repository instead of the mock (storage-level specs). */
+    modelSettings?: ModelSettings;
+    /** Path-scoped reads. Omitted means a workspace path cannot be answered. */
+    scopeResolver?: WorkspaceScopeResolver | null;
+    /**
+     * Shared auth env the handler copies for either scope. Omitted starts
+     * from an empty object, which is the native Claude CLI shape.
+     */
+    authEnv?: AuthEnv;
   } = {},
 ): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const configManager = createMockConfigManager({ values: opts.configSeed });
   const sdkAdapter = createMockSdkAdapter();
+  const nativePermissions = {
+    getPermissionLevel: jest.fn<PermissionLevel | undefined, [string]>(),
+  };
   const providerModels = createMockProviderModels();
   const permissionHandler = createMockPermissionHandler();
   const modelResolver = createMockModelResolver();
@@ -200,6 +245,15 @@ function makeHarness(
     ensureHydrated: jest.fn().mockResolvedValue(true),
   };
 
+  const levels = new Map<string, string>();
+  const lifecycle: MockLifecycle = {
+    levels,
+    find: jest.fn((id: string) =>
+      levels.has(id) ? { permissionLevel: levels.get(id) } : undefined,
+    ),
+  };
+
+  const authEnv = opts.authEnv ?? {};
   const handlers = new ConfigRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -209,24 +263,32 @@ function makeHarness(
     permissionHandler as unknown as SdkPermissionHandler,
     modelResolver as unknown as ModelResolver,
     sentry as unknown as SentryService,
-    modelSettings as unknown as ModelSettings,
+    opts.modelSettings ?? (modelSettings as unknown as ModelSettings),
     reasoningSettings as unknown as ReasoningSettings,
     pricingProvider,
+    lifecycle as unknown as SessionLifecycleManager,
+    null,
+    opts.scopeResolver ?? null,
+    authEnv,
+    nativePermissions,
   );
 
   return {
     handlers,
     pricingProvider,
+    lifecycle,
     logger,
     rpcHandler,
     configManager,
     sdkAdapter,
+    nativePermissions,
     providerModels,
     permissionHandler,
     modelResolver,
     sentry,
     modelSettings,
     reasoningSettings,
+    authEnv,
   };
 }
 
@@ -244,6 +306,94 @@ async function call<TResult>(
     throw new Error(`RPC ${method} failed: ${response.error}`);
   }
   return response.data as TResult;
+}
+
+function memorySettingsStore(): ISettingsStore {
+  const data = new Map<string, unknown>();
+  const noop = (): IDisposable => ({ dispose: () => undefined });
+  return {
+    readGlobal<T>(key: string): T | undefined {
+      const value = data.get(key);
+      return value === undefined ? undefined : (value as T);
+    },
+    writeGlobal<T>(key: string, value: T): Promise<void> {
+      if (value === undefined) {
+        data.delete(key);
+      } else {
+        data.set(key, value);
+      }
+      return Promise.resolve();
+    },
+    readSecret: () => Promise.resolve(undefined),
+    writeSecret: () => Promise.resolve(),
+    deleteSecret: () => Promise.resolve(),
+    watchGlobal: () => noop(),
+    watchSecret: () => noop(),
+    flushSync: () => undefined,
+  };
+}
+
+function idleWorkspaceSource(): IActiveWorkspaceSource {
+  return {
+    getActivePath: () => undefined,
+    onDidChange: () => ({ dispose: () => undefined }),
+  };
+}
+
+/** Seed explicit-path settings. The active folder stays unset on purpose. */
+async function scopedResolver(
+  workspacePath: string,
+  entries: Readonly<Record<string, string>>,
+): Promise<WorkspaceScopeResolver> {
+  const resolver = new WorkspaceScopeResolver(
+    memorySettingsStore(),
+    idleWorkspaceSource(),
+  );
+  for (const [key, value] of Object.entries(entries)) {
+    await resolver.writeForPath(key, workspacePath, value);
+  }
+  return resolver;
+}
+
+const CODEX_BASE_LIST = [
+  { value: 'default', displayName: 'Default', description: '' },
+  { value: 'gpt-6.1-sol', displayName: 'GPT 6.1 Sol', description: '' },
+  { value: 'gpt-5.6-terra', displayName: 'GPT 5.6 Terra', description: '' },
+  { value: 'gpt-5.6-luna', displayName: 'GPT 5.6 Luna', description: '' },
+];
+
+/**
+ * Map a tier word the way `ModelResolver.resolve` does when the env carries
+ * the tier. An env with no tier var leaves the word unchanged, so a spec
+ * fails closed when the handler passes an empty or synthetic env.
+ */
+function resolveTierFromEnv(model: string, env?: AuthEnv): string {
+  const lower = model.toLowerCase();
+  if (lower === 'default' || lower === 'opus' || lower.includes('opus')) {
+    return env?.ANTHROPIC_DEFAULT_OPUS_MODEL ?? model;
+  }
+  if (lower === 'sonnet' || lower.includes('sonnet')) {
+    return env?.ANTHROPIC_DEFAULT_SONNET_MODEL ?? model;
+  }
+  if (lower === 'haiku' || lower.includes('haiku')) {
+    return env?.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? model;
+  }
+  return model;
+}
+
+/** Claude id override: a tier var replaces the saved id, as `ModelResolver` does. */
+function resolveClaudeIdFromEnv(model: string, env?: AuthEnv): string {
+  if (!model.startsWith('claude-')) return model;
+  const lower = model.toLowerCase();
+  const override = lower.includes('opus')
+    ? env?.ANTHROPIC_DEFAULT_OPUS_MODEL
+    : lower.includes('sonnet')
+      ? env?.ANTHROPIC_DEFAULT_SONNET_MODEL
+      : lower.includes('haiku')
+        ? env?.ANTHROPIC_DEFAULT_HAIKU_MODEL
+        : undefined;
+  if (override && override !== model) return override;
+  return model;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,21 +486,18 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('swallows session-sync failures so the config write still succeeds', async () => {
+    it('rejects live apply failures before persisting', async () => {
       const h = makeHarness();
       h.sdkAdapter.setSessionModel.mockRejectedValue(new Error('sync failed'));
       h.handlers.register();
 
-      const result = await call<{ model: string }>(h, 'config:model-switch', {
-        model: 'claude-haiku-4-5',
-        sessionId: 'sess-xyz',
-      });
-
-      expect(result.model).toBe('claude-haiku-4-5');
-      expect(h.modelSettings.selectedModel.set).toHaveBeenCalledWith(
-        'claude-haiku-4-5',
-        'app',
-      );
+      await expect(
+        call(h, 'config:model-switch', {
+          model: 'claude-haiku-4-5',
+          sessionId: 'sess-xyz',
+        }),
+      ).rejects.toThrow('sync failed');
+      expect(h.modelSettings.selectedModel.set).not.toHaveBeenCalled();
     });
 
     it('threads applyTo:workspace into the workspace-scoped model write', async () => {
@@ -366,6 +513,26 @@ describe('ConfigRpcHandlers', () => {
         'claude-opus-4-7',
         'workspace',
       );
+    });
+
+    it('returns a failed result when the workspace save is rejected (no open workspace)', async () => {
+      const h = makeHarness();
+      h.modelSettings.selectedModel.set.mockRejectedValue(
+        new Error(
+          "Cannot save 'provider.claudeCli.selectedModel' for this workspace: no workspace is open.",
+        ),
+      );
+      h.handlers.register();
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'config:model-switch',
+        params: { model: 'claude-opus-4-7', applyTo: 'workspace' },
+        correlationId: 'corr',
+      });
+
+      expect(response.success).toBe(false);
+      expect(response.error).toMatch(/no workspace is open/);
+      expect(h.sdkAdapter.setSessionModel).not.toHaveBeenCalled();
     });
   });
 
@@ -393,17 +560,71 @@ describe('ConfigRpcHandlers', () => {
       expect(h.modelResolver.resolve).not.toHaveBeenCalled();
     });
 
-    it('migrates a legacy bare-tier value to a full Claude ID and re-saves', async () => {
+    it('returns a tier alias verbatim and never writes', async () => {
       const h = makeHarness({ modelSelected: 'opus' });
       h.modelResolver.resolve.mockReturnValue('claude-opus-4-7');
       h.handlers.register();
 
       const result = await call<{ model: string }>(h, 'config:model-get');
 
-      expect(h.modelResolver.resolve).toHaveBeenCalledWith('opus');
-      expect(result.model).toBe('claude-opus-4-7');
-      expect(h.modelSettings.selectedModel.set).toHaveBeenCalledWith(
-        'claude-opus-4-7',
+      expect(result.model).toBe('opus');
+      expect(h.modelSettings.selectedModel.set).not.toHaveBeenCalled();
+    });
+
+    it('returns a third-party model id verbatim and never writes', async () => {
+      const h = makeHarness({ modelSelected: 'gpt-6-luna' });
+      h.handlers.register();
+
+      const result = await call<{ model: string }>(h, 'config:model-get');
+
+      expect(result.model).toBe('gpt-6-luna');
+      expect(h.modelSettings.selectedModel.set).not.toHaveBeenCalled();
+    });
+
+    it('a read leaves storage unchanged and keeps the workspace override', async () => {
+      const data = new Map<string, unknown>([
+        ['authMethod', 'thirdParty'],
+        ['anthropicProviderId', 'openai-codex'],
+        ['provider.thirdParty.openai-codex.selectedModel', 'gpt-6.1-sol'],
+      ]);
+      const writeGlobal = jest.fn(async (key: string, value: unknown) => {
+        if (value === undefined) data.delete(key);
+        else data.set(key, value);
+      });
+      const store = {
+        readGlobal: <T>(key: string): T | undefined => data.get(key) as T,
+        writeGlobal,
+        readSecret: async () => undefined,
+        writeSecret: async () => undefined,
+        deleteSecret: async () => undefined,
+        watchGlobal: () => ({ dispose: () => undefined }),
+        watchSecret: () => ({ dispose: () => undefined }),
+        flushSync: () => undefined,
+      } as ISettingsStore;
+      const resolver = new WorkspaceScopeResolver(store, {
+        getActivePath: () => '/ws/codex',
+        onDidChange: () => ({ dispose: () => undefined }),
+      });
+      const settings = new RealModelSettings(store, resolver);
+      await settings.selectedModel.set('gpt-6-luna', 'workspace');
+      const before = JSON.stringify([...data.entries()]);
+      writeGlobal.mockClear();
+
+      const h = makeHarness({ modelSettings: settings });
+      h.handlers.register();
+      const result = await call<{ model: string }>(h, 'config:model-get');
+
+      expect(result.model).toBe('gpt-6-luna');
+      expect(writeGlobal).not.toHaveBeenCalled();
+      expect(JSON.stringify([...data.entries()])).toBe(before);
+      expect(
+        resolver.hasOverride(
+          'provider.thirdParty.openai-codex.selectedModel',
+          true,
+        ),
+      ).toBe(true);
+      expect(data.get('provider.thirdParty.openai-codex.selectedModel')).toBe(
+        'gpt-6.1-sol',
       );
     });
 
@@ -487,7 +708,7 @@ describe('ConfigRpcHandlers', () => {
 
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'sess-1',
-        'acceptEdits',
+        'auto-edit',
       );
     });
 
@@ -498,7 +719,7 @@ describe('ConfigRpcHandlers', () => {
       ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
       h.handlers.register();
 
-      // The autopilot popover omits sessionId — the toggle must still reach the
+      // Legacy CLI/TUI callers omit sessionId — the toggle must still reach the
       // running session so per-session gating takes effect.
       await call(h, 'config:autopilot-toggle', {
         enabled: true,
@@ -507,7 +728,7 @@ describe('ConfigRpcHandlers', () => {
 
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'active-sess',
-        'bypassPermissions',
+        'yolo',
       );
     });
 
@@ -530,7 +751,61 @@ describe('ConfigRpcHandlers', () => {
 
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'active-sess',
-        'bypassPermissions',
+        'yolo',
+      );
+    });
+
+    // TASK_2026_660 — the webview popover sends `null` for a tab that has no
+    // SDK session yet. Falling back to the most recently active session there
+    // re-gated an unrelated session (e.g. set a parent to bypassPermissions).
+    it('changes no live session when the sessionId is explicitly null', async () => {
+      const h = makeHarness();
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'sess-a',
+        'sess-b',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      const result = await call<{ enabled: boolean; permissionLevel: string }>(
+        h,
+        'config:autopilot-toggle',
+        { enabled: true, permissionLevel: 'yolo', sessionId: null },
+      );
+
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      // The default for new sessions is still saved.
+      expect(result).toEqual({ enabled: true, permissionLevel: 'yolo' });
+      expect(h.configManager.set).toHaveBeenCalledWith(
+        'autopilot.enabled',
+        true,
+      );
+      expect(h.configManager.set).toHaveBeenCalledWith(
+        'autopilot.permissionLevel',
+        'yolo',
+      );
+      expect(h.permissionHandler.setPermissionLevel).toHaveBeenCalledWith(
+        'yolo',
+      );
+    });
+
+    it('changes only the named session when two sessions are live', async () => {
+      const h = makeHarness();
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'sess-a',
+        'sess-b',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-b',
+      });
+
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
+        'sess-b',
+        'yolo',
       );
     });
 
@@ -562,7 +837,7 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('resets the SDK session to "default" when autopilot is disabled', async () => {
+    it('delegates ask when autopilot is disabled', async () => {
       const h = makeHarness();
       h.handlers.register();
 
@@ -574,7 +849,7 @@ describe('ConfigRpcHandlers', () => {
 
       expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
         'sess-2',
-        'default',
+        'ask',
       );
       // Permission handler collapses to 'ask' when disabled.
       expect(h.permissionHandler.setPermissionLevel).toHaveBeenCalledWith(
@@ -582,28 +857,24 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('swallows session-sync failures so the config write still succeeds', async () => {
+    it('swallows session-sync failures so the config write still succeeds for missing sessions', async () => {
       const h = makeHarness();
       h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
-        new Error('session not found'),
+        new SessionUnavailableError('session not found'),
       );
       h.handlers.register();
-
-      const result = await call<{ enabled: boolean }>(
-        h,
-        'config:autopilot-toggle',
-        {
+      await expect(
+        call(h, 'config:autopilot-toggle', {
           enabled: true,
           permissionLevel: 'auto-edit',
           sessionId: 'sess-bad',
-        },
-      );
-
-      expect(result.enabled).toBe(true);
+        }),
+      ).resolves.toEqual({ enabled: true, permissionLevel: 'auto-edit' });
       expect(h.configManager.set).toHaveBeenCalledWith(
         'autopilot.enabled',
         true,
       );
+      expect(h.configManager.set).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -642,6 +913,100 @@ describe('ConfigRpcHandlers', () => {
       expect(result.enabled).toBe(true);
       expect(result.permissionLevel).toBe('plan');
     });
+
+    // TASK_2026_660 — each tab's popover shows its own session's live level,
+    // not the default the last toggle (made in any tab) saved.
+    it("reports the requested session's live level next to the saved default", async () => {
+      const h = makeHarness({
+        configSeed: {
+          'autopilot.enabled': true,
+          'autopilot.permissionLevel': 'yolo',
+        },
+      });
+      h.lifecycle.levels.set('sess-a', 'yolo');
+      h.lifecycle.levels.set('sess-b', 'auto-edit');
+      h.handlers.register();
+
+      const result = await call<Record<string, unknown>>(
+        h,
+        'config:autopilot-get',
+        { sessionId: 'sess-b' },
+      );
+
+      expect(result).toEqual({
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionPermissionLevel: 'auto-edit',
+      });
+    });
+
+    it('falls back to nativePermissions.getPermissionLevel when lifecycle has no record', async () => {
+      const h = makeHarness({
+        configSeed: {
+          'autopilot.enabled': true,
+          'autopilot.permissionLevel': 'ask',
+        },
+      });
+      h.nativePermissions.getPermissionLevel.mockReturnValue('yolo');
+      h.handlers.register();
+
+      const result = await call<Record<string, unknown>>(
+        h,
+        'config:autopilot-get',
+        { sessionId: 'sess-provider' },
+      );
+
+      expect(h.lifecycle.find).toHaveBeenCalledWith('sess-provider');
+      expect(h.nativePermissions.getPermissionLevel).toHaveBeenCalledWith(
+        'sess-provider',
+      );
+      expect(result).toEqual({
+        enabled: true,
+        permissionLevel: 'ask',
+        sessionPermissionLevel: 'yolo',
+      });
+    });
+
+    it('reports null for a session that is not live', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<Record<string, unknown>>(
+        h,
+        'config:autopilot-get',
+        { sessionId: 'sess-gone' },
+      );
+
+      expect(h.lifecycle.find).toHaveBeenCalledWith('sess-gone');
+      expect(h.nativePermissions.getPermissionLevel).toHaveBeenCalledWith(
+        'sess-gone',
+      );
+      expect(result['sessionPermissionLevel']).toBeNull();
+    });
+
+    it('omits the session level and skips lookup when sessionId is null or omitted', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const nullResult = await call<Record<string, unknown>>(
+        h,
+        'config:autopilot-get',
+        { sessionId: null },
+      );
+
+      expect(nullResult).not.toHaveProperty('sessionPermissionLevel');
+      expect(h.lifecycle.find).not.toHaveBeenCalled();
+      expect(h.nativePermissions.getPermissionLevel).not.toHaveBeenCalled();
+
+      const omittedResult = await call<Record<string, unknown>>(
+        h,
+        'config:autopilot-get',
+      );
+
+      expect(omittedResult).not.toHaveProperty('sessionPermissionLevel');
+      expect(h.lifecycle.find).not.toHaveBeenCalled();
+      expect(h.nativePermissions.getPermissionLevel).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -649,6 +1014,44 @@ describe('ConfigRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('config:models-list', () => {
+    it('groups direct SDK aliases and leaves API rows ungrouped', async () => {
+      const h = makeHarness({ modelSelected: 'default' });
+      h.sdkAdapter.getSupportedModels.mockResolvedValue([
+        {
+          value: 'default',
+          resolvedModel: 'claude-fable-5-2',
+          displayName: 'Default',
+          description: '',
+        },
+        {
+          value: 'fable',
+          resolvedModel: 'claude-fable-5-2',
+          displayName: 'Fable',
+          description: '',
+        },
+        {
+          value: 'claude-fable-5-1',
+          resolvedModel: 'claude-fable-5-1',
+          displayName: 'Fable 5.1',
+          description: '',
+        },
+      ]);
+      h.sdkAdapter.getApiModels.mockResolvedValue([
+        { value: 'claude-haiku-4-5', displayName: 'Haiku', description: '' },
+      ]);
+      h.handlers.register();
+      const result = await call<{
+        models: Array<{ id: string; group?: string }>;
+      }>(h, 'config:models-list');
+      expect(result.models.map((model) => model.group)).toEqual([
+        'primary',
+        'primary',
+        'other',
+        undefined,
+      ]);
+      expect(result.models[0]).not.toHaveProperty('isRecommended');
+    });
+
     it('merges SDK models + API models and dedupes by id', async () => {
       const h = makeHarness({ modelSelected: 'claude-opus-4-7' });
       h.sdkAdapter.getSupportedModels.mockResolvedValue([
@@ -690,8 +1093,10 @@ describe('ConfigRpcHandlers', () => {
 
       const result = await call<{
         models: Array<{ id: string; isSelected: boolean }>;
+        workspacePath: string | null;
       }>(h, 'config:models-list');
 
+      expect(result.workspacePath).toBeNull();
       const ids = result.models.map((m) => m.id);
       // Opus dedup + sonnet + haiku
       expect(ids).toContain('claude-opus-4-7');
@@ -786,6 +1191,786 @@ describe('ConfigRpcHandlers', () => {
       // No tier lookup should happen for direct Anthropic
       expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
     });
+
+    describe('provider-session provider (Antigravity)', () => {
+      const agyCatalog = [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          description: '',
+          contextLength: 0,
+          supportsToolUse: true,
+        },
+        {
+          id: 'gemini-4-hydrogen-low',
+          name: 'Gemini 4 Hydrogen (Low)',
+          description: '',
+          contextLength: 0,
+          supportsToolUse: true,
+        },
+      ];
+
+      function agyHarness(saved: string): Harness {
+        const h = makeHarness({ modelSelected: saved });
+        h.providerModels.resolveActiveProviderId.mockReturnValue(
+          'antigravity-cli',
+        );
+        h.providerModels.fetchModels.mockResolvedValue({
+          models: agyCatalog,
+          totalCount: agyCatalog.length,
+          source: 'live',
+        });
+        return h;
+      }
+
+      it('lists the provider CLI catalog, not the Claude SDK tier slots, with the saved model selected', async () => {
+        // Live test: the composer offered "Default (recommended) / Opus / Sonnet /
+        // Haiku" for an Antigravity session and the saved model was unselected.
+        const h = agyHarness('gemini-4-hydrogen-low');
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; name: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(result.models.map((m) => m.id)).toEqual([
+          'default',
+          'gemini-4-neon',
+          'gemini-4-hydrogen-low',
+        ]);
+        expect(result.models[0].name).toBe('Default (chosen by Antigravity)');
+        expect(
+          result.models.filter((m) => m.isSelected).map((m) => m.id),
+        ).toEqual(['gemini-4-hydrogen-low']);
+        expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
+          'antigravity-cli',
+          null,
+        );
+        expect(h.sdkAdapter.getSupportedModels).not.toHaveBeenCalled();
+      });
+
+      it('selects the provider default when nothing is saved', async () => {
+        const h = agyHarness('');
+        h.handlers.register();
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+        expect(
+          result.models.filter((m) => m.isSelected).map((m) => m.id),
+        ).toEqual(['default']);
+      });
+
+      it('keeps the saved model selectable and warns when the list is unavailable', async () => {
+        const h = agyHarness('gemini-4-hydrogen-low');
+        h.providerModels.fetchModels.mockResolvedValue({
+          models: [],
+          totalCount: 0,
+          source: 'unavailable',
+          failureReason: 'not-signed-in',
+        });
+        h.handlers.register();
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+        expect(result.models.map((m) => [m.id, m.isSelected])).toEqual([
+          ['default', false],
+          ['gemini-4-hydrogen-low', true],
+        ]);
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'RPC: config:models-list - provider catalog unavailable',
+          {
+            providerId: 'antigravity-cli',
+            error: 'Model list unavailable: not-signed-in',
+          },
+        );
+      });
+
+      it('keeps the saved model selectable when the catalog read fails', async () => {
+        const h = agyHarness('gemini-4-hydrogen-low');
+        h.providerModels.fetchModels.mockRejectedValue(
+          new Error('agy models timed out'),
+        );
+        h.handlers.register();
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+        expect(result.models.map((m) => [m.id, m.isSelected])).toEqual([
+          ['default', false],
+          ['gemini-4-hydrogen-low', true],
+        ]);
+      });
+    });
+
+    describe('saved model that is not a tier mapping (Codex)', () => {
+      const codexTierList = [
+        { value: 'default', displayName: 'Default', description: '' },
+        { value: 'gpt-6.1-sol', displayName: 'Opus', description: '' },
+        { value: 'gpt-6-sol', displayName: 'Sonnet', description: '' },
+        { value: 'gpt-5.6-terra', displayName: 'Haiku', description: '' },
+      ] as unknown as Awaited<
+        ReturnType<SdkAgentAdapter['getSupportedModels']>
+      >;
+
+      function codexHarness(saved: string): Harness {
+        const h = makeHarness({ modelSelected: saved });
+        h.providerModels.resolveActiveProviderId.mockReturnValue(
+          'openai-codex',
+        );
+        h.sdkAdapter.getSupportedModels.mockResolvedValue(codexTierList);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        return h;
+      }
+
+      it('does not offer a saved Codex model absent from the live catalog', async () => {
+        const h = codexHarness('gpt-6-luna');
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; name: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        const selected = result.models.filter((m) => m.isSelected);
+        expect(selected).toEqual([]);
+        expect(result.models.some((model) => model.id === 'gpt-6-luna')).toBe(
+          false,
+        );
+      });
+
+      it('offers a saved model found only in the live catalog', async () => {
+        const h = codexHarness('gpt-7-nova');
+        h.providerModels.getCachedModelIds.mockReturnValue([
+          'gpt-6.1-sol',
+          'gpt-7-nova',
+        ]);
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(result.models.find((m) => m.isSelected)?.id).toBe('gpt-7-nova');
+      });
+
+      it('does not offer a static model that the live catalog leaves out', async () => {
+        const h = codexHarness('gpt-6-luna');
+        h.providerModels.getCachedModelIds.mockReturnValue(['gpt-6.1-sol']);
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(result.models.map((m) => m.id)).not.toContain('gpt-6-luna');
+        expect(result.models.some((m) => m.isSelected)).toBe(false);
+      });
+
+      it('does not invent an entry for a model the provider does not declare', async () => {
+        const h = codexHarness('not-a-codex-model');
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(result.models.map((m) => m.id)).not.toContain(
+          'not-a-codex-model',
+        );
+        expect(result.models.some((m) => m.isSelected)).toBe(false);
+      });
+
+      it('selects the tier entry a saved tier alias resolves to', async () => {
+        const h = codexHarness('haiku');
+        h.modelResolver.resolve.mockImplementation((m: string) =>
+          m === 'haiku' ? 'gpt-5.6-terra' : m,
+        );
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(result.models.filter((m) => m.isSelected)).toEqual([
+          expect.objectContaining({ id: 'gpt-5.6-terra' }),
+        ]);
+      });
+    });
+
+    describe('workspace scope', () => {
+      const workspacePath = 'D:/projects/codex-workspace';
+
+      it('rejects a workspacePath that is not a string or null', async () => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        await expect(
+          call(h, 'config:models-list', { workspacePath: 4 }),
+        ).rejects.toThrow(/workspacePath/);
+      });
+
+      it('refuses a workspace path when no scope resolver is registered', async () => {
+        const h = makeHarness({ modelSelected: 'gpt-6-astra' });
+        h.handlers.register();
+
+        await expect(
+          call(h, 'config:models-list', { workspacePath }),
+        ).rejects.toThrow(/scope resolver/);
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+      });
+
+      it('offers a workspace-saved model the base list omits', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+          'provider.thirdParty.openai-codex.selectedModel': 'gpt-6-sol',
+        });
+        const h = makeHarness({
+          modelSelected: 'gpt-6-astra',
+          scopeResolver: resolver,
+        });
+        h.sdkAdapter.getSupportedModels.mockResolvedValue(CODEX_BASE_LIST);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.providerModels.getCachedModelIds.mockReturnValue(['gpt-6-sol']);
+        h.handlers.register();
+
+        const result = await call<{
+          workspacePath: string | null;
+          models: Array<{ id: string; name: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath });
+
+        expect(result.workspacePath).toBe(workspacePath);
+        expect(result.models.map((model) => model.id)).toEqual([
+          'default',
+          'gpt-6.1-sol',
+          'gpt-5.6-terra',
+          'gpt-5.6-luna',
+          'gpt-6-sol',
+        ]);
+        // No static Codex display names: a cached-only ID is shown as itself.
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          expect.objectContaining({ id: 'gpt-6-sol', name: 'gpt-6-sol' }),
+        ]);
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+      });
+
+      it('keeps each in-flight scope when ambient selection changes before the catalog returns', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+          'provider.thirdParty.openai-codex.selectedModel': 'gpt-6-sol',
+        });
+        const h = makeHarness({
+          modelSelected: 'gpt-6-astra',
+          scopeResolver: resolver,
+        });
+        let releaseCatalog: () => void = () => undefined;
+        const catalogGate = new Promise<void>((resolve) => {
+          releaseCatalog = resolve;
+        });
+        h.sdkAdapter.getSupportedModels.mockImplementation(() =>
+          catalogGate.then(() => CODEX_BASE_LIST),
+        );
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.providerModels.getCachedModelIds.mockReturnValue(['gpt-6-sol']);
+        h.handlers.register();
+
+        const workspaceResult = call<{
+          workspacePath: string | null;
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath });
+        // Each request uses the catalogue for its own scope even when the
+        // ambient selection changes before model discovery resolves.
+        h.providerModels.getCachedModelIds.mockReturnValue(['gpt-6-astra']);
+        const globalResult = call<{
+          workspacePath: string | null;
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath: null });
+
+        releaseCatalog();
+        const [workspaceAnswer, globalAnswer] = await Promise.all([
+          workspaceResult,
+          globalResult,
+        ]);
+
+        expect(workspaceAnswer.workspacePath).toBe(workspacePath);
+        expect(
+          workspaceAnswer.models.find((model) => model.isSelected)?.id,
+        ).toBe('gpt-6-sol');
+        expect(globalAnswer.workspacePath).toBeNull();
+        expect(globalAnswer.models.find((model) => model.isSelected)?.id).toBe(
+          'gpt-6-astra',
+        );
+      });
+
+      it('selects the Claude model saved for the workspace after the ambient provider changes', async () => {
+        const claudeWorkspace = 'D:/projects/claude-workspace';
+        const resolver = await scopedResolver(claudeWorkspace, {
+          authMethod: 'apiKey',
+          'provider.apiKey.selectedModel': 'claude-opus-4-7',
+        });
+        const h = makeHarness({
+          modelSelected: 'gpt-6-astra',
+          scopeResolver: resolver,
+        });
+        let releaseCatalog: () => void = () => undefined;
+        const catalogGate = new Promise<void>((resolve) => {
+          releaseCatalog = resolve;
+        });
+        h.sdkAdapter.getSupportedModels.mockImplementation(() =>
+          catalogGate.then(() => [
+            {
+              value: 'claude-opus-4-7',
+              displayName: 'Opus',
+              description: '',
+            },
+            {
+              value: 'claude-sonnet-4-6',
+              displayName: 'Sonnet',
+              description: '',
+            },
+          ]),
+        );
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.handlers.register();
+
+        const pending = call<{
+          workspacePath: string | null;
+          models: Array<{
+            id: string;
+            isSelected: boolean;
+            providerModelId: string | null;
+          }>;
+        }>(h, 'config:models-list', { workspacePath: claudeWorkspace });
+        h.modelSettings.selectedModel.get.mockReturnValue('gpt-6-astra');
+        h.providerModels.resolveActiveProviderId.mockReturnValue(
+          'openai-codex',
+        );
+        h.providerModels.getCachedModelIds.mockReturnValue(['gpt-6-astra']);
+        releaseCatalog();
+
+        const result = await pending;
+        expect(result.workspacePath).toBe(claudeWorkspace);
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          expect.objectContaining({
+            id: 'claude-opus-4-7',
+            providerModelId: null,
+          }),
+        ]);
+        expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
+        expect(h.providerModels.resolveActiveProviderId).not.toHaveBeenCalled();
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+      });
+
+      it('appends a saved Claude id the tier list omits but the cached catalog lists, when the null-scope env is native Claude CLI', async () => {
+        const authEnv: AuthEnv = {};
+        const h = makeHarness({
+          modelSelected: 'claude-haiku-4-5',
+          authEnv,
+        });
+        h.providerModels.resolveActiveProviderId.mockReturnValue('claude-cli');
+        h.providerModels.getCachedModelIds.mockReturnValue([
+          'claude-haiku-4-5',
+          'claude-haiku-5-5',
+        ]);
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          {
+            value: 'claude-haiku-5-5',
+            displayName: 'Haiku 5.5',
+            description: '',
+          },
+          {
+            value: 'claude-sonnet-5-5',
+            displayName: 'Sonnet 5.5',
+            description: '',
+          },
+        ]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveClaudeIdFromEnv);
+        h.handlers.register();
+
+        const result = await call<{
+          workspacePath: string | null;
+          models: Array<{ id: string; name: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath: null });
+
+        expect(result.workspacePath).toBeNull();
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          // No repository display name: a cached-only id is shown as itself.
+          expect.objectContaining({
+            id: 'claude-haiku-4-5',
+            name: 'claude-haiku-4-5',
+          }),
+        ]);
+        expect(h.modelResolver.resolve.mock.calls.length).toBeGreaterThan(0);
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]).not.toBe(authEnv);
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
+          expect(args[1]?.ANTHROPIC_BASE_URL).toBeUndefined();
+        }
+      });
+
+      it('appends a cached-catalog Claude id for an explicit claude-cli workspace with empty native auth env', async () => {
+        const claudeWorkspace = 'D:/projects/claude-cli-workspace';
+        const resolver = await scopedResolver(claudeWorkspace, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'claude-cli',
+          'provider.thirdParty.claude-cli.selectedModel': 'claude-haiku-4-5',
+        });
+        const authEnv: AuthEnv = {};
+        const h = makeHarness({
+          modelSelected: 'claude-haiku-5-5',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.getCachedModelIds.mockReturnValue([
+          'claude-haiku-4-5',
+        ]);
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          {
+            value: 'claude-haiku-5-5',
+            displayName: 'Haiku 5.5',
+            description: '',
+          },
+        ]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveClaudeIdFromEnv);
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; name: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath: claudeWorkspace });
+
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          // No repository display name: a cached-only id is shown as itself.
+          expect.objectContaining({
+            id: 'claude-haiku-4-5',
+            name: 'claude-haiku-4-5',
+          }),
+        ]);
+        expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
+          'claude-cli',
+        );
+        expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe(
+          'claude-haiku-4-5',
+        );
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]).not.toBe(authEnv);
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
+          expect(args[1]?.ANTHROPIC_BASE_URL).toBeUndefined();
+        }
+        expect(h.providerModels.resolveActiveProviderId).not.toHaveBeenCalled();
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+      });
+
+      it('resolves a null-scope saved alias from the live-derived tier on the shared auth env', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+          'provider.thirdParty.openai-codex.selectedModel': 'haiku',
+        });
+        const authEnv: AuthEnv = {
+          ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+          ANTHROPIC_AUTH_TOKEN: 'openrouter-token',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'live-derived-haiku',
+        };
+        const h = makeHarness({
+          modelSelected: 'haiku',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.resolveActiveProviderId.mockReturnValue('openrouter');
+        h.providerModels.getModelTiers.mockReturnValue({
+          sonnet: null,
+          opus: null,
+          haiku: null,
+        });
+        h.sdkAdapter.getSupportedModels.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'mutated-after-snapshot';
+              resolve([
+                {
+                  value: 'live-derived-haiku',
+                  displayName: 'Live haiku',
+                  description: '',
+                },
+              ]);
+            }),
+        );
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+        h.handlers.register();
+
+        const result = await call<{
+          workspacePath: string | null;
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath: null });
+
+        expect(result.workspacePath).toBeNull();
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          expect.objectContaining({ id: 'live-derived-haiku' }),
+        ]);
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]).not.toBe(authEnv);
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(
+            'live-derived-haiku',
+          );
+        }
+        expect(h.modelResolver.isSubscriptionCovered).toHaveBeenCalled();
+        expect(
+          h.modelResolver.isSubscriptionCovered.mock.calls[0]?.[0]
+            ?.ANTHROPIC_DEFAULT_HAIKU_MODEL,
+        ).toBe('live-derived-haiku');
+      });
+
+      it('resolves an explicit-scope saved alias from the shared env snapshot before the catalog await', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openrouter',
+          'provider.thirdParty.openrouter.selectedModel': 'haiku',
+        });
+        const authEnv: AuthEnv = {
+          ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+          ANTHROPIC_AUTH_TOKEN: 'openrouter-token',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'live-derived-haiku',
+        };
+        const h = makeHarness({
+          modelSelected: 'ambient-haiku',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.getModelTiers.mockReturnValue({
+          sonnet: null,
+          opus: null,
+          haiku: null,
+        });
+        let releaseCatalog: () => void = () => undefined;
+        const catalogGate = new Promise<void>((resolve) => {
+          releaseCatalog = resolve;
+        });
+        h.sdkAdapter.getSupportedModels.mockImplementation(() =>
+          catalogGate.then(() => [
+            {
+              value: 'live-derived-haiku',
+              displayName: 'Live haiku',
+              description: '',
+            },
+            {
+              value: 'ambient-haiku',
+              displayName: 'Ambient haiku',
+              description: '',
+            },
+          ]),
+        );
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+        h.handlers.register();
+
+        const pending = call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath });
+        authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'mutated-after-snapshot';
+        releaseCatalog();
+        const result = await pending;
+
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          expect.objectContaining({ id: 'live-derived-haiku' }),
+        ]);
+        expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
+          'openrouter',
+        );
+        expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe('haiku');
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(
+            'live-derived-haiku',
+          );
+          expect(args[1]).not.toBe(authEnv);
+        }
+        expect(
+          h.modelResolver.isSubscriptionCovered.mock.calls[0]?.[0]
+            ?.ANTHROPIC_DEFAULT_HAIKU_MODEL,
+        ).toBe('live-derived-haiku');
+        expect(h.providerModels.resolveActiveProviderId).not.toHaveBeenCalled();
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+      });
+
+      it('resolves and prices an explicit workspace alias from the shared env while the ambient model differs', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+          'provider.thirdParty.openai-codex.selectedModel': 'haiku',
+        });
+        const authEnv: AuthEnv = {
+          ANTHROPIC_API_KEY: '',
+          ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:4317',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-4o',
+        };
+        const h = makeHarness({
+          modelSelected: 'claude-haiku-4-5',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.getModelTiers.mockReturnValue({
+          sonnet: 'gpt-4o-mini',
+          opus: 'gpt-4o',
+          haiku: 'gpt-4o',
+        });
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          { value: 'gpt-4o', displayName: 'GPT-4o', description: 'sdk' },
+        ]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+        h.modelResolver.detectTier.mockImplementation((model: string) =>
+          model === 'gpt-4o' ? 'haiku' : undefined,
+        );
+        h.modelResolver.isSubscriptionCovered.mockImplementation(
+          (env?: AuthEnv) =>
+            env?.ANTHROPIC_AUTH_TOKEN === CODEX_PROXY_TOKEN_PLACEHOLDER,
+        );
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{
+            id: string;
+            isSelected: boolean;
+            description: string;
+          }>;
+        }>(h, 'config:models-list', { workspacePath });
+
+        const selected = result.models.filter((model) => model.isSelected);
+        expect(selected).toEqual([expect.objectContaining({ id: 'gpt-4o' })]);
+        expect(selected[0]?.description).toContain('covered by subscription');
+        expect(h.providerModels.resolveActiveProviderId).not.toHaveBeenCalled();
+        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+        expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
+          'openai-codex',
+        );
+        expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe('haiku');
+        const coverageEnv =
+          h.modelResolver.isSubscriptionCovered.mock.calls[0]?.[0];
+        expect(coverageEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
+          CODEX_PROXY_TOKEN_PLACEHOLDER,
+        );
+        expect(coverageEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:4317');
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('gpt-4o');
+          expect(args[1]?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:4317');
+          expect(args[1]).not.toBe(authEnv);
+        }
+      });
+
+      it('uses the shared auth env and ambient model for a null scope', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+          'provider.thirdParty.openai-codex.selectedModel': 'haiku',
+        });
+        const authEnv: AuthEnv = {
+          ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+          ANTHROPIC_AUTH_TOKEN: 'shared-openrouter-token',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-4o',
+        };
+        const h = makeHarness({
+          modelSelected: 'haiku',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.resolveActiveProviderId.mockReturnValue('openrouter');
+        h.providerModels.getModelTiers.mockReturnValue({
+          sonnet: 'gpt-4o-mini',
+          opus: 'gpt-4o',
+          haiku: 'gpt-4o',
+        });
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          { value: 'gpt-4o', displayName: 'GPT-4o', description: 'sdk' },
+          {
+            value: 'gpt-6-luna',
+            displayName: 'GPT 6 Luna',
+            description: 'sdk luna',
+          },
+        ]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+        h.modelResolver.detectTier.mockImplementation((model: string) =>
+          model === 'gpt-4o' ? 'haiku' : undefined,
+        );
+        h.handlers.register();
+
+        const result = await call<{
+          workspacePath: string | null;
+          models: Array<{
+            id: string;
+            isSelected: boolean;
+            description: string;
+          }>;
+        }>(h, 'config:models-list', { workspacePath: null });
+
+        expect(result.workspacePath).toBeNull();
+        const selected = result.models.filter((model) => model.isSelected);
+        expect(selected).toEqual([expect.objectContaining({ id: 'gpt-4o' })]);
+        expect(selected[0]?.description).toContain('Input:');
+        expect(selected[0]?.description).not.toContain(
+          'covered by subscription',
+        );
+        expect(h.modelSettings.selectedModel.get).toHaveBeenCalled();
+        const coverageEnv =
+          h.modelResolver.isSubscriptionCovered.mock.calls[0]?.[0];
+        expect(coverageEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
+          'shared-openrouter-token',
+        );
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('gpt-4o');
+          expect(args[1]?.ANTHROPIC_AUTH_TOKEN).toBe('shared-openrouter-token');
+          expect(args[1]).not.toBe(authEnv);
+        }
+      });
+
+      it('uses the shared auth env for an explicit workspace scope', async () => {
+        const resolver = await scopedResolver(workspacePath, {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openrouter',
+          'provider.thirdParty.openrouter.selectedModel': 'haiku',
+        });
+        const authEnv: AuthEnv = {
+          ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'live-derived-haiku',
+        };
+        const h = makeHarness({
+          modelSelected: 'claude-haiku-4-5',
+          scopeResolver: resolver,
+          authEnv,
+        });
+        h.providerModels.getModelTiers.mockReturnValue({
+          sonnet: null,
+          opus: null,
+          haiku: null,
+        });
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          {
+            value: 'live-derived-haiku',
+            displayName: 'Live haiku',
+            description: '',
+          },
+        ]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list', { workspacePath });
+
+        expect(result.models.filter((model) => model.isSelected)).toEqual([
+          expect.objectContaining({ id: 'live-derived-haiku' }),
+        ]);
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(
+            'live-derived-haiku',
+          );
+          expect(args[1]).not.toBe(authEnv);
+        }
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -865,21 +2050,15 @@ describe('ConfigRpcHandlers', () => {
       expect(h.sdkAdapter.setSessionEffort).not.toHaveBeenCalled();
     });
 
-    it('still persists when the live session sync fails', async () => {
+    it('rejects live apply failures before persisting', async () => {
       const h = makeHarness();
       h.handlers.register();
       h.sdkAdapter.setSessionEffort.mockRejectedValue(new Error('sync failed'));
 
-      const result = await call<{ effort?: string }>(h, 'config:effort-set', {
-        effort: 'xhigh',
-        sessionId: 'sess-1',
-      });
-
-      expect(result.effort).toBe('xhigh');
-      expect(h.reasoningSettings.effort.set).toHaveBeenCalledWith(
-        'xhigh',
-        'app',
-      );
+      await expect(
+        call(h, 'config:effort-set', { effort: 'xhigh', sessionId: 'sess-1' }),
+      ).rejects.toThrow('sync failed');
+      expect(h.reasoningSettings.effort.set).not.toHaveBeenCalled();
     });
 
     it('threads applyTo:workspace into the workspace-scoped effort write', async () => {
@@ -931,5 +2110,97 @@ describe('ConfigRpcHandlers', () => {
       expect(result.hydrated).toBe(false);
       expect(Object.keys(result.pricing).length).toBeGreaterThan(0);
     });
+  });
+  it.each(['model', 'effort'] as const)(
+    'saves %s once for a session not found',
+    async (setting) => {
+      const h = makeHarness();
+      h.handlers.register();
+      h.sdkAdapter.setSessionModel.mockRejectedValue(
+        new SessionUnavailableError('Session not found: history'),
+      );
+      h.sdkAdapter.setSessionEffort.mockRejectedValue(
+        new SessionUnavailableError('Session not found: history'),
+      );
+      await expect(
+        call(
+          h,
+          setting === 'model' ? 'config:model-switch' : 'config:effort-set',
+          {
+            model: 'new',
+            effort: 'high',
+            sessionId: 'history',
+            applyTo: 'workspace',
+          },
+        ),
+      ).resolves.toEqual(
+        setting === 'model' ? { model: 'new' } : { effort: 'high' },
+      );
+      const save =
+        setting === 'model'
+          ? h.modelSettings.selectedModel.set
+          : h.reasoningSettings.effort.set;
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledWith(
+        setting === 'model' ? 'new' : 'high',
+        'workspace',
+      );
+    },
+  );
+
+  it('restores live model after a failed save', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    h.lifecycle.find.mockReturnValue({ currentModel: 'previous' });
+    h.modelSettings.selectedModel.set.mockRejectedValue(
+      new Error('save failed'),
+    );
+    await expect(
+      call(h, 'config:model-switch', { model: 'new', sessionId: 'live' }),
+    ).rejects.toThrow('save failed');
+    expect(h.sdkAdapter.setSessionModel.mock.calls).toEqual([
+      ['live', 'new'],
+      ['live', 'previous'],
+    ]);
+  });
+
+  it('reports unknown live effort instead of restoring stale launch effort', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    h.lifecycle.find.mockReturnValue({ config: { effort: 'low' } });
+    h.reasoningSettings.effort.set.mockRejectedValue(new Error('save failed'));
+    await expect(
+      call(h, 'config:effort-set', { effort: 'high', sessionId: 'live' }),
+    ).rejects.toThrow('save failed');
+    expect(h.sdkAdapter.setSessionEffort).toHaveBeenCalledTimes(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'Cannot restore live setting: previous session value unavailable',
+    );
+  });
+
+  it('keeps the original save error when permission restore fails and restores live permission', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    h.lifecycle.levels.set('live', 'plan');
+    h.configManager.set
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('original save'))
+      .mockRejectedValueOnce(new Error('restore failed'));
+    await expect(
+      call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'live',
+      }),
+    ).rejects.toThrow('original save');
+    expect(h.configManager.set).toHaveBeenCalledTimes(4);
+    expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
+      ['live', 'yolo'],
+      ['live', 'plan'],
+    ]);
+    expect(h.logger.error).toHaveBeenCalledWith(
+      'Permission settings restore failed',
+      expect.objectContaining({ message: 'restore failed' }),
+    );
   });
 });

@@ -393,6 +393,7 @@ describe('DiagnosticsCacheInvalidator', () => {
           'export const ok: number = 1;\n',
         );
         registry.notifyAll({
+          toolUseId: 'toolu-test',
           toolName: 'Write',
           toolInput: { file_path: path.join(root, 'src', 'index.ts') },
           toolOutput: 'ok',
@@ -435,6 +436,7 @@ describe('DiagnosticsCacheInvalidator', () => {
       try {
         await provider.getDiagnostics(root);
         registry.notifyAll({
+          toolUseId: 'toolu-test',
           toolName: 'Read',
           toolInput: { file_path: path.join(root, 'src', 'index.ts') },
           toolOutput: 'contents',

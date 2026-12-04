@@ -1,3 +1,5 @@
+import type { ContextCapacity } from '../utils/pricing.utils';
+import type { AgentActionNotice } from './agent-action.types';
 /**
  * IAgentAdapter - Unified contract for the agent runtime.
  *
@@ -7,14 +9,27 @@
  */
 import type {
   IAIProvider,
+  SessionEndCause,
   AISessionConfig,
   EffortLevel,
+  HeldPeerMessage,
 } from './ai-provider.types';
 import type { SessionId } from './branded.types';
+import type { FollowUpQueueOperations } from './follow-up-queue.types';
 import type { FlatStreamEventUnion } from './execution';
 import type { McpHttpServerOverride } from './rpc/rpc-chat.types';
+import type {
+  PriceProvenance,
+  SessionCostBasis,
+  SessionStatsEntry,
+  SessionStatsPricingCoverage,
+} from './rpc/rpc-session.types';
 import type { PermissionLevel } from './model-autopilot.types';
 import type { ProviderProfile } from './provider-profile.types';
+import type { ProviderAccountSelection } from './provider-account.types';
+import type { SessionBudgetState } from './session-budget.types';
+import type { RuntimeConsumer } from './session-runtime.types';
+import type { TurnStopCause } from './sdk-hook.types';
 
 /**
  * Callback signatures — mirrored from agent-sdk's SdkAgentAdapter public API.
@@ -26,9 +41,41 @@ export type SessionIdResolvedCallback = (
   realSessionId: string,
 ) => void;
 
+/**
+ * One SDK `result`, as published on `session:stats`.
+ *
+ * `turnCost`, `tokens`, `duration` and `modelUsage` are the per-result footer
+ * and context-gauge fields. `sessionStats` is the backend's authoritative
+ * session-lifetime snapshot (TASK_2026_533): the stats panel installs it as-is
+ * and never adds the footer fields up.
+ *
+ * Published once per NEW turn. A result identical to the run's accepted
+ * cumulative value (a duplicate) repeats a turn that was already published
+ * and is not published again, so a consumer may always apply `turnCost` to
+ * the latest assistant message: every payload is a turn of its own.
+ */
 export interface ResultStatsPayload {
   readonly sessionId: SessionId;
-  readonly cost: number | null;
+  /**
+   * This result's own spend in USD: the delta of the run's cumulative cost
+   * since the previously accepted result, net of any restored base. Includes
+   * Task-subagent spend of the turn (the SDK's cumulative `modelUsage` covers
+   * subagents), while `tokens` are main-loop only. `null` means UNKNOWN,
+   * never "no update": an unpriced model, a result the session owner did not
+   * accept, a mid-run rate change that lowered the run's cost, or no owner.
+   * Render it as unavailable, never as $0. Rounded to 1e-6. Never a session
+   * or process total: that is `sessionStats.totalCost`.
+   */
+  readonly turnCost: number | null;
+  /**
+   * Optional result cost meaning; absent retains existing Claude behavior.
+   * The host-to-UI wire reads the lifetime value from sessionStats.
+   */
+  readonly costBasis?: SessionCostBasis;
+  /** Price completeness for this result, distinct from token accounting coverage. */
+  readonly pricingCoverage?: SessionStatsPricingCoverage;
+  /** Exact model rate evidence, when the result was valued from a catalog. */
+  readonly priceProvenance?: ReadonlyArray<PriceProvenance>;
   readonly tokens: {
     readonly input: number;
     readonly output: number;
@@ -41,13 +88,62 @@ export interface ResultStatsPayload {
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly contextWindow: number;
+    readonly contextCapacity?: ContextCapacity;
     readonly costUSD: number | null;
     readonly cacheReadInputTokens: number;
     readonly lastTurnContextTokens?: number;
   }>;
+  /**
+   * Session-lifetime accounting snapshot after this result was accepted.
+   * Absent when the backend had no snapshot to publish.
+   */
+  readonly sessionStats?: SessionStatsEntry;
+  /**
+   * The session's budget state computed from `sessionStats`. `undefined` means
+   * no budget update was available (including degraded observation), while
+   * `null` explicitly means this session has no budget state and clears a
+   * previously rendered card.
+   */
+  readonly budget?: SessionBudgetState | null;
 }
 
 export type ResultStatsCallback = (stats: ResultStatsPayload) => void;
+
+/**
+ * One in-turn update, as published on `session:stats-live`.
+ *
+ * Throttled and provisional: never a completion signal, never a footer
+ * update. The next `session:stats` snapshot (higher revision) replaces it.
+ */
+export interface SessionStatsLivePayload {
+  readonly sessionId: SessionId;
+  /**
+   * Owner snapshot: `provisional: true` while it includes an estimate;
+   * no `provisional` field for an authoritative snapshot (agent-count
+   * update with no estimate, or the settle at a boundary).
+   */
+  readonly sessionStats: SessionStatsEntry;
+  /**
+   * Main-loop latest request size, when the stream tracked one. Present
+   * ONLY when `sessionStats.provisional === true`; an authoritative
+   * snapshot (settle, release-settle, agent-count update) never carries
+   * it, so it cannot replace the context the result path derived from
+   * `modelUsage`.
+   */
+  readonly context?: {
+    readonly model: string;
+    readonly contextTokens: number;
+  };
+  /**
+   * Display-only budget stage observed during the turn, following the
+   * `budget` convention: `undefined` means no change, `null` clears a
+   * previously shown live stage, and a value sets it. Meaningful only on a
+   * provisional snapshot; the webview parser drops it otherwise.
+   */
+  readonly liveBudgetStage?: 'handoff' | 'limit' | null;
+}
+
+export type LiveStatsCallback = (payload: SessionStatsLivePayload) => void;
 
 export type CompactionStartCallback = (data: {
   sessionId: string;
@@ -62,11 +158,48 @@ export type CompactionStartCallback = (data: {
   preTokens: number;
 }) => void;
 
+/**
+ * A Ptah notice about a live SDK session that has no other path to the host UI
+ * (TASK_2026_2310). Nothing here stops or aborts the session: the notice only informs.
+ *
+ * - `subagent-notice`: an SDK subagent was asked for a handoff or paused. `notice` is `null`
+ *   when the gate is released. `text` is the host-rendered sentence built from trusted values.
+ * - `session-overdue`: the watchdog still counts open work (an ambient task, a monitor, a tool,
+ *   a hook or a compaction) after its overdue window. `overdue: false` clears the notice.
+ */
+export type AgentNoticeEvent =
+  | {
+      readonly kind: 'subagent-notice';
+      /** Parent session id: SDK agent ids repeat across parent sessions. */
+      readonly sessionId: string;
+      /** SDK agent id of the subagent (`SubagentRecord.agentId`). */
+      readonly agentId: string;
+      readonly notice: AgentActionNotice | null;
+      readonly text: string;
+    }
+  | {
+      readonly kind: 'session-overdue';
+      readonly sessionId: string;
+      readonly tabId?: string;
+      readonly overdue: boolean;
+      /** Short names of the waits that are overdue. Empty when `overdue` is false. */
+      readonly operations: readonly string[];
+      /** Host-rendered sentence for the person. Empty when `overdue` is false. */
+      readonly text: string;
+    };
+
+export type AgentNoticeCallback = (event: AgentNoticeEvent) => void;
+
 export type WorktreeCreatedCallback = (data: {
   sessionId: string;
   name: string;
   cwd: string;
   timestamp: number;
+  /**
+   * Absolute path of the created worktree, when the hook reported one.
+   * Absent when only the worktree name is known.
+   */
+  worktreePath?: string;
 }) => void;
 
 export type WorktreeRemovedCallback = (data: {
@@ -94,6 +227,16 @@ export type AgentPermissionLevel =
  * that SdkAgentAdapter's concrete implementation already accepts.
  */
 export interface AgentSessionStartConfig extends AISessionConfig {
+  /**
+   * Ptah surface that opened the session. Absent means 'chat'; selects the
+   * native Codex gate and execution profile for that consumer. Claude adapters
+   * ignore this field.
+   */
+  consumer?: Extract<RuntimeConsumer, 'chat' | 'gateway'>;
+  /** Runtime selected by chat preparation; admission must agree when present. */
+  runtime?: 'claude-sdk' | 'codex-app-server' | 'provider-session';
+  /** Requested route only; admission supplies the binding in providerProfile. */
+  accountSelection?: ProviderAccountSelection;
   tabId: string;
   name?: string;
   prompt?: string;
@@ -142,6 +285,16 @@ export interface AgentSessionStartConfig extends AISessionConfig {
  * Extended session config used by resumeSession.
  */
 export interface AgentSessionResumeConfig extends AISessionConfig {
+  /** Host-confirmed child identity, used to refuse a missing phase record. */
+  knownSessionChild?: boolean;
+  /**
+   * Ptah surface that opened the session. Absent means 'chat'; selects the
+   * native Codex gate and execution profile for that consumer. Claude adapters
+   * ignore this field.
+   */
+  consumer?: Extract<RuntimeConsumer, 'chat' | 'gateway'>;
+  /** Cannot override a persisted binding; absence preserves legacy routing. */
+  accountSelection?: ProviderAccountSelection;
   mcpServerRunning?: boolean;
   enhancedPromptsContent?: string;
   pluginPaths?: string[];
@@ -155,6 +308,16 @@ export interface AgentSessionResumeConfig extends AISessionConfig {
   permissionLevel?: PermissionLevel;
   /** New user message to send as part of this resumed turn. */
   prompt?: string;
+  /**
+   * Delivered with the resumed turn by runtimes that start a turn on resume.
+   * Claude ignores them like `prompt`.
+   */
+  files?: string[];
+  /**
+   * Delivered with the resumed turn by runtimes that start a turn on resume.
+   * Claude ignores them like `prompt`.
+   */
+  images?: { data: string; mediaType: string }[];
   /** See {@link AgentSessionStartConfig.includePartialMessages}. */
   includePartialMessages?: boolean;
   /** See {@link AgentSessionStartConfig.providerProfile}. */
@@ -165,11 +328,15 @@ export interface AgentSessionResumeConfig extends AISessionConfig {
  * Configuration for slash command execution.
  */
 export interface SlashCommandRunConfig {
+  /** Cannot override a persisted binding; admission remains backend-owned. */
+  accountSelection?: ProviderAccountSelection;
   sessionConfig?: AISessionConfig;
   mcpServerRunning?: boolean;
   enhancedPromptsContent?: string;
   pluginPaths?: string[];
   tabId?: string;
+  /** See {@link AgentSessionStartConfig.providerProfile}. */
+  providerProfile?: ProviderProfile;
 }
 
 /**
@@ -187,7 +354,9 @@ export interface AgentModelInfo {
  * Defines the public methods of SdkAgentAdapter. Methods that fail at
  * runtime MUST throw an Error rather than silently no-op.
  */
-export interface IAgentAdapter extends IAIProvider {
+export interface IAgentAdapter extends IAIProvider, FollowUpQueueOperations {
+  /** Atomically remove undelivered peer turns from this session's queue. */
+  claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[];
   /** Pre-warm any heavy SDK modules (no-op if nothing to pre-load). */
   preloadSdk(): Promise<void>;
 
@@ -209,13 +378,13 @@ export interface IAgentAdapter extends IAIProvider {
    */
   startChatSession(
     config: AgentSessionStartConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion>>;
+  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
 
   /** Resume an existing session by its real SDK UUID. */
   resumeSession(
     sessionId: SessionId,
     config?: AgentSessionResumeConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion>>;
+  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
 
   /** Whether a session is currently active in memory. */
   isSessionActive(sessionId: SessionId): boolean;
@@ -236,6 +405,7 @@ export interface IAgentAdapter extends IAIProvider {
   endSessionIfTokenMatches(
     sessionId: SessionId,
     token: string,
+    cause?: SessionEndCause,
   ): Promise<boolean>;
 
   /** Execute a slash command in an existing session. */
@@ -246,10 +416,13 @@ export interface IAgentAdapter extends IAIProvider {
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
 
   /** Interrupt the current assistant turn; session stays alive. */
-  interruptCurrentTurn(sessionId: SessionId): Promise<boolean>;
+  interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean>;
 
   /** Interrupt and clean up the session entirely. */
-  interruptSession(sessionId: SessionId): Promise<void>;
+  interruptSession(
+    sessionId: SessionId,
+    cause?: SessionEndCause,
+  ): Promise<void>;
 
   /** Change the permission level mid-session. */
   setSessionPermissionLevel(
@@ -270,7 +443,17 @@ export interface IAgentAdapter extends IAIProvider {
   ): Promise<void>;
   setSessionIdResolvedCallback(cb: SessionIdResolvedCallback): void;
   setResultStatsCallback(cb: ResultStatsCallback): void;
+  /**
+   * Throttled, provisional in-turn snapshots (`session:stats-live`). Never a
+   * completion signal: no footer, budget or activity side effects.
+   */
+  setLiveStatsCallback(cb: LiveStatsCallback): void;
   setCompactionStartCallback(cb: CompactionStartCallback): void;
+  /**
+   * Notices about a live SDK session that reach the host UI (TASK_2026_2310). Optional: an
+   * adapter with no ambient tasks or SDK subagents never emits one.
+   */
+  setAgentNoticeCallback?(cb: AgentNoticeCallback): void;
   setWorktreeCreatedCallback(cb: WorktreeCreatedCallback): void;
   setWorktreeRemovedCallback(cb: WorktreeRemovedCallback): void;
 }

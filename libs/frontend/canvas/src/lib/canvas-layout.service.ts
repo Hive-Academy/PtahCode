@@ -1,19 +1,14 @@
-import { Injectable, DestroyRef, inject, signal } from '@angular/core';
+import {
+  Injectable,
+  DestroyRef,
+  inject,
+  signal,
+  effect,
+  afterRenderEffect,
+} from '@angular/core';
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 
-const GRID_COLUMNS = 12;
-const MARGIN = 8;
-const TILE_HEIGHT_UNITS = 6;
-const MIN_CELL_HEIGHT = 20;
-/**
- * Each session tile is kept at least this fraction of the viewport height.
- * When tiles span multiple rows the canvas scrolls vertically instead of
- * shrinking every tile to fit, so a 4-tile layout stays readable.
- */
-const MIN_TILE_VIEWPORT_RATIO = 0.9;
-
-const BREAKPOINT_NARROW = 500;
-const BREAKPOINT_MEDIUM = 900;
-
+/** Position contract for canvas tiles. */
 export interface TileLayout {
   x: number;
   y: number;
@@ -21,36 +16,47 @@ export interface TileLayout {
   h: number;
 }
 
-export interface CanvasLayout {
-  cellHeight: number;
-  tiles: TileLayout[];
-}
-
 @Injectable()
 export class CanvasLayoutService {
   private readonly destroyRef = inject(DestroyRef);
+  readonly active = inject(SURFACE_ACTIVE);
+  private wasActive = this.active();
+  private element: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
+  private frameGeneration = 0;
 
   private readonly _containerWidth = signal(0);
-  private readonly _containerHeight = signal(0);
-
   readonly containerWidth = this._containerWidth.asReadonly();
-  readonly containerHeight = this._containerHeight.asReadonly();
 
   constructor() {
+    effect(() => {
+      if (!this.active()) this.cancelFrame();
+    });
+    afterRenderEffect(() => {
+      const active = this.active();
+      if (active && !this.wasActive && this.element && this.resizeObserver) {
+        // Request fresh content-box geometry after the surface becomes visible.
+        this.resizeObserver.disconnect();
+        this.resizeObserver.observe(this.element);
+      }
+      this.wasActive = active;
+    });
     this.destroyRef.onDestroy(() => this.disconnect());
   }
 
   observe(element: HTMLElement): void {
     this.disconnect();
+    this.element = element;
     this.resizeObserver = new ResizeObserver((entries) => {
-      if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+      const entry = entries[0];
+      if (!this.active() || !entry || entry.contentRect.width <= 0) return;
+      this.cancelFrame();
+      const generation = this.frameGeneration;
       this.rafId = requestAnimationFrame(() => {
-        const entry = entries[0];
-        if (entry) {
+        if (generation !== this.frameGeneration) return;
+        if (this.active()) {
           this._containerWidth.set(Math.floor(entry.contentRect.width));
-          this._containerHeight.set(Math.floor(entry.contentRect.height));
         }
         this.rafId = null;
       });
@@ -58,56 +64,18 @@ export class CanvasLayoutService {
     this.resizeObserver.observe(element);
   }
 
-  computeLayout(tileCount: number): CanvasLayout {
-    const width = this._containerWidth();
-    const height = this._containerHeight();
-
-    if (tileCount === 0 || width === 0 || height === 0) {
-      return { cellHeight: 120, tiles: [] };
-    }
-
-    let maxPerRow: number;
-    if (width < BREAKPOINT_NARROW) maxPerRow = 1;
-    else if (width < BREAKPOINT_MEDIUM) maxPerRow = 2;
-    else maxPerRow = 3;
-
-    const tilesPerRow = Math.min(maxPerRow, tileCount);
-    const tileW = Math.floor(GRID_COLUMNS / tilesPerRow);
-    const rows = Math.ceil(tileCount / tilesPerRow);
-
-    const totalMargins = (rows + 1) * MARGIN;
-    const availableHeight = height - totalMargins;
-    const fitCellHeight = Math.floor(
-      availableHeight / (rows * TILE_HEIGHT_UNITS),
-    );
-    const minTileCellHeight = Math.floor(
-      (height * MIN_TILE_VIEWPORT_RATIO) / TILE_HEIGHT_UNITS,
-    );
-    const cellHeight = Math.max(
-      MIN_CELL_HEIGHT,
-      fitCellHeight,
-      minTileCellHeight,
-    );
-
-    const tiles: TileLayout[] = [];
-    for (let i = 0; i < tileCount; i++) {
-      tiles.push({
-        x: (i % tilesPerRow) * tileW,
-        y: Math.floor(i / tilesPerRow) * TILE_HEIGHT_UNITS,
-        w: tileW,
-        h: TILE_HEIGHT_UNITS,
-      });
-    }
-
-    return { cellHeight, tiles };
-  }
-
-  private disconnect(): void {
+  private cancelFrame(): void {
+    this.frameGeneration++;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+  }
+
+  private disconnect(): void {
+    this.cancelFrame();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.element = null;
   }
 }

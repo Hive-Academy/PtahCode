@@ -1,0 +1,621 @@
+@let reviewStore = store();
+@let judge = reviewStore?.judge();
+@let stackState = stackMessage();
+<section class="skills-container" aria-labelledby="skill-review-title">
+  <div class="skills-layout" [class.skills-layout--judged]="showStackTable()">
+    <header
+      class="skills-header flex flex-wrap items-start justify-between gap-[var(--ptah-gap-heading)]"
+    >
+      <div class="flex items-start gap-[var(--ptah-gap-heading)]">
+        <button
+          ptahButton
+          variant="ghost"
+          type="button"
+          [disabled]="busy()"
+          (click)="back.emit()"
+        >
+          Back
+        </button>
+        <div>
+          @if (headingLevel() === 1) {
+            <h1
+              #reviewTitle
+              id="skill-review-title"
+              tabindex="-1"
+              class="text-xl font-semibold"
+            >
+              Choose skills for your stack
+            </h1>
+          } @else {
+            <h2
+              #reviewTitle
+              id="skill-review-title"
+              tabindex="-1"
+              class="text-xl font-semibold"
+            >
+              Choose skills for your stack
+            </h2>
+          }
+          <p class="text-sm text-base-content-muted">
+            Skills are optional. Select the skills to install, then continue.
+          </p>
+        </div>
+      </div>
+      <ng-content select="[reviewActions]" />
+    </header>
+    <div class="skills-coverage space-y-3">
+      @if (error() && !loadError()) {
+        <ptah-alert tone="error" live="assertive">{{ error() }}</ptah-alert>
+      }
+      @if (warning()) {
+        <ptah-alert tone="warning" live="polite">{{ warning() }}</ptah-alert>
+      }
+      @if (searchFailures().length) {
+        <ptah-alert
+          tone="warning"
+          live="polite"
+          [title]="
+            'Search failed for ' +
+            searchFailures().length +
+            ' stack ' +
+            (searchFailures().length === 1 ? 'item' : 'items')
+          "
+        >
+          <details>
+            <summary>Show reasons</summary>
+            <ul aria-label="Skill search failures">
+              @for (failure of searchFailures(); track failure.item) {
+                <li>{{ failure.item }}: {{ failure.reason }}</li>
+              }
+            </ul>
+          </details>
+        </ptah-alert>
+      }
+      @if (selectionReset()) {
+        <ptah-alert tone="info" live="polite"
+          >Skill selection was reset to the new recommendations.<button
+            alertAction
+            ptahButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label="Dismiss selection reset message"
+            (click)="selectionResetDismissed.emit()"
+          >
+            Dismiss
+          </button></ptah-alert
+        >
+      }
+      @if (
+        showStackTable() &&
+        !loadError() &&
+        stackState?.kind !== 'loading' &&
+        (filterItems().length ||
+          judge?.candidates?.length ||
+          judge?.proposals?.length)
+      ) {
+        <ptah-skill-review-summary
+          [counts]="summaryCounts()"
+          [judge]="judge ?? null"
+        />
+      }
+    </div>
+    <div class="skills-main min-w-0 space-y-[var(--ptah-gap-group)]">
+      @if (showStackTable()) {
+        @if (
+          !loadError() &&
+          (filterItems().length || stackState?.kind === 'loading')
+        ) {
+          <div class="skills-filter">
+            @if (reviewStore && judge) {
+              <ptah-skill-verdict-filter
+                [active]="reviewStore.verdictFilter()"
+                [options]="reviewStore.verdictFilterOptions()"
+                [hiddenCandidateCount]="reviewStore.hiddenPoolCandidateCount()"
+                (filterChange)="setVerdict($event)"
+                (showAllRequested)="resetFilters()"
+              />
+            }
+            <label class="skills-item-filter">
+              <span>Stack item</span>
+              <select
+                #itemSelect
+                ptahSelect
+                [ngModel]="
+                  judgedMode()
+                    ? (reviewStore?.activeItemId() ?? '')
+                    : (activeItem() ?? '')
+                "
+                [disabled]="loading() && !visibleRows().length"
+                (ngModelChange)="setFilter($event || null)"
+              >
+                <option value="">All items</option>
+                @for (row of filterItems(); track row.itemId) {
+                  <option [value]="row.itemId">
+                    {{ row.item.name
+                    }}{{
+                      row.item.evidence ? ' (' + row.item.evidence + ')' : ''
+                    }}
+                    · {{ row.item.kind }}
+                  </option>
+                }
+              </select>
+            </label>
+          </div>
+          @if (stackState?.kind !== 'loading') {
+            <p class="text-sm text-base-content-muted" role="status">
+              Showing {{ visibleRows().length }} of
+              {{ filterItems().length }} items.
+              @if (judgedMode()) {
+                {{ uniqueChosenCount() }} unique skills chosen.
+              }
+            </p>
+          }
+        }
+        <ptah-stack-skill-table
+          [mode]="judgedMode() ? 'judged' : 'unjudged'"
+          [rows]="visibleRows()"
+          [selectedCandidateIds]="selectedKeys()"
+          [busy]="blocked()"
+          [openRowIds]="stackOpenIds()"
+          [pinnedItemId]="reviewStore?.pinnedDraftItemId() ?? null"
+          [scopedSearchByItemId]="scopedSearch()"
+          [searchBusy]="searching() || !!reviewStore?.openDraft()?.busy"
+          [createdManualItemIds]="createdManualItemIds()"
+          [manualDraftBlockedReason]="draftDisabledReason()"
+          [buildReasonsByItemId]="buildReasons()"
+          [proposalNames]="proposalNames()"
+          [draftPreview]="stackDraft"
+          [message]="stackState"
+          [messageActions]="stackActions"
+          (toggleSkill)="selectionToggled.emit($event)"
+          (rowToggled)="
+            toggleStackRow($event.itemId, $event.expanded, $event.opener)
+          "
+          (escapeRequested)="
+            toggleStackRow($event.itemId, false, $event.opener)
+          "
+          (itemSearchRequested)="searchStackItem($event)"
+          (reSearchRequested)="searchStackItem($event)"
+          (manualDraftRequested)="
+            reviewStore && openManualDraft(reviewStore, $event)
+          "
+          (proposalRequested)="openBuildDetails($event)"
+        />
+        <ng-template #stackActions>
+          @if (loadError()) {
+            <button
+              ptahButton
+              variant="outline"
+              size="xs"
+              type="button"
+              (click)="retryRequested.emit()"
+            >
+              Try again
+            </button>
+            @if (backOnLoadError()) {
+              <button
+                ptahButton
+                variant="ghost"
+                size="xs"
+                type="button"
+                (click)="back.emit()"
+              >
+                Back
+              </button>
+            }
+          } @else if (
+            stackState?.kind === 'empty' && reviewStore?.itemRows()?.length
+          ) {
+            <button
+              ptahButton
+              variant="outline"
+              size="xs"
+              type="button"
+              (click)="resetFilters()"
+            >
+              Show all items
+            </button>
+          } @else if (stackState?.kind === 'empty' && judgedMode()) {
+            <button
+              ptahButton
+              variant="outline"
+              size="xs"
+              type="button"
+              (click)="focusSearch()"
+            >
+              Search the registry
+            </button>
+          }
+        </ng-template>
+        <ng-template #stackDraft let-row>
+          @if (reviewStore?.createdPathFor('manual:' + row.itemId); as path) {
+            <p role="status">{{ row.name }} · Created: {{ path }}</p>
+          }
+          @if (reviewStore?.pinnedDraftItemId() === row.itemId) {
+            <ng-container [ngTemplateOutlet]="draftView" />
+          }
+        </ng-template>
+      }
+      @if (reviewStore && judge && !loadError()) {
+        @if (draftDisabledReason(); as reason) {
+          <p role="status" class="text-sm text-base-content-muted">
+            {{ reason }}
+          </p>
+        }
+        @if (reviewStore.visibleProposals().length) {
+          <section aria-labelledby="build-skills-title" class="space-y-2">
+            <h2 id="build-skills-title" class="font-semibold">
+              Project skills to build ({{
+                reviewStore.visibleProposals().length
+              }})
+            </h2>
+            <ptah-skill-build-table
+              [proposals]="reviewStore.visibleProposals()"
+              [items]="judge.items"
+              [runId]="runId()"
+              [createdPaths]="proposalPaths()"
+              [disabledReason]="draftDisabledReason()"
+              [openRowIds]="buildOpenIds()"
+              [openDraftProposalId]="reviewStore.pinnedDraftProposalId()"
+              [draftPreview]="draftView"
+              (previewRequested)="openProposalDraft(reviewStore, $event)"
+              (rowToggled)="
+                toggleBuildRow(
+                  $event.proposalId,
+                  $event.expanded,
+                  $event.opener
+                )
+              "
+              (escapeRequested)="
+                toggleBuildRow($event.proposalId, false, $event.opener)
+              "
+            />
+          </section>
+        }
+        @if (reviewStore.showOtherCandidatesSection()) {
+          <details class="space-y-2">
+            <summary class="font-semibold">
+              Other candidates ({{ residualEntries().length }})
+            </summary>
+            <p class="text-sm text-base-content-muted">
+              Skills the search found that the AI did not pick for any item. You
+              can still select them.
+            </p>
+            <ptah-skill-candidate-table
+              [entries]="residualEntries()"
+              [columns]="residualColumns"
+              label="Other candidates"
+              [selectedKeys]="selectedKeys()"
+              [busy]="blocked()"
+              (toggleSkill)="selectionToggled.emit($event)"
+            />
+          </details>
+        }
+        <dialog
+          #discardDialog
+          aria-label="Discard edits to this skill draft?"
+          class="discard-draft-dialog space-y-3 rounded-[var(--ptah-radius-surface)] bg-base-100 p-[var(--ptah-surface-pad)] text-base-content"
+          (cancel)="$event.preventDefault(); settleDiscard(false)"
+        >
+          <p>Discard edits to this skill draft?</p>
+          <div class="flex flex-wrap justify-end gap-2">
+            <button
+              ptahButton
+              variant="ghost"
+              type="button"
+              autofocus
+              (click)="settleDiscard(false)"
+            >
+              Keep editing
+            </button>
+            <button
+              ptahButton
+              variant="danger"
+              type="button"
+              (click)="settleDiscard(true)"
+            >
+              Discard edits
+            </button>
+          </div>
+        </dialog>
+      }
+      <ng-template #draftView>
+        @if (store(); as draftStore) {
+          @if (draftStore.openDraft(); as draft) {
+            @for (view of [draft]; track view.revision) {
+              <ptah-skill-draft-preview
+                [draft]="view"
+                [mode]="view.mode"
+                [busy]="view.busy"
+                [generating]="view.previewLoading"
+                [generationError]="view.generationError?.message ?? null"
+                [canRetryGeneration]="view.generationError?.retryable ?? false"
+                [createError]="view.createError"
+                [usedSlugs]="draftStore.createdSkillSlugs()"
+                (draftChange)="draftStore.updateDraftFields($event)"
+                (modeChange)="draftStore.setDraftMode($event)"
+                (cancelRequested)="closeDraft(draftStore)"
+                (retryRequested)="retryDraft(draftStore)"
+                (createRequested)="createDraft(draftStore)"
+              />
+            }
+          }
+        }
+      </ng-template>
+      @if (!loadError() || !showStackTable()) {
+        <section aria-labelledby="search-title" class="space-y-2">
+          <h2 id="search-title" class="font-semibold">Find more skills</h2>
+          <form
+            class="flex flex-wrap items-end gap-[var(--ptah-gap-controls)]"
+            (submit)="submitSearch($event)"
+          >
+            <ptah-field
+              label="Search skills"
+              appearance="stacked"
+              class="min-w-0 grow"
+              ><input
+                #searchInput
+                ptahInput
+                name="skill-search"
+                placeholder="Search the skill registry"
+                [ngModel]="query()"
+                [disabled]="blocked()"
+                (ngModelChange)="queryChange.emit($event)"
+            /></ptah-field>
+            <button
+              ptahButton
+              type="submit"
+              [busy]="globalSearching()"
+              [disabled]="blocked() || searching() || !query().trim()"
+            >
+              Search
+            </button>
+          </form>
+          @if (store(); as reviewStore) {
+            @if (judgedMode()) {
+              <button
+                #blankDraftOpener
+                ptahButton
+                variant="outline"
+                size="sm"
+                type="button"
+                [disabled]="blocked() || !!draftDisabledReason()"
+                (click)="openBlankDraft(reviewStore, blankDraftOpener)"
+              >
+                Write a skill by hand
+              </button>
+              @if (lastBlankCreatedPath(); as path) {
+                <p role="status" class="text-sm">Created: {{ path }}</p>
+              }
+              @if (
+                reviewStore.openDraft()?.kind === 'manual' &&
+                reviewStore.openDraft()?.itemId === null
+              ) {
+                <ng-container [ngTemplateOutlet]="draftView" />
+              }
+            }
+          }
+          @if (globalSearchError()) {
+            <p role="alert" class="text-sm text-state-err">
+              {{ globalSearchError() }}
+            </p>
+          }
+        </section>
+        @if (globalSearching() || searchEntries().length || submittedQuery()) {
+          <section
+            aria-labelledby="search-results-title"
+            class="space-y-2"
+            [attr.aria-busy]="globalSearching()"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                #resultsHeading
+                tabindex="-1"
+                id="search-results-title"
+                class="font-semibold"
+              >
+                Search results
+                @if (submittedQuery()) {
+                  for "{{ submittedQuery() }}"
+                }
+              </h2>
+              <button
+                ptahButton
+                variant="ghost"
+                size="sm"
+                type="button"
+                (click)="clearSearch()"
+              >
+                Clear
+              </button>
+            </div>
+            <p
+              role="status"
+              [class.sr-only]="!!searchEntries().length && !globalSearching()"
+              class="text-sm text-base-content-muted"
+            >
+              @if (globalSearching()) {
+                Searching skills…
+              } @else if (!globalSearchError() && submittedQuery()) {
+                @if (searchEntries().length) {
+                  {{ searchEntries().length }} skills found for "{{
+                    submittedQuery()
+                  }}".
+                } @else {
+                  No other skills found for "{{ submittedQuery() }}".
+                }
+              }
+            </p>
+            @if (globalSearching()) {
+              <ptah-skeleton shape="lines" size="sm" aria-hidden="true" />
+              <ptah-skeleton shape="lines" size="sm" aria-hidden="true" />
+            }
+            @if (searchEntries().length) {
+              <ptah-skill-candidate-table
+                [entries]="searchEntries()"
+                [columns]="searchColumns"
+                label="Search results skills"
+                [selectedKeys]="selectedKeys()"
+                [busy]="blocked()"
+                (toggleSkill)="selectionToggled.emit($event)"
+              />
+            }
+          </section>
+        }
+      }
+      @if (
+        !judgedMode() &&
+        !(loadError() && showStackTable()) &&
+        (!initialLoading() || !reviewStore)
+      ) {
+        <section
+          aria-labelledby="recommended-title"
+          class="space-y-2"
+          [attr.aria-busy]="loading()"
+        >
+          <h2
+            id="recommended-title"
+            class="flex items-center gap-2 font-semibold"
+          >
+            Recommended for this workspace
+            <span ptahBadge count data-recommendation-count>{{
+              recommendationEntries().length
+            }}</span>
+          </h2>
+          @if (initialLoading()) {
+            <p role="status">Finding recommended skills</p>
+            @for (row of recommendationSkeletons; track row) {
+              <ptah-skeleton shape="lines" size="sm" aria-hidden="true" />
+            }
+          } @else if (loadError() && error()) {
+            <ptah-state-panel
+              state="error"
+              [title]="error()"
+              [actionLabel]="backOnLoadError() ? 'Back' : 'Re-run skill search'"
+              (action)="backOnLoadError() ? back.emit() : retryRequested.emit()"
+            />
+          } @else if (activeItem() && !recommendationEntries().length) {
+            <p class="text-sm text-base-content-muted">
+              No recommended skills cover {{ activeItemName() }}.
+              <button
+                ptahButton
+                variant="link"
+                size="xs"
+                type="button"
+                (click)="resetFilters()"
+              >
+                Show all
+              </button>
+            </p>
+          } @else if (!recommendations().length) {
+            <ptah-state-panel
+              state="empty"
+              title="No skills match your stack yet"
+              body="Search the registry, or continue without skills."
+              actionLabel="Search the registry"
+              (action)="focusSearch()"
+            />
+          } @else {
+            <ptah-skill-candidate-table
+              [entries]="recommendationEntries()"
+              [columns]="recommendationColumns"
+              label="Recommended skills"
+              [selectedKeys]="selectedKeys()"
+              [highlightItem]="activeItemName()"
+              [busy]="blocked()"
+              (toggleSkill)="selectionToggled.emit($event)"
+            />
+          }
+        </section>
+      }
+      @if (guidanceFacts().length) {
+        <section aria-labelledby="guidance-title" class="space-y-2">
+          <h3 id="guidance-title" class="font-semibold">Project guidance</h3>
+          @for (
+            fact of guidanceFacts();
+            track fact.category + fact.label + fact.fact + fact.evidence
+          ) {
+            <div
+              class="rounded-[14px] border border-base-300 p-3"
+              data-glass-surface="tile"
+            >
+              <span class="text-xs font-semibold"
+                >{{ fact.category }} · {{ label(fact.label) }}</span
+              >
+              <p class="text-sm">{{ fact.fact }}</p>
+              @if (fact.evidence) {
+                <p class="text-xs text-base-content-muted">
+                  {{ fact.evidence }}
+                </p>
+              }
+            </div>
+          }
+        </section>
+      }
+      @if (guidanceNote()) {
+        <p role="status" class="text-sm">{{ guidanceNote() }}</p>
+      }
+      @if (showOwnerDecision()) {
+        <fieldset class="space-y-2" [disabled]="blocked()">
+          <legend class="font-semibold">
+            {{
+              ownerDecisionPrompt() ||
+                'How should the team handle existing practices?'
+            }}
+            @if (!decisionRequired()) {
+              (optional)
+            }
+          </legend>
+          <label class="flex items-center gap-2"
+            ><input
+              type="radio"
+              name="owner-decision"
+              value="match"
+              [checked]="ownerDecision() === 'match'"
+              (change)="ownerDecisionChange.emit('match')"
+            />Match the repository</label
+          >
+          <label class="flex items-center gap-2"
+            ><input
+              type="radio"
+              name="owner-decision"
+              value="raise"
+              [checked]="ownerDecision() === 'raise'"
+              (change)="ownerDecisionChange.emit('raise')"
+            />Raise the standard</label
+          >
+        </fieldset>
+        @if (ownerDecisionError()) {
+          <p role="alert" class="text-sm text-state-err">
+            Choose how to handle existing practices before continuing or
+            skipping.
+          </p>
+        }
+      }
+    </div>
+    <ptah-skill-selection-rail
+      #selectionRail
+      class="skills-selection"
+      data-testid="skill-selection-rail"
+      [layout]="showStackTable() ? 'bar' : 'rail'"
+      [responsive]="!showStackTable()"
+      [installBlockedReason]="store()?.installBlockedReason() ?? null"
+      [selected]="selectedSkills()"
+      [total]="totalSkills()"
+      [coveredCount]="coveredCount()"
+      [stackCount]="
+        loadError() || (stackMessage() && !visibleRows().length)
+          ? 0
+          : coverage().length
+      "
+      [busy]="busy()"
+      [loading]="loading()"
+      [previewing]="previewing()"
+      [previewScriptCount]="previewScriptCount()"
+      (removed)="selectionToggled.emit($event)"
+      (primary)="onContinue()"
+      (skip)="skip.emit()"
+    />
+  </div>
+</section>

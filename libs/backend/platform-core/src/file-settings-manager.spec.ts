@@ -46,6 +46,24 @@ const prevUserProfile = process.env['USERPROFILE'];
 process.env['HOME'] = mockTestHome;
 process.env['USERPROFILE'] = mockTestHome;
 
+type RenameFn = typeof import('fs/promises').rename;
+let renameOverride: RenameFn | null = null;
+
+jest.mock('fs/promises', () => {
+  const actual =
+    jest.requireActual<typeof import('fs/promises')>('fs/promises');
+  return {
+    ...actual,
+    rename: (
+      oldPath: Parameters<RenameFn>[0],
+      newPath: Parameters<RenameFn>[1],
+    ) =>
+      renameOverride
+        ? renameOverride(oldPath, newPath)
+        : actual.rename(oldPath, newPath),
+  };
+});
+
 jest.mock('os', () => {
   const actual = jest.requireActual<typeof import('os')>('os');
   return {
@@ -67,8 +85,10 @@ afterAll(() => {
 });
 
 import { expectNormalizedPath } from '@ptah-extension/shared/testing';
+import { SettingsPersistError } from './file-settings-errors';
 import { PtahFileSettingsManager } from './file-settings-manager';
 import {
+  FILE_BASED_OBJECT_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_DEFAULTS,
   isFileBasedSettingKey,
@@ -102,7 +122,130 @@ describe('PtahFileSettingsManager', () => {
   });
 
   afterEach(() => {
+    renameOverride = null;
     warnSpy.mockRestore();
+  });
+
+  it('counts routing writes synchronously, including silent writes and failed-persist restore', async () => {
+    const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    const changed = jest.fn();
+    mgr.watch('agentOrchestration.hostRouting', changed);
+    const first = mgr.set('agentOrchestration.hostRouting', false);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(1);
+    await first;
+    expect(changed).toHaveBeenCalledTimes(1);
+
+    const modelWrite = mgr.set('agentOrchestration.decisionModel', {
+      kind: 'ollama',
+      model: 'nimble',
+    });
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(2);
+    await modelWrite;
+    await mgr.set('unrelated.key', 1);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(2);
+
+    fs.rmSync(PTAH_DIR, { recursive: true, force: true });
+    fs.writeFileSync(PTAH_DIR, 'blocks directory creation');
+    const failed = mgr.set('agentOrchestration.hostRouting', true);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(3);
+    await expect(failed).rejects.toThrow();
+    expect(mgr.get<boolean>('agentOrchestration.hostRouting')).toBe(false);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(4);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a laneRotation write as a routing configuration change', async () => {
+    const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    expect(mgr.get('agentOrchestration.laneRotation')).toBe(true);
+    const write = mgr.set('agentOrchestration.laneRotation', false);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(1);
+    await write;
+    expect(mgr.get<boolean>('agentOrchestration.laneRotation')).toBe(false);
+  });
+
+  it('defaults routingRules to [], keeps prefill rate absent, and bumps routing generation on write', async () => {
+    const rulesKey = 'agentOrchestration.routingRules';
+    const prefillKey = 'agentOrchestration.decisionModelPrefillTokensPerSecond';
+
+    expect(isFileBasedSettingKey(rulesKey)).toBe(true);
+    expect(FILE_BASED_SETTINGS_KEYS.has(rulesKey)).toBe(true);
+    expect(FILE_BASED_OBJECT_SETTINGS_KEYS.has(rulesKey)).toBe(true);
+    expect(isFileBasedSettingKey(prefillKey)).toBe(true);
+    expect(FILE_BASED_SETTINGS_KEYS.has(prefillKey)).toBe(true);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        FILE_BASED_SETTINGS_DEFAULTS,
+        prefillKey,
+      ),
+    ).toBe(false);
+
+    const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    expect(mgr.get(rulesKey)).toEqual([]);
+    expect(mgr.get(prefillKey)).toBeUndefined();
+    expect(mgr.has(prefillKey)).toBe(false);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(0);
+
+    const rulesWrite = mgr.set(rulesKey, [
+      {
+        id: 'ui-review',
+        match: { kind: 'review', shape: 'ui' },
+        set: { maxTier: 'sonnet', effort: 'high' },
+      },
+    ]);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(1);
+    await rulesWrite;
+
+    const prefillWrite = mgr.set(prefillKey, 125.5);
+    expect(mgr.getRoutingConfigurationGeneration()).toBe(2);
+    await prefillWrite;
+
+    const reopened = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    expect(reopened.get<number>(prefillKey)).toBe(125.5);
+  });
+
+  it('round-trips routingRules arrays with invalid object entries and invalid top-level objects unchanged', async () => {
+    const key = 'agentOrchestration.routingRules';
+    const mixedRules = [
+      {
+        id: 'valid-rule',
+        match: { kind: 'implement' },
+        set: { minTier: 'sonnet', prefer: ['codex'] },
+      },
+      {
+        id: 42,
+        match: { unknownField: { nested: true } },
+        set: { effort: 'extreme' },
+      },
+    ];
+
+    const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    await writer.set(key, mixedRules);
+
+    const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+    expect(reader.get(key)).toEqual(mixedRules);
+    expect(reader.get(`${key}.0`)).toBeUndefined();
+    expect(reader.get(`${key}.0.id`)).toBeUndefined();
+
+    // Malformed top-level plain object in settings.json stays whole so the
+    // router can diagnose it instead of silently reading the [] default.
+    const invalidObject = {
+      id: 'not-an-array',
+      match: { kind: 'review' },
+      set: { effort: 'high' },
+    };
+    writeSettingsFile(
+      JSON.stringify({
+        $schema: 'https://ptah.live/schemas/settings.json',
+        version: 1,
+        agentOrchestration: { routingRules: invalidObject },
+      }),
+    );
+    const invalidReader = new PtahFileSettingsManager(
+      FILE_BASED_SETTINGS_DEFAULTS,
+    );
+    expect(invalidReader.get(key)).toEqual(invalidObject);
+    expect(invalidReader.get(`${key}.id`)).toBeUndefined();
+    expect(invalidReader.get(`${key}.set.effort`)).toBeUndefined();
   });
 
   // -------------------------------------------------------------------------
@@ -145,6 +288,15 @@ describe('PtahFileSettingsManager', () => {
       // Current contract: in-memory value > caller default > registered default.
       const mgr = new PtahFileSettingsManager({ key: 'registered' });
       expect(mgr.get<string>('key', 'caller')).toBe('caller');
+    });
+
+    it('has() ignores the registered default and reports a stored value', async () => {
+      const mgr = new PtahFileSettingsManager({ authMethod: 'claudeCli' });
+      expect(mgr.has('authMethod')).toBe(false);
+
+      await mgr.set('authMethod', 'claudeCli');
+
+      expect(mgr.has('authMethod')).toBe(true);
     });
   });
 
@@ -199,15 +351,15 @@ describe('PtahFileSettingsManager', () => {
 
     it('round-trips a dotted provider key through set() / get()', async () => {
       const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await mgr.set('provider.github-copilot.clientId', 'iv1.test');
-      expect(mgr.get<string>('provider.github-copilot.clientId')).toBe(
-        'iv1.test',
+      await mgr.set('provider.openrouter.baseUrl', 'https://example.test');
+      expect(mgr.get<string>('provider.openrouter.baseUrl')).toBe(
+        'https://example.test',
       );
     });
 
     it('persists to ~/.ptah/settings.json with nested JSON layout', async () => {
       const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await mgr.set('provider.github-copilot.clientId', 'iv1.persisted');
+      await mgr.set('provider.openrouter.baseUrl', 'https://example.test/v1');
 
       expect(fs.existsSync(SETTINGS_PATH)).toBe(true);
       const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
@@ -217,8 +369,8 @@ describe('PtahFileSettingsManager', () => {
       expect(parsed['version']).toBe(1);
 
       const provider = parsed['provider'] as Record<string, unknown>;
-      const copilot = provider['github-copilot'] as Record<string, unknown>;
-      expect(copilot['clientId']).toBe('iv1.persisted');
+      const openrouter = provider['openrouter'] as Record<string, unknown>;
+      expect(openrouter['baseUrl']).toBe('https://example.test/v1');
     });
 
     it('new manager instance reads back previously persisted value', async () => {
@@ -240,13 +392,102 @@ describe('PtahFileSettingsManager', () => {
       ]);
     });
 
+    it('reloads saved CLI lane defaults as one map', async () => {
+      const defaults = {
+        codex: { permission: 'plan', network: 'deny' },
+        opencode: { permission: 'auto-edit', network: 'allow' },
+        'ptah-cli': { permission: 'yolo', network: 'allow' },
+      };
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await writer.set('agentOrchestration.cliLaneDefaults', defaults);
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get('agentOrchestration.cliLaneDefaults')).toEqual(defaults);
+    });
+
+    // TASK_2026_646_136a. The decision-model selection is an object. Without
+    // the whole-value rule, the reload would flatten it into `.kind` /
+    // `.model` leaves and the key itself would read back as unset.
+    it('round-trips the object-valued decision-model selection whole', async () => {
+      const key = 'agentOrchestration.decisionModel';
+      const selection = { kind: 'ollama', model: 'tev1' };
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await writer.set(key, selection);
+
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf-8')) as {
+        agentOrchestration: Record<string, unknown>;
+      };
+      expect(parsed.agentOrchestration['decisionModel']).toEqual(selection);
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get(key)).toEqual(selection);
+      expect(reader.get(`${key}.kind`)).toBeUndefined();
+    });
+
+    // TASK_2026_684_a11d. The ollama-cloud and custom selections reuse the
+    // same key (DC2: no new key). The custom selection carries a `baseUrl`
+    // that must stay inside the whole value and never become a leaf key.
+    it.each([
+      { kind: 'ollama-cloud', model: 'clef:27b-cloud' },
+      {
+        kind: 'custom',
+        baseUrl: 'https://decide.example.com/gw',
+        model: 'm1',
+      },
+    ])('round-trips the $kind decision-model selection whole', async (sel) => {
+      const key = 'agentOrchestration.decisionModel';
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await writer.set(key, sel);
+
+      const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
+      const parsed = JSON.parse(raw) as {
+        agentOrchestration: Record<string, unknown>;
+      };
+      expect(parsed.agentOrchestration['decisionModel']).toEqual(sel);
+      expect(raw).not.toContain(`${key}.baseUrl`);
+      expect(Object.keys(parsed.agentOrchestration)).not.toContain(
+        'decisionModel.baseUrl',
+      );
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get(key)).toEqual(sel);
+      expect(reader.get(`${key}.kind`)).toBeUndefined();
+      expect(reader.get(`${key}.baseUrl`)).toBeUndefined();
+    });
+
+    it('reads an unset decision-model selection as null', () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(mgr.get('agentOrchestration.decisionModel')).toBeNull();
+    });
+
+    it('loads current settings alongside a retired Copilot permission toggle', () => {
+      writeSettingsFile(JSON.stringify({
+        agentOrchestration: { copilotAutoApprove: true, hostRouting: false },
+      }));
+      const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(manager.get('agentOrchestration.hostRouting')).toBe(false);
+      expect(Object.hasOwn(FILE_BASED_SETTINGS_DEFAULTS, 'agentOrchestration.copilotAutoApprove')).toBe(false);
+    });
+
+    it('persists spawn routing policy changes and advances the routing generation', async () => {
+      const key = 'agentOrchestration.spawnRoutingPolicy';
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      for (const policy of ['off', 'enforce']) {
+        const generation = writer.getRoutingConfigurationGeneration();
+        await writer.set(key, policy);
+        expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);
+        const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+        expect(reader.get(key)).toBe(policy);
+      }
+    });
+
     it('preserves boolean + null tier values', async () => {
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await writer.set('agentOrchestration.copilotAutoApprove', false);
+      await writer.set('agentOrchestration.hostRouting', false);
       await writer.set('provider.openrouter.modelTier.opus', null);
 
       const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      expect(reader.get<boolean>('agentOrchestration.copilotAutoApprove')).toBe(
+      expect(reader.get<boolean>('agentOrchestration.hostRouting')).toBe(
         false,
       );
       expect(
@@ -301,6 +542,114 @@ describe('PtahFileSettingsManager', () => {
       // File on disk is valid JSON (write serialization guarantees no corruption).
       const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
       expect(() => JSON.parse(raw)).not.toThrow();
+    });
+  });
+
+  describe('stored skill settings migration', () => {
+    it('round-trips each new setting through the file store', async () => {
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await writer.set('skills.enhancement.provider', 'selected-provider');
+      await writer.set('skills.enhancement.model', 'selected-model');
+      await writer.set('skills.enhancement.timeoutMs', 60000);
+      await writer.set('skills.telemetry.enabled', false);
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get('skills.enhancement.provider')).toBe(
+        'selected-provider',
+      );
+      expect(reader.get('skills.enhancement.model')).toBe('selected-model');
+      expect(reader.get('skills.enhancement.timeoutMs')).toBe(60000);
+      expect(reader.get('skills.telemetry.enabled')).toBe(false);
+    });
+
+    it('copies only stored old values through the serialized persist path', async () => {
+      writeSettingsFile(
+        JSON.stringify({
+          skillSynthesis: {
+            judgeProvider: 'saved-provider',
+            judgeModel: 'saved-model',
+            enhanceTimeoutMs: 45000,
+            triggers: { skillInvocationTelemetry: { enabled: false } },
+          },
+        }),
+      );
+
+      const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(manager.get('skills.enhancement.provider')).toBe('saved-provider');
+      expect(manager.get('skills.enhancement.model')).toBe('saved-model');
+      expect(manager.get('skills.enhancement.timeoutMs')).toBe(45000);
+      expect(manager.get('skills.telemetry.enabled')).toBe(false);
+
+      await manager.set('skills.enhancement.model', 'saved-model');
+
+      const saved = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf-8'));
+      expect(saved.skills.enhancement).toEqual({
+        provider: 'saved-provider',
+        model: 'saved-model',
+        timeoutMs: 45000,
+      });
+      expect(saved.skills.telemetry.enabled).toBe(false);
+      expect(saved.skillSynthesis.judgeProvider).toBe('saved-provider');
+
+      const firstWrite = fs.readFileSync(SETTINGS_PATH, 'utf-8');
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(restarted.get('skills.enhancement.model')).toBe('saved-model');
+      expect(fs.readFileSync(SETTINGS_PATH, 'utf-8')).toBe(firstWrite);
+    });
+
+    it('preserves each explicit new choice while copying other stored old values', async () => {
+      writeSettingsFile(
+        JSON.stringify({
+          skillSynthesis: {
+            judgeProvider: 'old-provider',
+            judgeModel: 'old-model',
+            enhanceTimeoutMs: 45000,
+            triggers: { skillInvocationTelemetry: { enabled: true } },
+          },
+          skills: {
+            enhancement: { provider: '', timeoutMs: 90000 },
+            telemetry: { enabled: false },
+          },
+        }),
+      );
+
+      const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(manager.get('skills.enhancement.provider')).toBe('');
+      expect(manager.get('skills.enhancement.model')).toBe('old-model');
+      expect(manager.get('skills.enhancement.timeoutMs')).toBe(90000);
+      expect(manager.get('skills.telemetry.enabled')).toBe(false);
+
+      await manager.set('skills.enhancement.model', 'old-model');
+
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(restarted.get('skills.enhancement.provider')).toBe('');
+      expect(restarted.get('skills.enhancement.timeoutMs')).toBe(90000);
+      expect(restarted.get('skills.telemetry.enabled')).toBe(false);
+    });
+
+    it('does not write defaults when old values were never stored', () => {
+      writeSettingsFile(JSON.stringify({ skillSynthesis: { enabled: false } }));
+      const before = fs.readFileSync(SETTINGS_PATH, 'utf-8');
+
+      const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(manager.get('skills.enhancement.provider')).toBe('');
+      expect(manager.get('skills.enhancement.model')).toBe('inherit');
+      expect(manager.get('skills.enhancement.timeoutMs')).toBe(120000);
+      expect(manager.get('skills.telemetry.enabled')).toBe(true);
+      expect(fs.readFileSync(SETTINGS_PATH, 'utf-8')).toBe(before);
+    });
+
+    it('does not expose a malformed settings value in the load warning', () => {
+      const secret = 'credential-from-corrupted-json';
+      writeSettingsFile(`{"skillSynthesis":{"judgeModel":"${secret}"`);
+
+      new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(warnSpy).toHaveBeenCalled();
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(secret);
     });
   });
 
@@ -394,14 +743,17 @@ describe('PtahFileSettingsManager', () => {
   // -------------------------------------------------------------------------
 
   describe('flushSync() — Batch 1 invariants', () => {
-    it('TC-1: writes synchronously — file is readable with no await between flushSync and readFileSync', () => {
+    it('TC-1: writes synchronously — file is readable with no await between flushSync and readFileSync', async () => {
       // Arrange: construct manager, set a value (sync in-memory write; async disk write queued)
       const mgr = new PtahFileSettingsManager({});
       // Use the internal sync path — set() is async but flushSync() should
       // independently serialize current in-memory state.
       // We trigger a set() but do NOT await it so the async persist() may not
       // have finished. Then we call flushSync() and read synchronously.
-      void mgr.set('authMethod', 'flushSync-value');
+      // The pending write is awaited at the end: set() rejects when its write
+      // fails, and afterEach removing the directory mid-write would leave that
+      // rejection unhandled.
+      const pendingWrite = mgr.set('authMethod', 'flushSync-value');
 
       // Act: flush synchronously — CRITICAL: no await anywhere in this block
       mgr.flushSync();
@@ -411,11 +763,12 @@ describe('PtahFileSettingsManager', () => {
       const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8'); // no await
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       expect(parsed['authMethod']).toBe('flushSync-value');
+      await pendingWrite;
     });
 
-    it('TC-1b: flushSync writes nested JSON with $schema and version headers', () => {
+    it('TC-1b: flushSync writes nested JSON with $schema and version headers', async () => {
       const mgr = new PtahFileSettingsManager({});
-      void mgr.set('authMethod', 'batch1-test');
+      const pendingWrite = mgr.set('authMethod', 'batch1-test');
       mgr.flushSync();
 
       const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
@@ -424,11 +777,12 @@ describe('PtahFileSettingsManager', () => {
       expect(parsed['version']).toBe(1);
       // Verify nested unflatten happened (authMethod is a top-level key, not nested)
       expect(parsed['authMethod']).toBe('batch1-test');
+      await pendingWrite;
     });
 
-    it('TC-2: flushSync does not throw when the write target is unwritable (crash-safety)', () => {
+    it('TC-2: flushSync does not throw when the write target is unwritable (crash-safety)', async () => {
       const mgr = new PtahFileSettingsManager({});
-      void mgr.set('authMethod', 'safe');
+      const pendingWrite = mgr.set('authMethod', 'safe');
 
       // Arrange: make the .flush.tmp path a directory — writeFileSync will throw EISDIR
       fs.mkdirSync(PTAH_DIR, { recursive: true });
@@ -446,6 +800,8 @@ describe('PtahFileSettingsManager', () => {
       expect(errorSpy).toHaveBeenCalled();
 
       errorSpy.mockRestore();
+      // The async write uses its own temp name, so the occupied flush slot does not block it.
+      await pendingWrite;
       // Cleanup: remove the dir so afterEach cleanPtahDir works
       try {
         fs.rmdirSync(tmpPath);
@@ -588,6 +944,43 @@ describe('PtahFileSettingsManager', () => {
 
       expect(receivedX).toContain('xval');
       expect(receivedY).toContain('yval');
+    });
+
+    it('increments routing generation on cross-process watch updates to routingRules and prefill rate', async () => {
+      const rulesKey = 'agentOrchestration.routingRules';
+      const prefillKey =
+        'agentOrchestration.decisionModelPrefillTokensPerSecond';
+
+      const instanceA = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      activeInstances.push(instanceA);
+      instanceA.enableCrossProcessWatch();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      const receivedRules: unknown[] = [];
+      const receivedPrefill: unknown[] = [];
+      instanceA.watch(rulesKey, (v) => receivedRules.push(v));
+      instanceA.watch(prefillKey, (v) => receivedPrefill.push(v));
+      expect(instanceA.getRoutingConfigurationGeneration()).toBe(0);
+
+      const instanceB = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      const rules = [
+        { id: 'r1', match: { kind: 'review' }, set: { maxTier: 'sonnet' } },
+      ];
+      await instanceB.set(rulesKey, rules);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      expect(receivedRules).toEqual([rules]);
+      expect(instanceA.getRoutingConfigurationGeneration()).toBe(1);
+
+      await instanceB.set(prefillKey, 90);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      expect(receivedPrefill).toEqual([90]);
+      expect(instanceA.getRoutingConfigurationGeneration()).toBe(2);
     });
   });
 
@@ -828,6 +1221,483 @@ describe('PtahFileSettingsManager', () => {
         handle!.dispose();
         handle!.dispose();
       }).not.toThrow();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Atomic batch writes (setMany / getMany) & Setup keys (Amendment 3.2 + C1)
+  // -------------------------------------------------------------------------
+
+  describe('setMany() / getMany() and setup.* keys', () => {
+    it('registers setup.provider and setup.model with empty-string defaults and round-trips across restart and Undo', async () => {
+      expect(FILE_BASED_SETTINGS_KEYS.has('setup.provider')).toBe(true);
+      expect(FILE_BASED_SETTINGS_KEYS.has('setup.model')).toBe(true);
+      expect(isFileBasedSettingKey('setup.provider')).toBe(true);
+      expect(isFileBasedSettingKey('setup.model')).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS['setup.provider']).toBe('');
+      expect(FILE_BASED_SETTINGS_DEFAULTS['setup.model']).toBe('');
+
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(mgr.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': '',
+        'setup.model': '',
+      });
+
+      const first = await mgr.setMany({
+        'setup.provider': 'openrouter',
+        'setup.model': 'anthropic/claude-sonnet-4-5',
+      });
+      expect(Object.isFrozen(first)).toBe(true);
+      expect(first).toEqual({
+        'setup.provider': 'openrouter',
+        'setup.model': 'anthropic/claude-sonnet-4-5',
+      });
+
+      // Restart read-back from a fresh manager instance.
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(restarted.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': 'openrouter',
+        'setup.model': 'anthropic/claude-sonnet-4-5',
+      });
+
+      // Undo back to unset ('', '') persists and survives restart.
+      const cleared = await restarted.setMany({
+        'setup.provider': '',
+        'setup.model': '',
+      });
+      expect(cleared).toEqual({ 'setup.provider': '', 'setup.model': '' });
+
+      const afterClear = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(afterClear.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': '',
+        'setup.model': '',
+      });
+    });
+
+    it('returns committed values and notifies remaining watchers when a watcher throws', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      const entries = {
+        'setup.provider': 'openrouter',
+        'setup.model': 'anthropic/claude-sonnet-4-5',
+      };
+      const providerWatcher = jest.fn();
+      const modelWatcher = jest.fn();
+      mgr.watch('setup.provider', () => {
+        throw new Error('watcher failed');
+      });
+      mgr.watch('setup.provider', providerWatcher);
+      mgr.watch('setup.model', modelWatcher);
+
+      await expect(mgr.setMany(entries)).resolves.toEqual(entries);
+
+      expect(mgr.getMany(Object.keys(entries))).toEqual(entries);
+      const restarted = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(restarted.getMany(Object.keys(entries))).toEqual(entries);
+      expect(providerWatcher).toHaveBeenCalledWith(entries['setup.provider']);
+      expect(modelWatcher).toHaveBeenCalledWith(entries['setup.model']);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[PtahFileSettingsManager] Watcher failed after committing batch key setup.provider.',
+      );
+    });
+
+    it('set() behavior is unchanged (optimistic read-after-set, rollback on failure)', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await mgr.set('authMethod', 'claudeCli');
+
+      let releaseRename!: () => void;
+      const renameGate = new Promise<void>((resolve) => {
+        releaseRename = resolve;
+      });
+      const realRename =
+        jest.requireActual<typeof import('fs/promises')>('fs/promises').rename;
+      renameOverride = async (from, to) => {
+        renameOverride = null;
+        await renameGate;
+        return realRename(from, to);
+      };
+
+      try {
+        const pending = mgr.set('authMethod', 'apiKey');
+        // Optimistic read-after-set: new value is immediately visible before rename completes.
+        expect(mgr.get<string>('authMethod')).toBe('apiKey');
+        releaseRename();
+        await pending;
+        expect(mgr.get<string>('authMethod')).toBe('apiKey');
+      } finally {
+        renameOverride = null;
+      }
+
+      // On persist failure, set() rolls back in-memory value and fires no watcher.
+      const watched: unknown[] = [];
+      mgr.watch('authMethod', (v) => watched.push(v));
+      renameOverride = async () => {
+        renameOverride = null;
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      };
+
+      try {
+        const failed = mgr.set('authMethod', 'thirdParty');
+        expect(mgr.get<string>('authMethod')).toBe('thirdParty');
+        await expect(failed).rejects.toThrow(SettingsPersistError);
+        expect(mgr.get<string>('authMethod')).toBe('apiKey');
+        expect(watched).toEqual([]);
+      } finally {
+        renameOverride = null;
+      }
+    });
+
+    it("overlapping setMany() returns each call's own committedSlice in FIFO order", async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      const notifications: Array<{
+        key: string;
+        value: unknown;
+        pair: Record<string, unknown>;
+      }> = [];
+      mgr.watch('setup.provider', (value) => {
+        notifications.push({
+          key: 'setup.provider',
+          value,
+          pair: mgr.getMany(['setup.provider', 'setup.model']),
+        });
+      });
+      mgr.watch('setup.model', (value) => {
+        notifications.push({
+          key: 'setup.model',
+          value,
+          pair: mgr.getMany(['setup.provider', 'setup.model']),
+        });
+      });
+
+      const resolvedOrder: string[] = [];
+      const inputA = {
+        'setup.provider': 'openrouter',
+        'setup.model': 'model-a',
+      };
+      const inputB = {
+        'setup.provider': 'apiKey',
+        'setup.model': 'model-b',
+      };
+
+      const pA = mgr.setMany(inputA).then((slice) => {
+        resolvedOrder.push('A');
+        return slice;
+      });
+      // Mutating caller object after invoking setMany must not affect the queued transaction.
+      inputA['setup.model'] = 'mutated-after-call';
+
+      const pB = mgr.setMany(inputB).then((slice) => {
+        resolvedOrder.push('B');
+        return slice;
+      });
+
+      const [sliceA, sliceB] = await Promise.all([pA, pB]);
+
+      expect(resolvedOrder).toEqual(['A', 'B']);
+      expect(Object.isFrozen(sliceA)).toBe(true);
+      expect(Object.isFrozen(sliceB)).toBe(true);
+      expect(sliceA).toEqual({
+        'setup.provider': 'openrouter',
+        'setup.model': 'model-a',
+      });
+      expect(sliceB).toEqual({
+        'setup.provider': 'apiKey',
+        'setup.model': 'model-b',
+      });
+
+      // Each watcher saw the coherent committed pair of its own transaction in FIFO order.
+      expect(notifications).toEqual([
+        {
+          key: 'setup.provider',
+          value: 'openrouter',
+          pair: { 'setup.provider': 'openrouter', 'setup.model': 'model-a' },
+        },
+        {
+          key: 'setup.model',
+          value: 'model-a',
+          pair: { 'setup.provider': 'openrouter', 'setup.model': 'model-a' },
+        },
+        {
+          key: 'setup.provider',
+          value: 'apiKey',
+          pair: { 'setup.provider': 'apiKey', 'setup.model': 'model-b' },
+        },
+        {
+          key: 'setup.model',
+          value: 'model-b',
+          pair: { 'setup.provider': 'apiKey', 'setup.model': 'model-b' },
+        },
+      ]);
+
+      // Disk matches the final committed pair on fresh restart.
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(restarted.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': 'apiKey',
+        'setup.model': 'model-b',
+      });
+    });
+
+    it('failed setMany() leaves disk and memory unchanged', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await mgr.setMany({
+        'setup.provider': 'claudeCli',
+        'setup.model': 'claude-sonnet-4-5',
+      });
+      const diskBefore = fs.readFileSync(SETTINGS_PATH, 'utf-8');
+
+      const providerWatched = jest.fn();
+      const modelWatched = jest.fn();
+      mgr.watch('setup.provider', providerWatched);
+      mgr.watch('setup.model', modelWatched);
+
+      renameOverride = async () => {
+        renameOverride = null;
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      };
+
+      try {
+        const failed = mgr.setMany({
+          'setup.provider': 'openrouter',
+          'setup.model': 'model-failed',
+        });
+
+        // Uncommitted setMany values must never appear in memory while in flight.
+        expect(mgr.getMany(['setup.provider', 'setup.model'])).toEqual({
+          'setup.provider': 'claudeCli',
+          'setup.model': 'claude-sonnet-4-5',
+        });
+
+        await expect(failed).rejects.toThrow(SettingsPersistError);
+      } finally {
+        renameOverride = null;
+      }
+
+      // Memory, disk, watchers, and temp-file cleanup are all intact.
+      expect(mgr.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': 'claudeCli',
+        'setup.model': 'claude-sonnet-4-5',
+      });
+      expect(fs.readFileSync(SETTINGS_PATH, 'utf-8')).toBe(diskBefore);
+      expect(providerWatched).not.toHaveBeenCalled();
+      expect(modelWatched).not.toHaveBeenCalled();
+      const leftovers = fs
+        .readdirSync(PTAH_DIR)
+        .filter((name) => name.endsWith('.tmp'));
+      expect(leftovers).toEqual([]);
+
+      // Queue keeps accepting subsequent writes after failure.
+      const recovered = await mgr.setMany({
+        'setup.provider': 'apiKey',
+        'setup.model': 'claude-opus-4-1',
+      });
+      expect(recovered).toEqual({
+        'setup.provider': 'apiKey',
+        'setup.model': 'claude-opus-4-1',
+      });
+    });
+
+    it('interleaved set() and setMany() preserve both writes and hide setMany values until rename succeeds', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await mgr.setMany({
+        'setup.provider': 'claudeCli',
+        'setup.model': 'claude-sonnet-4-5',
+      });
+
+      let releaseRename!: () => void;
+      const renameGate = new Promise<void>((resolve) => {
+        releaseRename = resolve;
+      });
+      let renameEntered!: () => void;
+      const renameEnteredPromise = new Promise<void>((resolve) => {
+        renameEntered = resolve;
+      });
+      const realRename =
+        jest.requireActual<typeof import('fs/promises')>('fs/promises').rename;
+      renameOverride = async (from, to) => {
+        renameOverride = null;
+        renameEntered();
+        await renameGate;
+        return realRename(from, to);
+      };
+
+      try {
+        const batchWrite = mgr.setMany({
+          'setup.provider': 'openrouter',
+          'setup.model': 'openai/gpt-5',
+        });
+        await renameEnteredPromise;
+
+        // While setMany is awaiting rename, readers still see the previous committed pair.
+        expect(mgr.getMany(['setup.provider', 'setup.model'])).toEqual({
+          'setup.provider': 'claudeCli',
+          'setup.model': 'claude-sonnet-4-5',
+        });
+
+        // An interleaved unrelated set() writes optimistically and chains behind setMany.
+        const singleWrite = mgr.set('display.autoOpenArtifacts', false);
+        expect(mgr.get<boolean>('display.autoOpenArtifacts')).toBe(false);
+
+        releaseRename();
+        const [slice] = await Promise.all([batchWrite, singleWrite]);
+        expect(slice).toEqual({
+          'setup.provider': 'openrouter',
+          'setup.model': 'openai/gpt-5',
+        });
+      } finally {
+        renameOverride = null;
+      }
+
+      // Both writes survived in memory and on disk.
+      const restarted = new PtahFileSettingsManager(
+        FILE_BASED_SETTINGS_DEFAULTS,
+      );
+      expect(restarted.getMany(['setup.provider', 'setup.model'])).toEqual({
+        'setup.provider': 'openrouter',
+        'setup.model': 'openai/gpt-5',
+      });
+      expect(restarted.get<boolean>('display.autoOpenArtifacts')).toBe(false);
+    });
+
+    it('keeps a later rejected single-key write out of the committed batch image', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      await mgr.set('authMethod', 'claudeCli');
+
+      const realRename =
+        jest.requireActual<typeof import('fs/promises')>('fs/promises').rename;
+      renameOverride = async (from, to) => {
+        await realRename(from, to);
+        renameOverride = async () => {
+          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        };
+      };
+      const pair = {
+        'setup.provider': 'openrouter',
+        'setup.model': 'openai/gpt-5',
+      };
+
+      try {
+        const batchWrite = mgr.setMany(pair);
+        const failedWrite = expect(mgr.set('authMethod', 'apiKey')).rejects.toThrow(
+          SettingsPersistError,
+        );
+        expect(mgr.get('authMethod')).toBe('apiKey');
+        await expect(batchWrite).resolves.toEqual(pair);
+        await failedWrite;
+        expect(mgr.get('authMethod')).toBe('claudeCli');
+
+        const restarted = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+        expect(restarted.getMany(Object.keys(pair))).toEqual(pair);
+        expect(restarted.get('authMethod')).toBe('claudeCli');
+      } finally {
+        renameOverride = null;
+      }
+    });
+
+    it.each([false, true])(
+      'preserves a later same-key optimistic write when setMany commits (single write fails: %s)',
+      async (singleFails) => {
+        const mgr = new PtahFileSettingsManager({});
+        await mgr.set('authMethod', 'claudeCli');
+
+        if (singleFails) {
+          const realRename =
+            jest.requireActual<typeof import('fs/promises')>('fs/promises').rename;
+          renameOverride = async (from, to) => {
+            await realRename(from, to);
+            renameOverride = async () => {
+              throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+            };
+          };
+        }
+        const observed: unknown[] = [];
+        mgr.watch('authMethod', () => observed.push(mgr.get('authMethod')));
+
+        const batchWrite = mgr.setMany({ authMethod: 'thirdParty' });
+        const singleWrite = mgr.set('authMethod', 'apiKey');
+        const singleSettles = singleFails
+          ? expect(singleWrite).rejects.toThrow(SettingsPersistError)
+          : expect(singleWrite).resolves.toBeUndefined();
+        expect(mgr.get('authMethod')).toBe('apiKey');
+
+        await expect(batchWrite).resolves.toEqual({ authMethod: 'thirdParty' });
+        await singleSettles;
+        expect(observed).toEqual(singleFails ? ['apiKey'] : ['apiKey', 'apiKey']);
+        const expected = singleFails ? 'thirdParty' : 'apiKey';
+        expect(mgr.get('authMethod')).toBe(expected);
+        expect(new PtahFileSettingsManager({}).get('authMethod')).toBe(expected);
+      },
+    );
+
+    it('keeps the latest optimistic value visible when two same-key sets follow a batch', async () => {
+      const mgr = new PtahFileSettingsManager({});
+      const seen: Array<{ published: unknown; visible: unknown }> = [];
+      mgr.watch('authMethod', (published) => {
+        seen.push({ published, visible: mgr.get('authMethod') });
+      });
+
+      await Promise.all([
+        mgr.setMany({ authMethod: 'thirdParty' }),
+        mgr.set('authMethod', 'apiKey'),
+        mgr.set('authMethod', 'claudeCli'),
+      ]);
+
+      expect(seen).toEqual([
+        { published: 'thirdParty', visible: 'claudeCli' },
+        { published: 'apiKey', visible: 'claudeCli' },
+        { published: 'claudeCli', visible: 'claudeCli' },
+      ]);
+      expect(new PtahFileSettingsManager({}).get('authMethod')).toBe('claudeCli');
+    });
+
+    it('ignores a self-write echo while a later optimistic set is queued', async () => {
+      const mgr = new PtahFileSettingsManager({});
+      const received: unknown[] = [];
+      mgr.watch('authMethod', (value) => received.push(value));
+
+      let visibleAfterEcho: unknown;
+      mgr.watch('setup.provider', () => {
+        // Handle the file event while the batch is on disk and set() is queued.
+        mgr['processCrossProcessChange']();
+        visibleAfterEcho = mgr.get('authMethod');
+      });
+      const batchWrite = mgr.setMany({
+        'setup.provider': 'openrouter',
+        authMethod: 'thirdParty',
+      });
+      const singleWrite = mgr.set('authMethod', 'apiKey');
+      await Promise.all([batchWrite, singleWrite]);
+
+      expect(visibleAfterEcho).toBe('apiKey');
+      expect(received).toEqual(['thirdParty', 'apiKey']);
+    });
+
+    it('setMany() advances routingConfigurationGeneration only after rename succeeds', async () => {
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(mgr.getRoutingConfigurationGeneration()).toBe(0);
+
+      renameOverride = async () => {
+        renameOverride = null;
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      };
+      try {
+        await expect(
+          mgr.setMany({ 'agentOrchestration.hostRouting': false }),
+        ).rejects.toThrow(SettingsPersistError);
+        expect(mgr.getRoutingConfigurationGeneration()).toBe(0);
+      } finally {
+        renameOverride = null;
+      }
+
+      await mgr.setMany({
+        'agentOrchestration.hostRouting': false,
+        'agentOrchestration.laneRotation': false,
+      });
+      expect(mgr.getRoutingConfigurationGeneration()).toBe(1);
     });
   });
 });

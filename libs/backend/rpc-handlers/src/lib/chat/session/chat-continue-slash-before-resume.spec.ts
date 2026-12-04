@@ -1,3 +1,7 @@
+import { createFakeDriverLockCoordinator } from '../../../test-utils/fake-driver-lock-coordinator';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * ChatSessionService — `chat:continue` decides SLASH before it decides RESUME
  * (TASK_2026_350).
@@ -68,18 +72,29 @@ import type {
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type { ModelSettings } from '@ptah-extension/settings-core';
+import { CodexChatAdapterError, SlashCommandInterceptor, type StreamlessFollowUpAdmission } from '@ptah-extension/agent-sdk';
 
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import { ChatSessionService } from './chat-session.service';
+import { ChatSlashCommandRouterService } from './chat-slash-command-router.service';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
 
-const OPEN_FOLDER = '/c/projects/qa3elhamor';
+const TEST_ROOT = mkdtempSync(join(tmpdir(), 'ptah-policy-fixture-'));
+afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
+mkdirSync(join(TEST_ROOT, 'qa3elhamor'), { recursive: true });
+const OPEN_FOLDER = `${TEST_ROOT}/qa3elhamor`;
 const SESSION_ID = 'b5399ba8-e06d-417c-bac4-aba5add0555c' as SessionId;
 const TAB_ID = 'f69cb197-0798-40bc-ac0c-6f7591e0a894';
 const SLASH_PROMPT = '/orchestrate  asset-audit';
 
 interface Harness {
   service: ChatSessionService;
+  metadataStore: {
+    get: jest.Mock;
+    upgradeLegacyPluginConfigAncestorRoots: jest.Mock;
+  };
+  streamEventsToWebview: jest.Mock;
+  startChatSession: jest.Mock;
   resumeSession: jest.Mock;
   sendMessageToSession: jest.Mock;
   endSession: jest.Mock;
@@ -109,12 +124,39 @@ const NO_RECORD: SessionState = { registered: false, streaming: false };
 const LIVE: SessionState = { registered: true, streaming: true };
 const DEAD_RECORD: SessionState = { registered: true, streaming: false };
 
-function makeHarness(opts: SessionState): Harness {
+function makeHarness(
+  opts: SessionState,
+  autopilot = false,
+  session?: {
+    metadata: Record<string, unknown>;
+    folders?: string[];
+    sessionRuntimeRouter?: StreamlessFollowUpAdmission;
+    codexStart?: boolean;
+    readLiveWork?: () => readonly string[] | undefined;
+  },
+): Harness {
   const noop = jest.fn();
-  const logger = createMockLogger();
-  const provider = createMockWorkspaceProvider({ folders: [OPEN_FOLDER] });
+  const logger = createMockLogger() as unknown as Logger;
+  const provider = createMockWorkspaceProvider({
+    folders: session?.folders ?? [OPEN_FOLDER],
+  });
+  const metadataStore = {
+    get: jest.fn().mockResolvedValue(session?.metadata ?? null),
+    withCodexStartLineage: jest.fn((_roots: readonly string[], start: () => Promise<unknown>) => start()),
+    getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
+    saveResumeState: jest.fn().mockResolvedValue(undefined),
+    upgradeLegacyPluginConfigAncestorRoots: jest
+      .fn()
+      .mockResolvedValue({ status: 'valid', roots: [] }),
+  };
+  const streamEventsToWebview = jest.fn();
 
   const resumeSession = jest.fn().mockResolvedValue(
+    (async function* () {
+      /* no events */
+    })(),
+  );
+  const startChatSession = jest.fn().mockResolvedValue(
     (async function* () {
       /* no events */
     })(),
@@ -125,6 +167,7 @@ function makeHarness(opts: SessionState): Harness {
   const interruptCurrentTurn = jest.fn().mockResolvedValue(true);
 
   const sdkAdapter = {
+    startChatSession,
     isSessionActive: jest.fn().mockReturnValue(opts.registered),
     resumeSession,
     sendMessageToSession,
@@ -142,13 +185,22 @@ function makeHarness(opts: SessionState): Harness {
         ? { success: true, sessionId: SESSION_ID }
         : null,
     );
+  const handoffRecord = session?.readLiveWork && {
+    tabId: TAB_ID, realSessionId: SESSION_ID, query: {},
+    abortController: new AbortController(), messageQueue: [],
+    activityHold: { readLiveWork: session.readLiveWork },
+  };
 
   const service = new ChatSessionService(
-    logger as unknown as Logger,
+    logger,
     { broadcastMessage: noop } as never,
     {
       get: noop,
-      getWithDefault: jest.fn().mockReturnValue(false),
+      getWithDefault: jest
+        .fn()
+        .mockImplementation((key: string) =>
+          key === 'autopilot.permissionLevel' ? 'yolo' : autopilot,
+        ),
     } as unknown as ConfigManager,
     sdkAdapter,
     { captureException: jest.fn() } as unknown as SentryService,
@@ -159,17 +211,26 @@ function makeHarness(opts: SessionState): Harness {
         .mockResolvedValue({ registered: true }),
     } as never,
     {
-      readSessionHistory: jest.fn().mockResolvedValue({ events: [] }),
-      readHistoryAsMessages: jest.fn().mockResolvedValue([]),
+      readForResume: jest.fn().mockResolvedValue({
+        events: [],
+        resolvedWorkspacePath: OPEN_FOLDER,
+      }),
+      resolveSessionFolder: jest.fn().mockResolvedValue(OPEN_FOLDER),
     } as never,
     {
+      getRunningBySession: jest.fn().mockReturnValue([]),
+      getBackgroundAgents: jest.fn().mockReturnValue([]),
+      restoreResumableBySession: jest.fn().mockReturnValue(0),
+      hydrateResumeState: jest.fn().mockReturnValue(0),
+      isResumeStateHydrated: jest.fn().mockReturnValue(true),
+      getInterruptedBySession: jest.fn().mockReturnValue([]),
       registerFromHistoryEvents: jest.fn().mockReturnValue(0),
       getResumableBySession: jest.fn().mockReturnValue([]),
     } as unknown as SubagentRegistryService,
-    {
+    session?.codexStart ? new SlashCommandInterceptor(logger) : {
       intercept: jest.fn().mockReturnValue({ action: 'passthrough' }),
     } as never,
-    { getCliSessionsForRestore: jest.fn().mockResolvedValue([]) } as never,
+    metadataStore as never,
     provider as unknown as IWorkspaceProvider,
     {
       type: 'cli',
@@ -188,13 +249,18 @@ function makeHarness(opts: SessionState): Harness {
         .mockResolvedValue({ error: '__NOT_PTAH_CLI__' }),
     } as never,
     {
-      streamEventsToWebview: jest.fn(),
-      isStreaming: jest.fn().mockReturnValue(opts.streaming),
+      streamEventsToWebview,
+      isStreaming: jest.fn(() => opts.streaming),
     } as never,
     {
       injectInterruptedAgentsContext: jest
         .fn()
-        .mockImplementation(async (prompt: string) => ({ prompt })),
+        .mockImplementation(async (prompt: string) => ({
+          prompt,
+          injected: false,
+          commit: async () => undefined,
+          release: () => undefined,
+        })),
     } as never,
     { routeFollowUpSlashCommand } as never,
     createMockModelSettings() as unknown as ModelSettings,
@@ -204,6 +270,9 @@ function makeHarness(opts: SessionState): Harness {
       deleteProviderKey: jest.fn().mockResolvedValue(undefined),
     } as never,
     {
+      resolveStoredModel: jest.fn(
+        (_path: string, model: string) => model || 'default',
+      ),
       resolveProviderProfileForWorkspace: jest
         .fn()
         .mockResolvedValue(undefined),
@@ -214,10 +283,33 @@ function makeHarness(opts: SessionState): Harness {
     // real registry is cheap and keeps the stub honest.
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    { listTrackedAgents: () => [] } as never,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    session?.codexStart ? {
+      prepare: jest.fn().mockResolvedValue({ runtime: 'codex-app-server', seed: { model: 'luna' } }),
+      publishRuntimeNotices: jest.fn().mockResolvedValue(undefined),
+    } as never : undefined,
+    session?.sessionRuntimeRouter,
+    undefined,
+    undefined,
+    createFakeDriverLockCoordinator(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { find: () => handoffRecord } as never,
+    { get: () => ({ phase: 'idle', backgroundTasks: [], sessionCrons: [] }) } as never,
   );
 
   return {
     service,
+    metadataStore,
+    streamEventsToWebview,
+    startChatSession,
     resumeSession,
     sendMessageToSession,
     endSession,
@@ -236,7 +328,105 @@ function params(prompt: string): ChatContinueParams {
   };
 }
 
+describe('chat:continue /session-handoff', () => {
+  it.each([
+    { state: LIVE, work: ['task-a'], detail: 'task-a' },
+    { state: LIVE, work: undefined, detail: 'could not check' },
+    { state: DEAD_RECORD, work: [], detail: 'could not check' },
+  ])('keeps the query when reading $work (streaming: $state.streaming)', async ({ state, work, detail }) => {
+    const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => work });
+    const result = await h.service.continueSession(params(' /session-handoff now'));
+    expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
+    expect(result.error).toContain(detail);
+    expect(result.error).toContain('Nothing was closed.');
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
+  });
+
+  it('routes the command when the live query is quiet', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    expect(await h.service.continueSession(params('/session-handoff'))).toEqual({ success: true, sessionId: SESSION_ID });
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { detachStream: false, lateWork: ['late-task'], detail: 'late-task' },
+    { detachStream: true, lateWork: ['late-task'], detail: 'late-task' },
+    { detachStream: true, lateWork: undefined, detail: 'could not check' },
+  ])('refuses late work status $lateWork (stream detached: $detachStream)', async ({
+    detachStream,
+    lateWork,
+    detail,
+  }) => {
+    const state = { ...LIVE };
+    let work: readonly string[] | undefined = [];
+    const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => work });
+    const logger = createMockLogger() as unknown as Logger;
+    const executeSlashCommand = jest.fn(async (_id: SessionId, _command: string, config: {
+      readQueryReplacementBlocker?: () => string | undefined;
+    }) => {
+      const blocker = config.readQueryReplacementBlocker?.();
+      if (blocker !== undefined) throw new Error(blocker);
+      await h.endSession();
+      return [];
+    });
+    const router = new ChatSlashCommandRouterService(
+      logger,
+      { broadcastMessage: jest.fn() } as never,
+      createMockModelSettings() as unknown as ModelSettings,
+      { executeSlashCommand } as unknown as IAgentAdapter,
+      new SlashCommandInterceptor(logger),
+      {
+        isMcpServerRunning: () => false,
+        resolveEnhancedPromptsContent: async () => {
+          await Promise.resolve();
+          work = lateWork;
+          state.streaming = !detachStream;
+        },
+      } as never,
+      { streamEventsToWebview: h.streamEventsToWebview } as never,
+      {
+        resolveStoredModel: (_path: string, model: string) => model || 'default',
+        resolveProviderProfileForWorkspace: async () => undefined,
+      } as never,
+    );
+    h.routeFollowUpSlashCommand.mockImplementation(router.routeFollowUpSlashCommand.bind(router));
+
+    const result = await h.service.continueSession(params('/session-handoff'));
+
+    expect(executeSlashCommand).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
+    expect(result.error).toContain(detail);
+    expect(result.error).toContain('Nothing was closed.');
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.streamEventsToWebview).not.toHaveBeenCalled();
+  });
+});
+
 describe('chat:continue — inactive session + slash command', () => {
+  it('refuses an unavailable stored ancestor before any slash query', async () => {
+    const ancestor = join(TEST_ROOT, 'unavailable-ancestor');
+    mkdirSync(ancestor, { recursive: true });
+    const h = makeHarness(NO_RECORD, false, {
+      metadata: {
+        workspaceId: OPEN_FOLDER,
+        workingDirectory: OPEN_FOLDER,
+        pluginConfigAncestorRoots: [ancestor],
+      },
+    });
+
+    const result = await h.service.continueSession(params(SLASH_PROMPT));
+
+    expect(result).toMatchObject({
+      success: false,
+      sessionId: SESSION_ID,
+      errorCode: 'SESSION_FOLDER_UNAVAILABLE',
+    });
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
+  });
   it('routes straight to the slash-command query: no resume, exactly one launch', async () => {
     const h = makeHarness(NO_RECORD);
 
@@ -254,6 +444,24 @@ describe('chat:continue — inactive session + slash command', () => {
       TAB_ID,
       OPEN_FOLDER,
       expect.objectContaining({ prompt: SLASH_PROMPT }),
+    );
+  });
+
+  it('forwards ptahUiFence to the slash-command path before any resume decision', async () => {
+    const h = makeHarness(NO_RECORD);
+
+    await h.service.continueSession({
+      ...params(SLASH_PROMPT),
+      ptahUiFence: false,
+    });
+
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledWith(
+      SLASH_PROMPT,
+      SESSION_ID,
+      TAB_ID,
+      OPEN_FOLDER,
+      expect.objectContaining({ ptahUiFence: false }),
     );
   });
 
@@ -288,6 +496,39 @@ describe('chat:continue — inactive session + slash command', () => {
 });
 
 describe('chat:continue — inactive session + plain text (unchanged)', () => {
+  it.each(['throw', 'malformed'] as const)(
+    'keeps the running resume successful when legacy upgrade reports %s',
+    async (failure) => {
+      const h = makeHarness(NO_RECORD, false, {
+        metadata: { workspaceId: TEST_ROOT, workingDirectory: OPEN_FOLDER },
+        folders: [TEST_ROOT],
+      });
+      if (failure === 'throw') {
+        h.metadataStore.upgradeLegacyPluginConfigAncestorRoots.mockRejectedValue(
+          new Error('storage unavailable'),
+        );
+      } else {
+        h.metadataStore.upgradeLegacyPluginConfigAncestorRoots.mockResolvedValue(
+          {
+            status: 'malformed',
+          },
+        );
+      }
+
+      const result = await h.service.continueSession(params('continue'));
+
+      expect(result).toEqual({
+        success: true,
+        sessionId: SESSION_ID,
+        enqueued: true,
+      });
+      expect(h.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.streamEventsToWebview).toHaveBeenCalledTimes(1);
+      expect(
+        h.metadataStore.upgradeLegacyPluginConfigAncestorRoots,
+      ).toHaveBeenCalledWith(SESSION_ID, [TEST_ROOT]);
+    },
+  );
   it('resumes exactly as before and sends the message', async () => {
     const h = makeHarness(NO_RECORD);
 
@@ -295,7 +536,11 @@ describe('chat:continue — inactive session + plain text (unchanged)', () => {
       params('check the current project'),
     );
 
-    expect(result).toEqual({ success: true, sessionId: SESSION_ID });
+    expect(result).toEqual({
+      success: true,
+      sessionId: SESSION_ID,
+      enqueued: true,
+    });
     expect(h.resumeSession).toHaveBeenCalledTimes(1);
     expect(h.resumeSession).toHaveBeenCalledWith(
       SESSION_ID,
@@ -376,6 +621,63 @@ describe('chat:continue — active session (unchanged)', () => {
  * down a second time, concurrently.
  */
 describe('chat:continue — dead record (registered, not streaming)', () => {
+  it('preserves a stream attached while slash cleanup awaits metadata', async () => {
+    const state = { ...DEAD_RECORD };
+    const acceptsFollowUpWithoutStream = jest.fn(() => false);
+    const h = makeHarness(state, false, {
+      metadata: {},
+      sessionRuntimeRouter: { acceptsFollowUpWithoutStream },
+    });
+    h.metadataStore.get.mockImplementation(async () => {
+      if (acceptsFollowUpWithoutStream.mock.calls.length > 0) {
+        await Promise.resolve();
+        state.streaming = true;
+      }
+      return null;
+    });
+
+    await expect(h.service.continueSession(params(SLASH_PROMPT))).resolves.toEqual({
+      success: true,
+      sessionId: SESSION_ID,
+    });
+    expect(state.streaming).toBe(true);
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a streamless Codex thread live when routing a slash command', async () => {
+    const h = makeHarness(DEAD_RECORD, false, {
+      metadata: { codexExecution: { runtime: 'codex-app-server' } },
+    });
+
+    await expect(h.service.continueSession(params('/compact'))).resolves.toEqual({
+      success: true,
+      sessionId: SESSION_ID,
+    });
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('routes /compact without tearing down a busy native thread that refuses streamless admission', async () => {
+    const acceptsFollowUpWithoutStream = jest.fn(() => false);
+    const h = makeHarness(DEAD_RECORD, false, {
+      metadata: { codexExecution: { runtime: 'codex-app-server' } },
+      sessionRuntimeRouter: { acceptsFollowUpWithoutStream },
+    });
+    const refusal = { success: false, sessionId: SESSION_ID, errorCode: 'CODEX_BUSY' };
+    h.routeFollowUpSlashCommand.mockImplementation(async () => {
+      expect(h.interruptSession).not.toHaveBeenCalled();
+      return refusal;
+    });
+
+    await expect(h.service.continueSession(params('/compact'))).resolves.toEqual(refusal);
+    expect(acceptsFollowUpWithoutStream).toHaveBeenCalledWith(SESSION_ID);
+    expect(h.routeFollowUpSlashCommand).toHaveBeenCalledTimes(1);
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.resumeSession).not.toHaveBeenCalled();
+  });
+
   it('slash command: ends the corpse via the AWAITED teardown, then routes — no resume', async () => {
     const h = makeHarness(DEAD_RECORD);
 
@@ -383,7 +685,7 @@ describe('chat:continue — dead record (registered, not streaming)', () => {
 
     expect(result).toEqual({ success: true, sessionId: SESSION_ID });
     expect(h.interruptSession).toHaveBeenCalledTimes(1);
-    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID);
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
     // The void, fire-and-forget teardown must NOT be the one used here.
     expect(h.endSession).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
@@ -421,7 +723,7 @@ describe('chat:continue — dead record (registered, not streaming)', () => {
 
     await h.service.continueSession(params('keep going'));
 
-    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID);
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
     // The void, fire-and-forget teardown is not used on either corpse path.
     expect(h.endSession).not.toHaveBeenCalled();
     expect(h.resumeSession).toHaveBeenCalledTimes(1);
@@ -459,4 +761,135 @@ describe('chat:continue — dead record (registered, not streaming)', () => {
 
     expect(teardownFinishedFirst).toBe(true);
   });
+});
+
+it('reports failed interruption as not delivered rather than sending to retired session', async () => {
+  const { service, interruptCurrentTurn, sendMessageToSession } = makeHarness(
+    LIVE,
+    true,
+  );
+  interruptCurrentTurn.mockResolvedValue(false);
+  const result = await service.continueSession({
+    sessionId: SESSION_ID,
+    tabId: TAB_ID,
+    prompt: 'stop',
+    workspacePath: OPEN_FOLDER,
+  } as ChatContinueParams);
+  expect(interruptCurrentTurn).toHaveBeenCalledTimes(1);
+  expect(sendMessageToSession).not.toHaveBeenCalled();
+  expect(result).toEqual({
+    success: false,
+    error: expect.stringContaining('Your follow-up was not sent'),
+  });
+});
+
+it('forwards a first-message skill through chat:start to the SDK adapter', async () => {
+  const h = makeHarness(NO_RECORD, false, { metadata: {}, codexStart: true });
+  const prompt = '/orchestration plan this task';
+  await expect(h.service.startSession({ tabId: TAB_ID, prompt, workspacePath: OPEN_FOLDER }))
+    .resolves.toMatchObject({ success: true });
+  expect(h.startChatSession).toHaveBeenCalledWith(expect.objectContaining({ prompt, runtime: 'codex-app-server' }));
+});
+
+it('returns the typed Codex refusal for an unsupported first-message command', async () => {
+  const h = makeHarness(NO_RECORD, false, { metadata: {}, codexStart: true });
+  h.startChatSession.mockRejectedValueOnce(new CodexChatAdapterError('unsupported-command', 'open', { command: 'review' }));
+  await expect(h.service.startSession({ tabId: TAB_ID, prompt: '/review', workspacePath: OPEN_FOLDER }))
+    .resolves.toEqual({
+      success: false,
+      errorCode: 'CODEX_UNSUPPORTED_OPTION',
+      error: 'Codex app-server does not support /review in Ptah chat.',
+    });
+});
+
+describe('Apps MCP tool profile threading', () => {
+  it.each(['apps', undefined] as const)(
+    'forwards %s to a new SDK session without adding absent keys',
+    async (mcpToolProfile) => {
+      const h = makeHarness(NO_RECORD);
+      const result = await h.service.startSession({
+        tabId: TAB_ID,
+        prompt: 'Build an app',
+        workspacePath: OPEN_FOLDER,
+        ...(mcpToolProfile ? { mcpToolProfile } : {}),
+      });
+      expect(result.success).toBe(true);
+      expect(h.startChatSession).toHaveBeenCalledTimes(1);
+      const [config] = h.startChatSession.mock.calls[0];
+      if (mcpToolProfile) expect(config.mcpToolProfile).toBe('apps');
+      else expect(config).not.toHaveProperty('mcpToolProfile');
+    },
+  );
+
+  it.each(['apps', undefined] as const)(
+    'forwards %s on inactive-session resume',
+    async (mcpToolProfile) => {
+      const h = makeHarness(NO_RECORD);
+      const result = await h.service.continueSession({
+        ...params('Add a chart'),
+        ...(mcpToolProfile ? { mcpToolProfile } : {}),
+      });
+      expect(result.success).toBe(true);
+      expect(h.resumeSession).toHaveBeenCalledTimes(1);
+      const [, config] = h.resumeSession.mock.calls[0];
+      if (mcpToolProfile) expect(config.mcpToolProfile).toBe('apps');
+      else expect(config).not.toHaveProperty('mcpToolProfile');
+    },
+  );
+
+  it.each(['apps', undefined] as const)(
+    'forwards %s inside the slash query sessionConfig',
+    async (mcpToolProfile) => {
+      const executeSlashCommand = jest.fn().mockResolvedValue(
+        (async function* () {
+          /* no events */
+        })(),
+      );
+      const router = new ChatSlashCommandRouterService(
+        createMockLogger() as unknown as Logger,
+        { broadcastMessage: jest.fn() } as never,
+        createMockModelSettings() as unknown as ModelSettings,
+        { executeSlashCommand } as unknown as IAgentAdapter,
+        {
+          intercept: jest
+            .fn()
+            .mockReturnValue({ action: 'new-query', rawCommand: SLASH_PROMPT }),
+        } as never,
+        {
+          isMcpServerRunning: jest.fn().mockReturnValue(true),
+          resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(undefined),
+        } as never,
+        { streamEventsToWebview: jest.fn() } as never,
+        {
+          resolveStoredModel: jest.fn(
+            (_path: string, model: string) => model || 'default',
+          ),
+          resolveProviderProfileForWorkspace: jest
+            .fn()
+            .mockResolvedValue(undefined),
+        } as never,
+      );
+      const h = makeHarness(NO_RECORD, false, {
+        metadata: { workspaceId: TEST_ROOT, workingDirectory: OPEN_FOLDER },
+        folders: [TEST_ROOT],
+      });
+      h.routeFollowUpSlashCommand.mockImplementation(
+        router.routeFollowUpSlashCommand.bind(router),
+      );
+      const result = await h.service.continueSession({
+        ...params(SLASH_PROMPT),
+        ...(mcpToolProfile ? { mcpToolProfile } : {}),
+      });
+      expect(result.success).toBe(true);
+      expect(h.resumeSession).not.toHaveBeenCalled();
+      expect(executeSlashCommand).toHaveBeenCalledTimes(1);
+      const [, , { sessionConfig }] = executeSlashCommand.mock.calls[0];
+      expect(sessionConfig.pluginConfigAncestorRoots).toEqual([TEST_ROOT]);
+      expect(
+        h.metadataStore.upgradeLegacyPluginConfigAncestorRoots,
+      ).toHaveBeenCalledWith(SESSION_ID, [TEST_ROOT]);
+      if (mcpToolProfile) expect(sessionConfig.mcpToolProfile).toBe('apps');
+      else expect(sessionConfig).not.toHaveProperty('mcpToolProfile');
+    },
+  );
 });

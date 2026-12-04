@@ -16,6 +16,11 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { McpToolProfile, ExternalOwnerKey } from '@ptah-extension/shared';
+import type {
+  McpCallerBinding,
+  McpCallerCapability,
+} from '@ptah-extension/platform-core';
 
 /** Data carried for the lifetime of a single MCP tool call. */
 export interface McpRequestContext {
@@ -29,9 +34,39 @@ export interface McpRequestContext {
    * be anonymous by construction.
    */
   readonly callerWorkspaceRoot?: string;
+  /**
+   * Spawned-agent id from the `/agent/{id}` URL segment (decoded to
+   * `request._callerAgentId` by the HTTP handler, then normalised by
+   * `resolveMcpCaller`: an empty or whitespace-only id is absent). The only
+   * identity a spawned CLI agent has; `ptah_agent_report` attributes a report
+   * to it and to nothing else.
+   */
+  readonly callerAgentId?: string;
+  /** Effective tool profile resolved from the transport-owned URL field. */
+  readonly callerToolProfile?: McpToolProfile;
+  /**
+   * Credential binding the HTTP gate accepted. Absent for in-process and
+   * stdio calls, which stay privileged. Later checks read this value.
+   */
+  readonly callerBinding?: McpCallerBinding;
+  /** Privilege copied from the binding. Absent means privileged. */
+  readonly callerCapability?: McpCallerCapability;
+  /** Authenticated HTTP connection owner, stamped by the transport. */
+  readonly externalOwner?: ExternalOwnerKey;
+  /**
+   * Aborted when the caller stops waiting for this call (the HTTP connection
+   * closed before the reply). Copied from the transport-owned
+   * `request._abortSignal`; long-running tools stop on it.
+   */
+  readonly signal?: AbortSignal;
 }
 
 const storage = new AsyncLocalStorage<McpRequestContext>();
+
+/** Coding is the default both inside an unprofiled call and outside MCP. */
+export function getCallerToolProfile(): McpToolProfile {
+  return storage.getStore()?.callerToolProfile ?? 'coding';
+}
 
 /**
  * Run `fn` with `context` bound as the current MCP request context. The context
@@ -61,6 +96,39 @@ export function getCallerSessionId(): string | undefined {
  */
 export function getCallerWorkspaceRoot(): string | undefined {
   return storage.getStore()?.callerWorkspaceRoot;
+}
+
+/**
+ * The spawned-agent id of the in-flight MCP tool call, or `undefined` when the
+ * URL named no agent or when not running inside `runWithMcpRequestContext`.
+ */
+export function getCallerAgentId(): string | undefined {
+  return storage.getStore()?.callerAgentId;
+}
+
+/** Credential binding of the in-flight call, if the HTTP gate stamped one. */
+export function getCallerBinding(): McpCallerBinding | undefined {
+  return storage.getStore()?.callerBinding;
+}
+
+export function getAuthenticatedExternalOwner(): ExternalOwnerKey | undefined {
+  return storage.getStore()?.externalOwner;
+}
+
+/**
+ * Privilege of the in-flight call. Absent (in-process, stdio, or outside a
+ * tool call) is privileged.
+ */
+export function getCallerCapability(): McpCallerCapability {
+  return storage.getStore()?.callerCapability ?? 'privileged';
+}
+
+/**
+ * The abort signal of the in-flight MCP tool call, or `undefined` when the
+ * transport supplied none or when not running inside `runWithMcpRequestContext`.
+ */
+export function getRequestAbortSignal(): AbortSignal | undefined {
+  return storage.getStore()?.signal;
 }
 
 /**

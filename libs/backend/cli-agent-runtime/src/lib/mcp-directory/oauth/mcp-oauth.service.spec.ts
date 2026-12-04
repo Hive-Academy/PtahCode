@@ -6,6 +6,12 @@ import { McpOAuthService, deriveMcpOAuthServerKey } from './mcp-oauth.service';
 import { createMcpOAuthTokenStore } from './mcp-oauth-token-store';
 import { McpOAuthInstalledManifestStore } from './mcp-oauth-installed-manifest';
 import type { FetchLike } from './mcp-oauth-metadata';
+import {
+  HIGGSFIELD_AUTHORIZE,
+  HIGGSFIELD_MCP_URL,
+  HIGGSFIELD_RESOURCE_SCOPE,
+  higgsfieldFetch,
+} from './__fixtures__/higgsfield-oauth.fixture';
 
 function jsonResp(body: unknown) {
   return {
@@ -99,8 +105,10 @@ function makeFakeCallbackListener(opts?: {
 function makeService(overrides?: {
   manifestPath?: string;
   now?: () => number;
+  fetchImpl?: FetchLike;
+  secrets?: ReturnType<typeof makeSecrets>;
 }) {
-  const secrets = makeSecrets();
+  const secrets = overrides?.secrets ?? makeSecrets();
   const tokenStore = createMcpOAuthTokenStore(secrets);
   const manifestPath =
     overrides?.manifestPath ??
@@ -121,11 +129,11 @@ function makeService(overrides?: {
     openExternal,
     tokenStore,
     manifest,
-    fetchImpl,
+    fetchImpl: overrides?.fetchImpl ?? fetchImpl,
     now: overrides?.now ?? (() => 1_000_000),
     callbackTimeoutMs: 5000,
   });
-  return { service, tokenStore, manifest, manifestPath, capture };
+  return { service, tokenStore, manifest, manifestPath, capture, secrets };
 }
 
 describe('McpOAuthService', () => {
@@ -201,6 +209,224 @@ describe('McpOAuthService', () => {
     t = 1_000_000 + 3600 * 1000 + 1;
     const fresh = await service.getFreshAccessToken(serverKey);
     expect(fresh).toBe('AT2');
+  });
+
+  it('concurrent session starts share one refresh per server', async () => {
+    let t = 1_000_000;
+    let refreshRequests = 0;
+    const countingFetch: FetchLike = async (url, init) => {
+      const body = new URLSearchParams(init?.body ?? '');
+      if (body.get('grant_type') === 'refresh_token') refreshRequests++;
+      return fetchImpl(url, init);
+    };
+    const { service, manifestPath } = makeService({
+      now: () => t,
+      fetchImpl: countingFetch,
+    });
+    cleanup.push(manifestPath);
+    const { serverKey } = await service.connect({
+      serverUrl: 'https://mcp.example.com/mcp',
+    });
+
+    t = 1_000_000 + 3600 * 1000 + 1;
+    const tokens = await Promise.all([
+      service.getFreshAccessToken(serverKey),
+      service.getFreshAccessToken(serverKey),
+      service.getFreshAccessToken(serverKey),
+    ]);
+
+    expect(tokens).toEqual(['AT2', 'AT2', 'AT2']);
+    expect(refreshRequests).toBe(1);
+  });
+
+  it('two service instances over the same slots share one refresh', async () => {
+    let t = 1_000_000;
+    let refreshRequests = 0;
+    const countingFetch: FetchLike = async (url, init) => {
+      const body = new URLSearchParams(init?.body ?? '');
+      if (body.get('grant_type') === 'refresh_token') refreshRequests++;
+      return fetchImpl(url, init);
+    };
+    const first = makeService({ now: () => t, fetchImpl: countingFetch });
+    cleanup.push(first.manifestPath);
+    const second = makeService({
+      now: () => t,
+      fetchImpl: countingFetch,
+      secrets: first.secrets,
+      manifestPath: first.manifestPath,
+    });
+    const { serverKey } = await first.service.connect({
+      serverUrl: 'https://mcp.example.com/mcp',
+    });
+
+    t = 1_000_000 + 3600 * 1000 + 1;
+    const tokens = await Promise.all([
+      first.service.getFreshAccessToken(serverKey),
+      second.service.getFreshAccessToken(serverKey),
+    ]);
+
+    expect(tokens).toEqual(['AT2', 'AT2']);
+    expect(refreshRequests).toBe(1);
+  });
+
+  describe('a refresh rejected because another window rotated first', () => {
+    async function setup(opts: { disconnectFirst?: boolean }) {
+      let t = 1_000_000;
+      let serverKey = '';
+      const other: { h?: ReturnType<typeof makeService> } = {};
+      const rotatedElsewhere: FetchLike = async (url, init) => {
+        const body = new URLSearchParams(init?.body ?? '');
+        const h = other.h;
+        if (body.get('grant_type') !== 'refresh_token' || !h) {
+          return fetchImpl(url, init);
+        }
+        const stored = await h.tokenStore.getToken(serverKey);
+        if (!stored) throw new Error('connect() stored no token');
+        await h.tokenStore.setToken(serverKey, {
+          ...stored,
+          accessToken: 'AT-OTHER',
+          refreshToken: 'RT-OTHER',
+          expiresAt: t + 3600 * 1000,
+        });
+        if (opts.disconnectFirst) h.manifest.remove(serverKey);
+        return { ...notFound(), status: 400 };
+      };
+      const h = makeService({ now: () => t, fetchImpl: rotatedElsewhere });
+      cleanup.push(h.manifestPath);
+      ({ serverKey } = await h.service.connect({
+        serverUrl: 'https://mcp.example.com/mcp',
+      }));
+      other.h = h;
+      t = 1_000_000 + 3600 * 1000 + 1;
+      return { service: h.service, serverKey };
+    }
+
+    it('returns the token the other window stored', async () => {
+      const { service, serverKey } = await setup({});
+
+      expect(await service.getFreshAccessToken(serverKey)).toBe('AT-OTHER');
+    });
+
+    it('returns nothing once the server was disconnected', async () => {
+      const { service, serverKey } = await setup({ disconnectFirst: true });
+
+      expect(await service.getFreshAccessToken(serverKey)).toBeNull();
+    });
+  });
+
+  it('hands out no token while a disconnect is still deleting it', async () => {
+    const h = makeService();
+    cleanup.push(h.manifestPath);
+    const { serverKey } = await h.service.connect({
+      serverUrl: 'https://mcp.example.com/mcp',
+    });
+    const realDelete = h.tokenStore.deleteToken.bind(h.tokenStore);
+    let releaseDelete: () => void = () => undefined;
+    h.tokenStore.deleteToken = async (key) => {
+      await new Promise<void>((resolve) => {
+        releaseDelete = resolve;
+      });
+      return realDelete(key);
+    };
+
+    const disconnecting = h.service.disconnect(serverKey);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(await h.tokenStore.getToken(serverKey)).not.toBeNull();
+    expect(await h.service.getFreshAccessToken(serverKey)).toBeNull();
+    releaseDelete();
+    await disconnecting;
+  });
+
+  describe('connection changes while a refresh is in flight', () => {
+    async function startDeferredRefresh() {
+      let t = 1_000_000;
+      let releaseRefresh: () => void = () => undefined;
+      const deferredFetch: FetchLike = async (url, init) => {
+        const body = new URLSearchParams(init?.body ?? '');
+        if (body.get('grant_type') === 'refresh_token') {
+          await new Promise<void>((resolve) => {
+            releaseRefresh = resolve;
+          });
+        }
+        return fetchImpl(url, init);
+      };
+      const h = makeService({ now: () => t, fetchImpl: deferredFetch });
+      cleanup.push(h.manifestPath);
+      const { serverKey } = await h.service.connect({
+        serverUrl: 'https://mcp.example.com/mcp',
+      });
+      t = 1_000_000 + 3600 * 1000 + 1;
+      const refreshing = h.service.getFreshAccessToken(serverKey);
+      // Let the refresh reach the token endpoint before the connection changes.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return { ...h, serverKey, refreshing, release: () => releaseRefresh() };
+    }
+
+    it('does not restore a token after a disconnect', async () => {
+      const r = await startDeferredRefresh();
+
+      await r.service.disconnect(r.serverKey);
+      r.release();
+
+      expect(await r.refreshing).toBeNull();
+      expect(await r.tokenStore.getToken(r.serverKey)).toBeNull();
+      expect(await r.service.status(r.serverKey)).toBe('disconnected');
+    });
+
+    it('orders a disconnect after a refresh commit that is already writing', async () => {
+      let t = 1_000_000;
+      const h = makeService({ now: () => t });
+      cleanup.push(h.manifestPath);
+      const { serverKey } = await h.service.connect({
+        serverUrl: 'https://mcp.example.com/mcp',
+      });
+
+      // Block the refresh inside its token-store write.
+      const realSet = h.tokenStore.setToken.bind(h.tokenStore);
+      let writing = false;
+      let releaseWrite: () => void = () => undefined;
+      h.tokenStore.setToken = async (key, token) => {
+        writing = true;
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        return realSet(key, token);
+      };
+
+      t = 1_000_000 + 3600 * 1000 + 1;
+      const refreshing = h.service.getFreshAccessToken(serverKey);
+      while (!writing) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      const disconnecting = h.service.disconnect(serverKey);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      releaseWrite();
+      await Promise.all([refreshing, disconnecting]);
+
+      // The disconnect ran after the commit, so it wins.
+      expect(await h.tokenStore.getToken(serverKey)).toBeNull();
+      expect(await h.service.status(serverKey)).toBe('disconnected');
+    });
+
+    it('does not overwrite the token of a newer connection', async () => {
+      const r = await startDeferredRefresh();
+      const stored = await r.tokenStore.getToken(r.serverKey);
+      if (!stored) throw new Error('connect() stored no token');
+      const reconnected = {
+        ...stored,
+        accessToken: 'AT-NEW',
+        refreshToken: 'RT-NEW',
+      };
+      await r.tokenStore.setToken(r.serverKey, reconnected);
+
+      r.release();
+
+      expect(await r.refreshing).toBe('AT-NEW');
+      expect((await r.tokenStore.getToken(r.serverKey))?.accessToken).toBe(
+        'AT-NEW',
+      );
+    });
   });
 
   /**
@@ -419,10 +645,234 @@ describe('McpOAuthService', () => {
   });
 });
 
+describe('McpOAuthService time bounds', () => {
+  const cleanup: string[] = [];
+  afterEach(() => {
+    for (const p of cleanup.splice(0)) fs.rmSync(p, { force: true });
+  });
+
+  /** A request that settles only when its signal aborts. */
+  const hang = (init?: { signal?: AbortSignal }) =>
+    new Promise<never>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason),
+        { once: true },
+      );
+    });
+
+  function makeTimedService(
+    transport: FetchLike,
+    bounds: {
+      requestTimeoutMs?: number;
+      discoveryDeadlineMs?: number;
+      probeDeadlineMs?: number;
+    },
+  ) {
+    const manifestPath = path.join(
+      os.tmpdir(),
+      `mcp-oauth-timeout-${process.pid}-${Math.random().toString(36).slice(2)}.json`,
+    );
+    cleanup.push(manifestPath);
+    const warn = jest.fn();
+    const service = new McpOAuthService({
+      callbackListener: makeFakeCallbackListener(),
+      openExternal: async () => true,
+      tokenStore: createMcpOAuthTokenStore(makeSecrets()),
+      manifest: new McpOAuthInstalledManifestStore(manifestPath),
+      fetchImpl: transport,
+      logger: { debug: jest.fn(), warn },
+      now: () => 1_000_000,
+      callbackTimeoutMs: 5000,
+      ...bounds,
+    });
+    return { service, warn };
+  }
+
+  it('probeDiscovery() gives up at the probe deadline with a readable error and a warn log', async () => {
+    const seen: string[] = [];
+    const { service, warn } = makeTimedService(
+      async (url, init) => {
+        seen.push(url);
+        return hang(init);
+      },
+      { requestTimeoutMs: 10_000, probeDeadlineMs: 40 },
+    );
+
+    await expect(
+      service.probeDiscovery('https://mcp.example.com/mcp'),
+    ).rejects.toThrow('The authorization server did not respond in time.');
+    // The deadline cut off the first candidate; no further one was tried.
+    expect(seen).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith('MCP OAuth: request timed out', {
+      serverUrl: 'https://mcp.example.com/mcp',
+      step: 'probe-discovery',
+      url: 'https://mcp.example.com/mcp',
+    });
+  });
+
+  it('connect() aborts a hanging registration after the per-request timeout', async () => {
+    const { service, warn } = makeTimedService(
+      async (url, init) =>
+        url === 'https://auth.example.com/register'
+          ? hang(init)
+          : fetchImpl(url, init),
+      { requestTimeoutMs: 30, discoveryDeadlineMs: 10_000 },
+    );
+
+    await expect(
+      service.connect({ serverUrl: 'https://mcp.example.com/mcp' }),
+    ).rejects.toMatchObject({
+      name: 'OAuthTimeoutError',
+      message: 'The authorization server did not respond in time.',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'MCP OAuth: request timed out',
+      expect.objectContaining({
+        serverUrl: 'https://mcp.example.com/mcp',
+        step: 'registration',
+      }),
+    );
+  });
+
+  it('connect() passes a live bounded signal on every request and completes normally', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const { service, warn } = makeTimedService(async (url, init) => {
+      signals.push(init?.signal);
+      return fetchImpl(url, init);
+    }, {});
+
+    await expect(
+      service.connect({ serverUrl: 'https://mcp.example.com/mcp' }),
+    ).resolves.toEqual({
+      serverKey: deriveMcpOAuthServerKey('https://mcp.example.com/mcp'),
+    });
+    // Protected-resource doc, 401 challenge, AS metadata, registration, token
+    // exchange.
+    expect(signals).toHaveLength(5);
+    for (const signal of signals) {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(false);
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
 describe('deriveMcpOAuthServerKey', () => {
   it('produces a stable, config-safe key', () => {
     expect(deriveMcpOAuthServerKey('https://mcp.notion.com/mcp')).toBe(
       'oauth-mcp.notion.com-mcp',
     );
+  });
+});
+
+describe('McpOAuthService scope selection (TASK_2026_HIGGSFIELD)', () => {
+  const cleanup: string[] = [];
+  afterEach(() => {
+    for (const p of cleanup.splice(0)) fs.rmSync(p, { force: true });
+  });
+
+  async function connectAndCapture(
+    serverUrl: string,
+    fetchOverride: FetchLike,
+    scope?: string,
+  ) {
+    const harness = makeService({ fetchImpl: fetchOverride });
+    cleanup.push(harness.manifestPath);
+    const { serverKey } = await harness.service.connect({ serverUrl, scope });
+    const authorizeUrl = new URL(harness.capture.authorizeUrl ?? '');
+    const token = await harness.tokenStore.getToken(serverKey);
+    return { authorizeUrl, token };
+  }
+
+  it('asks Clerk for the resource scope, never its scopes_supported (Higgsfield)', async () => {
+    const { authorizeUrl, token } = await connectAndCapture(
+      HIGGSFIELD_MCP_URL,
+      higgsfieldFetch(),
+    );
+    expect(`${authorizeUrl.origin}${authorizeUrl.pathname}`).toBe(
+      HIGGSFIELD_AUTHORIZE,
+    );
+    expect(authorizeUrl.searchParams.get('scope')).toBe(
+      HIGGSFIELD_RESOURCE_SCOPE,
+    );
+    expect(authorizeUrl.searchParams.get('client_id')).toBe('clerk-client-1');
+    expect(authorizeUrl.searchParams.get('resource')).toBe(HIGGSFIELD_MCP_URL);
+    expect(authorizeUrl.toString()).not.toContain('private_metadata');
+    expect(token?.accessToken).toBe('HF-AT');
+    expect(token?.scope).toBe(HIGGSFIELD_RESOURCE_SCOPE);
+  });
+
+  it('uses the 401 challenge scope when the challenge led discovery', async () => {
+    const { authorizeUrl } = await connectAndCapture(
+      HIGGSFIELD_MCP_URL,
+      higgsfieldFetch([], { prmOnlyViaChallenge: true }),
+    );
+    expect(authorizeUrl.searchParams.get('scope')).toBe(
+      HIGGSFIELD_RESOURCE_SCOPE,
+    );
+  });
+
+  it('requests the narrower challenge scope over broad PRM scopes', async () => {
+    const narrow: FetchLike = async (url, init) => {
+      if (url.includes('.well-known/oauth-protected-resource')) {
+        return jsonResp({
+          authorization_servers: ['https://auth.example.com'],
+          scopes_supported: ['files:read', 'files:write', 'admin'],
+        });
+      }
+      if (url === 'https://mcp.example.com/mcp') {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({}),
+          text: async () => '',
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'www-authenticate'
+                ? 'Bearer scope="files:read"'
+                : null,
+          },
+        };
+      }
+      return fetchImpl(url, init);
+    };
+    const { authorizeUrl, token } = await connectAndCapture(
+      'https://mcp.example.com/mcp',
+      narrow,
+    );
+    expect(authorizeUrl.searchParams.get('scope')).toBe('files:read');
+    expect(token?.scope).toBe('files:read');
+  });
+
+  it('lets an explicit scope win', async () => {
+    const { authorizeUrl, token } = await connectAndCapture(
+      HIGGSFIELD_MCP_URL,
+      higgsfieldFetch(),
+      'openid',
+    );
+    expect(authorizeUrl.searchParams.get('scope')).toBe('openid');
+    expect(token?.scope).toBe('openid');
+  });
+
+  it('omits scope when neither the challenge nor the resource names one', async () => {
+    // The AS publishes scopes_supported; it must still not be requested.
+    const withAsScopes: FetchLike = async (url, init) => {
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        return jsonResp({
+          authorization_endpoint: 'https://auth.example.com/authorize',
+          token_endpoint: 'https://auth.example.com/token',
+          registration_endpoint: 'https://auth.example.com/register',
+          scopes_supported: ['admin', 'everything'],
+        });
+      }
+      return fetchImpl(url, init);
+    };
+    const { authorizeUrl, token } = await connectAndCapture(
+      'https://mcp.example.com/mcp',
+      withAsScopes,
+    );
+    expect(authorizeUrl.searchParams.has('scope')).toBe(false);
+    expect(token?.scope).toBeUndefined();
   });
 });

@@ -7,7 +7,7 @@
  *      Also stops the OpenRouter proxy if it was left running.
  *   2. OpenRouter / Sakana: start the DI-singleton translation proxy, point
  *      the SDK at its URL, and leave ANTHROPIC_API_KEY unset.
- *   3. Other Anthropic-compatible providers (Moonshot, Z.AI): read the
+ *   3. Other Anthropic-compatible providers (Z.AI, Requesty): read the
  *      per-provider key, set base URL + provider-specific auth env var.
  *   4. User-defined entries, OpenAI lane (requiresProxy: true): build a
  *      CustomOpenAiTranslationProxy for that id at runtime, cache it, and
@@ -42,6 +42,8 @@ import type {
 } from '@ptah-extension/shared';
 import {
   setCustomProviderEntries,
+  getAnthropicProvider,
+  getProviderAuthEnvVar,
   clearCustomProviderEntries,
 } from '@ptah-extension/shared';
 import {
@@ -62,6 +64,7 @@ import type { ITranslationProxy } from '../../translation';
 import type { ProviderModelsService } from '../../provider-models.service';
 import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../../providers/openrouter';
 import { SAKANA_PROXY_TOKEN_PLACEHOLDER } from '../../providers/sakana';
+import { OPENCODE_PROXY_TOKEN_PLACEHOLDER } from '../../providers/opencode';
 import { CUSTOM_PROXY_TOKEN_PLACEHOLDER } from '../../providers/custom';
 
 // ---------------------------------------------------------------------------
@@ -194,6 +197,8 @@ interface Harness {
   providerModels: jest.Mocked<ProviderModelsSurface>;
   openRouterProxy: jest.Mocked<ITranslationProxy>;
   sakanaProxy: jest.Mocked<ITranslationProxy>;
+  zenProxy: jest.Mocked<ITranslationProxy>;
+  goProxy: jest.Mocked<ITranslationProxy>;
   authEnv: AuthEnv;
 }
 
@@ -213,6 +218,8 @@ function makeStrategy(
   const providerModels = createMockProviderModels();
   const openRouterProxy = createMockProxy();
   const sakanaProxy = createMockProxy();
+  const zenProxy = createMockProxy();
+  const goProxy = createMockProxy();
   const sentry = createMockSentryService();
   const authEnv: AuthEnv = {};
 
@@ -222,8 +229,28 @@ function makeStrategy(
     authSecrets as unknown as IAuthSecretsService,
     providerModels as unknown as ProviderModelsService,
     authEnv,
-    openRouterProxy,
-    sakanaProxy,
+    [
+      {
+        providerId: 'openrouter',
+        proxy: openRouterProxy,
+        placeholder: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+      },
+      {
+        providerId: 'sakana',
+        proxy: sakanaProxy,
+        placeholder: SAKANA_PROXY_TOKEN_PLACEHOLDER,
+      },
+      {
+        providerId: 'opencode-zen',
+        proxy: zenProxy,
+        placeholder: OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+      },
+      {
+        providerId: 'opencode-go',
+        proxy: goProxy,
+        placeholder: OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+      },
+    ],
     sentry as unknown as SentryService,
   );
 
@@ -235,11 +262,138 @@ function makeStrategy(
     providerModels,
     openRouterProxy,
     sakanaProxy,
+    zenProxy,
+    goProxy,
     authEnv,
   };
 }
 
 describe('ApiKeyStrategy', () => {
+  describe('existing provider regression pins', () => {
+    it.each(['openrouter', 'sakana'] as const)(
+      '%s retains its singleton proxy and placeholder',
+      async (providerId) => {
+        const h = makeStrategy({
+          providerKeys: { [providerId]: 'stored-key' },
+        });
+        const proxy =
+          providerId === 'openrouter' ? h.openRouterProxy : h.sakanaProxy;
+        proxy.start.mockResolvedValue({
+          port: 3456,
+          url: 'http://127.0.0.1:3456',
+        });
+        expect(
+          (await h.strategy.configure(makeContext(providerId, h.authEnv)))
+            .configured,
+        ).toBe(true);
+        expect(proxy.start).toHaveBeenCalledTimes(1);
+        expect(h.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456');
+        expect(h.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+          providerId === 'openrouter'
+            ? OPENROUTER_PROXY_TOKEN_PLACEHOLDER
+            : SAKANA_PROXY_TOKEN_PLACEHOLDER,
+        );
+        expect(h.authEnv.ANTHROPIC_API_KEY).toBe('');
+        expect(h.providerModels.switchActiveProvider).toHaveBeenCalledWith(
+          providerId,
+          { apiKey: 'stored-key' },
+        );
+        expect(h.zenProxy.start).not.toHaveBeenCalled();
+        expect(h.goProxy.start).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['z-ai', 'requesty'] as const)(
+      '%s retains native passthrough and starts no proxy',
+      async (providerId) => {
+        const h = makeStrategy({
+          providerKeys: { [providerId]: 'stored-key' },
+        });
+        expect(getAnthropicProvider(providerId)?.requiresProxy).not.toBe(true);
+        expect(
+          (await h.strategy.configure(makeContext(providerId, h.authEnv)))
+            .configured,
+        ).toBe(true);
+        expect(h.authEnv.ANTHROPIC_BASE_URL).toBe(
+          getAnthropicProvider(providerId)?.baseUrl,
+        );
+        expect(h.authEnv[getProviderAuthEnvVar(providerId)]).toBe('stored-key');
+        for (const proxy of [
+          h.openRouterProxy,
+          h.sakanaProxy,
+          h.zenProxy,
+          h.goProxy,
+        ]) {
+          expect(proxy.start).not.toHaveBeenCalled();
+        }
+        expect(mockCustomProxyFactory).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each(['opencode-zen', 'opencode-go'] as const)(
+    '%s uses only its own binding and secret',
+    async (providerId) => {
+      const h = makeStrategy({ providerKeys: { [providerId]: ' own-key ' } });
+      const proxy = providerId === 'opencode-zen' ? h.zenProxy : h.goProxy;
+      proxy.start.mockResolvedValue({
+        port: 3457,
+        url: 'http://127.0.0.1:3457',
+      });
+      expect(
+        (await h.strategy.configure(makeContext(providerId, h.authEnv)))
+          .configured,
+      ).toBe(true);
+      expect(h.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3457');
+      expect(h.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+        OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+      );
+      expect(h.authEnv.ANTHROPIC_API_KEY).toBe('');
+      expect(h.authSecrets.getProviderKey).toHaveBeenCalledWith(providerId);
+      expect(h.providerModels.switchActiveProvider).toHaveBeenCalledWith(
+        providerId,
+        { apiKey: 'own-key' },
+      );
+    },
+  );
+
+  it.each(['opencode-zen', 'opencode-go'] as const)(
+    '%s cannot use the other subscription key',
+    async (providerId) => {
+      const other =
+        providerId === 'opencode-zen' ? 'opencode-go' : 'opencode-zen';
+      const h = makeStrategy({ providerKeys: { [other]: 'other-key' } });
+      const result = await h.strategy.configure(
+        makeContext(providerId, h.authEnv),
+      );
+      expect(result.configured).toBe(false);
+      expect(result.errorMessage).toBe(
+        `No ${getAnthropicProvider(providerId)?.name} API key configured. Add one in Settings.`,
+      );
+      expect(h.zenProxy.start).not.toHaveBeenCalled();
+      expect(h.goProxy.start).not.toHaveBeenCalled();
+      expect(h.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+    },
+  );
+
+  it('switches Zen to Go and tears down only owned running proxies', async () => {
+    const h = makeStrategy({ providerKeys: { 'opencode-go': 'go-key' } });
+    h.zenProxy.isRunning.mockReturnValue(true);
+    h.goProxy.start.mockResolvedValue({
+      port: 3458,
+      url: 'http://127.0.0.1:3458',
+    });
+    await h.strategy.configure(makeContext('opencode-go', h.authEnv));
+    expect(h.zenProxy.stop).toHaveBeenCalledTimes(1);
+    expect(h.goProxy.stop).not.toHaveBeenCalled();
+    expect(h.openRouterProxy.stop).not.toHaveBeenCalled();
+    expect(h.sakanaProxy.stop).not.toHaveBeenCalled();
+    h.zenProxy.isRunning.mockReturnValue(false);
+    h.goProxy.isRunning.mockReturnValue(true);
+    await h.strategy.teardown();
+    expect(h.goProxy.stop).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     // mockReset (not clear) so a queued mockImplementationOnce can never leak
     // from a test that did not consume it into the next one.
@@ -534,39 +688,40 @@ describe('ApiKeyStrategy', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Other Anthropic-compatible provider flow (Moonshot)
+  // Other Anthropic-compatible provider flow (Z.AI, bearer token)
   // -------------------------------------------------------------------------
 
-  describe('third-party Anthropic-compatible flow (providerId = "moonshot")', () => {
-    it('happy path: sets provider base URL + per-provider auth env var', async () => {
+  describe('third-party Anthropic-compatible flow (providerId = "z-ai")', () => {
+    it('happy path: sets the Z.AI base URL + ANTHROPIC_AUTH_TOKEN only', async () => {
       const harness = makeStrategy({
-        providerKeys: { moonshot: 'moonshot-key-xyz' },
+        providerKeys: { 'z-ai': 'zai-key-xyz' },
       });
-      const ctx = makeContext('moonshot');
+      const ctx = makeContext('z-ai');
 
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
-        'https://api.moonshot.ai/anthropic/',
+        'https://api.z.ai/api/anthropic',
       );
-      // Moonshot's authEnvVar is ANTHROPIC_AUTH_TOKEN per registry.
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('moonshot-key-xyz');
+      // Z.AI's authEnvVar is ANTHROPIC_AUTH_TOKEN (bearer) per registry.
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('zai-key-xyz');
+      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
       expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.moonshot.ai/anthropic/',
+        'https://api.z.ai/api/anthropic',
       );
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
-        'moonshot',
-        { apiKey: 'moonshot-key-xyz' },
+        'z-ai',
+        { apiKey: 'zai-key-xyz' },
       );
       expect(result.configured).toBe(true);
-      expect(result.details[0]).toContain('Moonshot');
+      expect(result.details[0]).toContain('Z.AI');
     });
 
     it('auth-required: no provider key in SecretStorage → configured=false', async () => {
       const harness = makeStrategy({ providerKeys: {} });
 
-      const result = await harness.strategy.configure(makeContext('moonshot'));
+      const result = await harness.strategy.configure(makeContext('z-ai'));
 
       expect(result.configured).toBe(false);
       expect(result.details).toEqual([]);
@@ -577,13 +732,49 @@ describe('ApiKeyStrategy', () => {
 
     it('stops the OpenRouter proxy when switching to a third-party provider', async () => {
       const harness = makeStrategy({
-        providerKeys: { moonshot: 'moonshot-key' },
+        providerKeys: { 'z-ai': 'zai-key' },
       });
       harness.openRouterProxy.isRunning.mockReturnValue(true);
 
-      await harness.strategy.configure(makeContext('moonshot'));
+      await harness.strategy.configure(makeContext('z-ai'));
 
       expect(harness.openRouterProxy.stop).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unknown provider id (e.g. the retired `moonshot`) fails closed
+  //
+  // `getProviderBaseUrl` falls back to the default provider's URL for an id it
+  // cannot resolve. Without the guard a stale `anthropicProviderId: 'moonshot'`
+  // would send the old Moonshot key to OpenRouter's host.
+  // -------------------------------------------------------------------------
+
+  describe('unknown provider id', () => {
+    it('refuses to configure, reads no key and sets no env', async () => {
+      const harness = makeStrategy({
+        providerKeys: { moonshot: 'stale-moonshot-key' },
+      });
+      const ctx = makeContext(
+        'moonshot',
+        {},
+        { ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored' },
+      );
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(false);
+      expect(result.details).toEqual([]);
+      expect(result.errorMessage).toContain(
+        "Provider 'moonshot' is not available in this version of Ptah",
+      );
+      expect(harness.authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(
+        harness.providerModels.switchActiveProvider,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -601,10 +792,10 @@ describe('ApiKeyStrategy', () => {
     it('falls back to envSnapshot.ANTHROPIC_AUTH_TOKEN when SecretStorage is empty', async () => {
       const harness = makeStrategy({ providerKeys: {} });
       const ctx = makeContext(
-        'moonshot',
+        'z-ai',
         {},
         {
-          ANTHROPIC_AUTH_TOKEN: 'env-moonshot-token',
+          ANTHROPIC_AUTH_TOKEN: 'env-zai-token',
         },
       );
 
@@ -612,18 +803,18 @@ describe('ApiKeyStrategy', () => {
 
       expect(result.configured).toBe(true);
       expect(result.details[0]).toContain('API key (from environment)');
-      expect(result.details[0]).toContain('Moonshot');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('env-moonshot-token');
+      expect(result.details[0]).toContain('Z.AI');
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('env-zai-token');
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
-        'https://api.moonshot.ai/anthropic/',
+        'https://api.z.ai/api/anthropic',
       );
-      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('env-moonshot-token');
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('env-zai-token');
       expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.moonshot.ai/anthropic/',
+        'https://api.z.ai/api/anthropic',
       );
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
-        'moonshot',
-        { apiKey: 'env-moonshot-token' },
+        'z-ai',
+        { apiKey: 'env-zai-token' },
       );
     });
 
@@ -632,7 +823,7 @@ describe('ApiKeyStrategy', () => {
       // even though the provider's authEnvVar is ANTHROPIC_AUTH_TOKEN.
       const harness = makeStrategy({ providerKeys: {} });
       const ctx = makeContext(
-        'moonshot',
+        'z-ai',
         {},
         {
           ANTHROPIC_API_KEY: 'misplaced-key',
@@ -643,16 +834,16 @@ describe('ApiKeyStrategy', () => {
 
       expect(result.configured).toBe(true);
       // The strategy writes to the provider's canonical authEnvVar
-      // (ANTHROPIC_AUTH_TOKEN for Moonshot).
+      // (ANTHROPIC_AUTH_TOKEN for Z.AI).
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('misplaced-key');
     });
 
     it('SecretStorage takes precedence over envSnapshot when both present', async () => {
       const harness = makeStrategy({
-        providerKeys: { moonshot: 'secret-store-key' },
+        providerKeys: { 'z-ai': 'secret-store-key' },
       });
       const ctx = makeContext(
-        'moonshot',
+        'z-ai',
         {},
         {
           ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored',
@@ -666,9 +857,45 @@ describe('ApiKeyStrategy', () => {
       expect(result.details[0]).not.toContain('from environment');
     });
 
+    // A provider whose key lives in ANTHROPIC_API_KEY, the variable a
+    // developer shell already holds for direct Anthropic. Taking it from the
+    // snapshot would send the user's Anthropic key to the provider's host.
+    it.each([
+      ['ANTHROPIC_API_KEY', { ANTHROPIC_API_KEY: 'fake-shell-anthropic-key' }],
+      ['ANTHROPIC_AUTH_TOKEN', { ANTHROPIC_AUTH_TOKEN: 'sk-or-other-vendor' }],
+    ] as const)(
+      'does not configure an x-api-key provider from envSnapshot.%s when no key is stored',
+      async (_name, envSnapshot) => {
+        defineCustomProvider({
+          id: 'x-api-key-gateway',
+          name: 'Header Gateway',
+          baseUrl: 'https://gw.example.com',
+          lane: 'anthropic',
+          authEnvVar: 'ANTHROPIC_API_KEY',
+        });
+        const harness = makeStrategy({ providerKeys: {} });
+        const ctx = makeContext('x-api-key-gateway', {}, { ...envSnapshot });
+
+        const result = await harness.strategy.configure(ctx);
+
+        expect(result.configured).toBe(false);
+        expect(result.details).toEqual([]);
+        expect(result.errorMessage).toContain('Header Gateway');
+        expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+        expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+        expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+        expect(process.env['ANTHROPIC_BASE_URL']).not.toBe(
+          'https://gw.example.com',
+        );
+        expect(
+          harness.providerModels.switchActiveProvider,
+        ).not.toHaveBeenCalled();
+      },
+    );
+
     it('still returns configured=false when both SecretStorage AND envSnapshot are empty', async () => {
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext('moonshot', {}, {});
+      const ctx = makeContext('z-ai', {}, {});
 
       const result = await harness.strategy.configure(ctx);
 
@@ -806,14 +1033,14 @@ describe('ApiKeyStrategy', () => {
     it('tears the custom proxy down when switching to another provider', async () => {
       defineVllm();
       const harness = makeStrategy({
-        providerKeys: { [VLLM_ID]: 'vllm-key', moonshot: 'moonshot-key' },
+        providerKeys: { [VLLM_ID]: 'vllm-key', 'z-ai': 'zai-key' },
       });
 
       await harness.strategy.configure(makeContext(VLLM_ID));
       const customProxy = customProxyFor(VLLM_ID);
       customProxy.isRunning.mockReturnValue(true);
 
-      await harness.strategy.configure(makeContext('moonshot'));
+      await harness.strategy.configure(makeContext('z-ai'));
 
       expect(customProxy.stop).toHaveBeenCalledTimes(1);
     });
@@ -911,11 +1138,10 @@ describe('ApiKeyStrategy', () => {
     });
 
     it('does not hijack a built-in proxy provider owned by another strategy', async () => {
-      // github-copilot is requiresProxy: true but is configured by
-      // OAuthProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
+      // LM Studio is configured by LocalProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
       const harness = makeStrategy({ providerKeys: {} });
 
-      await harness.strategy.configure(makeContext('github-copilot'));
+      await harness.strategy.configure(makeContext('lm-studio'));
 
       expect(mockCustomProxyFactory).not.toHaveBeenCalled();
     });
@@ -925,7 +1151,7 @@ describe('ApiKeyStrategy', () => {
   // User-defined entries, Anthropic lane (requiresProxy: false)
   //
   // These need no proxy at all — they ride the same direct-passthrough path as
-  // Moonshot/Z.AI, with no code specific to custom entries involved.
+  // Z.AI/Requesty, with no code specific to custom entries involved.
   // -------------------------------------------------------------------------
 
   describe('custom provider, Anthropic lane (requiresProxy: false)', () => {

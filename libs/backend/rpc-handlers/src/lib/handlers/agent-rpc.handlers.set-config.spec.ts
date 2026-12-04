@@ -1,0 +1,1097 @@
+import 'reflect-metadata';
+
+jest.mock('@ptah-extension/cli-agent-runtime', () => ({
+  ...jest.requireActual('../../../../cli-agent-runtime/src/lib/cli-agents/cli-lane-policy-resolver'),
+  CLI_AGENT_RUNTIME_TOKENS: {
+    SDK_PTAH_CLI_REGISTRY: Symbol.for('PtahCliRegistry'),
+  },
+  PTAH_CLI_ROLE_DELIVERY: {
+    roleDelivery: 'native',
+    roleChannel: 'agent-selection',
+  },
+}));
+
+jest.mock('@ptah-extension/agent-sdk', () => ({
+  SDK_TOKENS: {
+    SDK_SESSION_METADATA_STORE: Symbol.for('SessionMetadataStore'),
+  },
+  // The real Claude built-in catalog (TASK_2026_853) that agent:getConfig
+  // reads. Its imports are type-only, so the agent-sdk barrel stays unloaded.
+  ...jest.requireActual(
+    '../../../../agent-sdk/src/lib/helpers/claude-builtin-catalog',
+  ),
+}));
+
+jest.mock('@ptah-extension/auth-providers', () => ({
+  AUTH_PROVIDERS_TOKENS: { SDK_CODEX_AUTH: Symbol.for('CodexAuthService') },
+}));
+
+import { TOKENS } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  Logger,
+  RpcHandler,
+} from '@ptah-extension/vscode-core';
+import type { AgentOrchestrationConfig, CliAdapterManifest } from '@ptah-extension/shared';
+import { createMockRpcHandler } from '@ptah-extension/vscode-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import type {
+  IWorkspaceProvider,
+  IStateStorage,
+} from '@ptah-extension/platform-core';
+import { createMockSecretStorage } from '@ptah-extension/platform-core/testing';
+import { DecisionModelKeys } from '@ptah-extension/lane-routing';
+import {
+  FILE_BASED_SETTINGS_DEFAULTS,
+  SettingsPersistError,
+} from '@ptah-extension/platform-core';
+import type {
+  CliDetectionService,
+  AgentProcessManager,
+  PtahCliRegistry,
+} from '@ptah-extension/cli-agent-runtime';
+import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
+import type { CliModelListService } from '../services/cli-model-list.service';
+import type { DependencyContainer } from 'tsyringe';
+
+import { AgentRpcHandlers } from './agent-rpc.handlers';
+
+/**
+ * TASK_2026_534 review #6: `agent:setConfig` is the host boundary for
+ * reasoning effort. Pi's value is passed raw to `pi --thinking`, so an
+ * unsupported value must be refused before anything is persisted.
+ */
+interface ExternalCallerAccessUpdater {
+  applyExternalCallerAccess(access: 'read-only' | 'full'): Promise<void>;
+}
+
+function makeHarness(
+  externalCallerAccessUpdater?: ExternalCallerAccessUpdater,
+) {
+  const rpcHandler = createMockRpcHandler();
+  const settings = new Map<string, unknown>();
+  const workspace = {
+    getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws'),
+    getConfiguration: jest.fn(
+      (s: string, k: string, d: unknown) => settings.get(`${s}.${k}`) ?? d,
+    ),
+    setConfiguration: jest.fn(
+      async (section: string, key: string, value: unknown) => {
+        if (value === undefined) settings.delete(`${section}.${key}`);
+        else settings.set(`${section}.${key}`, value);
+      },
+    ),
+  };
+  const logger = createMockLogger();
+  const authSecrets = {
+    setProviderKey: jest.fn().mockResolvedValue(undefined),
+    deleteProviderKey: jest.fn().mockResolvedValue(undefined),
+    hasProviderKey: jest.fn().mockResolvedValue(false),
+  };
+  const supported = { state: 'supported' as const };
+  const defaultManifest: CliAdapterManifest = {
+    messaging: { steer: supported, interrupt: supported, continuation: supported, resume: supported },
+    roleChannel: 'task-prompt',
+    permissionModes: {
+      plan: { ...supported, networkModes: ['allow', 'deny'] },
+      ask: { ...supported, networkModes: ['allow', 'deny'] },
+      'auto-edit': { ...supported, networkModes: ['allow', 'deny'] },
+      yolo: { ...supported, networkModes: ['allow', 'deny'] },
+    },
+    networkModes: { allow: supported, deny: supported },
+    limitReader: { state: 'no-reliable-source' },
+    mcp: { state: 'unsupported', reason: 'test' },
+  };
+  const getAdapter = jest.fn().mockReturnValue({ capabilities: () => defaultManifest });
+  const cliDetection: Partial<CliDetectionService> = {
+    getAdapter,
+    invalidateCache: jest.fn(),
+    detectAll: jest.fn().mockResolvedValue([]),
+  };
+  const handlers = new AgentRpcHandlers(
+    logger as unknown as Logger,
+    rpcHandler as unknown as RpcHandler,
+    cliDetection as CliDetectionService,
+    {
+      listAgents: jest.fn().mockResolvedValue([]),
+    } as unknown as PtahCliRegistry,
+    {} as unknown as AgentProcessManager,
+    {} as unknown as SessionMetadataStore,
+    workspace as unknown as IWorkspaceProvider,
+    {
+      get: jest.fn((key: string) =>
+        key === 'agentOrchestration.migratedToFileSettings' ? true : undefined,
+      ),
+      update: jest.fn(),
+    } as unknown as IStateStorage,
+    {} as unknown as CliModelListService,
+    {
+      isRegistered: jest.fn(
+        (token: unknown) =>
+          externalCallerAccessUpdater !== undefined &&
+          token === TOKENS.CODE_EXECUTION_MCP,
+      ),
+      resolve: jest.fn(() => externalCallerAccessUpdater),
+    } as unknown as DependencyContainer,
+    authSecrets as unknown as IAuthSecretsService,
+    { exists: jest.fn().mockResolvedValue(true) } as never,
+    { type: 'electron', extensionPath: '/ptah-app' } as never,
+    {
+      getStatus: () =>
+        Promise.resolve({
+          selection: { kind: 'unset' as const },
+          locality: null,
+          reportsConfidence: false,
+          state: 'unset' as const,
+          detail: null,
+        }),
+      getSelection: () => ({ kind: 'unset' as const }),
+      localityOf: () => null,
+      setSelection: () => Promise.resolve({ kind: 'unset' as const }),
+      keys: new DecisionModelKeys(
+        createMockSecretStorage(),
+        createMockLogger(),
+      ),
+    },
+  );
+  handlers.register();
+  const setConfig = async (params: Record<string, unknown>) =>
+    (
+      await rpcHandler.handleMessage({
+        method: 'agent:setConfig',
+        params,
+        correlationId: 'corr-set',
+      })
+    ).data as { success: boolean; error?: string };
+  const getConfig = async () =>
+    (
+      await rpcHandler.handleMessage({
+        method: 'agent:getConfig',
+        params: undefined,
+        correlationId: 'corr-get',
+      })
+    ).data as AgentOrchestrationConfig;
+  return { settings, setConfig, getConfig, logger, authSecrets, workspace, getAdapter };
+}
+
+describe('agent:setConfig reasoning-effort boundary', () => {
+  it('does not persist a derived Codex row on an unrelated CLI patch', async () => {
+    const h = makeHarness();
+    h.settings.set('ptah.agentOrchestration.codexSandboxMode', 'read-only');
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo' } } }))
+      .toMatchObject({ success: true });
+    expect(h.settings.get('ptah.agentOrchestration.cliLaneDefaults')).toEqual({
+      copilot: { permission: 'yolo' },
+    });
+    expect(h.settings.get('ptah.agentOrchestration.codexSandboxMode')).toBe('read-only');
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalledWith(
+      'ptah', 'agentOrchestration.codexSandboxMode', expect.anything(),
+    );
+  });
+  it('projects the legacy Codex choice into the canonical map', async () => {
+    const h = makeHarness();
+    expect((await h.getConfig()).cliLaneDefaults.codex).toBeUndefined();
+    expect(await h.setConfig({ codexSandboxMode: 'read-only' })).toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.codex).toEqual({ permission: 'plan', network: 'deny' });
+  });
+
+  it('rejects malformed maps before writing any setting', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ cliLaneDefaults: { codex: { permission: 'banana' } }, codexModel: 'changed' }))
+      .toMatchObject({ success: false });
+    expect(await h.setConfig({ cliLaneDefaults: { unknown: { permission: 'yolo' } } }))
+      .toMatchObject({ success: false });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('persists the Copilot lane permission policy', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({
+      cliLaneDefaults: { copilot: { permission: 'yolo', network: 'allow' } } })).toMatchObject({ success: true });
+    const config = await h.getConfig();
+    expect(config.cliLaneDefaults.copilot).toEqual({ permission: 'yolo', network: 'allow' });
+  });
+
+  it('keeps saved choices when another CLI row is edited', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo' } } }))
+      .toMatchObject({ success: true });
+    expect(await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } }))
+      .toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults).toMatchObject({
+      copilot: { permission: 'yolo' },
+      codex: { permission: 'plan', network: 'deny' },
+    });
+  });
+
+  it('keeps the saved network choice when editing permission in the same row', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'auto-edit', network: 'allow' } } }))
+      .toMatchObject({ success: true });
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo' } } }))
+      .toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.copilot).toEqual({ permission: 'yolo', network: 'allow' });
+  });
+
+  it('removes a saved row on null and keeps omitted rows', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo' }, grok: { network: 'allow' } } });
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: null } })).toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults).toEqual({ grok: { network: 'allow' } });
+  });
+
+  it('removes only null fields and keeps omitted fields', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo', network: 'allow' } } });
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { permission: null } } })).toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.copilot).toEqual({ network: 'allow' });
+    expect(await h.setConfig({ cliLaneDefaults: { copilot: { network: null } } })).toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.copilot).toEqual({});
+  });
+
+  it('resets Codex legacy sandbox projection with a null row', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+    expect(await h.setConfig({ cliLaneDefaults: { codex: null } })).toMatchObject({
+      success: true, cliLaneDefaults: {}, codexSandboxMode: 'danger-full-access',
+    });
+    expect((await h.getConfig()).codexSandboxMode).toBe('danger-full-access');
+    expect((await h.getConfig()).cliLaneDefaults.codex).toBeUndefined();
+    expect(h.settings.get('ptah.agentOrchestration.cliLaneDefaults')).toEqual({});
+    expect(h.settings.has('ptah.agentOrchestration.codexSandboxMode')).toBe(false);
+  });
+
+  it('does not project a registered legacy fallback as a saved Codex row', async () => {
+    const h = makeHarness();
+    h.workspace.getConfiguration.mockImplementation((section: string, key: string, callerDefault: unknown) => {
+      const stored = h.settings.get(`${section}.${key}`);
+      return stored ?? (callerDefault !== undefined ? callerDefault : FILE_BASED_SETTINGS_DEFAULTS[key as keyof typeof FILE_BASED_SETTINGS_DEFAULTS]);
+    });
+    expect((await h.getConfig()).cliLaneDefaults.codex).toBeUndefined();
+    expect((await h.getConfig()).codexSandboxMode).toBe('danger-full-access');
+    // A unique object sentinel (never null/undefined) separates an absent key from the fallback.
+    expect(h.workspace.getConfiguration).toHaveBeenCalledWith('ptah', 'agentOrchestration.codexSandboxMode', expect.any(Object));
+    h.settings.set('ptah.agentOrchestration.codexSandboxMode', 'danger-full-access');
+    expect((await h.getConfig()).cliLaneDefaults.codex).toEqual({ permission: 'yolo', network: 'allow' });
+  });
+
+  it('projects a legacy-only Codex value and clears it on row reset', async () => {
+    const h = makeHarness();
+    h.settings.set('ptah.agentOrchestration.codexSandboxMode', 'read-only');
+    expect((await h.getConfig()).cliLaneDefaults.codex).toEqual({ permission: 'plan', network: 'deny' });
+    expect(await h.setConfig({ cliLaneDefaults: { codex: null } })).toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.codex).toBeUndefined();
+    expect((await h.getConfig()).codexSandboxMode).toBe('danger-full-access');
+    expect(h.settings.has('ptah.agentOrchestration.codexSandboxMode')).toBe(false);
+  });
+
+  it('clears Codex row and legacy value when both fields reset', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+    expect(await h.setConfig({ cliLaneDefaults: { codex: { permission: null, network: null } } }))
+      .toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.codex).toBeUndefined();
+    expect((await h.getConfig()).codexSandboxMode).toBe('danger-full-access');
+    expect(h.settings.has('ptah.agentOrchestration.codexSandboxMode')).toBe(false);
+  });
+
+  it('serializes concurrent edits to different CLI rows', async () => {
+    const h = makeHarness();
+    const results = await Promise.all([
+      h.setConfig({ cliLaneDefaults: { copilot: { permission: 'yolo' } } }),
+      h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } }),
+    ]);
+    expect(results).toMatchObject([{ success: true }, { success: true }]);
+    expect((await h.getConfig()).cliLaneDefaults).toMatchObject({
+      copilot: { permission: 'yolo' }, codex: { permission: 'plan', network: 'deny' },
+    });
+  });
+
+  it('rolls back the canonical map when the Codex compatibility write fails', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+    const prior = (await h.getConfig()).cliLaneDefaults;
+    h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
+      h.settings.set(`${section}.${key}`, value);
+    }).mockRejectedValueOnce(new Error('legacy write failed'));
+    expect(await h.setConfig({ cliLaneDefaults: { codex: null } })).toMatchObject({ success: false });
+    expect((await h.getConfig()).cliLaneDefaults).toEqual(prior);
+    expect((await h.getConfig()).codexSandboxMode).toBe('read-only');
+    expect(h.settings.get('ptah.agentOrchestration.codexSandboxMode')).toBe('read-only');
+  });
+
+  it.each(['set', 'reset'] as const)('restores both raw keys after either %s write mutates then rejects', async (operation) => {
+    for (const failedKey of ['agentOrchestration.cliLaneDefaults', 'agentOrchestration.codexSandboxMode']) {
+      const h = makeHarness();
+      await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+      const beforeDefaults = h.settings.get('ptah.agentOrchestration.cliLaneDefaults');
+      const beforeLegacy = h.settings.get('ptah.agentOrchestration.codexSandboxMode');
+      h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
+        if (value === undefined) h.settings.delete(`${section}.${key}`);
+        else h.settings.set(`${section}.${key}`, value);
+        if (key === failedKey) throw new Error('post-write failure');
+      });
+      if (failedKey === 'agentOrchestration.codexSandboxMode') {
+        h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
+          if (value === undefined) h.settings.delete(`${section}.${key}`);
+          else h.settings.set(`${section}.${key}`, value);
+          throw new Error('post-write failure');
+        });
+      }
+      const patch = operation === 'reset' ? { codex: null }
+        : { codex: { permission: 'yolo' as const, network: 'allow' as const } };
+      expect(await h.setConfig({ cliLaneDefaults: patch })).toMatchObject({ success: false });
+      expect(h.settings.get('ptah.agentOrchestration.cliLaneDefaults')).toEqual(beforeDefaults);
+      expect(h.settings.get('ptah.agentOrchestration.codexSandboxMode')).toEqual(beforeLegacy);
+    }
+  });
+
+  it('reports an unverified recovery when restoration cannot persist', async () => {
+    const h = makeHarness();
+    await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+    h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
+      h.settings.set(`${section}.${key}`, value);
+      throw new Error('post-write failure');
+    }).mockRejectedValueOnce(new Error('recovery write failed'));
+    expect(await h.setConfig({ cliLaneDefaults: { codex: null } })).toMatchObject({
+      success: false, error: 'CLI defaults write failed and recovery could not be verified.',
+    });
+  });
+
+  it('rejects unsupported Ptah CLI and filled partial pairs before writing', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ cliLaneDefaults: { 'ptah-cli': { network: 'deny' } } }))
+      .toMatchObject({ success: false, error: 'Unsupported cliLaneDefaults choice for ptah-cli' });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+    const supported = { state: 'supported' as const };
+    const manifest: CliAdapterManifest = {
+      messaging: { steer: supported, interrupt: supported, continuation: supported, resume: supported },
+      roleChannel: 'task-prompt',
+      permissionModes: { yolo: { ...supported, networkModes: ['allow'] } },
+      networkModes: { allow: supported, deny: { state: 'unsupported', reason: 'not available' } },
+      limitReader: { state: 'no-reliable-source' },
+      mcp: { state: 'unsupported', reason: 'test' },
+    };
+    h.getAdapter.mockReturnValue({ capabilities: () => manifest });
+    expect(await h.setConfig({ cliLaneDefaults: { grok: { network: 'deny' } } }))
+      .toMatchObject({ success: false, error: 'Unsupported cliLaneDefaults choice for grok' });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('rejects a manifest-incompatible pair before writing settings', async () => {
+    const h = makeHarness();
+    const supported = { state: 'supported' as const };
+    const manifest: CliAdapterManifest = {
+      messaging: { steer: supported, interrupt: supported, continuation: supported, resume: supported },
+      roleChannel: 'task-prompt',
+      permissionModes: { plan: { ...supported, networkModes: ['deny'] },
+        yolo: { ...supported, networkModes: ['allow'] } },
+      networkModes: { allow: supported, deny: supported },
+      limitReader: { state: 'no-reliable-source' },
+      mcp: { state: 'unsupported', reason: 'test' },
+    };
+    h.getAdapter.mockReturnValue({ capabilities: () => manifest });
+    expect(await h.setConfig({ cliLaneDefaults: { codex: { permission: 'yolo', network: 'deny' } } }))
+      .toMatchObject({ success: false });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('reads back a saved default and projects the Codex compatibility key', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ cliLaneDefaults: { codex: { permission: 'auto-edit', network: 'deny' } } }))
+      .toMatchObject({ success: true });
+    expect((await h.getConfig()).cliLaneDefaults.codex).toEqual({ permission: 'auto-edit', network: 'deny' });
+    expect((await h.getConfig()).codexSandboxMode).toBe('workspace-write-no-network');
+  });
+
+  it('prefers the canonical Codex entry over a stale legacy value', async () => {
+    const h = makeHarness();
+    h.settings.set('ptah.agentOrchestration.cliLaneDefaults', {
+      codex: { permission: 'plan', network: 'deny' },
+    });
+    h.settings.set('ptah.agentOrchestration.codexSandboxMode', 'invalid');
+    const config = await h.getConfig();
+    expect(config.cliLaneDefaults.codex).toEqual({ permission: 'plan', network: 'deny' });
+    expect(config.codexSandboxMode).toBe('read-only');
+  });
+  it('returns the default sandbox, persists an override, and rejects an invalid value before writes', async () => {
+    const h = makeHarness();
+    expect((await h.getConfig()).codexSandboxMode).toBe('danger-full-access');
+    expect(await h.setConfig({ codexSandboxMode: 'read-only' })).toMatchObject({ success: true });
+    expect((await h.getConfig()).codexSandboxMode).toBe('read-only');
+    h.workspace.setConfiguration.mockClear();
+    expect(await h.setConfig({ codexSandboxMode: 'invalid', codexModel: 'changed' })).toEqual({
+      success: false, error: 'Unsupported codexSandboxMode value',
+    });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+    expect((await h.getConfig()).codexSandboxMode).toBe('read-only');
+  });
+  it('refuses an unsupported Pi effort and writes nothing, even with other fields in the batch', async () => {
+    const h = makeHarness();
+    const result = await h.setConfig({
+      piReasoningEffort: 'banana',
+      piModel: 'openai/gpt-4o',
+    });
+    expect(result).toEqual({
+      success: false,
+      error: 'Unsupported piReasoningEffort value',
+    });
+    expect(h.settings.size).toBe(0);
+  });
+
+  it.each(['max', 'off', ''])(
+    'persists the supported Pi effort %p',
+    async (value) => {
+      const h = makeHarness();
+      expect(await h.setConfig({ piReasoningEffort: value })).toEqual({
+        success: true,
+      });
+      expect(h.settings.get('ptah.agentOrchestration.piReasoningEffort')).toBe(
+        value,
+      );
+    },
+  );
+
+  it('refuses Pi-only values for Codex and Copilot (CLI_REASONING_EFFORT_VALUES, the lane-spawn-policy mapEffortToCli allowlist)', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ codexReasoningEffort: 'off' })).toMatchObject({
+      success: false,
+    });
+    expect(
+      await h.setConfig({ codexReasoningEffort: 'minimal' }),
+    ).toMatchObject({ success: false });
+    expect(
+      await h.setConfig({ copilotReasoningEffort: 'banana' }),
+    ).toMatchObject({ success: false });
+    expect(h.settings.size).toBe(0);
+    expect(await h.setConfig({ codexReasoningEffort: 'xhigh' })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get('ptah.agentOrchestration.codexReasoningEffort')).toBe(
+      'xhigh',
+    );
+  });
+});
+
+describe('agent:setConfig inherit effort (TASK_2026_597)', () => {
+  it.each([
+    'codexReasoningEffort',
+    'copilotReasoningEffort',
+    'piReasoningEffort',
+  ])('persists inherit for %s', async (field) => {
+    const h = makeHarness();
+    expect(await h.setConfig({ [field]: 'inherit' })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get(`ptah.agentOrchestration.${field}`)).toBe('inherit');
+  });
+});
+
+describe('MCP external caller access setting', () => {
+  it('agent:getConfig returns read-only by default', async () => {
+    const h = makeHarness();
+    expect((await h.getConfig()).mcpExternalCallerAccess).toBe('read-only');
+  });
+
+  it('agent:getConfig normalizes an invalid stored value to read-only', async () => {
+    const h = makeHarness();
+    h.settings.set('ptah.mcp.externalCallerAccess', 'privileged');
+    expect((await h.getConfig()).mcpExternalCallerAccess).toBe('read-only');
+  });
+
+  it.each(['read-only', 'full'])(
+    'agent:setConfig accepts and persists %s',
+    async (value) => {
+      const h = makeHarness();
+      expect(
+        await h.setConfig({ mcpExternalCallerAccess: value }),
+      ).toEqual({ success: true });
+      expect(h.settings.get('ptah.mcp.externalCallerAccess')).toBe(value);
+      expect((await h.getConfig()).mcpExternalCallerAccess).toBe(value);
+    },
+  );
+
+  it('agent:setConfig rejects another value before any write', async () => {
+    const h = makeHarness();
+    expect(
+      await h.setConfig({ mcpExternalCallerAccess: 'full' }),
+    ).toEqual({ success: true });
+    h.workspace.setConfiguration.mockClear();
+
+    expect(
+      await h.setConfig({
+        mcpExternalCallerAccess: 'privileged',
+        codexModel: 'changed',
+      }),
+    ).toEqual({
+      success: false,
+      error: 'Unsupported mcpExternalCallerAccess value',
+    });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+    expect(h.settings.get('ptah.mcp.externalCallerAccess')).toBe('full');
+  });
+
+  it('applies a saved value to live persistent bindings before success', async () => {
+    const updater = {
+      applyExternalCallerAccess: jest.fn().mockResolvedValue(undefined),
+    };
+    const h = makeHarness(updater);
+
+    expect(
+      await h.setConfig({ mcpExternalCallerAccess: 'read-only' }),
+    ).toEqual({ success: true });
+    expect(updater.applyExternalCallerAccess).toHaveBeenCalledWith('read-only');
+  });
+
+  it('returns an error when the live persistent-binding update fails', async () => {
+    const updater = {
+      applyExternalCallerAccess: jest
+        .fn()
+        .mockRejectedValue(new Error('host detail: state write failed')),
+    };
+    const h = makeHarness(updater);
+
+    expect(await h.setConfig({ mcpExternalCallerAccess: 'full' })).toEqual({
+      success: false,
+      error: 'Could not save the orchestration settings.',
+    });
+    expect(updater.applyExternalCallerAccess).toHaveBeenCalledWith('full');
+  });
+});
+
+describe('grokModel setting (TASK_2026_617)', () => {
+  it('defaults to the empty string (CLI default) when unset', async () => {
+    const h = makeHarness();
+    expect((await h.getConfig()).grokModel).toBe('');
+  });
+
+  it('persists to agentOrchestration.grokModel and reads back the same key', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ grokModel: 'grok-4' })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get('ptah.agentOrchestration.grokModel')).toBe('grok-4');
+    expect((await h.getConfig()).grokModel).toBe('grok-4');
+  });
+
+  it('persists an explicit empty string to reset to the CLI default', async () => {
+    const h = makeHarness();
+    await h.setConfig({ grokModel: 'grok-4' });
+    expect(await h.setConfig({ grokModel: '' })).toEqual({ success: true });
+    expect(h.settings.get('ptah.agentOrchestration.grokModel')).toBe('');
+    expect((await h.getConfig()).grokModel).toBe('');
+  });
+
+  it('stores the model trimmed, so whitespace alone resets to the CLI default', async () => {
+    const h = makeHarness();
+    await h.setConfig({ grokModel: '  grok-4.7  ' });
+    expect(h.settings.get('ptah.agentOrchestration.grokModel')).toBe(
+      'grok-4.7',
+    );
+    await h.setConfig({ grokModel: '   ' });
+    expect(h.settings.get('ptah.agentOrchestration.grokModel')).toBe('');
+  });
+
+  it('rejects a non-string grokModel before any write', async () => {
+    const h = makeHarness();
+    await h.setConfig({ grokModel: 'grok-4' });
+    expect(await h.setConfig({ grokModel: 42 })).toEqual({
+      success: false,
+      error: 'Unsupported grokModel value',
+    });
+    expect(h.settings.get('ptah.agentOrchestration.grokModel')).toBe('grok-4');
+  });
+});
+
+describe('CLI model settings share the string check and trim', () => {
+  it('stores the codexModel trimmed', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ codexModel: '  gpt-5.5  ' })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get('ptah.agentOrchestration.codexModel')).toBe(
+      'gpt-5.5',
+    );
+  });
+
+  it('rejects a non-string piModel before any write', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ codexModel: 'gpt-5.5', piModel: 7 })).toEqual({
+      success: false,
+      error: 'Unsupported piModel value',
+    });
+    expect(h.settings.get('ptah.agentOrchestration.codexModel')).not.toBe(
+      'gpt-5.5',
+    );
+  });
+});
+
+describe('Codex web search setting', () => {
+  it.each(['AutoCompactTokens', 'ToolOutputTokenLimit'])(
+    'ignores removed Codex %s fields in setConfig', async (suffix) => {
+      const h = makeHarness();
+      const field = `codex${suffix}`;
+      await h.setConfig(Object.assign({ codexWebSearch: false }, { [field]: 42 }));
+      expect(h.settings.has(`ptah.agentOrchestration.${field}`)).toBe(false);
+      expect(await h.getConfig()).not.toHaveProperty(field);
+    },
+  );
+
+  it('round trips the boolean setting', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ codexWebSearch: false })).toEqual({ success: true });
+    expect((await h.getConfig()).codexWebSearch).toBe(false);
+  });
+});
+
+describe('lane repeat-call guard setting (TASK_2026_597 Wave D)', () => {
+  it('getConfig returns the file-settings default when nothing is stored', async () => {
+    const h = makeHarness();
+    const result = await h.getConfig();
+    expect(result.laneRepeatCallStopAt).toBe(
+      FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.laneRepeatCallStopAt'],
+    );
+    expect(result.laneRepeatCallStopAt).toBe(20);
+  });
+
+  it('getConfig no longer reports a tool-call steer or stop', async () => {
+    const h = makeHarness();
+    const result = await h.getConfig();
+    expect(result).not.toHaveProperty('laneToolCallSteerAt');
+    expect(result).not.toHaveProperty('laneToolCallStopAt');
+  });
+
+  it('round-trips a valid value at its minimum', async () => {
+    const h = makeHarness();
+    expect(await h.setConfig({ laneRepeatCallStopAt: 2 })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get('ptah.agentOrchestration.laneRepeatCallStopAt')).toBe(
+      2,
+    );
+    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(2);
+  });
+
+  it.each([
+    1,
+    0,
+    -0,
+    -1,
+    2.5,
+    '20',
+    null,
+    true,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])(
+    'rejects laneRepeatCallStopAt = %p with its own message and writes nothing (never clamped)',
+    async (value) => {
+      const h = makeHarness();
+      const result = await h.setConfig({
+        laneRepeatCallStopAt: value,
+        piModel: 'openai/gpt-4o',
+      });
+      expect(result).toEqual({
+        success: false,
+        error: 'Unsupported laneRepeatCallStopAt value',
+      });
+      expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+      expect(h.settings.size).toBe(0);
+    },
+  );
+
+  it('getConfig reports a hand-edited invalid file value as the default', async () => {
+    const h = makeHarness();
+    h.settings.set('ptah.agentOrchestration.laneRepeatCallStopAt', 1);
+    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(20);
+    h.settings.set('ptah.agentOrchestration.laneRepeatCallStopAt', 'many');
+    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(20);
+  });
+});
+
+describe('subagent prompt-cache TTL setting (TASK_2026_597 N1)', () => {
+  const ENV = 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL';
+  const KEY = 'ptah.agentOrchestration.subagentPromptCacheTtl';
+  const originalEnv = process.env[ENV];
+  beforeEach(() => {
+    delete process.env[ENV];
+  });
+  afterEach(() => {
+    if (originalEnv === undefined) delete process.env[ENV];
+    else process.env[ENV] = originalEnv;
+  });
+
+  it('getConfig returns the file-settings default and no env override when nothing is set', async () => {
+    const h = makeHarness();
+    const result = await h.getConfig();
+    expect(result.subagentPromptCacheTtl).toBe(
+      FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.subagentPromptCacheTtl'],
+    );
+    expect(result.subagentPromptCacheTtl).toBe('auto');
+    expect('subagentPromptCacheTtlEnvOverride' in result).toBe(false);
+  });
+
+  it.each(['auto', '5m', '1h'])('round-trips %p', async (value) => {
+    const h = makeHarness();
+    expect(await h.setConfig({ subagentPromptCacheTtl: value })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get(KEY)).toBe(value);
+    expect((await h.getConfig()).subagentPromptCacheTtl).toBe(value);
+  });
+
+  it.each(['10m', '1H', '', 'Auto', 5, null, true])(
+    'rejects %p with the field message before any write',
+    async (value) => {
+      const h = makeHarness();
+      const result = await h.setConfig({
+        subagentPromptCacheTtl: value,
+        piModel: 'openai/gpt-4o',
+      });
+      expect(result).toEqual({
+        success: false,
+        error: 'Unsupported subagentPromptCacheTtl value',
+      });
+      expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+      expect(h.settings.size).toBe(0);
+    },
+  );
+
+  it('getConfig reports a hand-edited invalid file value as auto', async () => {
+    const h = makeHarness();
+    h.settings.set(KEY, '2h');
+    expect((await h.getConfig()).subagentPromptCacheTtl).toBe('auto');
+  });
+
+  it.each([
+    ['5m', '5m'],
+    ['1h', '1h'],
+    ['30m', 'invalid'],
+  ])(
+    'reports env %p as override %p alongside the stored setting',
+    async (env, override) => {
+      const h = makeHarness();
+      h.settings.set(KEY, '5m');
+      process.env[ENV] = env;
+      const result = await h.getConfig();
+      expect(result.subagentPromptCacheTtl).toBe('5m');
+      expect(result.subagentPromptCacheTtlEnvOverride).toBe(override);
+    },
+  );
+
+  it('treats a blank env value as unset', async () => {
+    const h = makeHarness();
+    process.env[ENV] = '  ';
+    const result = await h.getConfig();
+    expect('subagentPromptCacheTtlEnvOverride' in result).toBe(false);
+  });
+});
+
+describe('agent:setConfig logging', () => {
+  it('never writes a credential value to the log', async () => {
+    const h = makeHarness();
+    const secret = 'crsr_live_do-not-log-1234567890';
+    expect(await h.setConfig({ cursorApiKey: secret })).toEqual({
+      success: true,
+    });
+    expect(h.settings.get('ptah.provider.cursor.apiKey')).not.toBe(secret);
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith('cursor', secret);
+    const logged = JSON.stringify(
+      Object.values(h.logger).flatMap((fn) =>
+        jest.isMockFunction(fn) ? fn.mock.calls : [],
+      ),
+    );
+    expect(logged).not.toContain(secret);
+    expect(h.logger.debug).toHaveBeenCalledWith('RPC: agent:setConfig called', {
+      fields: ['cursorApiKey'],
+    });
+  });
+});
+
+describe('agent:setConfig Cursor secrets', () => {
+  it('stores the trimmed key only in secrets and removes the plain copy', async () => {
+    const h = makeHarness();
+    const key = 'cursor-test-key';
+    h.settings.set('ptah.provider.cursor.apiKey', 'legacy-key');
+    expect(await h.setConfig({ cursorApiKey: `  ${key}  ` })).toEqual({
+      success: true,
+    });
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith('cursor', key);
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+    expect(h.workspace.setConfiguration).toHaveBeenCalledWith(
+      'ptah',
+      'provider.cursor.apiKey',
+      undefined,
+    );
+    expect(h.settings.has('ptah.provider.cursor.apiKey')).toBe(false);
+    expect(
+      JSON.stringify(h.workspace.setConfiguration.mock.calls),
+    ).not.toContain(key);
+  });
+
+  it.each(['', ' \t '])(
+    'deletes the secret and plain copy for %p',
+    async (cursorApiKey) => {
+      const h = makeHarness();
+      h.settings.set('ptah.provider.cursor.apiKey', 'legacy-key');
+      expect(await h.setConfig({ cursorApiKey })).toEqual({ success: true });
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('cursor');
+      expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+      expect(h.workspace.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'provider.cursor.apiKey',
+        undefined,
+      );
+      expect(h.settings.has('ptah.provider.cursor.apiKey')).toBe(false);
+    },
+  );
+
+  it('rejects non-string keys before any write', async () => {
+    const h = makeHarness();
+    expect(
+      await h.setConfig({ cursorApiKey: 42, piModel: 'new-model' }),
+    ).toMatchObject({ success: false });
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+    expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('keeps the plain copy and hides credential-bearing setProviderKey errors', async () => {
+    const h = makeHarness();
+    const key = 'cursor-sensitive-test-key';
+    h.settings.set('ptah.provider.cursor.apiKey', key);
+    h.authSecrets.setProviderKey.mockRejectedValue(new Error(key));
+    const result = await h.setConfig({ cursorApiKey: key });
+    expect(result).toEqual({
+      success: false,
+      error: 'Failed to update the Cursor API key',
+    });
+    expect(h.settings.get('ptah.provider.cursor.apiKey')).toBe(key);
+    expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
+    expect(h.logger.error).toHaveBeenCalledWith(
+      'RPC: agent:setConfig Cursor API key update failed',
+    );
+    expect(JSON.stringify(h.logger.error.mock.calls)).not.toContain(key);
+  });
+
+  it('a delete clears the plain copy first, then hides a credential-bearing deleteProviderKey error', async () => {
+    const h = makeHarness();
+    const key = 'cursor-sensitive-test-key';
+    h.settings.set('ptah.provider.cursor.apiKey', key);
+    h.authSecrets.deleteProviderKey.mockRejectedValue(new Error(key));
+    const result = await h.setConfig({ cursorApiKey: '' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Failed to update the Cursor API key',
+    });
+    // The plain copy is gone, so the startup migration cannot re-import it.
+    expect(h.settings.has('ptah.provider.cursor.apiKey')).toBe(false);
+    expect(h.logger.error).toHaveBeenCalledWith(
+      'RPC: agent:setConfig Cursor API key update failed',
+    );
+    expect(JSON.stringify(h.logger.error.mock.calls)).not.toContain(key);
+  });
+
+  it('a stored key is reported saved even when the legacy plain copy cannot be cleared (final review M-3)', async () => {
+    const h = makeHarness();
+    const key = 'cursor-new-test-key-9876';
+    h.settings.set('ptah.provider.cursor.apiKey', 'legacy-key');
+    h.workspace.setConfiguration.mockImplementation(async (_s, k) => {
+      if (k === 'provider.cursor.apiKey') {
+        throw new SettingsPersistError('EACCES');
+      }
+    });
+    const result = await h.setConfig({
+      cursorApiKey: key,
+      workflowsDisabled: true,
+    });
+    expect(result).toEqual({ success: true });
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith('cursor', key);
+    // Fields after the Cursor key in the same request still run.
+    expect(h.workspace.setConfiguration).toHaveBeenCalledWith(
+      'ptah',
+      'workflows.disabled',
+      true,
+    );
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'RPC: agent:setConfig Cursor key stored; legacy plain copy not cleared (cleared at next start)',
+      { errorType: 'SettingsPersistError' },
+    );
+    expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain(key);
+  });
+
+  it('a delete whose legacy plain copy cannot be cleared removes nothing and says so (final review M-3)', async () => {
+    const h = makeHarness();
+    h.workspace.setConfiguration.mockImplementation(async (_s, k) => {
+      if (k === 'provider.cursor.apiKey') {
+        throw new SettingsPersistError('EACCES');
+      }
+    });
+    const result = await h.setConfig({ cursorApiKey: '' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not remove the Cursor API key.',
+    });
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('reports unrelated field errors with fixed text in a request that also updates the Cursor key', async () => {
+    const h = makeHarness();
+    const error = new Error('Cannot persist workflows.disabled');
+    h.workspace.setConfiguration.mockImplementation(async (_section, key) => {
+      if (key === 'workflows.disabled') throw error;
+    });
+    const result = await h.setConfig({
+      cursorApiKey: 'cursor-test-key',
+      workflowsDisabled: true,
+    });
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(
+      'cursor',
+      'cursor-test-key',
+    );
+    expect(h.workspace.setConfiguration).toHaveBeenCalledWith(
+      'ptah',
+      'provider.cursor.apiKey',
+      undefined,
+    );
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not save the orchestration settings.',
+    });
+    expect(h.logger.error).toHaveBeenCalledWith('RPC: agent:setConfig failed', {
+      errorType: 'Error',
+    });
+  });
+});
+
+describe('agent:setConfig outer-catch error text (TASK_2026_555 Batch 12c)', () => {
+  const fakeKey = 'sk-test-FAKEKEY123';
+  const leakyMessage = `write failed for ${fakeKey} at C:\\Users\\someone\\.ptah\\settings.json`;
+
+  it('never returns the raw error text (key or path) to the client', async () => {
+    const h = makeHarness();
+    const error = new Error(leakyMessage);
+    h.workspace.setConfiguration.mockRejectedValue(error);
+    const result = await h.setConfig({ piModel: 'openai/gpt-4o' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not save the orchestration settings.',
+    });
+    expect(JSON.stringify(result)).not.toContain(fakeKey);
+    expect(JSON.stringify(result)).not.toContain('someone');
+    expect(h.logger.error).toHaveBeenCalledWith('RPC: agent:setConfig failed', {
+      errorType: 'Error',
+    });
+  });
+
+  it('a thrown error carrying the Cursor key never reaches the logger (final review S-1)', async () => {
+    const h = makeHarness();
+    const cursorKey = 'crsr_live_FAKE-s1-key-123456';
+    h.workspace.setConfiguration.mockImplementation(async (_s, key) => {
+      if (key === 'workflows.disabled') {
+        throw new Error(`persist failed; request held ${cursorKey}`);
+      }
+    });
+    const result = await h.setConfig({
+      cursorApiKey: cursorKey,
+      workflowsDisabled: true,
+    });
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not save the orchestration settings.',
+    });
+    const logged = JSON.stringify(
+      Object.values(h.logger).flatMap((fn) =>
+        jest.isMockFunction(fn) ? fn.mock.calls : [],
+      ),
+      (_k, value: unknown) =>
+        value instanceof Error
+          ? { message: value.message, stack: value.stack }
+          : value,
+    );
+    expect(logged).not.toContain(cursorKey);
+    expect(logged).not.toContain('persist failed');
+  });
+
+  it('passes a SettingsPersistError through (fixed text by construction)', async () => {
+    const h = makeHarness();
+    const error = new SettingsPersistError('EACCES');
+    h.workspace.setConfiguration.mockRejectedValue(error);
+    const result = await h.setConfig({ piModel: 'openai/gpt-4o' });
+    expect(result).toEqual({ success: false, error: error.message });
+    expect(result.error).toBe('Settings could not be saved to disk (EACCES)');
+  });
+});
+
+describe('agent:getConfig Cursor key status', () => {
+  const originalEnv = process.env['CURSOR_API_KEY'];
+  beforeEach(() => {
+    delete process.env['CURSOR_API_KEY'];
+  });
+  afterEach(() => {
+    if (originalEnv === undefined) delete process.env['CURSOR_API_KEY'];
+    else process.env['CURSOR_API_KEY'] = originalEnv;
+  });
+
+  it('reports false with nothing configured and ignores the legacy plain setting', async () => {
+    const h = makeHarness();
+    const result = await h.getConfig();
+    expect(result.cursorApiKeyConfigured).toBe(false);
+    expect(result.cursorApiKeyStored).toBe(false);
+    expect(result.cursorApiKeyEnvSet).toBe(false);
+    h.settings.set('ptah.provider.cursor.apiKey', 'legacy-key');
+    const afterLegacy = await h.getConfig();
+    expect(afterLegacy.cursorApiKeyConfigured).toBe(false);
+    expect(afterLegacy.cursorApiKeyStored).toBe(false);
+    expect(afterLegacy.cursorApiKeyEnvSet).toBe(false);
+    expect(
+      h.workspace.getConfiguration.mock.calls.some(
+        ([, key]) => key === 'provider.cursor.apiKey',
+      ),
+    ).toBe(false);
+  });
+
+  it('reports true from the secret', async () => {
+    const h = makeHarness();
+    h.authSecrets.hasProviderKey.mockResolvedValue(true);
+    const result = await h.getConfig();
+    expect(result.cursorApiKeyConfigured).toBe(true);
+    expect(result.cursorApiKeyStored).toBe(true);
+    expect(result.cursorApiKeyEnvSet).toBe(false);
+    expect(h.authSecrets.hasProviderKey).toHaveBeenCalledWith('cursor');
+  });
+
+  it('reports true from a non-blank environment key without leaking it', async () => {
+    const h = makeHarness();
+    process.env['CURSOR_API_KEY'] = ' env-test-key ';
+    const result = await h.getConfig();
+    expect(result.cursorApiKeyConfigured).toBe(true);
+    expect(result.cursorApiKeyStored).toBe(false);
+    expect(result.cursorApiKeyEnvSet).toBe(true);
+    // `cursorApiKeyStored` reads the secret store even when the env var wins,
+    // so the UI can show both sources separately (TASK_2026_551).
+    expect(h.authSecrets.hasProviderKey).toHaveBeenCalledWith('cursor');
+    expect(JSON.stringify(result)).not.toContain('env-test-key');
+  });
+
+  it('treats a blank environment key as absent', async () => {
+    const h = makeHarness();
+    process.env['CURSOR_API_KEY'] = ' \t ';
+    const result = await h.getConfig();
+    expect(result.cursorApiKeyConfigured).toBe(false);
+    expect(result.cursorApiKeyStored).toBe(false);
+    expect(result.cursorApiKeyEnvSet).toBe(false);
+    expect(h.authSecrets.hasProviderKey).toHaveBeenCalledWith('cursor');
+  });
+
+  it('reports both sources set at the same time', async () => {
+    const h = makeHarness();
+    h.authSecrets.hasProviderKey.mockResolvedValue(true);
+    process.env['CURSOR_API_KEY'] = 'env-test-key';
+    const result = await h.getConfig();
+    expect(result.cursorApiKeyConfigured).toBe(true);
+    expect(result.cursorApiKeyStored).toBe(true);
+    expect(result.cursorApiKeyEnvSet).toBe(true);
+  });
+});

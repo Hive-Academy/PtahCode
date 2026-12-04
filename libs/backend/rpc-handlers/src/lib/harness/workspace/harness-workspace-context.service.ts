@@ -100,7 +100,7 @@ export class HarnessWorkspaceContextService {
   }
 
   /**
-   * Resolve workspace context from the current workspace provider.
+   * Resolve workspace context from the requested root, or the active workspace.
    * Returns a default context if no workspace is open.
    *
    * Lightweight by design — one directory read plus one `package.json` parse,
@@ -108,10 +108,10 @@ export class HarnessWorkspaceContextService {
    * root listing declares; `package.json` is read for its *contents* because it
    * is the only manifest that also drives `frameworks` and `projectType`.
    */
-  async resolveWorkspaceContext(): Promise<
-    HarnessInitializeResponse['workspaceContext']
-  > {
-    const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+  async resolveWorkspaceContext(
+    workspaceRoot?: string,
+  ): Promise<HarnessInitializeResponse['workspaceContext']> {
+    workspaceRoot ??= this.workspaceProvider.getWorkspaceRoot();
 
     if (!workspaceRoot) {
       return {
@@ -221,6 +221,9 @@ export class HarnessWorkspaceContextService {
     try {
       return await fs.readdir(workspaceRoot);
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - the root listing feeds
+      // language detection only; an empty list means "we learned nothing",
+      // the same answer the per-file checks it replaced would have given.
       this.logger.debug(
         'Failed to read workspace root for language detection',
         {
@@ -231,8 +234,9 @@ export class HarnessWorkspaceContextService {
     }
   }
 
-  async isWorkspaceEffectivelyEmpty(): Promise<boolean> {
-    const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+  async isWorkspaceEffectivelyEmpty(
+    workspaceRoot = this.workspaceProvider.getWorkspaceRoot(),
+  ): Promise<boolean> {
     if (!workspaceRoot) {
       return true;
     }
@@ -241,6 +245,9 @@ export class HarnessWorkspaceContextService {
     try {
       entries = await fs.readdir(workspaceRoot);
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - the emptiness check is a
+      // wizard hint; false treats an unreadable root as non-empty, which is
+      // the non-destructive answer.
       this.logger.debug('Failed to read workspace root for emptiness check', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -364,6 +371,9 @@ export class HarnessWorkspaceContextService {
         isActive: !disabledSkillIds.has(skill.skillId),
       }));
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - skill discovery is an
+      // optional harness input; an empty list offers the caller no skills to
+      // select rather than a partial catalog.
       this.logger.debug('Failed to discover skills for harness', {
         error: error instanceof Error ? error.message : String(error),
       });

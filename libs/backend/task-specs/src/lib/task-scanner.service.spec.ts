@@ -28,6 +28,50 @@ function validTask(id: string): string {
 }
 
 describe('TaskScannerService', () => {
+  it('scans selected folders with full-scan parsing rules and reports removed folders', async () => {
+    const fs = createMockFileSystemProvider();
+    await fs.writeFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    await fs.writeFile(carrier('TASK_2026_002'), validTask('TASK_2026_002'));
+    const scanner = new TaskScannerService(fs, makeLogger());
+    const result = await scanner.scanFolders(ROOT, ['TASK_2026_001', 'TASK_2026_003']);
+    expect(result.tasks.map((task) => task.id)).toEqual(['TASK_2026_001']);
+    expect(result.deletedFolders).toEqual(['TASK_2026_003']);
+    expect(result.timing.carriers).toBe(2);
+  });
+  it('yields to the event loop during a many-carrier scan without changing result order', async () => {
+    const fs = createMockFileSystemProvider();
+    for (let index = 0; index < 120; index++) {
+      const id = `TASK_2026_${String(index).padStart(3, '0')}`;
+      await fs.writeFile(carrier(id), validTask(id));
+    }
+    const scanner = new TaskScannerService(fs, makeLogger());
+    let completed = false;
+    let timerBeforeCompletion = false;
+    // A fake clock that moves 5 ms on each read. The scan yields after 8 ms of
+    // work; on a fast machine the real clock can stay below that for all 120
+    // in-memory carriers, and then the scan correctly never yields.
+    let fakeNow = 0;
+    const nowSpy = jest
+      .spyOn(performance, 'now')
+      .mockImplementation(() => (fakeNow += 5));
+    // An immediate, not a timer: a 0 ms timer needs 1 ms of wall time and is
+    // not sure to be due when the scan first releases the loop.
+    setImmediate(() => {
+      timerBeforeCompletion = !completed;
+    });
+    let result: Awaited<ReturnType<TaskScannerService['scan']>>;
+    try {
+      result = await scanner.scan(ROOT);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    completed = true;
+    expect(timerBeforeCompletion).toBe(true);
+    expect(result.tasks.map((task) => task.id)).toEqual(
+      Array.from({ length: 120 }, (_, index) => `TASK_2026_${String(index).padStart(3, '0')}`),
+    );
+  });
+
   it('returns a clean no-op when .ptah/specs is missing', async () => {
     const fs = createMockFileSystemProvider();
     const scanner = new TaskScannerService(fs, makeLogger());
@@ -88,6 +132,87 @@ describe('TaskScannerService', () => {
     expect(result.excluded).toEqual([
       { folderName: 'TASK_2026_010', reason: 'unreadable' },
     ]);
+  });
+
+  it.each(['ENOENT', 'FileNotFound'])(
+    'maps a missing carrier reported as %s to no_carrier',
+    async (code) => {
+      const fs = createMockFileSystemProvider();
+      await fs.writeFile(
+        path.join(specsDir(), 'TASK_2026_011', 'context.md'),
+        'notes',
+      );
+      fs.readFile.mockRejectedValueOnce(
+        Object.assign(new Error(code), { code }),
+      );
+
+      const result = await new TaskScannerService(fs, makeLogger()).scan(ROOT);
+
+      expect(result.excluded).toEqual([
+        { folderName: 'TASK_2026_011', reason: 'no_carrier' },
+      ]);
+    },
+  );
+
+  /**
+   * Git removes a finished task's tracked files but leaves the ignored
+   * `.harvested.json` behind, so the folder outlives the task. That is residue,
+   * not a broken task, and must not fill the board's exclusion list.
+   */
+  it('skips a folder that holds only hidden residue, without reporting it', async () => {
+    const fs = createMockFileSystemProvider();
+    await fs.writeFile(
+      path.join(specsDir(), 'TASK_2026_040', '.harvested.json'),
+      '{}',
+    );
+    await fs.writeFile(
+      path.join(specsDir(), 'TASK_2026_041', '.harvested.json'),
+      '{}',
+    );
+    await fs.writeFile(
+      path.join(specsDir(), 'TASK_2026_041', 'review.md'),
+      'notes',
+    );
+
+    const result = await new TaskScannerService(fs, makeLogger()).scan(ROOT);
+
+    expect(result.tasks).toHaveLength(0);
+    expect(result.excluded).toEqual([
+      { folderName: 'TASK_2026_041', reason: 'no_carrier' },
+    ]);
+  });
+
+  it('reads each carrier once with bounded concurrency and preserves folder order', async () => {
+    const fs = createMockFileSystemProvider();
+    const ids = Array.from(
+      { length: 12 },
+      (_, index) => `TASK_2026_${String(index + 100).padStart(3, '0')}`,
+    );
+    for (const id of ids) {
+      await fs.writeFile(carrier(id), validTask(id));
+    }
+
+    const realRead = fs.readFile.getMockImplementation();
+    let active = 0;
+    let maxActive = 0;
+    fs.readFile.mockImplementation(async (filePath: string) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      const index = ids.findIndex((id) => filePath.includes(id));
+      await new Promise((resolve) => setTimeout(resolve, ids.length - index));
+      try {
+        return realRead ? await realRead(filePath) : '';
+      } finally {
+        active--;
+      }
+    });
+
+    const result = await new TaskScannerService(fs, makeLogger()).scan(ROOT);
+
+    expect(fs.readFile).toHaveBeenCalledTimes(ids.length);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(result.tasks.map((task) => task.id)).toEqual(ids);
   });
 
   /**

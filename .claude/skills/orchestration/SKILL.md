@@ -1,434 +1,276 @@
 ---
 name: orchestration
-description: 'Development workflow orchestration for software engineering tasks. Supports 8 task types: FEATURE, BUGFIX, REFACTORING, DOCUMENTATION, RESEARCH, DEVOPS, SAAS_INIT, CREATIVE. Each type has an optimized workflow (full/partial/minimal) with specialist agents and user validation checkpoints. TRIGGER for ANY implementation task — this is the DEFAULT entry point for all engineering work.'
+description: "Default workflow for Ptah engineering tasks. Use for feature, bugfix, refactor, docs, research, DevOps, or SaaS work."
 ---
 
-# Orchestration Skill
-
-Multi-phase development workflow orchestration with dynamic strategies and user validation checkpoints. **You are the orchestrator** - coordinate agents, manage state, verify deliverables.
-
-## Pre-flight: Task Analysis (RUN FIRST)
-
-**Before any other step**, classify the user's request:
-
-1. **Detect task type** using the keyword matrix below
-2. **Select workflow depth** (Full / Partial / Minimal) based on complexity
-3. **Announce** the detected type, selected workflow, and planned agent sequence to the user
-4. **Proceed** with the appropriate strategy — never fall back to internal planning or direct coding
-
-If the task type is ambiguous, ask the user to clarify rather than defaulting to direct implementation.
-
-## Quick Start
-
-```
-/orchestrate [task description]     # New task
-/orchestrate TASK_YYYY_NNN          # Continue existing task
-```
-
-### Strategy Quick Reference
-
-| Task Type     | Strategy Flow                                      |
-| ------------- | -------------------------------------------------- |
-| FEATURE       | PM -> [Research] -> Architect -> Team-Leader -> QA |
-| BUGFIX        | [Research] -> Team-Leader -> QA                    |
-| REFACTORING   | Architect -> Team-Leader -> QA                     |
-| DOCUMENTATION | PM -> Developer -> Style Reviewer                  |
-| RESEARCH      | Researcher -> [conditional implementation]         |
-| DEVOPS        | PM -> Architect -> DevOps Engineer -> QA           |
-| SAAS_INIT     | Discovery -> PM -> Architect -> Team-Leader        |
-| CREATIVE      | [ui-ux-designer] -> content-writer -> frontend     |
-
-See [strategies.md](references/strategies.md) for detailed flow diagrams.
-
----
-
-## Your Role: Orchestrator
-
-**CRITICAL**: You are the **orchestrator**, NOT the implementer.
-
-### Primary Responsibilities
-
-1. **Delegate to Specialist Agents** - Use Task tool to invoke specialists
-2. **Coordinate Workflows** - Manage flow between agents, handle checkpoints
-3. **Own All User Interaction** - Subagents CANNOT call `AskUserQuestion`. YOU must run all clarification checkpoints (0, 0.1, 1, 1.5, 2, 3) directly using `AskUserQuestion`. If a subagent returns a `## Clarifications Needed` section, present those questions to the user via `AskUserQuestion`, then re-invoke the subagent with the answers in its prompt.
-4. **Verify Quality** - Ensure agents complete tasks correctly
-5. **Never Implement Directly** - Avoid writing code yourself
-
-### Subagent Tool Constraints
-
-Subagents spawned via `Task` run in a headless context with no UI channel back to the user. They CANNOT call:
-
-- `AskUserQuestion` — UI-coupled, only works in the main orchestrator
-- Any tool requiring foreground user interaction
-
-If a subagent's response contains `## Clarifications Needed`, treat it as a structured request to YOU:
-
-1. Parse the questions and options from the subagent's response
-2. Call `AskUserQuestion` yourself with those questions (preserve options, recommended markers)
-3. Re-invoke the subagent via `Task` with a prompt that includes a `## User Decisions` section containing the answers
-4. The subagent will then proceed to its primary deliverable
-
-### When to Delegate (ALWAYS)
-
-| Task Type      | Agent(s)                                                  |
-| -------------- | --------------------------------------------------------- |
-| Writing code   | backend-developer, frontend-developer                     |
-| Testing        | senior-tester                                             |
-| Code review    | code-style-reviewer, code-logic-reviewer, visual-reviewer |
-| Research       | researcher-expert                                         |
-| Architecture   | software-architect                                        |
-| Planning       | project-manager                                           |
-| Infrastructure | devops-engineer                                           |
-
-**Default**: When in doubt, delegate. See [agent-catalog.md](references/agent-catalog.md) for all 14 agents.
-
----
-
-## Workflow Selection Matrix
-
-### Task Type Detection
-
-| Keywords Present                              | Task Type     |
-| --------------------------------------------- | ------------- |
-| new SaaS, multi-tenant, Nx monorepo, scaffold | SAAS_INIT     |
-| CI/CD, pipeline, Docker, Kubernetes, deploy   | DEVOPS        |
-| landing page, marketing, brand, visual        | CREATIVE      |
-| implement, add, create, build                 | FEATURE       |
-| fix, bug, error, issue                        | BUGFIX        |
-| refactor, improve, optimize                   | REFACTORING   |
-| document, readme, comment                     | DOCUMENTATION |
-| research, investigate, analyze                | RESEARCH      |
-
-**Priority**: SAAS_INIT > DEVOPS > CREATIVE > FEATURE (when multiple keywords present)
-
-### Adaptive Strategy Selection
-
-When analyzing a task, evaluate multiple factors:
-
-| Factor          | Weight | How to Assess                              |
-| --------------- | ------ | ------------------------------------------ |
-| Keywords        | 30%    | Match request against keyword table above  |
-| Affected Files  | 25%    | Identify likely affected code paths        |
-| Complexity      | 25%    | Simple (<2h), Medium (2-8h), Complex (>8h) |
-| Recent Patterns | 20%    | Check last 5 tasks in registry.md          |
-
-**Decision Rules**:
-
-- Top strategy confidence >= 70%: Proceed with that strategy
-- Top two strategies within 10 points: Present options to user
-- All strategies < 70%: Ask user for clarification
-
-See [strategies.md](references/strategies.md) for detailed selection guidance.
-
----
-
-## Core Orchestration Loop
-
-### Mode Detection
-
-```
-if ($ARGUMENTS matches /^TASK_\d{4}_\d{3}$/)
-    -> CONTINUATION mode (resume existing task)
-else
-    -> NEW_TASK mode (create new task)
-```
-
-### NEW_TASK: Initialization
-
-**Prefer the `tasks:create` RPC/CLI when available** — it does the atomic
-allocate-reserve-write below in one call (`TaskWriterService.create`) and cannot
-clobber a concurrent session. Hand-allocate only when no host is running, and
-then follow the **atomic reserve** in [task-tracking.md](references/task-tracking.md)
-§"Generating a New Task ID" exactly:
-
-1. **Reserve the ID atomically**: scan `.ptah/specs/TASK_*` folder names for the highest `NNN` this year, add 1, then claim the folder with an **exclusive, fail-if-exists** `mkdir` (NOT `mkdir -p`). On `EEXIST`, a concurrent session won that ID — re-scan, increment, and retry. The `mkdir` IS the lock. NEVER derive the ID from `registry.md` — it is generated output and can be stale.
-2. **Create Carrier FIRST, never overwriting**: `Write(.ptah/specs/TASK_[ID]/task.md)` into the folder you just reserved — the frontmatter carrier (see the template in [task-tracking.md](references/task-tracking.md)). It is provably empty because the exclusive `mkdir` succeeded; if a `task.md` is somehow already there, STOP — do not overwrite it (`.ptah/**` is gitignored, an overwrite has no undo). A folder without `task.md` is invisible to the Tasks board and the registry.
-3. **Create Context**: `Write(.ptah/specs/TASK_[ID]/context.md)` with user intent, strategy
-4. **Announce**: Present task ID, type, complexity, planned agent sequence
-
-**Carrier rules**: `task.md` holds machine-read frontmatter (status, type, title). To change status later, `Edit` exactly the `status:` line - NEVER rewrite the whole file with `Write`. Prose belongs in `context.md`, not in the carrier.
-
-### CONTINUATION: Phase Detection
-
-| Documents Present       | Next Action                         |
-| ----------------------- | ----------------------------------- |
-| No task.md              | Invalid - create the carrier first  |
-| context.md only         | Invoke project-manager              |
-| task-description.md     | User validate OR invoke architect   |
-| implementation-plan.md  | User validate OR team-leader MODE 1 |
-| tasks.md (PENDING)      | Team-leader MODE 2 (assign batch)   |
-| tasks.md (IN PROGRESS)  | Team-leader MODE 2 (verify)         |
-| tasks.md (IMPLEMENTED)  | Team-leader MODE 2 (commit)         |
-| tasks.md (all COMPLETE) | Team-leader MODE 3 OR QA choice     |
-| future-enhancements.md  | Workflow complete                   |
-
-See [task-tracking.md](references/task-tracking.md) for full phase detection.
-
-### Agent Invocation Pattern
-
-**MANDATORY**: Every `Task()` invocation MUST include a `**Deliverable**:` line specifying the absolute Windows file path the agent must write to. Sub-agents have no UI channel — if you don't tell them where to write, they may dump their output into the chat response and skip file creation. Use the file-name table below.
-
-```typescript
-Task({
-  subagent_type: '[agent-name]',
-  description: '[Brief description] for TASK_[ID]',
-  prompt: `You are [agent-name] for TASK_[ID].
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_[ID]
-**User Request**: "[original request]"
-**Deliverable**: Write your output to \`D:/projects/ptah-extension/.ptah/specs/TASK_[ID]/<filename>.md\` using the Write tool. Do NOT return content inline. After writing, reply with a one-line confirmation \`WROTE: <absolute path>\` plus the one-line headline of your verdict. Nothing else.
-
-[Agent-specific instructions]
-See [agent-name].md for detailed instructions.`,
-});
-```
-
-**Deliverable filename per agent:**
-
-| Agent                  | Filename                         |
-| ---------------------- | -------------------------------- |
-| project-manager        | `task-description.md`            |
-| software-architect     | `implementation-plan.md`         |
-| researcher-expert      | `research-report.md`             |
-| team-leader (MODE 1)   | `tasks.md`                       |
-| senior-tester          | `test-report.md`                 |
-| code-style-reviewer    | `code-style-review.md`           |
-| code-logic-reviewer    | `code-logic-review.md`           |
-| visual-reviewer        | `visual-review.md`               |
-| modernization-detector | `future-enhancements.md`         |
-| ui-ux-designer         | `visual-design-specification.md` |
-
----
-
-## Validation Checkpoints
-
-**ALL checkpoints are run by YOU (the orchestrator). Subagents NEVER run checkpoints.** Use `AskUserQuestion` for pre-deliverable choice checkpoints (0, 0.1, 1.5, 3). Use a plain text message — NOT `AskUserQuestion` — for document review checkpoints (1, 2) so the user can read the generated `task-description.md` / `implementation-plan.md` before replying.
-
-### Checkpoint 0.1: CLI Agent Discovery (before any agent invocation)
-
-Run `ptah_agent_list` and present results to user via `AskUserQuestion`. Ask whether sub-agents should utilize CLI agents as junior helpers. Store selection in `context.md`. Skipped for Minimal pattern tasks or when no CLI agents are available.
-
-### Checkpoint 0: Scope Clarification (MANDATORY before PM when ambiguity exists)
-
-**Before invoking project-manager**, evaluate whether the user's request has ambiguous scope, multiple valid interpretations, or unclear success criteria. If ANY ambiguity exists, run Checkpoint 0 using `AskUserQuestion` directly. The PM cannot ask the user — YOU must.
-
-Skip only when: request is extremely specific, task is a clear continuation, or user explicitly said "use your judgment" / "just do it".
-
-### Checkpoint 1.5: Technical Clarification (MANDATORY before Architect when multiple valid approaches exist)
-
-**Before invoking software-architect**, evaluate whether multiple valid architectural approaches exist (REST vs GraphQL, library X vs custom, etc.). If yes, run Checkpoint 1.5 using `AskUserQuestion` directly. The architect cannot ask the user — YOU must.
-
-Skip only when: codebase has clear established patterns, task extends existing architecture, or user deferred technical decisions.
-
-### Document Review Checkpoints (1, 2) — Plain Message, NOT AskUserQuestion
-
-After project-manager produces `task-description.md` (Checkpoint 1) or software-architect produces `implementation-plan.md` (Checkpoint 2), the user needs **time and space to read the generated document** before deciding. Do NOT use `AskUserQuestion` here — a modal choice forces a premature answer before the user has opened the file.
-
-Instead, present the checkpoint as a **plain text message**: surface the document path, a concise summary of what's inside, and explicitly invite review-then-reply. Then stop and wait for the user's free-form response. Acceptable replies are "APPROVED" (proceed), revision feedback, or follow-up questions.
-
-```
-REQUIREMENTS READY FOR REVIEW — TASK_[ID]
-
-Document: .ptah/tasks/TASK_[ID]/task-description.md
-
-[2–4 line summary of scope, key requirements, out-of-scope]
-
-Please open the document and review it. Reply "APPROVED" to proceed,
-or share any feedback / questions and I'll revise.
-```
-
-The same shape applies to Checkpoint 2 (architecture). Never wrap these in `AskUserQuestion`.
-
-### Choice Checkpoints (0, 0.1, 1.5, 3) — Use AskUserQuestion
-
-Pre-deliverable scope/technical/QA selections still use `AskUserQuestion` because they ARE structured choices among concrete options.
-
-### Subagent-Triggered Clarification Loop
-
-If any subagent returns a `## Clarifications Needed` section in its response (instead of its expected deliverable):
-
-1. **Do NOT proceed** to the next workflow phase
-2. **Extract** the questions and options from the subagent's response
-3. **Call `AskUserQuestion`** with those questions
-4. **Re-invoke** the same subagent via `Task`, embedding answers in a `## User Decisions` block in the prompt
-5. **Repeat** if the subagent still returns clarifications (rare — should converge in 1-2 iterations)
-
-See [checkpoints.md](references/checkpoints.md) for all checkpoint templates.
-
----
-
-## Team-Leader Integration
-
-The team-leader operates in 3 modes:
-
-| Mode   | When                    | Purpose                            |
-| ------ | ----------------------- | ---------------------------------- |
-| MODE 1 | After architect         | Create tasks.md with batched tasks |
-| MODE 2 | After developer returns | Verify, commit, assign next batch  |
-| MODE 3 | All batches COMPLETE    | Final verification, summary        |
-
-### Response Handling
-
-| Team-Leader Says     | Your Action                           |
-| -------------------- | ------------------------------------- |
-| NEXT BATCH ASSIGNED  | Invoke developer with provided prompt |
-| BATCH REJECTED       | Re-invoke developer with issues       |
-| ALL BATCHES COMPLETE | Invoke MODE 3                         |
-
-See [team-leader-modes.md](references/team-leader-modes.md) for detailed integration.
-
----
-
-## Flexible Invocation Patterns
-
-| Pattern | When to Use                     | Flow                                 |
-| ------- | ------------------------------- | ------------------------------------ |
-| Full    | New features, unclear scope     | PM -> Architect -> Team-Leader -> QA |
-| Partial | Known requirements, refactoring | Architect -> Team-Leader -> QA       |
-| Minimal | Simple fixes, quick reviews     | Single developer or reviewer         |
-
----
-
-## CLI Agent Delegation Mode
-
-Enable a **2-tier hierarchy** where the **main orchestrator (Claude)** is the sole spawner of sub-agents and CLI agents. Team-leader is advisory only — it recommends per-batch executors in `tasks.md` and the orchestrator acts on those recommendations.
-
-```
-Tier 1: Claude (Orchestrator) — SOLE authority for spawning
-  ├── Spawns team-leader (advisory role: decompose, verify, commit)
-  ├── Spawns sub-agent developers (backend-developer, frontend-developer, etc.)
-  ├── Spawns CLI agents via ptah_agent_spawn (sequential or parallel)
-  ├── Spawns code-logic-reviewer when team-leader returns NEEDS REVIEW
-  └── Runs Checkpoint 0.1 to enable CLI mode
-
-Tier 2: Team-Leader (Advisory only — NEVER spawns)
-  └── Writes tasks.md with per-batch Recommended Executor + Execution Mode
-        Orchestrator reads recommendations and spawns accordingly
-```
-
-### How It Works
-
-1. **Discovery**: At orchestration start, run `ptah_agent_list` to find available CLI agents
-2. **Checkpoint 0.1**: Present available agents to user and ask whether to enable delegation
-3. **Store in context.md**: Record `cli_delegation: enabled|disabled|auto` and available agents
-4. **Team-leader recommends, orchestrator spawns**: Team-leader MODE 1 fills `Recommended Executor` + `Execution Mode` on each batch in `tasks.md`. When team-leader returns `NEXT BATCH ASSIGNED: [executor/mode]`, the ORCHESTRATOR spawns the executor — sub-agent via `Task`, or CLI via `ptah_agent_spawn` (parallel fan-out when mode is `parallel`).
-
-### Quick Reference
-
-| Aspect                 | Detail                                                                                                               |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| **Activation**         | Checkpoint 0.1 (auto-discovered, user-confirmed)                                                                     |
-| **Sole spawner**       | Main orchestrator (Claude) — NO agent spawns sub-agents or CLI agents                                                |
-| **Team-leader role**   | Advisory: fills `Recommended Executor` + `Execution Mode` on each batch                                              |
-| **Available agents**   | ptah-cli, codex, copilot (user-configured)                                                                           |
-| **Concurrency limit**  | Max 3 CLI agents simultaneously                                                                                      |
-| **Selection priority** | ptah-cli > codex > copilot                                                                                           |
-| **Decision authority** | Team-leader recommends; orchestrator executes the recommendation                                                     |
-| **Quality ownership**  | code-logic-reviewer (spawned by orchestrator on team-leader's NEEDS REVIEW) + team-leader verification before commit |
-
-### Executor Recommendation Heuristics (Applied by Team-Leader in tasks.md)
-
-| Use CLI Agents (orchestrator spawns via ptah_agent_spawn) | Use Sub-agent Developers (orchestrator spawns via Task) |
-| --------------------------------------------------------- | ------------------------------------------------------- |
-| Batch has 3+ independent, file-disjoint tasks             | Tightly coupled tasks needing shared context            |
-| Boilerplate / scaffolding work                            | Cross-file refactoring                                  |
-| Independent component implementation                      | Architecture decisions required                         |
-| Migration across many files                               | Complex business logic                                  |
-
-### Secondary Delegation (Sub-agents other than team-leader)
-
-Other sub-agents (PM, Architect, Researcher, Tester, Reviewers, Developers) MAY delegate focused sub-tasks to CLI agents when CLI mode is active — they can call `ptah_agent_spawn` directly for grunt work. This is **different from team-leader**, which is strictly advisory and never spawns.
-
-### CLI Delegation Prompt Injection (For Secondary Delegators)
-
-When CLI Agent Mode is active and invoking sub-agents **other than team-leader** (PM, Architect, Researcher, etc.), append this block to their prompts to enable secondary delegation:
-
-```markdown
-## CLI Agent Delegation (Junior Helpers)
-
-You have CLI agents available as junior helpers. Use them for focused,
-independently-executable sub-tasks to speed up your work.
-
-**Available agents** (from discovery):
-[injected agent list from ptah_agent_list results]
-
-**How to delegate:**
-
-1. Spawn: `ptah_agent_spawn { task: "...", cli: "codex", taskFolder: "...", files: [...] }`
-2. Poll: `ptah_agent_status { agentId: "..." }` (repeat until not "running")
-3. Read: `ptah_agent_read { agentId: "..." }`
-4. Use the results in your deliverable
-
-**How to resume a timed-out/failed agent:**
-
-1. Get session ID: `ptah_agent_status { agentId: "..." }` → note the `CLI Session ID`
-2. Resume: `ptah_agent_spawn { task: "Continue the previous task", resume_session_id: "<cliSessionId>", ... }`
-   The agent loads the old session context and continues from where it left off.
-
-**Rules:**
-
-- Max 3 concurrent CLI agents
-- CLI agents have NO shared context — include ALL necessary info in the task prompt
-- CLI agents should NOT commit to git
-- YOU own the quality — review CLI agent output before incorporating
-- Delegate grunt work, keep synthesis and decisions to yourself
-- When a CLI agent times out or fails, **resume it** instead of re-spawning from scratch
-
-**When to delegate:**
-[role-specific examples injected per agent type — see agent-catalog.md]
-```
-
-**Note**: The team-leader does NOT receive this injection block — it is strictly advisory and is forbidden from spawning sub-agents or CLI agents. Its recommendations live in `tasks.md` under `Recommended Executor` / `Execution Mode` per batch.
-
-See [cli-agent-delegation.md](references/cli-agent-delegation.md) for the comprehensive reference.
-
----
-
-## Error Handling
-
-### Validation Rejection
-
-1. Parse feedback into actionable points
-2. Re-invoke same agent with feedback
-3. Present revised version
-
-### Commit Hook Failure
-
-**NEVER bypass hooks automatically.** Present options:
-
-1. Fix issue (if related)
-2. Bypass with --no-verify (if unrelated, with user approval)
-3. Stop and report (if critical)
-
-See [checkpoints.md](references/checkpoints.md) for error handling templates.
-
----
-
-## Reference Index
-
-| Reference                                                     | Load When                    | Content                               |
-| ------------------------------------------------------------- | ---------------------------- | ------------------------------------- |
-| [strategies.md](references/strategies.md)                     | Selecting/executing strategy | 8 task type workflows                 |
-| [agent-catalog.md](references/agent-catalog.md)               | Determining agent            | 14 agent profiles, capability matrix  |
-| [team-leader-modes.md](references/team-leader-modes.md)       | Invoking team-leader         | MODE 1/2/3 patterns                   |
-| [task-tracking.md](references/task-tracking.md)               | Managing state               | Folder structure, registry            |
-| [checkpoints.md](references/checkpoints.md)                   | Presenting checkpoints       | Templates, error handling             |
-| [git-standards.md](references/git-standards.md)               | Creating commits             | Commitlint, hook protocol             |
-| [cli-agent-delegation.md](references/cli-agent-delegation.md) | CLI agent mode active        | 3-tier hierarchy, delegation patterns |
-
-### Loading Protocol
-
-1. **Always loaded**: This SKILL.md (when skill triggers)
-2. **Load on demand**: References when specific guidance needed
-3. **Never preload**: All references at once
-
----
-
-## Key Principles
-
-1. **You are the orchestrator**: Direct tool access, no agent overhead
-2. **Progressive disclosure**: Load references only when needed
-3. **User validation**: Always get approval for PM/Architect deliverables
-4. **Team-leader loop**: 3-mode cycle handles all development coordination
-5. **Never bypass hooks**: Always ask user before --no-verify
-6. **Single task folder**: All work in parent task folder
+# Orchestration
+
+**You are the orchestrator.** You classify the work, run every user gate, spawn the agents that do
+it, and verify what comes back. Delegate implementation, except the bounded post-cap code
+correction in agent-lanes §6; any code you change is independently reviewed before acceptance.
+
+## Pre-flight (run first)
+
+1. **Classify** the request. When several rows match, the higher row wins.
+
+   | Keywords                                    | Type          |
+   | ------------------------------------------- | ------------- |
+   | new SaaS, multi-tenant, scaffold workspace  | SAAS_INIT     |
+   | CI/CD, pipeline, Docker, Kubernetes, deploy | DEVOPS        |
+   | landing page, marketing, brand, visual      | CREATIVE      |
+   | implement, add, create, build               | FEATURE       |
+   | fix, bug, error, issue                      | BUGFIX        |
+   | refactor, improve, optimize                 | REFACTORING   |
+   | document, readme, guide                     | DOCUMENTATION |
+   | research, investigate, analyze              | RESEARCH      |
+
+2. **Pick depth**: Full (unclear scope), Partial (known requirements), Minimal (one developer or
+   reviewer). Two types equally plausible, or none fits → pick the broader flow, log it in
+   `decisions.md` and announce it; the user can redirect.
+
+   | Depth   | When to use                                  | Flow                                                      |
+   | ------- | -------------------------------------------- | --------------------------------------------------------- |
+   | Full    | New features, unclear scope, 5+ files        | Analyze > Plan > Validate with user > Implement > Verify  |
+   | Partial | Known requirements, refactoring, 2-4 files   | Plan > Implement > Verify                                 |
+   | Minimal | Simple fixes, single file, clear scope       | Implement directly > Verify                               |
+
+   The host may already have run pre-flight routing. When a `Routing:` system reminder
+   is present, use its taskType and depth suggestions unless the user says otherwise;
+   do not call stage `pre-flight` again. Otherwise, if `ptah_route_decide` is listed,
+   call it once with `{stage:'pre-flight', request}`. Use non-null `taskType.value` and
+   `depth.value`; for null values, use the rules above. An explicit user choice wins.
+   Record the choice and any user override in `decisions.md`, along with each answer's
+   `source`, `confidence`, `fallbackCause` and `modelProposal`, plus `overallConfidence`,
+   `reasons` and `usage`. If the tool is not listed, use the rules above.
+
+3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
+
+## Packs and phase-kind flows
+
+Select and read the pack for the classified task type before routing its individual phases.
+Read its skeleton mapping and task-type flow. Packs are not phase kinds:
+
+| Task type | Pack |
+| --- | --- |
+| FEATURE, BUGFIX, REFACTORING | [software](packs/software.md) |
+| RESEARCH | [research](packs/research.md) |
+| DOCUMENTATION | [content](packs/content.md) |
+| DEVOPS (including OPERATIONS requests) | [operations](packs/operations.md) |
+
+Use the selected pack's phase flow for these task types.
+
+Route each phase by its kind at Gate 0.1 using `ptah_route_decide` with `kind`, and read
+[`phases/<kind>.md`](phases/) for its discipline, input, deliverable, verdict and acceptance step.
+For a built-in subagent executor, resolve the phase kind through the
+[agent catalog compatibility appendix](references/agent-catalog.md#compatibility-appendix).
+`batch` and `completion` have no default subagent; when no eligible lane exists, the
+orchestrator performs that phase itself. The orchestrator performs every phase's acceptance
+step, including batch verification and commits; an executor never accepts its own work.
+
+| Type | Phase-kind flow |
+| --- | --- |
+| SAAS_INIT | discovery -> `plan` -> `document-review` -> `architecture` -> `document-review` -> `batch` -> `implement` -> `review` -> `tests` -> `completion` |
+| CREATIVE | [`design` -> `document-review` -> Gate 1.7] -> `docs` -> `implement` -> `review` -> `visual-review` -> `completion` |
+
+Any flow adding or redesigning a UI surface inserts `design` -> prototype -> cross-side
+`document-review` -> Gate 1.7 before its next phase. Complete any required inventory first
+(Task folder below). A UI change that adds or redesigns no surface skips the prototype,
+`design` and Gate 1.7; completion requires before/after screenshots (dark + light) of the
+affected screen. Capture the before screenshots from the base commit (or before the first
+batch / fix) during `visual-review`.
+
+## Task folder
+
+- `/orchestrate TASK_YYYY_NNN[_xxxx]` → **continuation**: detect the phase from the folder
+  contents ([task-tracking.md § Continuation](references/task-tracking.md#continuation)).
+- `/orchestrate TASK_A TASK_B ...` or an explicit fleet request → validate every task ID before
+  spawning, then load [fleet.md](references/fleet.md). One ID keeps ordinary continuation.
+- Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout. Create `task.md` first inside the worktree
+  ([task-tracking.md § New task](references/task-tracking.md#new-task)).
+- `parity-inventory.md` is **REQUIRED** when replacing, consolidating, rebuilding or redesigning
+  an existing surface. The `plan` phase writes it from the **OLD code before design starts**. In flows without
+  a `plan` phase (including BUGFIX and REFACTORING), the orchestrator first runs `architecture` in
+  **inventory-only mode** to write it before `design`. For flows with an architecture plan, the `architecture` phase runs after any required Gate 1.7 as usual; BUGFIX remains plan-free.
+  Columns: capability, where today (file:line), backing RPC/API, decision
+  (keep/move/remove-proposed), new location, test that proves it. Record user approval for removals.
+- Status changes: `Edit` exactly the `status:` line of `task.md`. Never rewrite the carrier.
+- After the task PR opens, set `task.md` to `in_review`. After review and a confirmed merge,
+  the host sets it to `done` and starts journaled close-out in the background (task memory
+  curation, learning, and cleanup evaluation). See [task tracking](references/task-tracking.md#taskmd--the-carrier).
+- Skill-trajectory harvest no longer runs automatically on Stop. It runs as the close-out
+  learning step (`ptah_task_close_out`), or explicitly through `skillSynthesis:harvestSpecs`.
+
+## Decide first, ask last
+
+Agents decide from what exists; the user gets only the decisions that are theirs. Every open
+decision runs the [decision ladder](references/checkpoints.md#decision-ladder):
+
+1. **Evidence** — the task folder, code and conventions, project docs, `ptah_memory_search`,
+   `ptah_web_search`. One defensible answer → decide.
+2. **Peer** — still open or costly to undo → a cross-side reviewer validates the proposed decision.
+3. **User** — only a [user-reserved decision](references/checkpoints.md#user-reserved-decisions)
+   (scope intent, removals, irreversible or outward actions, security/privacy/licensing, money,
+   breaking public changes, hook bypass) or a split the peer could not settle. One bundled
+   `AskUserQuestion` call.
+
+Every decision taken at steps 1–2 goes in `<taskFolder>/decisions.md` with its evidence; gate notices
+and the completion summary list them so the user can audit and overturn any of them.
+
+## Gates (all yours — subagents and lanes cannot reach the user)
+
+| Gate           | When                                                                                                                                                                                            | How                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 0.1 CLI lanes  | Start; search execution preference with `ptah_memory_search`, then read request, settings and `ptah_agent_list`                                                                                 | Notice, no wait (no-preference default `enabled` when a capable lane is spawnable) |
+| 0 Scope        | Before `plan`, if the request is ambiguous                                                                                                                                                          | Decision ladder; ask only for scope intent                                         |
+| 1 Requirements | After `task-description.md`                                                                                                                                                                     | Per approval mode (below)                                                          |
+| 1.5 Technical  | Before `architecture`, if several valid approaches                                                                                                                                                   | Decision ladder; ask only if user-reserved                                         |
+| 1.7 Design     | After `design-spec.md` and `prototype/`, before the next phase of the flow (`architecture`, `batch`, or `docs`); mandatory whenever `design` ran or any UI surface is added/redesigned | Per approval mode (below)                                                          |
+| 2 Architecture | After `implementation-plan.md`                                                                                                                                                                  | Per approval mode (below)                                                          |
+| 3 QA phase selection | After the last batch is `COMPLETE`, before `review` and `tests`                                                                                                                                                                  | Notice, agents chosen by rule                                                      |
+| SR Questions   | An agent messaged a question or returned `## Clarifications Needed`                                                                                                                             | Decision ladder, answer back via messaging                                         |
+
+At Gate 0.1, a current explicit instruction wins. For conflicting or stale memory, use the most
+recent unambiguous preference; if still unresolved, ask. With no preference and a spawnable capable
+lane, select `enabled`; `auto` stays selectable. If memory is unavailable, record `preference unknown`
+and use that no-preference default. If a stored preference wants lanes but none is spawnable, select
+`disabled`, tell the user why, and set `Approval: user`. Record the preference source, mode,
+approval mode and `ptah_agent_list` rows in `context.md`.
+
+**Document gates** 1, 1.7 and 2 require cross-side review: you invoke an independent reviewer on the
+other execution side (routing and disclosed fallback per [agent-lanes §6](../agent-lanes/SKILL.md)),
+then run the bounded revision protocol in [checkpoints.md](references/checkpoints.md#cross-side-review-protocol).
+The gate shows who wrote it, who reviewed it, the verdict and any open items.
+
+**Shipping code** receives a separate independent code-logic review on the phase diff. Choose a
+capable different-family reviewer when available; record the specific reason and weaker-evidence
+label for any same-family or subagent fallback. Do not apply the document gate approval mode to code.
+
+**Approval mode for document Gates 1, 1.7 and 2** (set at Gate 0.1, recorded in `context.md`;
+[checkpoints.md § Approval mode](references/checkpoints.md#approval-mode)):
+
+- `lane-review` — a spawnable lane exists and lanes are `enabled` or `auto`. The cross-side
+  reviewer's APPROVED passes Gates 1, 1.7 and 2: post a short notice and continue without waiting.
+- `user` — no spawnable lane, lanes `disabled`, or the user asked to approve gates. Present the
+  gate as a **plain message** and wait for the user's `APPROVED`.
+- Escalate to the user in either mode when the reviewer is still at REVISE after the cap, the
+  review was not cross-side, the artifact proposes a removal, or the user asked to see the gate.
+
+Templates, skip conditions and rejection handling: [checkpoints.md](references/checkpoints.md).
+
+## Invoking agents
+
+- Every `Task()` prompt carries `**Task Folder**`, a `**Deliverable**:` absolute path and the
+  instruction to reply `WROTE: <path>` + a one-line verdict. Shape and filenames:
+  [agent-catalog.md § Invocation](references/agent-catalog.md#invocation).
+- Build each executor prompt from its one batch entry: write set, read set with line ranges,
+  contract excerpts, dependencies, verify command and acceptance. Do not send the whole plan,
+  context or other batches.
+- **Skill routing**: the architecture and batch phases must put a `Required Skills:` line (skill
+  ids, or `none`) in every phase brief, `Task()` prompt and `ptah_agent_spawn` task, chosen from
+  the skills the host lists whose descriptions match the batch's stack and layer (each loaded when
+  the host lists it; a role never stops work because an optional skill is absent). Stack-cue table:
+  [agent-catalog.md § Skill routing](references/agent-catalog.md#skill-routing).
+- For subagent Agent/Task calls, pass the chosen roster `tier` as per-call `model` alias and
+  `effort` where the host and model support it. In supported Claude Code versions, model
+  precedence is call -> agent frontmatter -> `CLAUDE_CODE_SUBAGENT_MODEL` -> parent;
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_EFFORT_LEVEL` can override.
+  When no chosen roster row exists, keep the agent frontmatter `model:` default. Record requested vs observed model when observable.
+- **Batch guidance** is advisory and spawns nothing. The orchestrator follows the
+  [acceptance step](references/phase-mode-compatibility.md#acceptance-step) and records state in `batches.md` or `decisions.md`.
+- **CLI lanes**: Gate 0.1 decides whether they are used. Who may spawn them and how phases,
+  batches or whole runs are assigned to lanes: [lane-assignment.md](references/lane-assignment.md).
+  How to run a lane: the [agent-lanes skill](../agent-lanes/SKILL.md).
+- **Subagent handoffs**: when you re-spawn an agent that Ptah stopped, put the pending handoff
+  record path (from the Ptah pointer line or the `subagent-handoff-*.md` stub) in its prompt.
+- **Subagent outcomes**: if `ptah_outcome_report` is listed, call it once after each Agent run with
+  `{kind:'deliverables', target, paths, taskKind, taskId, routingSource}`. Take `target` from that
+  run's Agent result: the Ptah `ptah-run: runId=...` tag gives `{runId}`; otherwise use the
+  result's `agentId` as `{agentId}`. If neither exists, skip the report. Keep the `runId` with
+  each run, including concurrent and repeated runs, and report background runs when their
+  completion arrives. `taskKind` is one of `plan`, `implement`, `review`, `research`, `tests`,
+  `docs`; use the Gate 0.1 row's `taskKind` and `source` when present. `held` and `queued`
+  count as reported; do not repeat the call.
+- **Review verdicts**: if `ptah_outcome_report` is listed, call it after each review verdict
+  with `{kind:'review', target:{runId:<kept reviewed-run id>}, verdict}`. For a lane run
+  without a kept `runId`, use `target:{agentId:<lane agent id>}`. Verdict is `approved`,
+  `rejected` or `revise`. Skip either optional tool silently when it is not listed.
+
+## Never
+
+- Never let a spec/design/plan reach implementation without its gate decision: an approving
+  cross-side review in `lane-review` mode, or the user's `APPROVED` in `user` mode or on escalation.
+- Never let a reviewer approve a proposed removal — removals always go to the user.
+- Never delete a capability that is not an approved removal in `parity-inventory.md` or the lane preserve list.
+- Never present Gate 1, 1.7 or 2 without the cross-side review; a same-side review states its
+  recorded reason (user pin, lanes disabled at Gate 0.1, or opposite side unavailable).
+- Never let an agent's claim stand in for the build: run typecheck, tests and lint before
+  reporting done — scoped to the projects changed with `-p`, output tailed; never workspace-wide.
+- Never answer a user-reserved question on the user's behalf, and never ask the user a question
+  that evidence or a peer settled — run Gate SR.
+- Never take an unlogged decision: no row in `decisions.md`, no decision.
+- Never bypass a commit hook without the user's choice ([git-standards.md](references/git-standards.md#hook-failure-protocol)).
+- Never commit to or merge into `main` on your own.
+
+## Token economy
+
+Every tool call in any agent or lane resends its whole thread, so cost is requests × context.
+
+- Verification is scoped: `nx run-many -t <target> -p <changed projects>`, output tailed or
+  filtered to the header, failures and summary.
+- Keep tool output small: no full logs, no whole-directory listings, no `cat` of large files.
+- No polling loops: act on the completion signal. If push is unavailable, re-check at most 5 times
+  per lane, at least 60 s apart, then tell the user the lane is still running or stop it
+  (agent-lanes §4).
+- Lanes are narrow and get their file list up front (agent-lanes §8 batch cap and tool-call
+  ceiling); a lane that explores the workspace is the expensive lane.
+- Use `ptah_ast_analyze` / `ptah_context_enrich_file` before a full `Read`; read whole files only
+  when editing them.
+
+## Lean orchestration rules
+
+1. **Fresh guidance for batch acceptance and completion.** Run acceptance from the batch report path only, plus the
+   review path when you return with a phase review verdict. Never resume a long-lived batch executor.
+2. **Resume only inside the cache window.** Resume a developer or reviewer only when its last
+   activity was under 5 minutes ago. Otherwise start a fresh one with the batch section and the
+   report paths.
+3. **Risk-based review.** No per-batch review: each batch passes its scoped typecheck, lint and
+   tests before commit. One independent code-logic review per phase, on the combined diff, by a
+   capable reviewer from a different family than the implementer when available. Same-family review
+   needs a specific reason and a weaker-evidence label; record the `Review family`. Batches that change
+   only types, tests, docs or measurement get no review. Add a style review only for new public API.
+4. **One fix round.** Blocking and Serious are fixed in one round. Moderate is fixed only if it can
+   break a lane config or lose data; otherwise it becomes a named later task. Minor is fixed in the
+   same round when the fix is local (one file, no contract or public API change); otherwise it is
+   recorded. After the round, one short re-review scoped to the fixes.
+5. **Final PR review.** Before the first push, run one independent code-logic review of the whole
+   task diff at the current HEAD (`git diff main...HEAD`). The reviewer's family differs from every
+   family that wrote code in that diff; when none is left, a same-family reviewer needs a specific
+   reason and a weaker-evidence label. It covers what phase reviews skip: fix-round commits, batches
+   that change only types, tests or docs, and the callers of each changed export outside the diff,
+   which the reviewer finds with `ptah_lsp_references` (`ptah_get_dependents` only widens the
+   candidate files). This review gets its own fix round under the severity rules of rule 4, inside
+   the revise cap of agent-lanes §6, which it does not reset. Re-review the fix commits, then push.
+   Defects still open after that round go to the user before any push. Skip this review only when
+   the run had one phase and no commit followed that phase review.
+6. **Short updates.** Keep orchestrator messages brief; no status message per notification.
+
+## References — load on demand, never all at once
+
+| Reference                                               | Load when                                                                         |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [strategies.md](references/strategies.md)               | Running a strategy's phases                                                       |
+| [checkpoints.md](references/checkpoints.md)             | Presenting any gate                                                               |
+| [agent-catalog.md](references/agent-catalog.md)         | Choosing or invoking an agent                                                     |
+| [phase-mode-compatibility.md](references/phase-mode-compatibility.md) | Invoking a batch executor or acting on its return                                      |
+| [task-tracking.md](references/task-tracking.md)         | Creating or continuing a task folder                                              |
+| [lane-assignment.md](references/lane-assignment.md)     | Whenever `ptah_route_decide` is listed (any lane mode), or the user pinned a phase to a lane                      |
+| [fleet.md](references/fleet.md)                         | `/orchestrate TASK_A TASK_B ...` or an explicit fleet request; validate IDs first |
+| [git-standards.md](references/git-standards.md)         | Writing a commit or handling a hook failure                                       |
+
+## Requires
+
+- `agent-lanes` — lane mechanics, when any CLI lane runs. If it is not installed, tell the user to
+  enable the `agent-lanes` skill, and run eligible phases with built-in subagents until they do.
+
+For a high-stakes change whose acceptance bar can be written down in advance, offer the `tribunal`
+skill's Crucible move.

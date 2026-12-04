@@ -35,6 +35,7 @@ import {
 import {
   GATEWAY_TOKENS,
   ConversationKey,
+  type GatewayMessageId,
   resolveEffectiveWorkspaceRoot,
   type ConversationStore,
   type ConversationTurnTracker,
@@ -46,9 +47,12 @@ import {
 } from '@ptah-extension/messaging-gateway';
 import {
   SessionId,
+  type AgentSessionResumeConfig,
   type IAgentAdapter,
   type FlatStreamEventUnion,
   type PermissionLevel,
+  type RuntimeHostCapabilities,
+  type SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
 import {
   SETTINGS_TOKENS,
@@ -57,14 +61,32 @@ import {
 import { type CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import {
   SDK_TOKENS,
+  AuthRequiredError,
   type PermissionPromptLifecycleEvent,
   type SdkPermissionHandler,
+  type SessionRuntimeIdentityLookup,
 } from '@ptah-extension/agent-sdk';
+import { CODEX_RESUME_PROFILE_CHANGED_MESSAGE } from '@ptah-extension/codex-runtime';
 import {
   AGENT_GENERATION_TOKENS,
   type EnhancedPromptsService,
 } from '@ptah-extension/agent-generation';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type WorkspaceProviderProfileResolver,
+} from '@ptah-extension/auth-providers';
 import { ConversationQueue } from './conversation-queue';
+import { GatewayTurnText } from './gateway-turn-text';
+import {
+  isNativeCodexBinding,
+  isNativeResumeProfileRefusal,
+} from './gateway-native-resume-policy';
+import {
+  GatewayTurnPreparation,
+  type SdkSessionContext,
+  type TurnPreparation,
+  type TurnProvider,
+} from './gateway-turn-preparation';
 
 /**
  * Hard cap on a single gateway turn. If the SDK stream neither completes nor
@@ -73,6 +95,14 @@ import { ConversationQueue } from './conversation-queue';
  * the per-conversation {@link ConversationQueue} chain always settles.
  */
 const TURN_WATCHDOG_MS = 10 * 60_000;
+
+/**
+ * Deadline for a turn's pre-session preparation (SDK context plus the
+ * per-workspace provider profile, which may wait on a local proxy start). It
+ * runs before {@link TURN_WATCHDOG_MS} is armed, so without its own bound a
+ * stalled proxy start would hold the conversation queue forever.
+ */
+const TURN_PREPARATION_DEADLINE_MS = 60_000;
 
 /**
  * Re-arm interval for the "bot is typing" indicator (TASK_2026_271). Every
@@ -160,16 +190,6 @@ const GATEWAY_PERMISSION_LEVELS = ['ask', 'auto-edit', 'yolo'] as const;
 const DEFAULT_GATEWAY_PERMISSION_LEVEL: PermissionLevel = 'ask';
 
 /**
- * Session context resolved once per turn and threaded into the start/resume
- * config so gateway sessions reach parity with the webview chat path
- * (enhanced prompts, plugins, code-exec MCP).
- */
-interface SdkSessionContext {
-  mcpServerRunning: boolean;
-  enhancedPromptsContent?: string;
-}
-
-/**
  * Per-turn cancellation flag tripped by the turn watchdog. Once tripped, the
  * now-abandoned turn's background continuation must become an inert no-op: it
  * must not bind a session id, append outbound chunks, retry via a fresh
@@ -184,6 +204,7 @@ interface TurnCancellation {
 @injectable()
 export class GatewayChatBridge {
   private readonly queue = new ConversationQueue();
+  private readonly turnPreparation: GatewayTurnPreparation;
   private listener: ((event: GatewayInboundEvent) => void) | null = null;
   private unsubscribePrompts: (() => void) | null = null;
   /** Route of the turn currently running under each `gw-*` tab id. */
@@ -210,7 +231,25 @@ export class GatewayChatBridge {
     private readonly turnTracker: ConversationTurnTracker,
     @inject(SDK_TOKENS.SDK_PERMISSION_HANDLER)
     private readonly permissionHandler: SdkPermissionHandler,
-  ) {}
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER)
+    private readonly workspaceProviderProfileResolver: WorkspaceProviderProfileResolver,
+    @inject(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, { isOptional: true })
+    private readonly hostCapabilities: RuntimeHostCapabilities = {
+      nativeCodex: false,
+    },
+    @inject(SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP, { isOptional: true })
+    private readonly sessionIdentities?: SessionRuntimeIdentityLookup,
+  ) {
+    this.turnPreparation = new GatewayTurnPreparation({
+      logger: this.logger,
+      codeExecutionMcp: this.codeExecutionMcp,
+      enhancedPrompts: this.enhancedPromptsService,
+      profileResolver: this.workspaceProviderProfileResolver,
+      readSelectedModel: () => this.modelSettings.selectedModel.get(),
+      hostCapabilities: this.hostCapabilities,
+      sessionIdentities: this.sessionIdentities,
+    });
+  }
 
   start(): void {
     if (this.listener) return;
@@ -247,6 +286,8 @@ export class GatewayChatBridge {
     try {
       interrupted = this.gateway.claimInterruptedInboundTurns();
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; no restart notice
+      // is sent for this boot.
       this.logger.warn(
         '[gateway-chat-bridge] could not claim interrupted turns',
         { error: error instanceof Error ? error.message : String(error) },
@@ -328,9 +369,15 @@ export class GatewayChatBridge {
     // busy, and released when the enqueue promise settles — which the
     // watchdog guarantees even for a wedged stream, so busy-state cannot leak.
     this.turnTracker.begin(conversationKey);
+    // degradation-audit: reported - a rejected turn is logged at warn (error
+    // name only, never content); the queue moves on to the next turn.
     void this.queue
       .enqueue(conversationKey, () => this.runTurn(event))
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        this.logger.warn('[gateway-chat-bridge] inbound turn rejected', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      })
       .finally(() => this.turnTracker.end(conversationKey));
   }
 
@@ -352,39 +399,28 @@ export class GatewayChatBridge {
       workspace: this.workspace,
     });
     // Both exits below return BEFORE the end-of-turn seal is wired, so they own
-    // their own outbound cleanup — which is why they go through `sendError`
-    // (drain + discard) and not a raw drain. They own their own
-    // `recordTurnOutcome` for the same reason: the `finally` that reports every
-    // other turn is not wired yet, so without these calls a fail-closed turn
-    // answers the user and marks the row, but the Gateway tab shows nothing —
-    // the same partial silence the `resolveSdkContext` catch below exists to
-    // close.
+    // their own outbound cleanup and outcome via `failTurnBeforeSession` — see
+    // its doc for why each of its three steps is required.
     if (!resolved.ok) {
-      await this.sendErrorQuietly(
+      await this.failTurnBeforeSession(
         route,
+        messageId,
         resolved.reason === 'conversation-root-revoked'
           ? WORKSPACE_UNAVAILABLE_MESSAGE
           : 'No workspace is open in Ptah. Open a project folder, then try again.',
         'workspace-unresolved',
+        `workspace unresolved (${resolved.reason})`,
       );
-      this.gateway.recordTurnOutcome(route.platform, {
-        ok: false,
-        reason: `workspace unresolved (${resolved.reason})`,
-      });
-      this.gateway.markInboundTurnState(messageId, 'failed');
       return;
     }
     if (!(await this.workspaceRootExists(resolved.root))) {
-      await this.sendErrorQuietly(
+      await this.failTurnBeforeSession(
         route,
+        messageId,
         WORKSPACE_UNAVAILABLE_MESSAGE,
         'workspace-missing-on-disk',
+        'workspace missing on disk',
       );
-      this.gateway.recordTurnOutcome(route.platform, {
-        ok: false,
-        reason: 'workspace missing on disk',
-      });
-      this.gateway.markInboundTurnState(messageId, 'failed');
       return;
     }
     const workspaceRoot = resolved.root;
@@ -419,30 +455,112 @@ export class GatewayChatBridge {
     // `resolveSdkContext` guards every step internally, but it runs before the
     // try/finally below owns the heartbeat and the active-route entry — if it
     // ever did throw, both would leak. Clean up and rethrow.
-    let sdkContext: SdkSessionContext;
+    //
+    // Preparation runs before the turn watchdog exists, and the profile resolve
+    // can await a proxy start that never settles. It is therefore raced
+    // against its own deadline: past it the turn fails closed and the queue
+    // moves on. The abandoned preparation only ever produces a value nobody
+    // reads — sessions start after this point — so a late completion cannot
+    // start a session or touch the next turn.
+    //
+    // One identity for the whole turn. A bound session is resolved before
+    // `prepareTurn` so the profile decision is a resume decision. A throw
+    // fails closed: no profile resolve, no session, binding unchanged.
+    const identityResult = this.turnPreparation.readBoundSessionIdentity(
+      conversation.ptahSessionId,
+      workspaceRoot,
+    );
+    if (!identityResult.ok) {
+      stopTyping();
+      this.activeRoutes.delete(tabId);
+      this.logger.error(
+        '[gateway-chat-bridge] session runtime identity lookup failed',
+        identityResult.error,
+      );
+      await this.failTurnBeforeSession(
+        route,
+        messageId,
+        'Ptah could not complete this request. Please try again.',
+        'session-identity',
+        'session runtime identity lookup failed',
+      );
+      return;
+    }
+    const boundIdentity = identityResult.identity;
+
+    let prepared: TurnPreparation | null;
+    let preparationTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      sdkContext = await this.resolveSdkContext(workspaceRoot);
+      const preparation = this.turnPreparation.prepareTurn(
+        workspaceRoot,
+        boundIdentity,
+      );
+      // A rejection that lands after the deadline has no awaiting reader, so
+      // it is logged here; one inside the deadline is also reported below.
+      preparation.catch((error: unknown) => {
+        this.logger.debug('[gateway-chat-bridge] turn preparation rejected', {
+          conversationId: String(conversation.id),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      prepared = await Promise.race([
+        preparation,
+        new Promise<null>((resolve) => {
+          preparationTimer = setTimeout(
+            () => resolve(null),
+            TURN_PREPARATION_DEADLINE_MS,
+          );
+        }),
+      ]);
     } catch (error: unknown) {
       stopTyping();
       this.activeRoutes.delete(tabId);
+      if (error instanceof AuthRequiredError) {
+        // An expected, user-fixable state rather than a fault: tell the chat
+        // user which provider to check and end the turn without a rethrow.
+        await this.failTurnBeforeSession(
+          route,
+          messageId,
+          error.message,
+          'auth-required',
+          `auth-required (${error.providerId ?? 'unknown provider'})`,
+        );
+        return;
+      }
       // Report before rethrowing. The throw lands in `onInbound`'s swallowing
-      // `.catch`, so without these three lines this path is total silence —
-      // no reply, no Gateway-tab status, no terminal turn state — which is the
-      // exact failure class this task exists to close.
-      await this.sendErrorQuietly(
+      // `.catch`, so without the report this path is total silence.
+      await this.failTurnBeforeSession(
         route,
+        messageId,
         'Ptah could not complete this request. Please try again.',
         'sdk-context',
-      );
-      this.gateway.recordTurnOutcome(route.platform, {
-        ok: false,
-        reason: `session context failed (${
+        `session context failed (${
           error instanceof Error ? error.message : String(error)
         })`,
-      });
-      this.gateway.markInboundTurnState(messageId, 'failed');
+      );
       throw error;
+    } finally {
+      clearTimeout(preparationTimer);
     }
+
+    if (prepared === null) {
+      cancellation.cancelled = true;
+      stopTyping();
+      this.activeRoutes.delete(tabId);
+      this.logger.warn('[gateway-chat-bridge] turn preparation timed out', {
+        conversationId: String(conversation.id),
+        timeoutMs: TURN_PREPARATION_DEADLINE_MS,
+      });
+      await this.failTurnBeforeSession(
+        route,
+        messageId,
+        'Ptah could not complete this request. Please try again.',
+        'preparation-timeout',
+        'provider resolution timed out',
+      );
+      return;
+    }
+    const { sdkContext, provider } = prepared;
 
     // How this turn ended, for the Gateway tab (TASK_2026_271 #7). Set at
     // each failure site below; `null` at the end means success.
@@ -456,6 +574,8 @@ export class GatewayChatBridge {
           workspaceRoot,
           tabId,
           sdkContext,
+          provider,
+          boundIdentity,
         );
         if (cancellation.cancelled) return;
         sessionToEnd =
@@ -467,6 +587,23 @@ export class GatewayChatBridge {
             cancellation,
           )) ?? sessionToEnd;
       } catch (error: unknown) {
+        if (
+          !cancellation.cancelled &&
+          isNativeResumeProfileRefusal(error, boundIdentity)
+        ) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.logger.error(
+            '[gateway-chat-bridge] native resume refused: execution profile changed',
+            error instanceof Error ? error : new Error(detail),
+          );
+          turnFailure = 'resume-profile-changed';
+          await this.sendErrorQuietly(
+            route,
+            CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
+            'resume-profile-changed',
+          );
+          return;
+        }
         const recovered = await this.tryFallbackStart(
           error,
           conversation,
@@ -475,7 +612,9 @@ export class GatewayChatBridge {
           tabId,
           route,
           sdkContext,
+          provider,
           cancellation,
+          boundIdentity,
         );
         if (recovered.ok) {
           sessionToEnd = recovered.sessionId ?? sessionToEnd;
@@ -589,7 +728,13 @@ export class GatewayChatBridge {
     // because an unhandled rejection on this untracked promise would take the
     // host process down over a cosmetic indicator.
     const ping = (): void => {
-      void this.gateway.sendTyping(route).catch(() => undefined);
+      // degradation-audit: reported - an unexpected rejection is logged at
+      // debug (this re-arms every few seconds); the adapters log their own.
+      void this.gateway.sendTyping(route).catch((error: unknown) => {
+        this.logger.debug('[gateway-chat-bridge] typing indicator failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
     };
     ping();
     const timer = setInterval(() => {
@@ -598,62 +743,6 @@ export class GatewayChatBridge {
     }, TYPING_REARM_MS);
     (timer as { unref?: () => void }).unref?.();
     return () => clearInterval(timer);
-  }
-
-  /**
-   * Resolve the session context for a turn, mirroring the webview chat path
-   * (`ChatSessionService` + `ChatSdkContextService`). Every external call
-   * is guarded so a prompt/plugin/MCP failure degrades to safe defaults
-   * rather than breaking the turn.
-   */
-  private async resolveSdkContext(
-    workspaceRoot: string,
-  ): Promise<SdkSessionContext> {
-    let mcpServerRunning = false;
-    try {
-      mcpServerRunning = this.codeExecutionMcp.getPort() !== null;
-      if (mcpServerRunning) {
-        // Awaited: the turn's session starts once this context resolves, and
-        // its subagents read `.mcp.json` (TASK_2026_318).
-        //
-        // The RESULT is read, not just awaited (TASK_2026_332). The catch below
-        // was written believing a failed write would reject through to it, and
-        // it never did: both mutation helpers absorbed every failure into a
-        // warn and resolved normally, so `mcpServerRunning` stayed `true` from
-        // the `getPort()` line above while the entry a subagent reads did not
-        // exist. The call now reports its outcome instead, and that outcome is
-        // what decides the flag.
-        const registration =
-          await this.codeExecutionMcp.ensureRegisteredForSubagents();
-        mcpServerRunning = registration.registered;
-        if (!registration.registered) {
-          this.logger.warn(
-            '[gateway-chat-bridge] MCP running but .mcp.json entry absent — subagents get no Ptah tools this turn',
-            { reason: registration.reason },
-          );
-        }
-      }
-    } catch (error: unknown) {
-      mcpServerRunning = false;
-      this.logger.debug('[gateway-chat-bridge] MCP availability check failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    let enhancedPromptsContent: string | undefined;
-    try {
-      enhancedPromptsContent =
-        (await this.enhancedPromptsService.getEnhancedPromptContent(
-          workspaceRoot,
-        )) ?? undefined;
-    } catch (error: unknown) {
-      this.logger.debug(
-        '[gateway-chat-bridge] enhanced prompt resolution failed',
-        { error: error instanceof Error ? error.message : String(error) },
-      );
-    }
-
-    return { mcpServerRunning, enhancedPromptsContent };
   }
 
   /**
@@ -667,7 +756,16 @@ export class GatewayChatBridge {
     try {
       await access(root);
       return true;
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing root answers false
+      // by contract and the turn fails closed; other access failures are
+      // logged at warn and also return false.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        this.logger.warn('[gateway-chat-bridge] workspace root access failed', {
+          code,
+        });
+      }
       return false;
     }
   }
@@ -684,7 +782,7 @@ export class GatewayChatBridge {
     try {
       const id = SessionId.from(sessionId);
       if (this.agentAdapter.isSessionActive(id)) {
-        this.agentAdapter.endSession(id);
+        this.agentAdapter.endSession(id, 'stream-exit');
       }
     } catch (error: unknown) {
       this.logger.warn('[gateway-chat-bridge] failed to end session', {
@@ -700,39 +798,36 @@ export class GatewayChatBridge {
     workspaceRoot: string,
     tabId: string,
     sdkContext: SdkSessionContext,
+    provider: TurnProvider,
+    boundIdentity: SessionRuntimeIdentity | undefined,
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
     const persistedId = conversation.ptahSessionId;
     const canResume =
       !!persistedId &&
       this.agentAdapter.isSessionActive(SessionId.from(persistedId));
-    const model = this.resolveModel();
-    const permissionLevel = this.resolvePermissionLevel();
+    const resumeConfig = this.resumeConfig(
+      body,
+      workspaceRoot,
+      tabId,
+      sdkContext,
+      provider,
+    );
     if (persistedId && canResume) {
-      return this.agentAdapter.resumeSession(SessionId.from(persistedId), {
-        prompt: body,
-        tabId,
-        projectPath: workspaceRoot,
-        model,
-        permissionLevel,
-        mcpServerRunning: sdkContext.mcpServerRunning,
-        enhancedPromptsContent: sdkContext.enhancedPromptsContent,
-      });
+      return this.agentAdapter.resumeSession(
+        SessionId.from(persistedId),
+        resumeConfig,
+      );
     }
     if (persistedId) {
       try {
         return await this.agentAdapter.resumeSession(
           SessionId.from(persistedId),
-          {
-            prompt: body,
-            tabId,
-            projectPath: workspaceRoot,
-            model,
-            permissionLevel,
-            mcpServerRunning: sdkContext.mcpServerRunning,
-            enhancedPromptsContent: sdkContext.enhancedPromptsContent,
-          },
+          resumeConfig,
         );
       } catch (error: unknown) {
+        if (isNativeCodexBinding(boundIdentity)) {
+          throw error;
+        }
         this.logger.warn(
           '[gateway-chat-bridge] resume of persisted session failed; falling back to new session',
           {
@@ -742,7 +837,27 @@ export class GatewayChatBridge {
         );
       }
     }
-    return this.startNew(body, workspaceRoot, tabId, sdkContext);
+    return this.startNew(body, workspaceRoot, tabId, sdkContext, provider);
+  }
+
+  private resumeConfig(
+    body: string,
+    workspaceRoot: string,
+    tabId: string,
+    sdkContext: SdkSessionContext,
+    provider: TurnProvider,
+  ): AgentSessionResumeConfig {
+    return {
+      prompt: body,
+      tabId,
+      projectPath: workspaceRoot,
+      model: provider.model,
+      permissionLevel: this.resolvePermissionLevel(),
+      mcpServerRunning: sdkContext.mcpServerRunning,
+      enhancedPromptsContent: sdkContext.enhancedPromptsContent,
+      providerProfile: provider.providerProfile,
+      consumer: 'gateway',
+    };
   }
 
   private startNew(
@@ -750,22 +865,22 @@ export class GatewayChatBridge {
     workspaceRoot: string,
     tabId: string,
     sdkContext: SdkSessionContext,
+    provider: TurnProvider,
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
     return this.agentAdapter.startChatSession({
       tabId,
       prompt: body,
       projectPath: workspaceRoot,
       workspaceId: workspaceRoot,
-      model: this.resolveModel(),
+      model: provider.model,
       includePartialMessages: true,
       permissionLevel: this.resolvePermissionLevel(),
       mcpServerRunning: sdkContext.mcpServerRunning,
       enhancedPromptsContent: sdkContext.enhancedPromptsContent,
+      providerProfile: provider.providerProfile,
+      consumer: 'gateway',
+      runtime: provider.runtime,
     });
-  }
-
-  private resolveModel(): string {
-    return this.modelSettings.selectedModel.get() || 'default';
   }
 
   /**
@@ -796,37 +911,52 @@ export class GatewayChatBridge {
     let eventCount = 0;
     let sessionUuidBound = false;
     let resolvedSessionId: string | null = null;
+    const text = new GatewayTurnText();
 
-    // `text_delta` only accumulates into the coalescer buffer (no send). The
-    // single outbound message is flushed once at end-of-turn via `sealTurn()`
-    // → `completeOutboundTurn`. `message_complete` carries no text and is not
-    // a flush point here — flushing mid-turn would emit a partial message.
-    for await (const event of stream) {
-      // Watchdog fired mid-stream: stop consuming and touching shared state so
-      // the next dequeued turn owns the conversation exclusively.
-      if (cancellation.cancelled) break;
-      eventCount++;
-      if (!sessionUuidBound && event.sessionId && event.sessionId !== tabId) {
-        sessionUuidBound = true;
-        resolvedSessionId = event.sessionId;
-        this.bindSession(conversation, event.sessionId);
+    // Text stays in `text` until the stream exits. The coalescer only appends
+    // and this bridge seals in `complete` mode, so one `appendOutboundChunk`
+    // in `finally` is the whole reply. `message_complete` carries no text and
+    // is not a flush point — flushing mid-turn would emit a partial message.
+    try {
+      for await (const event of stream) {
+        // Watchdog fired mid-stream: stop consuming and touching shared state so
+        // the next dequeued turn owns the conversation exclusively.
+        if (cancellation.cancelled) break;
+        eventCount++;
+        if (!sessionUuidBound && event.sessionId && event.sessionId !== tabId) {
+          sessionUuidBound = true;
+          resolvedSessionId = event.sessionId;
+          this.bindSession(conversation, event.sessionId);
+        }
+        if (event.eventType === 'message_start') {
+          text.noteMessage(event.messageId);
+        } else if (event.eventType === 'text_delta') {
+          text.accept(event);
+        }
       }
-      if (event.eventType === 'text_delta' && event.delta) {
-        this.gateway.appendOutboundChunk(route, event.delta);
-      }
-    }
 
-    // A cancelled turn never throws the zero-events sentinel — that would drive
-    // the caller into `tryFallbackStart` and start a stray retry session.
-    if (cancellation.cancelled) {
+      // A cancelled turn never throws the zero-events sentinel — that would drive
+      // the caller into `tryFallbackStart` and start a stray retry session.
+      if (cancellation.cancelled) {
+        return resolvedSessionId;
+      }
+
+      if (eventCount === 0) {
+        throw new Error('gateway-chat-bridge: stream produced zero events');
+      }
+
       return resolvedSessionId;
+    } finally {
+      // Watchdog cancellation owns the outbound buffer from the moment the
+      // flag flips. Any other exit, including a throw, still publishes the
+      // reconciled body once so the caller's drain can send it.
+      if (!cancellation.cancelled) {
+        const body = text.join();
+        if (body.length > 0) {
+          this.gateway.appendOutboundChunk(route, body);
+        }
+      }
     }
-
-    if (eventCount === 0) {
-      throw new Error('gateway-chat-bridge: stream produced zero events');
-    }
-
-    return resolvedSessionId;
   }
 
   private async tryFallbackStart(
@@ -837,12 +967,17 @@ export class GatewayChatBridge {
     tabId: string,
     route: OutboundRoute,
     sdkContext: SdkSessionContext,
+    provider: TurnProvider,
     cancellation: TurnCancellation,
+    boundIdentity: SessionRuntimeIdentity | undefined,
   ): Promise<{ ok: boolean; sessionId: string | null }> {
     // Turn already watchdog-terminated — do not start a stray retry session or
     // touch the next turn's conversation state.
     if (cancellation.cancelled) return { ok: false, sessionId: null };
     if (!conversation.ptahSessionId) return { ok: false, sessionId: null };
+    if (isNativeCodexBinding(boundIdentity)) {
+      return { ok: false, sessionId: null };
+    }
     this.logger.warn(
       '[gateway-chat-bridge] resumed turn failed; retrying with a new session',
       {
@@ -861,6 +996,7 @@ export class GatewayChatBridge {
         workspaceRoot,
         tabId,
         sdkContext,
+        provider,
       );
       if (cancellation.cancelled) return { ok: false, sessionId: null };
       const sessionId = await this.pumpStream(
@@ -936,6 +1072,25 @@ export class GatewayChatBridge {
    * leaving no record of the turn anywhere — the exact silence this task
    * exists to remove.
    */
+  /**
+   * End a turn that never reached a session. Such exits return before the
+   * end-of-turn seal and its `finally` are wired, so they own all three steps:
+   * the reply goes through `sendError` (drain + discard, not a raw drain); the
+   * outcome is recorded, or the Gateway tab shows nothing; and the inbound row
+   * gets a terminal state, or the next boot asks the user to resend.
+   */
+  private async failTurnBeforeSession(
+    route: OutboundRoute,
+    messageId: GatewayMessageId,
+    reply: string,
+    context: string,
+    reason: string,
+  ): Promise<void> {
+    await this.sendErrorQuietly(route, reply, context);
+    this.gateway.recordTurnOutcome(route.platform, { ok: false, reason });
+    this.gateway.markInboundTurnState(messageId, 'failed');
+  }
+
   private async sendErrorQuietly(
     route: OutboundRoute,
     message: string,

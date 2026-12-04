@@ -24,6 +24,12 @@ import {
   type PlatformCardConfig,
 } from './gateway-platform-pane.component';
 import { GatewaySetupGuideComponent } from './gateway-setup-guide.component';
+import {
+  PtahButtonDirective,
+  PtahMeterComponent,
+  PtahStatComponent,
+  PtahSurfaceDirective,
+} from '@ptah-extension/ui';
 
 const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
   {
@@ -46,6 +52,7 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
   },
 ];
 
+// Left raw: the Voice tile uses the theme text-info color, but ptah-stat maps info to the state color.
 @Component({
   selector: 'ptah-messaging-gateway-tab',
   standalone: true,
@@ -55,11 +62,15 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
     GatewayPlatformTabsComponent,
     GatewayPlatformPaneComponent,
     GatewaySetupGuideComponent,
+    PtahButtonDirective,
+    PtahMeterComponent,
+    PtahStatComponent,
+    PtahSurfaceDirective,
   ],
   template: `
     @if (!isElectron) {
       <div
-        class="flex flex-col items-center gap-2 px-6 py-16 text-center"
+        class="flex flex-col items-center gap-[var(--ptah-gap-field)] py-16 text-center"
         role="alert"
       >
         <lucide-angular
@@ -69,22 +80,25 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
         />
         <p class="text-sm font-medium">Messaging is desktop-only</p>
         <p class="text-xs text-base-content-muted">
-          The gateway runs adapters locally, so it needs the Ptah desktop app.
+          The gateway runs adapters locally, so it needs the PtahCode desktop app.
         </p>
         <a
           class="link link-primary text-xs"
-          href="https://github.com/Hive-Academy/ptah-extension/releases"
+          href="https://github.com/Hive-Academy/PtahCode/releases"
           rel="noopener noreferrer"
           target="_blank"
-          >Download Ptah desktop</a
+          >Download PtahCode desktop</a
         >
       </div>
     } @else {
-      <div class="space-y-6">
-        <header class="flex flex-wrap items-start justify-between gap-3">
-          <div class="flex items-start gap-3">
+      <div class="flex flex-col gap-[var(--ptah-gap-section)]" data-testid="messaging-gateway-section">
+        <header
+          ptahSurface variant="surface-1" padding="lg"
+          class="flex flex-wrap items-start justify-between gap-[var(--ptah-gap-field)] rounded-2xl"
+        >
+          <div class="flex items-start gap-[var(--ptah-gap-field)]">
             <span
-              class="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl border border-base-content/10 bg-base-200/60 text-secondary"
+              class="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl border border-surface-border bg-surface-2 text-secondary"
             >
               <lucide-angular
                 [img]="RadioTowerIcon"
@@ -95,7 +109,7 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
             <div>
               <h1 class="text-xl font-semibold tracking-tight">Messaging</h1>
               <p class="mt-0.5 text-sm text-base-content-muted">
-                Drive Ptah agents from Telegram, Discord, and Slack.
+                Drive PtahCode agents from Telegram, Discord, and Slack.
               </p>
               <p class="mt-0.5 text-xs text-base-content-muted">
                 {{
@@ -106,9 +120,9 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
               </p>
             </div>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-[var(--ptah-gap-controls)]">
             <span
-              class="inline-flex items-center gap-1.5 text-xs text-base-content-muted"
+            class="inline-flex items-center gap-[var(--ptah-gap-controls)] text-xs text-base-content-muted"
             >
               <span
                 class="inline-block size-1.5 rounded-full"
@@ -119,7 +133,8 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
             </span>
             <button
               type="button"
-              class="btn btn-ghost btn-sm"
+              ptahButton
+              variant="ghost"
               (click)="toggleHelp()"
               aria-label="Open gateway setup guide"
             >
@@ -137,7 +152,9 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
             <span class="text-sm">{{ msg }}</span>
             <button
               type="button"
-              class="btn btn-ghost btn-xs"
+              ptahButton
+              variant="ghost"
+              size="xs"
               (click)="onDismissGlobalError()"
             >
               Dismiss
@@ -149,14 +166,14 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
           <div
             role="status"
             aria-live="polite"
-            class="rounded-xl border p-3"
+            class="rounded-xl border p-[var(--ptah-surface-pad)]"
             [class.border-base-300]="!v.error"
             [class.bg-base-200/40]="!v.error"
             [class.border-error/40]="!!v.error"
             [class.bg-error/10]="!!v.error"
           >
-            <div class="flex items-start gap-3">
-              <div class="flex flex-1 flex-col gap-1.5">
+            <div class="flex items-start gap-[var(--ptah-gap-field)]">
+              <div class="flex flex-1 flex-col gap-[var(--ptah-gap-heading)]">
                 <span class="text-xs">
                   @if (v.error) {
                     Failed to download Whisper model
@@ -172,16 +189,24 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
                   }
                 </span>
                 @if (!v.error && !v.done) {
-                  <progress
-                    class="progress progress-primary w-full"
+                  <ptah-meter
+                    class="block w-full"
                     [value]="v.percent"
-                    max="100"
-                  ></progress>
+                    [max]="100"
+                    label="Whisper model download"
+                    size="sm"
+                    tone="primary"
+                    [hideLabel]="true"
+                    [showValue]="false"
+                    barRole="progressbar"
+                  />
                 }
               </div>
               <button
                 type="button"
-                class="btn btn-ghost btn-xs"
+                ptahButton
+                variant="ghost"
+                size="xs"
                 (click)="onDismissVoiceToast()"
               >
                 Dismiss
@@ -191,73 +216,24 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
         }
 
         <div
-          class="grid grid-cols-2 gap-3 xl:grid-cols-4"
+          class="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-[var(--ptah-gap-field)]"
           aria-label="Gateway statistics"
         >
-          <div
-            class="stats rounded-2xl bg-base-200/40 border border-base-content/10 shadow-sm"
-          >
-            <div class="stat p-4">
-              <div class="stat-figure text-success">
-                <lucide-angular
-                  [img]="RadioTowerIcon"
-                  class="w-6 h-6"
-                  aria-hidden="true"
-                />
-              </div>
-              <div class="stat-title text-base-content-muted">
-                Adapters running
-              </div>
-              <div class="stat-value text-2xl text-success">
-                {{ runningCount() }}
-              </div>
-            </div>
-          </div>
+          <ptah-stat layout="tile" radius="2xl" label="Adapters running" [value]="runningCount()" valueTone="success" data-testid="gateway-stat-running">
+            <lucide-angular ptahStatIcon [img]="RadioTowerIcon" class="w-6 h-6 text-success" aria-hidden="true" />
+          </ptah-stat>
 
-          <div
-            class="stats rounded-2xl bg-base-200/40 border border-base-content/10 shadow-sm"
-          >
-            <div class="stat p-4">
-              <div class="stat-figure text-warning">
-                <lucide-angular
-                  [img]="UserPlusIcon"
-                  class="w-6 h-6"
-                  aria-hidden="true"
-                />
-              </div>
-              <div class="stat-title text-base-content-muted">
-                Pending approvals
-              </div>
-              <div class="stat-value text-2xl text-warning">
-                {{ pendingCount() }}
-              </div>
-            </div>
-          </div>
+          <ptah-stat layout="tile" radius="2xl" label="Pending approvals" [value]="pendingCount()" valueTone="warning" data-testid="gateway-stat-pending">
+            <lucide-angular ptahStatIcon [img]="UserPlusIcon" class="w-6 h-6 text-warning" aria-hidden="true" />
+          </ptah-stat>
 
-          <div
-            class="stats rounded-2xl bg-base-200/40 border border-base-content/10 shadow-sm"
-          >
-            <div class="stat p-4">
-              <div class="stat-figure text-primary">
-                <lucide-angular
-                  [img]="UserCheckIcon"
-                  class="w-6 h-6"
-                  aria-hidden="true"
-                />
-              </div>
-              <div class="stat-title text-base-content-muted">
-                Approved senders
-              </div>
-              <div class="stat-value text-2xl text-primary">
-                {{ approvedCount() }}
-              </div>
-            </div>
-          </div>
+          <ptah-stat layout="tile" radius="2xl" label="Approved senders" [value]="approvedCount()" valueTone="primary" data-testid="gateway-stat-approved">
+            <lucide-angular ptahStatIcon [img]="UserCheckIcon" class="w-6 h-6 text-primary" aria-hidden="true" />
+          </ptah-stat>
 
-          <div
-            class="stats rounded-2xl bg-base-200/40 border border-base-content/10 shadow-sm"
-          >
-            <div class="stat p-4">
+          <!-- Raw tile: ptah-stat info maps to state-run, which differs from theme text-info. -->
+          <div data-testid="gateway-stat-voice" class="stats surface-2 min-w-0 overflow-hidden rounded-2xl">
+            <div class="stat min-w-0 overflow-hidden p-[var(--ptah-surface-pad)]">
               <div class="stat-figure text-info">
                 <lucide-angular
                   [img]="MicIcon"
@@ -265,8 +241,8 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
                   aria-hidden="true"
                 />
               </div>
-              <div class="stat-title text-base-content-muted">Voice</div>
-              <div class="stat-value text-sm font-medium text-info">
+              <div class="stat-title min-w-0 whitespace-normal text-base-content-muted">Voice</div>
+              <div class="stat-value min-w-0 break-words text-sm font-medium text-info">
                 {{ voiceEnabled() ? 'On' : 'Off' }}
               </div>
             </div>
@@ -274,11 +250,12 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
         </div>
 
         <section
-          class="overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/30"
+          ptahSurface variant="surface-1" padding="none"
+          class="overflow-hidden rounded-2xl"
           aria-label="Platform configuration"
         >
           <div
-            class="flex flex-wrap items-center justify-between gap-3 border-b border-base-content/10 bg-base-200/50 px-3 py-2.5 sm:px-4"
+            class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-controls)] border-b border-surface-border px-[var(--ptah-surface-pad)] py-[var(--ptah-space-2)]"
           >
             <ptah-gateway-platform-tabs
               [platforms]="platforms()"
@@ -287,7 +264,7 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
             />
           </div>
 
-          <div class="px-5 py-5 sm:px-6 sm:py-6">
+          <div class="p-[var(--ptah-surface-pad)]">
             @for (cfg of platformCards; track cfg.id) {
               <div
                 role="tabpanel"
@@ -302,10 +279,10 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
         </section>
 
         <section
-          class="rounded-2xl border border-base-content/10 bg-base-200/30 p-5 sm:p-6"
+          class="surface-1 rounded-2xl p-[var(--ptah-surface-pad)]"
           aria-label="Voice and rate-limit settings"
         >
-          <div class="space-y-1">
+          <div class="flex flex-col gap-[var(--ptah-gap-heading)]">
             <h2 class="text-sm font-semibold">Voice & rate limits</h2>
             <p class="text-xs text-base-content-muted">
               Read-only — configure these in
@@ -313,7 +290,7 @@ const PLATFORM_CARDS: readonly PlatformCardConfig[] = [
             </p>
           </div>
           <div
-            class="mt-4 grid gap-x-8 gap-y-2 rounded-lg border border-base-content/10 bg-base-100/40 p-4 font-mono text-xs sm:grid-cols-2"
+            class="mt-4 grid gap-x-[var(--ptah-gap-group)] gap-y-[var(--ptah-gap-controls)] rounded-lg border border-surface-border bg-surface-2 p-[var(--ptah-surface-pad)] font-mono text-xs sm:grid-cols-2"
           >
             <p>
               gateway.voice.enabled =

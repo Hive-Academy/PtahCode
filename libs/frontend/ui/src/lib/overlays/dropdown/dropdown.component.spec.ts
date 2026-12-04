@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Component, signal } from '@angular/core';
+import { Component, signal, ChangeDetectionStrategy } from '@angular/core';
 import { DropdownComponent } from './dropdown.component';
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { DROPDOWN_POSITIONS } from '../shared/overlay-positions';
@@ -11,6 +11,7 @@ import { DROPDOWN_POSITIONS } from '../shared/overlay-positions';
 @Component({
   standalone: true,
   imports: [DropdownComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <ptah-dropdown
       [isOpen]="isOpen()"
@@ -137,6 +138,16 @@ describe('DropdownComponent', () => {
         done();
       }, 50);
     }, 100);
+  });
+
+  it('emits one close request when Escape is pressed on the trigger', () => {
+    component.isOpen.set(true);
+    fixture.detectChanges();
+    const trigger = (fixture.nativeElement as HTMLElement).querySelector('button');
+    trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(component.closedCount).toBe(1);
+    expect(document.querySelector('.cdk-overlay-pane .dropdown-panel')).toBeNull();
   });
 
   it('should emit backdropClicked and parent can close dropdown (closeOnBackdropClick pattern)', (done) => {

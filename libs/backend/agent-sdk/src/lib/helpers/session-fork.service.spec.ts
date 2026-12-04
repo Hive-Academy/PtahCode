@@ -12,13 +12,17 @@ function getMockedForkSession(): jest.Mock {
 }
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
-import type { SessionId, AISessionConfig } from '@ptah-extension/shared';
+import type {
+  SessionId,
+  AISessionConfig,
+  AuthEnv,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   createFakeAsyncGenerator,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
 
 import { SessionForkService } from './session-fork.service';
 import { SdkError, SessionNotActiveError } from '../errors';
@@ -37,12 +41,19 @@ function createMockSentry(): jest.Mocked<
   return { captureException: jest.fn() };
 }
 
+/** The source session's own project. Never the active folder. */
+const SOURCE_PROJECT = '/projects/b';
+
 function createMockMetadataStore(): jest.Mocked<
   Pick<SessionMetadataStore, 'create' | 'get' | 'touch'>
 > {
   return {
     create: jest.fn().mockResolvedValue(undefined),
-    get: jest.fn().mockResolvedValue(null),
+    get: jest.fn().mockResolvedValue({
+      sessionId: 'src',
+      workspaceId: SOURCE_PROJECT,
+      name: 'Source',
+    }),
     touch: jest.fn().mockResolvedValue(undefined),
   };
 }
@@ -62,14 +73,6 @@ function createMockSessionLifecycle(): jest.Mocked<
 > {
   return {
     find: jest.fn().mockReturnValue(undefined),
-  };
-}
-
-function createMockWorkspaceProvider(): jest.Mocked<
-  Pick<IWorkspaceProvider, 'getWorkspaceRoot'>
-> {
-  return {
-    getWorkspaceRoot: jest.fn().mockReturnValue('/fake/workspace'),
   };
 }
 
@@ -96,24 +99,31 @@ interface Harness {
   metadataStore: ReturnType<typeof createMockMetadataStore>;
   historyReader: ReturnType<typeof createMockHistoryReader>;
   sessionLifecycle: ReturnType<typeof createMockSessionLifecycle>;
-  workspaceProvider: ReturnType<typeof createMockWorkspaceProvider>;
+  recorder: ReturnType<typeof createMockRecorder>;
 }
 
-function makeService(): Harness {
+function createMockRecorder(): jest.Mocked<
+  Pick<ISessionOrganizationRecorder, 'recordLineage' | 'recordWorktree'>
+> {
+  return { recordLineage: jest.fn(), recordWorktree: jest.fn() };
+}
+
+function makeService(options: { withRecorder?: boolean } = {}): Harness {
+  const { withRecorder = true } = options;
   const logger = createMockLogger();
   const sentry = createMockSentry();
   const metadataStore = createMockMetadataStore();
   const historyReader = createMockHistoryReader();
   const sessionLifecycle = createMockSessionLifecycle();
-  const workspaceProvider = createMockWorkspaceProvider();
+  const recorder = createMockRecorder();
 
   const service = new SessionForkService(
     asLogger(logger),
     metadataStore as unknown as SessionMetadataStore,
     historyReader as unknown as SessionHistoryReaderService,
     sessionLifecycle as unknown as SessionLifecycleManager,
-    workspaceProvider as unknown as IWorkspaceProvider,
     sentry as unknown as SentryService,
+    withRecorder ? (recorder as unknown as ISessionOrganizationRecorder) : null,
   );
 
   return {
@@ -123,7 +133,7 @@ function makeService(): Harness {
     metadataStore,
     historyReader,
     sessionLifecycle,
-    workspaceProvider,
+    recorder,
   };
 }
 
@@ -133,6 +143,21 @@ const baseSessionConfig = {
 
 describe('SessionForkService', () => {
   describe('forkSession()', () => {
+    it('keeps the governing phase when a phase child is forked', async () => {
+      const h = makeService();
+      const phase = { version: 1, kind: 'implement', text: 'phase' };
+      h.metadataStore.get.mockResolvedValueOnce({
+        sessionId: 'src', workspaceId: SOURCE_PROJECT, name: 'Source', phase,
+      } as never);
+      getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-phase' });
+
+      await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+      expect(h.metadataStore.create).toHaveBeenCalledWith(
+        'fork-phase', SOURCE_PROJECT, 'Source (fork)', 'forked',
+        undefined, undefined, undefined, phase,
+      );
+    });
     beforeEach(() => {
       getMockedForkSession().mockReset();
     });
@@ -154,7 +179,7 @@ describe('SessionForkService', () => {
       expect(getMockedForkSession()).toHaveBeenCalledWith('source-uuid', {
         upToMessageId: 'msg-uuid-50',
         title: 'My Fork',
-        dir: '/fake/workspace',
+        dir: SOURCE_PROJECT,
       });
     });
 
@@ -167,7 +192,7 @@ describe('SessionForkService', () => {
       expect(getMockedForkSession()).toHaveBeenCalledWith('src', {
         upToMessageId: undefined,
         title: undefined,
-        dir: '/fake/workspace',
+        dir: SOURCE_PROJECT,
       });
     });
 
@@ -215,7 +240,7 @@ describe('SessionForkService', () => {
       expect(getMockedForkSession()).toHaveBeenCalledWith('source-session-id', {
         upToMessageId: nativeId,
         title: 'Branch',
-        dir: '/fake/workspace',
+        dir: SOURCE_PROJECT,
       });
     });
 
@@ -234,7 +259,7 @@ describe('SessionForkService', () => {
       expect(getMockedForkSession()).toHaveBeenCalledWith('src-session', {
         upToMessageId: nativeId,
         title: undefined,
-        dir: '/fake/workspace',
+        dir: SOURCE_PROJECT,
       });
     });
 
@@ -312,6 +337,7 @@ describe('SessionForkService', () => {
         '/ws',
         'Original Session (rewind)',
         'forked',
+        undefined, undefined, undefined, undefined,
       );
     });
 
@@ -339,20 +365,110 @@ describe('SessionForkService', () => {
         '/ws',
         'Original Session (fork)',
         'forked',
+        undefined, undefined, undefined, undefined,
       );
     });
 
-    it('throws SdkError when source has no workspaceId and no active workspace folder', async () => {
+    it('refuses a source with no saved project folder, before calling the SDK', async () => {
       const h = makeService();
-      h.workspaceProvider.getWorkspaceRoot.mockReturnValue(
-        undefined as unknown as string,
-      );
       h.metadataStore.get.mockResolvedValueOnce(null);
       getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-x' });
 
       await expect(
         h.service.forkSession({ sessionId: 'src' as SessionId }),
       ).rejects.toBeInstanceOf(SdkError);
+      expect(getMockedForkSession()).not.toHaveBeenCalled();
+      expect(h.metadataStore.create).not.toHaveBeenCalled();
+      expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+    });
+
+    describe('session-organization capture', () => {
+      it('records fork lineage with the new SDK id and the source id after the metadata row is created', async () => {
+        const h = makeService();
+        h.metadataStore.get.mockResolvedValueOnce({
+          sessionId: 'source-uuid' as SessionId,
+          workspaceId: '/ws',
+          name: 'Original Session',
+          status: 'active',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+        getMockedForkSession().mockResolvedValueOnce({
+          sessionId: 'forked-uuid-123',
+        });
+
+        const result = await h.service.forkSession({
+          sessionId: 'source-uuid' as SessionId,
+        });
+
+        expect(h.recorder.recordLineage).toHaveBeenCalledTimes(1);
+        expect(h.recorder.recordLineage).toHaveBeenCalledWith({
+          sessionId: 'forked-uuid-123',
+          forkOfSessionId: 'source-uuid',
+          workspaceRootHint: '/ws',
+        });
+        expect(h.recorder.recordWorktree).not.toHaveBeenCalled();
+        expect(
+          h.recorder.recordLineage.mock.invocationCallOrder[0],
+        ).toBeGreaterThan(h.metadataStore.create.mock.invocationCallOrder[0]);
+        // The fork result is unchanged by recording.
+        expect(result).toEqual({ sessionId: 'forked-uuid-123' });
+      });
+
+      it("uses the source's own project as the hint", async () => {
+        const h = makeService();
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-2' });
+
+        await h.service.forkSession({ sessionId: 'src' as SessionId });
+
+        expect(h.recorder.recordLineage).toHaveBeenCalledWith({
+          sessionId: 'fork-2',
+          forkOfSessionId: 'src',
+          workspaceRootHint: SOURCE_PROJECT,
+        });
+        expect(h.metadataStore.create).toHaveBeenCalledWith(
+          'fork-2',
+          SOURCE_PROJECT,
+          'Source (fork)',
+          'forked',
+          undefined, undefined, undefined, undefined,
+        );
+      });
+
+      it('records nothing when the SDK fork fails', async () => {
+        const h = makeService();
+        getMockedForkSession().mockRejectedValueOnce(new Error('boom'));
+
+        await expect(
+          h.service.forkSession({ sessionId: 'src' as SessionId }),
+        ).rejects.toBeInstanceOf(SdkError);
+        expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+      });
+
+      it('records nothing when the metadata row cannot be created', async () => {
+        const h = makeService();
+        h.metadataStore.create.mockRejectedValueOnce(new Error('disk full'));
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-3' });
+
+        await expect(
+          h.service.forkSession({ sessionId: 'src' as SessionId }),
+        ).rejects.toBeInstanceOf(SdkError);
+        expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+      });
+
+      it('forks unchanged when no recorder is registered', async () => {
+        const h = makeService({ withRecorder: false });
+        getMockedForkSession().mockResolvedValueOnce({ sessionId: 'fork-4' });
+
+        const result = await h.service.forkSession({
+          sessionId: 'src' as SessionId,
+        });
+
+        expect(result).toEqual({ sessionId: 'fork-4' });
+        expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+        expect(h.recorder.recordLineage).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -395,6 +511,52 @@ describe('SessionForkService', () => {
           userMessageId: 'msg-1',
         }),
       ).rejects.toBeInstanceOf(SessionNotActiveError);
+    });
+
+    describe("resolves the anchor in the session's own project (PTAH-37)", () => {
+      function liveHarness(): Harness {
+        const h = makeService();
+        h.sessionLifecycle.find.mockReturnValueOnce({
+          tabId: 'live',
+          realSessionId: null,
+          query: createFakeQuery(),
+          config: baseSessionConfig,
+          abortController: new AbortController(),
+          messageQueue: [],
+          resolveNext: null,
+          currentModel: 'claude-sonnet-4-20250514',
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+        return h;
+      }
+
+      it('reads the transcript of the session project', async () => {
+        const h = liveHarness();
+
+        await h.service.rewindFiles({
+          sessionId: 'live' as SessionId,
+          userMessageId: 'user-msg-uuid',
+        });
+
+        expect(h.historyReader.resolveNativeMessageId).toHaveBeenCalledWith(
+          'live',
+          SOURCE_PROJECT,
+          'user-msg-uuid',
+          undefined,
+        );
+      });
+
+      it('keeps the raw id when the session has no project, never the active folder', async () => {
+        const h = liveHarness();
+        h.metadataStore.get.mockResolvedValueOnce(null);
+
+        await h.service.rewindFiles({
+          sessionId: 'live' as SessionId,
+          userMessageId: 'user-msg-uuid',
+        });
+
+        expect(h.historyReader.resolveNativeMessageId).not.toHaveBeenCalled();
+      });
     });
 
     it('delegates to query.rewindFiles with userMessageId and dryRun', async () => {
@@ -492,12 +654,18 @@ describe('SessionForkService', () => {
             config: {} as AISessionConfig,
             abortController: new AbortController(),
             messageQueue: [],
+            awaitingEcho: null,
+            currentTurnClientMessageId: null,
+            interruptRetirement: null,
+            interruptAwaitingResultYieldSequence: null,
             resolveNext: null,
             turnInFlight: false,
             activityHold: null,
             currentModel: 'claude-sonnet-4-20250514',
             permissionLevel: 'ask',
             lastActivityAt: 0,
+            usageCostSource: 'reported',
+            accountingAuthEnv: {} as AuthEnv,
           };
         }
         return undefined;

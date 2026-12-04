@@ -5,44 +5,71 @@ import {
   computed,
   viewChild,
   ChangeDetectionStrategy,
+  DestroyRef,
   effect,
+  afterRenderEffect,
   untracked,
   ElementRef,
   NgZone,
   OnDestroy,
+  InjectionToken,
+  Signal,
 } from '@angular/core';
-import {
-  LucideAngularModule,
-  Bell,
-  Clock,
-  Pencil,
-  Trash2,
-  ChevronUp,
-  ChevronDown,
-} from 'lucide-angular';
+import { LucideAngularModule, Clock, Pencil, Trash2 } from 'lucide-angular';
 import { ChatTranscriptComponent } from '../organisms/transcript/chat-transcript.component';
 import { ChatEmptyStateComponent } from '../molecules/setup-plugins/chat-empty-state.component';
 import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
-import { BackgroundAgentTrayComponent } from '../organisms/background-agent-tray.component';
-import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import {
-  PermissionBadgeComponent,
+  DisplayDockState,
+  DisplayDockRegistry,
+} from '../../services/display-dock/display-dock.state';
+import {
+  connectDisplayWindowSource,
+} from './display-window-wiring';
+import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
+import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
+import { ChatSessionLayoutComponent } from './chat-session-layout.component';
+import {
   QuestionCardComponent,
-  SessionStatsSummaryComponent,
   CompactionNotificationComponent,
   CompactionMarkerComponent,
   SidebarTabComponent,
+  StatsTileExpansionState,
+  PTAH_UI_DISPLAY_DOCK,
+  PTAH_UI_DISPLAY_DOCK_SYNC,
 } from '@ptah-extension/chat-ui';
 import { ResumeNotificationBannerComponent } from '../molecules/notifications/resume-notification-banner.component';
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
-import { VoiceProviderErrorToastComponent } from '../molecules/notifications/voice-provider-error-toast.component';
+import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
+import { SessionBudgetBannerComponent } from '../molecules/notifications/session-budget-banner.component';
+import { SessionOverdueBannerComponent } from '../molecules/notifications/session-overdue-banner.component';
+import { SessionOverdueStore } from '../../services/session-overdue.store';
+import {
+  InstallScopeMigrationNoticeComponent,
+  type InstallScopeMigrationNoticeAction,
+} from '../molecules/notifications/install-scope-migration-notice.component';
 import { CompactSessionCardComponent } from '../molecules/compact-session/compact-session-card.component';
-import { McpStatusChipComponent } from '../molecules/mcp-status-chip.component';
+import { AgentOriginBannerComponent } from '../molecules/agent-origin-banner/agent-origin-banner.component';
+import { HarnessProposalBannerComponent } from '../molecules/harness-proposal-banner/harness-proposal-banner.component';
+import { HarnessChatProposalStore } from '../../services/harness-chat-proposal.store';
+import { SessionInspectorStore } from '../../services/session-inspector';
+import { injectSessionStatsSource } from '../../services/session-stats/session-stats-source';
 import { ChatStore } from '../../services/chat.store';
-import { ActionBannerService } from '../../services/action-banner.service';
+import {
+  ActionBannerService,
+  type ActionBannerState,
+} from '../../services/action-banner.service';
+import { SessionBudgetActionsService } from '../../services/session-budget-actions.service';
+import {
+  ProviderCarryOverService,
+  type CarryOverOffer,
+} from '../../services/provider-carry-over.service';
+import { ProviderSessionResumeNoticeService } from '../../services/provider-session-resume-notice.service';
 import { TranscriptRetentionService } from '../../services/transcript-retention.service';
-import { CompactionLifecycleService } from '../../services/chat-store/compaction-lifecycle.service';
 import { SessionLoaderService } from '../../services/chat-store/session-loader.service';
+import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
+import { SessionHistoryReplayer } from '../../services/chat-store/session-history-replayer.service';
+import { HistoryPagingService } from '../../services/chat-store/history-paging.service';
 import {
   AgentMonitorStore,
   agentVisibleInSession,
@@ -54,25 +81,61 @@ import {
   TabSessionBinding,
   TabId,
   ConfirmationDialogService,
+  commandCenterPersonaFor,
 } from '@ptah-extension/chat-state';
-import { StreamRouter } from '@ptah-extension/chat-routing';
+import { questionBelongsToTab } from '../../services/question-visibility';
+import { withoutNativeCodexAgents } from '../organisms/native-codex-control-reason';
 import {
   SESSION_CONTEXT,
+  SESSION_DISPLAY_DOCK,
+  RAIL_TRANSCRIPT_RETENTION,
+  SESSION_READ_ONLY,
   HIDE_AGENT_SIDEBAR,
   SESSION_VISIBLE,
+  SESSION_FORCED_CARD,
+  SESSION_START_GUARD,
+  SESSION_FOCUSED,
 } from '../../tokens/session-context.token';
+import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
 import {
   ClaudeRpcService,
   AppStateManager,
   AuthStateService,
+  type AuthRequiredBanner,
+  CodexSignInService,
+  PlanLimitsStore,
   RpcResult,
+  VSCodeService,
 } from '@ptah-extension/core';
-import { SessionId } from '@ptah-extension/shared';
+import {
+  SessionId,
+  isLiveAgentStatus,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import type {
   ChatSessionSummary,
   SubagentRecord,
   MessageAnchorHint,
 } from '@ptah-extension/shared';
+
+import { PtahButtonDirective } from '@ptah-extension/ui';
+/** Minimum transcript/composer width requested by a Rail pane. */
+export const RAIL_MIN_CONTENT_WIDTH = new InjectionToken<Signal<number | null>>(
+  'RAIL_MIN_CONTENT_WIDTH',
+);
+
+export function shouldOverlayDock(
+  hostWidth: number,
+  dockWidth: number,
+  minContentWidth: number | null,
+  panelOpen: boolean,
+): boolean {
+  if (hostWidth === 0) return panelOpen;
+  return (
+    hostWidth < AGENT_PANEL_OVERLAY_BREAKPOINT ||
+    (minContentWidth !== null && hostWidth - dockWidth < minContentWidth)
+  );
+}
 
 /**
  * ChatViewComponent - Main chat view with message list and Egyptian themed welcome
@@ -85,7 +148,6 @@ import type {
  * - Egyptian themed empty state (ChatEmptyStateComponent)
  * - Permission request handling
  * - Queued content indicator
- * - Session stats summary (cost, tokens, duration, agents)
  *
  * Auto-scroll behavior:
  * - Scrolls to bottom when new messages arrive
@@ -97,47 +159,119 @@ import type {
  * - Single Responsibility: Chat view display and message orchestration
  * - Composition: Uses MessageBubble, ChatInput, and ChatEmptyState components
  */
+/**
+ * Width threshold (in px) below which the agent monitor panel renders as a
+ * full-surface overlay instead of a side-by-side column.
+ */
+export const AGENT_PANEL_OVERLAY_BREAKPOINT = 600;
+
+/** The inline agent monitor default width. */
+export const DISPLAY_DOCK_DEFAULT_WIDTH = 400;
+
+/** `PanelResizeService` bounds: 300 px, at most 75% of the host. */
+const DOCK_MIN_WIDTH = 300;
+const DOCK_MAX_WIDTH_RATIO = 0.75;
+/** Read the current motion preset at each switch; jsdom has no root tokens. */
+function motionDurationMs(
+  style: CSSStyleDeclaration | null,
+  token: string,
+  fallbackMs: number,
+): number {
+  const value = style?.getPropertyValue(token).trim() ?? '';
+  const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(value);
+  return match ? Number(match[1]) * (match[2] === 's' ? 1000 : 1) : fallbackMs;
+}
+
+/** One separator arrow-key step (design-spec section 8, assertion 11). */
+
+/**
+ * The panel-state key of a view with no per-tab dock: the VS Code webview
+ * (one monitor panel per view, as before) or an Electron view with no tab yet.
+ */
+const VIEW_PANEL_KEY = '';
+
 @Component({
   selector: 'ptah-chat-view',
+  // Scoped to this host, not `document`: a canvas holds up to 20 chat tiles, and
+  // a document listener would close the overlay on every narrow tile at once.
+  // Resize-drag Escape is handled separately by the temporary document listener below.
+  host: {
+    '(keydown.escape)': 'onEscapeKey($event)',
+    '[class.is-entering]': 'enteringTabId() !== null',
+  },
   imports: [
     LucideAngularModule,
     ChatTranscriptComponent,
     ChatEmptyStateComponent,
     AgentMonitorPanelComponent,
-    BackgroundAgentTrayComponent,
     ChatInputComponent,
-    PermissionBadgeComponent,
+    BackgroundTaskTilesContainerComponent,
+    ChatSessionLayoutComponent,
     QuestionCardComponent,
-    SessionStatsSummaryComponent,
     ResumeNotificationBannerComponent,
     AuthRequiredBannerComponent,
-    VoiceProviderErrorToastComponent,
+    CodexSignInBlockComponent,
+    SessionBudgetBannerComponent,
+    SessionOverdueBannerComponent,
+    InstallScopeMigrationNoticeComponent,
     CompactionNotificationComponent,
     CompactionMarkerComponent,
     SidebarTabComponent,
     CompactSessionCardComponent,
-    McpStatusChipComponent,
+    AgentOriginBannerComponent,
+    HarnessProposalBannerComponent,
+    PtahButtonDirective,
   ],
   templateUrl: './chat-view.component.html',
   styleUrl: './chat-view.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [TranscriptRetentionService, PanelResizeService],
+  providers: [
+    TranscriptRetentionService,
+    PanelResizeService,
+    // One tile-expansion map per session view, released with the view (A3).
+    StatsTileExpansionState,
+    // Budget banner state belongs to this view's tab and session.
+    SessionBudgetActionsService,
+    // The detached Display store is provided on Electron (R1.14,
+    // decision #108). In VS Code the token resolves to null, so the
+    // transcript's live-turn effect and the chips stay inert. A host that
+    // shows the display itself supplies the store (SESSION_DISPLAY_DOCK).
+    {
+      provide: DisplayDockState,
+      useFactory: (): DisplayDockState | null =>
+        inject(VSCodeService).isElectron
+          ? (inject(SESSION_DISPLAY_DOCK, { optional: true }) ??
+            new DisplayDockState())
+          : null,
+    },
+    // The chat-ui ports the chip and the display sync read (decisions #59, #60).
+    { provide: PTAH_UI_DISPLAY_DOCK, useExisting: DisplayDockState },
+    { provide: PTAH_UI_DISPLAY_DOCK_SYNC, useExisting: DisplayDockState },
+  ],
 })
 export class ChatViewComponent implements OnDestroy {
   readonly chatStore = inject(ChatStore);
   private readonly agentMonitorStore = inject(AgentMonitorStore);
   private readonly panelResizeService = inject(PanelResizeService);
+  private readonly railMinContentWidth = inject(RAIL_MIN_CONTENT_WIDTH, {
+    optional: true,
+  });
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly ngZone = inject(NgZone);
   private readonly _sessionContext = inject(SESSION_CONTEXT, {
+    optional: true,
+  });
+  private readonly _sessionStartGuard = inject(SESSION_START_GUARD, {
     optional: true,
   });
   /** Tile surfaces provide their on-screen state; absent → always visible. */
   private readonly _sessionVisible = inject(SESSION_VISIBLE, {
     optional: true,
   });
-  /** When true, the per-session Agents right sidebar is hidden (e.g. Tribunal
-   * conductor — panelists render as their own tiles). */
+  protected readonly _forcedCard = inject(SESSION_FORCED_CARD, {
+    optional: true,
+  });
+  /** Hides the VS Code Agents sidebar where panelists render elsewhere. */
   protected readonly hideAgentSidebar =
     inject(HIDE_AGENT_SIDEBAR, { optional: true }) ?? false;
   private readonly _tabManager = inject(TabManagerService);
@@ -150,44 +284,294 @@ export class ChatViewComponent implements OnDestroy {
    * {@link resolvedQuestionRequests}. The verdict lives on the router so this
    * view and the routing itself can never disagree about who owns a prompt.
    */
-  private readonly _streamRouter = inject(StreamRouter);
-  /**
-   * Read the one-tick auto-animate suppression flag set by
-   * `CompactionLifecycleService.handleCompactionComplete`. Combined with
-   * `resolvedIsStreaming()` and `isFinalizingTransition()` in the
-   * `[autoAnimateDisabled]` binding so the FLIP directive skips the
-   * stale→empty diff that produced bubble overlap with sticky headers.
-   */
-  private readonly _compactionLifecycle = inject(CompactionLifecycleService);
-  protected readonly suppressAnimateOnce =
-    this._compactionLifecycle.suppressAnimateOnce;
   private readonly sessionLoader = inject(SessionLoaderService);
+  private readonly sessionHistoryReplayer = inject(SessionHistoryReplayer);
+  private readonly historyPaging = inject(HistoryPagingService);
   private readonly _claudeRpc = inject(ClaudeRpcService);
   private readonly _confirmDialog = inject(ConfirmationDialogService);
   private readonly _authState = inject(AuthStateService);
+  protected readonly codexSignIn = inject(CodexSignInService);
+  protected readonly codexReauthStarted = signal(false);
+  protected readonly codexReauthFailure = signal<string | null>(null);
+  private codexReauthBanner: AuthRequiredBanner | null = null;
+  protected readonly codexReauthRunning = computed(() => {
+    if (!this.codexReauthStarted()) return false;
+    const status = this.codexSignIn.state()?.status;
+    return (
+      status === 'starting' ||
+      status === 'running' ||
+      status === 'awaiting-user'
+    );
+  });
 
   /** Inline re-auth banner state (set when a send fails needing auth). */
   protected readonly authRequiredBanner = this._authState.authRequiredBanner;
+  protected readonly codexReauthVisible = computed(
+    () =>
+      this.codexReauthStarted() &&
+      this.authRequiredBanner() === this.codexReauthBanner,
+  );
+  private completeCodexReauth(): void {
+    if (
+      !this.codexReauthStarted() ||
+      this.authRequiredBanner() !== this.codexReauthBanner
+    )
+      return;
+    const confirmation = this.codexSignIn.confirmation();
+    if (confirmation === 'idle' || confirmation === 'checking') {
+      this.codexReauthFailure.set(null);
+      return;
+    }
+    if (
+      confirmation === 'confirmed' &&
+      this._authState.codexAuthenticated() &&
+      !this._authState.codexTokenStale()
+    ) {
+      this.codexReauthStarted.set(false);
+      this.codexReauthFailure.set(null);
+      this.codexReauthBanner = null;
+      this._authState.clearAuthRequiredBanner();
+    } else {
+      this.codexReauthFailure.set(
+        confirmation === 'confirmed'
+          ? 'Codex is still not ready. Check your sign-in and try again.'
+          : 'Ptah could not check your Codex sign-in. Try again.',
+      );
+    }
+  }
+
+  private readonly _carryOver = inject(ProviderCarryOverService);
+  private readonly _resumeNotice = inject(ProviderSessionResumeNoticeService);
 
   /**
-   * Handle the banner's re-authenticate action. For Codex this opens a terminal
-   * running `codex login`; the auth-file watcher then re-inits the adapter and
-   * the banner clears on the next auth-status refresh. Other providers route to
-   * Settings.
+   * Banner text: for a provider session, the host's current sign-in hint for
+   * its profile (`providerSessionStatus`), else the refusal's own message.
+   */
+  protected readonly authBannerMessage = computed(() => {
+    const banner = this.authRequiredBanner();
+    if (!banner) return undefined;
+    return (
+      this._authState.providerSessionRow(banner.providerId)?.signInHint ||
+      banner.message
+    );
+  });
+
+  /** "Check again" of a provider-session banner, bound to the banner it ran for. */
+  private readonly providerSessionCheck = signal<{
+    banner: AuthRequiredBanner;
+    status: 'checking' | 'signed-out' | 'authentication-deferred' | 'failed';
+  } | null>(null);
+  protected readonly providerSessionChecking = computed(() => {
+    const check = this.providerSessionCheck();
+    return (
+      check?.status === 'checking' &&
+      check.banner === this.authRequiredBanner()
+    );
+  });
+  protected readonly providerSessionCheckNote = computed(() => {
+    const check = this.providerSessionCheck();
+    if (!check || check.banner !== this.authRequiredBanner()) return null;
+    if (check.status === 'authentication-deferred')
+      return 'ACP checks sign-in when you retry the session.';
+    if (check.status === 'signed-out')
+      return 'Still not signed in. Follow the steps above, then check again.';
+    if (check.status === 'failed')
+      return 'Ptah could not check your sign-in. Try again.';
+    return null;
+  });
+
+  /** The resume-failed notice of this view's tab, if its provider session could not be reopened. */
+  protected readonly resumeFailedNotice = computed(() =>
+    this._resumeNotice.noticeFor(this.resolvedTabId()),
+  );
+
+  /**
+   * The carry-over offer for the banner on screen, shown only in the refused
+   * tab's view: null when the banner generation moved on or this view shows
+   * another tab (TASK_2026_865 AC 7.3).
+   */
+  protected readonly carryOverOffer = computed<CarryOverOffer | null>(() => {
+    const offer = this._carryOver.offer();
+    if (!offer) return null;
+    if (this.authRequiredBanner()?.generation !== offer.generation) return null;
+    return offer.tabId === this.resolvedTabId() ? offer : null;
+  });
+
+  /**
+   * A carry-over holds the refused tab, or one for the refused session runs
+   * elsewhere (a second view, or a `/compact` carry-over): the button waits.
+   */
+  protected readonly carryOverBusy = computed(() => {
+    const offer = this.carryOverOffer();
+    return offer
+      ? this._carryOver.isPending(offer.tabId) ||
+          this._carryOver.isBusy(offer.sessionId)
+      : false;
+  });
+
+  private readonly staleOlderHistory = signal<{
+    tabId: string;
+    sessionId: string | null;
+    /** Live events append; a reopen or reload replaces the loaded history. */
+    firstMessage: unknown;
+    message: string;
+  } | null>(null);
+  /** A reopened or closed tab no longer owns the stale paging snapshot. */
+  protected readonly olderHistoryAlert = computed(() => {
+    const stale = this.staleOlderHistory();
+    if (!stale) return null;
+    const tab = this._tabManager.findTabByIdAcrossWorkspaces(stale.tabId)?.tab;
+    return tab?.claudeSessionId === stale.sessionId &&
+      tab?.olderHistoryCursor === null &&
+      tab?.messages[0] === stale.firstMessage
+      ? { tabId: stale.tabId, message: stale.message }
+      : null;
+  });
+
+  protected isHistoryReplaying(tabId: string): boolean {
+    return this.sessionHistoryReplayer.isReplaying(tabId);
+  }
+
+  protected hasOlderHistory(tabId: string): boolean {
+    const tab = this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    return typeof tab?.olderHistoryCursor === 'string';
+  }
+
+  protected isOlderHistoryLoading(tabId: string): boolean {
+    return this.historyPaging.loadingTabIds().has(tabId);
+  }
+
+  protected async onOlderHistoryRequested(tabId: string): Promise<void> {
+    this.staleOlderHistory.set(null);
+    const outcome = await this.historyPaging.loadOlder(tabId);
+    if (outcome === 'stale') {
+      const message =
+        'Earlier history changed. Reopen the session to load it again.';
+      const tab = this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+      if (tab) {
+        this.staleOlderHistory.set({
+          tabId,
+          sessionId: tab.claudeSessionId,
+          firstMessage: tab.messages[0],
+          message,
+        });
+      }
+      this.showActionError(message, tabId);
+    } else if (outcome === 'failed') {
+      this.showActionError(
+        'Could not load earlier messages. Please try again.',
+        tabId,
+      );
+    }
+  }
+
+  /**
+   * Handle the banner's re-authenticate action. Codex uses in-app sign-in;
+   * other providers route to Settings.
    */
   protected async onAuthReauth(): Promise<void> {
     const banner = this.authRequiredBanner();
+    if (banner?.providerId && isProviderSessionProviderId(banner.providerId)) {
+      await this.checkProviderSessionSignIn(banner);
+      return;
+    }
     if (banner?.providerId === 'openai-codex') {
-      await this._authState.codexLogin();
+      this.codexReauthBanner = banner;
+      this.codexReauthFailure.set(null);
+      this.codexReauthStarted.set(true);
+      await this.codexSignIn.start();
       return;
     }
     this._appState.setCurrentView('settings');
     this._authState.clearAuthRequiredBanner();
   }
 
+  /**
+   * Provider sessions sign in through their own CLI, outside Ptah: re-read
+   * `auth:getAuthStatus` and clear the banner only when the profile's row now
+   * reports a usable sign-in. Never starts Codex sign-in.
+   */
+  private async checkProviderSessionSignIn(
+    banner: AuthRequiredBanner,
+  ): Promise<void> {
+    this.providerSessionCheck.set({ banner, status: 'checking' });
+    const read = await this._authState.refreshAuthStatus();
+    if (this.providerSessionCheck()?.banner !== banner) return;
+    const row = this._authState.providerSessionRow(banner.providerId);
+    if (read && row?.installed && row.authenticated) {
+      this.providerSessionCheck.set(null);
+      this._authState.clearAuthRequiredBanner(banner.generation);
+      return;
+    }
+    this.providerSessionCheck.set({
+      banner,
+      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
+    });
+  }
+
+  /** "Start a new session in this tab" after a provider session could not be reopened. */
+  protected onResumeFailedStartNew(tabId: string): void {
+    this._resumeNotice.startNewSession(tabId);
+  }
+
+  protected onResumeFailedDismiss(tabId: string): void {
+    this._resumeNotice.dismiss(tabId);
+  }
+
   /** Dismiss the re-auth banner. */
   protected onAuthBannerDismiss(): void {
+    this.providerSessionCheck.set(null);
+    this.codexReauthStarted.set(false);
+    this.codexReauthFailure.set(null);
+    this.codexReauthBanner = null;
     this._authState.clearAuthRequiredBanner();
+  }
+
+  protected onCodexReauthCancel(): void {
+    void this.codexSignIn.cancel();
+  }
+
+  /** Continue the refused conversation in a new chat on the active provider. */
+  protected onCarryOver(): void {
+    const offer = this.carryOverOffer();
+    if (offer) void this._carryOver.start(offer);
+  }
+
+  /**
+   * The install-scope migration notice shows in one chat view at a time: the
+   * main panel (no SESSION_CONTEXT, VS Code) or, where every view is a
+   * session embed (Electron canvas), the focused full-chrome pane. Bare
+   * hosts (harness builder, setup wizard, Command Center) and read-only
+   * views never mount it, and an unfocused split pane or hidden workspace
+   * does not either, so one card shows however many session views exist.
+   */
+  private readonly _sessionFocused = inject(SESSION_FOCUSED, {
+    optional: true,
+  });
+  private readonly _embedChrome = inject(SESSION_EMBED_CHROME, {
+    optional: true,
+  });
+  private readonly _installNoticeReadOnly =
+    inject(SESSION_READ_ONLY, { optional: true }) ?? false;
+  protected readonly showInstallMigrationNotice = computed(() => {
+    if (this._installNoticeReadOnly) return false;
+    if (!this._sessionContext) return true;
+    return this._embedChrome !== 'bare' && (this._sessionFocused?.() ?? true);
+  });
+
+  /**
+   * After "Got it" the notice is gone, so focus moves to the chat input
+   * instead of falling back to the document body. "Open Marketplace" hides
+   * this view; the marketplace view takes over and focus is not forced into
+   * a hidden textarea.
+   */
+  protected onInstallMigrationNoticeDismissed(
+    action: InstallScopeMigrationNoticeAction,
+  ): void {
+    if (action !== 'got-it') return;
+    this.hostEl.nativeElement
+      .querySelector<HTMLTextAreaElement>('[sessionComposer] textarea')
+      ?.focus();
   }
 
   /**
@@ -199,13 +583,6 @@ export class ChatViewComponent implements OnDestroy {
    * own auto-clear timer.
    */
   private readonly actionBanner = inject(ActionBannerService);
-  readonly actionError = computed(() => {
-    const b = this.actionBanner.banner();
-    if (!b || b.kind !== 'error') return null;
-    return b.tabId === null || b.tabId === this.resolvedTabId()
-      ? b.message
-      : null;
-  });
   readonly actionInfo = computed(() => {
     const b = this.actionBanner.banner();
     if (!b || b.kind !== 'info') return null;
@@ -213,19 +590,21 @@ export class ChatViewComponent implements OnDestroy {
       ? b.message
       : null;
   });
-  readonly actionWarning = computed(() => {
-    const b = this.actionBanner.banner();
-    if (!b || b.kind !== 'warning') return null;
-    return b.tabId === null || b.tabId === this.resolvedTabId()
-      ? b.message
-      : null;
-  });
+
+  /**
+   * Bumped by every action banner this view shows, so a late outcome (a
+   * branch tile that finishes loading after its timeout) can tell whether a
+   * newer action has spoken since and stay quiet instead of replacing it.
+   */
+  private _actionBannerGeneration = 0;
 
   private showActionError(message: string, tabId: string | null = null): void {
+    this._actionBannerGeneration++;
     this.actionBanner.showError(message, tabId);
   }
 
   private showActionInfo(message: string, tabId: string | null = null): void {
+    this._actionBannerGeneration++;
     this.actionBanner.showInfo(message, tabId);
   }
 
@@ -233,6 +612,7 @@ export class ChatViewComponent implements OnDestroy {
     message: string,
     tabId: string | null = null,
   ): void {
+    this._actionBannerGeneration++;
     this.actionBanner.showWarning(message, tabId);
   }
 
@@ -245,50 +625,152 @@ export class ChatViewComponent implements OnDestroy {
   private readonly _actionInFlight = signal<Set<string>>(new Set());
 
   /** Lucide icon references for template binding */
-  protected readonly BellIcon = Bell;
   protected readonly ClockIcon = Clock;
   protected readonly PencilIcon = Pencil;
   protected readonly TrashIcon = Trash2;
-  protected readonly ChevronUpIcon = ChevronUp;
-  protected readonly ChevronDownIcon = ChevronDown;
 
-  /** Whether the input area is collapsed to give more room to chat */
-  readonly inputCollapsed = signal(false);
+  private resizeObserver: ResizeObserver | null = null;
 
-  /** Toggle the input area collapse state */
-  toggleInputCollapse(): void {
-    this.inputCollapsed.update((v) => !v);
+  /** Host width in pixels tracked by ResizeObserver */
+  private readonly _hostWidth = signal<number>(0);
+  protected readonly hostWidth = this._hostWidth.asReadonly();
+
+  /**
+   * Whether the chat view host is narrower than the overlay breakpoint.
+   * When true and the agent panel is open, the panel renders as a full-surface overlay.
+   *
+   * A width of 0 means "not measured yet" and fails toward the overlay while the
+   * panel is open, so a tile that mounts narrow with the panel already open never
+   * shows the squeezed column. That branch assumes the width becomes known almost
+   * at once — `observeHostWidth` guarantees it by seeding a width even where
+   * `ResizeObserver` is missing, so 0 is transient and never a resting state.
+   */
+  protected readonly isOverlay = computed(() => {
+    return shouldOverlayDock(
+      this.hostWidth(),
+      this.dockWidth(),
+      this.railMinContentWidth?.() ?? null,
+      this.panelOpen(),
+    );
+  });
+
+  /** The Electron display store; `null` in other hosts. */
+  private readonly displayDock = inject(DisplayDockState, { optional: true });
+  private readonly displayDockRegistry = inject(DisplayDockRegistry);
+  /** Electron uses the detached display window. */
+  protected readonly dockEnabled = this.displayDock !== null;
+  /**
+   * Open state and the agent user-close rule of the right-side panel. The
+   * dock store when there is one (per tab); otherwise a view-private instance
+   * that no child can inject, so the VS Code monitor keeps one state per view.
+   */
+  private readonly panelState = this.displayDock ?? new DisplayDockState();
+  /** The panel-state key: the dock's chat tab, or the view key. */
+  protected readonly panelKey = computed(() =>
+    this.displayDock !== null
+      ? (this.resolvedTabId() ?? VIEW_PANEL_KEY)
+      : VIEW_PANEL_KEY,
+  );
+  protected readonly panelTab = computed(() =>
+    this.panelState.tab(this.panelKey()),
+  );
+  /** The inline agent monitor state is open. */
+  readonly panelOpen = computed(() => this.panelTab().open);
+  /** Raised when the user opens the agent monitor overlay. */
+
+  /** The inline agent monitor width, clamped to the chat host. */
+  protected readonly dockWidth = computed(() => {
+    const custom = this.panelResizeService.customWidth();
+    const width = clampDockWidth(
+      custom ?? DISPLAY_DOCK_DEFAULT_WIDTH,
+      this.hostWidth(),
+    );
+    return custom === null
+      ? width
+      : Math.min(width, this.dockMaxWidth() ?? Infinity);
+  });
+  protected readonly dockMaxWidth = computed(() => {
+    const host = this.hostWidth();
+    if (host <= 0) return null;
+    const proportionalMax = Math.round(host * DOCK_MAX_WIDTH_RATIO);
+    const minimum = this.railMinContentWidth?.() ?? null;
+    return minimum === null
+      ? proportionalMax
+      : Math.max(DOCK_MIN_WIDTH, Math.min(proportionalMax, host - minimum));
+  });
+  protected readonly dockMinWidth = computed(() =>
+    Math.min(DOCK_MIN_WIDTH, this.dockMaxWidth() ?? DOCK_MIN_WIDTH),
+  );
+
+  private readonly agentSidebarTab = viewChild(SidebarTabComponent);
+  private restoreAgentSidebarTabFocus = false;
+
+  /**
+   * Track the host width so {@link isOverlay} can flip the agent panel between
+   * the side-by-side column and the full-surface overlay. A CSS media query
+   * would measure the window; a canvas tile is a sub-region of it.
+   */
+  private observeHostWidth(): void {
+    const initialWidth = this.hostEl.nativeElement?.clientWidth;
+    if (initialWidth && initialWidth > 0) {
+      this._hostWidth.set(initialWidth);
+    }
+
+    // Without ResizeObserver the width would stay 0 forever, and `isOverlay`
+    // would then track only the open state — a wide host would overlay. Seed the
+    // window width instead: the tile may be narrower, but the layout degrades to
+    // the pre-existing column rather than to a permanent overlay.
+    if (typeof ResizeObserver === 'undefined') {
+      if (this._hostWidth() === 0) {
+        this._hostWidth.set(window.innerWidth);
+      }
+      return;
+    }
+
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width =
+          entry.contentRect && entry.contentRect.width > 0
+            ? entry.contentRect.width
+            : (entry.target as HTMLElement).clientWidth;
+        if (width > 0) {
+          this.ngZone.run(() => {
+            this._hostWidth.set(width);
+          });
+        }
+      }
+    });
+    this.resizeObserver.observe(this.hostEl.nativeElement);
   }
 
-  /** Local panel open/close state */
-  readonly agentPanelOpen = signal(false);
+  /**
+   * Keyboard handler for Escape: closes the overlay when in narrow overlay mode.
+   * Unlike resize-drag Escape (`_onKeydown`), this stays host-scoped so only the
+   * focused tile closes. Focus is kept inside the tile when the overlay opens;
+   * Escape is only a no-op if focus is moved outside the tile by another surface.
+   */
+  protected onEscapeKey(event: Event): void {
+    if (event.defaultPrevented) return;
+    if (this.isOverlay() && this.panelOpen()) {
+      event.preventDefault();
+      this.closeAgentPanel();
+    }
+  }
 
   /**
-   * Whether to render the background-agent tray on this surface. The main panel
-   * (no session context) always shows it, scoped to ALL sessions. A canvas tile
-   * shows it only once its own session has resolved, scoped to that session via
-   * {@link traySessionId} so each tile manages exactly its own subagents.
+   * Session-scoped agents for the embedded panel. Empty when the host hides
+   * the Agents list, so the badge and the agent auto-open stay inert.
    */
-  protected readonly showBackgroundStrip = computed<boolean>(() =>
-    this._sessionContext ? this.resolvedSessionId() !== null : true,
-  );
-
-  /**
-   * Owning-session filter passed to the tray: the tile's resolved session in
-   * tile mode, or null on the main panel (which shows every session's agents).
-   */
-  protected readonly traySessionId = computed<string | null>(() =>
-    this._sessionContext ? this.resolvedSessionId() : null,
-  );
-
-  /** Session-scoped agents for the embedded panel */
   readonly sessionAgents = computed(() => {
+    if (this.hideAgentSidebar) return [];
     const sid = this.resolvedSessionId();
     if (!sid) {
       if (this._sessionContext) return [];
       return this.agentMonitorStore.agents();
     }
-    return this.agentMonitorStore.agentsForSession(sid);
+    return this._sessionContext
+      ? this.agentMonitorStore.agentsOwnedBySession(sid)
+      : this.agentMonitorStore.agentsForSession(sid);
   });
 
   /** Badge type for the Agents sidebar tab */
@@ -297,21 +779,23 @@ export class ChatViewComponent implements OnDestroy {
       const agents = this.sessionAgents();
       if (agents.length === 0) return null;
       if (agents.some((a) => a.permissionQueue.length > 0)) return 'warning';
-      if (agents.some((a) => a.status === 'running')) return 'info';
+      if (agents.some((a) => isLiveAgentStatus(a.status))) return 'info';
       return 'neutral';
     },
   );
 
-  /** Tracks whether the user explicitly closed the panel this session.
-   *  Prevents auto-open from fighting user intent. Reset when all agents complete. */
-  private _userExplicitlyClosed = false;
-
+  /**
+   * The sidebar toggle. A user close holds agent auto-open until the agents
+   * settle or a chip asks for them; the store owns that rule (decision #100).
+   */
   toggleAgentPanel(): void {
-    const wasOpen = this.agentPanelOpen();
-    this.agentPanelOpen.update((v) => !v);
-    if (wasOpen) {
-      this._userExplicitlyClosed = true;
-    }
+    const key = this.panelKey();
+    this.panelState.toggle(key);
+  }
+
+  closeAgentPanel(): void {
+    this.restoreAgentSidebarTabFocus = this.isOverlay();
+    this.panelState.close(this.panelKey());
   }
 
   private resizeHandleEl: HTMLElement | null = null;
@@ -335,12 +819,12 @@ export class ChatViewComponent implements OnDestroy {
     this._latestResizeEvent = null;
     if (!event || this._hostRight === null) return;
     const newWidth = this._hostRight - event.clientX;
-    this.ngZone.run(() =>
+    this.ngZone.run(() => {
       this.panelResizeService.setCustomWidth(
         newWidth,
         this.hostEl.nativeElement.clientWidth,
-      ),
-    );
+      );
+    });
   };
 
   private readonly onResizeEnd = (event: PointerEvent): void => {
@@ -385,6 +869,7 @@ export class ChatViewComponent implements OnDestroy {
       // Fires if the handle is torn out of the DOM mid-drag (panel auto-closes).
       handle.addEventListener('lostpointercapture', this.onResizeEnd);
       window.addEventListener('blur', this._onBlur);
+      // Separate from host-scoped overlay Escape; this exists only during a resize drag.
       document.addEventListener('keydown', this._onKeydown);
     });
 
@@ -397,8 +882,12 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (this.enteringTimer !== null) clearTimeout(this.enteringTimer);
+    if (this.leavingTimer !== null) clearTimeout(this.leavingTimer);
     this._cancelResizeFrame();
     this._cleanupResizeListeners();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
   }
 
   private endResize(): void {
@@ -409,12 +898,12 @@ export class ChatViewComponent implements OnDestroy {
     const startWidth = this._startWidth;
     this._cancelResizeFrame();
     if (cancel && startWidth !== null) {
-      this.ngZone.run(() =>
+      this.ngZone.run(() => {
         this.panelResizeService.setCustomWidth(
           startWidth,
           this.hostEl.nativeElement.clientWidth,
-        ),
-      );
+        );
+      });
     } else {
       this._applyResize();
     }
@@ -489,7 +978,12 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected readonly resolvedResumableSubagents = computed<SubagentRecord[]>(
     () => {
-      const all = this.chatStore.resumableSubagents();
+      // Defence in depth: native Codex children are never resumable (D15).
+      const monitor = this.agentMonitorStore.subagents();
+      const all = withoutNativeCodexAgents(
+        this.chatStore.resumableSubagents(),
+        (toolCallId) => monitor.get(toolCallId),
+      );
       if (!this._sessionContext) return all;
       const sid = this.resolvedSessionId();
       return all.filter((s) => agentVisibleInSession(s.parentSessionId, sid));
@@ -502,15 +996,22 @@ export class ChatViewComponent implements OnDestroy {
    */
   private readonly _retention = inject(TranscriptRetentionService);
 
+  private readonly _railRetention =
+    inject(RAIL_TRANSCRIPT_RETENTION, { optional: true }) ?? false;
+
+  /** A read-only host (e.g. the Command Center rail) renders no composer. */
+  protected readonly readOnly =
+    inject(SESSION_READ_ONLY, { optional: true }) ?? false;
+
   /**
    * Tab ids to render as `<ptah-chat-transcript>` instances. Tile mode
-   * (SESSION_CONTEXT present) renders exactly its one tab; the main panel
-   * renders the retained set so switching tabs/workspaces reuses built DOM
+   * (SESSION_CONTEXT present) renders one tab unless Rail retention is opted in;
+   * retained hosts keep their previous tabs mounted across switches
    * instead of rebuilding it.
    */
   protected readonly transcriptTabIds = computed<readonly string[]>(() => {
     const ctx = this._sessionContext;
-    if (ctx) {
+    if (ctx && !this._railRetention) {
       const id = ctx();
       return id ? [id] : [];
     }
@@ -519,7 +1020,23 @@ export class ChatViewComponent implements OnDestroy {
     // between an active-tab change and the effect touch. Appending at the end
     // matches where `touch` inserts it, so `@for track tabId` never reorders.
     const retained = this._retention.retainedTabIds();
-    const active = this._tabManager.activeTabId();
+    // A Rail context can briefly point at a tab the user has just closed.
+    // Reading tabs keeps this list reactive when that happens.
+    if (ctx && this._railRetention) {
+      this._tabManager.tabs();
+      const existing = retained.filter(
+        (id) =>
+          this._tabManager.findTabByIdAcrossWorkspaces(id) &&
+          !this._retention.liveElsewhere(id),
+      );
+      const active = this.resolvedTabId();
+      return active &&
+        !existing.includes(active) &&
+        this._tabManager.findTabByIdAcrossWorkspaces(active)
+        ? [...existing, active]
+        : existing;
+    }
+    const active = this.resolvedTabId();
     if (active && !retained.includes(active)) {
       return [...retained, active];
     }
@@ -527,22 +1044,15 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   /**
-   * The main panel renders a transcript LIVE only outside grid layout — in grid
-   * mode the canvas tiles own the live render, so the hidden main panel must not
-   * double-render the same tab (plan risk 5). In tile mode the surface reports
-   * its own on-screen state via SESSION_VISIBLE, so a hidden-workspace tile's
-   * transcript freezes; when the token is absent (tribunal conductor, tests) the
-   * tile is treated as always showing.
+   * A tile surface reports its own on-screen state via SESSION_VISIBLE, so a
+   * hidden-workspace tile's transcript freezes; when the token is absent
+   * (tribunal conductor, tests) the view is treated as always showing.
    *
-   * NOTE: compact view mode (`resolvedViewMode() === 'compact'`) destroys the
-   * keep-alive region via the template `@if/@else`; a main-panel compact toggle
-   * is rare and simply rebuilds on return. Accepted, not fixed (plan risk 6).
+   * A user-chosen compact tab keeps the main transcript region mounted but
+   * hidden. A forced Rail card tears it down and rebuilds it on return
+   * (plan risk 6).
    */
-  readonly mainPanelShowing = computed(() =>
-    this._sessionContext
-      ? (this._sessionVisible?.() ?? true)
-      : this._appState.layoutMode() !== 'grid',
-  );
+  readonly mainPanelShowing = computed(() => this._sessionVisible?.() ?? true);
 
   /**
    * Resolved messages: tile-scoped when SESSION_CONTEXT is provided, otherwise global.
@@ -597,20 +1107,17 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   /**
-   * Resolved view mode: 'full' or 'compact', scoped to tile or active tab.
-   * When compact, the chat view renders a CompactSessionCard instead of the full message list.
+   * Show the condensed card for a user-chosen compact tab or when its host
+   * forces the card (Rail card, A-5).
    */
-  readonly resolvedViewMode = computed(() => {
-    const ctx = this._sessionContext;
-    if (ctx) {
-      const tabId = ctx();
-      if (!tabId) return 'full' as const;
-      return (
-        this._tabManager.tabs().find((t) => t.id === tabId)?.viewMode ?? 'full'
-      );
-    }
-    return this._tabManager.activeTabViewMode();
-  });
+  protected readonly forcedCard = computed(() => this._forcedCard?.() ?? false);
+  protected readonly userCompact = computed(
+    () =>
+      !this.forcedCard() && this.resolvedActiveTab()?.viewMode === 'compact',
+  );
+  protected readonly showCompactCard = computed(
+    () => this.forcedCard() || this.userCompact(),
+  );
 
   /**
    * The full TabState for the active tab (for compact card rendering).
@@ -626,32 +1133,259 @@ export class ChatViewComponent implements OnDestroy {
     return this._tabManager.activeTab();
   });
 
-  readonly resolvedPreloadedStats = computed(() => {
-    const tab = this.resolvedTab();
-    return tab !== null
-      ? (tab.preloadedStats ?? null)
-      : this.chatStore.preloadedStats();
+  /**
+   * Agent origin of the shown tab (TASK_2026_584), or null for a tab the user
+   * opened. Reference-equal so the banner does not re-render on every
+   * streaming tick that replaces the tab object.
+   */
+  protected readonly resolvedAgentOrigin = computed(
+    () => this.resolvedActiveTab()?.agentOrigin ?? null,
+    { equal: (a, b) => a === b },
+  );
+
+  /**
+   * Title of the agent-started tab's parent while it is open in this
+   * workspace's tab set, or null when it is gone (the banner says so and
+   * offers no "Open parent").
+   */
+  protected readonly agentParentTitle = computed(() => {
+    const origin = this.resolvedAgentOrigin();
+    if (!origin) return null;
+    const parent = this._tabManager
+      .tabs()
+      .find((t) => t.id === origin.parentTabId);
+    return parent ? parent.title || 'New Chat' : null;
   });
 
-  readonly resolvedLiveModelStats = computed(() => {
-    const tab = this.resolvedTab();
-    return tab !== null
-      ? (tab.liveModelStats ?? null)
-      : this.chatStore.liveModelStats();
+  protected onOpenAgentParent(parentTabId: string): void {
+    this._tabManager.switchTab(parentTabId);
+  }
+
+  private readonly _harnessProposals = inject(HarnessChatProposalStore);
+  private readonly _followUps = inject(FollowUpQueueService);
+
+  /** Staged harness proposal scoped to this view's resolved session. */
+  protected readonly resolvedHarnessProposal = computed(() =>
+    this._harnessProposals.proposalFor(this.resolvedSessionId()),
+  );
+
+  /** Apply lifecycle status for this view's resolved session. */
+  protected readonly resolvedHarnessApplyState = computed(() =>
+    this._harnessProposals.applyStateFor(this.resolvedSessionId()),
+  );
+
+  protected onApplyHarnessProposal(): void {
+    const sessionId = this.resolvedSessionId();
+    if (!sessionId || this.readOnly) return;
+    void this._harnessProposals.applyProposal(
+      sessionId,
+      this.resolveTabWorkspaceRoot(),
+    );
+  }
+
+  private resolveTabWorkspaceRoot(): string | undefined {
+    const tabId = this.resolvedTabId();
+    const partitionedRoot = tabId
+      ? this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.workspacePath
+      : undefined;
+    return (
+      partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined
+    );
+  }
+
+  private readonly _planLimits = inject(PlanLimitsStore);
+  /** This surface's share of the plan-limits request; released on destroy. */
+  private readonly _planLimitsScope = this._planLimits.registerScope(
+    inject(DestroyRef),
+  );
+
+  /** Budget banner state, scoped to this view's tab and session. */
+  private readonly _budgetActions = inject(SessionBudgetActionsService);
+
+  /** The tab's budget state. */
+  readonly resolvedSessionBudget = this._budgetActions.budget;
+  /** Authoritative or live budget stage, whichever is higher. */
+  protected readonly budgetDisplayStage = this._budgetActions.displayStage;
+  protected readonly budgetDismissedStage = this._budgetActions.dismissedStage;
+  protected readonly budgetWrapUpSent = this._budgetActions.wrapUpSent;
+  protected readonly budgetHandoffLabel = this._budgetActions.handoffLabel;
+  protected readonly budgetManualWrapUpQueued = this._budgetActions.manualWrapUpQueued;
+  protected readonly budgetAdvisoryWait = this._budgetActions.advisoryWait;
+  protected readonly budgetHandoffNotice = this._budgetActions.handoffNotice;
+  protected onBudgetRetryHandoff(): Promise<void> { return this._budgetActions.retryHandoff(); }
+  protected readonly budgetAutoHandoffQueued =
+    this._budgetActions.autoHandoffQueued;
+
+  /**
+   * The one stats source of this view (Delta 3). It names the run owners of
+   * this view's session for the plan-limits scope below. A view with no tab
+   * context reads the ChatStore, the active session id and this view's
+   * budget; `null` until the view has messages.
+   */
+  protected readonly stats = injectSessionStatsSource({
+    tab: () => this.resolvedTab(),
+    sessionId: () => this.resolvedSessionId(),
+    budget: () => this.resolvedSessionBudget(),
+    available: () => this.resolvedMessages().length > 0,
   });
 
-  readonly resolvedModelUsageList = computed(() => {
-    const tab = this.resolvedTab();
-    return tab !== null
-      ? (tab.modelUsageList ?? null)
-      : this.chatStore.modelUsageList();
+  private readonly _inspectorStore = inject(SessionInspectorStore);
+
+  /** Unique pending requests of the shown tab (the inspector's one count). */
+  protected readonly needsYouCount = computed(() => {
+    const tabId = this.resolvedTabId();
+    return tabId ? this._inspectorStore.modelFor(tabId)().needsYouCount : 0;
   });
 
-  readonly resolvedCompactionCount = computed(() => {
-    const tab = this.resolvedTab();
-    return tab !== null
-      ? (tab.compactionCount ?? 0)
-      : this.chatStore.compactionCount();
+  protected readonly enteringTabId = signal<string | null>(null);
+  protected readonly pendingEntranceTabId = signal<string | null>(null);
+  /** The previous tab, kept on screen over the new one while it fades out. */
+  protected readonly leavingTabId = signal<string | null>(null);
+  private enteringTimer: ReturnType<typeof setTimeout> | null = null;
+  private leavingTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * A tab edge owns one entrance window; changing its session or mode does not.
+   * The previous transcript stays visible while history loads. Once the new
+   * one has content, their glass-free slots crossfade and the new pane rises.
+   */
+  private wireSessionEntrance(): void {
+    let lastTabId: string | null = null;
+    effect(() => {
+      const tabId = this.resolvedTabId();
+      if (tabId === null) {
+        lastTabId = null;
+        this.pendingEntranceTabId.set(null);
+        untracked(() => this.startLeave(null));
+        return;
+      }
+      if (tabId !== lastTabId) {
+        const previous = lastTabId;
+        lastTabId = tabId;
+        this.pendingEntranceTabId.set(tabId);
+        untracked(() => this.startLeave(previous));
+      }
+      if (this.pendingEntranceTabId() !== tabId) return;
+      if (!this.entranceContentReady()) {
+        untracked(() => this.armLeaveSafety());
+        return;
+      }
+      this.pendingEntranceTabId.set(null);
+      untracked(() => this.startEnter(tabId));
+    });
+  }
+
+  /** True when the shown tab has messages or is not waiting for history. */
+  private entranceContentReady(): boolean {
+    const tab = this.resolvedActiveTab();
+    if (!tab || tab.messages?.length) return true;
+    return (
+      tab.status !== 'resuming' &&
+      tab.status !== 'switching' &&
+      !this.isHistoryReplaying(tab.id)
+    );
+  }
+
+  private startEnter(tabId: string): void {
+    if (this.enteringTimer !== null) clearTimeout(this.enteringTimer);
+    if (this.leavingTimer !== null) {
+      clearTimeout(this.leavingTimer);
+      this.leavingTimer = null;
+    }
+    const enterWindowMs =
+      typeof matchMedia === 'function' &&
+      matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 0
+        : 180;
+    this.enteringTabId.set(tabId);
+    this.ngZone.runOutsideAngular(() => {
+      this.enteringTimer = setTimeout(() => {
+        this.enteringTimer = null;
+        this.enteringTabId.set(null);
+        // Fallback: never let the previous pane cover the new one past the
+        // entrance window if the scroll-restored notification did not arrive.
+        if (this.resolvedTabId() === tabId) this.leavingTabId.set(null);
+      }, enterWindowMs);
+    });
+  }
+
+  protected onEntranceScrollRestored(tabId: string): void {
+    if (
+      this.resolvedTabId() === tabId &&
+      this.pendingEntranceTabId() === null
+    ) {
+      this.leavingTabId.set(null);
+    }
+  }
+
+  private startLeave(previous: string | null): void {
+    if (this.leavingTimer !== null) {
+      clearTimeout(this.leavingTimer);
+      this.leavingTimer = null;
+    }
+    const cover = previous === null ? null : (this.leavingTabId() ?? previous);
+    const shown =
+      cover !== null &&
+      this.mainPanelShowing() &&
+      this.transcriptTabIds().includes(cover);
+    this.leavingTabId.set(shown ? cover : null);
+  }
+
+  private armLeaveSafety(): void {
+    if (this.leavingTimer !== null || this.leavingTabId() === null) return;
+    const style =
+      typeof getComputedStyle === 'function'
+        ? getComputedStyle(this.hostEl.nativeElement)
+        : null;
+    const switchMs = motionDurationMs(style, '--ptah-motion-switch', 380);
+    const leaveMs = motionDurationMs(style, '--ptah-motion-out', 180);
+    // Show the new tab's loading state even if history never becomes ready.
+    const safetyWindowMs = Math.min(
+      2000,
+      Math.max(1000, switchMs + leaveMs + 40),
+    );
+    this.ngZone.runOutsideAngular(() => {
+      this.leavingTimer = setTimeout(() => {
+        this.leavingTimer = null;
+        this.leavingTabId.set(null);
+      }, safetyWindowMs);
+    });
+  }
+
+  /**
+   * The budget banner shows on the active tab of the main panel, idle or
+   * streaming: the wrap-up message queues like any typed one while a turn runs.
+   * The banner itself decides the stage (handoff or limit, not dismissed).
+   */
+  protected readonly showSessionBudgetBanner = computed(() => {
+    const tab = this.resolvedActiveTab();
+    const tabId = this.resolvedTabId();
+    return (
+      this.resolvedSessionBudget() !== null &&
+      this.mainPanelShowing() &&
+      (tab?.status === 'loaded' || tab?.status === 'streaming') &&
+      tabId !== null &&
+      tabId === this._tabManager.activeTabId()
+    );
+  });
+
+  private readonly _overdue = inject(SessionOverdueStore);
+
+  /**
+   * The host's "no activity" notice (TASK_2026_2310), shown only on the active
+   * tab of the main panel. Matched by this view's session id or tab id.
+   * Display only: nothing here stops the session.
+   */
+  protected readonly overdueNotice = computed(() => {
+    const tabId = this.resolvedTabId();
+    if (
+      !this.mainPanelShowing() ||
+      tabId === null ||
+      tabId !== this._tabManager.activeTabId()
+    ) {
+      return null;
+    }
+    return this._overdue.noticeFor(this.resolvedSessionId(), tabId);
   });
 
   /**
@@ -662,31 +1396,41 @@ export class ChatViewComponent implements OnDestroy {
    * is conversation-scoped, so every tab bound to the conversation sees the
    * banner together (canvas-grid).
    *
-   * Reads ONLY from the conversation registry. The previous fallback to
-   * `tab.isCompacting` / `chatStore.isCompacting()` created a second source
-   * of truth: when StreamRouter had not yet registered the conversation by
-   * `compaction_complete` time, the registry stayed `inFlight=true` while
-   * the tab cleared (or vice versa) and the banner stuck on the 120s safety
-   * timeout. The lifecycle service now writes through the registry on every
-   * transition, so unresolved conversations simply render no banner — which
-   * is the correct state for an unrouted tab.
+   * Reads ONLY from the conversation registry, through
+   * `ChatStore.isCompactingForTab` — the same derivation the chat-input
+   * overlay uses, so banner and overlay cannot disagree. Unresolved
+   * conversations simply render no banner, which is the correct state for an
+   * unrouted tab.
+   *
+   * Scoped by `resolvedTabId()`, the same derivation
+   * `ChatInputComponent.resolvedIsCompacting` uses. Deriving the id from
+   * `resolvedTab()` instead fell back to the GLOBAL active tab whenever
+   * SESSION_CONTEXT held a tab id absent from `tabs()` — a tile still
+   * resolving, or one whose tab had just closed — so the banner reported the
+   * active tab's compaction while the overlay reported the tile's
+   * (PR #493 review C).
    */
-  readonly resolvedIsCompacting = computed(() => {
-    const tab = this.resolvedTab();
-    const rawTabId = tab?.id ?? this._tabManager.activeTabId();
-    if (!rawTabId) return false;
-    const tabId = TabId.safeParse(rawTabId);
-    if (!tabId) return false;
-    const convId = this._tabSessionBinding.conversationFor(tabId);
-    if (!convId) return false;
-    return (
-      this._conversationRegistry.compactionStateFor(convId)?.inFlight ?? false
+  readonly resolvedIsCompacting = computed(() =>
+    this.chatStore.isCompactingForTab(this.resolvedTabId()),
+  );
+
+  /**
+   * The finished-compaction chip: hidden while a run is in flight (the
+   * notice card shows then) and once the user sent a message after it.
+   */
+  protected readonly visibleCompactionMarker = computed(() => {
+    if (this.resolvedIsCompacting()) return null;
+    const marker = this.resolvedCompactionMarker();
+    if (!marker) return null;
+    const answered = this.resolvedMessages().some(
+      (m) => m.role === 'user' && m.timestamp > marker.completedAt,
     );
+    return answered ? null : marker;
   });
 
+  /** Same tab scope as the banner above — the two must never disagree. */
   readonly resolvedCompactionMarker = computed(() => {
-    const tab = this.resolvedTab();
-    const rawTabId = tab?.id ?? this._tabManager.activeTabId();
+    const rawTabId = this.resolvedTabId();
     if (!rawTabId) return null;
     const tabId = TabId.safeParse(rawTabId);
     if (!tabId) return null;
@@ -706,79 +1450,113 @@ export class ChatViewComponent implements OnDestroy {
    * that previously caused silent hangs because the payload's raw ids no
    * longer matched any tile).
    *
-   * Fallback ladder (only when the router did NOT resolve any target tabs
-   * for the question — e.g. payload arrived before the binding was visible
-   * to the router):
-   *   1. Legacy id-equality match against the tile's `resolvedTabId` /
-   *      `resolvedSessionId`. Same as before — covers the happy path before
-   *      any rotation/late resolution.
-   *   2. If that yields nothing AND this tile is the active tab (or no
-   *      canvas context is in play), still show the question. This prevents
-   *      silent drops; the backend's `awaitQuestionResponse` has
-   *      `timeoutAt: 0` (block indefinitely) so a dropped question hangs
-   *      the tool call forever.
-   *
-   * Rung 2 is a safety net for questions NOBODY owns, and it must stay that
-   * way. A workflow surface (New Project, harness builder) raises questions
-   * whose `tabId`/`sessionId` is its own correlation id, which resolves to a
-   * `SurfaceId` rather than a tab — so rung 1 misses by construction and the
-   * net used to fire, painting the workflow's question onto whichever canvas
-   * tile happened to be focused while the workflow's own panel stayed empty.
-   * A claimed correlation id means the prompt HAS an owner and this tile is
-   * not it; showing it here is a mis-route, not a rescue (TASK_2026_317).
+   * Router targets win. Before attachment, workflow claims exclude a question;
+   * otherwise its tab or session id must match this view. The routing revision
+   * invalidates this projection when targets arrive.
    */
   readonly resolvedQuestionRequests = computed(() => {
     const allQuestions = this.chatStore.questionRequests();
     if (allQuestions.length === 0) return [];
+    // Read after the empty check: a new question re-runs this computed anyway.
+    this.chatStore.routingTargetRevision();
 
     const tabId = this.resolvedTabId(); // frontend UUID (e.g. "tab-abc123")
-    const activeTabId = this._tabManager.activeTabId();
-    const isMainPanel = !this._sessionContext;
-    const tilesPresent = this._appState.layoutMode() === 'grid';
-    if (isMainPanel && tilesPresent) {
-      return [];
-    }
-    const isActiveTile = tabId !== null && tabId === activeTabId;
+    const sessionId = this.resolvedSessionId();
 
-    return allQuestions.filter((q) => {
-      const targets = this.chatStore.questionTargetTabsFor(q.id);
-      if (targets.length > 0) {
-        return tabId !== null && targets.includes(tabId);
-      }
-      const legacyMatch =
-        tabId !== null && (q.tabId === tabId || q.sessionId === tabId);
-      if (legacyMatch) return true;
-      if (this.isClaimedByWorkflowSurface(q)) return false;
-      return isActiveTile;
-    });
-  });
-
-  /**
-   * True when an INTERACTIVE workflow surface owns this question — it has a
-   * panel of its own to render the card on, so the active-tile safety net in
-   * {@link resolvedQuestionRequests} must stand down rather than adopt it.
-   *
-   * Delegated to the router rather than reading the claim map directly. A raw
-   * claim lookup is not the same question: Tribunal claims its CONDUCTOR TAB's
-   * id against a surface it never registers, and treating that as "owned
-   * elsewhere" would have hidden the conductor's own prompts from every tile
-   * but the one already matching by id.
-   */
-  private isClaimedByWorkflowSurface(q: {
-    readonly tabId?: string;
-    readonly sessionId?: string;
-  }): boolean {
-    return this._streamRouter.interactiveSurfaceOwning(q) !== null;
-  }
-
-  readonly resolvedQueuedContent = computed(() => {
-    const tab = this.resolvedTab();
-    return tab !== null
-      ? (tab.queuedContent ?? null)
-      : this.chatStore.queuedContent();
+    return allQuestions.filter((q) =>
+      questionBelongsToTab(
+        q,
+        this.chatStore.questionTargetTabsFor(q.id),
+        this.chatStore.isQuestionClaimedByWorkflow(q),
+        tabId,
+        sessionId,
+      ),
+    );
   });
 
   constructor() {
+    // Load the backend's queued messages of the session view this renderer
+    // missed (after a reload or another window), so their cards show.
+    effect(() => {
+      const tabId = this.resolvedTabId();
+      const sessionId = this.resolvedSessionId();
+      if (!tabId || !sessionId) return;
+      untracked(() => void this._followUps.reconcile(tabId, sessionId));
+    });
+    effect((onCleanup) => {
+      const tabId = this.resolvedTabId();
+      const dock = this.displayDock;
+      if (tabId && dock && !this.hideAgentSidebar) {
+        this.displayDockRegistry.register(tabId, dock);
+        onCleanup(() => this.displayDockRegistry.unregister(tabId, dock));
+      }
+    });
+    effect(() => {
+      const banner = this.authRequiredBanner();
+      if (this.codexReauthStarted() && banner !== this.codexReauthBanner) {
+        this.codexReauthStarted.set(false);
+        this.codexReauthFailure.set(null);
+        this.codexReauthBanner = null;
+      }
+    });
+    effect(() => {
+      if (!this.codexReauthStarted()) return;
+      if (this.codexSignIn.state()?.status !== 'succeeded') return;
+      if (this.authRequiredBanner() !== this.codexReauthBanner) return;
+      this.completeCodexReauth();
+    });
+    this._budgetActions.connect({
+      activeTab: this.resolvedActiveTab,
+      tabId: this.resolvedTabId,
+      sessionId: this.resolvedSessionId,
+      bannerVisible: this.showSessionBudgetBanner,
+    });
+    this.observeHostWidth();
+    this.wireSessionEntrance();
+
+    // A closed chat tab's dock state is released, whichever path closed it
+    // (shortcut, canvas, tribunal); the view's own key is never a tab.
+    // `tabs()` lists only the active workspace, so a tab that left it is
+    // forgotten only when no workspace still holds it.
+    const dock = this.displayDock;
+    // Binding is released through DestroyRef by the wiring helper.
+    if (dock !== null) {
+      connectDisplayWindowSource({
+        dock,
+        tabId: this.resolvedTabId,
+        main: !this._sessionContext,
+      });
+    }
+    if (dock !== null) {
+      const openIds = (): ReadonlySet<TabId> =>
+        new Set(this._tabManager.tabs().map((tab) => tab.id));
+      let openTabIds = untracked(openIds);
+      effect(() => {
+        const current = openIds();
+        for (const tabId of openTabIds)
+          if (!current.has(tabId))
+            untracked(() => {
+              if (!this._tabManager.findTabByIdAcrossWorkspaces(tabId))
+                dock.forgetTab(tabId);
+            });
+        openTabIds = current;
+      });
+    }
+
+    afterRenderEffect(() => {
+      const panelOpen = this.panelOpen();
+      const sidebarTab = this.agentSidebarTab();
+      if (this.restoreAgentSidebarTabFocus && !panelOpen && sidebarTab) {
+        const button =
+          this.hostEl.nativeElement.querySelector<HTMLButtonElement>(
+            'ptah-sidebar-tab button',
+          );
+        if (!button) return;
+        button.focus();
+        this.restoreAgentSidebarTabFocus = false;
+      }
+    });
+
     // Hydrate this surface's CLI agent cards from persisted metadata. Each
     // surface asks for its OWN session — a canvas tile is rarely the active
     // tab, and the bootstrap-time active-tab restore only ever covered one of
@@ -800,6 +1578,43 @@ export class ChatViewComponent implements OnDestroy {
       });
     });
 
+    // Hydrate any persisted harness proposal when a harness workflow tab binds
+    // its session (or re-opens after restart).
+    let lastHydratedProposalKey: string | null = null;
+    effect(() => {
+      const workflow = this.resolvedActiveTab()?.workflow;
+      const sessionId = this.resolvedSessionId();
+      if (
+        !sessionId ||
+        (workflow !== undefined && workflow !== 'harness-new-project' && workflow !== 'harness-configure')
+      ) {
+        lastHydratedProposalKey = null;
+        return;
+      }
+      const workspaceRoot = this.resolveTabWorkspaceRoot();
+      const key = `${sessionId}::${workspaceRoot ?? ''}`;
+      if (key === lastHydratedProposalKey) return;
+      lastHydratedProposalKey = key;
+      untracked(() => {
+        void this._harnessProposals.hydrateForSession(sessionId, workspaceRoot);
+      });
+    });
+
+    // Name this surface's session and the owners its runs recorded in its own
+    // plan-limits scope. The store asks the host for the union of every live
+    // surface's scope, so a sibling grid pane (or this pane with no session,
+    // `[]`) never erases another pane's sessions.
+    effect(() => {
+      const sessionId = this.resolvedSessionId();
+      const ownerKeys = this.stats.runOwnerKeys();
+      untracked(() => {
+        void this._planLimitsScope.update({
+          sessionIds: sessionId ? [sessionId] : [],
+          ownerKeys: [...ownerKeys],
+        });
+      });
+    });
+
     // Force the embedded agent panel open when a deep-tree caller (the
     // "Workflow launched" chip) requests it via AgentMonitorStore. The store's
     // monotonic sequence re-triggers even after the user manually closed the
@@ -811,6 +1626,7 @@ export class ChatViewComponent implements OnDestroy {
     // runs in all). A request with no tab id came from the main panel, which
     // has no SESSION_CONTEXT, so only main-panel surfaces honour it.
     effect(() => {
+      if (this.dockEnabled) return;
       const request = this.agentMonitorStore.panelOpenRequest();
       if (request.seq === 0) return;
       untracked(() => {
@@ -818,30 +1634,62 @@ export class ChatViewComponent implements OnDestroy {
           ? request.tabId === this._sessionContext()
           : request.tabId === null;
         if (!mine) return;
-        this.agentPanelOpen.set(true);
-        this._userExplicitlyClosed = false;
+        const key = this.panelKey();
+        this.panelState.selectTab(key, 'agents');
+        this.panelState.open(key);
+        this.panelState.releaseAgentsUserClose(key);
       });
     });
 
     effect(() => {
+      const request = this._appState.composerPrefillRequest();
+      if (request.seq === 0) return;
+      const chatInput = this.chatInputRef();
+      untracked(() => {
+        const mine = this._sessionContext
+          ? request.tabId === this._sessionContext()
+          : request.tabId === null;
+        if (!mine || !chatInput) return;
+        chatInput.restoreContentToInput(request.text);
+        // Consume the request: a surface recreated for the same tab (a canvas
+        // tile removed and re-added) must not replay this prefill over the
+        // current draft in its own constructor effect.
+        this._appState.clearComposerPrefill();
+      });
+    });
+
+    // VS Code sidebar auto-open: running agents or a pending permission
+    // ask for the Agents view, which the store ignores while
+    // the panel is open or after a user close; settled agents release it.
+    effect(() => {
+      if (this.dockEnabled) return;
+      const key = this.panelKey();
       const agents = this.sessionAgents();
-      const hasRunning = agents.some((a) => a.status === 'running');
+      const hasRunning = agents.some((a) => isLiveAgentStatus(a.status));
       const hasPendingPermission = agents.some(
         (a) => a.permissionQueue.length > 0,
       );
-      const isOpen = untracked(() => this.agentPanelOpen());
-
-      if (
-        (hasRunning || hasPendingPermission) &&
-        !isOpen &&
-        !this._userExplicitlyClosed
-      ) {
-        this.agentPanelOpen.set(true);
-      }
-      if (!hasRunning && !hasPendingPermission && agents.length > 0) {
-        this._userExplicitlyClosed = false;
-      }
+      untracked(() => {
+        if (hasRunning || hasPendingPermission) {
+          this.panelState.requestAgentsOpen(key);
+        } else if (agents.length > 0) {
+          this.panelState.releaseAgentsUserClose(key);
+        }
+      });
     });
+  }
+
+  /** Uses the same canvas open/focus path as SessionRowActionsService.openSession. */
+  async handleResumeRequested(sessionId: string): Promise<void> {
+    try {
+      if (await this._appState.requestCanvasSession(sessionId)) return;
+    } catch {
+      // Rejected requests use the same fixed-copy error as unsuccessful opens.
+    }
+    this.showActionError(
+      'Could not open the previous session. Please try again.',
+      this.resolvedTabId(),
+    );
   }
 
   /**
@@ -856,32 +1704,6 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   /**
-   * Edit queued message — pushes content back to the input and clears the queue.
-   * Uses restoreContentToInput so the user can modify and re-send.
-   */
-  editQueue(): void {
-    const content = this.resolvedQueuedContent();
-    if (!content) return;
-
-    const tabId = this.resolvedTabId() ?? undefined;
-    this.chatStore.clearQueuedContent(tabId);
-
-    const chatInput = this.chatInputRef();
-    if (chatInput) {
-      chatInput.restoreContentToInput(content);
-    }
-  }
-
-  /**
-   * Cancel queued message (user-requested cancellation).
-   * Uses resolvedTabId to target the correct tab in both single and canvas modes.
-   */
-  cancelQueue(): void {
-    const tabId = this.resolvedTabId() ?? undefined;
-    this.chatStore.clearQueuedContent(tabId);
-  }
-
-  /**
    * Handle per-agent resume action from the resume notification banner.
    * Builds a structured resume prompt and sends it via ChatStore,
    * then clears the resumable subagents to dismiss the banner.
@@ -892,6 +1714,11 @@ export class ChatViewComponent implements OnDestroy {
    * This prevents creating a new session when the tab is in streaming status.
    */
   handleResumeAgent(agent: SubagentRecord): void {
+    const reason = this._sessionStartGuard?.();
+    if (reason) {
+      this.showActionError(reason, this._sessionContext?.() ?? null);
+      return;
+    }
     const prompt = `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
     const tabId = this._sessionContext?.() ?? undefined;
     this.chatStore.sendOrQueueMessage(prompt, { tabId });
@@ -910,6 +1737,12 @@ export class ChatViewComponent implements OnDestroy {
       return;
     }
 
+    const reason = this._sessionStartGuard?.();
+    if (reason) {
+      this.showActionError(reason, this._sessionContext?.() ?? null);
+      return;
+    }
+
     const agentList = agents
       .map((a) => `- Resume agent ${a.agentId} (${a.agentType})`)
       .join('\n');
@@ -919,6 +1752,38 @@ export class ChatViewComponent implements OnDestroy {
     for (const agent of agents) {
       this.chatStore.removeResumableSubagent(agent.toolCallId);
     }
+  }
+
+  /**
+   * Handle Dismiss (X) on the resume banner: drop the agents from the store
+   * and the backend registry so a later session switch does not bring the
+   * banner back. The backend tells the model about them on the next turn.
+   */
+  handleDismissResumableAgents(agents: SubagentRecord[]): void {
+    void this.chatStore.dismissResumableSubagents(agents);
+  }
+
+  /** Budget banner "Wrap up & hand off": one normal message to the agent. */
+  protected onBudgetWrapUp(): Promise<void> {
+    const reason = this._sessionStartGuard?.();
+    if (reason) {
+      this.showActionError(reason, this._sessionContext?.() ?? null);
+      return Promise.resolve();
+    }
+    return this._budgetActions.sendWrapUp();
+  }
+
+  protected onBudgetDismiss(): void {
+    this._budgetActions.dismiss();
+  }
+
+  /** Budget banner "Cancel" on a queued automatic hand-off. */
+  protected onBudgetCancelAutoHandoff(): void {
+    void this._budgetActions.cancelAutoHandoff();
+  }
+
+  protected onBudgetCancelManualWrapUp(): void {
+    this._budgetActions.cancelManualWrapUp();
   }
 
   /**
@@ -966,16 +1831,25 @@ export class ChatViewComponent implements OnDestroy {
         occurrence++;
       }
     }
-    return { text, occurrence };
+    let occurrenceFromEnd = 0;
+    for (let i = index + 1; i < messages.length; i++) {
+      const later = messages[i];
+      if (later.role === 'user' && (later.rawContent ?? '').trim() === text) {
+        occurrenceFromEnd++;
+      }
+    }
+    return { text, occurrence, occurrenceFromEnd };
   }
 
   /**
    * "Branch from here" — fork the current session at the given user message
    * into a new tab. The backend slices the JSONL transcript up to and
-   * including `messageId` and returns a fresh session UUID, which we then
-   * bind to a new tab via `TabManagerService.openSessionTab()`.
+   * including `messageId` and returns a fresh session UUID, which opens as a
+   * new canvas tile via `AppStateManager.requestCanvasSession()`.
    */
   async onBranchRequested(messageId: string): Promise<void> {
+    // The tab this branch was started from; a late failure is scoped to it.
+    const originTabId = this.resolvedTabId();
     const sessionId = this.resolvedSessionId();
     if (!sessionId) {
       this.showActionError('No active session to branch from.');
@@ -996,21 +1870,54 @@ export class ChatViewComponent implements OnDestroy {
 
       if (result.isSuccess()) {
         const newSessionId = result.data.newSessionId;
-        if (this._appState.layoutMode() === 'grid') {
-          this._appState.requestCanvasSession(newSessionId, 'Branch');
+        // `false` covers the tile cap, the canvas not draining in time, and a
+        // failed load: the fork exists on disk either way.
+        // The canvas drains the request BEFORE it awaits the session load, so
+        // app-state's 5 s timer cannot settle a hung load. Bound the wait so
+        // `_actionInFlight` always clears. On a timeout the load is still
+        // running and can still fail, so report the branch as still opening
+        // and let the original promise report a late failure.
+        const opening = this._appState.requestCanvasSession(
+          newSessionId,
+          'Branch',
+        );
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const opened = await Promise.race([
+          opening,
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(
+              () => resolve('timeout'),
+              ChatViewComponent.BRANCH_OPEN_TIMEOUT_MS,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        if (opened === 'timeout') {
+          this.showActionInfo('Branch created. It is still opening.');
+          // A late `true` needs no notice. A late `false` or rejection means
+          // the tile never opened: report it on the originating tab, unless a
+          // newer banner has been shown since. The trailing catch keeps a
+          // throwing handler from becoming an unhandled rejection.
+          const pending = {
+            generation: this._actionBannerGeneration,
+            banner: this.actionBanner.banner(),
+          };
+          opening
+            .then(
+              (lateOpened) => {
+                if (!lateOpened) this.showLateBranchError(originTabId, pending);
+              },
+              () => this.showLateBranchError(originTabId, pending),
+            )
+            .catch((error: unknown) => {
+              console.warn(
+                '[ChatView] Failed to report a late branch outcome:',
+                error,
+              );
+            });
+        } else if (opened) {
           this.showActionInfo('Branch created.');
         } else {
-          this._tabManager.openSessionTab(newSessionId, 'Branch');
-          try {
-            await this.chatStore.switchSession(newSessionId);
-            this.showActionInfo('Branch created.');
-          } catch (err) {
-            this.showActionError(
-              `Branch tab opened, but loading history failed: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
-          }
+          this.showBranchNotOpenedError();
         }
       } else {
         this.showActionError(
@@ -1022,6 +1929,28 @@ export class ChatViewComponent implements OnDestroy {
       next.delete(messageId);
       this._actionInFlight.set(next);
     }
+  }
+
+  private showBranchNotOpenedError(tabId: string | null = null): void {
+    this.showActionError(
+      'Branch created, but it did not open. Open it from Previous sessions.',
+      tabId,
+    );
+  }
+
+  /**
+   * Late branch failure (after the open timeout). Suppressed when this view
+   * has shown a newer banner, or when the shared banner slot now holds a
+   * banner from another action (another tile), so it never replaces it.
+   */
+  private showLateBranchError(
+    tabId: string | null,
+    pending: { generation: number; banner: ActionBannerState | null },
+  ): void {
+    if (this._actionBannerGeneration !== pending.generation) return;
+    const current = this.actionBanner.banner();
+    if (current !== null && current !== pending.banner) return;
+    this.showBranchNotOpenedError(tabId);
   }
 
   async onRewindRequested(messageId: string): Promise<void> {
@@ -1047,13 +1976,25 @@ export class ChatViewComponent implements OnDestroy {
     sessionId: SessionId,
     messageId: string,
   ): Promise<void> {
+    const originalTab = this._tabManager.findTabBySessionId(sessionId);
+    const originWorkspacePath = originalTab
+      ? (this._tabManager.findTabByIdAcrossWorkspaces(originalTab.id)
+          ?.workspacePath ??
+        this._tabManager.activeWorkspacePath ??
+        '')
+      : (this._tabManager.activeWorkspacePath ?? '');
     const anchorId = this.resolveAnchorId(messageId);
     const anchorHint = this.buildAnchorHint(messageId);
+    const rewindTab = this._tabManager.findTabBySessionId(sessionId);
+    const systemPrompt = rewindTab
+      ? commandCenterPersonaFor(rewindTab)
+      : undefined;
     const dryRun = await this._claudeRpc.rewindFiles(
       sessionId,
       anchorId,
       true,
       anchorHint,
+      systemPrompt,
     );
 
     if (!dryRun.isSuccess()) {
@@ -1134,6 +2075,7 @@ export class ChatViewComponent implements OnDestroy {
         anchorId,
         false,
         anchorHint,
+        systemPrompt,
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
@@ -1216,7 +2158,10 @@ export class ChatViewComponent implements OnDestroy {
 
     let deleteSuffix: string | null = null;
     if (deleteOriginal && !swapFailed) {
-      const result = await this.deleteOriginalSession(sessionId);
+      const result = await this.deleteOriginalSession(
+        sessionId,
+        originWorkspacePath,
+      );
       if (!result.allTabsClosed) {
         deleteSuffix =
           'original session left in place — close the streaming tab first';
@@ -1251,6 +2196,9 @@ export class ChatViewComponent implements OnDestroy {
   private static readonly MESSAGE_ID_NOT_FOUND_FALLBACK_PHRASE =
     'not found in session history';
 
+  /** Upper bound on waiting for a branch's canvas tile to report its load. */
+  private static readonly BRANCH_OPEN_TIMEOUT_MS = 10_000;
+
   private isHardRewindFailure(errMsg: string): boolean {
     return (
       errMsg.startsWith('session-not-active:') ||
@@ -1264,7 +2212,10 @@ export class ChatViewComponent implements OnDestroy {
     return msg.includes(ChatViewComponent.MESSAGE_ID_NOT_FOUND_FALLBACK_PHRASE);
   }
 
-  private async deleteOriginalSession(originalId: SessionId): Promise<{
+  private async deleteOriginalSession(
+    originalId: SessionId,
+    originWorkspacePath: string,
+  ): Promise<{
     allTabsClosed: boolean;
     deletedOk: boolean;
     deleteError?: string;
@@ -1294,6 +2245,7 @@ export class ChatViewComponent implements OnDestroy {
           deleteError: del.error ?? undefined,
         };
       }
+      this._tabManager.forgetWorkflowSession(originalId, originWorkspacePath);
       return { allTabsClosed: true, deletedOk: true };
     } catch (err: unknown) {
       return {
@@ -1307,8 +2259,16 @@ export class ChatViewComponent implements OnDestroy {
   /** Switch the current tab from compact back to full view */
   expandToFullView(): void {
     const tabId = this.resolvedTabId();
-    if (tabId) {
+    if (tabId && this.resolvedActiveTab()?.viewMode === 'compact') {
       this._tabManager.toggleTabViewMode(tabId);
     }
   }
+}
+
+/** A dock width within `PanelResizeService`'s bounds; unmeasured host: as is. */
+function clampDockWidth(width: number, hostWidth: number): number {
+  if (hostWidth <= 0) return width;
+  const max = hostWidth * DOCK_MAX_WIDTH_RATIO;
+  const min = Math.min(DOCK_MIN_WIDTH, max);
+  return Math.round(Math.min(Math.max(width, min), max));
 }

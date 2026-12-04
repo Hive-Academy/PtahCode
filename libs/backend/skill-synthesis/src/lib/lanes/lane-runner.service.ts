@@ -9,7 +9,7 @@
  *  - the call into `IInternalQuery` with the lane's `auth` snapshot and, when
  *    the lane supports it, `outputFormat`,
  *  - draining the stream and the structured-output → manual-parse ladder,
- *  - recording usage into `SkillBudgetStore`,
+
  *  - mapping every outcome onto a `SkillLaneFailure` the drain can act on.
  *
  * **No stage builds its own timeout again.** `JUDGE_TIMEOUT_MS`,
@@ -48,6 +48,20 @@
  * | `structured-output-unsupported` | the ladder below exhausted BOTH attempts without parseable JSON, OR the first execution ended in a non-`error_max_turns` SDK error subtype |
  * | `tool-use-unsupported`          | a DEGRADATION on a run that still answered; a FAILURE when the run ended `error_max_turns` with no JSON to show for it |
  * | `timeout`                       | our own timer fired; `abort()` + `close()`, backoff by attempt count |
+ * | `network-unreachable`           | the provider never answered (network-class, read off the stream or a thrown socket error), or a BACKGROUND run held by the open network back-off; `retryAfterMs` is the window still open |
+ *
+ * ## The network back-off (TASK_2026_437 C14 f)
+ *
+ * Every call feeds the back-off of the provider its lane resolves to
+ * (`ProviderNetworkBackoffs`, `SKILL_SYNTHESIS_TOKENS.NETWORK_BACKOFF`, keyed by
+ * `lane.config.provider`, `''` = the active provider): a network-class failure
+ * opens or raises that provider's window (30 s doubling to 15 min), a call that
+ * got an answer clears it, and a success on one provider never clears
+ * another's. A background run meeting its provider's open window is not
+ * dispatched at all. A `userInitiated` run is never held — it may still fail
+ * fast and report — and its outcome counts like any other. The structured-output
+ * ladder never re-runs a call that failed on the network: that re-run is what
+ * paid the subprocess's whole retry ladder a second time against a dead endpoint.
  *
  * ## At most TWO executions per `run()`, always
  *
@@ -57,26 +71,7 @@
  * cannot drive tools therefore degrades once and returns — it cannot burn the
  * timeout discovering the same thing repeatedly.
  *
- * ## The queue write, and the two kinds that earn one
- *
- * `SkillLaneFailure` is DATA — every caller gets it back and may act on it. On
- * top of that, a caller that hands over its `queueItemId` gets the TRANSPORT
- * failures written straight through to `SkillQueueStore.requeue`: `timeout`,
- * `auth-unresolvable` and `quota-exhausted` all mean "nothing ran, try later",
- * and all need the row back at `queued` behind a backoff before the next tick
- * can see it. Membership is `isTransportLaneFailure`, shared with the drain so
- * the two seams cannot disagree about which kinds those are.
- *
- * `requeue`, never `markUnscored`: `unscored` is the JUDGE's verdict ("we ran and
- * we do not know"), and spending it on an endpoint that never answered would make
- * the status mean two unrelated things. `structured-output-unsupported` is
- * deliberately NOT written here — it IS an `unscored` outcome and it lands on the
- * candidate as well as the row, which is B1.6/B1.7's mapping, not the runner's.
- *
- * `queueItemId` is optional because not every lane run has a row: the judge also
- * runs at the foreground promotion gate, and a runner that required a queue id
- * would force that caller to invent one.
- *
+
  * ## What this deliberately does NOT do
  *
  *  - It does not mark a row terminal. `markFailed` at `attempt_count >=
@@ -98,16 +93,29 @@ import {
   INTERNAL_QUERY_SERVICE_TOKEN,
   SKILL_SYNTHESIS_TOKENS,
 } from '../di/tokens';
-import type { IInternalQuery } from '../internal-query.interface';
-import type {
-  SkillBudgetStore,
-  SkillBudgetUsage,
-} from '../queue/skill-budget.store';
-import type { SkillQueueStore } from '../queue/skill-queue.store';
-import type { LaneResolverService } from './lane-resolver.service';
-import { extractJsonObject } from './lane-json';
 import {
-  isTransportLaneFailure,
+  USER_ACTION_QUERY_LANE,
+  type IInternalQuery,
+  type QueryOrigin,
+} from '../internal-query.interface';
+interface SkillBudgetUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+}
+import type { LaneResolverService } from './lane-resolver.service';
+import {
+  classifyThrownNetworkFailure,
+  NETWORK_BACKOFF_INITIAL_MS,
+  QueryNetworkObserver,
+  type ModelDispatchRoute,
+  type NetworkBackoff,
+  type NetworkFailureSignal,
+} from '@ptah-extension/agent-sdk';
+import { extractJsonObject } from './lane-json';
+import type { ProviderNetworkBackoffs } from './provider-network-backoffs';
+import {
+
   type ResolvedSkillLane,
   type SkillLaneFailure,
   type SkillLaneFailureKind,
@@ -172,6 +180,16 @@ export const LANE_TOOL_USE_DEFAULT_MAX_TURNS = 8;
 export const SKILL_SYNTHESIS_QUERY_LANE = 'skill-synthesis';
 
 /**
+ * The internal-query lane for one call: {@link USER_ACTION_QUERY_LANE} when
+ * a user is waiting on it, else the governed {@link SKILL_SYNTHESIS_QUERY_LANE}.
+ */
+export function skillQueryLane(origin: QueryOrigin | undefined): string {
+  return origin?.userInitiated === true
+    ? USER_ACTION_QUERY_LANE
+    : SKILL_SYNTHESIS_QUERY_LANE;
+}
+
+/**
  * Result subtypes that leave the structured-output ladder eligible for its one
  * re-run: the SDK finished normally (`success`) or reported no subtype at all.
  *
@@ -197,7 +215,12 @@ export type LaneDegradedReason = Extract<
   'structured-output-unsupported' | 'tool-use-unsupported'
 >;
 
-export interface LaneRunRequest {
+/**
+ * `userInitiated` (from {@link QueryOrigin}): a user is waiting on this run, so
+ * it goes to the ungoverned `user-action` lane instead of `skill-synthesis`.
+ * Only an RPC handler's call chain sets it.
+ */
+export interface LaneRunRequest extends QueryOrigin {
   readonly laneId: SkillLaneId;
   /** Clipped to the lane's `maxInputChars` before it is sent. */
   readonly prompt: string;
@@ -232,13 +255,7 @@ export interface LaneRunRequest {
   readonly mcpServerRunning?: boolean;
   /** Only read when {@link mcpServerRunning} is supplied explicitly. */
   readonly mcpPort?: number;
-  /**
-   * The `skill_synthesis_queue` row this run belongs to, when there is one.
-   * Supplying it opts the run into the `requeue` write on the two transport
-   * failures; omitting it (the foreground promotion gate) leaves the failure as
-   * data the caller handles itself.
-   */
-  readonly queueItemId?: string;
+
 }
 
 export interface LaneRun {
@@ -295,9 +312,12 @@ type CallOutcome =
       readonly hasStructured: boolean;
       readonly subtype: string | null;
       readonly usage: SkillBudgetUsage;
+      /** A result arrived that is not an API error — clears the network back-off. */
+      readonly answered: boolean;
     }
   | { readonly kind: 'timeout' }
-  | { readonly kind: 'cancelled' };
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'network'; readonly signal: NetworkFailureSignal };
 
 interface CallOptions {
   readonly prompt: string;
@@ -311,6 +331,8 @@ interface CallOptions {
     readonly schema: Record<string, unknown>;
   };
   readonly signal?: AbortSignal;
+  /** The internal-query lane — see {@link skillQueryLane}. */
+  readonly lane: string;
 }
 
 @injectable()
@@ -319,21 +341,14 @@ export class LaneRunnerService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SKILL_SYNTHESIS_TOKENS.LANE_RESOLVER_SERVICE)
     private readonly resolver: LaneResolverService,
-    @inject(SKILL_SYNTHESIS_TOKENS.SKILL_BUDGET_STORE)
-    private readonly budget: SkillBudgetStore,
+
     /**
      * Optional for the same reason every other consumer's is: a host without
      * the SDK still resolves this service, and answers `unavailable`.
      */
     @inject(INTERNAL_QUERY_SERVICE_TOKEN, { isOptional: true })
     private readonly internalQuery: IInternalQuery | null = null,
-    /**
-     * Optional so the three sibling specs — and any caller that never passes a
-     * `queueItemId` — can build a runner without a database behind it. A host
-     * that registers this library always has it.
-     */
-    @inject(SKILL_SYNTHESIS_TOKENS.SKILL_QUEUE_STORE, { isOptional: true })
-    private readonly queue: SkillQueueStore | null = null,
+
     /**
      * The host's MCP server status, when it has one. Optional AND LAST: the CLI
      * starts no MCP server at all, and the four sibling specs construct this
@@ -347,6 +362,13 @@ export class LaneRunnerService {
      */
     @inject(PLATFORM_TOKENS.MCP_SERVER_STATUS, { isOptional: true })
     private readonly mcpServerStatus: IMcpServerStatus | null = null,
+    /**
+     * The library's one network back-off. Optional and LAST for the same
+     * positional-construction reason as the parameter above; without it no
+     * run is held and no failure is remembered.
+     */
+    @inject(SKILL_SYNTHESIS_TOKENS.NETWORK_BACKOFF, { isOptional: true })
+    private readonly networkBackoffs: ProviderNetworkBackoffs | null = null,
   ) {}
 
   async run(req: LaneRunRequest): Promise<LaneRunResult> {
@@ -378,6 +400,9 @@ export class LaneRunnerService {
         reason: `Lane ${req.laneId}: the SDK was never initialized in this host`,
       };
     }
+
+    const held = this.networkHold(req, lane);
+    if (held) return this.fail(req, held);
 
     const cfg = lane.config;
     const { prompt, truncated } = clip(req.prompt, cfg.maxInputChars);
@@ -417,6 +442,7 @@ export class LaneRunnerService {
       mcpServerRunning: mcp.mcpServerRunning,
       mcpPort: mcp.mcpPort,
       signal: req.signal,
+      lane: skillQueryLane(req),
     };
 
     // Attempt 1. `outputFormat` goes out only when the caller asked for JSON
@@ -435,11 +461,12 @@ export class LaneRunnerService {
     });
     executions++;
     if (first.kind !== 'ok') {
-      return this.fail(req, this.abortFailure(req, first.kind));
+      return this.fail(req, this.callFailure(req, lane, first));
     }
+    if (first.answered) this.backoffFor(lane)?.recordSuccess();
     usage = mergeUsage(usage, first.usage);
     text = first.text;
-    this.recordUsage(first.usage);
+
 
     // R6: a first pass that spent its WHOLE turn budget without finishing means
     // the endpoint could not drive the retrieval loop inside it. Collapse the
@@ -503,11 +530,12 @@ export class LaneRunnerService {
       });
       executions++;
       if (second.kind !== 'ok') {
-        return this.fail(req, this.abortFailure(req, second.kind));
+        return this.fail(req, this.callFailure(req, lane, second));
       }
+      if (second.answered) this.backoffFor(lane)?.recordSuccess();
       usage = mergeUsage(usage, second.usage);
       text = second.text;
-      this.recordUsage(second.usage);
+
       read = readJson(second);
       structuredOutputHonoured = second.hasStructured;
       degradedReason = 'structured-output-unsupported';
@@ -540,8 +568,30 @@ export class LaneRunnerService {
   }
 
   /**
+   * Inert. An auth snapshot names `config.provider`. No snapshot is
+   * ride-active: the runner reads the auth env it dials, and only when
+   * a tap is registered.
+   */
+  private dispatchRoute(lane: ResolvedSkillLane): ModelDispatchRoute {
+    if (lane.auth !== undefined) {
+      return {
+        providerSource: 'override',
+        overrideProviderId: lane.config.provider.trim(),
+        component: 'skill-lane',
+        laneId: lane.config.id,
+      };
+    }
+    return {
+      providerSource: 'ride-active',
+      component: 'skill-lane',
+      laneId: lane.config.id,
+    };
+  }
+
+  /**
    * One `execute` call, fully bounded. Returns rather than throws for the two
-   * abort shapes; anything else propagates to the drain.
+   * abort shapes and for a network-class failure; anything else propagates to
+   * the drain.
    */
   private async callOnce(
     lane: ResolvedSkillLane,
@@ -561,6 +611,7 @@ export class LaneRunnerService {
     opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
     let handle: Awaited<ReturnType<IInternalQuery['execute']>> | null = null;
+    const network = new QueryNetworkObserver();
     try {
       handle = await query.execute({
         cwd: opts.cwd,
@@ -575,11 +626,15 @@ export class LaneRunnerService {
         // pipeline, not independent consumers, so giving each its own slot
         // would let a single drain tick hold the whole host-wide budget. What
         // the name buys is separation from the MEMORY CURATOR, which is the
-        // unrelated pipeline this used to serialise against.
-        lane: SKILL_SYNTHESIS_QUERY_LANE,
+        // unrelated pipeline this used to serialise against. A user-initiated
+        // run (`LaneRunRequest.userInitiated`) goes to the ungoverned
+        // `user-action` lane instead, so a click never waits behind the
+        // governor or behind a wizard call on `default`.
+        lane: opts.lane,
         abortController: controller,
         // R2: BY REFERENCE. Do not spread, clone, parse or filter this.
         auth: lane.auth,
+        dispatch: this.dispatchRoute(lane),
         outputFormat: opts.outputFormat,
       });
 
@@ -591,6 +646,7 @@ export class LaneRunnerService {
       let usage: SkillBudgetUsage = {};
 
       for await (const msg of handle.stream) {
+        network.observe(msg);
         if (msg.type === 'assistant') {
           for (const block of msg.message?.content ?? []) {
             if (block.type === 'text' && typeof block.text === 'string') {
@@ -619,8 +675,14 @@ export class LaneRunnerService {
 
       // A stream that ends quietly on abort would otherwise look like a short
       // but successful answer.
-      if (timedOut) return { kind: 'timeout' };
+      const verdict = network.verdict();
+      if (timedOut) return timeoutOutcome(network);
       if (controller.signal.aborted) return { kind: 'cancelled' };
+      // The subprocess gave up retrying: its closing error message is not an
+      // answer, however much text it carries.
+      if (verdict.kind === 'network-failure') {
+        return { kind: 'network', signal: verdict.signal };
+      }
 
       return {
         kind: 'ok',
@@ -630,10 +692,19 @@ export class LaneRunnerService {
         hasStructured,
         subtype,
         usage,
+        answered: verdict.kind === 'answered',
       };
     } catch (error: unknown) {
-      if (timedOut) return { kind: 'timeout' };
+      if (timedOut) return timeoutOutcome(network);
       if (controller.signal.aborted) return { kind: 'cancelled' };
+      // The internal-query gate rejects a queued background call with an
+      // `AbortError` when the governor is disposed (host shutdown). Nothing
+      // failed; the host is leaving. A cancellation, not a transport fault.
+      if (error instanceof Error && error.name === 'AbortError') {
+        return { kind: 'cancelled' };
+      }
+      const signal = classifyThrownNetworkFailure(error);
+      if (signal) return { kind: 'network', signal };
       throw error;
     } finally {
       clearTimeout(timer);
@@ -643,44 +714,54 @@ export class LaneRunnerService {
     }
   }
 
-  /**
-   * The single exit for every failure, so the queue write cannot be forgotten at
-   * one of the four return sites.
-   *
-   * Only the two TRANSPORT kinds write. `structured-output-unsupported` passes
-   * through untouched: the row's `unscored` transition also has to set the
-   * candidate's `judge_status`, and splitting that pair across two owners is how
-   * a row and its candidate end up disagreeing.
-   */
-  private fail(req: LaneRunRequest, failure: SkillLaneFailure): LaneRunResult {
-    const shouldRequeue = isTransportLaneFailure(failure.kind);
-    if (req.queueItemId && this.queue && shouldRequeue) {
-      // A row this worker no longer holds returns `false` — expected after a
-      // reap, and not something to fail the run over.
-      const applied = this.queue.requeue(
-        req.queueItemId,
-        Date.now() + failure.retryAfterMs,
-        failure.reason,
-      );
-      if (!applied) {
-        this.logger.debug(
-          '[skill-synthesis] lane requeue skipped; the row is no longer claimed',
-          { lane: req.laneId, item: req.queueItemId, kind: failure.kind },
-        );
-      }
-    }
+  private fail(_req: LaneRunRequest, failure: SkillLaneFailure): LaneRunResult {
     return { status: 'failed', failure };
+  }
+
+  /** The back-off of the provider `lane` resolves to, when one is registered. */
+  private backoffFor(lane: ResolvedSkillLane): NetworkBackoff | null {
+    return this.networkBackoffs?.for(lane.config.provider) ?? null;
+  }
+
+  /**
+   * A background run while the network back-off window is open: not
+   * dispatched, and requeued for the rest of the window. `null` when the run
+   * may go — always for a `userInitiated` run.
+   */
+  private networkHold(
+    req: LaneRunRequest,
+    lane: ResolvedSkillLane,
+  ): SkillLaneFailure | null {
+    if (req.userInitiated === true || !this.networkBackoffs) return null;
+    const remaining = this.networkBackoffs.remainingMs(lane.config.provider);
+    if (remaining <= 0) return null;
+    return {
+      kind: 'network-unreachable',
+      reason: `Lane ${req.laneId}: provider unreachable, waiting out the network back-off`,
+      retryAfterMs: remaining,
+    };
   }
 
   /**
    * A timed-out run backs off exponentially; a CANCELLED one does not back off
-   * at all, because nothing was wrong with it — the tick simply ended.
+   * at all, because nothing was wrong with it — the tick simply ended. A
+   * network failure raises the shared back-off and waits out its window.
    */
-  private abortFailure(
+  private callFailure(
     req: LaneRunRequest,
-    kind: 'timeout' | 'cancelled',
+    lane: ResolvedSkillLane,
+    outcome: Exclude<CallOutcome, { kind: 'ok' }>,
   ): SkillLaneFailure {
-    if (kind === 'cancelled') {
+    if (outcome.kind === 'network') {
+      const backoff = this.backoffFor(lane);
+      backoff?.recordFailure(outcome.signal);
+      return {
+        kind: 'network-unreachable',
+        reason: `Lane ${req.laneId}: provider unreachable (${outcome.signal})`,
+        retryAfterMs: backoff?.remainingMs() || NETWORK_BACKOFF_INITIAL_MS,
+      };
+    }
+    if (outcome.kind === 'cancelled') {
       return {
         kind: 'timeout',
         reason: `Lane ${req.laneId}: run cancelled before completion`,
@@ -694,20 +775,19 @@ export class LaneRunnerService {
     };
   }
 
-  /**
-   * A ledger write must never lose an otherwise good run: the tokens are spent
-   * either way, and failing the stage here would spend them again next tick.
-   */
-  private recordUsage(usage: SkillBudgetUsage): void {
-    if (!hasUsage(usage)) return;
-    try {
-      this.budget.record(usage);
-    } catch (error: unknown) {
-      this.logger.warn('[skill-synthesis] failed to record lane usage', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+
+}
+
+/**
+ * Our own timer fired. With network retries already in the stream the run was
+ * waiting on a dead endpoint, not on a slow model — that is the network
+ * failure, not a timeout.
+ */
+function timeoutOutcome(network: QueryNetworkObserver): CallOutcome {
+  const verdict = network.verdict();
+  return verdict.kind === 'network-failure'
+    ? { kind: 'network', signal: verdict.signal }
+    : { kind: 'timeout' };
 }
 
 /** `2^attempt × 60s`, capped at 6 h. Mirrors the drain's own retry ladder. */
@@ -777,12 +857,4 @@ function mergeUsage(
     outputTokens: (a.outputTokens ?? 0) + (b.outputTokens ?? 0),
     costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0),
   };
-}
-
-function hasUsage(usage: SkillBudgetUsage): boolean {
-  return (
-    (usage.inputTokens ?? 0) > 0 ||
-    (usage.outputTokens ?? 0) > 0 ||
-    (usage.costUsd ?? 0) > 0
-  );
 }

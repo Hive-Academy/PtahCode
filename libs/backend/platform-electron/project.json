@@ -16,6 +16,7 @@
         "format": ["cjs"],
         "external": [
           "tsyringe",
+          "vscode",
           "reflect-metadata",
           "electron",
           "chokidar",
@@ -24,10 +25,14 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "dependsOn": [
+        {
+          "projects": ["ptah-electron"],
+          "target": "build-workspace-watch-host"
+        }
+      ],
       "options": {
-        "jestConfig": "libs/backend/platform-electron/jest.config.ts"
+        "passWithNoTests": true
       }
     },
     "typecheck": {
@@ -37,7 +42,25 @@
       }
     },
     "lint": {
-      "executor": "@nx/eslint:lint"
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "libs/backend/platform-electron",
+        "command": "eslint ."
+      }
     }
   }
 }

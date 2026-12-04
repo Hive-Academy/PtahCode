@@ -18,12 +18,77 @@ import { createReadStream } from 'node:fs';
 import * as path from 'path';
 import * as os from 'os';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import { claudeProjectDir } from '@ptah-extension/shared';
 import type {
   JsonlMessageLine,
   SessionHistoryMessage,
   AgentSessionData,
+  UnreadableAgentMember,
 } from './history.types';
 import { SdkError } from '../../errors';
+import type { ClaudeAccountResolvedResourceContext } from '@ptah-extension/auth-providers-tokens';
+
+/** Safe, closed failure contract for explicitly selected account resources. */
+export class ClaudeAccountResourceError extends Error {
+  constructor(readonly code: 'unavailable' | 'unsupported') {
+    super(
+      code === 'unsupported'
+        ? 'Named Claude session import is not supported.'
+        : 'The requested Claude account resource is unavailable.',
+    );
+    this.name = 'ClaudeAccountResourceError';
+  }
+}
+
+/** No owner identity: two routes belonging to one owner remain distinct. */
+export function claudeResourceKey(
+  context?: ClaudeAccountResolvedResourceContext,
+): string {
+  return context?.kind === 'named'
+    ? JSON.stringify([
+        context.route.routeFingerprint,
+        context.route.routeRevision,
+        context.route.authEpoch,
+      ])
+    : 'ambient';
+}
+
+/** Resolve only the requested root, never substitute the ambient directory. */
+export async function claudeProjectsRoot(
+  context: ClaudeAccountResolvedResourceContext,
+): Promise<string> {
+  if (context.kind === 'ambient')
+    return path.join(os.homedir(), '.claude', 'projects');
+  const config = context.route.canonicalConfigDir;
+  if (!config.trim() || !path.isAbsolute(config))
+    throw new ClaudeAccountResourceError('unavailable');
+  try {
+    const root = await fs.realpath(path.join(config, 'projects'));
+    if (!(await fs.stat(root)).isDirectory())
+      throw new ClaudeAccountResourceError('unavailable');
+    return root;
+  } catch {
+    throw new ClaudeAccountResourceError('unavailable');
+  }
+}
+
+/** Canonicalize aliases and refuse symlinks escaping the selected projects root. */
+async function boundPath(root: string, target: string): Promise<string> {
+  try {
+    const resolved = await fs.realpath(target);
+    const relative = path.relative(root, resolved);
+    if (
+      relative === '..' ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      throw new ClaudeAccountResourceError('unavailable');
+    }
+    return resolved;
+  } catch {
+    throw new ClaudeAccountResourceError('unavailable');
+  }
+}
 
 /** Options accepted by every read path on {@link JsonlReaderService}. */
 export interface JsonlReadOptions {
@@ -32,6 +97,23 @@ export interface JsonlReadOptions {
    * abort takes effect within one batch rather than at the end of the file.
    */
   readonly signal?: AbortSignal;
+}
+
+/** Options for {@link JsonlReaderService.projectJsonlLines}. */
+export interface JsonlProjectionOptions extends JsonlReadOptions {
+  /**
+   * Read only the first N bytes. Pass the size from the same `fs.stat` that
+   * produced a cache token so the projection and the token agree.
+   */
+  readonly byteLength?: number;
+}
+
+/** Outcome of {@link JsonlReaderService.projectJsonlLines}. */
+export interface JsonlProjectionResult {
+  /** Non-blank lines handed to the visitor. */
+  readonly lines: number;
+  /** Event-loop yields taken while scanning. */
+  readonly yields: number;
 }
 
 /** Options for {@link JsonlReaderService.readJsonlTail}. */
@@ -64,6 +146,15 @@ interface ParsedTranscriptEntry {
  */
 function yieldToEventLoop(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** A record `origin` with a string `kind`, e.g. `{ kind: 'human' }`. */
+function isOriginRecord(value: unknown): value is { kind: string } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { kind?: unknown }).kind === 'string'
+  );
 }
 
 /**
@@ -165,7 +256,73 @@ export class JsonlReaderService {
   /** Cap on the number of cached transcripts, whatever their size. */
   private readonly TRANSCRIPT_CACHE_MAX_ENTRIES = 8;
 
+  private disposed = false;
+
+  dispose(): void {
+    this.disposed = true;
+    this.sessionsDirCache.clear();
+    this.transcriptCache.clear();
+    this.transcriptCacheBytes = 0;
+  }
+
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
+
+  /**
+   * List the immediate session directories below the projects root.
+   *
+   * This lookup is deliberately uncached: callers that need reuse own a
+   * shorter-lived cache whose invalidation matches their operation.
+   */
+  async listSessionsDirectories(
+    context?: ClaudeAccountResolvedResourceContext,
+  ): Promise<string[] | null> {
+    const projectsDir =
+      context?.kind === 'named'
+        ? await claudeProjectsRoot(context)
+        : this.projectsRoot();
+    try {
+      const entries = await fs.readdir(projectsDir, { withFileTypes: true });
+      if (context?.kind === 'named') {
+        const directories = new Set<string>();
+        let skippedEntries = 0;
+        for (const entry of entries) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+          try {
+            const resolved = await boundPath(
+              projectsDir,
+              path.join(projectsDir, entry.name),
+            );
+            if ((await fs.stat(resolved)).isDirectory())
+              directories.add(resolved);
+          } catch {
+            skippedEntries++;
+          }
+        }
+        // An unusable root is still unavailable, even if entries failed independently.
+        await fs.readdir(projectsDir);
+        if (skippedEntries > 0)
+          this.logger.debug(
+            '[JsonlReader] Skipped unavailable project entries',
+            { skippedEntries },
+          );
+        return [...directories];
+      }
+      return entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(projectsDir, entry.name));
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - transcript history is absent
+      // or unavailable, so callers retain candidates instead of guessing.
+      // A named account refuses explicitly instead.
+      if (context?.kind === 'named')
+        throw new ClaudeAccountResourceError('unavailable');
+      this.logger.debug('[JsonlReader] Could not list session directories', {
+        projectsDir,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
 
   /**
    * Find the sessions directory for a workspace.
@@ -194,13 +351,32 @@ export class JsonlReaderService {
    * @param workspacePath - The absolute path to the workspace
    * @returns The sessions directory path, or null if not found
    */
-  async findSessionsDirectory(workspacePath: string): Promise<string | null> {
-    const homeDir = os.homedir();
-    const projectsDir = path.join(homeDir, '.claude', 'projects');
+  async findSessionsDirectory(
+    workspacePath: string,
+    context?: ClaudeAccountResolvedResourceContext,
+  ): Promise<string | null> {
+    const projectsDir =
+      context?.kind === 'named'
+        ? await claudeProjectsRoot(context)
+        : this.projectsRoot();
+    const cacheKey =
+      context?.kind === 'named'
+        ? JSON.stringify([
+            workspacePath,
+            claudeResourceKey(context),
+            projectsDir,
+          ])
+        : workspacePath;
 
     try {
       await fs.access(projectsDir);
     } catch {
+      // degradation-audit: optional-capability - ~/.claude/projects is absent
+      // on a machine that has never run the Claude CLI; null means "no
+      // transcript history here" and every caller treats that as no sessions.
+      // A named account refuses explicitly instead.
+      if (context?.kind === 'named')
+        throw new ClaudeAccountResourceError('unavailable');
       this.logger.warn('[JsonlReader] Projects directory does not exist', {
         projectsDir,
       });
@@ -210,30 +386,46 @@ export class JsonlReaderService {
     }
 
     const projectsMtimeMs = await this.readProjectsDirMtime(projectsDir);
-    if (projectsMtimeMs !== null) {
-      const cached = this.sessionsDirCache.get(workspacePath);
+    if (!this.disposed && projectsMtimeMs !== null) {
+      const cached = this.sessionsDirCache.get(cacheKey);
       if (cached && cached.projectsMtimeMs === projectsMtimeMs) {
         // Re-insert to make the eviction order least-recently-USED: the
         // workspace being worked in is asked for constantly and must not age
         // out behind one that was merely visited later.
-        this.sessionsDirCache.delete(workspacePath);
-        this.sessionsDirCache.set(workspacePath, cached);
+        this.sessionsDirCache.delete(cacheKey);
+        this.sessionsDirCache.set(cacheKey, cached);
         return cached.resolved;
       }
     }
 
-    const resolved = await this.scanForSessionsDirectory(
-      projectsDir,
-      workspacePath,
-    );
+    let resolved: string | null;
+    try {
+      resolved = await this.scanForSessionsDirectory(
+        projectsDir,
+        workspacePath,
+      );
+      if (context?.kind === 'named' && resolved) {
+        resolved = await boundPath(projectsDir, resolved);
+        if (!(await fs.stat(resolved)).isDirectory())
+          throw new ClaudeAccountResourceError('unavailable');
+      }
+    } catch (error: unknown) {
+      if (context?.kind === 'named')
+        throw new ClaudeAccountResourceError('unavailable');
+      throw error;
+    }
 
-    if (projectsMtimeMs !== null) {
-      this.sessionsDirCache.delete(workspacePath);
-      this.sessionsDirCache.set(workspacePath, { resolved, projectsMtimeMs });
+    if (!this.disposed && projectsMtimeMs !== null) {
+      this.sessionsDirCache.delete(cacheKey);
+      this.sessionsDirCache.set(cacheKey, { resolved, projectsMtimeMs });
       this.evictOldestSessionsDirEntries();
     }
 
     return resolved;
+  }
+
+  private projectsRoot(): string {
+    return path.join(os.homedir(), '.claude', 'projects');
   }
 
   /**
@@ -262,6 +454,9 @@ export class JsonlReaderService {
       const stats = await fs.stat(projectsDir);
       return typeof stats.mtimeMs === 'number' ? stats.mtimeMs : null;
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - the mtime is only a cache
+      // validity token; null disables memoisation for this lookup and the
+      // caller does the full scan, so correctness never depends on it.
       this.logger.debug('[JsonlReader] Could not stat projects directory', {
         projectsDir,
         error: error instanceof Error ? error.message : String(error),
@@ -280,7 +475,7 @@ export class JsonlReaderService {
     projectsDir: string,
     workspacePath: string,
   ): Promise<string | null> {
-    const escapedPath = workspacePath.replace(/[:\\/]/g, '-');
+    const escapedPath = claudeProjectDir(workspacePath);
     const dirs = await fs.readdir(projectsDir);
 
     this.logger.debug('[JsonlReader] findSessionsDirectory', {
@@ -338,9 +533,9 @@ export class JsonlReaderService {
    *
    * ## The parse is memoised on `(path, size, mtimeMs)`
    *
-   * Three independent callers read the SAME transcript within a second of each
-   * other on the resume path: `chat:resume` calls `readSessionHistory()` and
-   * then `readHistoryAsMessages()` — two full parses of one file — and
+   * Two independent callers read the SAME transcript within a second of each
+   * other on the resume path: `chat:resume` calls `readSessionHistory()`
+   * once and replays the single-parse `events` it returns, and
    * `session:stats-batch` parses it again for the sidebar. Nothing about the
    * bytes changed between them.
    *
@@ -363,7 +558,10 @@ export class JsonlReaderService {
   async readJsonlMessages(
     filePath: string,
     options?: JsonlReadOptions,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<SessionHistoryMessage[]> {
+    if (context?.kind === 'named')
+      filePath = await boundPath(await claudeProjectsRoot(context), filePath);
     options?.signal?.throwIfAborted();
 
     const stats = await fs.stat(filePath);
@@ -372,7 +570,12 @@ export class JsonlReaderService {
       const limitMB = Math.round(this.MAX_SESSION_FILE_SIZE / 1024 / 1024);
       this.logger.warn(
         `[JsonlReader] Session file exceeds size limit: ${stats.size} bytes`,
-        { filePath, sizeMB, limitMB },
+        {
+          filePath:
+            context?.kind === 'named' ? path.basename(filePath) : filePath,
+          sizeMB,
+          limitMB,
+        },
       );
       throw new SdkError(
         `Session file too large (${sizeMB}MB). Max: ${limitMB}MB`,
@@ -380,7 +583,11 @@ export class JsonlReaderService {
     }
     if (stats.size === 0) return [];
 
-    const cached = this.readCachedTranscript(filePath, stats);
+    const cacheKey =
+      context?.kind === 'named'
+        ? JSON.stringify([claudeResourceKey(context), filePath])
+        : filePath;
+    const cached = this.readCachedTranscript(cacheKey, stats);
     if (cached) return cached;
 
     const messages = await this.parseJsonlStream(
@@ -392,7 +599,7 @@ export class JsonlReaderService {
       { dropFirstLine: false, signal: options?.signal },
     );
 
-    this.cacheTranscript(filePath, stats, messages);
+    this.cacheTranscript(cacheKey, stats, messages);
     // Every caller gets its OWN array. The elements are shared — nothing in the
     // history pipeline mutates a parsed message — but an array-level mutation
     // (a `sort`, a `splice`) by one caller must not reach the next one.
@@ -432,7 +639,8 @@ export class JsonlReaderService {
     stats: { size: number; mtimeMs: number },
     messages: SessionHistoryMessage[],
   ): void {
-    if (stats.size > this.TRANSCRIPT_CACHE_MAX_FILE_BYTES) return;
+    if (this.disposed || stats.size > this.TRANSCRIPT_CACHE_MAX_FILE_BYTES)
+      return;
     // No usable mtime means no validity token, and an entry that cannot be
     // invalidated is worse than no entry.
     if (typeof stats.mtimeMs !== 'number') return;
@@ -503,7 +711,10 @@ export class JsonlReaderService {
   async readJsonlTail(
     filePath: string,
     options: JsonlTailOptions,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<SessionHistoryMessage[]> {
+    if (context?.kind === 'named')
+      filePath = await boundPath(await claudeProjectsRoot(context), filePath);
     options.signal?.throwIfAborted();
 
     const maxBytes = Math.floor(options.maxBytes);
@@ -553,11 +764,85 @@ export class JsonlReaderService {
     options: { dropFirstLine: boolean; signal?: AbortSignal },
   ): Promise<SessionHistoryMessage[]> {
     const messages: SessionHistoryMessage[] = [];
+    await this.scanJsonlLines(stream, options, (line) =>
+      this.parseAndCollect(line, messages, filePath),
+    );
+    return messages;
+  }
+
+  /**
+   * Stream a JSONL file and hand each non-blank line to `visit`, retaining
+   * nothing between lines.
+   *
+   * This is the projection path for callers that need a few fields from every
+   * record and none of the content — `SessionStatsReaderService` keeps only
+   * usage, timestamps, model ids and compact boundaries (TASK_2026_411 B4).
+   * `visit` decides what, if anything, to parse; a line it ignores is garbage
+   * as soon as it returns.
+   *
+   * Deliberately NOT memoised and NOT subject to {@link MAX_SESSION_FILE_SIZE}:
+   * that cap bounds the parsed ARRAY {@link readJsonlMessages} returns, and
+   * this method returns no array. Memory is bounded by the longest single line;
+   * time is bounded by the caller's `signal`, checked at every yield.
+   *
+   * Yields to the event loop on the same line/byte budget as every other read
+   * here. `visit` must be synchronous and must not throw for a malformed line.
+   *
+   * @returns How many lines were visited and how many times the scan yielded.
+   */
+  async projectJsonlLines(
+    filePath: string,
+    visit: (line: string) => void,
+    options?: JsonlProjectionOptions,
+    context?: ClaudeAccountResolvedResourceContext,
+  ): Promise<JsonlProjectionResult> {
+    if (context?.kind === 'named')
+      filePath = await boundPath(await claudeProjectsRoot(context), filePath);
+    options?.signal?.throwIfAborted();
+    const byteLength = options?.byteLength;
+    if (byteLength !== undefined && byteLength <= 0) {
+      return { lines: 0, yields: 0 };
+    }
+    return this.scanJsonlLines(
+      createReadStream(filePath, {
+        encoding: 'utf8',
+        highWaterMark: this.READ_CHUNK_BYTES,
+        // `end` is inclusive. Stopping at the size the caller stat-ed makes the
+        // projection describe exactly the bytes its validity token names, even
+        // while the CLI is appending to the file.
+        ...(byteLength !== undefined ? { end: byteLength - 1 } : {}),
+      }),
+      { dropFirstLine: false, signal: options?.signal },
+      visit,
+    );
+  }
+
+  /**
+   * The one line scanner every read path shares: index-advanced buffer, CRLF
+   * and blank-line handling, and the line/byte yield budget with an abort
+   * check at each yield.
+   */
+  private async scanJsonlLines(
+    stream: NodeJS.ReadableStream,
+    options: { dropFirstLine: boolean; signal?: AbortSignal },
+    visit: (line: string) => void,
+  ): Promise<JsonlProjectionResult> {
     const { signal } = options;
     let skipNextLine = options.dropFirstLine;
     let buffer = '';
     let linesSinceYield = 0;
     let charsSinceYield = 0;
+    let lines = 0;
+    let yields = 0;
+
+    const emit = (rawLine: string): void => {
+      // The original implementation split on `/\r?\n/`, so a CRLF file never
+      // presented the `\r` to `JSON.parse` or to the malformed-line preview.
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (!line.trim()) return;
+      lines++;
+      visit(line);
+    };
 
     try {
       for await (const chunk of stream) {
@@ -574,7 +859,7 @@ export class JsonlReaderService {
           if (skipNextLine) {
             skipNextLine = false;
           } else {
-            this.parseAndCollect(line, messages, filePath);
+            emit(line);
           }
 
           linesSinceYield++;
@@ -584,6 +869,7 @@ export class JsonlReaderService {
           ) {
             linesSinceYield = 0;
             charsSinceYield = 0;
+            yields++;
             await yieldToEventLoop();
             signal?.throwIfAborted();
           }
@@ -602,26 +888,21 @@ export class JsonlReaderService {
 
     // Trailing line with no terminating newline.
     if (buffer.length > 0 && !skipNextLine) {
-      this.parseAndCollect(buffer, messages, filePath);
+      emit(buffer);
     }
 
-    return messages;
+    return { lines, yields };
   }
 
   /**
-   * Parse one JSONL line and append it, skipping blank and malformed lines
+   * Parse one non-blank JSONL line and append it, skipping malformed lines
    * exactly as the previous whole-file implementation did.
    */
   private parseAndCollect(
-    rawLine: string,
+    line: string,
     messages: SessionHistoryMessage[],
     filePath: string,
   ): void {
-    // The previous implementation split on `/\r?\n/`, so a CRLF file never
-    // presented the `\r` to `JSON.parse` or to the malformed-line preview.
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (!line.trim()) return;
-
     try {
       const parsed = JSON.parse(line) as JsonlMessageLine;
       messages.push(this.convertToSessionHistoryMessage(parsed));
@@ -654,10 +935,29 @@ export class JsonlReaderService {
       sessionId: line.sessionId,
       timestamp: line.timestamp,
       isMeta: line.isMeta,
+      isSynthetic: line.isSynthetic,
+      // Read by replay to tell a peer turn from a typed prompt.
+      ...(line.isSidechain === true && { isSidechain: true }),
+      ...(line.isCompactSummary === true && { isCompactSummary: true }),
+      ...(typeof line.turnOrigin === 'string' && {
+        turnOrigin: line.turnOrigin,
+      }),
+      ...(isOriginRecord(line.origin) && {
+        origin: { kind: line.origin.kind },
+      }),
       slug: line.slug,
       message: line.message as SessionHistoryMessage['message'],
       model: line.model,
       usage: line.message?.usage,
+      // The SDK's saved running totals; read by resume accounting to tell a
+      // restored run from a reset one (TASK_2026_533).
+      ...(line.type === 'cost-state' && {
+        costState: {
+          totalCostUSD: line.totalCostUSD,
+          modelUsage: line.modelUsage,
+          hasUnknownModelCost: line.hasUnknownModelCost,
+        },
+      }),
     };
   }
 
@@ -671,24 +971,35 @@ export class JsonlReaderService {
    * Each agent file contains messages from a subagent spawned by Task tool.
    * Files are filtered to only include agents belonging to the parent session.
    *
+   * A member that cannot be read is still reported through `onUnreadable`
+   * (TASK_2026_533): accounting must know usage is missing rather than
+   * silently present a smaller total. A nested file is owned by construction,
+   * so its file-name identity is known; a flat legacy file's owner is on its
+   * first record, so an unreadable one has no provable owner.
+   *
    * @param sessionsDir - Path to the sessions directory
    * @param parentSessionId - ID of the parent session to filter by
+   * @param onUnreadable - Told about each member that could not be read
    * @returns Array of agent session data
    */
   async loadAgentSessions(
     sessionsDir: string,
     parentSessionId: string,
+    onUnreadable?: (member: UnreadableAgentMember) => void,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<AgentSessionData[]> {
+    if (context?.kind === 'named')
+      sessionsDir = await boundPath(
+        await claudeProjectsRoot(context),
+        sessionsDir,
+      );
     const agentSessions: AgentSessionData[] = [];
     const agentFilePaths: { filePath: string; agentId: string }[] = [];
     const subagentsDir = path.join(sessionsDir, parentSessionId, 'subagents');
 
-    let subagentFiles: string[] = [];
-    try {
-      subagentFiles = await fs.readdir(subagentsDir);
-    } catch {
-      subagentFiles = [];
-    }
+    const subagentFiles = await this.listAgentDirectory(subagentsDir, () =>
+      onUnreadable?.({ agentId: null, owned: true }),
+    );
     const agentFiles = subagentFiles.filter(
       (f) => f.startsWith('agent-') && f.endsWith('.jsonl'),
     );
@@ -699,12 +1010,9 @@ export class JsonlReaderService {
       });
     }
     if (agentFilePaths.length === 0) {
-      let files: string[] = [];
-      try {
-        files = await fs.readdir(sessionsDir);
-      } catch {
-        files = [];
-      }
+      const files = await this.listAgentDirectory(sessionsDir, () =>
+        onUnreadable?.({ agentId: null, owned: false }),
+      );
       const agentFiles = files.filter(
         (f) => f.startsWith('agent-') && f.endsWith('.jsonl'),
       );
@@ -717,7 +1025,8 @@ export class JsonlReaderService {
     }
 
     this.logger.info('[JsonlReader] Scanning for agent files', {
-      sessionsDir,
+      sessionsDir:
+        context?.kind === 'named' ? path.basename(sessionsDir) : sessionsDir,
       parentSessionId,
       agentFilesFound: agentFilePaths.length,
       source:
@@ -728,10 +1037,14 @@ export class JsonlReaderService {
     });
 
     for (const { filePath, agentId } of agentFilePaths) {
+      const isNested = filePath.includes(
+        path.join(parentSessionId, 'subagents'),
+      );
       try {
-        const messages = await this.readJsonlMessages(filePath);
-        const isNested = filePath.includes(
-          path.join(parentSessionId, 'subagents'),
+        const messages = await this.readJsonlMessages(
+          filePath,
+          undefined,
+          context,
         );
         const firstMsg = messages[0];
 
@@ -744,11 +1057,43 @@ export class JsonlReaderService {
         }
       } catch {
         this.logger.debug('[JsonlReader] Skipping unreadable agent file', {
-          filePath,
+          filePath:
+            context?.kind === 'named' ? path.basename(filePath) : filePath,
         });
+        onUnreadable?.(
+          isNested ? { agentId, owned: true } : { agentId: null, owned: false },
+        );
       }
     }
 
     return agentSessions;
+  }
+
+  /**
+   * Entries of an agent directory. A directory that does not exist is an
+   * empty membership; one that exists but cannot be listed is reported.
+   */
+  private async listAgentDirectory(
+    dir: string,
+    onUnlistable: () => void,
+  ): Promise<string[]> {
+    try {
+      return await fs.readdir(dir);
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unlistable directory is logged and
+      // passed to `onUnlistable`; a missing one is an empty membership.
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        this.logger.debug('[JsonlReader] Agent directory could not be listed', {
+          dir,
+          code,
+        });
+        onUnlistable();
+      }
+      return [];
+    }
   }
 }

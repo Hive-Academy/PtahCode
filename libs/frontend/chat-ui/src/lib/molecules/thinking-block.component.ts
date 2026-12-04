@@ -1,12 +1,16 @@
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 import {
+  inject,
   Component,
   input,
   signal,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
+import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
 import { LucideAngularModule, ChevronDown, Brain } from 'lucide-angular';
 import type { ExecutionNode } from '@ptah-extension/shared';
+import { PtahSurfaceDirective } from '@ptah-extension/ui';
 
 /**
  * ThinkingBlockComponent - Collapsible extended thinking content
@@ -20,9 +24,9 @@ import type { ExecutionNode } from '@ptah-extension/shared';
 @Component({
   selector: 'ptah-thinking-block',
   standalone: true,
-  imports: [MarkdownModule, LucideAngularModule],
+  imports: [SurfaceMarkdownPipe, MarkdownModule, LucideAngularModule, PtahSurfaceDirective],
   template: `
-    <div class="card card-border my-3 border-base-300 bg-base-200/50 shadow-sm">
+    <div ptahSurface [translucent]="50" shadow="sm" padding="none" class="my-3">
       <!-- Card header (clickable to toggle) -->
       <button
         type="button"
@@ -72,15 +76,37 @@ import type { ExecutionNode } from '@ptah-extension/shared';
           <div
             class="prose prose-sm prose-invert max-w-none text-base-content-muted leading-relaxed"
           >
-            <markdown [data]="node().content || ''" />
+            <markdown
+              dir="auto"
+              [data]="node().content || '' | surfaceMarkdown: surfaceActive()"
+            />
           </div>
         </div>
       }
     </div>
   `,
+  styles: [`
+    :host ::ng-deep markdown :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, th, td, .code-block-note) {
+      unicode-bidi: plaintext;
+      text-align: start;
+    }
+    :host ::ng-deep markdown :is(pre, code) {
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+    :host ::ng-deep markdown .code-block-container {
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+    :host ::ng-deep markdown pre {
+      text-align: left;
+    }
+  `],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ThinkingBlockComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   readonly node = input.required<ExecutionNode>();
   readonly isCollapsed = signal(true); // Collapsed by default
   readonly ChevronIcon = ChevronDown;

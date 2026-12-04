@@ -12,16 +12,29 @@
  * 5. Tracking the active strategy for teardown
  * 6. Environment summary logging
  *
- * Public API is UNCHANGED:
+ * Existing callers may omit the operation context:
  * - configureAuthentication(rawAuthMethod: string): Promise<AuthResult>
  * - clearAuthentication(): void
  */
 
 import { injectable, inject } from 'tsyringe';
-import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  Logger,
+  TOKENS,
+  type IAuthSecretsService,
+} from '@ptah-extension/vscode-core';
 import type { AuthEnv, AuthStrategyType } from '@ptah-extension/shared';
 import { resolveStrategy, type LegacyAuthMethod } from '@ptah-extension/shared';
-import type { IAuthStrategy } from './auth-strategy.types';
+import {
+  authOperationContextSchema,
+  type AuthOperationContext,
+  type IAuthStrategy,
+} from './auth-strategy.types';
+import { SdkError } from '@ptah-extension/agent-sdk';
+import {
+  isNativeRuntimeAuthIntent,
+  nativeRuntimeOwnedDetail,
+} from './codex-native-runtime-refusal';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import type { IAuthEnvProvider } from '@ptah-extension/agent-sdk';
@@ -32,8 +45,11 @@ import {
 import { normalizeAuthMethod } from './auth-method.utils';
 import {
   ActiveProviderResolver,
+  createAuthCredentialProbe,
   type ActiveAuth,
+  type AuthCredentialProbe,
 } from './active-provider-resolver';
+import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 
 export interface AuthResult {
   configured: boolean;
@@ -59,8 +75,19 @@ const AUTH_ENV_VARS = [
  */
 @injectable()
 export class AuthManager implements IAuthEnvProvider {
+  private readonly authFlights = new Map<string, Promise<AuthResult>>();
   private configInProgress: Promise<AuthResult> | null = null;
   private activeStrategy: IAuthStrategy | null = null;
+
+  /**
+   * The provider the shared AuthEnv currently holds credentials for: set when
+   * a configuration succeeds, `null` while one runs, after a failed one and
+   * after {@link clearAuthentication}.
+   */
+  private configuredAuth: ActiveAuth | null = null;
+
+  /** Credential state for the default auth method when none is configured. */
+  private readonly credentialProbe: AuthCredentialProbe;
 
   /** Strategy registry: maps AuthStrategyType to the injected strategy instance */
   private readonly strategyRegistry: ReadonlyMap<
@@ -86,7 +113,12 @@ export class AuthManager implements IAuthEnvProvider {
     cliStrategy: IAuthStrategy,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
+    @inject(TOKENS.AUTH_SECRETS_SERVICE)
+    authSecrets: Pick<IAuthSecretsService, 'getCredential'>,
+    @inject(ClaudeAmbientLoginStatusReader)
+    ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
   ) {
+    this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
     this.strategyRegistry = new Map<AuthStrategyType, IAuthStrategy>([
       ['api-key', apiKeyStrategy],
       ['oauth-proxy', oauthProxyStrategy],
@@ -111,42 +143,122 @@ export class AuthManager implements IAuthEnvProvider {
    * 3. Resolve strategy from legacy auth method + provider metadata
    * 4. Delegate to strategy.configure()
    * 5. Log env summary (boolean presence, no secrets)
+   *
+   * Without `rawAuthMethod` the active auth is resolved with the
+   * credential-aware default
+   * ({@link ActiveProviderResolver.resolveActiveAuthWithDefault}), so a
+   * missing `authMethod` with no API key and a connected Claude CLI login
+   * configures the Claude CLI login. An explicit value is only normalized.
    */
-  async configureAuthentication(rawAuthMethod?: string): Promise<AuthResult> {
-    if (this.configInProgress) {
-      this.logger.debug(
-        '[AuthManager] configureAuthentication already in progress, awaiting existing call',
+  async configureAuthentication(
+    rawAuthMethod?: string,
+    context?: AuthOperationContext,
+  ): Promise<AuthResult> {
+    const operationContext =
+      context === undefined ? undefined : this.parseOperationContext(context);
+    const authMethod =
+      rawAuthMethod === undefined
+        ? (
+            await this.activeProviderResolver.resolveActiveAuthWithDefault(
+              this.credentialProbe,
+            )
+          ).authMethod
+        : normalizeAuthMethod(rawAuthMethod);
+    const resolved = this.resolveProviderAndStrategy(authMethod);
+    const providerId = operationContext?.providerId ?? resolved.providerId;
+    if (
+      !isNativeRuntimeAuthIntent(providerId, operationContext) &&
+      authMethod !== 'thirdParty' &&
+      providerId !== resolved.providerId
+    ) {
+      throw new SdkError('Auth operation provider does not match auth method');
+    }
+    const strategyType =
+      authMethod === 'thirdParty'
+        ? resolveStrategy('thirdParty', getAnthropicProvider(providerId))
+        : resolved.strategyType;
+    const key = JSON.stringify([
+      authMethod,
+      providerId,
+      operationContext?.normalizedHome ?? null,
+      operationContext?.reason ?? null,
+      operationContext?.hostNativeCodex ?? false,
+    ]);
+    const existing = this.authFlights.get(key);
+    if (existing) return existing;
+
+    if (rawAuthMethod !== undefined && rawAuthMethod !== authMethod) {
+      this.logger.warn(
+        `[AuthManager] Normalized auth method '${rawAuthMethod}' → '${authMethod}'`,
       );
-      return this.configInProgress;
     }
 
-    this.configInProgress = this.doConfigureAuthentication(rawAuthMethod);
+    const run = () =>
+      this.doConfigureAuthentication(
+        authMethod,
+        providerId,
+        strategyType,
+        operationContext,
+      );
+    // Capture provider and intent at submission, even if settings change while queued.
+    const flight = this.configInProgress
+      ? this.configInProgress.then(run, run)
+      : run();
+    this.authFlights.set(key, flight);
+    this.configInProgress = flight;
     try {
-      return await this.configInProgress;
+      return await flight;
     } finally {
-      this.configInProgress = null;
+      this.authFlights.delete(key);
+      if (this.configInProgress === flight) this.configInProgress = null;
     }
+  }
+
+  private parseOperationContext(
+    context: AuthOperationContext,
+  ): AuthOperationContext {
+    const parsed = authOperationContextSchema.safeParse(context);
+    if (!parsed.success) throw new SdkError('Invalid auth operation context');
+    return parsed.data;
   }
 
   resolveActiveAuth(): ActiveAuth {
     return this.activeProviderResolver.resolveActiveAuth();
   }
 
+  resolveActiveAuthWithDefault(): Promise<ActiveAuth> {
+    return this.activeProviderResolver.resolveActiveAuthWithDefault(
+      this.credentialProbe,
+    );
+  }
+
+  resolveActiveAuthForPath(workspacePath: string): ActiveAuth {
+    return this.activeProviderResolver.resolveActiveAuthForPath(workspacePath);
+  }
+
+  /**
+   * Which provider the shared AuthEnv is configured for, or `null` when it
+   * holds no usable configuration (none yet, failed, cleared, or mid-change).
+   */
+  getConfiguredAuth(): ActiveAuth | null {
+    return this.configuredAuth;
+  }
+
   /**
    * Internal implementation of configureAuthentication (guarded by concurrency mutex above)
    */
   private async doConfigureAuthentication(
-    rawAuthMethod?: string,
+    authMethod: LegacyAuthMethod,
+    providerId: string,
+    strategyType: AuthStrategyType,
+    operationContext?: AuthOperationContext,
   ): Promise<AuthResult> {
-    const authMethod =
-      rawAuthMethod === undefined
-        ? this.activeProviderResolver.resolveActiveAuth().authMethod
-        : normalizeAuthMethod(rawAuthMethod);
-
-    if (rawAuthMethod !== undefined && rawAuthMethod !== authMethod) {
-      this.logger.warn(
-        `[AuthManager] Normalized auth method '${rawAuthMethod}' → '${authMethod}'`,
-      );
+    const nativeReturn = isNativeRuntimeAuthIntent(providerId, operationContext);
+    if (nativeReturn && !this.activeStrategy) {
+      return {
+        configured: false,
+        details: [nativeRuntimeOwnedDetail(providerId)],
+      };
     }
 
     this.logger.debug(`[AuthManager] Configuring auth method: ${authMethod}`);
@@ -155,6 +267,7 @@ export class AuthManager implements IAuthEnvProvider {
       ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
       ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
     };
+    this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
     if (this.activeStrategy) {
@@ -169,8 +282,13 @@ export class AuthManager implements IAuthEnvProvider {
       }
       this.activeStrategy = null;
     }
-    const { providerId, strategyType } =
-      this.resolveProviderAndStrategy(authMethod);
+
+    if (nativeReturn) {
+      return {
+        configured: false,
+        details: [nativeRuntimeOwnedDetail(providerId)],
+      };
+    }
 
     this.logger.debug(
       `[AuthManager] Resolved strategy: ${strategyType} (provider: ${providerId})`,
@@ -191,9 +309,11 @@ export class AuthManager implements IAuthEnvProvider {
       providerId,
       authEnv: this.authEnv,
       envSnapshot,
+      ...(operationContext ? { operationContext } : {}),
     });
     if (result.configured) {
       this.activeStrategy = strategy;
+      this.configuredAuth = { authMethod, providerId };
     }
     if (result.configured) {
       this.logger.info(
@@ -225,6 +345,7 @@ export class AuthManager implements IAuthEnvProvider {
    * Clear all authentication environment variables and tear down active strategy.
    */
   clearAuthentication(): void {
+    this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
     if (this.activeStrategy) {

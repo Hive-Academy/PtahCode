@@ -81,14 +81,6 @@ export const CONTENT_GENERATION_SERVICE = Symbol.for(
 );
 
 /**
- * AgentCustomizationService - LLM-based content customization
- * Responsibilities: Customize agent sections, validate outputs, batch customize via InternalQueryService
- */
-export const AGENT_CUSTOMIZATION_SERVICE = Symbol.for(
-  'AgentCustomizationService',
-);
-
-/**
  * OutputValidationService - Multi-stage output validation
  * Responsibilities: Validate schema, safety, factual accuracy for LLM outputs
  */
@@ -125,6 +117,14 @@ export const AGENTIC_ANALYSIS_SERVICE = Symbol.for('AgenticAnalysisService');
  * Responsibilities: Save, list, load, delete analysis results from .ptah/analysis/
  */
 export const ANALYSIS_STORAGE_SERVICE = Symbol.for('AnalysisStorageService');
+
+/** Read-only qualification of the latest workspace analysis. */
+export const ANALYSIS_FRESHNESS_SERVICE = Symbol.for(
+  'AnalysisFreshnessService',
+);
+
+/** Maintains the workspace root CLAUDE.md analysis index block. */
+export const ANALYSIS_CLAUDE_MD_LINKER = Symbol.for('AnalysisClaudeMdLinker');
 
 /**
  * MultiPhaseAnalysisService - Multi-phase workspace analysis orchestrator
@@ -172,6 +172,12 @@ export const USER_LAYER_MIRROR_SERVICE = Symbol.for(
 );
 
 /**
+ * WizardAgentOriginStore - Records which agent files the setup wizard wrote
+ * Responsibilities: Persist `{harnessRoot}/.ptah/setup-wizard/agent-origins.json` (slug -> written hash)
+ */
+export const AGENT_ORIGIN_STORE = Symbol.for('WizardAgentOriginStore');
+
+/**
  * AGENT_GENERATION_TOKENS - Centralized token registry
  * Provides a single source of truth for all agent-generation DI tokens
  */
@@ -184,18 +190,20 @@ export const AGENT_GENERATION_TOKENS = {
   AGENT_SELECTION_SERVICE,
   AGENT_RECOMMENDATION_SERVICE,
   CONTENT_GENERATION_SERVICE,
-  AGENT_CUSTOMIZATION_SERVICE,
   OUTPUT_VALIDATION_SERVICE,
   AGENT_FILE_WRITER_SERVICE,
   MIGRATION_SERVICE,
   WIZARD_WEBVIEW_LIFECYCLE,
   AGENTIC_ANALYSIS_SERVICE,
   ANALYSIS_STORAGE_SERVICE,
+  ANALYSIS_FRESHNESS_SERVICE,
+  ANALYSIS_CLAUDE_MD_LINKER,
   MULTI_PHASE_ANALYSIS_SERVICE,
   PROMPT_DESIGNER_AGENT,
   PROMPT_CACHE_SERVICE,
   ENHANCED_PROMPTS_SERVICE,
   USER_LAYER_MIRROR_SERVICE,
+  AGENT_ORIGIN_STORE,
 } as const;
 
 /**

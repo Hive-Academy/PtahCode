@@ -2,9 +2,10 @@
  * AnalysisStorageService - The single owner of `.ptah/analysis` I/O.
  *
  * Owns every durable artifact under `<workspace>/.ptah/analysis/`:
- * - `<slug>/manifest.json` — the version-3 analysis checkpoint
+ * - `<slug>/manifest.json` — the version-3 or version-4 analysis checkpoint
  * - `<slug>/NN-phase.md` — phase output files
  * - `<slug>/generation-manifest.json` — the generation checkpoint
+ * - `<slug>/skill-review.json` — the judged skill review of the analysis run
  *   (`<root>/generation-manifest.json` when a run has no analysis slug)
  * - `enhanced-prompt.md` + `enhanced-prompt.json` — the enhanced-prompt trace
  *
@@ -15,7 +16,9 @@
  */
 
 import { inject, injectable } from 'tsyringe';
-import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
+import { ulid } from 'ulid';
+import { z } from 'zod';
 import {
   PLATFORM_TOKENS,
   FileType,
@@ -25,31 +28,120 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type {
   SavedAnalysisMetadata,
   MultiPhaseAnalysisResponse,
+  WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
 import {
-  MultiPhaseManifestSchema,
+  MultiPhaseManifestV3Schema,
+  MultiPhaseManifestV4Schema,
   type MultiPhaseManifest,
+  type MultiPhaseManifestV3,
+  type MultiPhaseManifestV4,
 } from '../types/multi-phase.types';
 import {
   GenerationCheckpointManifestSchema,
   type GenerationCheckpointManifest,
 } from '../types/generation-checkpoint.types';
 import type { EnhancedPromptTraceMetadata } from '../types/enhanced-prompts.types';
+import { extractStackSummary } from './wizard/stack-summary.extractor';
 
 const SERVICE_TAG = '[AnalysisStorage]';
 const MANIFEST_FILE = 'manifest.json';
 const GENERATION_MANIFEST_FILE = 'generation-manifest.json';
 const ENHANCED_PROMPT_MARKDOWN_FILE = 'enhanced-prompt.md';
 const ENHANCED_PROMPT_METADATA_FILE = 'enhanced-prompt.json';
+const SKILL_REVIEW_FILE = 'skill-review.json';
+export const LEGACY_FALLBACK_SUFFIX = '--v4';
+export const LEGACY_ARCHIVE_MARKER = '-v3-archive-';
+export type RunDirVariant = 'primary' | 'legacy-fallback';
+
+export function isLegacyArchiveDirName(name: string): boolean {
+  return name.includes(LEGACY_ARCHIVE_MARKER);
+}
 
 /** The latest run that still has work a resume can pick up. */
 export interface ResumableRun {
   /** Slug directory of the analysis run, or null for a slug-less generation. */
   slugDir: string | null;
-  /** Validated version-3 analysis manifest, or null when only a generation exists. */
+  /** Validated version-3 or version-4 analysis manifest, or null when only a generation exists. */
   manifest: MultiPhaseManifest | null;
   /** Validated generation checkpoint stored beside the analysis, if any. */
   generation: GenerationCheckpointManifest | null;
+}
+
+/** A slug directory holding a valid version-3 or version-4 manifest. */
+interface ValidRun {
+  entry: string;
+  slugDir: string;
+  manifest: MultiPhaseManifest;
+}
+
+/** A judged skill review read back from `<slug>/skill-review.json`. */
+export interface StoredSkillReview {
+  review: WizardRecommendAnalysisSkillsResult;
+  reviewedAt: string;
+}
+
+const StackSummaryItemSchema = z.looseObject({
+  kind: z.enum(['language', 'framework', 'library', 'test-tool', 'pattern']),
+  name: z.string(),
+  evidence: z.string(),
+  sourcePhase: z.string(),
+});
+
+/**
+ * Shape check for `skill-review.json`. Nested objects are loose so fields a
+ * newer host adds survive a read; the judge's item lists are carried as-is.
+ */
+const SkillReviewFileSchema = z.object({
+  version: z.literal(1),
+  reviewedAt: z.iso.datetime(),
+  analysisRunId: z.string().min(1),
+  review: z.looseObject({
+    skills: z.array(
+      z.looseObject({
+        skill: z.looseObject({}),
+        evidence: z.string(),
+        score: z.number(),
+      }),
+    ),
+    judge: z.looseObject({
+      method: z.enum(['decision', 'normal', 'mixed', 'none']),
+      counts: z.looseObject({
+        decision: z.number(),
+        normal: z.number(),
+        notJudged: z.number(),
+      }),
+      items: z.array(z.unknown()),
+      candidates: z.array(z.unknown()),
+      proposals: z.array(z.unknown()),
+      stages: z.array(z.unknown()),
+    }),
+    analysisPair: z
+      .looseObject({ provider: z.string(), model: z.string() })
+      .nullable(),
+    detectedItems: z.array(StackSummaryItemSchema),
+    unmatchedItems: z.array(StackSummaryItemSchema),
+    searchFailures: z.array(
+      z.looseObject({ item: z.string(), reason: z.string() }),
+    ),
+    summarySource: z.enum(['structured', 'legacy', 'none']),
+  }),
+});
+
+export type ManifestReadResult =
+  | { kind: 'current'; manifest: MultiPhaseManifestV4 }
+  | { kind: 'legacy-v3'; manifest: MultiPhaseManifestV3 };
+
+/** Archiving failed before a verified v3 copy could replace the source. */
+export class LegacyRunArchiveError extends Error {
+  constructor(
+    message: string,
+    cause?: unknown,
+    readonly archiveDir: string | null = null,
+  ) {
+    super(message, { cause });
+    this.name = 'LegacyRunArchiveError';
+  }
 }
 
 @injectable()
@@ -88,6 +180,21 @@ export class AnalysisStorageService {
    */
   getSlugDir(workspacePath: string, slug: string): string {
     return join(this.getAnalysisDir(workspacePath), slug);
+  }
+
+  /** Resolve a run directory without I/O. Slugify never emits `--`, so the
+   * fallback suffix cannot collide with a real project slug. */
+  getRunDir(
+    workspacePath: string,
+    projectDescription: string,
+    variant: RunDirVariant = 'primary',
+  ): { slugDir: string; slug: string } {
+    const baseSlug = this.slugify(projectDescription);
+    const slug =
+      variant === 'legacy-fallback'
+        ? `${baseSlug}${LEGACY_FALLBACK_SUFFIX}`
+        : baseSlug;
+    return { slugDir: this.getSlugDir(workspacePath, slug), slug };
   }
 
   /**
@@ -137,9 +244,13 @@ export class AnalysisStorageService {
   async createSlugDir(
     workspacePath: string,
     projectDescription: string,
+    variant: RunDirVariant = 'primary',
   ): Promise<{ slugDir: string; slug: string }> {
-    const slug = this.slugify(projectDescription);
-    const slugDir = this.getSlugDir(workspacePath, slug);
+    const { slug, slugDir } = this.getRunDir(
+      workspacePath,
+      projectDescription,
+      variant,
+    );
 
     if (await this.fs.exists(slugDir)) {
       await this.fs.delete(slugDir, { recursive: true });
@@ -181,7 +292,35 @@ export class AnalysisStorageService {
     content: string,
   ): Promise<void> {
     await this.fs.createDirectory(slugDir);
-    await this.fs.writeFile(join(slugDir, filename), content);
+    await this.fs.writeFile(
+      join(slugDir, filename),
+      content.replace(/\r\n/g, '\n'),
+    );
+  }
+
+  /** Create sharing rules once, preserving user-maintained versions. */
+  async ensureSharingFiles(workspacePath: string): Promise<void> {
+    const analysisDir = this.getAnalysisDir(workspacePath);
+    const files = [
+      [
+        '.gitignore',
+        '*/generation-manifest.json\n*/skill-review.json\n*/enhanced-prompt.*\ngeneration-manifest.json\nenhanced-prompt.*\n',
+      ],
+      ['.gitattributes', 'manifest.json text eol=lf\n*.md text eol=lf\n'],
+    ] as const;
+    for (const [name, content] of files) {
+      const file = join(analysisDir, name);
+      try {
+        if (!(await this.fs.exists(file))) {
+          await this.fs.createDirectory(analysisDir);
+          await this.fs.writeFile(file, content);
+        }
+      } catch (error) {
+        // degradation-audit: reported — sharing metadata is optional to the
+        // completed analysis; warn so the user can repair the file manually.
+        this.logger.warn(`${SERVICE_TAG} Could not write ${name}`, error);
+      }
+    }
   }
 
   /**
@@ -202,7 +341,54 @@ export class AnalysisStorageService {
     try {
       return await this.fs.readFile(join(slugDir, filename));
     } catch {
+      // degradation-audit: optional-capability - the doc comment above says a
+      // missing or unreadable phase file returns null; callers (loadMultiPhase)
+      // skip that phase's content instead of failing the whole analysis load.
       return null;
+    }
+  }
+
+  /**
+   * Read a phase output file's modification time.
+   * Returns null if the file doesn't exist or stats aren't available.
+   *
+   * The mtime is an OPTIONAL signal by design: `recordPhaseOutcome` uses it to
+   * tell "the agent rewrote the file with identical bytes" apart from "the
+   * agent wrote nothing", and falls back to comparing content when it is
+   * absent. A provider that cannot stat therefore behaves exactly as it did
+   * before the mtime signal existed, which is why null is an answer here and
+   * not a failure.
+   */
+  async readPhaseFileMtime(
+    slugDir: string,
+    filename: string,
+  ): Promise<number | null> {
+    try {
+      return (await this.fs.stat(join(slugDir, filename))).mtime;
+    } catch {
+      // degradation-audit: optional-capability - a missing file or a provider
+      // with no usable stat returns null, and the caller falls back to the
+      // content comparison. Nothing downstream is skipped or degraded.
+      return null;
+    }
+  }
+
+  /**
+   * Remove a readable stale phase file before a resumed phase runs.
+   * Returns false when the provider cannot remove it so callers can retain
+   * their observational freshness fallback.
+   */
+  async tryRemovePhaseFile(
+    slugDir: string,
+    filename: string,
+  ): Promise<boolean> {
+    try {
+      await this.fs.delete(join(slugDir, filename));
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - some providers may reject a
+      // phase-file delete; the caller then retains content/mtime freshness.
+      return false;
     }
   }
 
@@ -226,16 +412,32 @@ export class AnalysisStorageService {
   }
 
   /**
-   * Load and validate the version-3 manifest of a slug directory.
+   * Load and validate a manifest of a slug directory.
    *
    * Returns null when the file is missing, is not valid JSON, or does not
-   * satisfy `MultiPhaseManifestSchema` (a version-2 manifest included). The
+   * satisfy its versioned schema (a version-2 manifest included). The
    * file is left untouched in every one of those cases.
    */
   async loadManifest(slugDir: string): Promise<MultiPhaseManifest | null> {
+    return (await this.readManifest(slugDir))?.manifest ?? null;
+  }
+
+  /** Read a current v4 or legacy-v3 manifest. Missing, malformed, v2, and
+   * unknown versions return null; this method never rewrites the file. */
+  async readManifest(slugDir: string): Promise<ManifestReadResult | null> {
     const parsed = await this.readJson(join(slugDir, MANIFEST_FILE));
     if (parsed === undefined) return null;
-    const result = MultiPhaseManifestSchema.safeParse(parsed);
+    const version =
+      typeof parsed === 'object' && parsed !== null && 'version' in parsed
+        ? parsed.version
+        : undefined;
+    const result =
+      version === 3
+        ? MultiPhaseManifestV3Schema.safeParse(parsed)
+        : version === 4
+          ? MultiPhaseManifestV4Schema.safeParse(parsed)
+          : null;
+    if (result === null) return null;
     if (!result.success) {
       this.logger.debug(`${SERVICE_TAG} Manifest rejected by schema`, {
         slugDir,
@@ -243,7 +445,107 @@ export class AnalysisStorageService {
       });
       return null;
     }
-    return result.data as MultiPhaseManifest;
+    return version === 3
+      ? { kind: 'legacy-v3', manifest: result.data as MultiPhaseManifestV3 }
+      : { kind: 'current', manifest: result.data as MultiPhaseManifestV4 };
+  }
+
+  /** Copy a v3 run into a unique archive directory before removing its source. */
+  async archiveLegacyRun(
+    workspacePath: string,
+    slugDir: string,
+  ): Promise<string> {
+    const root = resolve(this.getAnalysisDir(workspacePath));
+    const source = resolve(slugDir);
+    if (dirname(source) !== root) {
+      throw new LegacyRunArchiveError(
+        'Analysis run is outside the workspace analysis root.',
+      );
+    }
+    const legacy = await this.readManifest(source);
+    if (legacy?.kind !== 'legacy-v3') {
+      throw new LegacyRunArchiveError(
+        'Analysis run is not a valid v3 manifest.',
+      );
+    }
+
+    const archive = join(
+      root,
+      `${basename(source)}${LEGACY_ARCHIVE_MARKER}${ulid()}`,
+    );
+    let created = false;
+    let deleteStarted = false;
+    let archiveKept = false;
+    try {
+      await this.fs.createDirectoryExclusive(archive);
+      created = true;
+      archiveKept = true;
+      await this.copyDirectoryVerified(source, archive);
+      const copied = await this.readManifest(archive);
+      if (
+        copied?.kind !== 'legacy-v3' ||
+        JSON.stringify(copied.manifest) !== JSON.stringify(legacy.manifest)
+      ) {
+        throw new Error('Archived manifest failed v3 validation.');
+      }
+      try {
+        deleteStarted = true;
+        await this.fs.delete(source, { recursive: true });
+      } catch (error: unknown) {
+        // A provider may have deleted some files before failing. Restore from
+        // the verified archive and retain that copy if restoration also fails.
+        await this.fs.createDirectory(source);
+        await this.copyDirectoryVerified(archive, source);
+        throw error;
+      }
+      return archive;
+    } catch (error: unknown) {
+      if (
+        created &&
+        !deleteStarted &&
+        (await this.readManifest(source))?.kind === 'legacy-v3'
+      ) {
+        try {
+          await this.fs.delete(archive, { recursive: true });
+          archiveKept = false;
+        } catch {
+          // Keep the partial archive when its cleanup fails; the v3 source remains.
+        }
+      }
+      throw new LegacyRunArchiveError(
+        archiveKept
+          ? deleteStarted
+            ? `Could not archive the legacy analysis run; the verified copy is kept at ${archive}.`
+            : `Could not archive the legacy analysis run; the partial archive is kept at ${archive}.`
+          : 'Could not archive the legacy analysis run.',
+        error,
+        archiveKept ? archive : null,
+      );
+    }
+  }
+
+  private async copyDirectoryVerified(
+    source: string,
+    destination: string,
+  ): Promise<void> {
+    const entries = await this.fs.readDirectory(source);
+    for (const entry of entries) {
+      const from = join(source, entry.name);
+      const to = join(destination, entry.name);
+      if (entry.type === FileType.Directory) {
+        await this.fs.createDirectory(to);
+        await this.copyDirectoryVerified(from, to);
+      } else if (entry.type === FileType.File) {
+        await this.fs.copy(from, to, { overwrite: true });
+        const original = await this.fs.readFileBytes(from);
+        const copied = await this.fs.readFileBytes(to);
+        if (!Buffer.from(original).equals(Buffer.from(copied))) {
+          throw new Error('Archived file failed byte verification.');
+        }
+      } else {
+        throw new Error('Unsupported entry in analysis run.');
+      }
+    }
   }
 
   /**
@@ -256,6 +558,7 @@ export class AnalysisStorageService {
     const runs = await this.listValidRuns(workspacePath);
     let latest: { slugDir: string; manifest: MultiPhaseManifest } | null = null;
     for (const run of runs) {
+      if (isLegacyArchiveDirName(run.entry)) continue;
       if (
         !latest ||
         new Date(run.manifest.analyzedAt) > new Date(latest.manifest.analyzedAt)
@@ -269,10 +572,12 @@ export class AnalysisStorageService {
   /**
    * Find the latest run that a resume can continue: an analysis whose
    * lifecycle is not `completed`, or a generation checkpoint that is not
-   * `completed`. Read-only: nothing on disk is changed.
+   * `completed`. An optional predicate skips candidates while keeping the
+   * newest eligible run. Read-only: nothing on disk is changed.
    */
   async findLatestResumableRun(
     workspacePath: string,
+    accepts?: (run: ResumableRun) => boolean,
   ): Promise<ResumableRun | null> {
     const runs = await this.listValidRuns(workspacePath);
     runs.sort(
@@ -282,6 +587,8 @@ export class AnalysisStorageService {
     );
 
     for (const run of runs) {
+      if (isLegacyArchiveDirName(run.entry)) continue;
+      if (run.manifest.version === 3) continue;
       const generation = await this.loadGenerationManifest(
         workspacePath,
         run.slugDir,
@@ -290,7 +597,12 @@ export class AnalysisStorageService {
       const generationUnfinished =
         generation !== null && generation.lifecycle !== 'completed';
       if (analysisUnfinished || generationUnfinished) {
-        return { slugDir: run.slugDir, manifest: run.manifest, generation };
+        const candidate = {
+          slugDir: run.slugDir,
+          manifest: run.manifest,
+          generation,
+        };
+        if (!accepts || accepts(candidate)) return candidate;
       }
     }
 
@@ -299,7 +611,12 @@ export class AnalysisStorageService {
       null,
     );
     if (rootGeneration && rootGeneration.lifecycle !== 'completed') {
-      return { slugDir: null, manifest: null, generation: rootGeneration };
+      const candidate = {
+        slugDir: null,
+        manifest: null,
+        generation: rootGeneration,
+      };
+      if (!accepts || accepts(candidate)) return candidate;
     }
     return null;
   }
@@ -404,6 +721,79 @@ export class AnalysisStorageService {
   }
 
   // ---------------------------------------------------------------------------
+  // Skill review
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Persist the judged skill review of an analysis run as
+   * `<slug>/skill-review.json`. The slug directory is resolved only from the
+   * valid run manifests, so `runId` never becomes part of a path. Returns the
+   * written path, or null when no valid run has that ID. Throws on a write
+   * failure so the caller decides how to report it.
+   */
+  async writeSkillReview(
+    workspacePath: string,
+    runId: string,
+    review: WizardRecommendAnalysisSkillsResult,
+  ): Promise<string | null> {
+    const match = await this.findRunById(workspacePath, runId);
+    if (!match) return null;
+    const filePath = join(match.slugDir, SKILL_REVIEW_FILE);
+    await this.fs.createDirectory(match.slugDir);
+    await this.fs.writeFile(
+      filePath,
+      JSON.stringify(
+        {
+          version: 1,
+          reviewedAt: new Date().toISOString(),
+          analysisRunId: runId,
+          review,
+        },
+        null,
+        2,
+      ),
+    );
+    return filePath;
+  }
+
+  /**
+   * Read the stored skill review of an analysis run. Returns null when the
+   * run is unknown, or the file is missing, is not valid JSON, fails its
+   * schema, or belongs to another run ID. The file is never modified.
+   */
+  async readSkillReview(
+    workspacePath: string,
+    runId: string,
+  ): Promise<StoredSkillReview | null> {
+    const match = await this.findRunById(workspacePath, runId);
+    if (!match) return null;
+    const filePath = join(match.slugDir, SKILL_REVIEW_FILE);
+    const parsed = await this.readJson(filePath);
+    if (parsed === undefined) return null;
+    const result = SkillReviewFileSchema.safeParse(parsed);
+    if (!result.success) {
+      this.logger.debug(`${SERVICE_TAG} Skill review rejected by schema`, {
+        filePath,
+        issues: result.error.issues.slice(0, 3).map((i) => i.message),
+      });
+      return null;
+    }
+    if (result.data.analysisRunId !== runId) {
+      this.logger.debug(`${SERVICE_TAG} Skill review belongs to another run`, {
+        filePath,
+      });
+      return null;
+    }
+    return {
+      // The schema checks the fields consumers read; the loose nested shapes
+      // are the persisted `WizardRecommendAnalysisSkillsResult` written above.
+      review: result.data
+        .review as unknown as WizardRecommendAnalysisSkillsResult,
+      reviewedAt: result.data.reviewedAt,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Listing / loading for the UI
   // ---------------------------------------------------------------------------
 
@@ -420,18 +810,32 @@ export class AnalysisStorageService {
       return {
         filename: entry,
         savedAt: manifest.analyzedAt,
+        runId: manifest.runId,
+        updatedAt: manifest.updatedAt,
         projectType: manifest.slug
           .replace(/-/g, ' ')
           .replace(/\b\w/g, (c) => c.toUpperCase()),
         phaseCount: completedPhases.length,
         model: manifest.model,
         durationMs: manifest.totalDurationMs,
+        lifecycle: manifest.lifecycle,
       };
     });
     items.sort(
       (a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime(),
     );
     return items;
+  }
+
+  /** Load only the saved run whose manifest has the requested run ID. */
+  async loadByRunId(
+    workspacePath: string,
+    runId: string,
+  ): Promise<MultiPhaseAnalysisResponse | null> {
+    const match = await this.findRunById(workspacePath, runId);
+    if (!match) return null;
+    const loaded = await this.loadMultiPhase(workspacePath, match.entry);
+    return loaded?.manifest.runId === runId ? loaded : null;
   }
 
   /**
@@ -476,20 +880,25 @@ export class AnalysisStorageService {
     manifest: MultiPhaseManifest,
     phaseContents: Record<string, string>,
   ): MultiPhaseAnalysisResponse {
+    const extraction = extractStackSummary(phaseContents);
+    if (extraction.warning) {
+      this.logger.warn(`${SERVICE_TAG} ${extraction.warning}`, {
+        runId: manifest.runId,
+      });
+    }
+    const analysisPair =
+      manifest.version === 4 && manifest.analysisPair
+        ? {
+            provider: manifest.analysisPair.provider,
+            model: manifest.analysisPair.model,
+          }
+        : null;
     return {
       isMultiPhase: true,
-      manifest: {
-        version: manifest.version,
-        runId: manifest.runId,
-        slug: manifest.slug,
-        analyzedAt: manifest.analyzedAt,
-        updatedAt: manifest.updatedAt,
-        lifecycle: manifest.lifecycle,
-        model: manifest.model,
-        totalDurationMs: manifest.totalDurationMs,
-        phases: manifest.phases,
-      },
+      manifest,
       phaseContents,
+      stackSummary: extraction.summary,
+      analysisPair,
       analysisDir: slugDir,
     };
   }
@@ -498,27 +907,20 @@ export class AnalysisStorageService {
   // Internals
   // ---------------------------------------------------------------------------
 
-  /** Every slug directory holding a valid version-3 manifest. */
-  private async listValidRuns(workspacePath: string): Promise<
-    Array<{
-      entry: string;
-      slugDir: string;
-      manifest: MultiPhaseManifest;
-    }>
-  > {
+  /** Every slug directory holding a valid version-3 or version-4 manifest. */
+  private async listValidRuns(workspacePath: string): Promise<ValidRun[]> {
     const analysisDir = this.getAnalysisDir(workspacePath);
     let entries: Array<{ name: string; type: FileType }>;
     try {
       entries = await this.fs.readDirectory(analysisDir);
     } catch {
+      // degradation-audit: optional-capability - a read failure here almost
+      // always means `.ptah/analysis` does not exist yet (no analysis has ever
+      // run), which is correctly reported as "zero valid runs".
       return [];
     }
 
-    const runs: Array<{
-      entry: string;
-      slugDir: string;
-      manifest: MultiPhaseManifest;
-    }> = [];
+    const runs: ValidRun[] = [];
     for (const entry of entries) {
       if (entry.type !== FileType.Directory) continue;
       const slugDir = join(analysisDir, entry.name);
@@ -527,6 +929,15 @@ export class AnalysisStorageService {
       runs.push({ entry: entry.name, slugDir, manifest });
     }
     return runs;
+  }
+
+  /** The valid run whose manifest has the requested run ID, if any. */
+  private async findRunById(
+    workspacePath: string,
+    runId: string,
+  ): Promise<ValidRun | undefined> {
+    const runs = await this.listValidRuns(workspacePath);
+    return runs.find(({ manifest }) => manifest.runId === runId);
   }
 
   /**
@@ -538,11 +949,17 @@ export class AnalysisStorageService {
     try {
       content = await this.fs.readFile(filePath);
     } catch {
+      // degradation-audit: optional-capability - a missing manifest file means
+      // "no manifest saved yet", which is this method's documented undefined
+      // return.
       return undefined;
     }
     try {
       return JSON.parse(content) as unknown;
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - a malformed manifest is
+      // treated as absent (never deleted) per this method's documented
+      // contract; the warn above already surfaces the parse failure to the log.
       this.logger.warn(
         `${SERVICE_TAG} Manifest is not valid JSON; left as-is`,
         {

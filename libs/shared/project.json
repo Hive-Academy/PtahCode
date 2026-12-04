@@ -17,14 +17,15 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/scripts/agent-usage/__fixtures__/claude-session/subagents/agent-code-logic-reviewer.jsonl"
+      ],
       "options": {
-        "jestConfig": "libs/shared/jest.config.ts"
+        "passWithNoTests": true
       }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
     },
     "typecheck": {
       "executor": "nx:run-commands",

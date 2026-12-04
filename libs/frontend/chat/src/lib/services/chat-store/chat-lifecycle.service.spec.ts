@@ -1,18 +1,11 @@
 /**
- * ChatLifecycleService specs — bootstrap, license retry, agent-summary routing,
- * session-ID resolution, chat-error handling.
+ * ChatLifecycleService specs — bootstrap, session-ID resolution,
+ * chat-error handling.
  *
  * Coverage:
  *   - bootstrap: flips servicesReady BEFORE kicking off async loads
  *   - bootstrap: kicks off loadSessions, restoreCliSessionsForActiveTab,
- *     loadAuthStatus, fetchLicenseStatus
- *   - fetchLicenseStatus: success path stores result
- *   - fetchLicenseStatus: failure result on final attempt sets null + logs
- *   - fetchLicenseStatus: thrown error on final attempt sets null + logs
- *   - fetchLicenseStatus: linear backoff between failed attempts
- *   - handleAgentSummaryChunk: warns + drops chunk when no tab streamingState
- *   - handleAgentSummaryChunk: appends to agentSummaryAccumulators by agentId
- *   - handleAgentSummaryChunk: stores contentBlocks when present
+ *     loadAuthStatus
  *   - handleSessionIdResolved: direct tabId routing
  *   - handleSessionIdResolved: falls back to streaming/draft active tab
  *   - handleSessionIdResolved: warns when no tab found
@@ -25,11 +18,8 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import {
-  ClaudeRpcService,
-  AuthStateService,
-  VSCodeService,
-} from '@ptah-extension/core';
+import { AuthStateService, VSCodeService } from '@ptah-extension/core';
+import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import { ChatLifecycleService } from './chat-lifecycle.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import {
@@ -39,33 +29,29 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { SessionLoaderService } from './session-loader.service';
 import { CompactionLifecycleService } from './compaction-lifecycle.service';
+import { FollowUpQueueService } from './follow-up-queue.service';
+import {
+  ProviderCarryOverService,
+  type CarryOverClaim,
+} from '../provider-carry-over.service';
 import type { TabState, StreamingState } from '@ptah-extension/chat-types';
 import { SessionId } from '@ptah-extension/shared';
 
-// Production `ChatLifecycleService.handleAgentSummaryChunk` and
-// `handleChatError` both call `SessionId.from()` on the inbound sessionId
-// (UUID v4). Mint stable ids per spec run.
+// Production `ChatLifecycleService.handleChatError` calls `SessionId.from()`
+// on the inbound sessionId (UUID v4). Mint stable ids per spec run.
 const SESS_1 = SessionId.create();
 const SESS_2 = SessionId.create();
 const SESS_OTHER = SessionId.create();
 const SESS_ACTUAL = SessionId.create();
-const SESS_UNKNOWN_AGENT = SessionId.create();
 
 function makeStreamingState(
   overrides: Partial<StreamingState> = {},
 ): StreamingState {
   return {
     currentMessageId: null,
-    agentSummaryAccumulators: new Map<string, string>(),
-    agentContentBlocksMap: new Map<
-      string,
-      Array<{
-        type: 'text' | 'tool_ref';
-        text?: string;
-        toolUseId?: string;
-        toolName?: string;
-      }>
-    >(),
+    // The containers the flush guard compares; a fresh state has new ones.
+    events: new Map(),
+    eventsByMessage: new Map(),
     ...overrides,
   } as unknown as StreamingState;
 }
@@ -79,7 +65,6 @@ function makeTab(overrides: Partial<TabState> = {}): TabState {
     streamingState: null,
     currentMessageId: null,
     claudeSessionId: SESS_1,
-    isCompacting: false,
     queuedContent: null,
     queuedOptions: null,
     ...overrides,
@@ -99,16 +84,19 @@ describe('ChatLifecycleService', () => {
   let activeTabIdMock: jest.Mock;
   let markTabIdleMock: jest.Mock;
   let clearQueuedContentAndOptionsMock: jest.Mock;
+  let markSessionStartFailedMock: jest.Mock;
+  let dropHeldCommandsMock: jest.Mock;
   let setStatusMock: jest.Mock;
   let loadSessionsMock: jest.Mock;
   let restoreCliSessionsMock: jest.Mock;
   let loadAuthStatusMock: jest.Mock;
-  let rpcCallMock: jest.Mock;
   let finalizeCurrentMessageMock: jest.Mock;
   let clearCompactionStateMock: jest.Mock;
+  let claimMock: jest.Mock;
+  let completeBindingMock: jest.Mock;
+  let onChatErrorMock: jest.Mock;
   let warn: jest.SpyInstance;
   let error: jest.SpyInstance;
-
   beforeEach(() => {
     tabs = [makeTab()];
     setStreamingStateMock = jest.fn(
@@ -159,13 +147,43 @@ describe('ChatLifecycleService', () => {
         t.id === id ? { ...t, queuedContent: null, queuedOptions: null } : t,
       );
     });
+    // Mirrors the real guard: only a streaming tab with no SDK session and
+    // nothing streamed is settled.
+    markSessionStartFailedMock = jest.fn((id: string, reason: string) => {
+      const tab = tabs.find((t) => t.id === id);
+      if (
+        !tab ||
+        tab.claudeSessionId ||
+        tab.status !== 'streaming' ||
+        tab.streamingState
+      ) {
+        return false;
+      }
+      tabs = tabs.map((t) =>
+        t.id === id
+          ? ({
+              ...t,
+              status: 'loaded',
+              hasLiveSession: false,
+              messages: [
+                ...t.messages,
+                { id: 'notice', role: 'assistant', rawContent: reason },
+              ],
+            } as unknown as TabState)
+          : t,
+      );
+      return true;
+    });
+    dropHeldCommandsMock = jest.fn();
     setStatusMock = jest.fn();
     loadSessionsMock = jest.fn().mockResolvedValue(undefined);
     restoreCliSessionsMock = jest.fn().mockResolvedValue(undefined);
     loadAuthStatusMock = jest.fn().mockResolvedValue(undefined);
-    rpcCallMock = jest.fn();
     finalizeCurrentMessageMock = jest.fn();
     clearCompactionStateMock = jest.fn();
+    claimMock = jest.fn((): CarryOverClaim => 'none');
+    completeBindingMock = jest.fn();
+    onChatErrorMock = jest.fn();
     warn = jest.spyOn(console, 'warn').mockImplementation();
     error = jest.spyOn(console, 'error').mockImplementation();
 
@@ -180,8 +198,11 @@ describe('ChatLifecycleService', () => {
         findTabBySessionIdAcrossWorkspacesMock,
       activeTab: activeTabMock,
       activeTabId: activeTabIdMock,
+      // No canvas tiles: the active tab is the only flushable one.
+      visibleTabIds: () => new Set<string>(),
       markTabIdle: markTabIdleMock,
       clearQueuedContentAndOptions: clearQueuedContentAndOptionsMock,
+      markSessionStartFailed: markSessionStartFailedMock,
     } as unknown as TabManagerService;
 
     const sessionManagerMock = {
@@ -201,10 +222,6 @@ describe('ChatLifecycleService', () => {
       clearCompactionState: clearCompactionStateMock,
     } as unknown as CompactionLifecycleService;
 
-    const claudeRpcMock = {
-      call: rpcCallMock,
-    } as unknown as ClaudeRpcService;
-
     const authStateMock = {
       loadAuthStatus: loadAuthStatusMock,
     } as unknown as AuthStateService;
@@ -223,12 +240,24 @@ describe('ChatLifecycleService', () => {
         { provide: SessionLoaderService, useValue: sessionLoaderMock },
         { provide: StreamingHandlerService, useValue: streamingHandlerMock },
         { provide: CompactionLifecycleService, useValue: compactionMock },
-        { provide: ClaudeRpcService, useValue: claudeRpcMock },
+        {
+          provide: FollowUpQueueService,
+          useValue: { draftHeld: dropHeldCommandsMock },
+        },
         { provide: AuthStateService, useValue: authStateMock },
         { provide: VSCodeService, useValue: vscodeServiceMock },
+        {
+          provide: ProviderCarryOverService,
+          useValue: {
+            claimSessionResolution: claimMock,
+            completeBinding: completeBindingMock,
+            onChatError: onChatErrorMock,
+          },
+        },
         // The real reconciler is exercised; its applier (which would pull the
         // whole chat-streaming write path into this spec) is not.
         { provide: TurnStateApplier, useValue: { apply: jest.fn() } },
+        provideSurfaceActiveTesting(),
       ],
     });
     service = TestBed.inject(ChatLifecycleService);
@@ -243,168 +272,23 @@ describe('ChatLifecycleService', () => {
   describe('bootstrap', () => {
     it('flips servicesReady via callback BEFORE kicking off async loads', async () => {
       const setReady = jest.fn();
-      // Make all kickoffs reject so we can observe order via call timing
-      rpcCallMock.mockResolvedValue({
-        isSuccess: () => true,
-        data: null,
-      });
       await service.bootstrap(setReady);
       expect(setReady).toHaveBeenCalledTimes(1);
-      // All four kickoffs should have been initiated
+      // All kickoffs should have been initiated
       expect(loadSessionsMock).toHaveBeenCalled();
       expect(restoreCliSessionsMock).toHaveBeenCalled();
       expect(loadAuthStatusMock).toHaveBeenCalled();
-      expect(rpcCallMock).toHaveBeenCalledWith('license:getStatus', {});
     });
 
     it('logs each failed kickoff but does not throw', async () => {
       loadSessionsMock.mockRejectedValueOnce(new Error('s'));
       restoreCliSessionsMock.mockRejectedValueOnce(new Error('r'));
       loadAuthStatusMock.mockRejectedValueOnce(new Error('a'));
-      rpcCallMock.mockRejectedValue(new Error('l'));
       const setReady = jest.fn();
       await service.bootstrap(setReady);
       // Allow microtasks (rejected promises) to settle
       await new Promise((r) => setTimeout(r, 0));
       expect(setReady).toHaveBeenCalled();
-    });
-  });
-
-  describe('fetchLicenseStatus', () => {
-    it('stores license result on success', async () => {
-      rpcCallMock.mockResolvedValueOnce({
-        isSuccess: () => true,
-        data: { tier: 'builders', isActive: true },
-      });
-      await service.fetchLicenseStatus();
-      expect(service.licenseStatus()).toEqual({
-        tier: 'builders',
-        isActive: true,
-      });
-    });
-
-    it('logs and sets null after final failure result', async () => {
-      rpcCallMock.mockResolvedValue({
-        isSuccess: () => false,
-        error: 'forbidden',
-      });
-      await service.fetchLicenseStatus(2);
-      expect(service.licenseStatus()).toBeNull();
-      expect(error).toHaveBeenCalledWith(
-        '[ChatStore] Failed to fetch license status after retries:',
-        'forbidden',
-      );
-    });
-
-    it('logs and sets null after final thrown error', async () => {
-      jest.useFakeTimers();
-      rpcCallMock.mockRejectedValue(new Error('network'));
-      const promise = service.fetchLicenseStatus(2);
-      // Advance backoff timers between attempts
-      await jest.runAllTimersAsync();
-      await promise;
-      expect(service.licenseStatus()).toBeNull();
-      expect(error).toHaveBeenCalledWith(
-        '[ChatStore] Error fetching license status after retries:',
-        expect.any(Error),
-      );
-      jest.useRealTimers();
-    });
-
-    it('uses linear backoff between failed attempts', async () => {
-      jest.useFakeTimers();
-      const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
-      rpcCallMock
-        .mockRejectedValueOnce(new Error('a'))
-        .mockRejectedValueOnce(new Error('b'))
-        .mockResolvedValueOnce({ isSuccess: () => true, data: { ok: true } });
-      const promise = service.fetchLicenseStatus(3);
-      await jest.runAllTimersAsync();
-      await promise;
-      // 1000 * 1, 1000 * 2 — only between failures (not after final success)
-      const delays = setTimeoutSpy.mock.calls.map((c) => c[1]);
-      expect(delays).toContain(1000);
-      expect(delays).toContain(2000);
-      jest.useRealTimers();
-    });
-  });
-
-  describe('handleAgentSummaryChunk', () => {
-    it('warns and drops chunk when target tab has no streamingState', () => {
-      service.handleAgentSummaryChunk({
-        toolUseId: 't1',
-        summaryDelta: 'hello',
-        agentId: 'agent-1',
-        sessionId: SESS_UNKNOWN_AGENT,
-      });
-      expect(warn).toHaveBeenCalledWith(
-        '[ChatStore] No tab with streamingState for summary chunk:',
-        { toolUseId: 't1', agentId: 'agent-1', sessionId: SESS_UNKNOWN_AGENT },
-      );
-      expect(setStreamingStateMock).not.toHaveBeenCalled();
-    });
-
-    it('appends summary content to agentSummaryAccumulators by agentId', () => {
-      const state = makeStreamingState();
-      state.agentSummaryAccumulators.set('agent-1', 'prev ');
-      tabs = [makeTab({ streamingState: state })];
-      service.handleAgentSummaryChunk({
-        toolUseId: 't1',
-        summaryDelta: 'next',
-        agentId: 'agent-1',
-        sessionId: SESS_1,
-      });
-      expect(state.agentSummaryAccumulators.get('agent-1')).toBe('prev next');
-      expect(setStreamingStateMock).toHaveBeenCalledWith(
-        'tab-1',
-        expect.any(Object),
-      );
-    });
-
-    it('stores contentBlocks when present', () => {
-      const state = makeStreamingState();
-      tabs = [makeTab({ streamingState: state })];
-      service.handleAgentSummaryChunk({
-        toolUseId: 't1',
-        summaryDelta: '',
-        agentId: 'agent-1',
-        sessionId: SESS_1,
-        contentBlocks: [{ type: 'text', text: 'hi' }],
-      });
-      expect(state.agentContentBlocksMap.get('agent-1')).toEqual([
-        { type: 'text', text: 'hi' },
-      ]);
-    });
-
-    it('routes a BACKGROUND session summary chunk to the background tab', () => {
-      // Active-only findTabsBySessionId misses (session owned by a background
-      // workspace); the cross-workspace fallback resolves the owner and writes
-      // through the workspace-aware setStreamingState.
-      const state = makeStreamingState();
-      state.agentSummaryAccumulators.set('agent-9', 'bg ');
-      const bgTab = makeTab({
-        id: 'bg-tab',
-        claudeSessionId: SESS_2,
-        streamingState: state,
-      });
-      // Not in the active `tabs` array → findTabsBySessionId returns [].
-      findTabBySessionIdAcrossWorkspacesMock.mockReturnValue({
-        tab: bgTab,
-        workspacePath: '/ws/bg',
-      });
-
-      service.handleAgentSummaryChunk({
-        toolUseId: 't9',
-        summaryDelta: 'delta',
-        agentId: 'agent-9',
-        sessionId: SESS_2,
-      });
-
-      expect(state.agentSummaryAccumulators.get('agent-9')).toBe('bg delta');
-      expect(setStreamingStateMock).toHaveBeenCalledWith(
-        'bg-tab',
-        expect.any(Object),
-      );
     });
   });
 
@@ -481,9 +365,95 @@ describe('ChatLifecycleService', () => {
         { tabId: 'missing', realSessionId: 'real-uuid' },
       );
     });
+
+    // TASK_2026_865: a carry-over pending on the tab decides first.
+    describe('with a provider carry-over claim', () => {
+      it("'skip' with the tab gone attaches nothing, not even the active-tab fallback (AC 7.6)", () => {
+        // The fallback would otherwise light this sessionless streaming tab.
+        tabs = [
+          makeTab({ id: 'tab-2', status: 'streaming', claudeSessionId: null }),
+        ];
+        claimMock.mockReturnValue('skip');
+
+        service.handleSessionIdResolved({
+          tabId: 'tab-gone',
+          realSessionId: 'new-uuid',
+        });
+
+        expect(claimMock).toHaveBeenCalledWith('tab-gone', 'new-uuid', undefined);
+        expect(attachSessionMock).not.toHaveBeenCalled();
+        expect(completeBindingMock).not.toHaveBeenCalled();
+        expect(loadSessionsMock).toHaveBeenCalledTimes(1);
+      });
+
+      it("'skip' with the tab rebound keeps the tab's own session (AC 7.7)", () => {
+        tabs = [makeTab({ id: 'tab-1', claudeSessionId: SESS_2 })];
+        claimMock.mockReturnValue('skip');
+
+        service.handleSessionIdResolved({
+          tabId: 'tab-1',
+          realSessionId: 'new-uuid',
+        });
+
+        expect(attachSessionMock).not.toHaveBeenCalled();
+        expect(tabs[0].claudeSessionId).toBe(SESS_2);
+        expect(loadSessionsMock).toHaveBeenCalledTimes(1);
+      });
+
+      it("'bind' attaches the owning tab, then completes the binding (AC 4.1)", () => {
+        claimMock.mockReturnValue('bind');
+
+        service.handleSessionIdResolved({
+          tabId: 'tab-1',
+          realSessionId: 'new-uuid',
+        });
+
+        expect(attachSessionMock).toHaveBeenCalledWith('tab-1', 'new-uuid');
+        expect(completeBindingMock).toHaveBeenCalledWith('tab-1');
+        expect(
+          attachSessionMock.mock.invocationCallOrder[0],
+        ).toBeLessThan(completeBindingMock.mock.invocationCallOrder[0]);
+        expect(loadSessionsMock).toHaveBeenCalledTimes(1);
+      });
+
+      it("'none' keeps today's path and completes nothing", () => {
+        service.handleSessionIdResolved({
+          tabId: 'tab-1',
+          realSessionId: 'real-uuid',
+        });
+
+        expect(attachSessionMock).toHaveBeenCalledWith('tab-1', 'real-uuid');
+        expect(completeBindingMock).not.toHaveBeenCalled();
+      });
+
+      it("a claim throw follows today's path", () => {
+        claimMock.mockImplementation(() => {
+          throw new Error('guard bug');
+        });
+
+        service.handleSessionIdResolved({
+          tabId: 'tab-1',
+          realSessionId: 'real-uuid',
+        });
+
+        expect(attachSessionMock).toHaveBeenCalledWith('tab-1', 'real-uuid');
+        expect(completeBindingMock).not.toHaveBeenCalled();
+        expect(loadSessionsMock).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('handleChatError', () => {
+    it('ends a carry-over that holds the tab', () => {
+      service.handleChatError({ tabId: 'tab-1', error: 'boom' });
+      expect(onChatErrorMock).toHaveBeenCalledWith('tab-1');
+    });
+
+    it('leaves carry-overs alone for an error without a tab id', () => {
+      service.handleChatError({ sessionId: SESS_1, error: 'boom' });
+      expect(onChatErrorMock).not.toHaveBeenCalled();
+    });
+
     it('clears compaction state first', () => {
       service.handleChatError({ tabId: 'tab-1', error: 'boom' });
       expect(clearCompactionStateMock).toHaveBeenCalled();
@@ -491,14 +461,14 @@ describe('ChatLifecycleService', () => {
 
     it('routes by tabId when present (primary)', () => {
       service.handleChatError({ tabId: 'tab-1', error: 'boom' });
-      expect(clearQueuedContentAndOptionsMock).toHaveBeenCalledWith('tab-1');
+      expect(dropHeldCommandsMock).toHaveBeenCalledWith('tab-1');
     });
 
     it('falls back to sessionId lookup when tabId absent', () => {
       tabs = [makeTab({ id: 'tab-2', claudeSessionId: SESS_2 })];
       service.handleChatError({ sessionId: SESS_2, error: 'boom' });
       expect(findTabsBySessionIdMock).toHaveBeenCalledWith(SESS_2);
-      expect(clearQueuedContentAndOptionsMock).toHaveBeenCalledWith('tab-2');
+      expect(dropHeldCommandsMock).toHaveBeenCalledWith('tab-2');
     });
 
     it('warns and returns when sessionId mismatches active tab', () => {
@@ -511,7 +481,7 @@ describe('ChatLifecycleService', () => {
           activeTabSessionId: SESS_ACTUAL,
         },
       );
-      expect(clearQueuedContentAndOptionsMock).not.toHaveBeenCalled();
+      expect(dropHeldCommandsMock).not.toHaveBeenCalled();
     });
 
     // TASK_2026_360 review F3: SESSION_TURN_FAILED is an unordered hook push
@@ -534,19 +504,120 @@ describe('ChatLifecycleService', () => {
         '[ChatStore] Chat error:',
         expect.objectContaining({ tabId: 'tab-1', error: 'boom' }),
       );
-      expect(clearQueuedContentAndOptionsMock).toHaveBeenCalledWith('tab-1');
+      expect(dropHeldCommandsMock).toHaveBeenCalledWith('tab-1');
       expect(finalizeCurrentMessageMock).not.toHaveBeenCalled();
       expect(applyErrorResetMock).not.toHaveBeenCalled();
       expect(markTabIdleMock).not.toHaveBeenCalled();
       expect(setStatusMock).not.toHaveBeenCalled();
       expect(tabs[0].status).toBe('streaming');
       expect(tabs[0].streamingState?.currentMessageId).toBe('msg-1');
-      expect(tabs[0].queuedContent).toBeNull();
     });
 
     it('refreshes sidebar after error reset', () => {
       service.handleChatError({ tabId: 'tab-1', error: 'boom' });
       expect(loadSessionsMock).toHaveBeenCalled();
+    });
+
+    it('turns what the renderer holds into a composer draft (TASK_2026_884)', () => {
+      service.handleChatError({ tabId: 'tab-1', error: 'boom' });
+      expect(dropHeldCommandsMock).toHaveBeenCalledWith('tab-1');
+    });
+
+    // TASK_2026_655: the host announces a handoff tab, then its SDK start
+    // fails and it sends chat:error with sessionId = the tab id.
+    describe('announce, then a failed session start', () => {
+      // A tab id is a UUID too; the host sends it as the sessionId as well.
+      const HANDOFF_TAB = String(SessionId.create()) as TabState['id'];
+      const REASON = 'Handoff session could not start: launch failed.';
+
+      function announcedTab(overrides: Partial<TabState> = {}): TabState {
+        return makeTab({
+          id: HANDOFF_TAB,
+          status: 'streaming',
+          claudeSessionId: null,
+          hasLiveSession: true,
+          messages: [
+            { id: 'u1', role: 'user', rawContent: 'continue' },
+          ] as unknown as TabState['messages'],
+          ...overrides,
+        });
+      }
+
+      it('settles the announced tab as idle, not live, with the reason shown', () => {
+        tabs = [makeTab(), announcedTab()];
+
+        service.handleChatError({
+          tabId: HANDOFF_TAB,
+          sessionId: HANDOFF_TAB,
+          error: REASON,
+        });
+
+        expect(markSessionStartFailedMock).toHaveBeenCalledWith(
+          HANDOFF_TAB,
+          REASON,
+        );
+        const tab = tabs.find((t) => t.id === HANDOFF_TAB);
+        expect(tab?.status).toBe('loaded');
+        expect(tab?.hasLiveSession).toBe(false);
+        expect(tab?.messages.at(-1)?.rawContent).toBe(REASON);
+        expect(dropHeldCommandsMock).toHaveBeenCalledWith(HANDOFF_TAB);
+        expect(loadSessionsMock).toHaveBeenCalled();
+      });
+
+      it('settles a tab outside the active set without touching the active tab', () => {
+        // The tab sits in a background partition: not in the active set the
+        // fallback routing reads, so only the cross-partition settle finds it.
+        const background = announcedTab();
+        tabs = [makeTab({ claudeSessionId: null })];
+        markSessionStartFailedMock.mockImplementationOnce(
+          (id: string) => id === background.id,
+        );
+
+        service.handleChatError({
+          tabId: HANDOFF_TAB,
+          sessionId: HANDOFF_TAB,
+          error: REASON,
+        });
+
+        expect(markSessionStartFailedMock).toHaveBeenCalledWith(
+          HANDOFF_TAB,
+          REASON,
+        );
+        expect(dropHeldCommandsMock).toHaveBeenCalledTimes(1);
+        expect(dropHeldCommandsMock).toHaveBeenCalledWith(
+          HANDOFF_TAB,
+        );
+      });
+
+      it('leaves a tab whose session started to the turn_state path', () => {
+        tabs = [announcedTab({ claudeSessionId: SESS_2 })];
+
+        service.handleChatError({
+          tabId: HANDOFF_TAB,
+          sessionId: HANDOFF_TAB,
+          error: REASON,
+        });
+
+        const tab = tabs.find((t) => t.id === HANDOFF_TAB);
+        expect(tab?.status).toBe('streaming');
+        expect(tab?.hasLiveSession).toBe(true);
+        expect(dropHeldCommandsMock).toHaveBeenCalledWith(
+          HANDOFF_TAB,
+        );
+      });
+
+      it('does not treat an ordinary stream error as a failed start', () => {
+        tabs = [announcedTab()];
+
+        service.handleChatError({
+          tabId: HANDOFF_TAB,
+          sessionId: SESS_2,
+          error: 'stream broke',
+        });
+
+        expect(markSessionStartFailedMock).not.toHaveBeenCalled();
+        expect(tabs[0].status).toBe('streaming');
+      });
     });
   });
 });

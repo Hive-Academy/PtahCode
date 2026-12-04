@@ -106,9 +106,7 @@ describe('MetadataGatewaySessionLister', () => {
           entry({ sessionId: 'dup', name: 'stale', lastActiveAt: 100 }),
         ],
         byWorkspace: {
-          [ROOT]: [
-            entry({ sessionId: 'dup', name: 'fresh', lastActiveAt: 200 }),
-          ],
+          [ROOT]: [entry({ sessionId: 'dup', name: 'fresh', lastActiveAt: 200 })],
           [OTHER_ROOT]: [
             entry({ sessionId: 'dup', name: 'older', lastActiveAt: 50 }),
           ],

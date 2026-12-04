@@ -2,8 +2,9 @@ import 'reflect-metadata';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
-import type { SubagentRecord } from '@ptah-extension/shared';
+import type { PhaseKind, SubagentRecord } from '@ptah-extension/shared';
 import { SubagentHookHandler } from './subagent-hook-handler';
+import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 import {
   SubagentStopCallbackRegistry,
   type SubagentStopPayload,
@@ -40,6 +41,9 @@ function makeRegistry(
     get: jest.fn().mockReturnValue(resolved),
     update: jest.fn(),
     getToolCallIdByAgentId: jest.fn(),
+    getToolCallIdsByAgentId: jest.fn().mockReturnValue([]),
+    holdUnboundStart: jest.fn(),
+    discardHeldUnboundStarts: jest.fn(),
   } as unknown as jest.Mocked<SubagentRegistryService>;
 }
 
@@ -72,8 +76,9 @@ function getStopCallback(
   handler: SubagentHookHandler,
   workspacePath: string,
   parentSessionId?: string,
+  phaseKind?: PhaseKind,
 ) {
-  const hooks = handler.createHooks(workspacePath, parentSessionId);
+  const hooks = handler.createHooks(workspacePath, parentSessionId, phaseKind);
   const matchers = hooks.SubagentStop;
   expect(matchers).toBeDefined();
   const fn = matchers?.[0]?.hooks?.[0];
@@ -88,6 +93,60 @@ function getStopCallback(
 const VALID_UUID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
 
 describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
+  it('keeps the phase kind on each session stop callback', async () => {
+    const logger = makeLogger();
+    const stopRegistry = new SubagentStopCallbackRegistry(logger);
+    const captured: SubagentStopPayload[] = [];
+    stopRegistry.register((payload) => { captured.push(payload); });
+    const handler = new SubagentHookHandler(
+      logger, makeRegistry(null), stopRegistry, new SessionStatsOwnerService(),
+    );
+    const implementStop = getStopCallback(handler, '/workspace', 'session-1', 'implement');
+    const reviewStop = getStopCallback(handler, '/workspace', 'session-2', 'review');
+    const noPhaseStop = getStopCallback(handler, '/workspace', 'session-3');
+    for (const [stop, sessionId] of [
+      [reviewStop, 'session-2'], [implementStop, 'session-1'], [noPhaseStop, 'session-3'],
+    ] as const) {
+      await stop({
+        hook_event_name: 'SubagentStop', session_id: sessionId,
+        agent_id: 'agent-xyz', agent_type: 'worker', stop_hook_active: false,
+      } as HookInput, 'tu-1', { signal: new AbortController().signal });
+    }
+    expect(captured.map((payload) => payload.completion)).toEqual([
+      expect.objectContaining({ phaseKind: 'review', verdict: 'unverified', executorId: 'sdk-subagent' }),
+      expect.objectContaining({ phaseKind: 'implement', verdict: 'unverified', executorId: 'sdk-subagent' }),
+      expect.objectContaining({ phaseKind: null, verdict: 'unverified', executorId: 'sdk-subagent' }),
+    ]);
+  });
+
+  it('does not publish a completion without an agent id', async () => {
+    const logger = makeLogger();
+    const stopRegistry = new SubagentStopCallbackRegistry(logger);
+    const callback = jest.fn();
+    stopRegistry.register(callback);
+    const handler = new SubagentHookHandler(
+      logger, makeRegistry(null), stopRegistry, new SessionStatsOwnerService(),
+    );
+    const stop = getStopCallback(handler, '/workspace', 'parent-sess-1');
+    await stop({
+      hook_event_name: 'SubagentStop', session_id: 'parent-sess-1',
+      agent_id: '', agent_type: '', stop_hook_active: false,
+    } as HookInput, 'tu-1', {
+      signal: new AbortController().signal,
+    });
+    expect(callback).not.toHaveBeenCalled();
+  });
+  it('reports background from registry and unknown when the SDK hook has no record', async () => {
+    for (const [record, expected] of [[{ isBackground: true }, true], [null, null]] as const) {
+      const logger = makeLogger();
+      const registry = makeRegistry(record);
+      const handler = new SubagentHookHandler(logger, registry, new SubagentStopCallbackRegistry(logger), new SessionStatsOwnerService());
+      const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
+      await fn({ hook_event_name: 'SubagentStop', session_id: 'parent-sess-1', agent_id: 'agent-xyz', agent_type: 'backend-developer', agent_transcript_path: '', stop_hook_active: false } as HookInput, 'tu-1', { signal: new AbortController().signal });
+      expect(logger.debug).toHaveBeenCalledWith('[SubagentHookHandler] SubagentStop processed successfully', expect.objectContaining({ isBackground: expected }));
+    }
+  });
+
   it('valid agent_transcript_path with UUID basename → notifyAll fires with derived subagentSessionId', async () => {
     const logger = makeLogger();
     const registry = makeRegistry({
@@ -96,11 +155,19 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     });
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
     const captured: SubagentStopPayload[] = [];
+    const budgetMonitor = { recordTranscriptPath: jest.fn() };
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+      budgetMonitor,
+    );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
+    expect(logger.warn).toHaveBeenCalledWith('[SubagentHookHandler] Budget hook methods unavailable; budget hooks disabled');
 
     const input = {
       hook_event_name: 'SubagentStop',
@@ -116,6 +183,9 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     });
 
     expect(result).toEqual({ continue: true });
+    expect(budgetMonitor.recordTranscriptPath).toHaveBeenCalledWith(
+      'parent-sess-1', 'agent-xyz', `/tmp/transcripts/${VALID_UUID}.jsonl`,
+    );
     expect(captured).toHaveLength(1);
     expect(captured[0]).toEqual(
       expect.objectContaining({
@@ -125,6 +195,9 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
         agentId: 'agent-xyz',
         agentType: 'backend-developer',
         transcriptPath: `/tmp/transcripts/${VALID_UUID}.jsonl`,
+        completion: expect.objectContaining({
+          executorId: 'sdk-subagent', verdict: 'unverified', phaseKind: null,
+        }),
       }),
     );
   });
@@ -140,7 +213,12 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
 
     const transcriptPath =
@@ -178,7 +256,12 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, 'C:\\ws', 'parent-sess-1');
 
     const transcriptPath =
@@ -202,7 +285,7 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     expect(captured[0].transcriptPath).toBe(transcriptPath);
   });
 
-  it('agent_transcript_path without UUID basename → no fan-out; logger.warn fires with path', async () => {
+  it('stop without agent_transcript_path → notifyAll fires with null transcriptPath and subagentSessionId', async () => {
     const logger = makeLogger();
     const registry = makeRegistry({ toolCallId: 'tu-1' });
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
@@ -210,7 +293,132 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
+    const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
+
+    const input = {
+      hook_event_name: 'SubagentStop',
+      session_id: 'parent-sess-1',
+      agent_id: 'agent-xyz',
+      agent_type: 'backend-developer',
+      stop_hook_active: false,
+    } as unknown as HookInput;
+
+    const result = await fn(input, 'tu-1', {
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual({ continue: true });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toEqual(
+      expect.objectContaining({
+        subagentSessionId: null,
+        parentSessionId: 'parent-sess-1',
+        workspaceRoot: '/workspace',
+        agentId: 'agent-xyz',
+        agentType: 'backend-developer',
+        transcriptPath: null,
+      }),
+    );
+  });
+
+  it('stop without a parent session → notifyAll fires with null parentSessionId', async () => {
+    const logger = makeLogger();
+    const registry = makeRegistry({ toolCallId: 'tu-1' });
+    const stopRegistry = new SubagentStopCallbackRegistry(logger);
+    const captured: SubagentStopPayload[] = [];
+    stopRegistry.register((payload) => {
+      captured.push(payload);
+    });
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
+    const fn = getStopCallback(handler, '/workspace');
+
+    const input = {
+      hook_event_name: 'SubagentStop',
+      agent_id: 'agent-xyz',
+      agent_type: 'backend-developer',
+      agent_transcript_path: `/tmp/transcripts/${VALID_UUID}.jsonl`,
+      stop_hook_active: false,
+    } as unknown as HookInput;
+
+    const result = await fn(input, 'tu-1', {
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual({ continue: true });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toEqual(
+      expect.objectContaining({
+        subagentSessionId: VALID_UUID,
+        parentSessionId: null,
+        agentType: 'backend-developer',
+        transcriptPath: `/tmp/transcripts/${VALID_UUID}.jsonl`,
+      }),
+    );
+  });
+
+  it('stop with no transcript, no parent and no cwd - still one notification', async () => {
+    const logger = makeLogger();
+    const registry = makeRegistry({ toolCallId: 'tu-1' });
+    const stopRegistry = new SubagentStopCallbackRegistry(logger);
+    const captured: SubagentStopPayload[] = [];
+    stopRegistry.register((payload) => {
+      captured.push(payload);
+    });
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
+    const fn = getStopCallback(handler, '');
+
+    const input = {
+      hook_event_name: 'SubagentStop',
+      agent_id: 'agent-xyz',
+      agent_type: 'backend-developer',
+      stop_hook_active: false,
+    } as unknown as HookInput;
+
+    await fn(input, 'tu-1', { signal: new AbortController().signal });
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toEqual(
+      expect.objectContaining({
+        subagentSessionId: null,
+        parentSessionId: null,
+        workspaceRoot: null,
+        transcriptPath: null,
+        agentId: 'agent-xyz',
+        agentType: 'backend-developer',
+      }),
+    );
+  });
+
+  it('agent_transcript_path without UUID basename → fan-out with null subagentSessionId; logger.warn fires with path', async () => {
+    const logger = makeLogger();
+    const registry = makeRegistry({ toolCallId: 'tu-1' });
+    const stopRegistry = new SubagentStopCallbackRegistry(logger);
+    const captured: SubagentStopPayload[] = [];
+    stopRegistry.register((payload) => {
+      captured.push(payload);
+    });
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
 
     const badPath = '/tmp/transcripts/not-a-uuid.jsonl';
@@ -228,13 +436,15 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     });
 
     expect(result).toEqual({ continue: true });
-    expect(captured).toHaveLength(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0].subagentSessionId).toBeNull();
+    expect(captured[0].transcriptPath).toBe(badPath);
+    expect(captured[0].agentType).toBe('backend-developer');
     const warnedAboutDerive = logger.warn.mock.calls.some(
       ([msg, ctx]) =>
         typeof msg === 'string' &&
         msg.includes('could not derive subagentSessionId') &&
-        (ctx as { transcriptPath?: string } | undefined)?.transcriptPath ===
-          badPath,
+        (ctx as { agentId?: string } | undefined)?.agentId === 'agent-xyz',
     );
     expect(warnedAboutDerive).toBe(true);
   });
@@ -246,7 +456,12 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     stopRegistry.register(() => {
       throw new Error('subscriber boom');
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
 
     const input = {
@@ -276,7 +491,7 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     expect(errorLogged).toBe(true);
   });
 
-  it('record is null (no toolCallId match, no agentId fallback) → fan-out STILL fires with agentType:unknown', async () => {
+  it('record is null (no toolCallId match, no agentId fallback) → fan-out STILL fires with agentType from input', async () => {
     const logger = makeLogger();
     const registry = makeRegistry(null);
     (registry.getToolCallIdByAgentId as jest.Mock).mockReturnValue(undefined);
@@ -285,7 +500,12 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', 'parent-sess-1');
 
     const input = {
@@ -309,7 +529,7 @@ describe('SubagentHookHandler — SubagentStopCallbackRegistry fan-out', () => {
         parentSessionId: 'parent-sess-1',
         workspaceRoot: '/workspace',
         agentId: 'agent-xyz',
-        agentType: 'unknown',
+        agentType: 'backend-developer',
         transcriptPath: `/tmp/transcripts/${VALID_UUID}.jsonl`,
       }),
     );
@@ -331,7 +551,12 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     const logger = makeLogger();
     const registry = makeRegistry(null);
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStartCallback(handler, '/workspace', '');
 
     const result = await fn(startInput(), 'tu-1', {
@@ -354,7 +579,12 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     const logger = makeLogger();
     const registry = makeRegistry(null);
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStartCallback(handler, '/workspace', undefined);
 
     await fn(startInput(), 'tu-1', { signal: new AbortController().signal });
@@ -370,7 +600,12 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     const logger = makeLogger();
     const registry = makeRegistry(null);
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStartCallback(handler, '/workspace', 'closure-parent-sess');
 
     await fn(startInput({ session_id: '' }), 'tu-1', {
@@ -388,7 +623,12 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     const logger = makeLogger();
     const registry = makeRegistry(null);
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStartCallback(handler, '/workspace', '');
 
     const result = await fn(startInput({ session_id: '' }), 'tu-1', {
@@ -407,11 +647,16 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     );
   });
 
-  it('drops the registration and names the missing toolUseId when it is absent', async () => {
+  it('holds a start without toolUseId that no record names, for the Task result to bind (F-F)', async () => {
     const logger = makeLogger();
     const registry = makeRegistry(null);
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStartCallback(handler, '/workspace', 'closure-parent-sess');
 
     await fn(startInput(), undefined, {
@@ -419,9 +664,130 @@ describe('SubagentHookHandler — SubagentStart registration identity (TASK_2026
     });
 
     expect(registry.register).not.toHaveBeenCalled();
+    expect(registry.getToolCallIdsByAgentId).toHaveBeenCalledWith(
+      'agent-xyz',
+      'payload-parent-sess',
+    );
+    expect(registry.holdUnboundStart).toHaveBeenCalledWith({
+      agentId: 'agent-xyz',
+      agentType: 'backend-developer',
+      parentSessionId: 'payload-parent-sess',
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('held until the Task result names its agentId'),
+      expect.objectContaining({ agentId: 'agent-xyz' }),
+    );
+  });
+});
+
+/**
+ * TASK_2026_614 F-F — a SubagentStart without a `toolUseId` binds only on an
+ * exact `agentId` match in the same parent session; none or several stay
+ * unbound with a WARN.
+ */
+describe('SubagentHookHandler — SubagentStart without toolUseId binds by exact agentId (F-F)', () => {
+  function setup(
+    matches: string[],
+    record: Partial<SubagentRecord> | null,
+  ): {
+    logger: jest.Mocked<Logger>;
+    registry: jest.Mocked<SubagentRegistryService>;
+    fn: ReturnType<typeof getStartCallback>;
+  } {
+    const logger = makeLogger();
+    const registry = makeRegistry(record);
+    (registry.getToolCallIdsByAgentId as jest.Mock).mockReturnValue(matches);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      new SubagentStopCallbackRegistry(logger),
+      new SessionStatsOwnerService(),
+    );
+    return {
+      logger,
+      registry,
+      fn: getStartCallback(handler, '/workspace', 'closure-parent-sess'),
+    };
+  }
+
+  const signal = new AbortController().signal;
+
+  it('re-registers the single interrupted match as running under its own toolCallId', async () => {
+    const { logger, registry, fn } = setup(['tu-old'], {
+      toolCallId: 'tu-old',
+      status: 'interrupted',
+      teammateName: 'scout',
+      taskId: 'task-7',
+    });
+
+    const result = await fn(startInput(), undefined, { signal });
+
+    expect(result).toEqual({ continue: true });
+    expect(registry.get).toHaveBeenCalledWith('tu-old');
+    expect(registry.register).toHaveBeenCalledTimes(1);
+    expect(registry.register).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: 'tu-old',
+        agentId: 'agent-xyz',
+        agentType: 'backend-developer',
+        parentSessionId: 'payload-parent-sess',
+        teammateName: 'scout',
+        taskId: 'task-7',
+      }),
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('bound by exact agentId'),
+      expect.objectContaining({
+        toolCallId: 'tu-old',
+        priorStatus: 'interrupted',
+      }),
+    );
+  });
+
+  it('keeps a single live match and only counts the start as activity', async () => {
+    const { logger, registry, fn } = setup(['tu-live'], {
+      toolCallId: 'tu-live',
+      status: 'running',
+    });
+
+    await fn(startInput(), undefined, { signal });
+
+    expect(registry.register).not.toHaveBeenCalled();
+    expect(registry.update).toHaveBeenCalledWith('tu-live', {});
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('stays unbound and WARNS when several records name the agentId', async () => {
+    const { logger, registry, fn } = setup(['tu-a', 'tu-b'], {
+      status: 'interrupted',
+    });
+
+    await fn(startInput(), undefined, { signal });
+
+    expect(registry.get).not.toHaveBeenCalled();
+    expect(registry.register).not.toHaveBeenCalled();
+    expect(registry.update).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Subagent NOT registered'),
-      expect.objectContaining({ reason: expect.stringContaining('toolUseId') }),
+      expect.objectContaining({
+        reason: expect.stringContaining('several registry records'),
+        matchCount: 2,
+      }),
+    );
+  });
+
+  it('stays unbound and WARNS when the single match vanished before it was read', async () => {
+    const { logger, registry, fn } = setup(['tu-gone'], null);
+
+    await fn(startInput(), undefined, { signal });
+
+    expect(registry.register).not.toHaveBeenCalled();
+    expect(registry.update).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Subagent NOT registered'),
+      expect.objectContaining({ matchCount: 1 }),
     );
   });
 });
@@ -444,6 +810,143 @@ describe('SubagentHookHandler — SubagentStop parentSessionId rigour (TASK_2026
     } as unknown as HookInput;
   }
 
+  it('scopes an unbound shared agent stop to its payload parent session', async () => {
+    const logger = makeLogger();
+    const registry = makeRegistry(null);
+    const heldStarts = new Set([
+      'shared-agent:payload-parent-sess',
+      'shared-agent:parent-b',
+    ]);
+    registry.discardHeldUnboundStarts.mockImplementation(
+      (agentId, parentSessionId) => {
+        if (parentSessionId) {
+          heldStarts.delete(`${agentId}:${parentSessionId}`);
+        }
+      },
+    );
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      new SubagentStopCallbackRegistry(logger),
+      new SessionStatsOwnerService(),
+    );
+    const fn = getStopCallback(handler, '/workspace', 'parent-a');
+
+    await fn(stopInput({ agent_id: 'shared-agent' }), undefined, {
+      signal: new AbortController().signal,
+    });
+
+    // The state-store regression keeps parent-b's start; this pins the
+    // payload-first scope forwarded by the hook for two sessions sharing one
+    // agent id.
+    expect(registry.discardHeldUnboundStarts).toHaveBeenCalledWith(
+      'shared-agent',
+      'payload-parent-sess',
+    );
+    expect(heldStarts.has('shared-agent:payload-parent-sess')).toBe(false);
+    expect(heldStarts.has('shared-agent:parent-b')).toBe(true);
+  });
+
+  it.each([
+    ['a new-session closure', ''],
+    ['a one-shot query closure', undefined],
+  ])(
+    'drops a held start under the payload session after stop from %s',
+    async (_description, closureParentSessionId) => {
+      const logger = makeLogger();
+      const registry = makeRegistry(null);
+      const heldStarts = new Set<string>();
+      registry.holdUnboundStart.mockImplementation((start) => {
+        heldStarts.add(`${start.agentId}:${start.parentSessionId}`);
+      });
+      registry.discardHeldUnboundStarts.mockImplementation(
+        (agentId, parentSessionId) => {
+          if (parentSessionId) {
+            heldStarts.delete(`${agentId}:${parentSessionId}`);
+          }
+        },
+      );
+      const handler = new SubagentHookHandler(
+        logger,
+        registry,
+        new SubagentStopCallbackRegistry(logger),
+        new SessionStatsOwnerService(),
+      );
+      const start = getStartCallback(
+        handler,
+        '/workspace',
+        closureParentSessionId,
+      );
+      const stop = getStopCallback(
+        handler,
+        '/workspace',
+        closureParentSessionId,
+      );
+      const signal = { signal: new AbortController().signal };
+
+      await start(startInput({ agent_id: 'held-agent' }), undefined, signal);
+      expect(heldStarts.has('held-agent:payload-parent-sess')).toBe(true);
+
+      await stop(stopInput({ agent_id: 'held-agent' }), undefined, signal);
+
+      expect(registry.discardHeldUnboundStarts).toHaveBeenCalledWith(
+        'held-agent',
+        'payload-parent-sess',
+      );
+      expect(heldStarts.has('held-agent:payload-parent-sess')).toBe(false);
+      // A later Task result naming this agent has no held start to bind.
+      expect(heldStarts.has('held-agent:payload-parent-sess')).toBe(false);
+    },
+  );
+
+  it.each([
+    ['a new-session closure', ''],
+    ['a one-shot query closure', undefined],
+  ])(
+    'drops only the held start without a session when a stop from %s resolves no parent session',
+    async (_description, closureParentSessionId) => {
+      const logger = makeLogger();
+      const registry = makeRegistry(null);
+      // State-store semantics: `undefined` is the no-session key, never
+      // "every session"; a resolved id is that session's exact key.
+      const heldStarts = new Set(['shared-agent:parent-a', 'shared-agent:']);
+      registry.discardHeldUnboundStarts.mockImplementation(
+        (agentId, parentSessionId) => {
+          heldStarts.delete(
+            parentSessionId ? `${agentId}:${parentSessionId}` : `${agentId}:`,
+          );
+        },
+      );
+      const handler = new SubagentHookHandler(
+        logger,
+        registry,
+        new SubagentStopCallbackRegistry(logger),
+        new SessionStatsOwnerService(),
+      );
+      // Neither the payload nor the closure carries a session id.
+      const fn = getStopCallback(handler, '/workspace', closureParentSessionId);
+
+      await fn(
+        stopInput({ agent_id: 'shared-agent', session_id: '' }),
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      // The discard must still run — a held start left behind would bind
+      // later as a running zombie — but unresolved stays `undefined`, its
+      // own exact key: another session's held start survives until its own
+      // Task result binds it (PR #655).
+      expect(registry.discardHeldUnboundStarts).toHaveBeenCalledWith(
+        'shared-agent',
+        undefined,
+      );
+      expect(heldStarts.has('shared-agent:parent-a')).toBe(true);
+      // The start held without a session is gone: a later Task result naming
+      // this agent has no held start left to bind.
+      expect(heldStarts.has('shared-agent:')).toBe(false);
+    },
+  );
+
   it('falls back to the closure id when the payload session_id is empty', async () => {
     const logger = makeLogger();
     const registry = makeRegistry({ toolCallId: 'tu-1' });
@@ -452,7 +955,12 @@ describe('SubagentHookHandler — SubagentStop parentSessionId rigour (TASK_2026
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', 'closure-parent-sess');
 
     await fn(stopInput({ session_id: '' }), 'tu-1', {
@@ -463,7 +971,7 @@ describe('SubagentHookHandler — SubagentStop parentSessionId rigour (TASK_2026
     expect(captured[0].parentSessionId).toBe('closure-parent-sess');
   });
 
-  it('skips the fan-out rather than publishing an empty parentSessionId', async () => {
+  it('emits a null parentSessionId rather than publishing an empty one', async () => {
     const logger = makeLogger();
     const registry = makeRegistry({ toolCallId: 'tu-1' });
     const stopRegistry = new SubagentStopCallbackRegistry(logger);
@@ -471,7 +979,12 @@ describe('SubagentHookHandler — SubagentStop parentSessionId rigour (TASK_2026
     stopRegistry.register((payload) => {
       captured.push(payload);
     });
-    const handler = new SubagentHookHandler(logger, registry, stopRegistry);
+    const handler = new SubagentHookHandler(
+      logger,
+      registry,
+      stopRegistry,
+      new SessionStatsOwnerService(),
+    );
     const fn = getStopCallback(handler, '/workspace', '');
 
     const result = await fn(stopInput({ session_id: '' }), 'tu-1', {
@@ -479,158 +992,114 @@ describe('SubagentHookHandler — SubagentStop parentSessionId rigour (TASK_2026
     });
 
     expect(result).toEqual({ continue: true });
-    expect(captured).toHaveLength(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0].parentSessionId).toBeNull();
+    expect(captured[0].subagentSessionId).toBe(VALID_UUID);
     // The registry update is independent of the fan-out and must still run.
     expect(registry.update).toHaveBeenCalledWith(
       'tu-1',
       expect.objectContaining({ status: 'completed' }),
     );
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('no resolvable parentSessionId'),
-      expect.objectContaining({ subagentSessionId: VALID_UUID }),
-    );
   });
 });
 
 // ---------------------------------------------------------------------------
-// Watchdog hold per registered subagent (TASK_2026_363)
-// ---------------------------------------------------------------------------
-//
-// The SDK forwards subagent activity to the parent stream only as COMPLETE
-// messages, so a subagent composing one long message is silent on the parent
-// stream for its whole generation and the watchdog aborted the session 180 s
-// after the subagent's last transcript record. The hooks hold the watchdog
-// from SubagentStart to SubagentStop, keyed by agent_id, so a stop for an
-// unknown id never drops the session's idle hold.
 
-describe('SubagentHookHandler — watchdog hold per registered subagent (TASK_2026_363)', () => {
-  type HookFn = (
-    input: HookInput,
-    toolUseId: string | undefined,
-    options: { signal: AbortSignal },
-  ) => Promise<HookJSONOutput>;
+/**
+ * TASK_2026_533: the AGENTS chip counts unique subagent identities of the
+ * session. The hook is the live seam; the registry's `toolUseId` gate must
+ * not gate membership, and start + stop + aliases count once.
+ */
+describe('SubagentHookHandler — session agent identities (TASK_2026_533)', () => {
+  const PARENT = 'payload-parent-sess';
 
-  function makeHold(): { hold: jest.Mock; release: jest.Mock } {
-    return { hold: jest.fn(), release: jest.fn() };
-  }
-
-  /** Both callbacks from ONE createHooks call, so they share the held set. */
-  function makeHookPair(activityHold?: {
-    hold: jest.Mock;
-    release: jest.Mock;
-  }): {
-    start: HookFn;
-    stop: HookFn;
-  } {
+  function setup() {
     const logger = makeLogger();
+    const owner = new SessionStatsOwnerService();
+    owner.startNew(PARENT);
     const handler = new SubagentHookHandler(
       logger,
       makeRegistry(null),
       new SubagentStopCallbackRegistry(logger),
+      owner,
     );
-    const hooks = handler.createHooks(
-      '/workspace',
-      'parent-sess',
-      activityHold,
-    );
-    const start = hooks.SubagentStart?.[0]?.hooks?.[0];
-    const stop = hooks.SubagentStop?.[0]?.hooks?.[0];
-    expect(typeof start).toBe('function');
-    expect(typeof stop).toBe('function');
-    return { start: start as HookFn, stop: stop as HookFn };
-  }
-
-  function stopInput(over: Record<string, unknown> = {}): HookInput {
     return {
-      hook_event_name: 'SubagentStop',
-      session_id: 'parent-sess',
-      agent_id: 'agent-xyz',
-      agent_type: 'backend-developer',
-      stop_hook_active: false,
-      ...over,
-    } as unknown as HookInput;
+      owner,
+      start: getStartCallback(handler, '/workspace', PARENT),
+      stop: getStopCallback(handler, '/workspace', PARENT),
+    };
   }
 
-  const opts = { signal: new AbortController().signal };
+  const signal = { signal: new AbortController().signal };
 
-  it('SubagentStart holds the watchdog', async () => {
-    const hold = makeHold();
-    const { start } = makeHookPair(hold);
+  it('records the real agent id even when the start hook has no toolUseId', async () => {
+    const { owner, start } = setup();
 
-    await start(startInput(), 'tu-1', opts);
+    await start(startInput({ agent_id: 'a1' }), undefined, signal);
 
-    expect(hold.hold).toHaveBeenCalledTimes(1);
-    expect(hold.release).not.toHaveBeenCalled();
+    expect(owner.snapshot(PARENT)?.agentSessionCount).toBe(1);
   });
 
-  it('SubagentStop releases the hold taken by the matching SubagentStart', async () => {
-    const hold = makeHold();
-    const { start, stop } = makeHookPair(hold);
+  it('counts start, stop and alias of one agent once, and five agents as five', async () => {
+    const { owner, start, stop } = setup();
 
-    await start(startInput(), 'tu-1', opts);
-    await stop(stopInput(), 'tu-1', opts);
+    for (const id of ['a1', 'a2', 'a3', 'a4', 'a5']) {
+      await start(startInput({ agent_id: id }), `tu-${id}`, signal);
+    }
+    await stop(
+      {
+        hook_event_name: 'SubagentStop',
+        session_id: PARENT,
+        agent_id: 'agent-a1',
+        stop_hook_active: false,
+      } as unknown as HookInput,
+      'tu-a1',
+      signal,
+    );
+    await start(startInput({ agent_id: 'a5' }), 'tu-a5', signal);
 
-    expect(hold.hold).toHaveBeenCalledTimes(1);
-    expect(hold.release).toHaveBeenCalledTimes(1);
+    expect(owner.snapshot(PARENT)?.agentSessionCount).toBe(5);
   });
 
-  it('SubagentStop without a matching SubagentStart does NOT release (would drop the idle hold)', async () => {
-    const hold = makeHold();
-    const { stop } = makeHookPair(hold);
+  // CodeRabbit: the SDK runs hook callbacks from its read loop while `init`
+  // can still sit unconsumed in the message queue, so a subagent hook may
+  // arrive before the tab-keyed owner is rebound to the canonical id.
+  it('records under the provisional tab key before rebind, and the identity survives rebind', async () => {
+    const TAB = 'tab_new';
+    const logger = makeLogger();
+    const owner = new SessionStatsOwnerService();
+    const { generation } = owner.startNew(TAB);
+    const handler = new SubagentHookHandler(
+      logger,
+      makeRegistry(null),
+      new SubagentStopCallbackRegistry(logger),
+      owner,
+    );
+    const start = getStartCallback(handler, '/workspace', TAB);
 
-    await stop(stopInput({ agent_id: 'agent-never-started' }), 'tu-9', opts);
+    await start(startInput({ agent_id: 'a1' }), 'tu-a1', signal);
+    owner.rebind(TAB, PARENT, generation);
 
-    expect(hold.release).not.toHaveBeenCalled();
-    expect(hold.hold).not.toHaveBeenCalled();
+    expect(owner.snapshot(PARENT)?.agentSessionCount).toBe(1);
   });
 
-  it('a second SubagentStop for the same agent_id releases only once', async () => {
-    const hold = makeHold();
-    const { start, stop } = makeHookPair(hold);
+  it('never records under the tab key while the canonical owner exists', async () => {
+    const TAB = 'tab_other';
+    const logger = makeLogger();
+    const owner = new SessionStatsOwnerService();
+    owner.startNew(PARENT);
+    owner.startNew(TAB);
+    const handler = new SubagentHookHandler(
+      logger,
+      makeRegistry(null),
+      new SubagentStopCallbackRegistry(logger),
+      owner,
+    );
+    const start = getStartCallback(handler, '/workspace', TAB);
 
-    await start(startInput(), 'tu-1', opts);
-    await stop(stopInput(), 'tu-1', opts);
-    await stop(stopInput(), 'tu-1', opts);
+    await start(startInput({ agent_id: 'a1' }), 'tu-a1', signal);
 
-    expect(hold.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('a duplicate SubagentStart for the same agent_id holds once', async () => {
-    const hold = makeHold();
-    const { start } = makeHookPair(hold);
-
-    await start(startInput(), 'tu-1', opts);
-    await start(startInput(), 'tu-1', opts);
-
-    expect(hold.hold).toHaveBeenCalledTimes(1);
-  });
-
-  it('holds even when the registry registration is dropped (no toolUseId)', async () => {
-    const hold = makeHold();
-    const { start } = makeHookPair(hold);
-
-    await start(startInput(), undefined, opts);
-
-    expect(hold.hold).toHaveBeenCalledTimes(1);
-  });
-
-  it('an empty agent_id takes no hold', async () => {
-    const hold = makeHold();
-    const { start } = makeHookPair(hold);
-
-    await start(startInput({ agent_id: '' }), 'tu-1', opts);
-
-    expect(hold.hold).not.toHaveBeenCalled();
-  });
-
-  it('no activityHold passed → hooks still run, return continue:true and do not throw', async () => {
-    const { start, stop } = makeHookPair(undefined);
-
-    await expect(start(startInput(), 'tu-1', opts)).resolves.toEqual({
-      continue: true,
-    });
-    await expect(stop(stopInput(), 'tu-1', opts)).resolves.toEqual({
-      continue: true,
-    });
+    expect(owner.snapshot(PARENT)?.agentSessionCount).toBe(1);
+    expect(owner.snapshot(TAB)?.agentSessionCount).toBe(0);
   });
 });

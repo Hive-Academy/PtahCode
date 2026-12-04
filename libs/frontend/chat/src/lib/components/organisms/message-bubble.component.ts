@@ -1,17 +1,18 @@
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 import {
   Component,
   input,
   output,
   computed,
   signal,
-  effect,
   ChangeDetectionStrategy,
   inject,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
+import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
 import {
   LucideAngularModule,
-  User,
+  Activity,
   FileText,
   Image,
   Folder,
@@ -20,52 +21,108 @@ import {
   ChevronRight,
   GitBranch,
   Undo2,
+  Users,
 } from 'lucide-angular';
-import { ExecutionNodeComponent } from './execution/execution-node.component';
+import {
+  ExecutionNodeComponent,
+  samePtahUiContext,
+  type PtahUiNodeContext,
+} from './execution/execution-node.component';
+import { MermaidMessageTextComponent } from '@ptah-extension/chat-ui/mermaid';
+import { hasMermaidFenceLine } from './execution/mermaid-fence-line';
 import {
   TypingCursorComponent,
-  StreamingQuotesComponent,
   CopyButtonComponent,
-  TokenBadgeComponent,
-  CostBadgeComponent,
-  DurationBadgeComponent,
+  AgentAvatarComponent,
+  ReportResponseButtonComponent,
+  formatAgentDuration,
 } from '@ptah-extension/chat-ui';
+import { formatUsdCost } from '@ptah-extension/shared';
 import type {
   ExecutionChatMessage,
   PermissionRequest,
   PermissionResponse,
+  TurnSourceSnapshot,
 } from '@ptah-extension/shared';
 import { VSCodeService } from '@ptah-extension/core';
 import { ChatStore } from '../../services/chat.store';
 import {
-  extractMessageSummary,
-  type MessageSummary,
-} from '../../utils/message-summary.utils';
+  splitTurnMessage,
+  type TurnMessageSplit,
+} from '../../utils/turn-answer-split.utils';
+import {
+  summarizeTurnMetrics,
+  turnElapsedLabel,
+  type TurnContext,
+  type TurnElapsedLabel,
+} from '../../utils/turn-facts.utils';
+import { toUserMessageMarkdown } from '../../utils/user-message-markdown.utils';
+import { TurnDisclosureRowComponent } from '../molecules/turn/turn-disclosure-row.component';
+import { TurnActivityPanelComponent } from '../molecules/turn/turn-activity-panel.component';
+
+import { PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
+/** The disclosure toggle of a turn, emitted for the transcript's per-turn flag. */
+export interface TurnLogToggle {
+  readonly turnId: string;
+  readonly open: boolean;
+}
 
 /**
- * MessageBubbleComponent - Chat message with DaisyUI styling
+ * True when the turn's activity panel would show at least one item, under
+ * the panel's own rules (`TurnActivityPanelComponent`): the settled turn
+ * duration, or any message's duration, tokens, priced cost, tool calls or
+ * changed files. The `Show activity` button is hidden otherwise (§3.11).
+ */
+function turnHasActivityData(turn: TurnContext): boolean {
+  const { startTs, settledEndTs } = turn;
+  if (
+    startTs !== null &&
+    settledEndTs !== null &&
+    formatAgentDuration(settledEndTs - startTs) !== null
+  ) {
+    return true;
+  }
+  return turn.messages.some(
+    (m) =>
+      m.duration !== undefined ||
+      m.tokens !== undefined ||
+      formatUsdCost(m.cost) !== null ||
+      m.toolCount > 0 ||
+      m.filesChanged > 0,
+  );
+}
+
+/**
+ * MessageBubbleComponent - one transcript message.
  *
- * Complexity Level: 2 (Organism with composition)
- * Patterns: DaisyUI chat component, Role-based rendering
+ * Assistant messages render the clean turn (design-spec §3): disclosure row,
+ * collapsible work log, answer, action row (copy, report, `Show
+ * activity`) and activity panel. Turn-level rows sit on the turn's
+ * first (disclosure) or last (actions, panel) assistant message; the
+ * transcript supplies the turn facts, the per-turn log flag and the live
+ * clock. Every log and
+ * answer row renders through the unchanged `ptah-execution-node`.
  *
- * Renders user messages as right-aligned bubbles (chat-end) with rawContent.
- * Renders assistant messages as left-aligned bubbles (chat-start) with ExecutionNode tree.
- *
- * Uses DaisyUI chat classes for consistent message styling.
+ * User messages keep today's right-aligned bubble inside
+ * `<article aria-label="You">`.
  */
 @Component({
   selector: 'ptah-message-bubble',
   standalone: true,
   imports: [
+    PtahBadgeDirective,
+    SurfaceMarkdownPipe,
     MarkdownModule,
     ExecutionNodeComponent,
+    MermaidMessageTextComponent,
     TypingCursorComponent,
-    StreamingQuotesComponent,
     CopyButtonComponent,
-    TokenBadgeComponent,
-    CostBadgeComponent,
-    DurationBadgeComponent,
+    AgentAvatarComponent,
+    ReportResponseButtonComponent,
+    TurnDisclosureRowComponent,
+    TurnActivityPanelComponent,
     LucideAngularModule,
+    PtahIconButtonDirective,
   ],
   templateUrl: './message-bubble.component.html',
   // Two sheets, ONE stylesheet split in two — the combined rules exceeded the
@@ -86,6 +143,8 @@ import {
   },
 })
 export class MessageBubbleComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   /**
    * VS Code service for webview utilities
    */
@@ -93,6 +152,25 @@ export class MessageBubbleComponent {
   private readonly chatStore = inject(ChatStore);
 
   readonly message = input.required<ExecutionChatMessage>();
+  protected readonly interruptedLabel = computed(() => {
+    switch (this.message().stopCause) {
+      case 'user-stop': return 'Stopped by you';
+      case 'parent-steer': return 'Stopped by parent session';
+      case 'runtime-cap': return 'Runtime cap reached';
+      case 'host-stop': return 'Stopped by host';
+      case 'send-now': return 'Interrupted to send your queued message';
+      default: return this.message().isInterrupted ? 'Response interrupted' : null;
+    }
+  });
+  /** Lane hosts route permissions to their owning session. Main chat keeps its store path. */
+  readonly permissionLookup = input<
+    ((id: string) => PermissionRequest | null) | undefined
+  >();
+  readonly permissionResponded = output<PermissionResponse>();
+  /** Branch/rewind require main-session message IDs, which lane events do not have. */
+  readonly userActions = input(true);
+  /** Main transcript opts into compact agent tiles; other hosts stay inline. */
+  readonly agentTileMode = input<boolean>(false);
 
   /** Indicates if this message is currently streaming */
   readonly isStreaming = input<boolean>(false);
@@ -104,11 +182,39 @@ export class MessageBubbleComponent {
    */
   readonly isFinalizing = input<boolean>(false);
 
-  /** Position of this message in the messages array */
-  readonly messageIndex = input<number>(0);
+  /** Raw-message fallback has no execution node, but follows the same final-only rule. */
+  protected readonly mermaidFallbackText = computed(() => {
+    const text = this.message().rawContent || '';
+    return !this.isStreaming() &&
+      !this.isFinalizing() &&
+      hasMermaidFenceLine(text)
+      ? text
+      : null;
+  });
 
-  /** Total number of messages in the current conversation */
-  readonly totalMessages = input<number>(0);
+  /**
+   * This assistant message's place in its turn (from the transcript's
+   * `buildTurnContexts`). `null` for a user message and for a host that
+   * renders a message on its own: it then shows as a single-message turn
+   * without a disclosure row or `Show activity`.
+   */
+  readonly turn = input<TurnContext | null>(null);
+
+  /** The tab's density preference (design-spec §3.8). */
+  readonly viewMode = input<'full' | 'compact'>('full');
+
+  /**
+   * The user's open choice for this turn's work log; `null` until the user
+   * toggles it, which leaves the auto rule (open only while streaming, in
+   * `full` mode; §3.1, §3.8).
+   */
+  readonly logOpen = input<boolean | null>(null);
+
+  /** The turn is streaming or an agent it owns is still running. */
+  readonly turnLive = input<boolean>(false);
+
+  /** The transcript's one live clock (Unix ms); a constant for settled turns. */
+  readonly now = input<number>(0);
 
   /**
    * Whether the parent tab's session is currently active in the SDK
@@ -119,7 +225,23 @@ export class MessageBubbleComponent {
    * unrelated views) keep current behaviour.
    */
   readonly isSessionActive = input<boolean>(true);
-  readonly UserIcon = User;
+
+  /**
+   * Transcript order of this message for the tab's `ptah-ui` live window
+   * (higher is newer). Supplied by the transcript; the default only ranks
+   * blocks by registration order.
+   */
+  readonly ptahUiOrderKey = input<number>(0);
+
+  /**
+   * The turn's host data (TASK_2026_610 PR C): the transcript's per-turn
+   * `TurnSourceSnapshot`, threaded into the `ptah-ui` context so the block's
+   * `$diff`/`$tests`/`$usage` bindings resolve. `null` — the default, and
+   * always in VS Code, where the transcript computes no map — resolves every
+   * binding to `unavailable`.
+   */
+  readonly ptahUiSnapshot = input<TurnSourceSnapshot | null>(null);
+  readonly ActivityIcon = Activity;
   readonly FileTextIcon = FileText;
   readonly ImageIcon = Image;
   readonly FolderIcon = Folder;
@@ -128,6 +250,7 @@ export class MessageBubbleComponent {
   readonly ChevronRightIcon = ChevronRight;
   readonly GitBranchIcon = GitBranch;
   readonly Undo2Icon = Undo2;
+  readonly UsersIcon = Users;
 
   /**
    * Emits the user message UUID when the user clicks "Branch from here".
@@ -140,29 +263,118 @@ export class MessageBubbleComponent {
    * Wired in chat-view to dry-run + confirm + commit a file rewind.
    */
   readonly rewindRequested = output<string>();
-  readonly ptahIconUri = this.vscode.getPtahIconUri();
-  readonly ptahUserIconUri = this.vscode.getPtahUserIconUri();
 
-  /** Summary metadata extracted from the ExecutionNode tree */
-  readonly messageSummary = computed((): MessageSummary | null => {
-    const msg = this.message();
-    if (msg.role !== 'assistant') return null;
-    return extractMessageSummary(msg.streamingState, msg.cost, msg.duration);
+  /** The user opened or closed this turn's work log (disclosure row). */
+  readonly logToggled = output<TurnLogToggle>();
+
+  /** Local, per bubble: the activity panel is closed by default (§3.11). */
+  protected readonly activityOpen = signal(false);
+
+  /** Without a turn the message stands alone, so it is its turn's last. */
+  protected readonly isLastOfTurn = computed(
+    () => this.turn()?.isLastAssistant ?? true,
+  );
+
+  /**
+   * Work log and answer of this message's tree (`splitTurnMessage`); `null`
+   * without a tree (raw, system or error text), which renders as the answer.
+   */
+  protected readonly split = computed((): TurnMessageSplit | null => {
+    const root = this.message().streamingState;
+    if (!root) return null;
+    return splitTurnMessage(root, {
+      isLastAssistant: this.isLastOfTurn(),
+      streaming: this.isStreaming(),
+    });
   });
 
-  /** Whether this message should auto-collapse on load */
-  readonly shouldAutoCollapse = computed((): boolean => {
-    const msg = this.message();
-    if (msg.role !== 'assistant') return false;
-    if (this.isStreaming()) return false;
-    if (!msg.streamingState) return false;
-    const index = this.messageIndex();
-    const total = this.totalMessages();
-    return index < total - 4;
+  /**
+   * Id of the root's last child. A text child with a later sibling is
+   * complete (`textClosed`), the rule of the root `'message'` case of
+   * `ptah-execution-node`, which the log and answer rows replicate.
+   */
+  protected readonly lastChildId = computed((): string | null => {
+    const children = this.message().streamingState?.children ?? [];
+    return children.length > 0 ? children[children.length - 1].id : null;
   });
 
-  /** Local collapse state, initialized from shouldAutoCollapse */
-  readonly isCollapsed = signal(false);
+  protected readonly hasLog = computed(
+    () => (this.split()?.log.length ?? 0) > 0,
+  );
+
+  /** `aria-controls` target of the disclosure row: the first message's log. */
+  protected readonly logDomId = computed((): string | null => {
+    const turn = this.turn();
+    if (!turn) return null;
+    return turn.isFirstAssistant
+      ? `turn-log-${turn.turnId}`
+      : `turn-log-${turn.turnId}-${turn.index}`;
+  });
+
+  /** `aria-controls` target of `Show activity`. */
+  protected readonly panelId = computed(
+    () => `turn-activity-${this.turn()?.turnId ?? this.message().id}`,
+  );
+
+  /** The user's per-turn choice, else open only while streaming in `full`. */
+  protected readonly logExpanded = computed(
+    () => this.logOpen() ?? (this.isStreaming() && this.viewMode() === 'full'),
+  );
+
+  /** Disclosure row: first message of a turn with any non-text row. */
+  protected readonly disclosureLabel = computed((): TurnElapsedLabel | null => {
+    const turn = this.turn();
+    if (!turn || !turn.isFirstAssistant || !turn.hasActivity) return null;
+    return turnElapsedLabel(turn, this.turnLive(), this.now());
+  });
+
+  /** Count meta of the disclosure row, summed over the turn (B-4). */
+  protected readonly turnCounts = computed(() => {
+    const turn = this.turn();
+    if (!turn) return { tools: 0, files: 0 };
+    const totals = summarizeTurnMetrics(turn);
+    return { tools: totals.toolCount.value, files: totals.filesChanged.value };
+  });
+
+  /** Compact mode, live turn: the newest log row as a one-line peek (§3.8). */
+  protected readonly disclosurePeek = computed((): string | null =>
+    this.viewMode() === 'compact' && this.turnLive()
+      ? (this.split()?.peek ?? null)
+      : null,
+  );
+
+  /** Action row: last message of a settled turn (§3.6). */
+  protected readonly showActions = computed(
+    () => this.isLastOfTurn() && !this.turnLive() && !this.isStreaming() &&
+      !(this.message().isInterrupted && !this.message().streamingState && !this.message().rawContent),
+  );
+
+  /** `Show activity` is hidden when every panel item is unknown (§3.11). */
+  protected readonly canShowActivity = computed(() => {
+    const turn = this.turn();
+    return turn !== null && turnHasActivityData(turn);
+  });
+
+  /**
+   * `ptah-ui` fence rendering context for the execution tree: built only for
+   * an assistant message on Electron (the same `isElectron` source of truth
+   * as `electronOnlySurface`). `null` in VS Code and for every other role, so
+   * the tree renders fences as ordinary code blocks. Carries the turn's
+   * source snapshot (PR C) for the block's `$diff`/`$tests`/`$usage` sources.
+   */
+  protected readonly ptahUiContext = computed(
+    (): PtahUiNodeContext | null => {
+      if (!this.vscode.isElectron) return null;
+      const msg = this.message();
+      if (msg.role !== 'assistant') return null;
+      return {
+        messageId: msg.id,
+        orderKey: this.ptahUiOrderKey(),
+        snapshot: this.ptahUiSnapshot(),
+      };
+    },
+    { equal: samePtahUiContext },
+  );
 
   /**
    * True for the user message the Claude SDK injects after `/compact`:
@@ -183,54 +395,38 @@ export class MessageBubbleComponent {
   readonly isContinuationCollapsed = signal(true);
 
   /**
-   * Whether the user has manually toggled collapse state.
-   * Deliberately NOT a signal — the auto-collapse effect reads shouldAutoCollapse()
-   * but must NOT re-trigger when userToggled changes. Using a plain boolean
-   * ensures Angular's effect tracking ignores this field.
-   */
-  private userToggled = false;
-
-  /** Tracks message identity to reset userToggled on component reuse */
-  private previousMessageId: string | null = null;
-
-  /** Whether collapsed footer has any data to show */
-  readonly hasCollapsedFooterData = computed(() => {
-    const summary = this.messageSummary();
-    if (!summary) return false;
-    return (
-      (summary.cost !== undefined && summary.cost > 0) ||
-      summary.duration !== undefined
-    );
-  });
-
-  constructor() {
-    effect(() => {
-      const id = this.message().id;
-      if (this.previousMessageId !== null && id !== this.previousMessageId) {
-        this.userToggled = false;
-      }
-      this.previousMessageId = id;
-    });
-    effect(() => {
-      const shouldCollapse = this.shouldAutoCollapse();
-      if (!this.userToggled) {
-        this.isCollapsed.set(shouldCollapse);
-      }
-    });
-  }
-
-  /**
    * User message display content with <system-reminder> tags stripped.
    * The backend wraps attachment instructions in <system-reminder> XML
    * so the frontend can hide them from the user bubble while keeping
    * them visible to the LLM. Matches the stripping pattern used in
-   * CodeOutputComponent and ToolInputDisplayComponent.
+   * CodeOutputComponent and ToolInputDisplayComponent. The rest is typed
+   * text, so `toUserMessageMarkdown` keeps its tags, backslashes and line
+   * breaks literal before it reaches the markdown renderer.
    */
   readonly userDisplayContent = computed(() => {
     const raw = this.message().rawContent || '';
-    return raw
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-      .trim();
+    return toUserMessageMarkdown(
+      raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim(),
+    );
+  });
+
+  /**
+   * The sender label for a turn injected by another session, or `null` when
+   * this is an ordinary turn the person watching typed.
+   *
+   * `null` is returned ONLY when the field is absent. An empty or
+   * whitespace-only label still renders the peer bubble, under the neutral
+   * wording — an unnamed sender must never suppress the message or disguise it
+   * as the user's own words. The neutral text matches the backend's
+   * `NEUTRAL_PEER_LABEL` (`agent-sdk/src/lib/sdk-message-transformer.ts`),
+   * restated here because a frontend lib may not import a backend one and the
+   * constant does not live in `libs/shared`.
+   */
+  readonly inboundPeerLabel = computed((): string | null => {
+    const peer = this.message().inboundPeer;
+    if (!peer) return null;
+    const trimmed = peer.label.trim();
+    return trimmed.length > 0 ? trimmed : 'peer session';
   });
 
   /** Pre-computed image count label to avoid triple signal reads in template */
@@ -247,7 +443,10 @@ export class MessageBubbleComponent {
   protected getPermissionForTool = (
     toolCallId: string,
   ): PermissionRequest | null => {
-    return this.chatStore.getPermissionForTool(toolCallId);
+    const lookup = this.permissionLookup();
+    return lookup
+      ? lookup(toolCallId)
+      : this.chatStore.getPermissionForTool(toolCallId);
   };
 
   /**
@@ -255,7 +454,8 @@ export class MessageBubbleComponent {
    * Delegates to ChatStore for state management
    */
   protected onPermissionResponse(response: PermissionResponse): void {
-    this.chatStore.handlePermissionResponse(response);
+    if (this.permissionLookup()) this.permissionResponded.emit(response);
+    else this.chatStore.handlePermissionResponse(response);
   }
 
   /** Click handler for the "Branch from here" action on user bubbles. */
@@ -269,10 +469,15 @@ export class MessageBubbleComponent {
     this.rewindRequested.emit(this.message().id);
   }
 
-  /** Toggle the collapsed state of this message bubble */
-  protected toggleCollapse(): void {
-    this.userToggled = true;
-    this.isCollapsed.update((v) => !v);
+  /** Disclosure row: report the requested open state for this turn. */
+  protected onLogToggled(open: boolean): void {
+    const turn = this.turn();
+    if (turn) this.logToggled.emit({ turnId: turn.turnId, open });
+  }
+
+  /** `Show activity`: toggle the panel; focus stays on the button (§3.6). */
+  protected toggleActivity(): void {
+    this.activityOpen.update((open) => !open);
   }
 
   /** Toggle the collapsed state of the compaction-continuation user bubble. */

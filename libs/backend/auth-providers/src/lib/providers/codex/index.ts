@@ -3,7 +3,11 @@
  *
  */
 export { CodexAuthService } from './codex-auth.service';
-export { CodexTranslationProxy } from './codex-translation-proxy';
+export { CodexHomeResolver } from './codex-home-resolver';
+export { CodexAccountUsageService } from './codex-account-usage.service';
+export { CodexLoginService } from './codex-login.service';
+export { CodexReadinessReader } from './codex-readiness.reader';
+export { isCodexHomeExplicitlyEmpty } from './codex-home-auth.service';
 export {
   CODEX_PROVIDER_ENTRY,
   CODEX_DEFAULT_TIERS,
@@ -12,4 +16,11 @@ export {
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   CODEX_OAUTH_SENTINEL,
 } from './codex-provider.types';
-export type { ICodexAuthService, CodexAuthFile } from './codex-provider.types';
+export type {
+  ICodexAuthService,
+  ICodexLoginService,
+  ICodexReadinessReader,
+  ICodexAccountUsageService,
+  CodexAccountUsageResult,
+  CodexAccountUsageStatus,
+} from './codex-provider.types';

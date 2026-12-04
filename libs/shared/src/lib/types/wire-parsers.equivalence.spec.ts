@@ -64,7 +64,7 @@ const UUID_BAD_VARIANT = '3f2504e0-4f89-41d3-ca0c-0305e82c3301';
  * numeric edges that separate `z.number()` from `typeof === 'number'`
  * (`NaN`, `±Infinity`) and `.int()` from `Number.isInteger` (`2 ** 53`), plus
  * the UUID variants that separate Zod's version-agnostic `.uuid()` from the
- * v4-only `UUID_REGEX`.
+ * v4/v7-only `UUID_REGEX`.
  */
 const HOSTILE_VALUES: readonly unknown[] = [
   undefined,
@@ -348,6 +348,7 @@ const ASK_USER_QUESTION = {
   sessionId: UUID_V4,
   tabId: UUID_V4,
   surfaceMode: true,
+  agentId: 'lane-agent-1',
 };
 
 // ---------------------------------------------------------------------------
@@ -431,6 +432,9 @@ describe('wire parser ≡ Zod schema equivalence', () => {
         { ...TURN_FAILED, error: 'max_output_tokens' },
         { ...TURN_FAILED, terminalReason: 'hook_stopped' },
         { ...TURN_FAILED, errorDetails: 'boom' },
+        ...(['user-stop', 'parent-steer', 'runtime-cap', 'host-stop', 'internal-abort', 'send-now'] as const)
+          .map((stopCause) => ({ ...TURN_FAILED, stopCause })),
+        { ...TURN_FAILED, stopCause: 'invalid' },
       ],
     );
   });
@@ -463,7 +467,7 @@ describe('wire parser ≡ Zod schema equivalence', () => {
       PERMISSION_REQUEST,
       [],
       [
-        // `id` takes any UUID version; `sessionId`/`tabId` take v4 only.
+        // `id` takes any UUID version; `sessionId`/`tabId` take v4 or v7 only.
         // These four inputs are the ones that catch a parser that uses the
         // same check for both.
         { ...PERMISSION_REQUEST, id: UUID_V1 },
@@ -502,8 +506,24 @@ describe('wire parser ≡ Zod schema equivalence', () => {
         { ...ASK_USER_QUESTION, toolUseId: undefined },
         { ...ASK_USER_QUESTION, id: UUID_V1 },
         { ...ASK_USER_QUESTION, sessionId: UUID_V1 },
+        // optional lane id: absent, undefined, empty and wrong type
+        { ...ASK_USER_QUESTION, agentId: undefined },
+        { ...ASK_USER_QUESTION, agentId: '' },
+        { ...ASK_USER_QUESTION, agentId: 7 },
       ],
     );
+  });
+
+  it('keeps a lane agentId and adds none to a main chat question', () => {
+    const lane = parseAskUserQuestionRequest(ASK_USER_QUESTION);
+    expect(lane?.agentId).toBe('lane-agent-1');
+
+    const mainChat: Record<string, unknown> = { ...ASK_USER_QUESTION };
+    delete mainChat['agentId'];
+    const main = parseAskUserQuestionRequest(mainChat);
+    expect(main).not.toBeNull();
+    expect(main && 'agentId' in main).toBe(false);
+    expect(AskUserQuestionRequestSchema.safeParse(mainChat).data).toEqual(main);
   });
 
   it('questions array is copied, not aliased, and is not frozen', () => {

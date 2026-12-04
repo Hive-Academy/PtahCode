@@ -1,18 +1,22 @@
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import type { ExecutorCompletionResultV1 } from '@ptah-extension/shared';
 import {
   CallbackRegistryBase,
   type CallbackRegistryCallback,
 } from './callback-registry.base';
 
 export interface SubagentStopPayload {
-  readonly subagentSessionId: string;
-  readonly parentSessionId: string;
-  readonly workspaceRoot: string;
+  /** Derived from the transcript file name; null when no transcript path. */
+  readonly subagentSessionId: string | null;
+  /** Null when neither the hook payload nor the closure carries one. */
+  readonly parentSessionId: string | null;
+  readonly workspaceRoot: string | null;
   readonly agentId: string;
-  readonly agentType: string;
-  readonly transcriptPath: string;
+  readonly agentType: string | null;
+  readonly transcriptPath: string | null;
   readonly timestamp: number;
+  readonly completion?: ExecutorCompletionResultV1;
 }
 
 export type SubagentStopCallback =

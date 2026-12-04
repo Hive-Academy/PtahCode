@@ -11,6 +11,22 @@
  */
 export { bootThothRuntime } from './lib/boot-thoth-runtime';
 export { startThothCron } from './lib/start-thoth-cron';
+export {
+  RETIRED_SKILL_PIPELINE_JOB_IDS,
+  disableRetiredSkillPipelineJobs,
+} from './lib/retired-skill-jobs';
+// The ONE memory retention job spec and its per-run handler, shared with
+// `cli-engine`.
+export {
+  MEMORY_RETENTION_JOB,
+  createMemoryRetentionHandler,
+  type MemoryRetentionJobSpec,
+} from './lib/memory-retention-job';
+export {
+  createActivityEmitter,
+  withActivityEmit,
+  type ActivityEmitter,
+} from './lib/activity-emitter';
 
 export {
   DEFAULT_THOTH_LOG_PREFIX,
@@ -26,3 +42,9 @@ export {
   serializeEmbedderSnapshotForBridge,
   serializeVecDiagnosticForBridge,
 } from './lib/diagnostics';
+export {
+  WorkspaceIndexLifecycleService,
+  workspaceSymbolIndexFrom,
+  type WorkspaceSymbolIndex,
+  type WorkspaceIndexLifecycleOptions,
+} from './lib/workspace-index-lifecycle';

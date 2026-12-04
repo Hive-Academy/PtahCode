@@ -12,11 +12,19 @@
  * 4. Returns root-level children (skips message wrapper since agent card provides its own chrome)
  *
  * PERFORMANCE: Memoized by events.length -- only rebuilds when new events arrive.
+ * A per-agent entry is released when AgentMonitorStore drops that agent.
  *
  * @see ExecutionTreeBuilderService for the full chat-context version
  */
 
-import { Injectable } from '@angular/core';
+import { Injectable, computed, effect, inject } from '@angular/core';
+import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
+import {
+  parseStreamingToolInputCached,
+  parseToolInputCached,
+  streamingToolInputHead,
+} from '@ptah-extension/chat-types';
+import { fenceCodeBlock } from '@ptah-extension/chat-ui';
 import type {
   ExecutionNode,
   FlatStreamEventUnion,
@@ -34,14 +42,45 @@ import {
   isAgentDispatchTool,
 } from '@ptah-extension/shared';
 
+function sameMembers(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+/**
+ * Id prefix of the node a `user` echo segment becomes. The lane transcript
+ * turns such a node into a user bubble (`laneTranscriptMessages`).
+ */
+export const LANE_USER_ECHO_NODE_PREFIX = 'seg-user-';
+
+/**
+ * Id prefix of the node a host notice segment (`info` with `hostNotice: true`,
+ * e.g. "Grok ran /context and returned no output.") becomes. The lane
+ * transcript shows it as a neutral status row at its `sentAt`.
+ */
+export const LANE_HOST_NOTICE_NODE_PREFIX = 'seg-notice-';
+
 /** Maximum recursion depth for nested agent tree building */
 const MAX_DEPTH = 10;
 
+/** Header label for a result segment that arrived with no matching tool call. */
+const ORPHAN_TOOL_LABELS: Record<
+  'tool-result' | 'tool-result-error' | 'command' | 'file-change',
+  string
+> = {
+  'tool-result': 'Tool result',
+  'tool-result-error': 'Tool result',
+  command: 'Command',
+  'file-change': 'File change',
+};
+
 /**
  * Memoization cache entry for the segment tree builder.
- * Keyed by segment count -- invalidates when new segments arrive.
+ * Store updates replace the segment array, including coalesced text updates.
  */
 interface TreeCache {
+  segments: readonly CliOutputSegment[];
   count: number;
   tree: ExecutionNode[];
 }
@@ -50,17 +89,51 @@ interface TreeCache {
  * Per-agent accumulators folded from the event stream. Persisted across
  * buildTree() calls so each delta only indexes the newly-arrived events
  * instead of re-scanning the whole array — turning the per-delta cost from
- * O(total events) into O(new events). The assembly step is unchanged, so the
- * output is identical to a from-scratch build of the same events.
+ * O(total events) into O(new events).
+ *
+ * The `*ByMessage` / `*ByTool` indexes are kept next to the accumulators so
+ * the assembly reads each message's blocks directly instead of scanning every
+ * accumulator per message: one assembly is O(total blocks), not
+ * O(messages x blocks). The output is identical to a from-scratch build of
+ * the same events.
  */
 interface TreeAccumulators {
+  /** Key `${messageId}-block-${blockIndex}` -> accumulated text. */
   textAccumulators: Map<string, string>;
+  /** Key `${messageId}-thinking-${blockIndex}` -> accumulated thinking. */
   thinkingAccumulators: Map<string, string>;
   toolInputAccumulators: Map<string, string>;
   toolResults: Map<string, ToolResultEvent>;
   messageStarts: MessageStartEvent[];
   toolStarts: ToolStartEvent[];
   agentStarts: AgentStartEvent[];
+  /** Text block indexes per messageId, in first-seen order. */
+  textBlocksByMessage: Map<string, number[]>;
+  /** Thinking block indexes per messageId, in first-seen order. */
+  thinkingBlocksByMessage: Map<string, number[]>;
+  /** Tool starts per messageId, in arrival order. */
+  toolStartsByMessage: Map<string, ToolStartEvent[]>;
+  /** Assistant message starts per parentToolUseId, in arrival order. */
+  assistantMessagesByTool: Map<string, MessageStartEvent[]>;
+  /**
+   * Tool input resolved for a finished tool, per toolCallId. Reused while the
+   * accumulated raw input string is unchanged, so each finished tool's input
+   * is parsed once instead of on every assembly.
+   */
+  toolInputCache: Map<
+    string,
+    {
+      raw: string;
+      hasResult: boolean;
+      value: Record<string, unknown> | undefined;
+    }
+  >;
+}
+
+function pushGrouped<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const group = map.get(key);
+  if (group) group.push(value);
+  else map.set(key, [value]);
 }
 
 interface AgentBuildState extends TreeAccumulators {
@@ -78,6 +151,34 @@ export class AgentMonitorTreeBuilderService {
    */
   private readonly eventStateMap = new Map<string, AgentBuildState>();
   private readonly segmentCacheMap = new Map<string, TreeCache>();
+
+  private readonly agentStore = inject(AgentMonitorStore);
+
+  /**
+   * Ids of the agents the store currently holds. Equal by membership, so
+   * output deltas (which replace the agent list on every chunk) don't wake the
+   * release effect — only spawn, eviction and session teardown do.
+   */
+  private readonly storeAgentIds = computed(
+    () => new Set(this.agentStore.agentsById().keys()),
+    { equal: sameMembers },
+  );
+
+  constructor() {
+    // Release an agent's accumulated text/thinking/tool state once the store
+    // drops it (completed-agent eviction, tab close, clear). Only ids that left
+    // the store are released: ids never seen there, and agents still held —
+    // running or finished — keep their cache, so hiding a tile never costs a
+    // rebuild.
+    let previous: ReadonlySet<string> = new Set();
+    effect(() => {
+      const current = this.storeAgentIds();
+      for (const id of previous) {
+        if (!current.has(id)) this.clearAgentCache(id);
+      }
+      previous = current;
+    });
+  }
 
   /**
    * Build ExecutionNode tree from flat streaming events.
@@ -136,39 +237,64 @@ export class AgentMonitorTreeBuilderService {
     segments: readonly CliOutputSegment[],
   ): ExecutionNode[] {
     const cached = this.segmentCacheMap.get(agentId);
-    if (cached && cached.count === segments.length) {
+    if (
+      cached &&
+      cached.segments === segments &&
+      cached.count === segments.length
+    ) {
       return cached.tree;
     }
 
     const tree = this.buildTreeFromSegmentsInternal(segments);
-    this.segmentCacheMap.set(agentId, { count: segments.length, tree });
+    this.segmentCacheMap.set(agentId, {
+      segments,
+      count: segments.length,
+      tree,
+    });
     return tree;
   }
 
   /**
-   * Finalize orphaned tools in a tree: any tool still in 'streaming' status
-   * is marked as 'error' with a descriptive message. This handles the case
-   * where the SDK terminates (e.g. ExitPlanMode) before a tool finishes.
+   * Finalize the tree of a lane that no longer runs (stopped, failed, done,
+   * interrupted by a host restart). Nothing in it may stay "running" or keep
+   * counting:
+   * - a tool still `streaming` or `pending` reads `interrupted` (it never
+   *   finished; that is no failure of the tool), with its final elapsed time
+   *   (`endedAt - startTime`) when it has no duration of its own;
+   * - an agent node still `streaming` reads `interrupted`;
+   * - any other node still `streaming` (message, text, thinking) is `complete`,
+   *   so its turn is no longer live and its "Working" timer stops.
    *
    * Returns a new tree if changes were made, or the same reference if not.
    */
   finalizeOrphanedTools(
     nodes: readonly ExecutionNode[],
+    endedAt?: number,
   ): readonly ExecutionNode[] {
     let changed = false;
     const finalized = nodes.map((node) => {
       let updated = node;
-      if (node.type === 'tool' && node.status === 'streaming') {
+      if (node.type === 'tool' && (node.status === 'streaming' || node.status === 'pending')) {
+        const elapsed =
+          endedAt !== undefined && node.startTime !== undefined && endedAt >= node.startTime
+            ? endedAt - node.startTime
+            : undefined;
         updated = createExecutionNode({
           ...node,
-          status: 'error',
-          error: 'Tool execution interrupted — session ended before completion',
+          status: 'interrupted',
+          ...(node.duration === undefined && elapsed !== undefined ? { duration: elapsed } : {}),
+        });
+        changed = true;
+      } else if (node.status === 'streaming') {
+        updated = createExecutionNode({
+          ...node,
+          status: node.type === 'agent' ? 'interrupted' : 'complete',
         });
         changed = true;
       }
       if (node.children.length > 0) {
         const currentChildren = node.children;
-        const newChildren = this.finalizeOrphanedTools(currentChildren);
+        const newChildren = this.finalizeOrphanedTools(currentChildren, endedAt);
         if (newChildren !== currentChildren) {
           updated =
             updated === node
@@ -207,7 +333,10 @@ export class AgentMonitorTreeBuilderService {
 
     let textBuffer = '';
     let textBufferStart = -1; // segment index where current text buffer started
+    // Provider message of the buffered text; a different one starts a new node.
+    let textMessageId: string | undefined;
     let thinkingBuffer = '';
+    let thinkingMessageId: string | undefined;
     let thinkingBufferStart = -1;
 
     const flushText = (): void => {
@@ -223,6 +352,7 @@ export class AgentMonitorTreeBuilderService {
       }
       textBuffer = '';
       textBufferStart = -1;
+      textMessageId = undefined;
     };
 
     const flushThinking = (): void => {
@@ -238,6 +368,7 @@ export class AgentMonitorTreeBuilderService {
       }
       thinkingBuffer = '';
       thinkingBufferStart = -1;
+      thinkingMessageId = undefined;
     };
 
     for (let i = 0; i < segments.length; i++) {
@@ -246,14 +377,30 @@ export class AgentMonitorTreeBuilderService {
       switch (segment.type) {
         case 'text': {
           if (thinkingBuffer) flushThinking();
+          if (
+            textBuffer &&
+            textMessageId !== undefined &&
+            segment.messageId !== undefined &&
+            segment.messageId !== textMessageId
+          )
+            flushText();
           if (textBufferStart === -1) textBufferStart = i;
+          textMessageId = segment.messageId ?? textMessageId;
           textBuffer += segment.content;
           break;
         }
 
         case 'thinking': {
           if (textBuffer) flushText();
+          if (
+            thinkingBuffer &&
+            thinkingMessageId !== undefined &&
+            segment.messageId !== undefined &&
+            segment.messageId !== thinkingMessageId
+          )
+            flushThinking();
           if (thinkingBufferStart === -1) thinkingBufferStart = i;
+          thinkingMessageId = segment.messageId ?? thinkingMessageId;
           thinkingBuffer += segment.content;
           break;
         }
@@ -307,20 +454,36 @@ export class AgentMonitorTreeBuilderService {
 
           if (matchedIndex >= 0) {
             const original = nodes[matchedIndex];
+            const previousPaths =
+              typeof original.toolOutput === 'string'
+                ? original.toolOutput.split('\n')
+                : [];
+            const toolOutput =
+              segment.type === 'file-change'
+                ? [...previousPaths, segment.content]
+                    .filter(
+                      (path, index, paths) =>
+                        path && paths.indexOf(path) === index,
+                    )
+                    .join('\n')
+                : segment.content;
             nodes[matchedIndex] = createExecutionNode({
               ...original,
               status:
                 segment.type === 'tool-result-error' ? 'error' : 'complete',
-              toolOutput: segment.content,
+              toolOutput,
               toolName: original.toolName || segment.toolName,
             });
           } else {
             nodes.push(
               createExecutionNode({
                 id: `seg-orphan-${i}`,
-                type: 'text',
-                status: 'complete',
-                content: segment.content,
+                type: 'tool',
+                status:
+                  segment.type === 'tool-result-error' ? 'error' : 'complete',
+                toolName: segment.toolName || ORPHAN_TOOL_LABELS[segment.type],
+                toolOutput: segment.content,
+                content: null,
               }),
             );
           }
@@ -335,8 +498,24 @@ export class AgentMonitorTreeBuilderService {
               id: `seg-error-${i}`,
               type: 'text',
               status: 'complete',
-              content: segment.content,
+              content: fenceCodeBlock(segment.content, 'text'),
               error: segment.content,
+            }),
+          );
+          break;
+        }
+
+        case 'user': {
+          // What the user sent: its own node, so it never merges into prose.
+          if (textBuffer) flushText();
+          if (thinkingBuffer) flushThinking();
+          nodes.push(
+            createExecutionNode({
+              id: `${LANE_USER_ECHO_NODE_PREFIX}${i}`,
+              type: 'text',
+              status: 'complete',
+              content: segment.content,
+              ...(segment.sentAt !== undefined ? { startTime: segment.sentAt } : {}),
             }),
           );
           break;
@@ -345,12 +524,24 @@ export class AgentMonitorTreeBuilderService {
         case 'info': {
           if (textBuffer) flushText();
           if (thinkingBuffer) flushThinking();
+          if (segment.hostNotice === true) {
+            nodes.push(
+              createExecutionNode({
+                id: `${LANE_HOST_NOTICE_NODE_PREFIX}${i}`,
+                type: 'text',
+                status: 'complete',
+                content: segment.content,
+                ...(segment.sentAt !== undefined ? { startTime: segment.sentAt } : {}),
+              }),
+            );
+            break;
+          }
           nodes.push(
             createExecutionNode({
               id: `seg-info-${i}`,
               type: 'text',
               status: 'complete',
-              content: segment.content,
+              content: fenceCodeBlock(segment.content, 'text'),
             }),
           );
           break;
@@ -396,6 +587,11 @@ export class AgentMonitorTreeBuilderService {
       messageStarts: [],
       toolStarts: [],
       agentStarts: [],
+      textBlocksByMessage: new Map<string, number[]>(),
+      thinkingBlocksByMessage: new Map<string, number[]>(),
+      toolStartsByMessage: new Map<string, ToolStartEvent[]>(),
+      assistantMessagesByTool: new Map<string, MessageStartEvent[]>(),
+      toolInputCache: new Map(),
       processedCount: 0,
       lastTree: null,
     };
@@ -404,33 +600,45 @@ export class AgentMonitorTreeBuilderService {
   /** Fold a single event into the accumulators (incremental indexing step). */
   private indexEvent(event: FlatStreamEventUnion, acc: TreeAccumulators): void {
     switch (event.eventType) {
-      case 'message_start':
-        acc.messageStarts.push(event as MessageStartEvent);
+      case 'message_start': {
+        const ms = event as MessageStartEvent;
+        acc.messageStarts.push(ms);
+        if (ms.parentToolUseId && ms.role === 'assistant') {
+          pushGrouped(acc.assistantMessagesByTool, ms.parentToolUseId, ms);
+        }
         break;
+      }
 
       case 'text_delta': {
         const td = event as TextDeltaEvent;
-        const key = `${td.messageId}-block-${td.blockIndex ?? 0}`;
-        acc.textAccumulators.set(
-          key,
-          (acc.textAccumulators.get(key) ?? '') + td.delta,
-        );
+        const blockIndex = td.blockIndex ?? 0;
+        const key = `${td.messageId}-block-${blockIndex}`;
+        const previous = acc.textAccumulators.get(key);
+        if (previous === undefined) {
+          pushGrouped(acc.textBlocksByMessage, td.messageId, blockIndex);
+        }
+        acc.textAccumulators.set(key, (previous ?? '') + td.delta);
         break;
       }
 
       case 'thinking_delta': {
         const thd = event as ThinkingDeltaEvent;
-        const key = `${thd.messageId}-thinking-${thd.blockIndex ?? 0}`;
-        acc.thinkingAccumulators.set(
-          key,
-          (acc.thinkingAccumulators.get(key) ?? '') + thd.delta,
-        );
+        const blockIndex = thd.blockIndex ?? 0;
+        const key = `${thd.messageId}-thinking-${blockIndex}`;
+        const previous = acc.thinkingAccumulators.get(key);
+        if (previous === undefined) {
+          pushGrouped(acc.thinkingBlocksByMessage, thd.messageId, blockIndex);
+        }
+        acc.thinkingAccumulators.set(key, (previous ?? '') + thd.delta);
         break;
       }
 
-      case 'tool_start':
-        acc.toolStarts.push(event as ToolStartEvent);
+      case 'tool_start': {
+        const ts = event as ToolStartEvent;
+        acc.toolStarts.push(ts);
+        pushGrouped(acc.toolStartsByMessage, ts.messageId, ts);
         break;
+      }
 
       case 'tool_delta': {
         const tld = event as ToolDeltaEvent;
@@ -476,13 +684,7 @@ export class AgentMonitorTreeBuilderService {
       const children = this.buildMessageChildren(
         msgStart.messageId,
         msgStart.timestamp,
-        acc.textAccumulators,
-        acc.thinkingAccumulators,
-        acc.toolStarts,
-        acc.toolInputAccumulators,
-        acc.toolResults,
-        acc.agentStarts,
-        acc.messageStarts,
+        acc,
         0,
       );
       if (children.length === 0) continue;
@@ -499,63 +701,95 @@ export class AgentMonitorTreeBuilderService {
   private buildMessageChildren(
     messageId: string,
     messageTimestamp: number,
-    textAccumulators: Map<string, string>,
-    thinkingAccumulators: Map<string, string>,
-    toolStarts: ToolStartEvent[],
-    toolInputAccumulators: Map<string, string>,
-    toolResults: Map<string, ToolResultEvent>,
-    agentStarts: AgentStartEvent[],
-    messageStarts: MessageStartEvent[],
+    acc: TreeAccumulators,
     depth: number,
   ): ExecutionNode[] {
     const children: ExecutionNode[] = [];
-    for (const [key, text] of textAccumulators) {
-      if (key.startsWith(`${messageId}-block-`)) {
-        const blockIndex = parseInt(key.split('-block-')[1], 10);
-        children.push(
-          createExecutionNode({
-            id: `${messageId}-text-${blockIndex}`,
-            type: 'text',
-            status: 'complete',
-            content: text,
-            children: [],
-            startTime: messageTimestamp + blockIndex, // Order by block index
-          }),
-        );
-      }
-    }
-    for (const [key, text] of thinkingAccumulators) {
-      if (key.startsWith(`${messageId}-thinking-`)) {
-        const blockIndex = parseInt(key.split('-thinking-')[1], 10);
-        children.push(
-          createExecutionNode({
-            id: `${messageId}-thinking-${blockIndex}`,
-            type: 'thinking',
-            status: 'complete',
-            content: text,
-            children: [],
-            startTime: messageTimestamp + blockIndex,
-          }),
-        );
-      }
-    }
-    const messageTools = toolStarts.filter((ts) => ts.messageId === messageId);
-
-    for (const toolStart of messageTools) {
-      const toolNode = this.buildToolNode(
-        toolStart,
-        toolInputAccumulators,
-        toolResults,
-        agentStarts,
-        messageStarts,
-        textAccumulators,
-        thinkingAccumulators,
-        toolStarts,
-        depth,
+    for (const blockIndex of acc.textBlocksByMessage.get(messageId) ?? []) {
+      children.push(
+        createExecutionNode({
+          id: `${messageId}-text-${blockIndex}`,
+          type: 'text',
+          status: 'complete',
+          content:
+            acc.textAccumulators.get(`${messageId}-block-${blockIndex}`) ?? '',
+          children: [],
+          startTime: messageTimestamp + blockIndex, // Order by block index
+        }),
       );
-      children.push(toolNode);
+    }
+    for (const blockIndex of acc.thinkingBlocksByMessage.get(messageId) ?? []) {
+      children.push(
+        createExecutionNode({
+          id: `${messageId}-thinking-${blockIndex}`,
+          type: 'thinking',
+          status: 'complete',
+          content:
+            acc.thinkingAccumulators.get(
+              `${messageId}-thinking-${blockIndex}`,
+            ) ?? '',
+          children: [],
+          startTime: messageTimestamp + blockIndex,
+        }),
+      );
+    }
+    for (const toolStart of acc.toolStartsByMessage.get(messageId) ?? []) {
+      children.push(this.buildToolNode(toolStart, acc, depth));
     }
     return children.sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+  }
+
+  /**
+   * Resolve a tool's input for display. A finished tool's input is final, so
+   * its resolution (parsed JSON or the parse-failure fallback) is cached per
+   * toolCallId and reused while the raw string is unchanged.
+   */
+  private resolveToolInput(
+    toolStart: ToolStartEvent,
+    hasResult: boolean,
+    acc: TreeAccumulators,
+  ): Record<string, unknown> | undefined {
+    const inputString =
+      acc.toolInputAccumulators.get(`${toolStart.toolCallId}-input`) ?? '';
+    if (inputString) {
+      const cached = acc.toolInputCache.get(toolStart.toolCallId);
+      if (
+        cached &&
+        cached.raw === inputString &&
+        cached.hasResult === hasResult
+      )
+        return cached.value;
+      const fallback =
+        toolStart.toolInput && Object.keys(toolStart.toolInput).length > 0
+          ? toolStart.toolInput
+          : undefined;
+      let toolInput: Record<string, unknown> | undefined;
+      if (!hasResult) {
+        toolInput = parseStreamingToolInputCached(
+          toolStart.toolCallId,
+          inputString,
+        ) ??
+          fallback ?? { __raw: streamingToolInputHead(inputString) };
+      } else {
+        const parsed = parseToolInputCached(toolStart.toolCallId, inputString);
+        toolInput = parsed.success
+          ? parsed.data
+          : (fallback ?? {
+              __parseError: true,
+              __raw: inputString.substring(0, 100),
+            });
+      }
+      acc.toolInputCache.set(toolStart.toolCallId, {
+        raw: inputString,
+        hasResult,
+        value: toolInput,
+      });
+      return toolInput;
+    }
+    if (toolStart.toolInput && Object.keys(toolStart.toolInput).length > 0) {
+      return toolStart.toolInput;
+    }
+    return undefined;
   }
 
   /**
@@ -564,62 +798,17 @@ export class AgentMonitorTreeBuilderService {
    */
   private buildToolNode(
     toolStart: ToolStartEvent,
-    toolInputAccumulators: Map<string, string>,
-    toolResults: Map<string, ToolResultEvent>,
-    agentStarts: AgentStartEvent[],
-    messageStarts: MessageStartEvent[],
-    textAccumulators: Map<string, string>,
-    thinkingAccumulators: Map<string, string>,
-    allToolStarts: ToolStartEvent[],
+    acc: TreeAccumulators,
     depth: number,
   ): ExecutionNode {
-    const resultEvent = toolResults.get(toolStart.toolCallId);
-    const inputKey = `${toolStart.toolCallId}-input`;
-    const inputString = toolInputAccumulators.get(inputKey) ?? '';
-    let toolInput: Record<string, unknown> | undefined;
-    if (inputString && resultEvent) {
-      try {
-        const parsed = JSON.parse(inputString);
-        if (typeof parsed === 'object' && parsed !== null) {
-          toolInput = parsed;
-        }
-      } catch {
-        if (
-          toolStart.toolInput &&
-          Object.keys(toolStart.toolInput).length > 0
-        ) {
-          toolInput = toolStart.toolInput;
-        } else {
-          toolInput = {
-            __parseError: true,
-            __raw: inputString.substring(0, 100),
-          };
-        }
-      }
-    } else if (inputString) {
-      toolInput = {
-        __streaming: true,
-        __rawSnippet:
-          inputString.substring(0, 50) + (inputString.length > 50 ? '...' : ''),
-      };
-    } else if (
-      toolStart.toolInput &&
-      Object.keys(toolStart.toolInput).length > 0
-    ) {
-      toolInput = toolStart.toolInput;
-    }
+    const resultEvent = acc.toolResults.get(toolStart.toolCallId);
+    const toolInput = this.resolveToolInput(toolStart, !!resultEvent, acc);
     if (toolStart.isTaskTool || isAgentDispatchTool(toolStart.toolName)) {
       const agentNode = this.buildAgentNodeFromTool(
         toolStart,
         toolInput,
         resultEvent,
-        agentStarts,
-        messageStarts,
-        textAccumulators,
-        thinkingAccumulators,
-        allToolStarts,
-        toolInputAccumulators,
-        toolResults,
+        acc,
         depth,
       );
       if (agentNode) return agentNode;
@@ -627,12 +816,17 @@ export class AgentMonitorTreeBuilderService {
     return createExecutionNode({
       id: toolStart.id,
       type: 'tool',
-      status: resultEvent ? 'complete' : 'streaming',
+      status: resultEvent?.isError
+        ? 'error'
+        : resultEvent
+          ? 'complete'
+          : 'streaming',
       content: null,
       toolInput,
       toolName: toolStart.toolName,
       toolCallId: toolStart.toolCallId,
       toolOutput: resultEvent?.output,
+      isError: resultEvent?.isError,
       isPermissionRequest: resultEvent?.isPermissionRequest,
       children: [],
       startTime: toolStart.timestamp,
@@ -647,22 +841,17 @@ export class AgentMonitorTreeBuilderService {
     toolStart: ToolStartEvent,
     toolInput: Record<string, unknown> | undefined,
     resultEvent: ToolResultEvent | undefined,
-    agentStarts: AgentStartEvent[],
-    messageStarts: MessageStartEvent[],
-    textAccumulators: Map<string, string>,
-    thinkingAccumulators: Map<string, string>,
-    allToolStarts: ToolStartEvent[],
-    toolInputAccumulators: Map<string, string>,
-    toolResults: Map<string, ToolResultEvent>,
+    acc: TreeAccumulators,
     depth: number,
   ): ExecutionNode | null {
     if (depth >= MAX_DEPTH) return null;
+    const agentStarts = acc.agentStarts;
     let matchedAgent = agentStarts.find(
       (as) => as.parentToolUseId === toolStart.toolCallId,
     );
     if (!matchedAgent) {
       const inputKey = `${toolStart.toolCallId}-input`;
-      const inputString = toolInputAccumulators.get(inputKey) ?? '';
+      const inputString = acc.toolInputAccumulators.get(inputKey) ?? '';
       const typeMatch = inputString.match(/"subagent_type"\s*:\s*"([^"]+)"/);
 
       if (typeMatch) {
@@ -691,22 +880,14 @@ export class AgentMonitorTreeBuilderService {
       toolStart.agentDescription ??
       (toolInput?.['description'] as string) ??
       'Agent working...';
-    const agentMessageStarts = messageStarts.filter(
-      (ms) =>
-        ms.parentToolUseId === toolStart.toolCallId && ms.role === 'assistant',
-    );
     const agentChildren: ExecutionNode[] = [];
-    for (const msgStart of agentMessageStarts) {
+    const agentMessages =
+      acc.assistantMessagesByTool.get(toolStart.toolCallId) ?? [];
+    for (const msgStart of agentMessages) {
       const msgChildren = this.buildMessageChildren(
         msgStart.messageId,
         msgStart.timestamp,
-        textAccumulators,
-        thinkingAccumulators,
-        allToolStarts,
-        toolInputAccumulators,
-        toolResults,
-        agentStarts,
-        messageStarts,
+        acc,
         depth + 1,
       );
       agentChildren.push(...msgChildren);

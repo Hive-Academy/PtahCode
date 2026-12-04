@@ -27,7 +27,6 @@ export interface HostWiring {
     data: WorktreeCreatedData,
   ) => Promise<string | undefined>;
   /** Bridge Copilot permission prompts into the host UI. */
-  readonly copilotPermission: boolean;
   /** Persist rival-CLI sessions to the parent session's metadata. */
   readonly persistCliSession: boolean;
   /**
@@ -42,8 +41,12 @@ export interface HostWiring {
 export interface HostProfile {
   /** Platform label used in logs and the Sentry drift payload. */
   readonly platform: RpcRegistrationPlatform;
-  /** Host identity — distinguishes `cli` from `tui` on the shared platform. */
-  readonly host: 'vscode' | 'electron' | 'cli' | 'tui';
+  /**
+   * Host identity — distinguishes `cli` from `tui` on the shared platform.
+   * `worker` is the headless remote Ptah worker (TASK_2026_858), which runs
+   * the CLI engine on the `cli` platform under its own label.
+   */
+  readonly host: 'vscode' | 'electron' | 'cli' | 'tui' | 'worker';
   /** What this host can serve. */
   readonly capabilities: HostCapabilities;
   /**
@@ -68,20 +71,25 @@ const ALL_DISABLED: HostCapabilities = {
   memory: false,
   skillSynthesis: false,
   cron: false,
+  review: false,
   gateway: false,
   voice: false,
   persistence: false,
   workspaceLifecycle: false,
+  editorLauncher: false,
   fileOpen: false,
   filePicker: false,
   filePickerImages: false,
   fileSystemAccess: false,
-  editorRevert: false,
-  editorHost: false,
+  fileViewer: false,
+  fileEditor: false,
   commandExecution: false,
-  layoutPersistence: false,
-  pty: false,
   appUpdater: false,
+  goVetDiagnostics: false,
+  lanePlanLimits: false,
+  providerAccounts: false,
+  gitRootWatch: false,
+  remoteMachines: false,
 };
 
 /**

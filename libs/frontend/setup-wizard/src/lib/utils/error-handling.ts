@@ -114,32 +114,17 @@ export function toWizardError(error: unknown, context: string): WizardError {
  * @param context - Context description for error messages
  * @param onError - Callback to handle WizardError on failure
  * @returns The operation result on success, or null on failure
- *
- * @example
- * ```typescript
- * const result = await withErrorHandling(
- *   async () => {
- *     const response = await this.rpc.submitAgentSelection(agents);
- *     if (!response.success) throw new Error(response.error);
- *     return response;
- *   },
- *   'Starting agent generation',
- *   (error) => this.errorMessage.set(error.message)
- * );
- *
- * if (result) {
- *   this.wizardState.setCurrentStep('generation');
- * }
- * ```
  */
 export async function withErrorHandling<T>(
   operation: () => Promise<T>,
   context: string,
-  onError: (error: WizardError) => void
+  onError: (error: WizardError) => void,
 ): Promise<T | null> {
   try {
     return await operation();
   } catch (error) {
+    // degradation-audit: reported - handed to the caller's onError callback
+    // as a WizardError; the caller also gets null.
     const wizardError = toWizardError(error, context);
     onError(wizardError);
     return null;
@@ -165,7 +150,7 @@ export async function withErrorHandling<T>(
  */
 export function extractErrorMessage(
   error: unknown,
-  fallbackMessage: string
+  fallbackMessage: string,
 ): string {
   if (error instanceof Error) {
     return error.message;

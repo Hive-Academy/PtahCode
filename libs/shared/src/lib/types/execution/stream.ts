@@ -48,6 +48,7 @@ export type StreamEventType =
   | 'background_agent_started'
   | 'background_agent_completed'
   | 'background_agent_stopped'
+  | 'background_tasks_snapshot'
   | 'agent_progress'
   | 'agent_status'
   | 'agent_completed'
@@ -94,11 +95,28 @@ export interface FlatStreamEvent {
  * Message start event - creates message node
  */
 export interface MessageStartEvent extends FlatStreamEvent {
+  /** Opaque client id of the prompt bubble acknowledged by this echo. */
+  readonly clientMessageId?: string;
   readonly eventType: 'message_start';
   readonly role: 'user' | 'assistant';
   readonly parentToolUseId?: string; // For sub-agent messages
   /** Number of inline images in this user message (set during history replay) */
   readonly imageCount?: number;
+  /**
+   * Set when this user turn was injected from OUTSIDE the session — another
+   * agent session sending a message in, rather than the person at the tab
+   * typing. Absent for every ordinary turn, so no existing producer or
+   * consumer changes.
+   *
+   * `label` is display text and nothing else. It comes from the sender's
+   * self-reported NAME, which any same-user process can choose, so it must
+   * never be treated as an identity or used to authorize anything.
+   */
+  readonly inboundPeer?: {
+    readonly label: string;
+    /** Ordering hint only, never an identity or authorization input. */
+    readonly beforeClientMessageId?: string;
+  };
 }
 
 /**
@@ -208,8 +226,17 @@ export interface AgentStartEvent extends FlatStreamEvent {
 export interface MessageCompleteEvent extends FlatStreamEvent {
   readonly eventType: 'message_complete';
   readonly stopReason?: string;
-  readonly tokenUsage?: { input: number; output: number };
-  readonly cost?: number;
+  readonly tokenUsage?: {
+    input: number;
+    output: number;
+    /**
+     * Subagent messages only (`parentToolUseId` set): the subagent's context
+     * size for this request = input + cache read + cache write. Absent on
+     * main-session messages.
+     */
+    contextTokens?: number;
+  };
+  readonly cost?: number | null;
   readonly duration?: number;
   readonly model?: string;
 }
@@ -246,11 +273,8 @@ export interface CompactionStartEvent extends FlatStreamEvent {
   /** Whether compaction was triggered manually or automatically */
   readonly trigger: 'manual' | 'auto';
   /**
-   * Cumulative pre-compaction token usage (input + output + cache_read +
-   * cache_creation) sampled at PreCompact firing time. Used by the frontend
-   * to freeze the pre-compaction header stats during the compaction window
-   * and to pair this event with the eventual `compact_boundary` for
-   * duration / delta computation.
+   * Latest-request sample at PreCompact firing time, used to freeze the
+   * header during compaction. Never one half of a reduction measurement.
    */
   readonly preTokens: number;
 }
@@ -261,7 +285,26 @@ export interface CompactionStartEvent extends FlatStreamEvent {
  * Used to dismiss the compaction banner, reset the execution tree, and clear
  * deduplication state across the compaction boundary.
  */
+export interface CompactionMeasurement {
+  readonly source: 'sdk-compact-metadata';
+  readonly boundaryId: string;
+  readonly preTokens: number;
+  readonly postTokens: number;
+}
+
+/**
+ * Set only when the idle compaction handler caused this boundary; absent for
+ * manual and automatic compaction. preTokens is the context size before it.
+ */
+export interface IdleCompactionNotice {
+  readonly preTokens: number;
+}
+
 export interface CompactionCompleteEvent extends FlatStreamEvent {
+  readonly boundaryId?: string;
+  readonly measurement?: CompactionMeasurement;
+  /** Idle compaction notice matched to this SDK boundary. */
+  readonly idleCompaction?: IdleCompactionNotice;
   readonly eventType: 'compaction_complete';
   /** Whether compaction was triggered manually or automatically */
   readonly trigger: 'manual' | 'auto';

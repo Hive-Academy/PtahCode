@@ -29,7 +29,11 @@ import type {
   LlmGetProviderStatusResponse,
   LlmProviderAuthMode,
 } from '@ptah-extension/shared';
-import { validateProviderBaseUrl } from '@ptah-extension/shared';
+import {
+  isProviderSessionProviderId,
+  providerSessionNativeRuntimeRequiredMessage,
+  validateProviderBaseUrl,
+} from '@ptah-extension/shared';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
 import type { RpcMethodName } from '@ptah-extension/shared';
 import {
@@ -66,11 +70,6 @@ const PROVIDER_INFO: Record<string, ProviderInfo> = {
     envVar: 'OPENROUTER_API_KEY',
     keyPrefix: 'sk-or-',
     minLength: 20,
-  },
-  moonshot: {
-    displayName: 'Moonshot AI',
-    envVar: 'MOONSHOT_API_KEY',
-    minLength: 10,
   },
   'z-ai': {
     displayName: 'Z.AI',
@@ -120,7 +119,8 @@ function validateApiKeyFormat(
  *   - authType: derived from registry (`apiKey` is the default when undefined)
  *               — except `anthropic`, which is `'cli'` when the user picked
  *               authMethod=claudeCli/claude-cli, otherwise `'apiKey'`.
- *   - hasApiKey: secretStorage presence — only meaningful for apiKey providers
+ *   - hasApiKey: secretStorage presence — apiKey providers, plus key-optional
+ *               ones (Ollama Cloud) where a stored key means direct access,
  *   - baseUrl: registry default OR per-provider override at
  *              `provider.<id>.baseUrl` in ~/.ptah/settings.json
  *   - baseUrlOverridden: true iff the override is set
@@ -132,6 +132,8 @@ function buildStatusProviderList(): Array<{
   requiresProxy: boolean;
   isLocal: boolean;
   defaultBaseUrl: string | null;
+  supportsOptionalApiKey: boolean;
+  apiKeyFallback: boolean;
 }> {
   const entries: Array<{
     id: string;
@@ -140,6 +142,8 @@ function buildStatusProviderList(): Array<{
     requiresProxy: boolean;
     isLocal: boolean;
     defaultBaseUrl: string | null;
+    supportsOptionalApiKey: boolean;
+    apiKeyFallback: boolean;
   }> = [
     {
       id: ANTHROPIC_DIRECT_PROVIDER_ID,
@@ -150,10 +154,15 @@ function buildStatusProviderList(): Array<{
       requiresProxy: false,
       isLocal: false,
       defaultBaseUrl: null,
+      supportsOptionalApiKey: false,
+      apiKeyFallback: false,
     },
   ];
   const registry: readonly AnthropicProvider[] = getAllAnthropicProviders();
   for (const p of registry) {
+    // A provider session (Antigravity) has no key, base URL or proxy and
+    // never serves Ptah's internal model calls.
+    if (isProviderSessionProviderId(p.id)) continue;
     entries.push({
       id: p.id,
       displayName: p.name,
@@ -161,9 +170,23 @@ function buildStatusProviderList(): Array<{
       requiresProxy: p.requiresProxy === true,
       isLocal: p.isLocal === true,
       defaultBaseUrl: p.baseUrl,
+      supportsOptionalApiKey: p.supportsOptionalApiKey === true,
+      apiKeyFallback: p.apiKeyFallback === true,
     });
   }
   return entries;
+}
+
+/**
+ * The refusal for a provider-session id on a method that stores a key, a base
+ * URL or the internal default provider; `null` for every other id.
+ */
+function providerSessionRefusal(
+  provider: string | undefined,
+): { success: false; error: string } | null {
+  return provider && isProviderSessionProviderId(provider)
+    ? { success: false, error: providerSessionNativeRuntimeRequiredMessage(provider) }
+    : null;
 }
 
 /**
@@ -300,7 +323,11 @@ export class LlmRpcHandlers {
                 authType = 'cli';
               }
               let hasApiKey = false;
-              if (authType === 'apiKey') {
+              if (
+                authType === 'apiKey' ||
+                entry.supportsOptionalApiKey ||
+                entry.apiKeyFallback
+              ) {
                 const legacyStored = await secretStorage.get(
                   `${API_KEY_PREFIX}.${entry.id}`,
                 );
@@ -370,6 +397,8 @@ export class LlmRpcHandlers {
             error: 'provider and apiKey are required',
           };
         }
+        const refusal = providerSessionRefusal(params.provider);
+        if (refusal) return refusal;
 
         const key = params.apiKey.trim();
         const formatCheck = validateApiKeyFormat(params.provider, key);
@@ -526,6 +555,8 @@ export class LlmRpcHandlers {
     >(
       'llm:setDefaultProvider',
       async (params: { provider: string } | undefined) => {
+        const refusal = providerSessionRefusal(params?.provider);
+        if (refusal) return refusal;
         try {
           this.logger.debug('RPC: llm:setDefaultProvider called', {
             provider: params?.provider,
@@ -697,6 +728,8 @@ export class LlmRpcHandlers {
             error: 'provider and baseUrl are required',
           };
         }
+        const refusal = providerSessionRefusal(params.provider);
+        if (refusal) return refusal;
 
         // The scheme check moved to `validateProviderBaseUrl` in
         // `@ptah-extension/shared` so the user-defined-provider path

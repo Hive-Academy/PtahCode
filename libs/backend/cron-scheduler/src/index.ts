@@ -4,7 +4,21 @@
  * Anything not re-exported here is internal to the library and may change
  * without notice.
  */
+export {
+  requiredOutputsSchema,
+  parseRequiredOutputs,
+} from './lib/output-schema';
 export { CronScheduler } from './lib/cron-scheduler';
+export {
+  CronJobService,
+  CRON_PREVIEW_MAX_COUNT,
+  CRON_JOB_NAME_MAX,
+  CRON_JOB_PROMPT_MAX,
+  type CronJobCreateInput,
+  type CronJobListFilter,
+  type CronJobRunsOptions,
+  type CronJobUpdatePatch,
+} from './lib/cron-job.service';
 export { JobRunner } from './lib/job-runner';
 export { CatchupCoordinator } from './lib/catchup-coordinator';
 export { JobStore, type IJobStore } from './lib/job.store';
@@ -22,6 +36,8 @@ export {
   CronSchedulerError,
   JobNotFoundError,
   CronConfigError,
+  CronJobValidationError,
+  type CronJobValidationField,
 } from './lib/errors';
 
 export type { IPowerMonitor } from './lib/power-monitor.interface';
@@ -32,6 +48,7 @@ export { registerCronSchedulerServices } from './lib/di/register';
 
 export type {
   ScheduledJob,
+  RequiredOutput,
   JobRun,
   JobRunStatus,
   CreateJobInput,
@@ -39,6 +56,7 @@ export type {
   UpsertJobInput,
   CronSchedulerOptions,
   CatchupPolicy,
+  CronJobCreator,
   IHandlerRegistry,
   JobHandler,
   JobHandlerContext,

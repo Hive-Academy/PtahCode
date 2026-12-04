@@ -25,6 +25,14 @@ import { TOKENS } from '@ptah-extension/vscode-core';
 import { FileSystemService } from '../services/file-system.service';
 import { PatternMatcherService } from './pattern-matcher.service';
 
+export const DEFAULT_IGNORE_FILE_NAMES: readonly string[] = [
+  '.gitignore',
+  '.vscodeignore',
+  '.prettierignore',
+  '.eslintignore',
+  '.npmignore',
+];
+
 /**
  * The picomatch options {@link IgnorePatternResolverService.compileMatcher}
  * compiles with.
@@ -188,13 +196,7 @@ export class IgnorePatternResolverService {
    */
   async parseWorkspaceIgnoreFiles(
     workspacePath: string,
-    ignoreFileNames: string[] = [
-      '.gitignore',
-      '.vscodeignore',
-      '.prettierignore',
-      '.eslintignore',
-      '.npmignore',
-    ],
+    ignoreFileNames: readonly string[] = DEFAULT_IGNORE_FILE_NAMES,
   ): Promise<ParsedIgnoreFile[]> {
     const ignoreFiles: ParsedIgnoreFile[] = [];
 
@@ -291,7 +293,8 @@ export class IgnorePatternResolverService {
    *    evicts before it can ever hit.
    *
    * This exists for the BULK path (`WorkspaceIndexerService.discoverWorkspacePaths`
-   * filtering 15k paths on the Electron main loop, TASK_2026_344). `isIgnored`
+   * filtering 15k paths on the Electron main loop, TASK_2026_344; since fix-10
+   * also `indexWorkspace`/`indexWorkspaceStream` and `ContextService`). `isIgnored`
    * stays the API for one-off checks — a single watcher event pays none of the
    * costs above — and remains the reference semantics this must reproduce; the
    * table test in `ignore-pattern-resolver.service.spec.ts` compares the two

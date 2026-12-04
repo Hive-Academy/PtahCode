@@ -1,21 +1,34 @@
 # Execution Strategies Reference
 
-Detailed workflow diagrams and guidance for all 8 task type workflows.
+Detailed workflow diagrams and guidance for all 8 task type workflows. Route each phase by kind at Gate 0.1 and read `../phases/<kind>.md`; use [the compatibility appendix](agent-catalog.md#compatibility-appendix) when assigning a built-in subagent. Which phases or batches may run on CLI lanes: [lane-assignment.md](lane-assignment.md).
+
+Every document gate below runs `author → independent document review → bounded revision → gate`
+([checkpoints.md § Cross-side review protocol](checkpoints.md#cross-side-review-protocol)), for initial
+artifacts and revisions alike. The gate passes on the reviewer's APPROVED in `lane-review` mode and on
+the user's `APPROVED` in `user` mode or on escalation ([checkpoints.md § Approval mode](checkpoints.md#approval-mode)). Include the reviews in the announced agent sequence. Every
+implementation also gets the required shipping-code review before batch acceptance, or before
+completion and git in flows without a batch planner; Gate 3 `skip` does not waive it.
+
+**Skill routing**: The `architecture` and `batch` phases must put a `Required Skills:` line (skill ids,
+or `none`) in every phase brief, `Task()` prompt and `ptah_agent_spawn` task, chosen from the
+skills the host lists whose descriptions match the batch's stack and layer (loaded when the host
+lists it; a role never stops work because an optional skill is absent). Stack-cue → skill table:
+[agent-catalog.md § Skill routing](agent-catalog.md#skill-routing).
 
 ---
 
 ## Strategy Overview
 
-| Strategy      | Complexity     | Primary Agents                       | User Checkpoints                      |
-| ------------- | -------------- | ------------------------------------ | ------------------------------------- |
-| FEATURE       | Full           | PM, Architect, Team-Leader, Devs, QA | Scope, Requirements, Architecture, QA |
-| BUGFIX        | Streamlined    | Team-Leader, Devs, QA                | QA                                    |
-| REFACTORING   | Focused        | Architect, Team-Leader, Devs, QA     | Architecture, QA                      |
-| DOCUMENTATION | Minimal        | PM, Developer, Style Reviewer        | Requirements                          |
-| RESEARCH      | Investigation  | Researcher                           | None                                  |
-| DEVOPS        | Infrastructure | PM, Architect, DevOps Engineer, QA   | Requirements, Architecture, QA        |
-| SAAS_INIT     | Full+Discovery | PM, Architect, Team-Leader, Devs     | Scope, PRD, Architecture, Batches     |
-| CREATIVE      | Design-first   | ui-ux-designer, content-writer, Dev  | Design system check                   |
+| Strategy | Complexity | Phase kinds | User checkpoints |
+| --- | --- | --- | --- |
+| FEATURE | Full | `plan`, `document-review`, optional `research`/`design`, `architecture`, `batch`, `implement`, `review`, `tests`, `completion`, after-QA `research` | Scope, requirements, design (1.7), architecture, QA |
+| BUGFIX | Streamlined | optional `research`, `batch`, `implement`, `review`, `tests`, `completion`, after-QA `research` | QA |
+| REFACTORING | Focused | `architecture`, `batch`, `implement`, `review`, `tests`, `completion`, after-QA `research` | Architecture, QA |
+| DOCUMENTATION | Minimal | `plan`, `document-review`, `docs`, `implement`, `review`, `tests`, `completion` | Requirements |
+| RESEARCH | Investigation | `research`, optional FEATURE flow, `completion` | None |
+| DEVOPS | Infrastructure | `plan`, `architecture`, `implement`, `review`, `tests`, `completion`, after-QA `research` | Requirements, architecture, QA |
+| SAAS_INIT | Full + discovery | discovery, `plan`, `architecture`, `batch`, `implement`, `review`, `tests`, `completion` | Scope, PRD, architecture, batches |
+| CREATIVE | Design first | `design`, `docs`, `implement`, `review`, `visual-review`, `completion` | Design system, design (1.7) |
 
 ---
 
@@ -25,61 +38,66 @@ Detailed workflow diagrams and guidance for all 8 task type workflows.
 
 ```
 Phase 0.5: [IF ambiguous request] SCOPE CLARIFICATION
-           Orchestrator asks scope/priority/constraint questions
+           Decision ladder: evidence -> cross-side peer -> user only for scope intent
            |
-           USER ANSWERS (clarifies scope)
+           SCOPE DECISIONS LOGGED (decisions.md)
            |
            v
-Phase 1: project-manager --> Creates task-description.md
+Phase 1: plan --> Creates task-description.md
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
+         |
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 2: [IF technical unknowns] researcher-expert --> Creates research-report.md
+Phase 2: [IF technical unknowns] research --> Creates research-report.md
          |
          v
-Phase 3: [IF UI/UX work] ui-ux-designer --> Creates visual-design-specification.md
+Phase 3: [IF UI/UX work] design --> Creates design-spec.md + prototype/
+         |
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
+         |
+         GATE 1.7 PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or revisions)
          |
          v
 Phase 3.5: [IF multiple valid approaches] TECHNICAL CLARIFICATION
-           Orchestrator asks pattern/integration/tradeoff questions
+           Decision ladder: evidence -> cross-side peer -> user only if user-reserved
            |
-           USER ANSWERS (clarifies technical preferences)
+           TECHNICAL DECISIONS LOGGED (decisions.md)
            |
            v
-Phase 4: software-architect --> Creates implementation-plan.md
+Phase 4: architecture --> Creates implementation-plan.md
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
-         v
-Phase 5: team-leader MODE 1 --> MODE 2 (loop) --> MODE 3
-         |
-         USER CHOOSES QA (tester/style/logic/visual/reviewers/all/skip)
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 6: [QA agents as chosen]
+Phase 5: batch (decompose) --> implement + acceptance (loop)
+         |
+         Review and test phases selected by rule (notice; user may add agents)
+         |
+         v
+Phase 6: `review`, `tests`, `visual-review` as selected
          |
          v
 Phase 7: User handles git (commits already created)
          |
          v
-Phase 8: modernization-detector --> Creates future-enhancements.md
+Phase 8: completion --> research (after-QA modernization scan) --> Creates future-enhancements.md
 ```
 
-### Conditional Agent Triggers
+Before design starts on an existing surface being replaced, consolidated, rebuilt or redesigned,
+`plan` (`architecture` inventory-only when no `plan`) writes `parity-inventory.md` from the old code. `design` owns
+`design-spec.md` and `<taskFolder>/prototype/`, including `README.md` and `screenshots/`;
+revise them until Gate 1.7 is approved, then pass the approved prototype to the `architecture` phase.
 
-| Agent             | Invoke When                                                 |
+### Conditional Phase Triggers
+
+| Kind             | Invoke When                                                 |
 | ----------------- | ----------------------------------------------------------- |
-| researcher-expert | Technical complexity > 3, unknown libraries/APIs, needs POC |
-| ui-ux-designer    | Landing pages, visual redesigns, new UI components          |
-
-### CLI Agent Delegation Opportunities
-
-- **Phase 1 (PM)**: Spawn CLI agents to survey codebase areas, analyze file structures, and gather dependency info before writing requirements
-- **Phase 2 (Research)**: Spawn parallel CLI agents for independent research threads (external docs + codebase analysis)
-- **Phase 4 (Architect)**: Spawn CLI agents to analyze existing patterns in target modules, check DI graphs, verify import paths
-- **Phase 5 (Development)**: Team-leader writes per-batch `Recommended Executor` in tasks.md; **orchestrator** spawns CLI developer agents (parallel fan-out when `Execution Mode: parallel`) or sub-agent developers. Sub-agent developers may spawn CLI agents for test scaffolding.
-- **Phase 6 (QA)**: Reviewers spawn CLI agents for parallel file-level reviews; tester spawns CLI agents for per-module test generation
+| research | Technical complexity > 3, unknown libraries/APIs, needs POC |
+| design    | Landing pages, visual redesigns, new UI components          |
 
 ---
 
@@ -88,27 +106,22 @@ Phase 8: modernization-detector --> Creates future-enhancements.md
 **When to use**: Bug reports, error fixes, issue resolution
 
 ```
-[IF complex/unknown cause] researcher-expert
+[IF complex/unknown cause] research
          |
          v
-team-leader MODE 1 --> MODE 2 (loop) --> MODE 3
+batch (decompose) --> implement + acceptance (loop)
          |
-         USER CHOOSES QA
+         Review and test phases selected by rule
          |
          v
-[QA agents] --> Git --> modernization-detector
+[`review`, `tests`, `visual-review` as selected] --> Git --> completion --> research (after-QA modernization scan)
 ```
 
 ### Decision Points
 
-- **Unknown cause**: Add researcher-expert before team-leader
-- **Known cause**: Skip directly to team-leader MODE 1
-- **Single-file fix**: Consider minimal pattern (direct developer)
-
-### CLI Agent Delegation Opportunities
-
-- **Research phase**: Spawn CLI agents to trace error paths, analyze stack traces, search for similar patterns across the codebase
-- **Development phase**: Developer spawns CLI agents to verify the fix doesn't break related modules (parallel file analysis)
+- **Unknown cause**: Add research before batch
+- **Known cause**: Skip directly to batch decomposition (MODE 1)
+- **Single-file fix**: Consider minimal pattern (direct `implement` phase)
 
 ---
 
@@ -117,20 +130,22 @@ team-leader MODE 1 --> MODE 2 (loop) --> MODE 3
 **When to use**: Code restructuring, optimization, technical debt reduction
 
 ```
-software-architect --> Creates implementation-plan.md
+architecture --> Creates implementation-plan.md
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
-         v
-team-leader MODE 1 --> MODE 2 (loop) --> MODE 3
-         |
-         USER CHOOSES QA
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-[QA agents] --> Git --> modernization-detector
+batch (decompose) --> implement + acceptance (loop)
+         |
+         Review and test phases selected by rule
+         |
+         v
+[`review`, `tests`, `visual-review` as selected] --> Git --> completion --> research (after-QA modernization scan)
 ```
 
-### Why Skip PM
+### Why Skip `plan`
 
 Refactoring requirements are typically clear:
 
@@ -138,13 +153,11 @@ Refactoring requirements are typically clear:
 - "Optimize database queries"
 - "Consolidate duplicate code"
 
-The architect designs HOW to refactor; no scope discovery needed.
+The `architecture` phase designs HOW to refactor; no scope discovery needed.
 
-### CLI Agent Delegation Opportunities
-
-- **Architect phase**: Spawn CLI agents to analyze existing patterns in modules being refactored, identify all usages and dependents
-- **Development phase**: Spawn CLI agents for parallel file-level refactoring of independent modules
-- **QA phase**: Spawn CLI agents for parallel style/logic reviews of all refactored files
+**Candidate skill**: Assign `humanize-library` in `Required Skills:` when the host lists it and the
+task splits large files, removes duplication, or cleans up module structure without changing
+behavior ([agent-catalog.md § Skill routing](agent-catalog.md#skill-routing)).
 
 ---
 
@@ -153,33 +166,35 @@ The architect designs HOW to refactor; no scope discovery needed.
 **When to use**: README updates, API docs, comments, guides
 
 ```
-project-manager --> Creates task-description.md
+plan --> Creates task-description.md
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
-         v
-[appropriate developer] --> Implements documentation
-         |
-         v
-code-style-reviewer --> Verifies formatting/consistency
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Git
+`docs` --> Writes content-specification.md
+         |
+         v
+`implement` --> Edits real documentation files
+         |
+         v
+`review` --> Verifies formatting/consistency
+         |
+         v
+Orchestrator acceptance and git
 ```
 
-### Developer Selection
+### Documentation Implementation Selection
 
-| Documentation Type | Developer          |
-| ------------------ | ------------------ |
-| API docs           | backend-developer  |
-| Component docs     | frontend-developer |
-| CI/CD docs         | devops-engineer    |
-| General guides     | frontend-developer |
+Route documentation content specification as `docs`; route real documentation file edits as `implement` and preserve the subject expertise when selecting an executor.
 
-### CLI Agent Delegation Opportunities
-
-- **PM phase**: Spawn CLI agents to survey existing docs, identify gaps, and catalog undocumented APIs
-- **Developer phase**: Spawn CLI agents to extract JSDoc/type info from source files for documentation drafts
+| Documentation type | Required expertise |
+| --- | --- |
+| API docs | Backend APIs |
+| Component docs | Frontend components |
+| CI/CD docs | Infrastructure and deployment |
+| General guides | Frontend and product workflows |
 
 ---
 
@@ -188,7 +203,7 @@ Git
 **When to use**: Technical exploration, feasibility studies, POC evaluation
 
 ```
-researcher-expert --> Creates research-report.md
+research --> Creates research-report.md
          |
          v
 [IF implementation needed] --> Switch to FEATURE strategy
@@ -199,14 +214,9 @@ researcher-expert --> Creates research-report.md
 
 If research concludes implementation is needed:
 
-1. Research report becomes input to PM
+1. Research report becomes input to the `plan` phase
 2. Switch to FEATURE strategy
-3. PM references research-report.md in task-description.md
-
-### CLI Agent Delegation Opportunities
-
-- **Research phase**: Highest impact — spawn parallel CLI agents for independent deep-dives (one for external API docs, one for codebase usage patterns, one for competitor analysis)
-- Research benefits the most from CLI delegation since parallel information gathering dramatically speeds up investigation
+3. `plan` references research-report.md in task-description.md
 
 ---
 
@@ -215,28 +225,32 @@ If research concludes implementation is needed:
 **When to use**: CI/CD, Docker, Kubernetes, Terraform, monitoring, publishing
 
 ```
-Phase 1: project-manager --> Creates task-description.md
+Phase 1: plan --> Creates task-description.md
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
          |
-         v
-Phase 2: software-architect --> Creates implementation-plan.md
-         |
-         USER VALIDATES ("APPROVED" or feedback)
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 3: devops-engineer --> Implements infrastructure
+Phase 2: architecture --> Creates implementation-plan.md
          |
-         USER CHOOSES QA (style/logic/skip)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
+         |
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 4: [QA agents as chosen]
+Phase 3: implement --> Implements infrastructure
+         |
+         Review and test phases selected by rule (style/logic)
+         |
+         v
+Phase 4: `review`, `tests`, `visual-review` as selected
          |
          v
 Phase 5: User handles git (commits already created)
          |
          v
-Phase 6: modernization-detector --> Creates future-enhancements.md
+Phase 6: completion --> research (after-QA modernization scan) --> Creates future-enhancements.md
 ```
 
 ### DEVOPS Trigger Keywords
@@ -252,12 +266,12 @@ Invoke DEVOPS strategy when task involves:
 
 **Key Signal**: Work is 100% infrastructure (no application business logic)
 
-**Developer**: Always use `devops-engineer` (NOT backend-developer)
+**Implementation**: Route the infrastructure work as `implement`; use `Required Skills:` from the skill-routing table.
 
-### CLI Agent Delegation Opportunities
-
-- **Architect phase**: Spawn CLI agents to analyze existing CI/CD configs, Docker setups, and infrastructure patterns
-- **DevOps Engineer phase**: Spawn CLI agents for parallel config file generation (Dockerfile, docker-compose, GitHub Actions workflows)
+**Candidate skill**: Assign `nestjs-deployment` in `Required Skills:` when the host lists it and
+the task containerizes, configures health checks, CORS, rate limiting or production logging, runs
+deploy-time migrations, or deploys a NestJS/Nx application
+([agent-catalog.md § Skill routing](agent-catalog.md#skill-routing)).
 
 ---
 
@@ -287,53 +301,57 @@ Phase 0: DISCOVERY (Orchestrator)
          USER ANSWERS (clarifies business/technical context)
          |
          v
-Phase 1: project-manager + [saas-discovery-prompt]
+Phase 1: plan + [saas-discovery-prompt]
          --> Creates SaaS PRD (task-description.md) with:
              - Tenant model
              - Domain boundaries
              - Integration patterns
              - MVP scope
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
+         |
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 2: software-architect + [saas-architecture-skills]
+Phase 2: architecture + [saas-architecture-skills]
          References: nx-workspace-architect, nestjs-backend-patterns
          --> Creates implementation-plan.md with:
              - Complete library structure
              - Module boundary rules
              - Batch breakdown
          |
-         USER VALIDATES ("APPROVED" or feedback)
+         INDEPENDENT DOCUMENT REVIEW (other execution side; bounded revision per agent-lanes §6)
+         |
+         GATE PASSES (lane-review: reviewer APPROVED; user: "APPROVED" or feedback)
          |
          v
-Phase 3: team-leader MODE 1
+Phase 3: `batch` (decompose)
          Creates batched tasks from implementation plan
          |
          v
-Phase 4: Development Loop (team-leader MODE 2)
+Phase 4: `implement` batches with orchestrator acceptance
          Batch 1: Workspace + shared infrastructure
          Batch 2: Authentication + multitenancy
          Batch 3: First domain scaffold
          Batch 4: Build verification
          |
          v
-Phase 5: team-leader MODE 3
+Phase 5: `completion`
          Final verification, summary
 ```
 
 ### Discovery (Phase 0)
 
-Single source of truth: `saas-workspace-initializer` Step a. Do not maintain a separate discovery question list here. Ask through the `AskUserQuestion` tool, in the skill's two rounds, before invoking PM:
+Single source of truth: `saas-workspace-initializer` Step a. Do not maintain a separate discovery question list here. Ask through the `AskUserQuestion` tool, in the skill's two rounds, before invoking `plan`:
 
 - **Round 1 — business**: what is being built, customer type (B2B/B2C/internal), core jobs-to-be-done (2-3 candidate domains), MVP scope, monetization yes/no.
 - **Round 2 — stack**: frontend, API, DB/ORM, auth shape, tenancy — each with a "Recommend for me" option.
 
 See `saas-workspace-initializer/SKILL.md` Step a for the exact question wording and the "never proceed with unanswered required questions" rule.
 
-### PM Agent Extension
+### `plan` Phase Brief
 
-When invoking project-manager, include in prompt:
+When invoking `plan`, include in prompt:
 
 ```
 Reference skill: saas-workspace-initializer/SKILL.md
@@ -347,9 +365,9 @@ The task-description.md MUST include sections for:
 6. NON-FUNCTIONAL REQUIREMENTS - Scale, compliance
 ```
 
-### Architect Agent Extension
+### `architecture` Phase Brief
 
-When invoking software-architect, include in prompt:
+When invoking `architecture`, include in prompt:
 
 ```
 Reference skills:
@@ -364,16 +382,16 @@ The implementation-plan.md MUST include:
 3. SHARED INFRASTRUCTURE - Common libraries
 4. MULTITENANCY IMPLEMENTATION - Middleware + policies
 5. AUTHENTICATION SCAFFOLD - Provider pattern
-6. PHASE BREAKDOWN - Batched for team-leader
+6. PHASE BREAKDOWN - Batched for the `batch` phase
 ```
 
 ### Batch Templates
 
 Batch structure follows the phase schema in `saas-workspace-initializer/references/roadmap-format.md` — do not duplicate a separate breakdown here. Batch 1 scaffolds exactly the Foundation phase (Nx workspace, ESLint, shared/domain, api-interfaces, plus tenant/auth/DB primitives only if Phase 0 discovery makes them load-bearing — see `saas-workspace-initializer/SKILL.md` Step c). Later batches implement roadmap Phase 2 (Tenancy & Auth) and Phase 3 (Domain Modules) items, one item per batch, in the dependency order given by each item's `Depends on:` field. A final batch always runs verification (build all, lint, typecheck, boundaries) before handoff.
 
-### Developer Skill References
+### Implementation Skill References
 
-Developers reference these skills during implementation:
+Implementers reference these skills during implementation:
 
 | Task Area            | Skill                     |
 | -------------------- | ------------------------- |
@@ -382,17 +400,15 @@ Developers reference these skills during implementation:
 | Entities, aggregates | ddd-architecture          |
 | Angular components   | angular-frontend-patterns |
 
-### CLI Agent Delegation Opportunities
-
-- **Phase 1 (PM)**: Spawn CLI agents to research SaaS patterns, analyze reference architectures, survey existing Nx workspace configs
-- **Phase 2 (Architect)**: Spawn CLI agents to validate proposed library structure against Nx best practices, check for naming conflicts
-- **Phase 4 (Development)**: Spawn CLI agents for parallel batch implementation — each batch can use CLI agents for scaffolding independent libraries
-
 ---
 
 ## Creative Workflows
 
-Creative workflows follow a **design-first principle** with specific agent sequencing.
+Creative workflows follow a **design-first principle** with specific phase sequencing.
+Whenever `design` ran or a UI surface is added/redesigned, `design` owns `design-spec.md`
+and `<taskFolder>/prototype/` (with `README.md` and `screenshots/`). Run Gate 1.7 before
+content/implementation; an existing design system does not waive it. For an existing surface,
+`plan` (`architecture` inventory-only when no `plan`) inventories the old code in `parity-inventory.md` before design starts.
 
 ### Design-First Dependency Chain
 
@@ -401,34 +417,43 @@ Creative workflows follow a **design-first principle** with specific agent seque
 |  CREATIVE WORKFLOW DEPENDENCY CHAIN                           |
 |                                                               |
 |  1. DESIGN SYSTEM (Foundation)                                |
-|     +-- ui-ux-designer creates if missing                     |
-|         +-- Output: .claude/skills/technical-content-writer/  |
-|                     DESIGN-SYSTEM.md                          |
+|     +-- design creates if missing                     |
+|         +-- Output: the project's design system, in           |
+|                     docs/design-system/                       |
+|                                                               |
+|  1.7 DESIGN -> PROTOTYPE -> GATE 1.7 (APPROVED)              |
 |                                                               |
 |  2. CONTENT GENERATION (Depends on #1)                        |
-|     +-- technical-content-writer uses design system           |
+|     +-- docs uses design system           |
 |         +-- Output: Design-integrated content specs           |
 |                                                               |
 |  3. IMPLEMENTATION (Depends on #1 and #2)                     |
-|     +-- frontend-developer implements with specs              |
+|     +-- implement implements with specs              |
 +---------------------------------------------------------------+
 ```
 
 ### Automatic Design System Check
 
-Before invoking technical-content-writer for landing pages:
+Before invoking docs for landing pages:
+
+The design system lives in the project, at `docs/design-system/`; a skill
+directory is never its home. Select ONE authoritative document there: the one the project's
+`CLAUDE.md` or `AGENTS.md` names, otherwise the one named for the project or its brand. Never
+combine several design systems.
 
 ```
-design_system_path = ".claude/skills/technical-content-writer/DESIGN-SYSTEM.md"
+design_system_file = select_authoritative(Glob(docs/design-system/**/*.md))
 
-if NOT exists(design_system_path):
-    -> Invoke ui-ux-designer FIRST
+if NOT exists(design_system_file):
+    -> Invoke design FIRST
     -> "Create design system for this project"
     -> Wait for completion
-    -> Then invoke technical-content-writer
+    -> `design` creates design-spec.md + prototype/; run Gate 1.7
+    -> Then invoke docs
 
-if exists(design_system_path):
-    -> Invoke technical-content-writer directly
+if exists(design_system_file):
+    -> For added/redesigned UI: `design` -> prototype -> Gate 1.7
+    -> Then invoke docs
     -> Content will use existing design system
 ```
 
@@ -436,14 +461,14 @@ if exists(design_system_path):
 
 | User Says                         | Workflow                                |
 | --------------------------------- | --------------------------------------- |
-| "Create landing page"             | Design check -> ui-ux -> content-writer |
-| "Design our homepage"             | Design check -> ui-ux -> content-writer |
-| "Marketing content for..."        | Design check -> content-writer          |
-| "Visual design for..."            | ui-ux-designer                          |
-| "Brand identity"                  | ui-ux-designer (full discovery)         |
-| "Write a blog post"               | content-writer (design check optional)  |
-| "Video script for..."             | content-writer                          |
-| "What should our site look like?" | ui-ux-designer (discovery)              |
+| "Create landing page"             | Design check -> `design` -> `docs` phase |
+| "Design our homepage"             | Design check -> `design` -> `docs` phase |
+| "Marketing content for..."        | Design check -> `docs` phase          |
+| "Visual design for..."            | design                          |
+| "Brand identity"                  | design (full discovery)         |
+| "Write a blog post"               | `docs` phase (design check optional)  |
+| "Video script for..."             | `docs` phase                          |
+| "What should our site look like?" | design (discovery)              |
 
 ### Workflow A: Full Creative (Landing Page, Marketing Site)
 
@@ -452,23 +477,28 @@ User: "Create a landing page for our extension"
 
 Orchestrator:
   1. Check design system exists
-     Read(.claude/skills/technical-content-writer/DESIGN-SYSTEM.md)
+     select_authoritative(Glob(docs/design-system/**/*.md))
 
-  2. IF MISSING -> Invoke ui-ux-designer:
-     Task("Create design system", subagent_type="ui-ux-designer")
+  2. IF MISSING -> Invoke design:
+     Route `design` to create the design system
      - Agent loads NICHE-DISCOVERY.md skill
      - Agent guides user through aesthetic discovery
-     - Agent creates DESIGN-SYSTEM.md
+     - Agent creates the design system in docs/design-system/
      - Wait for completion
 
-  3. Invoke technical-content-writer:
-     Task("Create landing page content", subagent_type="technical-content-writer")
+  2.5. Invoke design for design-spec.md + prototype/ (even if design system exists)
+       - Include prototype/README.md and prototype/screenshots/
+       - Run the independent document review, then present Gate 1.7; revise per the review protocol until APPROVED
+
+  3. Invoke docs:
+     Route `docs` to create landing page content
      - Agent loads LANDING-PAGES.md skill
-     - Agent loads DESIGN-SYSTEM.md
+     - Agent loads the project's design system
      - Agent creates design-integrated content
 
   4. Deliver combined output:
      - Design system (if created)
+     - Approved design-spec.md and prototype/
      - Content specification with visual specs
      - Asset generation briefs
 ```
@@ -480,11 +510,11 @@ User: "Write a blog post about the SDK"
 
 Orchestrator:
   1. Design system check (OPTIONAL for blogs)
-     - If exists, content-writer can reference it
+     - If exists, `docs` phase can reference it
      - If missing, proceed without (text-focused content)
 
-  2. Invoke technical-content-writer:
-     Task("Write blog post about SDK", subagent_type="technical-content-writer")
+  2. Invoke docs:
+     Route `docs` to write the blog post
      - Agent loads BLOG-POSTS.md skill
      - Agent investigates codebase
      - Agent creates evidence-backed content
@@ -496,19 +526,21 @@ Orchestrator:
 User: "Help me define our visual identity"
 
 Orchestrator:
-  1. Invoke ui-ux-designer:
-     Task("Create design system with full discovery", subagent_type="ui-ux-designer")
+  1. Invoke design:
+     Route `design` for full discovery and the design system
      - Agent loads NICHE-DISCOVERY.md
      - Agent loads DESIGN-SYSTEM-BUILDER.md
      - Agent guides through discovery questions
-     - Agent creates complete design system
+     - Agent creates complete design system, design-spec.md and prototype/
+  2. Run the independent document review, then present Gate 1.7; revise per the review protocol until APPROVED
 ```
 
 ### Parallel vs Sequential Execution
 
 **Sequential (Default for Creative)**:
 
-- Design system MUST complete before content
+- Design system MUST complete before content; if `design` ran or UI is added/redesigned,
+  designer → prototype → Gate 1.7 approval also precedes content
 - Content informs implementation
 
 **Parallel (When Design Exists)**:
@@ -518,64 +550,60 @@ Orchestrator:
 
 ```
 # Sequential (design missing)
-ui-ux-designer --> technical-content-writer --> frontend-developer
+design --> prototype --> Gate 1.7 --> docs --> implement
 
-# Parallel (design exists)
-+-> technical-content-writer (landing page)
-+-> technical-content-writer (blog post)
-+-> technical-content-writer (video script)
+# Parallel (design exists; Gate 1.7 approved for added/redesigned UI)
++-> docs (landing page)
++-> docs (blog post)
++-> docs (video script)
 ```
 
 ### Creative Output Locations
 
-| Agent                    | Output File                                                | Purpose                           |
-| ------------------------ | ---------------------------------------------------------- | --------------------------------- |
-| ui-ux-designer           | `.claude/skills/technical-content-writer/DESIGN-SYSTEM.md` | Design tokens, colors, typography |
-| ui-ux-designer           | `.ptah/specs/TASK_[ID]/visual-design-specification.md`     | Page-specific visual specs        |
-| technical-content-writer | `.ptah/specs/TASK_[ID]/content-specification.md`           | Content with design integration   |
-| technical-content-writer | `docs/content/*.md`                                        | Final content files               |
+| Kind                    | Output File                                                  | Purpose                           |
+| ------------------------ | ------------------------------------------------------------ | --------------------------------- |
+| design           | Existing authoritative design-system document in the project | Design tokens, colors, typography |
+| design           | `.ptah/specs/TASK_[ID]/design-spec.md` + `prototype/`         | Visual spec + prototype for Gate 1.7        |
+| docs | `.ptah/specs/TASK_[ID]/content-specification.md`             | Content with design integration   |
+| docs | `docs/content/*.md`                                          | Final content files               |
 
 ### Creative Handoff Protocols
 
-**ui-ux-designer -> technical-content-writer:**
+**design -> docs:**
 
 ```markdown
 ## Design Handoff for Content
 
-**Design System**: .claude/skills/technical-content-writer/DESIGN-SYSTEM.md
+**Design System**: the project's design system in `docs/design-system/`
+**Approved Prototype**: `<taskFolder>/prototype/` (Gate 1.7; README.md + screenshots/)
 **Aesthetic**: [Name - e.g., "Sacred Tech"]
 **Key Colors**: [Primary accent, backgrounds]
 **Typography**: [Display + body fonts]
 **Animation Patterns**: [Key effects to reference]
 
-Content writer should:
+The `docs` executor should:
 
-- Reference DESIGN-SYSTEM.md for all visual specs
+- Reference the project's design system for all visual specs
 - Use LANDING-PAGES.md templates with design integration
 - Include animation/effect specifications in content
 ```
 
-**technical-content-writer -> frontend-developer:**
+**docs -> implement:**
 
 ```markdown
 ## Content Handoff for Implementation
 
 **Content Spec**: .ptah/specs/TASK\_[ID]/content-specification.md
-**Design System**: .claude/skills/technical-content-writer/DESIGN-SYSTEM.md
+**Design System**: the project's design system in `docs/design-system/`
+**Approved Prototype**: `<taskFolder>/prototype/` (Gate 1.7)
 **Assets Needed**: [List from asset briefs]
 
-Developer should:
+The `implement` executor should:
 
-- Implement content following visual specs
+- Implement content following visual specs and the approved prototype; return deviations to the `design` phase
 - Use design system tokens exactly
 - Generate/source assets from briefs
 ```
-
-### CLI Agent Delegation Opportunities (Creative)
-
-- **Content Writer phase**: Spawn CLI agents to research codebase features for technical accuracy, extract API signatures, and draft content sections in parallel
-- **Frontend Developer phase**: Spawn CLI agents for component scaffolding, asset manifest generation
-- **Note**: ui-ux-designer should NOT delegate to CLI agents — interactive design requires direct engagement
 
 ---
 
@@ -602,7 +630,7 @@ Is task a new FEATURE?
 
 Is task a BUGFIX?
     YES -> Is cause known?
-           YES -> Minimal pattern (developer only)
+           YES -> Minimal pattern (`implement` only)
            NO  -> BUGFIX strategy
     NO  -> continue
 

@@ -17,6 +17,7 @@ jest.mock('@ptah-extension/settings-core', () => ({
 jest.mock('@ptah-extension/agent-sdk', () => ({
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
+    SDK_PLUGIN_LOADER: Symbol.for('SdkPluginLoader'),
   },
   SdkStreamProcessor: jest.fn().mockImplementation(() => ({
     process: jest.fn().mockResolvedValue({ structuredOutput: null }),
@@ -24,6 +25,30 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
   discoverPluginSkills: jest.fn().mockReturnValue([]),
   formatSkillsForPrompt: jest.fn().mockReturnValue(''),
 }));
+
+/**
+ * No shipped agent type denies `Skill` today, so the policy map gains one
+ * fixture type that does (the representative case for requirement 6.7).
+ * Every real type keeps its real policy.
+ */
+jest.mock('./subagent-tool-allowlist', () => {
+  const actual = jest.requireActual<typeof import('./subagent-tool-allowlist')>(
+    './subagent-tool-allowlist',
+  );
+  const policy: Readonly<Record<string, readonly string[]>> = {
+    ...actual.SUBAGENT_DISALLOWED_TOOLS,
+    reviewer: [],
+    'skill-less-fixture': ['Skill'],
+  };
+  const has = (type: string): boolean =>
+    Object.prototype.hasOwnProperty.call(policy, type);
+  return {
+    ...actual,
+    hasSubagentToolPolicy: has,
+    getSubagentDisallowedTools: (type: string): readonly string[] =>
+      has(type) ? policy[type] : [],
+  };
+});
 
 jest.mock('fs', () => ({
   readFileSync: jest.fn().mockReturnValue('## Project Profile\n\nMock content'),
@@ -41,7 +66,12 @@ import {
   discoverPluginSkills,
   formatSkillsForPrompt,
 } from '@ptah-extension/agent-sdk';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import { readFileSync } from 'fs';
+import { join, resolve } from 'path';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
+import { computeWorkspaceFingerprint } from './analysis-fingerprint';
+import { GENERATION_RUBRIC_RULES } from './generation-prompt-rules';
 
 const SdkStreamProcessorMock = SdkStreamProcessor as jest.MockedClass<
   typeof SdkStreamProcessor
@@ -68,6 +98,9 @@ function makeStream(structuredOutput: unknown): AsyncIterable<never> {
     [Symbol.asyncIterator]: async function* () {},
   } as AsyncIterable<never>;
 }
+
+const MISSING_SETUP_WARNING =
+  'Content generation is using the workspace model resolver without a Setup snapshot';
 
 const mockContext: AgentProjectContext = {
   projectType: 'Node' as never,
@@ -111,7 +144,9 @@ describe('ContentGenerationService', () => {
   let service: ContentGenerationService;
   let mockLogger: MockLogger;
   let mockInternalQueryService: { execute: jest.Mock };
-  let mockModelSettings: { selectedModel: { get: jest.Mock } };
+  let mockWorkspaceLlm: { resolveForPath: jest.Mock };
+  let mockFreshness: { getStatus: jest.Mock };
+  let mockAnalysisStorage: { resolveAuthorizedAnalysisDir: jest.Mock };
 
   beforeEach(() => {
     mockLogger = {
@@ -130,8 +165,24 @@ describe('ContentGenerationService', () => {
       }),
     };
 
-    mockModelSettings = {
-      selectedModel: { get: jest.fn().mockReturnValue('claude-3-5-haiku') },
+    mockWorkspaceLlm = {
+      resolveForPath: jest.fn(
+        async (_root: string, opts?: { requestedModel?: string }) => ({
+          providerId: 'anthropic',
+          model: opts?.requestedModel || 'claude-3-5-haiku',
+          auth: { env: { ANTHROPIC_API_KEY: 'ws-key' } },
+        }),
+      ),
+    };
+    mockFreshness = {
+      getStatus: jest
+        .fn()
+        .mockResolvedValue({ state: 'stale', analysisDir: null }),
+    };
+    mockAnalysisStorage = {
+      resolveAuthorizedAnalysisDir: jest.fn(
+        (_root: string, dir: string) => dir,
+      ),
     };
 
     SdkStreamProcessorMock.mockImplementation(
@@ -144,7 +195,11 @@ describe('ContentGenerationService', () => {
     service = new ContentGenerationService(
       mockLogger as never,
       mockInternalQueryService as never,
-      mockModelSettings as never,
+      mockWorkspaceLlm as never,
+      null,
+      undefined,
+      mockFreshness as never,
+      mockAnalysisStorage as never,
     );
   });
 
@@ -462,8 +517,7 @@ Fallback content A
        * An empty section is what the prompt ASKS for when the evidence cannot
        * carry one — the model abstaining rather than padding to a length. The
        * authored fallback is exactly what would have shipped anyway, so this
-       * must not read as a failure: no warning to the caller, no warn-level
-       * log, and nothing in the wizard's generation summary.
+       * must not read as a failure in the logs or the generation summary.
        */
       it('treats an empty section as an honest abstention, not a rejection', async () => {
         SdkStreamProcessorMock.mockImplementation(
@@ -489,7 +543,7 @@ Default content
         expect(result.isOk()).toBe(true);
         expect(result.value!.content).toContain('Default content');
         expect(result.value!.warnings).toEqual([]);
-        expect(mockLogger.warn).not.toHaveBeenCalled();
+        expect(mockLogger.warn.mock.calls).toEqual([[MISSING_SETUP_WARNING]]);
         expect(mockLogger.debug).toHaveBeenCalledWith(
           expect.stringContaining('shipping the authored fallback'),
           expect.objectContaining({ templateName: expect.any(String) }),
@@ -629,7 +683,6 @@ Generic fallback.
         ['BUILD_AND_DEPLOY_SURFACE', 'build, packaging and release surface'],
         ['TEST_INFRASTRUCTURE', 'where tests live relative to the code'],
         ['EXISTING_PATTERNS', 'extend rather than replace'],
-        ['REVIEW_FOCUS', 'looks at first'],
       ])('gives %s a role-appropriate topic', async (id, marker) => {
         expect(await promptFor(id)).toContain(marker);
       });
@@ -888,7 +941,6 @@ Content
         frameworks: [
           {
             toString: () => {
-              // eslint-disable-next-line no-throw-literal
               throw 'string-throw';
             },
           } as never,
@@ -930,12 +982,31 @@ Default
 
     it('should include discovered plugin skills in system prompt when pluginPaths provided', async () => {
       discoverPluginSkillsMock.mockReturnValueOnce([
-        { name: 'skill-a', description: 'd' } as never,
+        {
+          pluginId: 'p',
+          skillId: 'skill-a',
+          skillName: 'skill-a',
+          description: 'd',
+        },
       ]);
       formatSkillsForPromptMock.mockReturnValueOnce('FORMATTED_SKILLS_HERE');
+      const getEffectivePluginConfig = jest
+        .fn()
+        .mockResolvedValue({ config: { disabledSkillIds: [] } });
+      service = new ContentGenerationService(
+        mockLogger as never,
+        mockInternalQueryService as never,
+        mockWorkspaceLlm as never,
+        null,
+        undefined,
+        mockFreshness as never,
+        mockAnalysisStorage as never,
+        { getEffectivePluginConfig } as never,
+      );
 
       const template = {
         ...baseTemplate,
+        name: 'reviewer',
         content: `<!-- LLM:SECTION_A -->
 Default
 <!-- /LLM:SECTION_A -->`,
@@ -952,7 +1023,22 @@ Default
       ]);
       expect(formatSkillsForPromptMock).toHaveBeenCalled();
       const callArgs = mockInternalQueryService.execute.mock.calls[0][0];
-      expect(callArgs.systemPromptAppend).toContain('Available Plugin Skills');
+      expect(getEffectivePluginConfig).toHaveBeenCalledWith(
+        mockContext.rootPath,
+      );
+      expect(callArgs.systemPromptAppend).toContain(
+        '## Available Plugin Skills',
+      );
+      expect(callArgs.systemPromptAppend).toContain(
+        "Reference only skills relevant to this agent's role; every skill listed here is one this agent may invoke.",
+      );
+      expect(callArgs.systemPromptAppend).toContain(
+        "When an available skill's description matches this role's work, the generated role instructions must name that skill by its exact id and say to load it before that work; never name a skill that is not in the list.",
+      );
+      expect(callArgs.prompt).toContain(
+        'name that skill by its exact id and say to load it before that work; never name a skill that is not in the list.',
+      );
+      expect(callArgs.systemPromptAppend).not.toContain('where relevant');
       expect(callArgs.systemPromptAppend).toContain('FORMATTED_SKILLS_HERE');
       // `pluginPaths` reaches the LLM as PROSE in the system prompt and by no
       // other route. It used to be forwarded to `InternalQueryService` as well,
@@ -981,13 +1067,11 @@ Default
 
       const callArgs = mockInternalQueryService.execute.mock.calls[0][0];
       expect(callArgs.systemPromptAppend).not.toContain(
-        'Available Plugin Skills',
+        '## Available Plugin Skills',
       );
     });
 
-    it('should fall back to default model when modelSettings has no selection', async () => {
-      mockModelSettings.selectedModel.get.mockReturnValue('');
-
+    it('warns and uses the workspace model when no Setup snapshot is supplied', async () => {
       const template = {
         ...baseTemplate,
         content: `<!-- LLM:SECTION_A -->
@@ -997,11 +1081,17 @@ Default
 
       await service.generateContent(template, mockContext);
 
+      expect(mockLogger.warn).toHaveBeenCalledWith(MISSING_SETUP_WARNING);
+      expect(mockWorkspaceLlm.resolveForPath).toHaveBeenCalledWith(
+        mockContext.rootPath,
+        { requestedModel: undefined },
+      );
       const callArgs = mockInternalQueryService.execute.mock.calls[0][0];
-      expect(callArgs.model).toBe('default');
+      expect(callArgs.model).toBe('claude-3-5-haiku');
+      expect(callArgs.auth).toEqual({ env: { ANTHROPIC_API_KEY: 'ws-key' } });
     });
 
-    it('should prefer sdkConfig.model over modelSettings selection', async () => {
+    it('hands sdkConfig.model to the snapshot as a request it validates', async () => {
       const template = {
         ...baseTemplate,
         content: `<!-- LLM:SECTION_A -->
@@ -1016,6 +1106,263 @@ Default
 
       const callArgs = mockInternalQueryService.execute.mock.calls[0][0];
       expect(callArgs.model).toBe('claude-opus-explicit');
+    });
+  });
+
+  describe('setupSnapshot dispatch (Set and Unset Setup pair)', () => {
+    const dynamicTemplate: AgentTemplate = {
+      ...baseTemplate,
+      content: `<!-- LLM:SECTION_A -->
+Default authored fallback
+<!-- /LLM:SECTION_A -->`,
+    };
+
+    it('Set fixture: dispatches launch setupSnapshot provider/model/auth directly, bypassing resolveForPath and ignoring conflicting picker/tab model', async () => {
+      const workspaceModel = 'claude-sonnet-4-workspace';
+      const pickerModel = 'claude-opus-4-chat-picker';
+      const tabOverrideModel = 'claude-haiku-4-tab-override';
+
+      mockWorkspaceLlm.resolveForPath.mockResolvedValue({
+        providerId: 'anthropic',
+        model: workspaceModel,
+        auth: { env: { ANTHROPIC_API_KEY: 'workspace-key-must-not-be-used' } },
+      });
+
+      const setupSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-setup',
+        auth: {
+          env: {
+            ANTHROPIC_API_KEY: '',
+            ANTHROPIC_AUTH_TOKEN: 'setup-openrouter-secret',
+            ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+          },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+
+      expect(setupSnapshot.model).not.toBe(workspaceModel);
+      expect(pickerModel).not.toBe(setupSnapshot.model);
+      expect(tabOverrideModel).not.toBe(setupSnapshot.model);
+
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        model: tabOverrideModel,
+        setupSnapshot,
+      });
+
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mockLogger.warn).not.toHaveBeenCalledWith(MISSING_SETUP_WARNING);
+      expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(1);
+      const callArgs = mockInternalQueryService.execute.mock.calls[0][0];
+      expect(callArgs.model).toBe(setupSnapshot.model);
+      expect(callArgs.auth).toEqual(setupSnapshot.auth);
+      expect(callArgs.model).not.toBe(workspaceModel);
+      expect(callArgs.model).not.toBe(pickerModel);
+      expect(callArgs.model).not.toBe(tabOverrideModel);
+    });
+
+    it('Unset fixture (TD 2.5): dispatches concrete workspace (provider, model, auth) and ignores conflicting chat-picker currentModel AND conflicting chat-tab overrideModel', async () => {
+      const wsProvider = 'anthropic';
+      const wsModel = 'claude-sonnet-4-20250514';
+      const pickerModel = 'claude-opus-4-picker-conflict';
+      const tabOverrideModel = 'claude-haiku-4-tab-override-conflict';
+
+      expect(pickerModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(pickerModel);
+
+      // Even if resolveForPath would return the conflicting picker model,
+      // setupSnapshot must bypass it completely.
+      mockWorkspaceLlm.resolveForPath.mockResolvedValue({
+        providerId: wsProvider,
+        model: pickerModel,
+        auth: { env: { ANTHROPIC_API_KEY: 'picker-key-must-not-be-used' } },
+      });
+
+      const unsetWorkspaceSnapshot: ResolvedSetupSnapshot = {
+        providerId: wsProvider,
+        model: wsModel,
+        auth: {
+          env: {
+            ANTHROPIC_API_KEY: 'ws-isolated-secret',
+            ANTHROPIC_AUTH_TOKEN: '',
+            ANTHROPIC_BASE_URL: '',
+          },
+        },
+      };
+
+      // Dispatch with conflicting chat-picker model in sdkConfig.model
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        model: pickerModel,
+        setupSnapshot: unsetWorkspaceSnapshot,
+      });
+
+      // Dispatch with conflicting chat-tab overrideModel in sdkConfig.model
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        model: tabOverrideModel,
+        setupSnapshot: unsetWorkspaceSnapshot,
+      });
+
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(2);
+      for (const call of mockInternalQueryService.execute.mock.calls) {
+        const callArgs = call[0];
+        expect(callArgs.model).toBe(wsModel);
+        expect(callArgs.auth).toEqual(unsetWorkspaceSnapshot.auth);
+        expect(callArgs.auth).toBeDefined();
+        expect(callArgs.model).not.toBe(pickerModel);
+        expect(callArgs.model).not.toBe(tabOverrideModel);
+      }
+    });
+
+    it('keeps launch snapshot stable across in-flight calls and isolates auth between launches', async () => {
+      const snapshotA: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-launch-a',
+        auth: {
+          env: {
+            ANTHROPIC_AUTH_TOKEN: 'launch-a-secret',
+            ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+          },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+      const snapshotB: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: 'claude-opus-4-launch-b',
+        auth: {
+          env: {
+            ANTHROPIC_API_KEY: 'launch-b-secret',
+            ANTHROPIC_AUTH_TOKEN: '',
+            ANTHROPIC_BASE_URL: '',
+          },
+        },
+      };
+
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupSnapshot: snapshotA,
+      });
+
+      // Simulate workspace settings changing mid-run; second agent in same run
+      // still receives snapshotA.
+      mockWorkspaceLlm.resolveForPath.mockResolvedValue({
+        providerId: 'vertex',
+        model: 'claude-3-7-changed-mid-run',
+        auth: { env: { ANTHROPIC_API_KEY: 'changed-mid-run-key' } },
+      });
+
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupSnapshot: snapshotA,
+      });
+
+      // Next launch pins snapshotB; no auth from snapshotA leaks.
+      await service.generateContent(dynamicTemplate, mockContext, {
+        mcpServerRunning: false,
+        setupSnapshot: snapshotB,
+      });
+
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(3);
+      expect(mockInternalQueryService.execute.mock.calls[0][0].model).toBe(
+        snapshotA.model,
+      );
+      expect(mockInternalQueryService.execute.mock.calls[0][0].auth).toEqual(
+        snapshotA.auth,
+      );
+      expect(mockInternalQueryService.execute.mock.calls[1][0].model).toBe(
+        snapshotA.model,
+      );
+      expect(mockInternalQueryService.execute.mock.calls[1][0].auth).toEqual(
+        snapshotA.auth,
+      );
+      expect(mockInternalQueryService.execute.mock.calls[2][0].model).toBe(
+        snapshotB.model,
+      );
+      expect(mockInternalQueryService.execute.mock.calls[2][0].auth).toEqual(
+        snapshotB.auth,
+      );
+    });
+
+    it('records launch pair without leaking auth credentials when SDK or content generation fails', async () => {
+      const secretToken = 'super-secret-setup-token-do-not-log';
+      const setupSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-failing',
+        auth: {
+          env: {
+            ANTHROPIC_AUTH_TOKEN: secretToken,
+            ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+          },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+
+      mockInternalQueryService.execute.mockRejectedValueOnce(
+        new Error('upstream 503'),
+      );
+
+      const fallbackResult = await service.generateContent(
+        dynamicTemplate,
+        mockContext,
+        {
+          mcpServerRunning: false,
+          setupSnapshot,
+        },
+      );
+
+      expect(fallbackResult.isOk()).toBe(true);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('SDK content generation failed'),
+        expect.objectContaining({
+          provider: setupSnapshot.providerId,
+          model: setupSnapshot.model,
+        }),
+      );
+
+      // Unexpected error escaping generateContent names launch pair without auth.
+      const throwingValidator = {
+        buildPathIndex: jest.fn(() => {
+          throw new Error('path index explosion');
+        }),
+        validate: jest.fn(),
+      } as unknown as GeneratedSectionValidator;
+      const throwingService = new ContentGenerationService(
+        mockLogger as never,
+        mockInternalQueryService as never,
+        mockWorkspaceLlm as never,
+        null,
+        throwingValidator,
+        mockFreshness as never,
+        mockAnalysisStorage as never,
+      );
+
+      const errResult = await throwingService.generateContent(
+        dynamicTemplate,
+        mockContext,
+        {
+          mcpServerRunning: false,
+          setupSnapshot,
+        },
+      );
+
+      expect(errResult.isErr()).toBe(true);
+      expect(errResult.error?.message).toContain(
+        `${setupSnapshot.providerId}/${setupSnapshot.model}`,
+      );
+      expect(errResult.error?.message).not.toContain(secretToken);
+
+      const serializedLogs = JSON.stringify([
+        mockLogger.debug.mock.calls,
+        mockLogger.info.mock.calls,
+        mockLogger.warn.mock.calls,
+        mockLogger.error.mock.calls,
+      ]);
+      expect(serializedLogs).not.toContain(secretToken);
     });
   });
 
@@ -1118,7 +1465,7 @@ default
 
       const template = {
         ...baseTemplate,
-        name: 'backend-developer',
+        name: 'reviewer',
         content: `<!-- LLM:S -->
 default
 <!-- /LLM:S -->`,
@@ -1135,7 +1482,7 @@ default
         7,
         'sdk-block-id',
       );
-      expect(id).toMatch(/^gen-backend-developer-7-\d+$/);
+      expect(id).toMatch(/^gen-reviewer-7-\d+$/);
     });
 
     it('should fall back to "unknown" agentId in toolCallIdFactory when agentId is empty', async () => {
@@ -1642,6 +1989,81 @@ x
       readFileSyncMock.mockReset();
     });
 
+    it('keeps fresh phase context after the first generated agent creates .claude', async () => {
+      const rootPath = resolve('/workspace/project');
+      const analysisDir = join(rootPath, '.ptah', 'analysis', 'project');
+      const fs = createMockFileSystemProvider();
+      await fs.writeFile(join(rootPath, 'package.json'), '{"name":"project"}');
+      const original = await computeWorkspaceFingerprint(rootPath, fs);
+      mockFreshness.getStatus.mockImplementation(async () => ({
+        state:
+          (await computeWorkspaceFingerprint(rootPath, fs)).digest ===
+          original.digest
+            ? 'fresh'
+            : 'stale',
+        analysisDir,
+      }));
+      readFileSyncMock.mockReturnValue('# Phase evidence');
+      const template = {
+        ...baseTemplate,
+        name: 'docs-writer',
+        content: '<!-- LLM:S -->\nx\n<!-- /LLM:S -->',
+      };
+      const context = { ...mockContext, rootPath, analysisDir };
+
+      await service.generateContent(template, context);
+      await fs.createDirectory(join(rootPath, '.claude', 'agents'));
+      await fs.writeFile(
+        join(rootPath, '.claude', 'agents', 'first.md'),
+        'agent',
+      );
+      await service.generateContent(template, context);
+
+      expect(mockFreshness.getStatus).toHaveBeenCalledTimes(2);
+      const secondPrompt = mockInternalQueryService.execute.mock.calls[1][0]
+        .prompt as string;
+      expect(secondPrompt).toContain('# Phase evidence');
+      expect(secondPrompt).toContain('## Project Profile');
+    });
+
+    it.each(['stale', 'missing'])(
+      'uses gathered context when analysis is %s',
+      async (state) => {
+        mockFreshness.getStatus.mockResolvedValue({ state, analysisDir: null });
+        const template = {
+          ...baseTemplate,
+          content: '<!-- LLM:S -->\nx\n<!-- /LLM:S -->',
+        };
+        await service.generateContent(template, {
+          ...mockContext,
+          analysisDir: '/tmp/old-analysis',
+        });
+        const prompt = mockInternalQueryService.execute.mock.calls[0][0]
+          .prompt as string;
+        expect(prompt).toContain('Project Type: Node');
+        expect(prompt).not.toContain('## Project Profile');
+        expect(readFileSyncMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it('logs the freshness failure cause and uses gathered context', async () => {
+      mockFreshness.getStatus.mockRejectedValueOnce(
+        new Error('freshness failed'),
+      );
+      const template = {
+        ...baseTemplate,
+        content: '<!-- LLM:S -->\nx\n<!-- /LLM:S -->',
+      };
+      await service.generateContent(template, {
+        ...mockContext,
+        analysisDir: '/tmp/old-analysis',
+      });
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'ContentGenerationService: Analysis freshness unavailable',
+        { errorName: 'Error', errorMessage: 'freshness failed' },
+      );
+    });
+
     it('should include only the Project Profile phase for a generic agent', async () => {
       readFileSyncMock.mockImplementation(((p: unknown) => {
         const file = String(p);
@@ -1657,6 +2079,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-slug',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1677,7 +2103,7 @@ x
       expect(prompt).not.toContain('## Elevation Plan');
     });
 
-    it('should include the Quality Audit phase for backend-developer template', async () => {
+    it('should include the Quality Audit phase for custom-agent template', async () => {
       readFileSyncMock.mockImplementation(((p: unknown) => {
         const file = String(p);
         if (file.includes('01-project-profile.md')) return '# Profile';
@@ -1692,6 +2118,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-be',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1723,6 +2153,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-qa',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1755,6 +2189,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-arch',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1787,6 +2225,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-big',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1816,6 +2258,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-skip',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1848,6 +2294,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-cached',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1867,6 +2317,10 @@ x
       expect(readFileSyncMock.mock.calls.length).toBe(firstCount);
 
       // Third call with a DIFFERENT analysisDir → cache miss → re-reads.
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: '/tmp/analysis-different',
+      });
       await service.generateContent(template, {
         ...ctx,
         analysisDir: '/tmp/analysis-different',
@@ -1883,6 +2337,10 @@ x
         ...mockContext,
         analysisDir: '/tmp/analysis-broken',
       };
+      mockFreshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: ctx.analysisDir,
+      });
 
       const template = {
         ...baseTemplate,
@@ -1938,7 +2396,9 @@ describe('ContentGenerationService — abort signal and section counts', () => {
       abort: jest.fn(),
       close: jest.fn(),
     });
-    const modelSettings = { selectedModel: { get: () => 'model' } };
+    const workspaceLlm = {
+      resolveForPath: async () => ({ providerId: 'anthropic', model: 'model' }),
+    };
     const sectionValidator = {
       buildPathIndex: jest.fn(() => ({})),
       validate: jest.fn(async ({ sectionId }: { sectionId: string }) =>
@@ -1950,7 +2410,7 @@ describe('ContentGenerationService — abort signal and section counts', () => {
     const service = new ContentGenerationService(
       logger as never,
       { execute } as never,
-      modelSettings as never,
+      workspaceLlm as never,
       null,
       sectionValidator,
     );
@@ -2102,5 +2562,290 @@ describe('ContentGenerationService — abort signal and section counts', () => {
 
     expect(result.isOk()).toBe(true);
     expect(result.value!.content).toContain('Fallback A');
+  });
+});
+
+/**
+ * Rubric alignment of the generation prompt: the RUBRIC RULES block, the
+ * plugin-skill permission gate (rubric rule 8) and the no-history rule over
+ * representative output.
+ */
+describe('ContentGenerationService — rubric rules and plugin-skill gate', () => {
+  const ROLE_SKILL = {
+    pluginId: 'ptah-core',
+    skillId: 'fixture-role-skill',
+    skillName: 'fixture-role-skill',
+    description: 'Conventions for the work this role does',
+  };
+  const AUTHORED_FALLBACK = '## Conventions\n\n- Generic authored fallback.';
+
+  function templateFor(name: string): AgentTemplate {
+    return {
+      ...baseTemplate,
+      id: name,
+      name,
+      content: `<!-- LLM:REPO_CONVENTIONS -->\n${AUTHORED_FALLBACK}\n<!-- /LLM:REPO_CONVENTIONS -->`,
+    };
+  }
+
+  function build(policy: { getEffectivePluginConfig: jest.Mock } | null): {
+    service: ContentGenerationService;
+    execute: jest.Mock;
+    logger: MockLogger;
+  } {
+    const logger: MockLogger = {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    };
+    const execute = jest.fn().mockResolvedValue({
+      stream: makeStream(null),
+      abort: jest.fn(),
+      close: jest.fn(),
+    });
+    const workspaceLlm = {
+      resolveForPath: async () => ({ providerId: 'anthropic', model: 'model' }),
+    };
+    // The real validator (default argument): no deterministic step is stubbed
+    // between the model's answer and the generated file.
+    const service = new ContentGenerationService(
+      logger as never,
+      { execute } as never,
+      workspaceLlm as never,
+      null,
+      undefined,
+      null,
+      null,
+      policy as never,
+    );
+    return { service, execute, logger };
+  }
+
+  const knownPolicy = (disabledSkillIds: string[] = []) => ({
+    getEffectivePluginConfig: jest
+      .fn()
+      .mockResolvedValue({ config: { disabledSkillIds } }),
+  });
+
+  /**
+   * Stub LLM: representative content derived from the prompt it was given.
+   * Every skill the prompt's plugin-skill block lists is cited, as a model
+   * following that block would.
+   */
+  function stubLlmFromPrompt(execute: jest.Mock): void {
+    SdkStreamProcessorMock.mockImplementation(
+      () =>
+        ({
+          process: jest.fn(async () => {
+            const systemPrompt = execute.mock.calls[0][0]
+              .systemPromptAppend as string;
+            const block = systemPrompt.split('## Available Plugin Skills')[1];
+            const cited = block
+              ? [...block.matchAll(/\*\*([^*]+)\*\*/g)].map(
+                  (m) =>
+                    `- Invoke the \`${m[1]}\` skill before changing this area.`,
+                )
+              : [];
+            return {
+              structuredOutput: {
+                sections: {
+                  REPO_CONVENTIONS: [
+                    '## Conventions',
+                    '- Declare modules the way the framework already does.',
+                    ...cited,
+                  ].join('\n'),
+                },
+              },
+            };
+          }),
+        }) as never,
+    );
+  }
+
+  beforeEach(() => {
+    discoverPluginSkillsMock.mockReturnValue([ROLE_SKILL]);
+    formatSkillsForPromptMock.mockImplementation((skills) =>
+      skills
+        .map(
+          (s) =>
+            `- **${s.skillName}** (plugin: ${s.pluginId}): ${s.description}`,
+        )
+        .join('\n'),
+    );
+  });
+
+  afterEach(() => {
+    discoverPluginSkillsMock.mockReset();
+    discoverPluginSkillsMock.mockReturnValue([]);
+    formatSkillsForPromptMock.mockReset();
+    formatSkillsForPromptMock.mockReturnValue('');
+    SdkStreamProcessorMock.mockImplementation(
+      () =>
+        ({
+          process: jest.fn().mockResolvedValue({ structuredOutput: null }),
+        }) as never,
+    );
+  });
+
+  it('carries every rubric instruction verbatim in a RUBRIC RULES block', async () => {
+    const { service, execute } = build(knownPolicy());
+    await service.generateContent(templateFor('reviewer'), mockContext);
+
+    const systemPrompt = execute.mock.calls[0][0].systemPromptAppend as string;
+    expect(systemPrompt).toContain('RUBRIC RULES');
+    for (const { instruction } of GENERATION_RUBRIC_RULES) {
+      expect(systemPrompt).toContain(instruction);
+    }
+  });
+
+  it('lists a relevant skill for a known type that may invoke Skill (control case)', async () => {
+    const { service, execute } = build(knownPolicy());
+    stubLlmFromPrompt(execute);
+
+    const result = await service.generateContent(
+      templateFor('reviewer'),
+      mockContext,
+      { mcpServerRunning: false, pluginPaths: ['/plugins/ptah-core'] },
+    );
+
+    const systemPrompt = execute.mock.calls[0][0].systemPromptAppend as string;
+    expect(systemPrompt).toContain('## Available Plugin Skills');
+    expect(systemPrompt).toContain(ROLE_SKILL.skillName);
+    expect(result.value?.content).toContain(ROLE_SKILL.skillName);
+  });
+
+  it('lists no plugin skill for an unknown agent type', async () => {
+    const { service, execute } = build(knownPolicy());
+    await service.generateContent(templateFor('my-custom-agent'), mockContext, {
+      mcpServerRunning: false,
+      pluginPaths: ['/plugins/ptah-core'],
+    });
+
+    const systemPrompt = execute.mock.calls[0][0].systemPromptAppend as string;
+    expect(systemPrompt).not.toContain('## Available Plugin Skills');
+    expect(systemPrompt).not.toContain(ROLE_SKILL.skillName);
+  });
+
+  it('omits a disabled skill and drops the block when none is left', async () => {
+    const policy = knownPolicy([ROLE_SKILL.skillId]);
+    const { service, execute } = build(policy);
+    await service.generateContent(templateFor('reviewer'), mockContext, {
+      mcpServerRunning: false,
+      pluginPaths: ['/plugins/ptah-core'],
+    });
+
+    expect(policy.getEffectivePluginConfig).toHaveBeenCalledWith(
+      mockContext.rootPath,
+    );
+    const systemPrompt = execute.mock.calls[0][0].systemPromptAppend as string;
+    expect(systemPrompt).not.toContain('## Available Plugin Skills');
+    expect(systemPrompt).not.toContain(ROLE_SKILL.skillName);
+  });
+
+  it('lists no plugin skill when the skill policy is unreadable or absent', async () => {
+    const failing = {
+      getEffectivePluginConfig: jest
+        .fn()
+        .mockRejectedValue(new Error('policy unreadable')),
+    };
+    const unreadable = build(failing);
+    await unreadable.service.generateContent(
+      templateFor('reviewer'),
+      mockContext,
+      { mcpServerRunning: false, pluginPaths: ['/plugins/ptah-core'] },
+    );
+    expect(
+      unreadable.execute.mock.calls[0][0].systemPromptAppend as string,
+    ).not.toContain('## Available Plugin Skills');
+    expect(unreadable.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Skill policy unreadable'),
+      expect.objectContaining({ error: 'policy unreadable' }),
+    );
+
+    const absent = build(null);
+    await absent.service.generateContent(templateFor('reviewer'), mockContext, {
+      mcpServerRunning: false,
+      pluginPaths: ['/plugins/ptah-core'],
+    });
+    expect(
+      absent.execute.mock.calls[0][0].systemPromptAppend as string,
+    ).not.toContain('## Available Plugin Skills');
+  });
+
+  /**
+   * Representative case for requirement 6.7: a type that may not invoke
+   * `Skill`, with a plugin skill relevant to its role.
+   *
+   * Limits: this proves Ptah never supplies the forbidden skill to the model
+   * and that no deterministic step (prompt builder, section validator,
+   * variable substitution, authored fallback) injects it. It does not prove
+   * that an arbitrary model never invents a reference on its own; no output
+   * filter is added, and the section validator is unchanged (6.4).
+   */
+  describe('representative case: relevant skill, Skill not permitted', () => {
+    const FIXTURE_TYPE = 'skill-less-fixture';
+
+    it('(a) the built prompt has no plugin-skill block and no mention of the skill', async () => {
+      const { service, execute } = build(knownPolicy());
+      await service.generateContent(templateFor(FIXTURE_TYPE), mockContext, {
+        mcpServerRunning: false,
+        pluginPaths: ['/plugins/ptah-core'],
+      });
+
+      const call = execute.mock.calls[0][0];
+      const systemPrompt = call.systemPromptAppend as string;
+      expect(systemPrompt).not.toContain('## Available Plugin Skills');
+      expect(systemPrompt).not.toContain(ROLE_SKILL.skillName);
+      expect(call.prompt as string).not.toContain(ROLE_SKILL.skillName);
+    });
+
+    it('(b) the pipeline with a prompt-derived stub LLM outputs no reference to the skill', async () => {
+      const { service, execute } = build(knownPolicy());
+      stubLlmFromPrompt(execute);
+
+      const result = await service.generateContent(
+        templateFor(FIXTURE_TYPE),
+        mockContext,
+        { mcpServerRunning: false, pluginPaths: ['/plugins/ptah-core'] },
+      );
+
+      expect(result.isOk()).toBe(true);
+      expect(result.value?.tailoredSections).toBe(1);
+      expect(result.value?.content).toContain(
+        '- Declare modules the way the framework already does.',
+      );
+      expect(result.value?.content).not.toContain(ROLE_SKILL.skillName);
+    });
+
+    it('(c) the authored fallback for the template has no reference to the skill', async () => {
+      const { service } = build(knownPolicy());
+
+      const result = await service.generateContent(
+        templateFor(FIXTURE_TYPE),
+        mockContext,
+        { mcpServerRunning: false, pluginPaths: ['/plugins/ptah-core'] },
+      );
+
+      expect(result.value?.content).toContain('- Generic authored fallback.');
+      expect(result.value?.content).not.toContain(ROLE_SKILL.skillName);
+    });
+  });
+
+  it('representative generated output carries no task id and no date', async () => {
+    const { service, execute } = build(knownPolicy());
+    stubLlmFromPrompt(execute);
+
+    const result = await service.generateContent(
+      templateFor('reviewer'),
+      mockContext,
+      { mcpServerRunning: false, pluginPaths: ['/plugins/ptah-core'] },
+    );
+
+    const content = result.value?.content ?? '';
+    expect(result.value?.tailoredSections).toBe(1);
+    expect(content).not.toMatch(/TASK_\d{4}_\d+/);
+    expect(content).not.toMatch(/\b\d{4}-\d{2}-\d{2}\b/);
+    expect(content).not.toMatch(/\b(19|20)\d{2}\b/);
   });
 });

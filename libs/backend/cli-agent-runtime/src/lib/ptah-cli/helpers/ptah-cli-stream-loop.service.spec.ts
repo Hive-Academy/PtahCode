@@ -28,6 +28,7 @@ import type {
   SDKMessage,
 } from '@ptah-extension/agent-sdk';
 import { PtahCliStreamLoop } from './ptah-cli-stream-loop.service';
+import { PTAH_API_RATE_LIMIT_SEGMENT } from '../../cli-agents/limits/lane-rate-limit-classifier';
 
 const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -116,7 +117,7 @@ describe('PtahCliStreamLoop.effectiveSessionId', () => {
     expect(SessionId.validate(getEffectiveSessionId(loop) as string)).toBe(
       true,
     );
-    expect(onSessionResolved).toHaveBeenCalledWith(VALID_UUID);
+    expect(onSessionResolved).toHaveBeenCalledWith(VALID_UUID, 'claude-3-5-sonnet');
   });
 
   it('stays null when system-init has no session_id', async () => {
@@ -287,5 +288,1023 @@ describe('PtahCliStreamLoop dedup across turns', () => {
     );
     expect(emittedIds).toContain('msg-turn-1');
     expect(emittedIds).toContain('msg-turn-2');
+  });
+});
+
+// TASK_2026_596 (Component 10; Decision 8; Decision 4 S2; F63).
+describe('PtahCliStreamLoop tool-call segments', () => {
+  function makeToolLoop() {
+    const emitSegment = jest.fn();
+    const emitOutput = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput,
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+    });
+    return { loop, emitSegment, emitOutput };
+  }
+
+  function streamEvent(
+    event: Record<string, unknown>,
+    parentToolUseId: string | null = null,
+  ): SDKMessage {
+    return {
+      type: 'stream_event',
+      event,
+      parent_tool_use_id: parentToolUseId,
+    } as unknown as SDKMessage;
+  }
+
+  function toolStart(
+    index: number,
+    id: string,
+    input = {},
+    parentToolUseId: string | null = null,
+  ): SDKMessage {
+    return streamEvent(
+      {
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'tool_use', id, name: 'Grep', input },
+      },
+      parentToolUseId,
+    );
+  }
+
+  function toolDelta(
+    index: number,
+    partial_json: string,
+    parentToolUseId: string | null = null,
+  ): SDKMessage {
+    return streamEvent(
+      {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'input_json_delta', partial_json },
+      },
+      parentToolUseId,
+    );
+  }
+
+  function toolStop(index: number, parentToolUseId: string | null = null): SDKMessage {
+    return streamEvent(
+      { type: 'content_block_stop', index },
+      parentToolUseId,
+    );
+  }
+
+  function toolCalls(emitSegment: jest.Mock) {
+    return emitSegment.mock.calls
+      .map(([segment]) => segment)
+      .filter((segment) => segment.type === 'tool-call');
+  }
+
+  it('emits one streamed call with completed JSON input and its id', async () => {
+    const { loop, emitSegment, emitOutput } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-1'),
+      toolDelta(0, '{"pattern":"first'),
+      toolDelta(0, ' search"}'),
+      toolStop(0),
+      {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'grep-1', name: 'Grep', input: { pattern: 'first search' } }],
+        },
+      } as unknown as SDKMessage,
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([{
+      type: 'tool-call',
+      content: '',
+      toolName: 'Grep',
+      toolCallId: 'grep-1',
+      toolInput: { pattern: 'first search' },
+      toolArgs: 'first search',
+    }]);
+    expect(emitOutput).toHaveBeenCalledWith('\n**Tool:** `Grep` first search\n');
+  });
+
+  it('keeps different inputs for two streamed calls to the same tool', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-1'), toolDelta(0, '{"pattern":"one"}'), toolStop(0),
+      toolStart(1, 'grep-2'), toolDelta(1, '{"pattern":"two"}'), toolStop(1),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'one' } }),
+      expect.objectContaining({ toolCallId: 'grep-2', toolInput: { pattern: 'two' } }),
+    ]);
+  });
+
+  it('keeps interleaved parent calls at index zero separate', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-a', {}, 'parent-a'),
+      toolStart(0, 'grep-b', {}, 'parent-b'),
+      toolDelta(0, '{"pattern":"alpha', 'parent-a'),
+      toolDelta(0, '{"pattern":"beta', 'parent-b'),
+      toolDelta(0, ' search"}', 'parent-a'),
+      toolDelta(0, ' search"}', 'parent-b'),
+      toolStop(0, 'parent-a'),
+      toolStop(0, 'parent-b'),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolName: 'Grep', toolCallId: 'grep-a', toolInput: { pattern: 'alpha search' } }),
+      expect.objectContaining({ toolName: 'Grep', toolCallId: 'grep-b', toolInput: { pattern: 'beta search' } }),
+    ]);
+  });
+
+  it('flushes only the matching parent call on an assistant message', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-a', {}, 'parent-a'),
+      toolStart(0, 'grep-b', {}, 'parent-b'),
+      toolDelta(0, '{"pattern":"alpha"}', 'parent-a'),
+      toolDelta(0, '{"pattern":"beta', 'parent-b'),
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'parent-a',
+        message: { content: [{ type: 'tool_use', id: 'grep-a', name: 'Grep', input: { pattern: 'alpha' } }] },
+      } as SDKMessage,
+      toolDelta(0, ' search"}', 'parent-b'),
+      toolStop(0, 'parent-b'),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-a', toolInput: { pattern: 'alpha' } }),
+      expect.objectContaining({ toolCallId: 'grep-b', toolInput: { pattern: 'beta search' } }),
+    ]);
+  });
+
+  it('flushes every remaining parent call at stream end', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-a', {}, 'parent-a'),
+      toolStart(0, 'grep-b', {}, 'parent-b'),
+      toolDelta(0, '{"pattern":"alpha"}', 'parent-a'),
+      toolDelta(0, '{"pattern":"beta"}', 'parent-b'),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-a', toolInput: { pattern: 'alpha' } }),
+      expect.objectContaining({ toolCallId: 'grep-b', toolInput: { pattern: 'beta' } }),
+    ]);
+  });
+
+  it('retains invalid partial JSON as distinguishable bounded input', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await expect(loop.run(manyMessages([
+      toolStart(0, 'grep-1', { pattern: 'fallback' }),
+      toolDelta(0, '{"pattern":'),
+      toolStop(0),
+    ]))).resolves.toBe(0);
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({
+        toolCallId: 'grep-1',
+        toolInput: { __unparsed: '{"pattern":' },
+        toolArgs: expect.any(String),
+      }),
+    ]);
+  });
+
+  it('flushes a partial call before a stream error', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    async function* failingStream(): AsyncIterable<SDKMessage> {
+      yield toolStart(0, 'grep-1');
+      yield toolDelta(0, '{"pattern":"unfinished"');
+      throw new Error('stream failed');
+    }
+
+    await expect(loop.run(failingStream())).resolves.toBe(1);
+    expect(emitSegment.mock.calls.map(([segment]) => segment.type)).toEqual([
+      'tool-call', 'error',
+    ]);
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({
+        toolCallId: 'grep-1',
+        toolInput: { __unparsed: '{"pattern":"unfinished"' },
+      }),
+    ]);
+  });
+
+  it('skips an unstopped call with no known input', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(singleMessage(toolStart(0, 'grep-1')));
+    expect(toolCalls(emitSegment)).toEqual([]);
+  });
+
+  it('emits both calls when a second start reuses a pending index', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-1'), toolDelta(0, '{"pattern":"first"}'),
+      toolStart(0, 'grep-2'), toolDelta(0, '{"pattern":"second"}'),
+      toolStop(0),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'first' } }),
+      expect.objectContaining({ toolCallId: 'grep-2', toolInput: { pattern: 'second' } }),
+    ]);
+  });
+
+  it('clears emitted ids between turns while suppressing each turn assistant echo', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    const assistantCall = {
+      type: 'assistant',
+      message: {
+        content: [{ type: 'tool_use', id: 'grep-1', name: 'Grep', input: { pattern: 'echo' } }],
+      },
+    } as unknown as SDKMessage;
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-1'), toolDelta(0, '{"pattern":"turn-1"}'),
+      toolStop(0), assistantCall, successResult,
+      toolStart(0, 'grep-1'), toolDelta(0, '{"pattern":"turn-2"}'),
+      toolStop(0), assistantCall, successResult,
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'turn-1' } }),
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'turn-2' } }),
+    ]);
+  });
+
+  it('tags successful and failed tool results with the call id', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(singleMessage({
+      type: 'user',
+      message: { content: [
+        { type: 'tool_result', tool_use_id: 'grep-1', content: 'found' },
+        { type: 'tool_result', tool_use_id: 'grep-2', content: 'failed', is_error: true },
+      ] },
+    } as unknown as SDKMessage));
+
+    expect(emitSegment.mock.calls.map(([segment]) => segment)).toEqual([
+      expect.objectContaining({ type: 'tool-result', toolCallId: 'grep-1' }),
+      expect.objectContaining({ type: 'tool-result-error', toolCallId: 'grep-2' }),
+    ]);
+  });
+
+  it('flushes an unstopped block once at stream end', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(manyMessages([
+      toolStart(0, 'grep-1'), toolDelta(0, '{"pattern":"late"}'),
+    ]));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'late' } }),
+    ]);
+  });
+
+  it('uses full input and id for a non-streamed assistant call', async () => {
+    const { loop, emitSegment } = makeToolLoop();
+    await loop.run(singleMessage({
+      type: 'assistant',
+      message: {
+        content: [{ type: 'tool_use', id: 'grep-1', name: 'Grep', input: { pattern: 'plain' } }],
+      },
+    } as unknown as SDKMessage));
+
+    expect(toolCalls(emitSegment)).toEqual([
+      expect.objectContaining({ toolCallId: 'grep-1', toolInput: { pattern: 'plain' } }),
+    ]);
+  });
+});
+
+describe('PtahCliStreamLoop plan-limit signals and usage', () => {
+  const RESETS_AT_SECONDS = 1_791_200_000;
+
+  function makeSignalLoop(opts?: { planBilledSuccess?: boolean }): {
+    loop: PtahCliStreamLoop;
+    emitSegment: jest.Mock;
+    emitOutput: jest.Mock;
+    onPlanLimitSignal: jest.Mock;
+  } {
+    const emitSegment = jest.fn();
+    const emitOutput = jest.fn();
+    const onPlanLimitSignal = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput,
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      onPlanLimitSignal,
+      planBilledSuccess: opts?.planBilledSuccess,
+    });
+    return { loop, emitSegment, emitOutput, onPlanLimitSignal };
+  }
+
+  function messageStart(model: string, parentToolUseId?: string): SDKMessage {
+    return {
+      type: 'stream_event',
+      parent_tool_use_id: parentToolUseId ?? null,
+      event: { type: 'message_start', message: { model } },
+    } as unknown as SDKMessage;
+  }
+
+  function rateLimitEvent(info: Record<string, unknown>): SDKMessage {
+    return {
+      type: 'rate_limit_event',
+      rate_limit_info: info,
+    } as unknown as SDKMessage;
+  }
+
+  const usageResult = {
+    type: 'result',
+    subtype: 'success',
+    num_turns: 2,
+    usage: {
+      input_tokens: 1200,
+      output_tokens: 80,
+      cache_read_input_tokens: 900,
+      cache_creation_input_tokens: 300,
+    },
+    total_cost_usd: 0.0123,
+    modelUsage: {
+      'claude-sonnet-4-6': {
+        inputTokens: 1200,
+        outputTokens: 80,
+        cacheReadInputTokens: 900,
+        cacheCreationInputTokens: 300,
+      },
+    },
+    duration_ms: 1500,
+  } as unknown as SDKMessage;
+
+  const successSignals = (signal: jest.Mock): unknown[] =>
+    signal.mock.calls
+      .map((call) => call[0] as { kind: string })
+      .filter((s) => s.kind === 'success');
+
+  it('attaches the turn usage to the existing completion info line', async () => {
+    const { loop, emitSegment, emitOutput } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([messageStart('claude-sonnet-4-6'), usageResult]),
+    );
+
+    const line = 'Completed: 1200 input, 80 output, $0.0123, 1.5s, 2 turns';
+    expect(emitOutput).toHaveBeenCalledWith(`\n[${line}]\n`);
+    expect(emitSegment).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'info',
+      content: line,
+      usage: {
+        model: 'claude-sonnet-4-6',
+        inputTokens: 1200,
+        outputTokens: 80,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 300,
+        costUsd: 0.0123,
+      },
+    }));
+  });
+
+  it('emits modelUsage deltas so the token totals match the cumulative cost scope', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    const nextResult = {
+      ...usageResult,
+      modelUsage: {
+        'claude-sonnet-4-6': {
+          inputTokens: 1500,
+          outputTokens: 120,
+          cacheReadInputTokens: 1050,
+          cacheCreationInputTokens: 350,
+        },
+        'claude-haiku-4-5': {
+          inputTokens: 200,
+          outputTokens: 40,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        },
+      },
+      total_cost_usd: 0.02,
+    } as unknown as SDKMessage;
+
+    await loop.run(
+      manyMessages([messageStart('claude-sonnet-4-6'), usageResult, nextResult]),
+    );
+
+    expect(emitSegment.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          inputTokens: 500,
+          outputTokens: 80,
+          cacheReadTokens: 150,
+          cacheWriteTokens: 50,
+          costUsd: 0.0077,
+        }),
+      }),
+    );
+    expect(emitSegment.mock.calls[1][0].usage).not.toHaveProperty('model');
+  });
+
+  it('names the model from the per-turn delta when a later turn uses only another model', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    const haikuOnlyTurn = {
+      ...usageResult,
+      modelUsage: {
+        'claude-sonnet-4-6': {
+          inputTokens: 1200,
+          outputTokens: 80,
+          cacheReadInputTokens: 900,
+          cacheCreationInputTokens: 300,
+        },
+        'claude-haiku-4-5': {
+          inputTokens: 200,
+          outputTokens: 40,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        },
+      },
+      total_cost_usd: 0.015,
+    } as unknown as SDKMessage;
+
+    await loop.run(
+      manyMessages([messageStart('claude-sonnet-4-6'), usageResult, haikuOnlyTurn]),
+    );
+
+    expect(emitSegment.mock.calls[0][0].usage.model).toBe('claude-sonnet-4-6');
+    expect(emitSegment.mock.calls[1][0].usage).toEqual(
+      expect.objectContaining({
+        model: 'claude-haiku-4-5',
+        inputTokens: 200,
+        outputTokens: 40,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      }),
+    );
+  });
+
+  it('reports the SDK usage model instead of a stale stream model', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    const haikuResult = {
+      ...usageResult,
+      modelUsage: {
+        'claude-haiku-4-5': {
+          inputTokens: 1200,
+          outputTokens: 80,
+          cacheReadInputTokens: 900,
+          cacheCreationInputTokens: 300,
+        },
+      },
+    } as unknown as SDKMessage;
+    await loop.run(manyMessages([messageStart('claude-sonnet-4-6'), haikuResult]));
+    expect(emitSegment.mock.calls[0][0].usage.model).toBe('claude-haiku-4-5');
+  });
+
+  it('does not treat the init model as the billed model', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([
+        {
+          type: 'system',
+          subtype: 'init',
+          session_id: VALID_UUID,
+          model: 'glm-5.2',
+        } as unknown as SDKMessage,
+        successResult,
+      ]),
+    );
+
+    const records = emitSegment.mock.calls.map(([segment]) => segment.turnTelemetry).filter(Boolean);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ status: 'unavailable', reason: 'no-usage-event' });
+  });
+
+  it('emits the info line without usage when the result reported none', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+
+    await loop.run(singleMessage(successResult));
+
+    expect(emitSegment).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'info', content: 'Completed: 1 turns',
+    }));
+  });
+
+  it('forwards a rate_limit_event as window evidence', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      singleMessage(
+        rateLimitEvent({
+          status: 'rejected',
+          rateLimitType: 'five_hour',
+          resetsAt: RESETS_AT_SECONDS,
+        }),
+      ),
+    );
+
+    expect(onPlanLimitSignal).toHaveBeenCalledWith({
+      kind: 'evidence',
+      evidence: expect.objectContaining({
+        kind: 'window',
+        windowKey: 'five_hour',
+        exhausted: true,
+        source: 'stream-event',
+        resetsAt: RESETS_AT_SECONDS * 1000,
+      }),
+    });
+  });
+
+  it('forwards a rate-limit api_retry as owner evidence with a cooldown', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      singleMessage({
+        type: 'system',
+        subtype: 'api_retry',
+        error: 'rate_limit',
+        error_status: 429,
+        retry_delay_ms: 2000,
+      } as unknown as SDKMessage),
+    );
+
+    expect(onPlanLimitSignal).toHaveBeenCalledWith({
+      kind: 'evidence',
+      evidence: expect.objectContaining({
+        kind: 'owner',
+        cause: 'api-retry',
+        cooldown: expect.objectContaining({ until: expect.any(Number) }),
+      }),
+    });
+  });
+
+  it('reports a success billed to the plan with the main-loop scopes only', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([
+        messageStart('claude-opus-4-8'),
+        messageStart('claude-haiku-4-5', 'toolu_subagent'),
+        rateLimitEvent({ status: 'allowed', rateLimitType: 'five_hour' }),
+        successResult,
+      ]),
+    );
+
+    expect(successSignals(onPlanLimitSignal)).toEqual([
+      {
+        kind: 'success',
+        turnScopes: ['opus'],
+        billing: 'plan',
+        observedAt: expect.any(Number),
+      },
+    ]);
+  });
+
+  it('F63 — a success while isUsingOverage is billed as overage', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([
+        messageStart('claude-sonnet-4-6'),
+        rateLimitEvent({
+          status: 'allowed_warning',
+          rateLimitType: 'five_hour',
+          isUsingOverage: true,
+        }),
+        successResult,
+      ]),
+    );
+
+    expect(successSignals(onPlanLimitSignal)).toEqual([
+      expect.objectContaining({ billing: 'overage', turnScopes: ['sonnet'] }),
+    ]);
+  });
+
+  it('resets scopes and billing at every result (per-turn rule)', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([
+        messageStart('claude-opus-4-8'),
+        rateLimitEvent({ status: 'allowed', isUsingOverage: true }),
+        successResult,
+        messageStart('claude-sonnet-4-6'),
+        successResult,
+      ]),
+    );
+
+    expect(successSignals(onPlanLimitSignal)).toEqual([
+      expect.objectContaining({ turnScopes: ['opus'], billing: 'overage' }),
+      expect.objectContaining({ turnScopes: ['sonnet'], billing: 'unknown' }),
+    ]);
+  });
+
+  it('bills every success to the plan on a plan-billed (Ollama Cloud) lane', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop({
+      planBilledSuccess: true,
+    });
+
+    await loop.run(manyMessages([messageStart('glm-5.2'), successResult]));
+
+    expect(successSignals(onPlanLimitSignal)).toEqual([
+      expect.objectContaining({ turnScopes: [], billing: 'plan' }),
+    ]);
+  });
+
+  it('reports no success for an error result or an is_error success', async () => {
+    const { loop, onPlanLimitSignal } = makeSignalLoop();
+
+    await loop.run(
+      manyMessages([
+        errorResult,
+        { ...(successResult as object), is_error: true } as SDKMessage,
+      ]),
+    );
+
+    expect(successSignals(onPlanLimitSignal)).toEqual([]);
+  });
+
+  it('keeps the stream running when the signal callback throws', async () => {
+    const onTurnComplete = jest.fn();
+    const logger = createLogger();
+    const loop = new PtahCliStreamLoop({
+      logger,
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment: jest.fn(),
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      onTurnComplete,
+      onPlanLimitSignal: () => {
+        throw new Error('ledger down');
+      },
+    });
+
+    const exitCode = await loop.run(
+      manyMessages([
+        rateLimitEvent({ status: 'rejected', rateLimitType: 'weekly' }),
+        successResult,
+      ]),
+    );
+
+    expect(exitCode).toBe(0);
+    expect(onTurnComplete).toHaveBeenCalledWith(0);
+    expect(logger.debug).toHaveBeenCalledTimes(2);
+  });
+
+  it('emits a separate normalized turn record without changing the UI usage segment', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    await loop.run(singleMessage(usageResult));
+    const records = emitSegment.mock.calls.map(([segment]) => segment.turnTelemetry).filter(Boolean);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ status: 'reported', usage: { modelId: 'claude-sonnet-4-6', inputTokens: 2400, outputTokens: 80, providerCostUsd: { value: 0.0123 } } });
+  });
+
+  it('reports mixed-model totals without naming one billed model', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    const mixed = { ...usageResult, modelUsage: {
+      'claude-sonnet-4-6': { inputTokens: 1200, outputTokens: 80, cacheReadInputTokens: 900, cacheCreationInputTokens: 300 },
+      'claude-haiku-4-5': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+    } } as unknown as SDKMessage;
+    await loop.run(singleMessage(mixed));
+    const records = emitSegment.mock.calls.map(([segment]) => segment.turnTelemetry).filter(Boolean);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ status: 'reported', usage: {
+      modelId: 'mixed-model', inputTokens: 2410, outputTokens: 82,
+      providerCostUsd: { status: 'reported', value: 0.0123 },
+      models: [
+        { modelId: 'claude-sonnet-4-6', inputTokens: 2400, outputTokens: 80 },
+        { modelId: 'claude-haiku-4-5', inputTokens: 10, outputTokens: 2 },
+      ],
+    } });
+  });
+
+  it('uses only the new model delta and cost on a cumulative repeat', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    const repeat = { ...usageResult, total_cost_usd: 0.02, modelUsage: {
+      'claude-sonnet-4-6': { inputTokens: 1200, outputTokens: 80, cacheReadInputTokens: 900, cacheCreationInputTokens: 300 },
+      'claude-haiku-4-5': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+    } } as unknown as SDKMessage;
+    await loop.run(manyMessages([usageResult, repeat]));
+    const records = emitSegment.mock.calls.map(([segment]) => segment.turnTelemetry).filter(Boolean);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toMatchObject({ status: 'reported', usage: { modelId: 'claude-haiku-4-5' } });
+    if (records[1]?.status === 'reported' && records[1].usage.providerCostUsd.status === 'reported')
+      expect(records[1].usage.providerCostUsd.value).toBeCloseTo(0.0077);
+  });
+
+  it('emits one unavailable record when the completed turn has no usage', async () => {
+    const { loop, emitSegment } = makeSignalLoop();
+    await loop.run(singleMessage(successResult));
+    const records = emitSegment.mock.calls.map(([segment]) => segment.turnTelemetry).filter(Boolean);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ status: 'unavailable' });
+  });
+});
+
+// TASK_2026_857 B10c (Req 1): an `is_error` 429 success result still ends the
+// turn with exit 0, so the loop leaves one fixed error segment for the exit
+// path to read. The provider's text is never copied into it.
+describe('PtahCliStreamLoop API rate-limit marker', () => {
+  function makeMarkerLoop(): {
+    loop: PtahCliStreamLoop;
+    emitSegment: jest.Mock;
+    onTurnComplete: jest.Mock;
+  } {
+    const emitSegment = jest.fn();
+    const onTurnComplete = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      onTurnComplete,
+    });
+    return { loop, emitSegment, onTurnComplete };
+  }
+
+  function errorSegments(emitSegment: jest.Mock): unknown[] {
+    return emitSegment.mock.calls
+      .map(([segment]) => segment as { type: string; content: string })
+      .filter((segment) => segment.type === 'error');
+  }
+
+  function result(fields: Record<string, unknown>): SDKMessage {
+    return { ...(successResult as object), ...fields } as SDKMessage;
+  }
+
+  it('emits one marker segment for an is_error result with status 429', async () => {
+    const { loop, emitSegment, onTurnComplete } = makeMarkerLoop();
+
+    const exitCode = await loop.run(
+      singleMessage(
+        result({
+          is_error: true,
+          api_error_status: 429,
+          result: 'provider says: slow down, account abc-123',
+        }),
+      ),
+    );
+
+    expect(errorSegments(emitSegment)).toEqual([
+      { type: 'error', content: PTAH_API_RATE_LIMIT_SEGMENT },
+    ]);
+    expect(exitCode).toBe(0);
+    expect(onTurnComplete).toHaveBeenCalledWith(0);
+    expect(JSON.stringify(emitSegment.mock.calls)).not.toContain('abc-123');
+  });
+
+  it('emits the marker for an is_error result with a 429 wording', async () => {
+    const { loop, emitSegment, onTurnComplete } = makeMarkerLoop();
+
+    await loop.run(
+      singleMessage(
+        result({
+          is_error: true,
+          result: 'API Error: Request rejected (429) for key sk-secret',
+        }),
+      ),
+    );
+
+    expect(errorSegments(emitSegment)).toEqual([
+      { type: 'error', content: PTAH_API_RATE_LIMIT_SEGMENT },
+    ]);
+    expect(onTurnComplete).toHaveBeenCalledWith(0);
+    expect(JSON.stringify(emitSegment.mock.calls)).not.toContain('sk-secret');
+  });
+
+  it('emits no marker for an is_error result with status 500', async () => {
+    const { loop, emitSegment } = makeMarkerLoop();
+
+    await loop.run(
+      singleMessage(
+        result({
+          is_error: true,
+          api_error_status: 500,
+          result: 'API Error: internal server error',
+        }),
+      ),
+    );
+
+    expect(errorSegments(emitSegment)).toEqual([]);
+  });
+
+  it('emits no marker for a clean success, even one discussing 429s', async () => {
+    const { loop, emitSegment } = makeMarkerLoop();
+
+    await loop.run(
+      singleMessage(
+        result({ is_error: false, result: 'Fixed the API Error: 429 path' }),
+      ),
+    );
+
+    expect(errorSegments(emitSegment)).toEqual([]);
+  });
+});
+
+describe('PtahCliStreamLoop usage tracking', () => {
+  it('resolves session ID from system init', async () => {
+    const sessionResolvedCallback = jest.fn();
+    const { loop } = makeLoop({ onSessionResolved: sessionResolvedCallback });
+    const initMsg = {
+      type: 'system',
+      subtype: 'init',
+      session_id: VALID_UUID,
+      model: 'claude-3-5-sonnet',
+    } as unknown as SDKMessage;
+
+    await loop.run(singleMessage(initMsg));
+
+    expect(sessionResolvedCallback).toHaveBeenCalledWith(VALID_UUID, 'claude-3-5-sonnet');
+  });
+
+  it('emits segment with usage when result includes usage', async () => {
+    const emitSegment = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+    });
+
+    const msg = {
+      type: 'result',
+      subtype: 'success',
+      num_turns: 1,
+      usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 5 },
+    } as unknown as SDKMessage;
+
+    await loop.run(singleMessage(msg));
+
+    const usageSegments = emitSegment.mock.calls
+      .map((call) => call[0])
+      .filter((segment) => segment.usage);
+
+    expect(usageSegments.length).toBeGreaterThan(0);
+  });
+
+  it('handles missing usage without error', async () => {
+    const emitSegment = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+    });
+
+    const msg = {
+      type: 'result',
+      subtype: 'success',
+      num_turns: 1,
+      // No usage field
+    } as unknown as SDKMessage;
+
+    const exitCode = await loop.run(singleMessage(msg));
+
+    expect(exitCode).toBe(0);
+    expect(emitSegment).toHaveBeenCalled();
+  });
+});
+
+describe('PtahCliStreamLoop live message usage and interrupted turns (B5)', () => {
+  function makeLiveLoop(onTurnResult?: (result: { subtype: string }) => { interrupted: boolean }) {
+    const emitSegment = jest.fn();
+    const onTurnComplete = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      onTurnComplete,
+      ...(onTurnResult && { onTurnResult: jest.fn(onTurnResult) }),
+    });
+    return { loop, emitSegment, onTurnComplete };
+  }
+  function assistant(id: string, block: Record<string, unknown>): SDKMessage {
+    return {
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id,
+        model: 'claude-opus-x',
+        content: [block],
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: null },
+      },
+    } as unknown as SDKMessage;
+  }
+  function usageSegments(emitSegment: jest.Mock) {
+    return emitSegment.mock.calls.map(([segment]) => segment).filter((segment) => segment.usage);
+  }
+
+  it('counts two content-block frames of one message once, as message scope', async () => {
+    const { loop, emitSegment } = makeLiveLoop();
+    await loop.run(manyMessages([
+      assistant('msg-1', { type: 'thinking', thinking: 'hm' }),
+      assistant('msg-1', { type: 'text', text: 'hi' }),
+      assistant('msg-2', { type: 'text', text: 'again' }),
+    ]));
+    expect(usageSegments(emitSegment)).toEqual([
+      { type: 'info', content: 'Claude message usage.', usageScope: 'message',
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, model: 'claude-opus-x' } },
+      { type: 'info', content: 'Claude message usage.', usageScope: 'message',
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, model: 'claude-opus-x' } },
+    ]);
+  });
+
+  it('adds only the growth of a later frame of the same message (m1)', async () => {
+    const { loop, emitSegment } = makeLiveLoop();
+    const early = assistant('msg-1', { type: 'thinking', thinking: 'hm' }) as unknown as {
+      message: { usage: { output_tokens: number } };
+    };
+    early.message.usage = { ...early.message.usage, output_tokens: 1 };
+    await loop.run(manyMessages([
+      early as unknown as SDKMessage,
+      assistant('msg-1', { type: 'text', text: 'hi' }),
+    ]));
+    expect(usageSegments(emitSegment).map((segment) => segment.usage)).toEqual([
+      { inputTokens: 10, outputTokens: 1, cacheReadTokens: 3, model: 'claude-opus-x' },
+      { inputTokens: 0, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-x' },
+    ]);
+  });
+
+  it('marks the result usage as the turn total', async () => {
+    const { loop, emitSegment } = makeLiveLoop();
+    await loop.run(singleMessage({
+      type: 'result', subtype: 'success', num_turns: 1,
+      usage: { input_tokens: 20, output_tokens: 10 },
+    } as unknown as SDKMessage));
+    expect(usageSegments(emitSegment)).toEqual([
+      expect.objectContaining({ usageScope: 'turn', usage: expect.objectContaining({ inputTokens: 20 }) }),
+    ]);
+  });
+
+  it('ends an interrupted error_during_execution turn with exit 0 and no error segment', async () => {
+    const { loop, emitSegment, onTurnComplete } = makeLiveLoop(() => ({ interrupted: true }));
+    await loop.run(singleMessage(errorResult));
+    expect(onTurnComplete).toHaveBeenCalledWith(0);
+    expect(emitSegment).toHaveBeenCalledWith({ type: 'info', content: 'Turn interrupted.' });
+    expect(emitSegment).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('keeps exit 1 for any other error subtype even when the runner reports an interrupt', async () => {
+    const { loop, onTurnComplete } = makeLiveLoop(() => ({ interrupted: true }));
+    await loop.run(singleMessage({ type: 'result', subtype: 'error_max_turns', errors: ['x'] } as unknown as SDKMessage));
+    expect(onTurnComplete).toHaveBeenCalledWith(1);
+  });
+
+  it('keeps exit 1 for an error_during_execution the runner did not interrupt', async () => {
+    const { loop, onTurnComplete } = makeLiveLoop(() => ({ interrupted: false }));
+    await loop.run(singleMessage(errorResult));
+    expect(onTurnComplete).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('PtahCliStreamLoop tool-in-flight signal (B6)', () => {
+  function makeToolSignalLoop() {
+    const onToolInFlightChange = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput: jest.fn(),
+      emitSegment: jest.fn(),
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      onToolInFlightChange,
+    });
+    return { loop, onToolInFlightChange };
+  }
+  function toolUse(id: string, parent: string | null = null): SDKMessage {
+    return {
+      type: 'assistant',
+      parent_tool_use_id: parent,
+      message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] },
+    } as unknown as SDKMessage;
+  }
+  function toolResult(id: string): SDKMessage {
+    return {
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
+    } as unknown as SDKMessage;
+  }
+
+  it('reports a main-thread tool call in flight until its result', async () => {
+    const { loop, onToolInFlightChange } = makeToolSignalLoop();
+    await loop.run(manyMessages([toolUse('t1'), toolUse('t2'), toolResult('t1'), toolResult('t2')]));
+    expect(onToolInFlightChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores subagent tool calls and clears on the result frame', async () => {
+    const { loop, onToolInFlightChange } = makeToolSignalLoop();
+    await loop.run(manyMessages([toolUse('sub', 'parent-tool'), toolUse('t1'), successResult]));
+    expect(onToolInFlightChange.mock.calls).toEqual([[true], [false]]);
   });
 });

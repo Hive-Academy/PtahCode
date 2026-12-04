@@ -13,12 +13,31 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { blankToUndefined } from '@ptah-extension/shared';
+import { claudeProjectDir, SessionId } from '@ptah-extension/shared';
+import type { ProviderAccountBinding } from '@ptah-extension/shared';
 import {
   SessionMetadataStore,
   SessionMetadata,
+  SessionAccountBindingError,
+  type SessionAccountBindingLookup,
 } from './session-metadata-store';
 import { SDK_TOKENS } from './di/tokens';
+import type { ClaudeAccountNamedResolvedResourceContext, ClaudeAccountResolvedResourceContext } from '@ptah-extension/auth-providers-tokens';
+import {
+  ClaudeAccountResourceError,
+  claudeProjectsRoot,
+  claudeResourceKey,
+} from './helpers/history/jsonl-reader.service';
+
+/** Host-owned adapter to authoritative, committed SDK-session attachments.
+ * This must not use the resume resolver, which requires metadata already to exist.
+ * No binding or identity evidence may be inferred from a transcript directory.
+ */
+export interface SessionImportBindingLookup {
+  lookupBySdkSession(request: { provider: 'claude'; sdkSessionId: string }): Promise<SessionAccountBindingLookup>;
+}
+
+export const SDK_SESSION_IMPORT_BINDING_LOOKUP = Symbol.for('SdkSessionImportBindingLookup');
 
 /**
  * Session file info for sorting
@@ -179,11 +198,19 @@ export class SessionImporterService {
    * `WorkspaceRpcHandlers.deferSessionImport`.
    */
   private readonly scansInFlight = new Map<string, Promise<number>>();
+  private readonly shutdown = new AbortController();
+
+  dispose(): void {
+    this.shutdown.abort();
+    this.scansInFlight.clear();
+  }
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
     private readonly metadataStore: SessionMetadataStore,
+    @inject(SDK_SESSION_IMPORT_BINDING_LOOKUP, { isOptional: true })
+    private readonly bindingLookup?: SessionImportBindingLookup,
   ) {}
 
   /**
@@ -224,8 +251,13 @@ export class SessionImporterService {
     workspacePath: string,
     limit = 50,
     options?: ScanAndImportOptions,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<number> {
-    const key = normalizeWorkspaceKey(workspacePath);
+    // Until the host supplies the authoritative lookup, named import stays held.
+    if (context?.kind === 'named' && !this.bindingLookup)
+      return Promise.reject(new ClaudeAccountResourceError('unsupported'));
+    const key = JSON.stringify([normalizeWorkspaceKey(workspacePath), claudeResourceKey(context),
+      context?.kind === 'named' ? context.route.profileId : null]);
     const joined = this.scansInFlight.get(key);
     if (joined !== undefined) {
       this.logger.debug(
@@ -238,7 +270,7 @@ export class SessionImporterService {
     // Reserved synchronously. `runScan` is async, so it returns at its first
     // await and the map is populated in the same turn as the call that started
     // it — a second caller in the same tick cannot slip past into a second scan.
-    const scan = this.runScan(workspacePath, limit, options).finally(() => {
+    const scan = this.runScan(workspacePath, limit, options, context).finally(() => {
       this.scansInFlight.delete(key);
     });
     this.scansInFlight.set(key, scan);
@@ -249,16 +281,19 @@ export class SessionImporterService {
     workspacePath: string,
     limit: number,
     options?: ScanAndImportOptions,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<number> {
     this.logger.info('[SessionImporter] Scanning for existing sessions', {
       workspacePath,
       limit,
     });
 
-    const signal = options?.signal;
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, this.shutdown.signal])
+      : this.shutdown.signal;
     if (signal?.aborted === true) return 0;
 
-    const sessionsDir = await this.findSessionsDirectory(workspacePath);
+    const sessionsDir = await this.findSessionsDirectory(workspacePath, context);
     if (!sessionsDir) {
       this.logger.debug('[SessionImporter] Sessions directory not found');
       return 0;
@@ -270,6 +305,7 @@ export class SessionImporterService {
       workspacePath,
       limit,
       signal,
+      context,
     );
     imported += indexImported;
     const remainingLimit = limit - imported;
@@ -279,11 +315,15 @@ export class SessionImporterService {
         workspacePath,
         remainingLimit,
         signal,
+        context,
       );
       imported += fileImported;
     }
 
-    await this.pruneTitleOnlySessions(sessionsDir, workspacePath, signal);
+    // Pruning uses global SDK ids and cannot establish account ownership.
+    if (context?.kind !== 'named') {
+      await this.pruneTitleOnlySessions(sessionsDir, workspacePath, signal);
+    }
 
     this.logger.info('[SessionImporter] Import complete', {
       imported,
@@ -293,16 +333,51 @@ export class SessionImporterService {
     return imported;
   }
 
+  private async lookupImportBinding(
+    sessionId: string,
+    context: ClaudeAccountNamedResolvedResourceContext,
+  ): Promise<ProviderAccountBinding> {
+    if (!this.bindingLookup) throw new ClaudeAccountResourceError('unsupported');
+    const result = await this.bindingLookup.lookupBySdkSession({ provider: 'claude', sdkSessionId: sessionId });
+    if (result.status === 'absent') throw new SessionAccountBindingError('linkage-incomplete');
+    if (result.status !== 'bound') throw new SessionAccountBindingError(result.status);
+    const { binding } = result;
+    const { route } = context;
+    if (binding.provider !== route.provider || binding.profileId !== route.profileId ||
+        binding.routeFingerprint !== route.routeFingerprint || binding.routeRevision !== route.routeRevision ||
+        binding.authEpoch !== route.authEpoch) {
+      throw new SessionAccountBindingError('binding-conflict');
+    }
+    return binding;
+  }
+
   /**
-   * Remove previously-imported metadata that points to title-only sidecar
-   * files — the CLI's `{"type":"ai-title",...}` files that carry no
-   * conversation. Earlier builds imported these as phantom "Session <date>"
-   * entries; this reconciles the store so they disappear on the next scan.
+   * Remove previously-imported metadata whose backing file carries no
+   * conversation — the CLI's standalone metadata sidecars (`ai-title`,
+   * `queue-operation`, `permission-mode`, `file-history-snapshot`), and files
+   * that hold nothing at all. Earlier builds imported both as phantom
+   * "Session <date>" entries; this reconciles the store so they disappear on
+   * the next scan.
    *
-   * Deletes only when the backing file still exists AND is positively a
-   * title-only sidecar (an `ai-title` line with no system/user line). Entries
-   * whose JSONL was removed externally, or any file that contains a real
-   * session marker, are left untouched.
+   * TASK_2026_308 fixed the PRODUCER only, so entries minted before it shipped
+   * survive every scan for the life of the store and the user has no
+   * affordance to clear them (TASK_2026_340).
+   *
+   * The rule is POSITIVE RE-CLASSIFICATION and nothing else: re-open the
+   * entry's backing file and delete only on a definite match from
+   * `isContentlessSessionFile`. It deliberately does NOT look at the entry's
+   * NAME. `Session <date>` is the legitimate name of a REAL session whose
+   * first user message yielded no title text — see the `sessionName || ...`
+   * fallback in `extractMetadata` — so a name heuristic would delete
+   * conversation history.
+   *
+   * An entry whose JSONL is GONE is deliberately KEPT. Absence is not
+   * evidence: a file can be missing because the user moved their
+   * `~/.claude/projects` directory, because a sync tool has not landed it yet,
+   * or because the sessions directory we resolved is a near-match of the
+   * one that actually holds it (`findSessionsDirectory` is fuzzy by design).
+   * The cost of keeping it is one stale row; the cost of deleting it is a
+   * conversation the user can never get back.
    */
   private async pruneTitleOnlySessions(
     sessionsDir: string,
@@ -319,60 +394,142 @@ export class SessionImporterService {
         try {
           await fs.promises.access(filePath);
         } catch {
+          // Backing file gone: KEEP the entry. See the method comment — this
+          // is a decision, not a gap.
           continue;
         }
-        if (await this.isTitleOnlySidecar(filePath)) {
+        if (await this.isContentlessSessionFile(filePath)) {
+          if (signal?.aborted) break;
           await this.metadataStore.delete(entry.sessionId);
           pruned++;
         }
       }
     } catch (error) {
-      this.logger.debug('[SessionImporter] Title-only prune failed', {
+      this.logger.debug('[SessionImporter] Contentless-session prune failed', {
         error: error instanceof Error ? error.message : String(error),
       });
     }
 
     if (pruned > 0) {
-      this.logger.info('[SessionImporter] Pruned title-only phantom sessions', {
-        pruned,
-      });
+      this.logger.info(
+        '[SessionImporter] Pruned contentless phantom sessions',
+        {
+          pruned,
+        },
+      );
     }
 
     return pruned;
   }
 
   /**
-   * Detect a title-only sidecar file: parses the leading lines and reports
-   * true only when an `ai-title` line is present and no `system`/`user`
-   * session line exists. A truncated or unparseable real-session file fails
-   * the positive `ai-title` test, so it is never misclassified.
+   * Positively identify a session file that holds no conversation. TRUE means
+   * "this file is provably contentless"; anything less certain is FALSE.
+   *
+   * This is `extractMetadata`'s refusal rule (`:817-822`) INTERSECTED with "we
+   * have seen the whole file". The intersection is deliberate, not drift: the
+   * producer merely DECLINES TO IMPORT, while THIS predicate DELETES stored
+   * metadata, so it must clear the higher bar. The two contentless shapes:
+   *
+   *   1. A SIDECAR — at least one record parsed and NONE of them was a
+   *      `system` or `user` line. That is the producer's `!sawSessionContent &&
+   *      parsedRecords > 0`, verbatim. It must not name a record TYPE: the CLI
+   *      writes four standalone sidecar shapes beside a real session —
+   *      `ai-title`, `queue-operation`, `permission-mode`,
+   *      `file-history-snapshot` (c38ea669f) — and the earlier rule, which
+   *      demanded a positive `ai-title` sighting, left rows minted for the
+   *      other three unprunable forever. That is the half of TASK_2026_340 this
+   *      predicate closes.
+   *   2. NOTHING AT ALL — no non-whitespace byte anywhere in the file. Keyed on
+   *      BYTES, never on parse successes: a count of parsed records cannot tell
+   *      "there is nothing in this file" from "I could not parse what is in
+   *      this file" — a BOM, a truncated tail or a corrupt record all read as
+   *      zero — and only the first is evidence of absence.
+   *
+   * BOTH shapes require a SHORT read (`bytesRead < METADATA_PREFIX_BYTES`),
+   * which is the only proof available here that the entire file is in the
+   * buffer. Shape 1 needs it as much as shape 2, and this is exactly where the
+   * prune is STRICTLY NARROWER than the producer: a real session that opens
+   * with a short `summary` line followed by a user record larger than the rest
+   * of the prefix yields `parsedRecords === 1` and no session content, because
+   * the byte bound cut the user record off and `splitCompleteRecords` dropped
+   * it. The producer answering "do not import" there costs a row that the next
+   * scan re-creates; this predicate answering "delete" would cost the stored
+   * row of a real conversation — and rows imported from `sessions-index.json`
+   * never passed the producer's prefix parse at all, so that asymmetry is
+   * reachable. A file longer than the prefix is therefore never provably
+   * contentless, whatever parsed inside its first 8 KB.
+   *
+   * The residue that buys: a sidecar LARGER than the prefix stays unprunable,
+   * and so does a whitespace-only file of exactly `METADATA_PREFIX_BYTES` or
+   * more. Both are cosmetic phantoms traded against a deletion, which is the
+   * direction every decision in this pass takes.
+   *
+   * A truncated, corrupt or otherwise unparseable REAL-session file fails both
+   * shapes and is kept: nothing parsed, and it has non-whitespace bytes.
+   *
+   * KNOWN AND ACCEPTED — the zero-byte case: a zero-byte read IS a short read,
+   * so an empty backing file is contentless by definition and its row is
+   * pruned. That includes a LIVE session whose JSONL exists but whose first
+   * record has not been flushed yet, since `pruneTitleOnlySessions` walks every
+   * stored row for the workspace on boot and on every `workspace:switch`, live
+   * ones included. Closing that window would need session-lifecycle state this
+   * service does not hold and should not grow a dependency on for it; the cost
+   * when the narrow window is hit is one re-import on the next scan, and the
+   * row deleted is one that opens to nothing for as long as the file is empty.
+   * Pinned by the `prunes an entry whose backing file is zero bytes` spec.
    */
-  private async isTitleOnlySidecar(filePath: string): Promise<boolean> {
+  private async isContentlessSessionFile(filePath: string): Promise<boolean> {
     try {
       const fd = await fs.promises.open(filePath, 'r');
       const buffer = Buffer.alloc(METADATA_PREFIX_BYTES);
-      const { bytesRead } = await fd.read(buffer, 0, METADATA_PREFIX_BYTES, 0);
-      await fd.close();
+      let bytesRead: number;
+      try {
+        ({ bytesRead } = await fd.read(buffer, 0, METADATA_PREFIX_BYTES, 0));
+      } finally {
+        // A failed read makes the probe inconclusive, but must not leave one
+        // file handle behind for every stored session examined on a scan.
+        await fd.close();
+      }
 
-      if (bytesRead === 0) return false;
+      // A full read cannot prove the whole file is in the buffer (a file of
+      // exactly METADATA_PREFIX_BYTES also fills it), so anything concluded
+      // from it is a guess about bytes we may not have seen. Never delete on
+      // one.
+      if (bytesRead >= METADATA_PREFIX_BYTES) return false;
 
       const content = decodePrefix(buffer, bytesRead);
+      if (content.trim().length === 0) return true;
+
       const lines = splitCompleteRecords(content, bytesRead);
 
-      let sawAiTitle = false;
+      let parsedRecords = 0;
       for (const line of lines) {
         let msg: { type?: string };
         try {
           msg = JSON.parse(line);
         } catch {
-          continue;
+          // degradation-audit: optional-capability - classifying the line is
+          // the capability, and when it is unavailable the prune declines to
+          // act. The parse error itself carries nothing a reader could use:
+          // the input is a half-written JSONL line, and the safe answer does
+          // not depend on why it failed.
+          //
+          // The short read above means every line is in hand, so a line that
+          // does not parse is a record we cannot classify — a partially
+          // flushed user turn behind a `summary` line reads exactly like this.
+          // Not provably contentless: keep the row.
+          return false;
         }
+        parsedRecords++;
         if (msg.type === 'system' || msg.type === 'user') return false;
-        if (msg.type === 'ai-title') sawAiTitle = true;
       }
 
-      return sawAiTitle;
+      return parsedRecords > 0;
     } catch {
+      // degradation-audit: optional-capability - this only classifies a file
+      // as title-only; false means "not title-only", the conservative answer
+      // that keeps the file on the ordinary import path.
       return false;
     }
   }
@@ -389,6 +546,7 @@ export class SessionImporterService {
     workspacePath: string,
     limit: number,
     signal?: AbortSignal,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<number> {
     const indexPath = path.join(sessionsDir, 'sessions-index.json');
 
@@ -419,7 +577,7 @@ export class SessionImporterService {
         .filter(
           (e) =>
             typeof e.sessionId === 'string' &&
-            blankToUndefined(e.sessionId) !== undefined &&
+            SessionId.validate(e.sessionId) &&
             !e.isSidechain,
         )
         .sort((a, b) => {
@@ -447,7 +605,11 @@ export class SessionImporterService {
             continue;
           }
 
-          const existing = await this.metadataStore.get(entry.sessionId);
+          const binding = context?.kind === 'named'
+            ? await this.lookupImportBinding(entry.sessionId, context) : undefined;
+          const existing = binding
+            ? await this.metadataStore.getAccountBound(entry.sessionId, binding)
+            : await this.metadataStore.get(entry.sessionId);
           if (existing) {
             continue;
           }
@@ -455,6 +617,9 @@ export class SessionImporterService {
           if (
             await this.metadataStore.isReferencedAsChildSession(entry.sessionId)
           ) {
+            // The global child reference has no verified route linkage.
+            if (binding) throw new SessionAccountBindingError('linkage-incomplete');
+            if (signal?.aborted) break;
             await this.metadataStore.createChild(
               entry.sessionId,
               workspacePath,
@@ -491,13 +656,16 @@ export class SessionImporterService {
             totalTokens: { input: 0, output: 0 },
           };
 
-          await this.metadataStore.save(metadata);
+          if (signal?.aborted) break;
+          if (binding) await this.metadataStore.saveAccountBound(metadata, binding);
+          else await this.metadataStore.save(metadata);
           imported++;
           this.logger.info('[SessionImporter] Imported session from index', {
             sessionId: entry.sessionId,
             name,
           });
         } catch (error) {
+          if (context?.kind === 'named') throw error;
           this.logger.debug('[SessionImporter] Failed to import index entry', {
             sessionId: entry.sessionId,
             error: error instanceof Error ? error.message : String(error),
@@ -512,6 +680,7 @@ export class SessionImporterService {
 
       return imported;
     } catch (error) {
+      if (context?.kind === 'named') throw error;
       this.logger.debug(
         '[SessionImporter] Failed to read sessions-index.json',
         {
@@ -533,8 +702,9 @@ export class SessionImporterService {
     workspacePath: string,
     limit: number,
     signal?: AbortSignal,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<number> {
-    const recentFiles = await this.getRecentSessionFiles(sessionsDir, limit);
+    const recentFiles = await this.getRecentSessionFiles(sessionsDir, limit, context);
 
     let imported = 0;
     for (const file of recentFiles) {
@@ -544,16 +714,22 @@ export class SessionImporterService {
         const sessionId = this.extractSessionIdFromFilename(file.filename);
         if (!sessionId) continue;
 
-        const existing = await this.metadataStore.get(sessionId);
+        const binding = context?.kind === 'named'
+          ? await this.lookupImportBinding(sessionId, context) : undefined;
+        const existing = binding
+          ? await this.metadataStore.getAccountBound(sessionId, binding)
+          : await this.metadataStore.get(sessionId);
         if (existing) {
           continue;
         }
 
         if (await this.metadataStore.isReferencedAsChildSession(sessionId)) {
+          if (binding) throw new SessionAccountBindingError('linkage-incomplete');
           this.logger.info(
             '[SessionImporter] Detected child session via cross-reference, creating child metadata',
             { sessionId },
           );
+          if (signal?.aborted) break;
           await this.metadataStore.createChild(
             sessionId,
             workspacePath,
@@ -566,10 +742,16 @@ export class SessionImporterService {
           file.path,
           workspacePath,
           file.mtime,
+          context,
         );
 
         if (metadata) {
-          await this.metadataStore.save(metadata);
+          if (binding && metadata.sessionId !== sessionId) {
+            throw new SessionAccountBindingError('binding-conflict');
+          }
+          if (signal?.aborted) break;
+          if (binding) await this.metadataStore.saveAccountBound(metadata, binding);
+          else await this.metadataStore.save(metadata);
           imported++;
           this.logger.info('[SessionImporter] Imported session from file', {
             sessionId: metadata.sessionId,
@@ -577,6 +759,7 @@ export class SessionImporterService {
           });
         }
       } catch (error) {
+        if (context?.kind === 'named') throw error;
         this.logger.debug('[SessionImporter] Failed to import session file', {
           file: file.filename,
           error: error instanceof Error ? error.message : String(error),
@@ -613,6 +796,7 @@ export class SessionImporterService {
   private async getRecentSessionFiles(
     sessionsDir: string,
     limit: number,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<SessionFileInfo[]> {
     try {
       const files = await fs.promises.readdir(sessionsDir);
@@ -632,6 +816,7 @@ export class SessionImporterService {
       }
       return fileInfos.sort((a, b) => b.mtime - a.mtime).slice(0, limit);
     } catch (error) {
+      if (context?.kind === 'named') throw new ClaudeAccountResourceError('unavailable');
       this.logger.debug('[SessionImporter] Failed to read sessions directory', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -642,11 +827,14 @@ export class SessionImporterService {
   /**
    * Extract session ID from filename
    *
-   * Claude uses format: {session-id}.jsonl
+   * Claude uses format: {session-id}.jsonl. Other tools write their own
+   * `.jsonl` logs into the same folder (e.g. `fleet-model-runs.jsonl`); those
+   * are not sessions, and session:list rejects their ids, so they are skipped.
    */
   private extractSessionIdFromFilename(filename: string): string | null {
     if (!filename.endsWith('.jsonl')) return null;
-    return filename.slice(0, -6); // Remove .jsonl
+    const id = filename.slice(0, -6); // Remove .jsonl
+    return SessionId.validate(id) ? id : null;
   }
 
   /**
@@ -667,6 +855,7 @@ export class SessionImporterService {
     filePath: string,
     workspaceId: string,
     mtime: number,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<SessionMetadata | null> {
     try {
       const fd = await fs.promises.open(filePath, 'r');
@@ -719,6 +908,7 @@ export class SessionImporterService {
       // corrupt rather than merely truncated. Warn — a whole directory failing
       // this way is exactly what stayed invisible behind `imported: 0`.
       if (lines.length > 0 && parsedRecords === 0) {
+        if (context?.kind === 'named') throw new ClaudeAccountResourceError('unavailable');
         this.logger.warn(
           '[SessionImporter] No parseable records in session file prefix',
           { filePath, completeLines: lines.length },
@@ -729,10 +919,11 @@ export class SessionImporterService {
       // Nothing here said "session". Three ways to arrive in that state, and
       // they do NOT get the same answer:
       //
-      //   1. Complete records were present and none was a system/user line
-      //      (`parsedRecords > 0`). That is a sidecar — the CLI's title-only
-      //      `{"type":"ai-title",...}` file. Skip it, or it imports as a
-      //      phantom "Session <date>" entry in the session list.
+      //   1. The WHOLE FILE is in hand, complete records were present and
+      //      none was a system/user line (`parsedRecords > 0`). Skip that
+      //      sidecar, or it imports as a phantom "Session <date>" entry.
+      //      A full prefix is inconclusive: metadata records can precede a
+      //      user turn cut off at byte 8192. Keep the filename fallback then.
       //   2. The WHOLE FILE is in hand and holds no non-whitespace byte at
       //      all. There is nothing in this file to BE a session. Skip it —
       //      this is TASK_2026_308 F3-1, the case that used to walk straight
@@ -774,7 +965,8 @@ export class SessionImporterService {
       const prefixHasContent = content.trim().length > 0;
       if (
         !sawSessionContent &&
-        (parsedRecords > 0 || (!prefixHasContent && wholeFileInHand))
+        wholeFileInHand &&
+        (parsedRecords > 0 || !prefixHasContent)
       ) {
         return null;
       }
@@ -795,8 +987,11 @@ export class SessionImporterService {
         totalTokens: { input: 0, output: 0 },
       };
     } catch (error) {
+      if (context?.kind === 'named') throw new ClaudeAccountResourceError('unavailable');
       // Only I/O now reaches here — per-record parse failures are handled
       // above. A file we could open but not read is worth more than debug.
+      // Metadata extraction is per-file; null skips this one transcript and the rest of the import
+      // continues, which is also the answer for a file with no session id.
       this.logger.warn('[SessionImporter] Failed to extract metadata', {
         filePath,
         error: error instanceof Error ? error.message : String(error),
@@ -834,16 +1029,26 @@ export class SessionImporterService {
    */
   private async findSessionsDirectory(
     workspacePath: string,
+    context?: ClaudeAccountResolvedResourceContext,
   ): Promise<string | null> {
     const homeDir = os.homedir();
-    const projectsDir = path.join(homeDir, '.claude', 'projects');
+    const projectsDir =
+      context?.kind === 'named'
+        ? await claudeProjectsRoot(context)
+        : path.join(homeDir, '.claude', 'projects');
 
     try {
       await fs.promises.access(projectsDir);
     } catch {
+      // degradation-audit: optional-capability - ~/.claude/projects is absent
+      // on a machine that has never run the Claude CLI; null means "nothing
+      // to import for this workspace", which the importer treats as zero.
+      // A named account refuses explicitly instead.
+      if (context?.kind === 'named')
+        throw new ClaudeAccountResourceError('unavailable');
       return null;
     }
-    const escapedPath = workspacePath.replace(/[:\\/]/g, '-');
+    const escapedPath = claudeProjectDir(workspacePath);
 
     this.logger.debug('[SessionImporter] findSessionsDirectory', {
       workspacePath,

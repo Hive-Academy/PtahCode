@@ -1,0 +1,1030 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SqliteDatabase } from '../sqlite-connection.service';
+import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
+import { SqliteSessionUsageSink } from './sqlite-session-usage-sink';
+import type { SessionUsageContribution as LiveContribution } from '@ptah-extension/platform-core';
+import {
+  SessionStatsRepository,
+  type SessionUsageContribution,
+} from './session-stats-repository';
+
+function sqlValue(value: unknown): string | number | null {
+  if (typeof value === 'string' || typeof value === 'number' || value === null)
+    return value;
+  throw new Error('Unexpected SQL parameter');
+}
+
+function openTestStore(file = ':memory:', maxMigration = Number.POSITIVE_INFINITY): {
+  ready(): Promise<Pick<SqliteDatabase, 'exec' | 'prepare'>>;
+  close(): void;
+  raw: DatabaseSync;
+} {
+  const raw = new DatabaseSync(file);
+  for (const migration of SESSION_STORE_MIGRATIONS.filter((entry) => entry.version <= maxMigration)) {
+    if (migration.sql) raw.exec(migration.sql);
+  }
+  const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
+    exec: (sql) => raw.exec(sql),
+    prepare: (sql) => {
+      const statement = raw.prepare(sql);
+      return {
+        run: (...params: unknown[]) => {
+          const result = statement.run(...params.map(sqlValue));
+          return {
+            changes: Number(result.changes),
+            lastInsertRowid: result.lastInsertRowid,
+          };
+        },
+        get: (...params: unknown[]) => statement.get(...params.map(sqlValue)),
+        all: (...params: unknown[]) => statement.all(...params.map(sqlValue)),
+        iterate: function* (...params: unknown[]): IterableIterator<unknown> {
+          for (const row of statement.iterate(...params.map(sqlValue)))
+            yield row;
+        },
+      };
+    },
+  };
+  return { ready: async () => db, close: () => raw.close(), raw };
+}
+
+const contribution: SessionUsageContribution = {
+  sessionId: 'session-a',
+  producer: 'sdk',
+  runId: 'run-a',
+  turnId: 'turn-a',
+  eventKey: 'result-a',
+  modelId: 'model-a',
+  providerId: 'anthropic',
+  occurredAtMs: 86_400_000,
+  inputTokens: 20,
+  outputTokens: 10,
+  cacheReadTokens: 3,
+  cacheWriteTokens: 2,
+  knownCostMicroUsd: 150,
+  costAuthority: 'provider-reported',
+  source: 'live',
+  pricingVersion: null,
+  revision: 1,
+};
+
+describe('SessionStatsRepository', () => {
+  it('retries unresolved repository rows after seven days and clears the marker on a path change', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a', worktreePath: '/work/a' });
+      const first = await repository.getUnresolvedRepositoryUsagePage(0);
+      expect(first).toHaveLength(1);
+      await repository.markRepositoryUsageUnresolved([first[0].rowId]);
+      expect(await repository.getUnresolvedRepositoryUsagePage(0)).toHaveLength(0);
+      store.raw.prepare('UPDATE session_usage_turns SET repository_backfill_attempted_at_ms = ?')
+        .run(Date.now() - 8 * 86_400_000);
+      expect(await repository.getUnresolvedRepositoryUsagePage(0)).toHaveLength(1);
+      await repository.markRepositoryUsageUnresolved([first[0].rowId]);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a', worktreePath: '/work/b', revision: 2 });
+      expect(await repository.getUnresolvedRepositoryUsagePage(0)).toEqual([
+        expect.objectContaining({ rowId: first[0].rowId, workspacePath: '/work/b' }),
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('demotes replay-first Codex usage and updates its separate session aggregate', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, sessionId: 'native-thread',
+        producer: 'transcript-replay', providerId: 'codex', runId: 'native-thread',
+        nativeThreadId: 'native-thread', source: 'replay', eventKey: 'replay', workspaceKey: '/work' });
+      await repository.recordUsage({ ...contribution, sessionId: 'ptah-session',
+        producer: 'codex-checkpoint', providerId: 'codex', runId: 'native-thread',
+        nativeThreadId: 'native-thread', eventKey: 'live', workspaceKey: '/work',
+        coverageStartMs: 86_399_000, coverageEndMs: 86_401_000 });
+      expect(store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get('replay'))
+        .toMatchObject({ billable: 0 });
+      expect((await repository.getSessionStats('native-thread', '/work'))?.input_tokens ?? 0).toBe(0);
+      expect((await repository.getSessionStats('native-thread', '/work'))?.known_cost_micro_usd ?? 0).toBe(0);
+      expect((await repository.getSessionStats('ptah-session', '/work'))?.input_tokens).toBe(20);
+      expect((await repository.getSessionStats('ptah-session', '/work'))?.known_cost_micro_usd).toBe(150);
+    } finally { store.close(); }
+  });
+  it.each(['checkpoint-first', 'lane-first'])('keeps one Codex owner across Ptah sessions (%s)', async (order) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const lane = { ...contribution, sessionId: 'lane-session', producer: 'cli-lane',
+        providerId: 'codex', runId: 'lane-run', nativeThreadId: 'native-thread',
+        eventKey: 'lane', workspaceKey: '/work', coverageStartMs: 10, coverageEndMs: 30 };
+      const checkpoint = { ...contribution, sessionId: 'checkpoint-session', producer: 'codex-checkpoint',
+        providerId: 'codex', runId: 'native-thread', nativeThreadId: 'native-thread',
+        eventKey: 'checkpoint', workspaceKey: '/work', coverageStartMs: 20, coverageEndMs: 40 };
+      for (const row of order === 'lane-first' ? [lane, checkpoint] : [checkpoint, lane])
+        await repository.recordUsage(row);
+      expect(store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get('lane'))
+        .toMatchObject({ billable: 0 });
+      expect(store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get('checkpoint'))
+        .toMatchObject({ billable: 1 });
+      expect((await repository.getSessionStats('lane-session', '/work'))?.input_tokens ?? 0).toBe(0);
+      expect((await repository.getSessionStats('lane-session', '/work'))?.known_cost_micro_usd ?? 0).toBe(0);
+      expect((await repository.getSessionStats('checkpoint-session', '/work'))?.input_tokens).toBe(20);
+      expect((await repository.getSessionStats('checkpoint-session', '/work'))?.known_cost_micro_usd).toBe(150);
+      await repository.recordUsage({ ...checkpoint, revision: 2, inputTokens: null,
+        outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, billable: false });
+      expect(store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get('lane'))
+        .toMatchObject({ billable: 1 });
+      expect((await repository.getSessionStats('lane-session', '/work'))?.input_tokens).toBe(20);
+      expect((await repository.getSessionStats('lane-session', '/work'))?.known_cost_micro_usd).toBe(150);
+    } finally { store.close(); }
+  });
+
+  it.each(['codex', 'openai-codex'])('repairs both threads when a %s checkpoint moves', async (providerId) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const base = { ...contribution, providerId, workspaceKey: '/work', occurredAtMs: 20,
+        coverageStartMs: 10, coverageEndMs: 30 };
+      for (const thread of ['thread-a', 'thread-b']) {
+        await repository.recordUsage({ ...base, sessionId: `lane-${thread}`, producer: 'cli-lane',
+          runId: `lane-${thread}`, nativeThreadId: thread, eventKey: `lane-${thread}` });
+        await repository.recordUsage({ ...base, sessionId: `replay-${thread}`, producer: 'transcript-replay',
+          runId: thread, nativeThreadId: thread, source: 'replay', eventKey: `replay-${thread}` });
+      }
+      const checkpoint = { ...base, sessionId: 'checkpoint-session', producer: 'codex-checkpoint',
+        runId: 'checkpoint-run', nativeThreadId: 'thread-a', eventKey: 'checkpoint' };
+      await repository.recordUsage(checkpoint);
+      await repository.recordUsage({ ...checkpoint, nativeThreadId: 'thread-b', revision: 2 });
+      const billable = (key: string) => store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get(key);
+      expect(billable('lane-thread-a')).toMatchObject({ billable: 1 });
+      expect(billable('replay-thread-a')).toMatchObject({ billable: 0 });
+      expect(billable('lane-thread-b')).toMatchObject({ billable: 0 });
+      expect(billable('replay-thread-b')).toMatchObject({ billable: 0 });
+      expect((await repository.getSessionStats('lane-thread-a', '/work'))?.input_tokens).toBe(20);
+      expect((await repository.getSessionStats('lane-thread-a', '/work'))?.known_cost_micro_usd).toBe(150);
+      expect((await repository.getSessionStats('lane-thread-b', '/work'))?.input_tokens ?? 0).toBe(0);
+      expect((await repository.getSessionStats('lane-thread-b', '/work'))?.known_cost_micro_usd ?? 0).toBe(0);
+      for (const thread of ['thread-a', 'thread-b']) {
+        expect((await repository.getSessionStats(`replay-${thread}`, '/work'))?.input_tokens ?? 0).toBe(0);
+        expect((await repository.getSessionStats(`replay-${thread}`, '/work'))?.known_cost_micro_usd ?? 0).toBe(0);
+      }
+      expect((await repository.getSessionStats('checkpoint-session', '/work'))?.input_tokens).toBe(20);
+      expect((await repository.getSessionStats('checkpoint-session', '/work'))?.known_cost_micro_usd).toBe(150);
+    } finally { store.close(); }
+  });
+
+  it('keeps nonoverlapping Codex intervals and Claude lanes billable', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const lane = { ...contribution, sessionId: 'lane-session', producer: 'cli-lane',
+        providerId: 'codex', runId: 'lane', nativeThreadId: 'native-thread',
+        eventKey: 'lane', coverageStartMs: 10, coverageEndMs: 19 };
+      await repository.recordUsage(lane);
+      await repository.recordUsage({ ...lane, sessionId: 'checkpoint-session', producer: 'codex-checkpoint',
+        runId: 'native-thread', eventKey: 'checkpoint', coverageStartMs: 20, coverageEndMs: 30 });
+      await repository.recordUsage({ ...lane, sessionId: 'claude-session', providerId: 'anthropic',
+        eventKey: 'claude', coverageStartMs: 20, coverageEndMs: 30 });
+      expect(store.raw.prepare(`SELECT COUNT(*) AS n FROM session_usage_turns WHERE billable = 1`).get())
+        .toMatchObject({ n: 3 });
+    } finally { store.close(); }
+  });
+
+  it('keeps replay outside a live coverage window billable when replay bounds are absent', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const replay = { ...contribution, sessionId: 'native-thread', producer: 'transcript-replay',
+        runId: 'native-thread', nativeThreadId: 'native-thread', providerId: 'codex',
+        source: 'replay' as const, coverageStartMs: null, coverageEndMs: null };
+      await repository.recordUsage({ ...replay, eventKey: 'before', occurredAtMs: 50 });
+      await repository.recordUsage({ ...replay, eventKey: 'inside', occurredAtMs: 150 });
+      await repository.recordUsage({ ...replay, eventKey: 'after', occurredAtMs: 250 });
+      await repository.recordUsage({ ...contribution, sessionId: 'live', producer: 'cli-lane',
+        runId: 'lane', nativeThreadId: 'native-thread', providerId: 'codex',
+        eventKey: 'live', occurredAtMs: 150, coverageStartMs: 100, coverageEndMs: 200 });
+      const rows = store.raw.prepare('SELECT event_key, billable FROM session_usage_turns WHERE source = ? ORDER BY occurred_at_ms').all('replay');
+      expect(rows).toMatchObject([{ event_key: 'before', billable: 1 },
+        { event_key: 'inside', billable: 0 }, { event_key: 'after', billable: 1 }]);
+    } finally { store.close(); }
+  });
+
+  it.each([
+    ['checkpoint', 'codex-checkpoint', 'native-thread', null, 0],
+    ['observed lane', 'cli-lane', 'lane-id', 'native-thread', 0],
+    ['unobserved lane', 'cli-lane', 'lane-id', null, 1],
+  ])('%s ownership demotes replay only for a verified native thread', async (
+    _label, producer, runId, nativeThreadId, expectedBillable,
+  ) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, sessionId: 'ptah-session', producer,
+        runId, nativeThreadId, providerId: 'codex', eventKey: 'live', coverageStartMs: 86_399_000,
+        coverageEndMs: 86_401_000 });
+      await repository.recordUsage({ ...contribution, sessionId: 'native-thread', producer: 'transcript-replay',
+        runId: 'native-thread', nativeThreadId: 'native-thread', providerId: 'codex',
+        eventKey: 'replay', source: 'replay' });
+      expect(store.raw.prepare('SELECT billable FROM session_usage_turns WHERE event_key = ?').get('replay'))
+        .toMatchObject({ billable: expectedBillable });
+    } finally { store.close(); }
+  });
+  it('persists lane and SDK owner contributions through the strict live sink', async () => {
+    const store = openTestStore();
+    try {
+      const sink = new SqliteSessionUsageSink(new SessionStatsRepository(store), { error: jest.fn() });
+      const event: LiveContribution = {
+        sessionId: 'ptah-session', producer: 'cli-lane', runId: 'lane-id', nativeThreadId: 'native-thread',
+        turnId: null, eventKey: 'lane-result', parentSessionId: null, subagentId: null,
+        providerId: 'codex', occurredAtMs: 100, revision: 1,
+        models: [{ modelId: null, inputTokens: 2, outputTokens: 0, cacheReadTokens: null,
+          cacheCreationTokens: null, knownCostMicroUsd: null, costAuthority: 'unpriced' }],
+        totalCostMicroUsd: null, totalCostAuthority: 'unpriced', pricingVersion: null,
+        workspaceKey: '/work/a', repositoryId: 'repo-a', worktreePath: '/work/a', host: 'cli',
+        source: 'live', missingReason: 'partial-usage', billable: true,
+        coverageStartMs: 90, coverageEndMs: 110,
+      };
+      await sink.recordUsage(event);
+      await sink.recordUsage({ ...event, sessionId: 'sdk-session', producer: 'sdk-owner',
+        runId: 'sdk-run', nativeThreadId: null, eventKey: 'sdk-result', providerId: 'anthropic',
+        missingReason: null });
+      expect(store.raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 2 });
+      expect(store.raw.prepare('SELECT input_tokens, cache_read_tokens, native_thread_id FROM session_usage_turns WHERE session_id = ?').get('ptah-session'))
+        .toMatchObject({ input_tokens: 2, cache_read_tokens: null, native_thread_id: 'native-thread' });
+    } finally { store.close(); }
+  });
+
+  it('keeps absent model counters null and nonbillable while measured zeros stay zero', async () => {
+    const store = openTestStore();
+    try {
+      const sink = new SqliteSessionUsageSink(new SessionStatsRepository(store), { error: jest.fn() });
+      const event: LiveContribution = {
+        sessionId: 'empty', producer: 'sdk-owner', runId: 'run', turnId: null, eventKey: 'empty',
+        parentSessionId: null, subagentId: null, providerId: 'anthropic', occurredAtMs: 100,
+        revision: 1, models: [], totalCostMicroUsd: null, totalCostAuthority: 'unpriced', pricingVersion: null,
+      };
+      await sink.recordUsage(event);
+      await sink.recordUsage({ ...event, sessionId: 'zero', eventKey: 'zero', models: [{ modelId: null,
+        inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
+        knownCostMicroUsd: 0, costAuthority: 'provider-reported' }] });
+      expect(store.raw.prepare('SELECT input_tokens, billable FROM session_usage_turns WHERE session_id = ?').get('empty'))
+        .toMatchObject({ input_tokens: null, billable: 0 });
+      expect(store.raw.prepare('SELECT input_tokens, billable FROM session_usage_turns WHERE session_id = ?').get('zero'))
+        .toMatchObject({ input_tokens: 0, billable: 1 });
+    } finally { store.close(); }
+  });
+  it('retains a measured checkpoint when no result arrives and replaces it on result', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const checkpoint = { ...contribution, producer: 'sdk-owner', workspaceKey: '/work/a', eventKey: 'run-a#1', missingReason: 'aborted-before-result', coverageStartMs: 10, coverageEndMs: 20 };
+      await repository.recordUsage(checkpoint);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.input_tokens).toBe(20);
+      await repository.recordUsage({ ...checkpoint, revision: 2, inputTokens: 25, missingReason: null });
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.input_tokens).toBe(25);
+      expect(store.raw.prepare('SELECT COUNT(*) AS n FROM session_usage_turns').get()).toMatchObject({ n: 1 });
+    } finally { store.close(); }
+  });
+  it('persists live contribution dimensions and leaves absent dimensions NULL', async () => {
+    const store = openTestStore();
+    try {
+      const sink = new SqliteSessionUsageSink(new SessionStatsRepository(store), { error: jest.fn() });
+      const event = {
+        sessionId: 'session-a', producer: 'sdk-owner' as const, runId: 'run-a',
+        turnId: '1', eventKey: 'with-dimensions', parentSessionId: null,
+        subagentId: null, providerId: 'anthropic', occurredAtMs: 1, revision: 1,
+        models: [{ modelId: 'model-a', inputTokens: 2, outputTokens: 1,
+          cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: 3,
+          costAuthority: 'provider-reported' as const }],
+        totalCostMicroUsd: 3, totalCostAuthority: 'provider-reported' as const,
+        pricingVersion: null,
+      };
+      await sink.recordUsage({ ...event, phaseKind: 'implement' as const,
+        executorType: 'sdk-subagent' as const });
+      await sink.recordUsage({ ...event, eventKey: 'without-dimensions' });
+      expect(store.raw.prepare(`SELECT event_key, phase_kind, executor_type
+        FROM session_usage_turns ORDER BY event_key`).all()).toMatchObject([
+        { event_key: '["run-a","with-dimensions"]', phase_kind: 'implement', executor_type: 'sdk-subagent' },
+        { event_key: '["run-a","without-dimensions"]', phase_kind: null, executor_type: null },
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+  it('upgrades a populated version-4 ledger without changing live keys', () => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      for (const migration of SESSION_STORE_MIGRATIONS.filter((item) => item.version <= 4)) {
+        if (migration.sql) raw.exec(migration.sql);
+      }
+      raw.prepare(`INSERT INTO session_usage_turns
+        (session_id,producer,run_id,turn_id,model_id,event_key,occurred_at_ms,provider_id,
+         input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_authority,source,revision)
+        VALUES ('s','sdk-owner','r','t','m','legacy-key',1,'anthropic',1,0,0,0,'unpriced','live',1)`).run();
+      for (const migration of SESSION_STORE_MIGRATIONS.filter((item) => item.version > 4)) {
+        if (migration.sql) raw.exec(migration.sql);
+      }
+      expect(raw.prepare('SELECT event_key FROM session_usage_turns').get()).toMatchObject({ event_key: 'legacy-key' });
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM session_usage_turns').get()).toMatchObject({ n: 1 });
+    } finally {
+      raw.close();
+    }
+  });
+
+  it('chooses the highest-priority producer when version-4 keys collide', () => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      for (const migration of SESSION_STORE_MIGRATIONS.filter((item) => item.version <= 4)) {
+        if (migration.sql) raw.exec(migration.sql);
+      }
+      const insert = raw.prepare(`INSERT INTO session_usage_turns
+        (session_id,producer,run_id,turn_id,model_id,event_key,occurred_at_ms,provider_id,
+         input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_authority,source,revision)
+         VALUES ('s',?,'r','t',?,'same-key',1,'anthropic',?,0,0,0,'unpriced','live',?)`);
+      insert.run('cli-lane', 'm', 10, 9);
+      insert.run('cli-lane', 'other-model', 11, 9);
+      insert.run('codex-checkpoint', 'm', 20, 8);
+      insert.run('sdk-owner', 'm', 30, 1);
+      raw.exec(`INSERT INTO session_stats
+        (session_id,host,provider_id,started_at_ms,last_usage_at_ms,input_tokens,output_tokens,
+         cache_read_tokens,cache_write_tokens,has_unpriced,source,revision,updated_at_ms)
+        VALUES ('s','cli','anthropic',1,1,71,0,0,0,1,'live',1,1)`);
+      for (const migration of SESSION_STORE_MIGRATIONS.filter((item) => item.version > 4)) {
+        if (migration.sql) raw.exec(migration.sql);
+      }
+      expect(raw.prepare('SELECT producer,input_tokens FROM session_usage_turns').all())
+        .toMatchObject([{ producer: 'sdk-owner', input_tokens: 30 }]);
+      expect(raw.prepare('SELECT input_tokens FROM session_stats WHERE session_id = ?').get('s'))
+        .toMatchObject({ input_tokens: 30 });
+    } finally {
+      raw.close();
+    }
+  });
+
+  it('keeps unknown token fields distinct from measured zero and excludes nonbillable rows', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, producer: 'sdk-owner', workspaceKey: '/work/a', eventKey: 'unknown', inputTokens: null, outputTokens: 0, cacheReadTokens: null, cacheWriteTokens: 0, knownCostMicroUsd: null, source: 'replay', billable: true });
+      await repository.recordUsage({ ...contribution, producer: 'sdk-owner', workspaceKey: '/work/a', eventKey: 'excluded', inputTokens: 50, billable: false });
+      const raw = store.raw.prepare('SELECT input_tokens,output_tokens FROM session_usage_turns WHERE event_key = ?').get('unknown');
+      expect(raw).toMatchObject({ input_tokens: null, output_tokens: 0 });
+      const stats = await repository.getSessionStats('session-a', '/work/a');
+      expect(stats?.input_tokens).toBe(0);
+      expect(stats?.has_unpriced).toBe(1);
+    } finally { store.close(); }
+  });
+  it('keeps S0002 rows unknown after migration and groups new dimensions', async () => {
+    const store = openTestStore(':memory:', 2);
+    try {
+      store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
+         provider_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+         cost_authority, source, revision)
+        VALUES ('session-a', 'sdk', 'old-run', 'old-turn', 'model-a', 'old-event', 1,
+          'anthropic', 7, 3, 0, 0, 'unpriced', 'live', 1)`).run();
+      for (const migration of SESSION_STORE_MIGRATIONS.filter((entry) => entry.version > 2)) {
+        if (migration.sql) store.raw.exec(migration.sql);
+      }
+      expect(store.raw.prepare(`SELECT phase_kind, executor_type FROM session_usage_turns
+        WHERE event_key = 'old-event'`).get()).toMatchObject({ phase_kind: null, executor_type: null });
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, eventKey: 'new-event',
+        phaseKind: 'implement', executorType: 'lane' });
+      await repository.recordUsage({ ...contribution, eventKey: 'other-event',
+        phaseKind: 'implement', executorType: 'session' });
+      await repository.recordUsage({ ...contribution, eventKey: 'undimensioned-event' });
+      const totals = await repository.getUsageDimensionTotals('session-a');
+      expect(totals.byPhaseKind).toEqual(expect.arrayContaining([
+        expect.objectContaining({ dimension: 'implement', input_tokens: 40, known_cost_micro_usd: 300 }),
+        expect.objectContaining({ dimension: 'unknown', input_tokens: 27, has_unpriced: 1 }),
+      ]));
+      expect(totals.byExecutorType).toEqual(expect.arrayContaining([
+        expect.objectContaining({ dimension: 'lane', input_tokens: 20 }),
+        expect.objectContaining({ dimension: 'session', input_tokens: 20 }),
+        expect.objectContaining({ dimension: 'unknown', input_tokens: 27 }),
+      ]));
+    } finally {
+      store.close();
+    }
+  });
+  it('uses the time index for a workspace aggregate on a large temp database', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-plan-'));
+    const store = openTestStore(join(dir, 'synthetic.sqlite'));
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens)
+        VALUES (?, 'sdk', 'run', 'turn', ?, 1, ?, '/work/a', 'anthropic', 'model', 'live',
+                'unpriced', 1, 1, 0, 0)`);
+      store.raw.exec('BEGIN');
+      for (let i = 0; i < 20_000; i++) {
+        insert.run(`session-${i}`, `event-${i}`, i * 3_600_000);
+      }
+      store.raw.exec('COMMIT');
+      const database = await store.ready();
+      let aggregateSql = '';
+      const tracked = {
+        ready: async () => ({
+          ...database,
+          prepare: (sql: string) => {
+            if (sql.includes('GROUP BY day')) aggregateSql = sql;
+            return database.prepare(sql);
+          },
+        }),
+      };
+      await new SessionStatsRepository(tracked).getWorkspaceUsageGroups('/work/a', 0, 86_400_000);
+      expect(aggregateSql).toContain('FROM session_usage_turns');
+      const plan = store.raw.prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`).all('/work/a', 0, 86_400_000);
+      expect(plan.some((row) => String(row['detail']).includes('USING INDEX idx_session_usage_turns_time'))).toBe(true);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('pages through more than 32 idle startup rows while preserving a live id', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const ids = Array.from({ length: 70 }, (_, index) => `idle-${index}`);
+      for (const sessionId of [...ids, 'live']) {
+        await repository.recordUsage({ ...contribution, sessionId, workspaceKey: '/work/a' });
+      }
+      (await store.ready()).prepare('UPDATE session_stats SET updated_at_ms = ?')
+        .run(86_400_000);
+      const sink = new SqliteSessionUsageSink(repository, { error: jest.fn() });
+      sink.setLiveSessionIdsProvider(() => ['live']);
+      sink.startFinalizer();
+      await sink.flush();
+      for (const sessionId of ids) {
+        expect((await repository.getSessionStats(sessionId, '/work/a'))?.status)
+          .toBe('finalized');
+      }
+      expect((await repository.getSessionStats('live', '/work/a'))?.status).toBe('active');
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each(['provider-first', 'timer-first'])('runs one guarded startup scan: %s', async (order) => {
+    jest.useFakeTimers();
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      for (const sessionId of ['idle', 'live']) {
+        await repository.recordUsage({ ...contribution, sessionId, workspaceKey: '/work/a' });
+      }
+      (await store.ready()).prepare('UPDATE session_stats SET updated_at_ms = ?')
+        .run(86_400_000);
+      const sink = new SqliteSessionUsageSink(repository, { error: jest.fn() });
+      sink.startFinalizer();
+      if (order === 'provider-first') sink.setLiveSessionIdsProvider(() => ['live']);
+      jest.advanceTimersByTime(0);
+      if (order === 'timer-first') sink.setLiveSessionIdsProvider(() => ['live']);
+      await sink.flush();
+      expect((await repository.getSessionStats('idle', '/work/a'))?.status).toBe('finalized');
+      expect((await repository.getSessionStats('live', '/work/a'))?.status).toBe('active');
+    } finally {
+      store.close();
+      jest.useRealTimers();
+    }
+  });
+
+  it('re-seals a higher late revision without resuming and ignores older revisions', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+      await repository.requestFinalization('session-a', 90_000_000);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalize_pending');
+      await repository.reconcileFinalizations(90_000_001);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.finalized_at_ms).toBe(90_000_001);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a', eventKey: 'resumed', revision: 2 });
+      const late = await repository.getSessionStats('session-a', '/work/a');
+      expect(late?.status).toBe('finalize_pending');
+      expect(late?.finalized_at_ms).toBeNull();
+      expect(late?.revision).toBe(2);
+      expect(late?.finalize_revision).toBe(2);
+      expect(await repository.reconcileFinalizations(Date.now() + 1)).toBe(1);
+      const resealed = await repository.getSessionStats('session-a', '/work/a');
+      expect(resealed?.status).toBe('finalized');
+      expect(resealed?.finalize_revision).toBe(2);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a',
+        eventKey: 'older', revision: 1 });
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalized');
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a',
+        eventKey: 'equal', revision: 2 });
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalized');
+      await repository.resumeSession('session-a');
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('active');
+      await repository.requestFinalization('session-a', 90_000_002);
+      expect(await repository.reconcileFinalizations(90_000_003)).toBe(1);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalized');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('seals queued finalization during flush and isolates reconcile failure', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const logger = { error: jest.fn() };
+      const sink = new SqliteSessionUsageSink(repository, logger);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+      await sink.requestFinalization('session-a');
+      await sink.flush();
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalized');
+      const failed = new SqliteSessionUsageSink(
+        new SessionStatsRepository({ ready: async () => { throw new Error('SQLITE_BUSY'); } }), logger);
+      await expect(failed.flush()).resolves.toBeUndefined();
+      expect(logger.error).toHaveBeenCalledWith(
+        '[persistence-sqlite] shutdown finalization pass failed', expect.any(Error));
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reconciles a pending row after repository restart and an idle row', async () => {
+    const store = openTestStore();
+    try {
+      const first = new SessionStatsRepository(store);
+      await first.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+      await first.requestFinalization('session-a', 90_000_000);
+      const restarted = new SessionStatsRepository(store);
+      expect(await restarted.reconcileFinalizations(90_000_001)).toBe(1);
+      expect(await restarted.reconcileFinalizations(90_000_002)).toBe(0);
+      await restarted.recordUsage({ ...contribution, sessionId: 'idle', workspaceKey: '/work/a' });
+      expect(await restarted.reconcileFinalizations(90_000_000)).toBe(0);
+      expect(await restarted.reconcileFinalizations(Date.now() + 31 * 60_000,
+        30 * 60_000, true, ['idle'])).toBe(0);
+      expect(await restarted.reconcileFinalizations(Date.now() + 31 * 60_000,
+        30 * 60_000, true)).toBe(1);
+      expect((await restarted.getSessionStats('idle', '/work/a'))?.status).toBe('finalized');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps a true end pending for a late write below the captured revision', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a', revision: 3 });
+      await repository.requestFinalization('session-a', 90_000_000);
+      await repository.recordUsage({ ...contribution, eventKey: 'late',
+        workspaceKey: '/work/a', revision: 2 });
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status)
+        .toBe('finalize_pending');
+      await repository.reconcileFinalizations(90_000_001);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status)
+        .toBe('finalized');
+    } finally {
+      store.close();
+    }
+  });
+  it('clears pending finalization when a transcript resumes before new usage', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+      await repository.requestFinalization('session-a', 90_000_000);
+      await repository.resumeSession('session-a');
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status)
+        .toBe('active');
+      expect(await repository.reconcileFinalizations(90_000_001)).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps a pending row when SQLite is busy so a later pass can seal it', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a' });
+      await repository.requestFinalization('session-a', 90_000_000);
+      const busy = new SessionStatsRepository({ ready: async () => { throw new Error('SQLITE_BUSY'); } });
+      await expect(busy.reconcileFinalizations(90_000_001)).rejects.toThrow('SQLITE_BUSY');
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalize_pending');
+      await repository.reconcileFinalizations(90_000_002);
+      expect((await repository.getSessionStats('session-a', '/work/a'))?.status).toBe('finalized');
+    } finally {
+      store.close();
+    }
+  });
+  it('continues after one row fails and counts only sealed rows', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      for (const sessionId of ['a-bad', 'z-good']) {
+        await repository.recordUsage({ ...contribution, sessionId,
+          workspaceKey: '/work/a' });
+        await repository.requestFinalization(sessionId, 90_000_000);
+      }
+      (await store.ready()).exec(`CREATE TRIGGER fail_bad_seal
+        BEFORE UPDATE ON session_stats
+        WHEN NEW.session_id = 'a-bad' AND NEW.status = 'finalized'
+        BEGIN SELECT RAISE(FAIL, 'SQLITE_BUSY'); END`);
+      expect(await repository.reconcileFinalizations(90_000_001)).toBe(1);
+      expect((await repository.getSessionStats('a-bad', '/work/a'))?.status)
+        .toBe('finalize_pending');
+      expect((await repository.getSessionStats('z-good', '/work/a'))?.status)
+        .toBe('finalized');
+    } finally {
+      store.close();
+    }
+  });
+  it('matches native Codex thread identities only within their workspace and time range', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, sessionId: 'ptah-session', producer: 'codex-checkpoint',
+        runId: 'native-thread', workspaceKey: '/work/a', host: 'electron' });
+      expect(await repository.hasWorkspaceCodexRun('/work/a', 'native-thread', 0, 172_800_000)).toBe(true);
+      expect(await repository.hasWorkspaceCodexRun('/work/b', 'native-thread', 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceCodexRun('/work/a', 'ptah-session', 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceCodexRun('/work/a', 'native-thread', 172_800_000, 259_200_000)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+  it('matches a Codex CLI lane by its native session identity', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, sessionId: 'native-thread', producer: 'cli-lane',
+        runId: 'lane-id', providerId: 'codex', workspaceKey: '/work/a', host: 'electron' });
+      expect(await repository.hasWorkspaceCodexRun('/work/a', 'native-thread', 0, 172_800_000)).toBe(true);
+      expect(await repository.hasWorkspaceCodexRun('/work/b', 'native-thread', 0, 172_800_000)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+  it('replaces a run cost with a lower accepted snapshot while retaining token events', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const first = { ...contribution, producer: 'sdk-owner', eventKey: 'turn-1', knownCostMicroUsd: 100, revision: 1 };
+      await repository.recordUsage(first);
+      await repository.recordUsage({ ...first, eventKey: 'turn-2', knownCostMicroUsd: 100, revision: 2 });
+      const correction = { ...first, eventKey: 'turn-3', knownCostMicroUsd: 120, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, revision: 3, runCostSnapshot: true };
+      await repository.recordUsage(correction);
+      await repository.recordUsage(correction);
+      const db = await store.ready();
+      expect(db.prepare('SELECT SUM(known_cost_micro_usd) AS cost, SUM(input_tokens) AS input FROM session_usage_turns WHERE session_id = ?').get('session-a')).toMatchObject({ cost: 120, input: 40 });
+    } finally {
+      store.close();
+    }
+  });
+  it('applies S0002 to an existing session database without losing sessions', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const first = SESSION_STORE_MIGRATIONS[0];
+      const second = SESSION_STORE_MIGRATIONS[1];
+      if (!first?.sql || !second?.sql) throw new Error('Missing session store migrations');
+      db.exec(first.sql);
+      db.prepare(`INSERT INTO sessions (session_id, workspace_key, workspace_path, host,
+        name, created_at, last_active_at, summary_json, detail_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run('old-session', '/old', '/old', 'electron', 'Old', 0, 0, '{}', '{}', 0);
+      db.exec(second.sql);
+      expect(db.prepare('SELECT name FROM sessions WHERE session_id = ?').get('old-session')).toMatchObject({ name: 'Old' });
+      expect(db.prepare('SELECT count(*) AS count FROM session_stats').get()).toMatchObject({ count: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upserts newer revisions and returns SQL grouped usage without double counting', async () => {
+    const store = openTestStore();
+    try {
+      const db = await store.ready();
+      db.prepare(
+        `INSERT INTO sessions (session_id, workspace_key, ledger_workspace_key, workspace_path, host,
+        name, created_at, last_active_at, summary_json, detail_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'session-a',
+        '/work/a',
+        '/work/a',
+        '/work/a',
+        'electron',
+        'Test',
+        0,
+        0,
+        '{}',
+        '{}',
+        0,
+      );
+      const repository = new SessionStatsRepository(store);
+      expect(await repository.hasSessionStats('session-a')).toBe(false);
+      await repository.recordUsage(contribution);
+      expect(await repository.hasSessionStats('session-a')).toBe(true);
+      await repository.recordUsage(contribution);
+      await repository.recordUsage({
+        ...contribution,
+        revision: 0,
+        inputTokens: 999,
+      });
+      expect(
+        (await repository.getSessionStats('session-a', '/work/a'))?.input_tokens,
+      ).toBe(20);
+      await repository.recordUsage({
+        ...contribution,
+        revision: 2,
+        inputTokens: 25,
+      });
+      expect(
+        (await repository.getSessionStats('session-a', '/work/a'))?.input_tokens,
+      ).toBe(25);
+      const groups = await repository.getWorkspaceUsageGroups(
+        '/work/a',
+        0,
+        172_800_000,
+      );
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toMatchObject({
+        day: '1970-01-02',
+        input_tokens: 25,
+        known_cost_micro_usd: 150,
+        session_count: 1,
+      });
+      expect(
+        await repository.getWorkspaceUsageGroups('/work/b', 0, 172_800_000),
+      ).toEqual([]);
+      expect(
+        (await repository.getWorkspaceTopSessions('/work/a', 0, 172_800_000))[0]
+          ?.session_id,
+      ).toBe('session-a');
+      expect(await repository.getWorkspaceSessionCount('/work/a', 0, 172_800_000)).toBe(1);
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 172_800_000)).toBe(1);
+      expect(await repository.getSessionUsageEventCount('session-a', '/work/a', 0, 172_800_000)).toBe(1);
+      expect(await repository.getSessionModelUsage('session-a', '/work/a', 0, 172_800_000)).toMatchObject([
+        { model_id: 'model-a', input_tokens: 25, known_cost_micro_usd: 150 },
+      ]);
+      expect(await repository.getSessionStats('session-a', '/work/b')).toBeNull();
+      expect(await repository.hasSessionStats('session-a')).toBe(true);
+      expect(await repository.getSessionModelUsage('session-a', '/work/b', 0, 172_800_000)).toEqual([]);
+      expect(await repository.getSessionUsageEventCount('session-a', '/work/b', 0, 172_800_000)).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps unknown price null and rejects unsafe counters before writing', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({
+        ...contribution,
+        knownCostMicroUsd: null,
+        costAuthority: 'unpriced',
+        workspaceKey: '/work/a',
+      });
+      expect(await repository.getSessionStats('session-a', '/work/a')).toMatchObject({
+        known_cost_micro_usd: null,
+        has_unpriced: 1,
+      });
+      await expect(
+        repository.recordUsage({
+          ...contribution,
+          eventKey: 'bad',
+          inputTokens: Number.MAX_SAFE_INTEGER + 1,
+        }),
+      ).rejects.toThrow();
+      expect(
+        (await repository.getSessionStats('session-a', '/work/a'))?.input_tokens,
+      ).toBe(20);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('replaces the complete model set at a newer event revision', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordEvent([
+        contribution,
+        { ...contribution, modelId: '__session_residual__', inputTokens: 0, knownCostMicroUsd: 30 },
+      ]);
+      await repository.recordEvent([{ ...contribution, revision: 2, inputTokens: 25 }]);
+      const db = await store.ready();
+      expect(db.prepare('SELECT model_id FROM session_usage_turns').all()).toMatchObject([{ model_id: 'model-a' }]);
+      expect(db.prepare('SELECT known_cost_micro_usd FROM session_stats WHERE session_id = ?').get('session-a'))
+        .toMatchObject({ known_cost_micro_usd: 150 });
+      await repository.recordEvent([{ ...contribution, revision: 1, modelId: 'old-model' }]);
+      expect(db.prepare('SELECT model_id FROM session_usage_turns').all()).toMatchObject([{ model_id: 'model-a' }]);
+      await repository.recordEvent([{ ...contribution, revision: 3, modelId: 'model-b', inputTokens: 7 }]);
+      expect(db.prepare('SELECT model_id FROM session_usage_turns').all()).toMatchObject([{ model_id: 'model-b' }]);
+      expect(db.prepare('SELECT input_tokens FROM session_stats WHERE session_id = ?').get('session-a'))
+        .toMatchObject({ input_tokens: 7 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('retains workspace and host identity for a lane without a session row', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, producer: 'cli-lane', sessionId: 'lane-a', workspaceKey: '/work/a', host: 'electron' });
+      expect(await repository.getSessionStats('lane-a', '/work/a')).toMatchObject({ workspace_key: '/work/a', host: 'electron' });
+      expect(await repository.getSessionStats('lane-a', '/work/b')).toBeNull();
+      expect(await repository.getWorkspaceSessionCount('/work/a', 0, 172_800_000)).toBe(1);
+      expect((await repository.getWorkspaceCoverage('/work/a'))?.first_captured_at_ms).toBe(86_400_000);
+      expect(await repository.getWorkspaceCoverage('/work/b')).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reports a failed queue write and still persists later accepted events', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const original = repository.recordEvent.bind(repository);
+      let calls = 0;
+      jest.spyOn(repository, 'recordEvent').mockImplementation(async (rows) => {
+        calls += 1;
+        if (calls === 1) throw new Error('write failed');
+        await original(rows);
+      });
+      const logger = { error: jest.fn() };
+      const sink = new SqliteSessionUsageSink(repository, logger);
+      const makeEvent = (index: number) => ({
+        sessionId: 'lane-a', producer: 'cli-lane' as const,
+        runId: `run-${index}`, turnId: null, eventKey: `event-${index}`,
+        parentSessionId: null, subagentId: null, providerId: 'anthropic',
+        occurredAtMs: 86_400_000, revision: 1,
+        models: [{ modelId: 'model-a', inputTokens: 1, outputTokens: 0,
+          cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: 1,
+          costAuthority: 'provider-reported' as const }],
+        totalCostMicroUsd: 1, totalCostAuthority: 'provider-reported' as const,
+        pricingVersion: null, workspaceKey: '/work/a', host: 'electron',
+      });
+      const writes = Array.from({ length: 70 }, (_, index) => sink.recordUsage(makeEvent(index)));
+      const results = await Promise.allSettled(writes);
+      expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      await expect(sink.flush()).rejects.toThrow('1 session usage writes failed');
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 172_800_000)).toBe(69);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('rejects and logs queue overflow while draining every accepted write', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const logger = { error: jest.fn() };
+      const sink = new SqliteSessionUsageSink(repository, logger);
+      const writes = Array.from({ length: 257 }, (_, index) => sink.recordUsage({
+        sessionId: 'lane-a', producer: 'cli-lane', runId: `run-${index}`,
+        turnId: null, eventKey: `event-${index}`, parentSessionId: null, subagentId: null,
+        providerId: 'codex', occurredAtMs: 86_400_000, revision: 1,
+        models: [{ modelId: 'gpt', inputTokens: 1, outputTokens: 0,
+          cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: null,
+          costAuthority: 'unpriced' }],
+        totalCostMicroUsd: null, totalCostAuthority: 'unpriced', pricingVersion: null,
+        workspaceKey: '/work/a', host: 'cli',
+      }));
+      const results = await Promise.allSettled(writes);
+      expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('overflow'), expect.any(Error));
+      await expect(sink.flush()).rejects.toThrow('1 session usage writes failed');
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 172_800_000)).toBe(256);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('rolls back all rows when a recomputed total exceeds safe integer range', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await expect(
+        repository.recordEvent([
+          { ...contribution, inputTokens: Number.MAX_SAFE_INTEGER },
+          {
+            ...contribution,
+            eventKey: 'result-b',
+            modelId: 'model-b',
+            inputTokens: 1,
+          },
+        ]),
+      ).rejects.toThrow();
+      expect(await repository.getSessionStats('session-a', '/work/a')).toBeNull();
+      const db = await store.ready();
+      expect(
+        db.prepare('SELECT count(*) AS count FROM session_usage_turns').get(),
+      ).toMatchObject({ count: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('lists repository identities only for the requested workspace and window', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, repositoryId: 'repo-a',
+        worktreePath: '/work/a', workspaceKey: '/work/a' });
+      await repository.recordUsage({ ...contribution, sessionId: 'other', eventKey: 'other',
+        repositoryId: 'repo-b', worktreePath: '/work/b', workspaceKey: '/work/b' });
+      expect(await repository.getWorkspaceRepositoryIds('/work/a', 0, 172_800_000)).toEqual(['repo-a']);
+      expect(await repository.getWorkspaceRepositoryIds('/work/a', 172_800_000, 259_200_000)).toEqual([]);
+      expect(await repository.getRepositoryUsageTotals('repo-a', 0, 172_800_000)).toMatchObject({
+        repositoryId: 'repo-a', worktreePaths: ['/work/a'], knownCostMicroUsd: 150,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('discovers a replay repository through its matching session workspace', async () => {
+    const store = openTestStore();
+    try {
+      store.raw.exec(`INSERT INTO sessions
+        (session_id,workspace_key,ledger_workspace_key,host,name,created_at,last_active_at,summary_json,detail_json,updated_at)
+        VALUES ('replayed','/work/a','/work/a','cli','Replay',1,1,'{}','{}',1)`);
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...contribution, sessionId: 'replayed',
+        eventKey: 'replay-only', source: 'replay', producer: 'transcript-replay',
+        workspaceKey: null, repositoryId: 'repo-a' });
+      expect(await repository.getWorkspaceRepositoryIds('/work/a', 0, 172_800_000)).toEqual(['repo-a']);
+    } finally { store.close(); }
+  });
+});
+
+
+describe('provider-session usage', () => {
+  const turn = (n: number, overrides: Partial<LiveContribution> = {}): LiveContribution => ({
+    sessionId: 'agy-session', producer: 'provider-session', executorType: 'session',
+    runId: 'run-1', turnId: `turn-${n}`, eventKey: `run-1#${n}`,
+    parentSessionId: null, subagentId: null, providerId: 'antigravity-cli',
+    occurredAtMs: 1_000 + n * 100, revision: n,
+    models: [{ modelId: 'gemini-4-hydrogen-low', inputTokens: 100, outputTokens: 10,
+      cacheReadTokens: 50, cacheCreationTokens: 0, knownCostMicroUsd: 300,
+      costAuthority: 'model-priced' }],
+    totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', pricingVersion: 'or-1',
+    workspaceKey: 'c:/repo', source: 'live',
+    coverageStartMs: 1_000 + n * 100 - 40, coverageEndMs: 1_000 + n * 100,
+    ...overrides,
+  });
+
+  it('persists provider-session turns and reads their totals back', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const sink = new SqliteSessionUsageSink(repository, { error: jest.fn() });
+      await sink.recordUsage(turn(1));
+      await sink.recordUsage(turn(2));
+      // A replay of the same turn converges instead of double counting.
+      await sink.recordUsage(turn(2));
+      await sink.recordUsage(turn(3, {
+        models: [{ modelId: 'gemini-pro-orchestrator', inputTokens: 7, outputTokens: 3,
+          cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: null,
+          costAuthority: 'unpriced' }],
+        totalCostMicroUsd: null, totalCostAuthority: 'unpriced', pricingVersion: null,
+      }));
+      const totals = await sink.readSessionUsage('agy-session', 'provider-session');
+      expect(totals).toEqual({
+        events: 3,
+        maxRevision: 3,
+        durationMs: 120,
+        models: [
+          { modelId: 'gemini-4-hydrogen-low', inputTokens: 200, outputTokens: 20,
+            cacheReadTokens: 100, cacheCreationTokens: 0, knownCostMicroUsd: 600,
+            events: 2, unpricedEvents: 0, costAuthorities: ['model-priced'] },
+          { modelId: 'gemini-pro-orchestrator', inputTokens: 7, outputTokens: 3,
+            cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: null,
+            events: 1, unpricedEvents: 1, costAuthorities: ['unpriced'] },
+        ],
+      });
+      const stats = await repository.getSessionStats('agy-session', 'c:/repo');
+      expect(stats).toMatchObject({
+        provider_id: 'antigravity-cli', input_tokens: 207, known_cost_micro_usd: 600, has_unpriced: 1,
+      });
+      const groups = await repository.getWorkspaceUsageGroups('c:/repo', 0, 10_000);
+      expect(groups.map((row) => [row.provider_id, row.model_id])).toEqual([
+        ['antigravity-cli', 'gemini-4-hydrogen-low'],
+        ['antigravity-cli', 'gemini-pro-orchestrator'],
+      ]);
+    } finally { store.close(); }
+  });
+
+  it('reads nothing for a session the producer never wrote', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const sink = new SqliteSessionUsageSink(repository, { error: jest.fn() });
+      await sink.recordUsage(turn(1, { producer: 'cli-lane' }));
+      expect(await sink.readSessionUsage('agy-session', 'provider-session')).toBeNull();
+      expect(await sink.readSessionUsage('other', 'provider-session')).toBeNull();
+    } finally { store.close(); }
+  });
+});

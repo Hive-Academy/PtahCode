@@ -189,11 +189,13 @@ describe('C# grammar integration (real tree-sitter WASM)', () => {
       ]);
     });
 
-    it('reports the alias as the imported symbol, not as a second source', () => {
+    it('reports the alias as the alias, not as a second source', () => {
       const aliased = insights.imports.find(
         (i) => i.source === 'System.Text.StringBuilder',
       );
-      expect(aliased?.importedSymbols).toEqual(['Alias']);
+      // Batch 32a contract: the alias binds the source itself.
+      expect(aliased).toMatchObject({ kind: 'alias', alias: 'Alias' });
+      expect(aliased?.importedSymbols).toBeUndefined();
       // The `!name` negation in the query exists to prevent exactly this.
       expect(insights.imports.map((i) => i.source)).not.toContain('Alias');
     });
@@ -278,16 +280,14 @@ describe('C# grammar integration (real tree-sitter WASM)', () => {
       expect(findAsync).toHaveLength(2);
     });
 
-    it('extracts parameters as C# type tokens, and splits inside generics', () => {
-      // Documented limitation of the shared `extractParamsFromText`: it keeps
-      // the first token of each comma-separated part, so C# yields parameter
-      // TYPES rather than names, and a generic argument list is split on its
-      // own comma. Pinned here so the behaviour is a known cost, not a
-      // surprise — fixing it means making the shared extractor language-aware.
+    it('extracts parameter names, not types, and keeps generic arguments whole', () => {
+      // `extractParameterNames` reads C# type-first: the name is the last
+      // identifier outside generic arguments, so `Func<Invoice, T> selector`
+      // is one parameter, and the extension-method `this` modifier is dropped.
       const map = insights.functions.find((f) => f.name === 'Map');
-      expect(map?.parameters).toEqual(['Func<Invoice', 'T>']);
+      expect(map?.parameters).toEqual(['selector']);
       const net = insights.functions.find((f) => f.name === 'Net');
-      expect(net?.parameters).toEqual(['this', 'decimal']);
+      expect(net?.parameters).toEqual(['i', 'rate']);
     });
 
     it('leaves properties without parameters (they capture no param list)', () => {
@@ -296,7 +296,27 @@ describe('C# grammar integration (real tree-sitter WASM)', () => {
     });
   });
 
-  it('produces no exports — C# has no export statement', () => {
-    expect(insights.exports).toBeUndefined();
+  // Batch 34: C# has no export statement; its public symbols are the
+  // `public` declarations (`csharp-public-symbols.ts`). Interface members
+  // are public by default; `private`, `internal` and the members of an
+  // internal type are not listed, and names repeat once per kind.
+  it('lists the public declarations as exports (Batch 34)', () => {
+    expect(insights.exports?.map((e) => `${e.kind}:${e.name}`)).toEqual([
+      'class:InvoiceCreated',
+      'class:Money',
+      'interface:IInvoiceStore',
+      'function:FindAsync',
+      'variable:Count',
+      'enum:InvoiceState',
+      'class:LineItem',
+      'function:Total',
+      'class:Invoice',
+      'variable:Id',
+      'function:Map',
+      'function:Send',
+      'class:Extensions',
+      'function:Net',
+    ]);
+    expect(insights.unextractedExports).toBeUndefined();
   });
 });

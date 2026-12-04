@@ -2,43 +2,125 @@
  * CLI Detection Service
  *
  * Detects on first call and caches results.
- * Registered adapters: Codex CLI, Copilot SDK, Cursor CLI.
+ * Registered adapters: Codex, Copilot, Cursor, Antigravity, OpenCode, Pi, Grok
+ * and, when the host registered it, the native Claude SDK lane.
  * Exposes detection results for MCP tools and namespace.
  */
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
-import type { SentryService } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  SentryService,
+} from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import type { IProcessSpawner } from '@ptah-extension/platform-core';
-import type { CliType, CliDetectionResult } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, ProcessTerminationError, WINDOWS_JOB_SETTING_KEY } from '@ptah-extension/platform-core';
+import type { IProcessSpawner, IWindowsJobAssigner, IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { CliWindowsJobDependencies } from './cli-adapters/cli-windows-job';
+import type { CliType, CliDetectionResult, EffortSupport } from '@ptah-extension/shared';
 import type {
   CliAdapter,
   CliModelInfo,
+  CodexAdapterFactory,
 } from './cli-adapters/cli-adapter.interface';
-import { CodexCliAdapter } from './cli-adapters/codex-cli.adapter';
-import { CopilotSdkAdapter } from './cli-adapters/copilot-sdk.adapter';
-import { CopilotPermissionBridge } from './cli-adapters/copilot-permission-bridge';
+import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
+import { bestMessagingCapability } from './cli-adapters/cli-adapter.interface';
+import { fixPathReady, isShellPathPending } from './cli-adapters/fix-path';
+import { CopilotCliAdapter } from './cli-adapters/copilot-cli.adapter';
 import { CursorCliAdapter } from './cli-adapters/cursor-cli.adapter';
 import { AntigravityCliAdapter } from './cli-adapters/antigravity-cli.adapter';
 import { OpencodeCliAdapter } from './cli-adapters/opencode-cli.adapter';
 import { PiCliAdapter } from './cli-adapters/pi-cli.adapter';
+import { GrokCliAdapter } from './cli-adapters/grok-cli.adapter';
+import { KimiCliAdapter } from './cli-adapters/kimi-cli.adapter';
+import { ClaudeCliAdapter } from './cli-adapters/claude-cli.adapter';
+import { NativeEffortRegistry } from './native-effort.registry';
+
+function unavailableCodexAdapter(cause: Error): CliAdapter {
+  const reason = 'Native Codex adapter is unavailable.';
+  const failure = new Error(`Native Codex adapter unavailable: ${cause.message}`, {
+    cause,
+  });
+  return {
+    name: 'codex',
+    displayName: 'Codex CLI',
+    roleChannel: 'developer-instructions',
+    supportsMcp: false,
+    capabilities: () => ({
+      messaging: {
+        steer: { state: 'unsupported', reason },
+        interrupt: { state: 'unsupported', reason },
+        continuation: { state: 'unsupported', reason },
+        resume: { state: 'unsupported', reason },
+      },
+      roleChannel: 'developer-instructions',
+      permissionModes: {
+        plan: { state: 'unsupported', reason, networkModes: [] },
+        ask: { state: 'unsupported', reason, networkModes: [] },
+        'auto-edit': { state: 'unsupported', reason, networkModes: [] },
+        yolo: { state: 'unsupported', reason, networkModes: [] },
+      },
+      networkModes: {
+        allow: { state: 'supported' },
+        deny: { state: 'unsupported', reason },
+      },
+      limitReader: { state: 'no-reliable-source', reason },
+      mcp: { state: 'unsupported', reason },
+    }),
+    detect: async () => ({ cli: 'codex', installed: false, messagingMode: 'none' }),
+    listModels: async () => [],
+    parseOutput: (raw) => raw,
+    runSdk: async () => { throw failure; },
+  };
+}
+
+/**
+ * Oldest in-flight scan that {@link CliDetectionService.refresh} joins. Above
+ * the 12 s plan-owner discovery deadline, so a normal scan is always joined.
+ */
+const REFRESH_JOIN_MAX_AGE_MS = 15_000;
+
+/**
+ * Longest the first detection waits for the login-shell PATH probe
+ * (`fixPathReady`). Bounded well under the probe's own 5 s timeout: a slow rc
+ * file costs the first scan at most this long, and a later answer still drops
+ * the cache (`refreshWhenShellPathLands`).
+ */
+export const SHELL_PATH_FIRST_SCAN_WAIT_MS = 1_000;
 
 @injectable()
 export class CliDetectionService {
   private readonly adapters: Map<CliType, CliAdapter> = new Map();
+  private readonly nativeEffortRegistry = new NativeEffortRegistry();
   private detectionCache: Map<CliType, CliDetectionResult> | null = null;
+  private readonly lastCompleted = new Map<CliType, CliDetectionResult>();
+  private readonly staleClis = new Set<CliType>();
+  private readonly probesInFlight = new Map<CliType, {
+    generation: number;
+    result: Promise<CliDetectionResult>;
+  }>();
   /** In-flight detection promise to prevent concurrent detection races */
   private detectionInFlight: Promise<CliDetectionResult[]> | null = null;
+  /** Cache generation; invalidateCache() bumps it so older scans are not reused. */
+  private generation = 0;
+  /** Generation the in-flight scan started in. */
+  private inFlightGeneration = -1;
+  /** Wall-clock start of the in-flight scan. */
+  private inFlightStartedAt = 0;
   /** Cached model lists per CLI type */
   private modelCache: Map<CliType, CliModelInfo[]> | null = null;
+  private modelInFlight: Promise<Record<string, CliModelInfo[]>> | null = null;
+  /** The first scan's login-shell PATH head start was given (shellPathHeadStart). */
+  private shellPathWaitGiven = false;
+  /** PATH the latest scan started its adapters with; null before any scan. */
+  private scannedWithPath: string | null = null;
 
   /**
    * @param spawner - The off-thread process spawner, reusing `agent-sdk`'s
    *   existing `SDK_PROCESS_SPAWNER` binding. Every rival-CLI adapter that
    *   launches a child gets it, because `child_process.spawn` is a synchronous
    *   `CreateProcessW` on Windows and those launches measured 300-900 ms of
-   *   event-loop lag each (TASK_2026_367). Codex and Cursor are absent on
-   *   purpose: both run their vendor SDK in process and never call `spawnCli`.
+   *   event-loop lag each (TASK_2026_367). Codex uses its selected adapter's
+   *   own runtime; Cursor runs its vendor SDK in process.
    */
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -46,71 +128,269 @@ export class CliDetectionService {
     private readonly sentryService: SentryService,
     @inject(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     private readonly spawner: IProcessSpawner,
+    @inject(TOKENS.AUTH_SECRETS_SERVICE)
+    private readonly authSecrets: IAuthSecretsService,
+    /**
+     * The native Claude SDK lane, constructed by the runtime registration
+     * (`registerCliAgentRuntime`) from SDK services every host registers.
+     * Its construction never loads the SDK or starts a query: `detect()` only
+     * resolves the bundled executable and query function, and an unavailable
+     * SDK reports `installed: false` without touching the other adapters.
+     * Detection is installation only — a signed-out account still detects
+     * as installed; named-account admission is decided at spawn time.
+     * `null` keeps a caller that constructs the service directly on the
+     * previous seven-adapter roster.
+     */
+    @inject(ClaudeCliAdapter)
+    claudeAdapter: ClaudeCliAdapter | null = null,
+    /** The host supplies the native Codex lane; null marks it unavailable. */
+    @inject(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY, { isOptional: true })
+    codexAdapterFactory: CodexAdapterFactory | null = null,
+    @inject(PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER, { isOptional: true })
+    windowsJobAssigner?: IWindowsJobAssigner,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    workspace?: IWorkspaceProvider,
   ) {
-    this.adapters.set('codex', new CodexCliAdapter());
-    const permissionBridge = new CopilotPermissionBridge();
+    const windowsJob: CliWindowsJobDependencies = {
+      assigner: windowsJobAssigner,
+      settingEnabled: () => workspace?.getConfiguration<boolean>('ptah', WINDOWS_JOB_SETTING_KEY, false) === true,
+      logger: this.logger,
+    };
+    let codexAdapter: CliAdapter;
+    if (codexAdapterFactory) {
+      try {
+        codexAdapter = codexAdapterFactory.create();
+      } catch (error) {
+        // degradation-audit: reported - preserve peer adapters while surfacing native Codex composition failure.
+        const cause = error instanceof Error ? error : new Error(String(error));
+        this.logger.error('[CliDetection] Native Codex adapter factory failed', cause);
+        this.sentryService.captureException(cause, {
+          errorSource: 'CliDetectionService.codexAdapterFactory',
+        });
+        codexAdapter = unavailableCodexAdapter(cause);
+      }
+    } else {
+      const cause = new Error('Native Codex lane adapter factory is not registered');
+      this.logger.warn('[CliDetection] Native Codex adapter unavailable', cause);
+      codexAdapter = unavailableCodexAdapter(cause);
+    }
+    this.adapters.set('codex', codexAdapter);
     this.adapters.set(
       'copilot',
-      new CopilotSdkAdapter(permissionBridge, this.spawner),
+      new CopilotCliAdapter(this.spawner, this.logger),
     );
 
-    this.adapters.set('cursor', new CursorCliAdapter());
-    this.adapters.set('antigravity', new AntigravityCliAdapter(this.spawner));
-    this.adapters.set('opencode', new OpencodeCliAdapter(this.spawner));
-    this.adapters.set('pi', new PiCliAdapter(this.spawner));
-
-    this.logger.info(
-      '[CliDetection] Service initialized with adapters: codex, copilot, cursor, antigravity, opencode, pi',
+    // The Cursor provider key lives only in the secrets store (TASK_2026_538);
+    // the resolver is lazy so the adapter re-reads the secret on every use.
+    this.adapters.set(
+      'cursor',
+      new CursorCliAdapter(this.logger, () =>
+        this.authSecrets.getProviderKey('cursor'),
+      ),
     );
+    this.adapters.set(
+      'antigravity',
+      new AntigravityCliAdapter(this.spawner, this.logger),
+    );
+    this.adapters.set('opencode', new OpencodeCliAdapter(this.spawner, this.logger, windowsJob));
+    this.adapters.set('pi', new PiCliAdapter(this.spawner, windowsJob));
+    this.adapters.set('grok', new GrokCliAdapter(this.spawner, this.logger));
+    this.adapters.set('kimi', new KimiCliAdapter(this.spawner, this.logger));
+    // Last, so the existing auto-detect fallback order is unchanged.
+    if (claudeAdapter) this.adapters.set('claude', claudeAdapter);
+
+    this.logger.info('[CliDetection] Service initialized with adapters', {
+      adapters: [...this.adapters.keys()].join(', '),
+    });
+    this.refreshWhenShellPathLands();
+  }
+
+  /**
+   * The login-shell PATH probe started by `fixPath` answers after boot. The
+   * first scan waits for it at most {@link SHELL_PATH_FIRST_SCAN_WAIT_MS}
+   * ({@link shellPathHeadStart}); when it lands later than that and differs
+   * from the PATH a scan already ran with, drop the cached scan once, so the
+   * next detection finds CLIs that only the login shell's PATH contains
+   * (macOS/Linux GUI launches). A scan still waiting for its head start needs
+   * no drop: it starts after this callback, on the new PATH. On Windows the
+   * PATH never changes.
+   */
+  private refreshWhenShellPathLands(): void {
+    fixPathReady()
+      .then((after) => {
+        if (this.scannedWithPath !== null && this.scannedWithPath !== after) {
+          this.invalidateCache();
+        }
+      })
+      .catch((error: unknown) => {
+        // degradation-audit: reported - a failed PATH wait only skips the one-time refresh.
+        const cause = error instanceof Error ? error : new Error(String(error));
+        this.logger.warn('[CliDetection] Login-shell PATH refresh skipped', cause);
+      });
   }
 
   /**
    * Detect all registered CLI agents.
-   * Results are cached after first call. Call invalidateCache() to re-detect.
+   * Results are cached after first call. Invalidation discards the cache, and
+   * a scan that started before it is neither joined nor cached.
    * Uses promise deduplication to prevent race conditions when called concurrently.
    */
   async detectAll(): Promise<CliDetectionResult[]> {
     if (this.detectionCache) {
       return Array.from(this.detectionCache.values());
     }
-    if (this.detectionInFlight) {
+    const current = this.currentInFlight();
+    if (current) {
       this.logger.debug(
         '[CliDetection] Detection already in progress, reusing in-flight promise',
       );
-      return this.detectionInFlight;
+      return current;
     }
 
-    this.detectionInFlight = this.doDetectAll();
+    const inFlight = this.doDetectAll(this.generation);
+    this.detectionInFlight = inFlight;
+    this.inFlightGeneration = this.generation;
+    this.inFlightStartedAt = Date.now();
 
     try {
-      return await this.detectionInFlight;
+      return await inFlight;
     } finally {
-      this.detectionInFlight = null;
+      if (this.detectionInFlight === inFlight) this.detectionInFlight = null;
     }
+  }
+
+  /**
+   * Fresh detection for an explicit re-detect request (`agent:detectClis`).
+   * A scan already running in the current generation is fresh, so join it
+   * instead of starting a second concurrent scan. A scan older than
+   * {@link REFRESH_JOIN_MAX_AGE_MS} may be stuck on one adapter, so it is not
+   * joined. Otherwise drop the cache and scan again.
+   */
+  async refresh(): Promise<CliDetectionResult[]> {
+    const current = this.currentInFlight();
+    if (current && Date.now() - this.inFlightStartedAt < REFRESH_JOIN_MAX_AGE_MS) {
+      return current;
+    }
+    this.invalidateCache();
+    return this.detectAll();
+  }
+
+  /**
+   * A short, bounded head start for the login-shell PATH probe before the
+   * first scan, so a probe that answers within
+   * {@link SHELL_PATH_FIRST_SCAN_WAIT_MS} is already in PATH when the adapters
+   * look for their binaries and the renderer's first answer is not a stale
+   * "not installed". An async wait: the main loop keeps running. Returns
+   * `null` (start at once, in this tick) when no probe is pending — Windows,
+   * no `SHELL`, a host that never called `fixPath`, a probe that already
+   * answered — or once the head start has been given.
+   */
+  private shellPathHeadStart(): Promise<void> | null {
+    if (this.shellPathWaitGiven || !isShellPathPending()) return null;
+    this.shellPathWaitGiven = true;
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, SHELL_PATH_FIRST_SCAN_WAIT_MS);
+      timer.unref?.();
+      const settle = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      // A rejected PATH wait is logged by `refreshWhenShellPathLands`; here
+      // either outcome only ends the head start.
+      fixPathReady().then(settle, settle);
+    });
+  }
+
+  /** The in-flight scan, only when it started in the current generation. */
+  private currentInFlight(): Promise<CliDetectionResult[]> | null {
+    return this.detectionInFlight && this.inFlightGeneration === this.generation
+      ? this.detectionInFlight
+      : null;
   }
 
   /**
    * Internal detection implementation.
    */
-  private async doDetectAll(): Promise<CliDetectionResult[]> {
+  private async doDetectAll(generation: number): Promise<CliDetectionResult[]> {
+    const scanStarted = performance.now();
     this.logger.info('[CliDetection] Detecting installed CLI agents...');
-    const results = new Map<CliType, CliDetectionResult>();
+    // The scan is already registered as in flight, so callers join it during
+    // the (first scan only, bounded) PATH head start.
+    const headStart = this.shellPathHeadStart();
+    if (headStart) await headStart;
+    this.scannedWithPath = process.env['PATH'] ?? '';
+    // Every adapter starts in one tick, so peer detection runs while one
+    // binary probe hangs.
+    let slowestCli: CliType | null = null;
+    let slowestMs = -1;
+    let teardownFailed = false;
+    const entries = await Promise.all(
+      [...this.adapters].map(async ([name, adapter]): Promise<[CliType, CliDetectionResult]> => {
+        const started = performance.now();
+        // A named detection of this generation already probed this adapter:
+        // reuse its result so the scan does not probe the binary again.
+        const known = this.staleClis.has(name) || this.probesInFlight.has(name)
+          ? undefined
+          : this.lastCompleted.get(name);
+        const result = known ?? await this.probe(name).catch((error: unknown) => {
+          if (!(error instanceof ProcessTerminationError)) throw error;
+          teardownFailed = true;
+          return this.unavailable(adapter);
+        });
+        const durationMs = performance.now() - started;
+        if (durationMs > slowestMs) {
+          slowestMs = durationMs;
+          slowestCli = name;
+        }
+        return [name, result];
+      }),
+    );
+    this.logger.info('[CliDetection] scan finished', {
+      totalMs: Math.round(performance.now() - scanStarted),
+      slowestCli,
+    });
 
-    for (const [name, adapter] of this.adapters) {
+    const results = new Map(entries);
+    if (this.generation === generation && !teardownFailed) this.detectionCache = results;
+    return Array.from(results.values());
+  }
+
+  private probe(cli: CliType): Promise<CliDetectionResult> {
+    const generation = this.generation;
+    const existing = this.probesInFlight.get(cli);
+    if (existing) {
+      if (existing.generation === generation) return existing.result;
+      // Copilot detection owns its version child through exit, across cache generations.
+      if (cli === 'copilot') return existing.result.then(() => this.probe(cli));
+    }
+    const adapter = this.adapters.get(cli);
+    if (!adapter) throw new Error(`No adapter registered for CLI: ${cli}`);
+    const started = performance.now();
+    let outcome: 'installed' | 'not-installed' | 'error' = 'error';
+    let surviving: Promise<void> | undefined;
+    const probe = (async (): Promise<CliDetectionResult> => {
       try {
-        const result = await adapter.detect();
-        results.set(name, result);
+        const result: CliDetectionResult = {
+          ...(await adapter.detect()),
+          manifest: adapter.capabilities(),
+          roleDelivery: 'preamble',
+          roleChannel: adapter.roleChannel,
+        };
         if (result.installed) {
+          outcome = 'installed';
           this.logger.info(`[CliDetection] ${adapter.displayName} detected`, {
             path: result.path,
             version: result.version,
           });
         } else {
+          outcome = 'not-installed';
           this.logger.debug(
             `[CliDetection] ${adapter.displayName} not installed`,
           );
         }
-      } catch (error) {
+        return result;
+      } catch (error: unknown) {
+        // degradation-audit: reported - failed adapter detection is captured and shown as unavailable.
         const err = error instanceof Error ? error : new Error(String(error));
         this.sentryService.captureException(err, {
           errorSource: 'CliDetectionService.doDetectAll',
@@ -119,24 +399,79 @@ export class CliDetectionService {
           `[CliDetection] Error detecting ${adapter.displayName}`,
           err,
         );
-        results.set(name, {
-          cli: name,
-          installed: false,
-          supportsSteer: false,
-        });
+        if (error instanceof ProcessTerminationError) {
+          surviving = error.exited;
+          this.lastCompleted.delete(cli);
+          this.detectionCache = null;
+          throw error;
+        }
+        return this.unavailable(adapter);
       }
-    }
-
-    this.detectionCache = results;
-    return Array.from(results.values());
+    })().then((result) => {
+      if (this.generation === generation && this.probesInFlight.get(cli)?.result === probe) {
+        if (result.installed) this.lastCompleted.set(cli, result);
+        else this.lastCompleted.delete(cli);
+        this.staleClis.delete(cli);
+      }
+      return result;
+    }).finally(() => {
+      const durationMs = Math.round(performance.now() - started);
+      if (durationMs > 1000) this.logger.warn('[CliDetection] slow probe', {
+        cli, durationMs, outcome,
+      });
+      const release = (): void => {
+        if (this.probesInFlight.get(cli)?.result === probe) this.probesInFlight.delete(cli);
+      };
+      if (surviving) void surviving.then(release);
+      else release();
+    });
+    this.probesInFlight.set(cli, { generation, result: probe });
+    return probe;
   }
 
   /**
    * Get detection result for a specific CLI
    */
-  async getDetection(cli: CliType): Promise<CliDetectionResult | undefined> {
-    const all = await this.detectAll();
-    return all.find((r) => r.cli === cli);
+  private unavailable(adapter: CliAdapter): CliDetectionResult {
+    const manifest = adapter.capabilities();
+    return {
+      cli: adapter.name,
+      installed: false,
+      messagingMode: bestMessagingCapability(manifest),
+      manifest,
+      roleDelivery: 'preamble',
+      roleChannel: adapter.roleChannel,
+    };
+  }
+
+  async getDetection(
+    cli: CliType,
+    options?: { readonly waitForFresh?: boolean },
+  ): Promise<CliDetectionResult | undefined> {
+    if (!this.adapters.has(cli)) return undefined;
+    if (options?.waitForFresh) {
+      this.detectionCache = null;
+      return this.probe(cli);
+    }
+    const completed = this.lastCompleted.get(cli);
+    if (completed) {
+      if (this.staleClis.has(cli)) {
+        void this.probe(cli).catch((error: unknown) => {
+          // degradation-audit: reported - stale detection is served immediately while a failed background probe is logged.
+          const cause = error instanceof Error ? error : new Error(String(error));
+          this.logger.error('[CliDetection] Background probe failed', cause);
+        });
+      }
+      return completed;
+    }
+    return this.probe(cli);
+  }
+
+  dropDetection(cli: CliType): void {
+    this.lastCompleted.delete(cli);
+    this.staleClis.delete(cli);
+    this.detectionCache = null;
+    this.generation++;
   }
 
   /**
@@ -154,9 +489,24 @@ export class CliDetectionService {
     return this.adapters.get(cli);
   }
 
+  recordNativeCatalog(laneKey: string, models: readonly CliModelInfo[]): void {
+    this.nativeEffortRegistry.recordCatalog(laneKey, models);
+  }
+
+  recordNativeSession(laneKey: string, model: string, efforts: EffortSupport): void {
+    this.nativeEffortRegistry.recordSession(laneKey, model, efforts);
+  }
+
+  nativeEfforts(laneKey: string, model: string | undefined): EffortSupport {
+    return this.nativeEffortRegistry.lookup(laneKey, model);
+  }
+
   /**
    * List available models for all installed CLIs that support listModels().
-   * Results are cached until invalidateCache() is called.
+   * Results are cached until invalidateCache() is called, except a read in
+   * which any CLI failed: that map is returned but not cached, so the next
+   * call retries the failed CLI instead of omitting it for the process
+   * lifetime.
    */
   async listModelsForAll(): Promise<Record<string, CliModelInfo[]>> {
     if (this.modelCache) {
@@ -166,9 +516,21 @@ export class CliDetectionService {
       }
       return result;
     }
+    if (this.modelInFlight) return this.modelInFlight;
+    const pending = this.loadModelsForAll();
+    this.modelInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.modelInFlight === pending) this.modelInFlight = null;
+    }
+  }
 
+  private async loadModelsForAll(): Promise<Record<string, CliModelInfo[]>> {
+    const generation = this.generation;
     const detections = await this.detectAll();
     const cache = new Map<CliType, CliModelInfo[]>();
+    let failed = false;
 
     for (const detection of detections) {
       if (!detection.installed) continue;
@@ -179,7 +541,12 @@ export class CliDetectionService {
       try {
         const models = await adapter.listModels();
         cache.set(detection.cli, models);
+        if (this.generation === generation) {
+          this.recordNativeCatalog(detection.cli, models);
+        }
       } catch (error) {
+        // degradation-audit: reported - model lookup failure is captured and omitted from the model map.
+        failed = true;
         const err = error instanceof Error ? error : new Error(String(error));
         this.sentryService.captureException(err, {
           errorSource: 'CliDetectionService.listModelsForAll',
@@ -191,7 +558,7 @@ export class CliDetectionService {
       }
     }
 
-    this.modelCache = cache;
+    if (this.generation === generation && !failed) this.modelCache = cache;
 
     const result: Record<string, CliModelInfo[]> = {};
     for (const [cli, models] of cache) {
@@ -201,12 +568,14 @@ export class CliDetectionService {
   }
 
   /**
-   * Invalidate the detection cache (forces re-detection on next call)
+   * Invalidate cached detection and let live probes finish before probing again.
    */
   invalidateCache(): void {
     this.detectionCache = null;
-    this.detectionInFlight = null;
+    for (const cli of this.lastCompleted.keys()) this.staleClis.add(cli);
     this.modelCache = null;
+    this.modelInFlight = null;
+    this.generation++;
   }
 
   /**

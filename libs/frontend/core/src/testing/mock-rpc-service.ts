@@ -63,9 +63,6 @@ export function createMockRpcService(
   const loadSession = jest.fn(async () =>
     rpcError<unknown>('Not implemented in mock'),
   ) as unknown as MockRpcService['loadSession'];
-  const openFile = jest.fn(async () =>
-    rpcSuccess({ success: true }),
-  ) as unknown as MockRpcService['openFile'];
   const deleteSession = jest.fn(async () =>
     rpcSuccess({ success: true }),
   ) as MockRpcService['deleteSession'];
@@ -81,9 +78,6 @@ export function createMockRpcService(
   const stopSubagent = jest.fn(async () =>
     rpcSuccess({ ok: true } as const),
   ) as unknown as MockRpcService['stopSubagent'];
-  const interruptSubagentSession = jest.fn(async () =>
-    rpcSuccess({ ok: true } as const),
-  ) as unknown as MockRpcService['interruptSubagentSession'];
 
   const mock: MockRpcService = {
     call,
@@ -92,13 +86,11 @@ export function createMockRpcService(
     handledMessageTypes: [MESSAGE_TYPES.RPC_RESPONSE],
     listSessions,
     loadSession,
-    openFile,
     deleteSession,
     renameSession,
     querySubagents,
     sendSubagentMessage,
     stopSubagent,
-    interruptSubagentSession,
   } as unknown as MockRpcService;
 
   if (overrides) {

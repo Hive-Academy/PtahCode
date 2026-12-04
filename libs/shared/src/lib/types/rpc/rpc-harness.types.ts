@@ -8,6 +8,10 @@
 import type { FlatStreamEventUnion } from '../execution';
 import type { McpInstallTarget, McpServerConfig } from '../mcp-directory.types';
 import type { StackProfileId } from '../stack-profile.types';
+import type {
+  ExternalPluginRef,
+  ToolchainProbeResult,
+} from '../stack-profile.types';
 
 /** Workspace context describing the current project environment for harness operations */
 export interface HarnessWorkspaceContext {
@@ -229,8 +233,11 @@ export interface HarnessPreset {
 }
 
 /** harness:initialize — Start a harness builder session */
-export type HarnessInitializeParams = Record<string, never>;
+export interface HarnessInitializeParams {
+  workspaceRoot?: string;
+}
 export interface HarnessInitializeResponse {
+  workspaceEffectivelyEmpty: boolean;
   workspaceContext: HarnessWorkspaceContext;
   availableAgents: AvailableAgent[];
   availableSkills: SkillSummary[];
@@ -509,16 +516,32 @@ export interface NewProjectIntake {
 export interface HarnessStartNewProjectParams {
   intake: NewProjectIntake;
 }
-export interface HarnessStartNewProjectResult {
-  success: boolean;
-  error?: string;
-}
+export type HarnessStartNewProjectResult =
+  | {
+      success: true;
+      seedPrompt: string;
+      intake: NewProjectIntake;
+      plugins: {
+        enabledBundled: string[];
+        missingExternal: ExternalPluginRef[];
+        availableSkillIds: string[];
+      };
+      toolchain?: ToolchainProbeResult;
+    }
+  | { success: false; error: string };
 
 /** harness:workflow-prompt — compose the seed prompt for an agent-driven harness workflow */
-export interface HarnessWorkflowPromptParams {
-  mode: 'configure-harness';
-  intent: string;
-}
+export type HarnessWorkflowPromptParams =
+  | {
+      mode: 'configure-harness';
+      intent: string;
+      contextOnly?: never;
+    }
+  | {
+      mode: 'configure-harness';
+      contextOnly: true;
+      intent?: never;
+    };
 export interface HarnessWorkflowPromptResponse {
   prompt: string;
 }

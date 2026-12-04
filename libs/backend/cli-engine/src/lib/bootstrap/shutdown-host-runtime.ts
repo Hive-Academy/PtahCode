@@ -1,8 +1,8 @@
 /**
  * Host-runtime teardown — end the OS-level resources a `ptah` process owns.
  *
- * Two subsystems hold things the operating system will not reclaim for us when
- * the event loop is abandoned:
+ * Four subsystems hold resources or pending writes the operating system will
+ * not reclaim for us, or reclaims only late, when the event loop is abandoned:
  *
  *   1. `AgentProcessManager` — spawned CLI agent subprocesses. They are
  *      children of this process, and `process.exit` orphans anything still
@@ -10,20 +10,32 @@
  *      on purpose, so nothing else ends it.
  *   2. `PtahCliRegistry` — the Anthropic-compatible proxy leases each ptah-cli
  *      agent talks through. Every lease is a listening socket.
+ *   3. `PLATFORM_TOKENS.WORKSPACE_WATCHER` — `CliWorkspaceWatcher` and its forked
+ *      watch host (TASK_2026_437 C9). The host also exits on its own when this
+ *      process's IPC channel closes; disposing here ends it and its timers
+ *      deterministically instead of relying on that.
+ *   4. `LANE_OUTCOME_TOKENS.DISPOSER` — the lane-outcomes write drain. An
+ *      agent's exit stages an outcome write, so the drain runs after the
+ *      agents are ended and before Thoth closes SQLite (`with-engine.ts`).
+ *      The drain bounds itself (`startAndRegisterLaneOutcomes`).
  *
  * **Agents first, then proxies.** An agent subprocess speaks to its provider
  * *through* the proxy; ending the proxy first strands a live child on a dead
  * endpoint, where it will either hang or spew connection errors while it is
  * being killed anyway. This is the same order `apps/ptah-electron` uses on
- * `will-quit`.
+ * `will-quit`. The outcome drain follows them, and the watcher, independent of
+ * all three, goes last.
  *
- * Each half is guarded by `isRegistered` and wrapped in its own `try/catch`, so
+ * Each step is guarded by `isRegistered` and wrapped in its own `try/catch`, so
  * a failure in one cannot stop the other and a bootstrap that never registered
- * a subsystem (`mode: 'minimal'` registers neither) pays nothing and warns
- * about nothing.
+ * a subsystem (`mode: 'minimal'` registers none of them) pays nothing and
+ * warns about nothing.
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
+import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
 /**
  * `TOKENS.AGENT_PROCESS_MANAGER` from `@ptah-extension/vscode-core`, resolved
@@ -39,6 +51,9 @@ const AGENT_PROCESS_MANAGER_TOKEN = Symbol.for('AgentProcessManager');
  */
 const PTAH_CLI_REGISTRY_TOKEN = Symbol.for('SdkPtahCliRegistry');
 
+/** `PLATFORM_TOKENS.WORKSPACE_WATCHER` from `@ptah-extension/platform-core`. */
+const WORKSPACE_WATCHER_TOKEN = Symbol.for('PlatformWorkspaceWatcher');
+
 /**
  * The slice of `DependencyContainer` this module uses. Narrow on purpose:
  * every caller here is a teardown path, and several of them run against
@@ -46,13 +61,12 @@ const PTAH_CLI_REGISTRY_TOKEN = Symbol.for('SdkPtahCliRegistry');
  */
 type ContainerLike = Pick<DependencyContainer, 'resolve' | 'isRegistered'>;
 
-/** Both subsystems expose the same teardown verb; only the return type differs. */
-interface DisposableSubsystem {
-  disposeAll(): void | Promise<void>;
-}
+/** The teardown verbs the subsystems expose; only the return type differs. */
+type TeardownVerb = 'disposeAll' | 'dispose' | 'stop';
+type DisposableSubsystem = Record<TeardownVerb, () => void | Promise<void>>;
 
 /**
- * Resolve `token` and call `disposeAll()` on it. Never throws.
+ * Resolve `token` and call its teardown `verb`. Never throws.
  *
  * The `isRegistered` guard sits INSIDE the `try`, not in front of it. This runs
  * on teardown paths that include the one turning an SDK init failure into
@@ -65,8 +79,9 @@ interface DisposableSubsystem {
  */
 async function disposeSubsystem(
   container: ContainerLike,
-  token: symbol,
+  token: symbol | typeof RepositoryIdentityBackfillService,
   label: string,
+  verb: TeardownVerb = 'disposeAll',
 ): Promise<void> {
   try {
     if (
@@ -75,7 +90,11 @@ async function disposeSubsystem(
     ) {
       return;
     }
-    await container.resolve<DisposableSubsystem>(token).disposeAll();
+    if (typeof token !== 'symbol') {
+      container.resolve(RepositoryIdentityBackfillService).stop();
+    } else {
+      await container.resolve<DisposableSubsystem>(token)[verb]();
+    }
   } catch (error: unknown) {
     // Reported on stderr rather than through the logger: this also runs from
     // signal handlers, mid-teardown, where the logger lives in the very
@@ -118,8 +137,41 @@ export async function shutdownPtahCliProxies(
 }
 
 /**
- * The whole host-runtime teardown, in the one order that is safe: agent
- * subprocesses, then the proxies they were speaking through.
+ * Drain pending lane-outcome writes. Never throws, and settles within the
+ * drain's own budget (`startAndRegisterLaneOutcomes` registers a bounded
+ * disposer). No-op when lane outcomes were never started (`mode: 'minimal'`).
+ */
+export async function shutdownLaneOutcomes(
+  container: ContainerLike | undefined,
+): Promise<void> {
+  if (!container) return;
+  await disposeSubsystem(
+    container,
+    LANE_OUTCOME_TOKENS.DISPOSER,
+    'lane outcomes',
+    'dispose',
+  );
+}
+
+/**
+ * Stop the workspace watcher and its forked host. Never throws. No-op when the
+ * host never registered one.
+ */
+export async function shutdownWorkspaceWatcher(
+  container: ContainerLike | undefined,
+): Promise<void> {
+  if (!container) return;
+  await disposeSubsystem(
+    container,
+    WORKSPACE_WATCHER_TOKEN,
+    'workspace watcher',
+    'dispose',
+  );
+}
+
+/**
+ * The whole host-runtime teardown: backfill, agent subprocesses, proxies,
+ * lane outcome and usage drains, then the workspace watcher.
  *
  * Never throws, and never short-circuits — if the agent half rejects, its
  * rejection is absorbed by {@link disposeSubsystem} and the proxy half still
@@ -128,6 +180,31 @@ export async function shutdownPtahCliProxies(
 export async function shutdownHostRuntime(
   container: ContainerLike | undefined,
 ): Promise<void> {
+  if (container) {
+    await disposeSubsystem(container, RepositoryIdentityBackfillService, 'repository identity backfill', 'stop');
+  }
   await shutdownAgentProcesses(container);
   await shutdownPtahCliProxies(container);
+  await shutdownLaneOutcomes(container);
+  if (container) {
+    try {
+      if (typeof container.isRegistered === 'function' && container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK)) {
+        const sink = container.resolve<{ flush: () => Promise<void> }>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            sink.flush(),
+            new Promise<never>((_, reject) => {
+              deadline = setTimeout(() => reject(new Error('session usage drain timed out')), 2000);
+            }),
+          ]);
+        } finally {
+          if (deadline) clearTimeout(deadline);
+        }
+      }
+    } catch (error: unknown) {
+      process.stderr.write(`[ptah] session usage drain failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
+  await shutdownWorkspaceWatcher(container);
 }

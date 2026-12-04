@@ -17,10 +17,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-permissions:
-  actions: read
-  contents: read
-
 env:
   # 24, not 22: node 22 ships npm 10, which cannot resolve our npm-11 lockfile
   # and silently degrades `npm ci` into an unpinned `npm install` fallback.
@@ -30,23 +26,360 @@ env:
   # The publish-* workflows stay on 22 deliberately -- they match release targets.
   NODE_VERSION: 24
   NX_TUI: false
+  # nx.json caps local runs at one task. CI keeps its previous default of 2.
+  NX_PARALLEL: 2
 
 jobs:
-  main:
+  checks:
     runs-on: ubuntu-latest
-    # 60, not 30: every run before 2026-08-19 died at the test step and never
-    # reached "nx affected -t build", so 30 was only ever measured against a
-    # failing job. The first fully-passing run was cut off mid-build at 30m.
-    timeout-minutes: 60
-    # Skip if PR was closed/merged, or if this is an auto-generated version
-    # bump. On pull_request events `github.event.head_commit` is null (it only
-    # exists on push), so the commit-message check alone never matched bump
-    # PRs — guard on the head branch (chore/bump-*) instead, which IS populated
-    # for PRs. The head_commit check is kept for the push/non-PR path.
+    # Minimal job-level permissions (githubactions:S8264: permissions moved
+    # from workflow level to jobs): `contents: read` for the checkout,
+    # `actions: read` for nrwl/nx-set-shas to read prior workflow-run SHAs.
+    permissions:
+      actions: read
+      contents: read
+    # 45 min: a change to a root lib (e.g. shared) makes `nx affected -t build`
+    # rebuild the full graph without a remote cache, which took 22-28+ min.
+    timeout-minutes: 45
+    # Skip closed/merged PRs and bot bumps from publish-electron.yml:
+    # chore/bump-electron-v*. Human chore/bump-<dep> branches run CI;
+    # PR #512 was skipped by the old broad guard.
+    # Accepted residual: a human chore/bump-electron-v… branch still skips. On
+    # pull_request, head_commit is null; keep its check for any future non-PR trigger.
     if: |
       (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
-      !startsWith(github.head_ref, 'chore/bump-') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
       !contains(github.event.head_commit.message, 'chore(release)')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-checks-${{ github.sha }}
+          NX_CACHE_RESTORE_KEY: |
+            nx-${{ runner.os }}-checks-
+            nx-${{ runner.os }}-
+
+      # Privacy guard: the repository is public, so no tracked text file may
+      # hold a home path with a real user name. Its own test runs first.
+      - name: check-home-paths (privacy guard + self-test)
+        run: |
+          node --test scripts/check-home-paths.test.mjs
+          node scripts/check-home-paths.mjs --all
+
+      # DI invariant gate — every @inject(token) must resolve to a
+      # register*(token, ...) call somewhere. Also runs the meta self-test
+      # against a planted fixture so a broken linter can't silently pass.
+      - name: di-lint (DI invariant + self-test)
+        run: |
+          node_modules/.bin/nx run di-lint:self-test
+          node_modules/.bin/nx run di-lint:lint
+
+      # Degradation-audit ratchet (TASK_2026_383 Batch 3) — per-directory
+      # inventory of silently swallowed catch/`.catch()` sites. Also runs its
+      # own meta self-test against a planted fixture first, same discipline as
+      # di-lint above: a broken detector must not silently pass.
+      # Use npm's local binary shim rather than `npx`, which can install a
+      # package on demand and run its lifecycle scripts (githubactions:S6505,
+      # S8543 — cwe:494, cwe:829). Do not reach into Nx package internals:
+      # Nx 23 removed `nx/bin/nx.js`, while this install-generated shim follows
+      # the package's current `bin` field.
+      - name: degradation-audit (swallowed-failure ratchet + self-test)
+        run: |
+          node_modules/.bin/nx run degradation-audit:self-test
+          node_modules/.bin/nx run degradation-audit:lint
+      - name: role-census (retired-role ratchet + self-test)
+        run: |
+          node_modules/.bin/nx run role-census:self-test
+          node_modules/.bin/nx run role-census:lint
+      - name: validate orchestration skill
+        run: npm run validate-skill
+
+      # UI-class-audit ratchet (TASK_2026_926 step 0c): per-file count of raw
+      # DaisyUI control classes (btn, badge, input, alert, ...) in the
+      # renderer. A count above `tools/ui-class-audit/baseline.json` fails, so
+      # the total may only go down while the shared `@ptah-extension/ui`
+      # components replace the recipes. `nx affected -t lint` skips this
+      # project when Nx does not see it as affected, so run it on every PR,
+      # with its own spec first: a broken detector must not silently pass.
+      - name: ui-class-audit (raw control-class ratchet + self-test)
+        run: |
+          node_modules/.bin/nx run ui-class-audit:test
+          node_modules/.bin/nx run ui-class-audit:lint
+
+      # `scripts/` is not an Nx project, so affected Nx tasks cannot see it and
+      # the root `jest.config.ts` (`getJestProjectsAsync()`) cannot either. Run
+      # its standalone config explicitly — `scripts/drain-observation-queue.spec.ts`
+      # covers a script that DELETES rows from the production database, and an
+      # un-run spec rots into a false green.
+      - name: Run scripts/ tests
+        run: |
+          npm run test:scripts
+          node --test scripts/perf/clean-stale-nx.test.mjs
+
+      # ptah-docs builds in the `docs-build` job: inside this multi-task run
+      # it took 14-21 min, against 13 s on its own.
+      - run: node_modules/.bin/nx affected -t build --exclude=ptah-docs --parallel=3
+
+      # Lint affected projects to catch boundary violations and style issues.
+      - name: Lint affected projects
+        run: node_modules/.bin/nx affected -t lint --parallel=2
+
+      # Electron runtime-dependency gate: every external import in the main
+      # bundle must be declared in apps/ptah-electron/package.json, or the
+      # packaged app crashes with ERR_MODULE_NOT_FOUND. Also runs in pre-push;
+      # here it catches pushes made with --no-verify. No-op unless
+      # ptah-electron is affected.
+      - name: Electron dependency gate (validate-deps)
+        run: node_modules/.bin/nx affected -t validate-deps
+
+      - name: Enforce eager-closure bundle gate
+        if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
+        run: npm run gate:eager-closure
+
+  # Astro docs build, out of the `checks` critical path. The restore key
+  # stays job-scoped so a `checks` cache entry cannot hide a slow build
+  # behind a cache hit.
+  docs-build:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 20
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    steps:
+      # blob:none, not tree:0. `astro build` runs Starlight's
+      # `git log --name-status -- apps/ptah-docs/src/content/docs` over the
+      # full history (even with lastUpdated off). In a treeless clone that
+      # fetches the trees of every commit one by one: ptah-docs:build sat
+      # silent for 14-21 min (timed out at 20 on PR #814), against ~13 s with
+      # trees present. A blobless clone keeps the trees and the full history
+      # that nx affected needs.
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-docs-${{ github.sha }}
+          NX_CACHE_RESTORE_KEY: |
+            nx-${{ runner.os }}-docs-
+
+      - name: Build docs when affected
+        shell: bash
+        run: |
+          if ! affected="$(node_modules/.bin/nx show projects --affected -t build --json)"; then
+            echo "Failed to determine affected build projects." >&2
+            exit 1
+          fi
+          if ! grep -q '"ptah-docs"' <<< "$affected"; then
+            echo "ptah-docs is not affected."
+            exit 0
+          fi
+          node_modules/.bin/nx run ptah-docs:build --outputStyle=stream
+
+  # The pre-push hook type-checks only direct pushes to main/develop, so
+  # this is the only typecheck gate for a PR. esbuild/webpack builds strip
+  # types without checking them; e2e and spec-only projects have no build.
+  # Its own job, parallel to `checks`: `typecheck` has no `dependsOn`, and a
+  # full-graph build already uses most of the `checks` 45-min budget.
+  typecheck:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 45
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-typecheck-${{ github.sha }}
+          NX_CACHE_RESTORE_KEY: |
+            nx-${{ runner.os }}-typecheck-
+            nx-${{ runner.os }}-
+
+      - name: Typecheck affected projects
+        run: node_modules/.bin/nx affected -t typecheck --parallel=3
+
+  test-shard:
+    name: test (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: tree:0
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-test-${{ matrix.shard }}-${{ github.sha }}
+          NX_CACHE_RESTORE_KEY: |
+            nx-${{ runner.os }}-test-${{ matrix.shard }}-
+            nx-${{ runner.os }}-
+
+      - name: Assign affected test projects to this shard
+        id: bucket
+        shell: bash
+        run: |
+          AFFECTED_PROJECTS="$(node_modules/.bin/nx show projects --affected -t test --json)"
+          export AFFECTED_PROJECTS
+          node tools/ci/assign-test-shard.mjs "${{ matrix.shard }}" 4 >> "$GITHUB_OUTPUT"
+
+      # mcp-bench's live-rg specs fail under CI=true without ripgrep (see
+      # tools/mcp-bench/src/baselines/native-baselines.spec.ts).
+      - name: Install ripgrep for mcp-bench specs
+        if: contains(format(',{0},', steps.bucket.outputs.projects), ',mcp-bench,')
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+
+      # `npm ci --ignore-scripts` (setup-ci) skips Electron's binary downloader,
+      # and apps/ptah-electron/src/windows/shell-csp.spec.ts launches real
+      # Electron under xvfb-run.
+      - name: Install Electron binary and xvfb for ptah-electron specs
+        if: contains(format(',{0},', steps.bucket.outputs.projects), ',ptah-electron,')
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v xauth >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth
+          fi
+          node node_modules/electron/install.js
+
+      # Required coverage gate (TASK_2025_294 W8.B1). Per-project
+      # `coverageThreshold` stanzas in each `jest.config.ts` are ratcheted
+      # to the current baseline rounded down to the nearest 5. A drop below
+      # the floor fails the job; specs are free to increase coverage.
+      #
+      # `--maxWorkers=2` remains mandatory: the four CI shards distribute Nx
+      # TASKS, while each task starts its own Jest coordinator with its own
+      # worker pool, so the two numbers multiply. Two tasks in a shard can
+      # therefore ask for two coordinators plus up to ~30 workers, under
+      # coverage instrumentation, beside the real `node` children cli-engine's
+      # auth specs spawn on purpose. That is the oversubscription behind suites
+      # running 114-250 s in CI against seconds locally (TASK_2026_404_edeb).
+      #
+      # These two flags stay even though `jest.preset.js` now sets
+      # `maxWorkers: 2` and `nx.json` sets `parallel: 1` (TASK_2026_486_3b7e,
+      # which capped the LOCAL default after the same oversubscription starved a
+      # developer's machine, then tightened for concurrent agent sessions).
+      # A CLI flag beats both, so CI keeps the values measured here rather than
+      # inheriting a default tuned for a shared workstation.
+      #
+      # Measured on one host, warm: cli-engine coverage 16.9 s → 9.2 s at
+      # `--maxWorkers=2`; agent-sdk 17.2 s → 8.1 s at `--maxWorkers=4`, and the
+      # "worker process failed to exit gracefully" warning stopped appearing.
+      # Capping is FASTER here, not a trade — an oversubscribed pool spends its
+      # time context-switching.
+      #
+      # `--forceExit` is deliberately NOT used. Jest already force-exits a
+      # worker that misses its 500 ms deadline, so the flag would only cut off
+      # the coordinator's own coverage write, and TASK_2026_404_edeb measured no
+      # leaked handle for it to paper over.
+      # Use npm's local binary shim rather than `npx`, which can install a
+      # package on demand and run its lifecycle scripts (githubactions:S6505,
+      # S8543 — cwe:494, cwe:829). Do not reach into Nx package internals:
+      # Nx 23 removed `nx/bin/nx.js`, while this install-generated shim follows
+      # the package's current `bin` field.
+      - name: Run assigned affected tests with coverage
+        shell: bash
+        run: |
+          if [ -z "${{ steps.bucket.outputs.projects }}" ]; then
+            echo "No affected test projects assigned to shard ${{ matrix.shard }}/4."
+            exit 0
+          fi
+          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --parallel=2 --maxWorkers=2
+
+  main:
+    name: main
+    needs: [checks, docs-build, typecheck, test-shard]
+    runs-on: ubuntu-latest
+    if: |
+      always() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    steps:
+      - name: Require all CI checks
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          DOCS_BUILD_RESULT: ${{ needs['docs-build'].result }}
+          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
+          TEST_SHARD_RESULT: ${{ needs['test-shard'].result }}
+        shell: bash
+        run: |
+          if [ "$CHECKS_RESULT" != 'success' ] || [ "$DOCS_BUILD_RESULT" != 'success' ] ||
+            [ "$TYPECHECK_RESULT" != 'success' ] || [ "$TEST_SHARD_RESULT" != 'success' ]; then
+            echo "checks=$CHECKS_RESULT docs-build=$DOCS_BUILD_RESULT typecheck=$TYPECHECK_RESULT test-shard=$TEST_SHARD_RESULT"
+            exit 1
+          fi
+
+  # Batch 8 (TASK_2026_576_e16a, Component 9 / R3): the real-git suites for
+  # RC5 (git-watcher) and RC4/RC7 (git-info.service paths + diff-config) are
+  # evidenced on Windows only in Batches 3 and 4 -- POSIX-only fixture names
+  # (`a"b`, `a\b`, trailing space) are skipped there. This job proves the
+  # same suites on Linux and macOS to close that carried risk. Selection is
+  # by filename pattern, not an explicit file list, so every current and
+  # future `*.real-git.spec.ts` file (including the ones Batch 5 is still
+  # adding under vscode-core) is picked up without another edit here.
+  git-real-git:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Minimal job-level permissions (githubactions:S8264): `contents: read`
+    # for the checkout; this job reads no workflow-run metadata.
+    permissions:
+      contents: read
+    # 30 min covers a from-scratch npm ci plus a native rebuild on the
+    # slowest runner (windows-latest); the main job budgets 60 for the full
+    # affected graph, this job only ever runs two projects' real-git specs.
+    timeout-minutes: 30
+    # Same skip guard as the main job: closed/merged PRs and the bot bump
+    # branch from publish-electron.yml never need this evidence.
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    # Force bash everywhere: windows-latest defaults `run:` steps to pwsh,
+    # and the install steps below expect identical POSIX shell semantics
+    # across all three runners. Git Bash ships on windows-latest.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,64 +390,151 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # Cache node_modules directly — skips npm ci entirely on cache hit
+      # The real-git specs each set local (per-repo) user.name/user.email and
+      # pin their own default branch via `git init -b main` or an explicit
+      # `symbolic-ref HEAD refs/heads/main`, so they do not depend on this --
+      # but a bare `git commit` still fails if no identity resolves at all on
+      # a fresh runner, and Batch 5 is still adding real-git specs this job
+      # does not control. Configuring the runner's global identity and
+      # default branch is a cheap safety net so a future spec that forgets
+      # its own local config does not fail with "unknown user" instead of a
+      # real assertion.
+      #
+      # Round-1 review (moderate): setting `init.defaultBranch main` globally
+      # could in principle mask a spec that relies on discovering the default
+      # branch name instead of pinning it, hiding a defect that only shows up
+      # on a user machine defaulting to `master`. Scoped to `git-real-git`
+      # only (not the `main` job, not a user's machine) and every current
+      # real-git spec pins its branch explicitly rather than reading the
+      # default, so there is nothing today for this to mask; kept as a
+      # runner-determinism safety net per the paragraph above, not removed,
+      # per the reviewer's own "acceptable in CI" framing -- flagged here so
+      # a future real-git spec that DOES rely on branch auto-detection is a
+      # deliberate choice, not an accident of this step.
+      - name: Configure git identity and default branch
+        run: |
+          git config --global user.email "ci-real-git@ptah.test"
+          git config --global user.name "ptah-ci-real-git"
+          git config --global init.defaultBranch main
+          git config --global commit.gpgsign false
+
+      # Same cache strategy as the main job (keyed on runner.os + lockfile
+      # hash), but namespaced `node-modules-realgit-...` so this job's save
+      # never collides with the main job's save of the plain
+      # `node-modules-${{ runner.os }}-...` key when both run concurrently on
+      # ubuntu-latest.
       - name: Cache node_modules
         id: cache-modules
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-realgit-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-modules.outputs.cache-hit != 'true'
-        # Fall back to `npm install` if lockfile drift (npm/cli#4828:
-        # Windows-generated lockfiles omit transitive deps under
-        # sass-embedded's catch-all packages, breaking `npm ci` on Linux).
-        run: npm ci || npm install --no-audit --no-fund
+        # Same fallback as the main job: npm/cli#4828 -- a Windows-generated
+        # lockfile can omit transitive deps under sass-embedded's catch-all
+        # packages, breaking a plain `npm ci` on Linux.
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
-      # Always run — cached node_modules may be missing Linux platform
-      # binaries (npm/cli#4828: package-lock.json generated on Windows omits
-      # them). Without unrs-resolver, jest can't resolve preset paths.
       - name: Install Linux platform binaries
-        run: npm install @rollup/rollup-linux-x64-gnu @unrs/resolver-binding-linux-x64-gnu --no-save --force
+        if: matrix.os == 'ubuntu-latest'
+        # Pure binary packages with no lifecycle scripts, so --ignore-scripts
+        # is safe. Versions pinned to the package-lock.json resolution -- bump
+        # them together with rollup / unrs-resolver.
+        run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
-      # Cache key is keyed on package-lock.json only. When the runner Node
-      # ABI changes (or when the cache was populated by a different OS), the
-      # better-sqlite3 prebuilt binary fails to self-register at require()
-      # time. Rebuilding it is cheap and idempotent — always run.
+      # better-sqlite3 ships a prebuilt binary per Node ABI/OS; rebuilding is
+      # cheap and idempotent, and guards a cache hit populated for a
+      # different Node ABI or OS (same rationale as the main job's step).
       - name: Rebuild native modules for runner Node ABI
         run: npm rebuild better-sqlite3
 
-      # Cache Prisma generated client
-      - name: Cache Prisma client
-        id: cache-prisma
-        uses: actions/cache@v4
+      - name: Cache Nx task results
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: node_modules/.prisma
-          key: prisma-${{ runner.os }}-${{ hashFiles('apps/ptah-license-server/prisma/schema.prisma') }}
+          path: .nx/cache
+          key: nx-realgit-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            nx-realgit-${{ runner.os }}-
 
-      - name: Generate Prisma client
-        if: steps.cache-prisma.outputs.cache-hit != 'true'
-        run: npx nx run ptah-license-server:prisma:generate
-
-      - name: Set NX SHAs
-        uses: nrwl/nx-set-shas@v4
-        with:
-          main-branch-name: main
-
-      # DI invariant gate — every @inject(token) must resolve to a
-      # register*(token, ...) call somewhere. Also runs the meta self-test
-      # against a planted fixture so a broken linter can't silently pass.
-      - name: di-lint (DI invariant + self-test)
+      # `nx test ptah-electron` already declares build-main,
+      # build-embedder-worker, build-integrity-worker,
+      # build-state-storage-worker, build-voice-worker and
+      # build-workspace-watch-host as `dependsOn` (apps/ptah-electron/project.json:425-432),
+      # so Nx builds the native watch host before running its real-git spec
+      # on every OS without any extra step here.
+      #
+      # `--testPathPatterns` (plural) is deliberate, not a typo:
+      # `@nx/jest:jest`'s schema (node_modules/@nx/jest/dist/src/executors/jest/schema.json:160)
+      # only declares `testPathPatterns`; the singular `--testPathPattern`
+      # Jest CLI spelling is not a recognized option, so Nx drops it into
+      # `extraArgs` and jest.impl.js:66 still passes `testPathPatterns: []`
+      # to `runCLI`, which Jest treats as "match everything" rather than
+      # "match nothing". Proven locally (round-1 review caught this as
+      # blocking): with the singular flag,
+      # `nx test @ptah-extension/vscode-core --testPathPattern=real-git --listTests`
+      # lists all 47 suites in the project; with the plural flag it lists
+      # exactly the 4 `*.real-git.spec.ts` files that exist on disk today
+      # (git-info.service.hooks/paths/diff-config/write-lock.real-git.spec.ts
+      # -- the first and last are Batch 5's, proving new real-git specs are
+      # picked up with no workflow edit). `nx test ptah-electron
+      # --testPathPatterns=real-git --listTests` lists exactly
+      # `git-watcher.real-git.spec.ts`.
+      #
+      # `--passWithNoTests=false` is explicit on both steps: neither
+      # project.json sets it, but Jest's own default here is to exit 0 on
+      # zero matches ("No tests found, exiting with code 0" -- verified
+      # locally against a deliberately-unmatched pattern on both projects).
+      # Without this flag a typo'd pattern, or every real-git file being
+      # renamed out from under this filter, would report green having run
+      # nothing. With the flag, the same unmatched-pattern run exits 1
+      # (verified locally); the current real patterns are unaffected (still
+      # 4 and 1 suites respectively).
+      #
+      # `slow` real-git cases (Task 5.2's 60 s hook timeout case, per
+      # implementation-plan.md:488-494) are convention-tagged by including
+      # the literal substring `[slow]` in the test name; `--testNamePattern`
+      # excludes them everywhere except ubuntu-latest, matching Component 9's
+      # "skips the slow tag except on ubuntu-latest". `--testNamePattern` is
+      # a genuinely separate Jest/Nx option from the path filter above (both
+      # singular and plural forms of that one are accepted by Jest itself;
+      # only the path-pattern option is Nx-schema-restricted to the plural),
+      # so it still reaches Jest unchanged under the corrected invocation.
+      # Batch 5 owns adding `[slow]` to that test's `it(...)` description; if
+      # it does not, the case simply runs on all three OSes instead of being
+      # skipped on two, which fails closed (extra coverage) rather than open.
+      # vscode-core: the default `test` target now ignores *.real-git.spec.ts
+      # (jest.config.ts); `test-real-git` runs only those, --runInBand
+      # (libs/backend/vscode-core/project.json, jest.real-git.config.ts).
+      # runInBand and passWithNoTests=false are set in the target options.
+      # Use npm's local binary shim rather than `npx`, which can install a
+      # package on demand and run its lifecycle scripts (githubactions:S6505,
+      # S8543 -- cwe:494, cwe:829), matching the main job's degradation-audit
+      # and test steps. The sh shim works under this job's forced bash on all
+      # three runners.
+      - name: vscode-core real-git specs
         run: |
-          npx nx run di-lint:self-test
-          npx nx run di-lint:lint
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git
+          else
+            node_modules/.bin/nx run @ptah-extension/vscode-core:test-real-git --testNamePattern='^(?!.*\[slow\]).*$'
+          fi
 
-      # Required coverage gate (TASK_2025_294 W8.B1). Per-project
-      # `coverageThreshold` stanzas in each `jest.config.ts` are ratcheted
-      # to the current baseline rounded down to the nearest 5. A drop below
-      # the floor fails the job; specs are free to increase coverage.
-      - name: Run affected tests with coverage
-        run: npx nx affected -t test --coverage --parallel=3
+      - name: ptah-electron real-git specs
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false
+          else
+            node_modules/.bin/nx test ptah-electron --testPathPatterns=real-git --passWithNoTests=false --testNamePattern='^(?!.*\[slow\]).*$'
+          fi
 
-      - run: npx nx affected -t build
+      # TASK_2026_576 Batch 57: real-process spec for openMergeTool. It writes
+      # its own fake `code` (POSIX, chmod 755) / `code.cmd` (Windows) shim into
+      # a temp dir and passes its own PATH/PATHEXT to the spawn, so it needs no
+      # runner setup and must run on all three OSes (the Windows .cmd path is
+      # the point). Plural `--testPathPatterns` and `--passWithNoTests=false`
+      # for the same reasons documented above; no `[slow]` cases, so no
+      # `--testNamePattern` split.
+      - name: platform-electron editor-merge real spec
+        run: node_modules/.bin/nx test @ptah-extension/platform-electron --testPathPatterns=editor-merge.real --passWithNoTests=false

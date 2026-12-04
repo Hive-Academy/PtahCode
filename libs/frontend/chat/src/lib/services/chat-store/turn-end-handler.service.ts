@@ -13,7 +13,10 @@ import {
   type BackgroundAgentId,
   type ClaudeSessionId,
 } from '@ptah-extension/chat-state';
-import { BackgroundAgentStore } from '@ptah-extension/chat-streaming';
+import {
+  AgentMonitorStore,
+  BackgroundAgentStore,
+} from '@ptah-extension/chat-streaming';
 import { ChatLifecycleService } from './chat-lifecycle.service';
 
 const SDK_ERROR_MESSAGES: Readonly<Record<SdkAssistantMessageError, string>> = {
@@ -27,6 +30,12 @@ const SDK_ERROR_MESSAGES: Readonly<Record<SdkAssistantMessageError, string>> = {
   model_not_found: 'Model not found. Check your model selection in Settings.',
   server_error: 'Anthropic server error. Try again shortly.',
   max_output_tokens: 'Maximum output tokens reached.',
+  account_on_hold: 'This account is on hold. Check your Anthropic account.',
+  verification_required:
+    'Account verification is required. Complete verification in your Anthropic account.',
+  overloaded: 'Anthropic is overloaded. Try again shortly.',
+  cloud_credential_error:
+    'Cloud provider credentials were rejected. Check your Bedrock or Vertex settings.',
   unknown: 'An unknown error occurred.',
 };
 
@@ -56,6 +65,7 @@ export class TurnEndHandlerService {
   private readonly tabManager = inject(TabManagerService);
   private readonly lifecycle = inject(ChatLifecycleService);
   private readonly backgroundAgents = inject(BackgroundAgentStore);
+  private readonly agentMonitor = inject(AgentMonitorStore);
   private readonly conversations = inject(ConversationRegistry);
   private readonly sessionBinding = inject(TabSessionBinding);
 
@@ -124,43 +134,76 @@ export class TurnEndHandlerService {
 
   /**
    * Handle the `session:subagentEnded` push (backend `SubagentStop` SDK hook).
-   * Stops the matching entry in `BackgroundAgentStore` when the agent is a
+   * Completes the matching entry in `BackgroundAgentStore` when the agent is a
    * known BACKGROUND agent, and applies the SDK's authoritative
    * `backgroundTasks` snapshot onto every bound tab. The
    * `awaiting-background → loaded` flip is the backend's call: it arrives as
    * an `idle` `turn_state` once the registry sees no remaining tasks.
    *
-   * This is the ONLY terminal signal a background agent has —
-   * `background_agent_completed` has no producer anywhere in the repository —
-   * so an entry this method cannot address stays `running` forever. It could
+   * This is the main terminal signal a background agent has. The
+   * transformer's `task_notification` path adds one only for a task it
+   * announced from `task_started` (a SendMessage resume), plus a
+   * `background_agent_stopped` for any background task the user or Ptah's
+   * budget monitor stopped. An
+   * entry this method cannot address can therefore stay `running` forever. It could
    * not address one whose `background_agent_started` event arrived without an
    * `agentId`, because the store then keys that entry by its `toolCallId` and
    * `findByAgentId` is a lookup on the other identity space. When the payload
    * carries the `toolCallId` the two are reconciled first, through
-   * `adoptRealAgentId`, and the stop then proceeds unchanged.
+   * `adoptRealAgentId`, and the completion then proceeds unchanged.
+   *
+   * With a `toolCallId` it also finishes the `AgentMonitorStore` record for
+   * that Task. A Task the SDK backgrounded by default gets only the
+   * "launched in the background" placeholder tool_result, which must not
+   * terminalise it, so without this the tile can stay `running` after the
+   * agent ended. `onSubagentEnded` only moves `pending`/`running` and never
+   * overrides a terminal status an `agent_completed`/`agent_status` set.
    */
   handleSubagentEnded(payload: SdkSubagentEndedPayload): void {
+    // Prefer the payload Task tool_use id when it names an exact monitor or
+    // tray entry. This adopts a placeholder even when the monitor's agent-id
+    // mapping is absent or stale. Otherwise retain the legacy agent-id
+    // fallback for a hook-specific id from an older backend.
+    const payloadToolCallId = payload.toolCallId;
+    const payloadTargetsKnownEntry =
+      payloadToolCallId !== undefined &&
+      (this.agentMonitor.getSubagent(payloadToolCallId) !== undefined ||
+        this.backgroundAgents.findByToolCallId(payloadToolCallId) !== null);
+    const toolCallId =
+      payloadToolCallId && payloadTargetsKnownEntry
+        ? payloadToolCallId
+        : (this.agentMonitor.findKeyByAgentId(payload.agentId) ??
+          payloadToolCallId);
+    if (toolCallId) {
+      this.agentMonitor.onSubagentEnded(
+        toolCallId,
+        payload.lastAssistantMessage ?? undefined,
+        payload.timestamp,
+      );
+    }
     const sessionId = SessionId.from(payload.sessionId);
     const tabs = this.tabManager.findTabsBySessionId(sessionId);
     const agentKey = payload.agentId as BackgroundAgentId;
     const knownEntry =
-      this.backgroundAgents.findByAgentId(agentKey) ??
-      (payload.toolCallId
-        ? this.backgroundAgents.adoptRealAgentId(
-            payload.toolCallId,
-            payload.agentId,
-          )
-        : null);
+      (toolCallId
+        ? this.backgroundAgents.adoptRealAgentId(toolCallId, payload.agentId)
+        : null) ?? this.backgroundAgents.findByAgentId(agentKey);
     if (knownEntry) {
-      this.backgroundAgents.onStopped({
-        id: `subagent-stopped-${payload.agentId}-${payload.timestamp}`,
-        eventType: 'background_agent_stopped',
+      // SubagentStop is the normal-finish hook, so the entry completes. A
+      // user or budget-monitor stop arrives as `background_agent_stopped` (or
+      // a `stopped` `agent_completed`) from the SDK's
+      // `task_notification`. Either order ends `stopped`: `onCompleted`
+      // keeps an earlier `stopped`, and `onStopped` relabels `completed`.
+      this.backgroundAgents.onCompleted({
+        id: `subagent-ended-${payload.agentId}-${payload.timestamp}`,
+        eventType: 'background_agent_completed',
         timestamp: payload.timestamp,
         sessionId: payload.sessionId,
         messageId: '',
         toolCallId: knownEntry.toolCallId,
         agentId: payload.agentId,
         agentType: payload.agentType,
+        result: payload.lastAssistantMessage ?? undefined,
       });
     }
     if (tabs.length === 0) {

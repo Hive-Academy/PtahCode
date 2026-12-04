@@ -1,17 +1,16 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { SeoService } from '@ptah-web/core';
-import { NavigationComponent } from '@ptah-web/ui';
-import { ComparisonSectionComponent } from './sections/comparison/comparison-section.component';
-import { CTASectionComponent } from './sections/cta/cta-section.component';
-import { FooterComponent } from '@ptah-web/ui';
+import { FooterComponent, NavigationComponent } from '@ptah-web/ui';
+import { AlwaysOnSectionComponent } from './sections/always-on/always-on-section.component';
+import { CommandCenterSectionComponent } from './sections/command-center/command-center-section.component';
+import { DecisionLoopSectionComponent } from './sections/decision-loop/decision-loop-section.component';
+import { FinalCtaSectionComponent } from './sections/final-cta/final-cta-section.component';
 import { HeroComponent } from './sections/hero/hero.component';
-import { ProblemSectionComponent } from './sections/problem/problem-section.component';
-import { VideoShowcaseComponent } from './sections/video-showcase/video-showcase.component';
-import { PillarsSpineComponent } from './sections/pillars/pillars-spine.component';
-import { ProviderStripComponent } from './sections/provider-strip/provider-strip.component';
-import { BuildersSectionComponent } from './sections/builders/builders-section.component';
-import { WaitlistFormComponent } from './sections/builders/waitlist-form.component';
-import { AlsoAvailableComponent } from './sections/also-available/also-available.component';
+import { MemorySkillsSectionComponent } from './sections/memory-skills/memory-skills-section.component';
+import { MultiVendorSectionComponent } from './sections/multi-vendor/multi-vendor-section.component';
+import { ProvidersSectionComponent } from './sections/providers/providers-section.component';
+import { TribunalSectionComponent } from './sections/tribunal/tribunal-section.component';
+import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-and-apps-section.component';
 
 @Component({
   selector: 'ptah-landing-page',
@@ -19,59 +18,39 @@ import { AlsoAvailableComponent } from './sections/also-available/also-available
   imports: [
     NavigationComponent,
     HeroComponent,
-    ProblemSectionComponent,
-    VideoShowcaseComponent,
-    PillarsSpineComponent,
-    ProviderStripComponent,
-    ComparisonSectionComponent,
-    BuildersSectionComponent,
-    WaitlistFormComponent,
-    AlsoAvailableComponent,
-    CTASectionComponent,
+    CommandCenterSectionComponent,
+    VoiceAndAppsSectionComponent,
+    DecisionLoopSectionComponent,
+    TribunalSectionComponent,
+    MultiVendorSectionComponent,
+    MemorySkillsSectionComponent,
+    AlwaysOnSectionComponent,
+    ProvidersSectionComponent,
+    FinalCtaSectionComponent,
     FooterComponent,
   ],
   template: `
     <div class="min-h-screen bg-ink-950 text-ink-100">
       <ptah-navigation />
 
+      <!--
+        Every section renders eagerly so its copy ships in the prerendered
+        static HTML; scroll reveals apply their from-state only after hydration.
+      -->
       <main>
-        <!-- S1 Promise -->
         <ptah-hero />
-
-        <!-- S2 Problem -->
-        <ptah-problem-section />
-
-        <!-- S3 Demo -->
-        <ptah-video-showcase />
-
-        <!--
-          S4–S7 render eagerly (not @defer) so their SEO/GEO-bearing copy and
-          citable claims ship in the prerendered static HTML. They are lightweight
-          coded DOM (no images), and their entrance animations are SSG-safe
-          (final DOM state fully opaque; the from-state is applied post-hydration).
-        -->
-        <ptah-pillars-spine />
-
-        <ptah-provider-strip />
-
-        <!-- S8 Comparison -->
-        <ptah-comparison-section />
-
-        <!-- S8.5 Ptah Builders -->
-        <ptah-builders-section />
-
-        <!-- Early Adopter apply form — scroll target for #waitlist (this page
-             and /#waitlist from any other page, incl. the pricing CTA) -->
-        <ptah-waitlist-form source="early-adopter" />
-
-        <!-- S9 Also Available (single VS Code / CLI mention) -->
-        <ptah-also-available />
-
-        <!-- S10 Final CTA -->
-        <ptah-cta-section />
+        <!-- The navigation's "Features" link lands on the first section. -->
+        <ptah-command-center-section id="features" />
+        <ptah-voice-and-apps-section />
+        <ptah-decision-loop-section />
+        <ptah-tribunal-section />
+        <ptah-multi-vendor-section />
+        <ptah-memory-skills-section />
+        <ptah-always-on-section />
+        <ptah-providers-section />
+        <ptah-final-cta-section />
       </main>
 
-      <!-- S11 Footer -->
       <ptah-footer />
     </div>
   `,
@@ -88,13 +67,13 @@ import { AlsoAvailableComponent } from './sections/also-available/also-available
 export class LandingPageComponent {
   constructor() {
     inject(SeoService).setPage({
-      title: 'Ptah — It Knows Your Architecture. It Ships the SaaS.',
+      title: 'PtahCode — Your AI dev team. Free and open source.',
       description:
-        'The AI dev team that ships production-shaped SaaS — multi-tenant, billing-integrated, security-reviewed, and architecturally consistent from the first commit. Free and open source.',
+        'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
       url: 'https://ptah.live',
-      ogTitle: 'Ptah — It Knows Your Architecture. It Ships the SaaS.',
+      ogTitle: 'PtahCode — Your AI dev team. Free and open source.',
       ogDescription:
-        'The AI dev team that ships production-shaped SaaS — multi-tenant, billing-integrated, security-reviewed, and architecturally consistent from the first commit. Free and open source.',
+        'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
     });
   }
 }

@@ -1,5 +1,17 @@
 {
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "//parallel": "Nx defaults to 3 concurrent TASKS, and each task starts its own Jest coordinator with its own worker pool, so the two numbers MULTIPLY. Measured 2026-09-20 on a 16-core host: one `nx run-many -t test` held 3 run-executor children and ~50 jest workers at 675-1,014 MB each, saturating the machine while the developer was working in Ptah. Several agent sessions verify at once on this machine, so the local default is 1 task, and `jest.preset.js` caps each task at 2 workers. The verify lock (scripts/verify-lock.mjs) admits up to PTAH_VERIFY_SLOTS runs (default 3), another only while PTAH_VERIFY_MIN_FREE_GB (default 5) is free and PTAH_VERIFY_SETTLE_SEC (default 30) has elapsed; verify.mjs runs lint/typecheck with 2 tasks by default and tests with 1 task. CI keeps its own numbers: the workflows set `NX_PARALLEL` and pass `--parallel`/`--maxWorkers` explicitly, and both beat this default. See TASK_2026_486_3b7e, and TASK_2026_404_edeb for the CI half.",
+  "parallel": 1,
+  "//cacheDirectory": "Deliberately unset. With no `cacheDirectory` and no NX_CACHE_DIRECTORY, Nx 24 keeps ONE cache and task DB per workspace in ~/.nx/<workspace-id>/{cache,databases}, shared by the main checkout and every .claude-worktrees/* worktree (the id comes from the git remote, not the path). Setting `cacheDirectory` turns that sharing off. See node_modules/nx/dist/src/utils/cache-directory.js.",
+  "defaultBase": "origin/main",
+  "//sharedGlobals": "No root package.json / package-lock.json here: with pluginsConfig @nx/js projectsAffectedByDependencyUpdates 'auto', Nx reads the lockfile and marks only the projects that use a changed npm package (the default 'all' marks every project). Listing them made every dependency bump a full-graph run. Targets that read the root package files themselves (generatePackageJson, prune-lockfile, CLI-calling nx:run-commands) take `rootPackageFiles`.",
+  "pluginsConfig": {
+    "@nx/js": {
+      "projectsAffectedByDependencyUpdates": "auto"
+    }
+  },
+  "//jestRuntime": "What every Jest test task reads outside its project: the root preset, the root __mocks__ and the Jest packages. externalDependencies, not rootPackageFiles, so an unrelated dependency bump does not invalidate every test.",
+  "//targetDefaults*": "Executor keys beat target-name keys in Nx 24 (orderedMatchingKeys: executor, then target name, then globs) and the first matching key wins whole. An \"nx:run-commands\" key would therefore replace the test, lint and typecheck defaults above for every run-commands target. As a glob it applies only to run-commands targets with no target-name default: the CLI-calling targets (for example, astro) that read the root package files.",
   "namedInputs": {
     "default": ["{projectRoot}/**/*", "sharedGlobals"],
     "production": [
@@ -14,39 +26,48 @@
     ],
     "sharedGlobals": [
       "{workspaceRoot}/tsconfig.base.json",
-      "{workspaceRoot}/package.json",
-      "{workspaceRoot}/package-lock.json",
       "{workspaceRoot}/nx.json"
+    ],
+    "rootPackageFiles": [
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/package-lock.json"
+    ],
+    "jestRuntime": [
+      "{workspaceRoot}/jest.preset.js",
+      "{workspaceRoot}/__mocks__/**/*",
+      {
+        "externalDependencies": [
+          "jest",
+          "ts-jest",
+          "jest-preset-angular",
+          "jest-environment-jsdom",
+          "jest-environment-node",
+          "@nx/jest"
+        ]
+      }
     ]
   },
   "targetDefaults": {
+    "@nx/js:prune-lockfile": {
+      "inputs": ["production", "^production", "rootPackageFiles"]
+    },
+    "typecheck": {
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": ["typescript"]
+        }
+      ]
+    },
+    "validate-deps": {
+      "inputs": ["default", "^production"]
+    },
     "@angular/build:application": {
       "cache": true,
       "dependsOn": ["^build"],
       "inputs": ["production", "^production"]
-    },
-    "@nx/eslint:lint": {
-      "cache": true,
-      "inputs": [
-        "default",
-        "{workspaceRoot}/.eslintrc.json",
-        "{workspaceRoot}/.eslintignore",
-        "{workspaceRoot}/eslint.config.mjs"
-      ]
-    },
-    "@nx/jest:jest": {
-      "cache": true,
-      "inputs": ["default", "^production", "{workspaceRoot}/jest.preset.js"],
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
-      "options": {
-        "passWithNoTests": true
-      },
-      "configurations": {
-        "ci": {
-          "ci": true,
-          "codeCoverage": true
-        }
-      }
     },
     "@nx/esbuild:esbuild": {
       "cache": true,
@@ -62,7 +83,70 @@
       "cache": true,
       "dependsOn": ["^build"],
       "inputs": ["production", "^production"]
-    }
+    },
+    "lint": [
+      {
+        "filter": {
+          "plugin": "@nx/eslint/plugin"
+        },
+        "inputs": [
+          "default",
+          "^default",
+          "{workspaceRoot}/.eslintrc.json",
+          "{workspaceRoot}/.eslintignore",
+          "{workspaceRoot}/eslint.config.mjs",
+          "{workspaceRoot}/eslint.angular.config.mjs",
+          "{workspaceRoot}/eslint.spec-change-detection.mjs",
+          "{workspaceRoot}/tools/eslint-rules/**/*",
+          {
+            "externalDependencies": ["eslint"]
+          }
+        ]
+      }
+    ],
+    "test": [
+      {
+        "filter": {
+          "plugin": "@nx/jest/plugin"
+        },
+        "configurations": {
+          "ci": {
+            "ci": true,
+            "coverage": true
+          }
+        },
+        "inputs": ["default", "^production", "jestRuntime"],
+        "cache": true,
+        "options": {
+          "passWithNoTests": true
+        }
+      }
+    ],
+    "e2e": [
+      {
+        "filter": {
+          "plugin": "@nx/jest/plugin"
+        },
+        "cache": true,
+        "options": {
+          "passWithNoTests": true
+        },
+        "configurations": {
+          "ci": {
+            "ci": true,
+            "coverage": true
+          }
+        }
+      }
+    ],
+    "*": [
+      {
+        "filter": {
+          "executor": "nx:run-commands"
+        },
+        "inputs": ["default", "^default", "rootPackageFiles"]
+      }
+    ]
   },
   "generators": {
     "@nx/angular:application": {
@@ -85,6 +169,193 @@
       "options": {
         "targetName": "eslint:lint"
       }
+    },
+    {
+      "plugin": "@nx/eslint/plugin",
+      "options": {
+        "targetName": "lint"
+      },
+      "include": [
+        "apps/ptah-electron/**/*",
+        "apps/ptah-electron-e2e/**/*",
+        "apps/ptah-extension-webview/**/*",
+        "apps/ptah-landing-page/**/*",
+        "apps/ptah-landing-page-e2e/**/*",
+        "libs/backend/agent-generation/**/*",
+        "libs/backend/agent-sdk/**/*",
+        "libs/backend/auth-providers/**/*",
+        "libs/backend/bots/**/*",
+        "libs/backend/cli-agent-runtime/**/*",
+        "libs/backend/codex-runtime/**/*",
+        "libs/backend/acp-runtime/**/*",
+        "libs/backend/provider-session-contracts/**/*",
+        "libs/backend/cli-engine/**/*",
+        "libs/backend/cron-scheduler/**/*",
+        "libs/backend/gateway-chat-bridge/**/*",
+        "libs/backend/harness-sync/**/*",
+        "libs/backend/lane-outcomes/**/*",
+        "libs/backend/lane-routing/**/*",
+        "libs/backend/memory-contracts/**/*",
+        "libs/backend/memory-curator/**/*",
+        "libs/backend/messaging-gateway/**/*",
+        "libs/backend/output-styles/**/*",
+        "libs/backend/persistence-sqlite/**/*",
+        "libs/backend/platform-cli/**/*",
+        "libs/backend/platform-core/**/*",
+        "libs/backend/platform-electron/**/*",
+        "libs/backend/plugin-marketplace/**/*",
+        "libs/backend/review-contracts/**/*",
+        "libs/backend/review-core/**/*",
+        "libs/backend/review-github/**/*",
+        "libs/backend/rpc-handlers/**/*",
+        "libs/backend/remote-machines/**/*",
+        "libs/backend/session-organization/**/*",
+        "libs/backend/skill-synthesis/**/*",
+        "libs/backend/task-end-hook/**/*",
+        "libs/backend/task-specs/**/*",
+        "libs/backend/thoth-runtime/**/*",
+        "libs/backend/tool-output-reducers/**/*",
+        "libs/backend/usage-analytics/**/*",
+        "libs/backend/user-layer-composition/**/*",
+        "libs/backend/voice-providers/**/*",
+        "libs/backend/vscode-core/**/*",
+        "libs/backend/vscode-lm-tools/**/*",
+        "libs/backend/workspace-intelligence/**/*",
+        "libs/backend/worker-host/**/*",
+        "libs/backend/worker-runtime/**/*",
+        "libs/backend/windows-job-native/**/*",
+        "libs/frontend/bots-ui/**/*",
+        "libs/frontend/canvas/**/*",
+        "libs/frontend/chat/**/*",
+        "libs/frontend/chat-execution-tree/**/*",
+        "libs/frontend/chat-routing/**/*",
+        "libs/frontend/chat-state/**/*",
+        "libs/frontend/chat-streaming/**/*",
+        "libs/frontend/chat-types/**/*",
+        "libs/frontend/chat-ui/**/*",
+        "libs/frontend/command-center/**/*",
+        "libs/frontend/core/**/*",
+        "libs/frontend/cron-scheduler-ui/**/*",
+        "libs/frontend/dashboard/**/*",
+        "libs/frontend/declarative-dashboard/**/*",
+        "libs/frontend/git-ui/**/*",
+        "libs/frontend/markdown/**/*",
+        "libs/frontend/machines-ui/**/*",
+        "libs/frontend/marketplace/**/*",
+        "libs/frontend/mcp-apps-page/**/*",
+        "libs/frontend/memory-curator-ui/**/*",
+        "libs/frontend/messaging-gateway-ui/**/*",
+        "libs/frontend/notification-center/**/*",
+        "libs/frontend/onboarding/**/*",
+        "libs/frontend/review-runs-ui/**/*",
+        "libs/frontend/setup-wizard/**/*",
+        "libs/frontend/skill-synthesis-ui/**/*",
+        "libs/frontend/tasks-ui/**/*",
+        "libs/frontend/thoth-shell/**/*",
+        "libs/frontend/ui/**/*",
+        "libs/frontend/webview-e2e-harness/**/*",
+        "libs/frontend/workspace-indexing/**/*",
+        "libs/shared/**/*",
+        "libs/web/core/**/*",
+        "libs/web/landing/**/*",
+        "libs/web/legal/**/*",
+        "libs/web/ui/**/*",
+        "libs/worker-protocol/**/*",
+        "tools/mcp-bench/**/*",
+        "tools/review-eval/**/*"
+      ]
+    },
+    {
+      "plugin": "@nx/jest/plugin",
+      "options": {
+        "targetName": "test"
+      },
+      "include": [
+        "apps/ptah-electron/**/*",
+        "apps/ptah-extension-webview/**/*",
+        "apps/ptah-landing-page/**/*",
+        "libs/backend/agent-generation/**/*",
+        "libs/backend/agent-sdk/**/*",
+        "libs/backend/auth-providers/**/*",
+        "libs/backend/bots/**/*",
+        "libs/backend/cli-agent-runtime/**/*",
+        "libs/backend/codex-runtime/**/*",
+        "libs/backend/acp-runtime/**/*",
+        "libs/backend/provider-session-contracts/**/*",
+        "libs/backend/cli-engine/**/*",
+        "libs/backend/cron-scheduler/**/*",
+        "libs/backend/gateway-chat-bridge/**/*",
+        "libs/backend/harness-sync/**/*",
+        "libs/backend/lane-outcomes/**/*",
+        "libs/backend/lane-routing/**/*",
+        "libs/backend/memory-contracts/**/*",
+        "libs/backend/memory-curator/**/*",
+        "libs/backend/messaging-gateway/**/*",
+        "libs/backend/output-styles/**/*",
+        "libs/backend/persistence-sqlite/**/*",
+        "libs/backend/platform-cli/**/*",
+        "libs/backend/platform-core/**/*",
+        "libs/backend/platform-electron/**/*",
+        "libs/backend/plugin-marketplace/**/*",
+        "libs/backend/review-contracts/**/*",
+        "libs/backend/review-core/**/*",
+        "libs/backend/review-github/**/*",
+        "libs/backend/rpc-handlers/**/*",
+        "libs/backend/remote-machines/**/*",
+        "libs/backend/session-organization/**/*",
+        "libs/backend/settings-core/**/*",
+        "libs/backend/skill-synthesis/**/*",
+        "libs/backend/task-end-hook/**/*",
+        "libs/backend/task-specs/**/*",
+        "libs/backend/thoth-runtime/**/*",
+        "libs/backend/tool-output-reducers/**/*",
+        "libs/backend/usage-analytics/**/*",
+        "libs/backend/user-layer-composition/**/*",
+        "libs/backend/voice-providers/**/*",
+        "libs/backend/vscode-core/**/*",
+        "libs/backend/vscode-lm-tools/**/*",
+        "libs/backend/workspace-intelligence/**/*",
+        "libs/backend/worker-host/**/*",
+        "libs/backend/worker-runtime/**/*",
+        "libs/backend/windows-job-native/**/*",
+        "libs/frontend/bots-ui/**/*",
+        "libs/frontend/canvas/**/*",
+        "libs/frontend/chat/**/*",
+        "libs/frontend/chat-execution-tree/**/*",
+        "libs/frontend/chat-routing/**/*",
+        "libs/frontend/chat-state/**/*",
+        "libs/frontend/chat-streaming/**/*",
+        "libs/frontend/chat-ui/**/*",
+        "libs/frontend/command-center/**/*",
+        "libs/frontend/core/**/*",
+        "libs/frontend/cron-scheduler-ui/**/*",
+        "libs/frontend/dashboard/**/*",
+        "libs/frontend/declarative-dashboard/**/*",
+        "libs/frontend/git-ui/**/*",
+        "libs/frontend/markdown/**/*",
+        "libs/frontend/machines-ui/**/*",
+        "libs/frontend/marketplace/**/*",
+        "libs/frontend/mcp-apps-page/**/*",
+        "libs/frontend/memory-curator-ui/**/*",
+        "libs/frontend/messaging-gateway-ui/**/*",
+        "libs/frontend/notification-center/**/*",
+        "libs/frontend/onboarding/**/*",
+        "libs/frontend/review-runs-ui/**/*",
+        "libs/frontend/setup-wizard/**/*",
+        "libs/frontend/skill-synthesis-ui/**/*",
+        "libs/frontend/tasks-ui/**/*",
+        "libs/frontend/thoth-shell/**/*",
+        "libs/frontend/ui/**/*",
+        "libs/frontend/workspace-indexing/**/*",
+        "libs/shared/**/*",
+        "libs/web/core/**/*",
+        "libs/web/landing/**/*",
+        "libs/web/legal/**/*",
+        "libs/web/ui/**/*",
+        "libs/worker-protocol/**/*",
+        "tools/mcp-bench/**/*",
+        "tools/review-eval/**/*"
+      ]
     }
   ],
   "analytics": true

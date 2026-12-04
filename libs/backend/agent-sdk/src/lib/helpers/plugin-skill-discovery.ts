@@ -16,6 +16,13 @@ import { join } from 'path';
  */
 export interface PluginSkillInfo {
   pluginId: string;
+  /**
+   * The skill's directory name under `<plugin>/skills/`. This is the id the
+   * plugin config's `disabledSkillIds` and the plugin loader use; it can
+   * differ from `skillName`.
+   */
+  skillId: string;
+  /** The frontmatter `name`, shown to the model. */
   skillName: string;
   description: string;
 }
@@ -54,11 +61,21 @@ export function discoverPluginSkills(pluginPaths: string[]): PluginSkillInfo[] {
 
       const skillMdPath = join(entryPath, 'SKILL.md');
 
-      const content = readFileSync(skillMdPath, 'utf-8');
+      // A skill directory without a readable SKILL.md is not a skill — for
+      // example a folder the content sync emptied when a skill was removed
+      // upstream. Skip it: one bad entry must not abort every caller (the
+      // workspace analysis failed with ENOENT on exactly this).
+      let content: string;
+      try {
+        content = readFileSync(skillMdPath, 'utf-8');
+      } catch {
+        continue;
+      }
       const { name, description } = parseFrontmatter(content);
       if (name) {
         skills.push({
           pluginId,
+          skillId: entry,
           skillName: name,
           description: description || name,
         });

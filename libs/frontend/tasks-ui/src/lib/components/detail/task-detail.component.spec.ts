@@ -1,4 +1,8 @@
+import { computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { AppStateManager } from '@ptah-extension/core';
+import { MarkdownBlockComponent } from '@ptah-extension/markdown';
 import {
   BATCHES_FILE,
   CARRIER_FILE,
@@ -6,9 +10,25 @@ import {
   LEGACY_BATCHES_FILE,
   buildTaskGraph,
   type TaskGraph,
+  type TaskLinkedSession,
   type TaskSpecDetail,
   type TaskSpecSummary,
 } from '@ptah-extension/shared';
+import { TaskAgentDiscoveryService } from '../../services/task-agent-discovery.service';
+import {
+  buildRootFolderEntries,
+  folderBreadcrumbs,
+  rootEntriesOf,
+  type TaskFolderBreadcrumb,
+  type TaskFolderEntry,
+} from '../../services/task-folder-entries';
+import type {
+  TaskDocumentState,
+  TaskFolderListing,
+} from '../../services/task-folder.store';
+import { TaskSessionLinksService } from '../../services/task-session-links.service';
+import { TasksStore } from '../../services/tasks-store.service';
+import type { TaskAgentTarget } from '../../types/task-agent.types';
 import { TaskDetailComponent } from './task-detail.component';
 
 function makeDetail(overrides: Partial<TaskSpecDetail> = {}): TaskSpecDetail {
@@ -55,9 +75,109 @@ function makeSummary(
   };
 }
 
+/** The slice of `TasksStore` the detail reads: the folder browser facade. */
+type FolderFacade = Pick<
+  TasksStore,
+  | 'folderListing'
+  | 'folderBreadcrumbs'
+  | 'folderEntries'
+  | 'folderDirectory'
+  | 'openFile'
+  | 'documentState'
+  | 'readFolderFile'
+  | 'openFolderDirectory'
+>;
+
+/** A signal-backed stand-in for the store's folder facade. */
+function createFolderFacade() {
+  const listing = signal<TaskFolderListing>({
+    directory: '',
+    status: 'idle',
+    entries: [],
+    message: null,
+  });
+  const breadcrumbs = signal<readonly TaskFolderBreadcrumb[]>([]);
+  const document = signal<TaskDocumentState>({ status: 'idle' });
+  const readFolderFile = jest.fn(async (file: string | null) => {
+    document.set(
+      file === null ? { status: 'idle' } : { status: 'loading', file },
+    );
+  });
+  const openFolderDirectory = jest.fn(async () => undefined);
+  const entries = computed<readonly TaskFolderEntry[]>(() => listing().entries);
+  const facade: FolderFacade = {
+    folderListing: listing,
+    folderBreadcrumbs: breadcrumbs,
+    folderEntries: entries,
+    folderDirectory: computed(() => listing().directory),
+    openFile: computed(() => {
+      const state = document();
+      return state.status === 'idle' ? null : state.file;
+    }),
+    documentState: document,
+    readFolderFile,
+    openFolderDirectory,
+  };
+  return {
+    facade,
+    document,
+    readFolderFile,
+    openFolderDirectory,
+    /** Point the facade at a task's root listing, as TasksStore does. */
+    showRoot(detail: TaskSpecDetail | null): void {
+      breadcrumbs.set(folderBreadcrumbs(detail?.folderName ?? '', ''));
+      listing.set(
+        detail
+          ? {
+              directory: '',
+              status: 'ready',
+              entries: buildRootFolderEntries(rootEntriesOf(detail)),
+              message: null,
+            }
+          : { directory: '', status: 'idle', entries: [], message: null },
+      );
+    },
+  };
+}
+
+type FolderFake = ReturnType<typeof createFolderFacade>;
+
+/** Providers every detail render needs: no host transport is reached. */
+function detailProviders(folder: FolderFake) {
+  return [
+    { provide: TasksStore, useValue: folder.facade },
+    {
+      provide: AppStateManager,
+      useValue: {
+        workspaceInfo: signal({ path: '/work' }),
+        requestOpenSession: jest.fn(),
+      },
+    },
+    {
+      provide: TaskSessionLinksService,
+      useValue: {
+        linksFor: (): readonly TaskLinkedSession[] => [],
+      },
+    },
+    {
+      provide: TaskAgentDiscoveryService,
+      useValue: {
+        availableAgents: signal<readonly TaskAgentTarget[]>([]),
+        load: jest.fn(async () => undefined),
+      },
+    },
+  ];
+}
+
 describe('TaskDetailComponent', () => {
+  let folder: FolderFake;
+
   beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [TaskDetailComponent] });
+    folder = createFolderFacade();
+    TestBed.configureTestingModule({
+      imports: [TaskDetailComponent],
+      providers: detailProviders(folder),
+    });
   });
 
   function render(
@@ -65,6 +185,7 @@ describe('TaskDetailComponent', () => {
     loading = false,
     graph: TaskGraph | null = null,
   ) {
+    folder.showRoot(detail);
     const fixture = TestBed.createComponent(TaskDetailComponent);
     fixture.componentRef.setInput('detail', detail);
     fixture.componentRef.setInput('loading', loading);
@@ -73,119 +194,196 @@ describe('TaskDetailComponent', () => {
     return fixture;
   }
 
+  const byId = (host: HTMLElement, id: string) =>
+    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
   // ---------------------------------------------------------------------------
-  // In-place workflow documents
+  // Spec-folder view: files, reader, overview
   // ---------------------------------------------------------------------------
 
-  describe('workflow documents', () => {
-    function renderWithDoc(
-      inputs: Record<string, unknown>,
-      detail: TaskSpecDetail = makeDetail({
+  describe('spec folder', () => {
+    const planned = () =>
+      makeDetail({
         artifacts: [CARRIER_FILE, CONTEXT_FILE, 'implementation-plan.md'],
-      }),
-    ) {
-      const fixture = TestBed.createComponent(TaskDetailComponent);
-      fixture.componentRef.setInput('detail', detail);
-      for (const [key, value] of Object.entries(inputs)) {
-        fixture.componentRef.setInput(key, value);
-      }
+        entries: [
+          { name: CARRIER_FILE, kind: 'file' },
+          { name: CONTEXT_FILE, kind: 'file' },
+          { name: 'implementation-plan.md', kind: 'file' },
+          { name: 'prototype', kind: 'directory' },
+        ],
+      });
+
+    it('composes files, the carrier overview, metadata, activity and the run placeholder', () => {
+      const host = render(planned()).nativeElement as HTMLElement;
+      expect(host.querySelector('ptah-task-folder-files')).not.toBeNull();
+      expect(host.querySelector('ptah-task-folder-overview')).not.toBeNull();
+      expect(host.querySelector('ptah-task-document-reader')).toBeNull();
+      expect(byId(host, 'task-detail-metadata')).not.toBeNull();
+      expect(host.querySelector('ptah-task-activity')).not.toBeNull();
+      expect(byId(host, 'task-run-placeholder')?.textContent).toContain(
+        'Planned for Phase 2 · TASK_2026_358',
+      );
+      expect(byId(host, 'task-detail-breadcrumb')?.textContent).toContain(
+        '.ptah / specs / TASK_2026_200',
+      );
+    });
+
+    it('reads a file through the store, then shows the reader for it', () => {
+      const fixture = render(planned());
+      const host = fixture.nativeElement as HTMLElement;
+      byId(host, 'task-folder-row-implementation-plan.md')?.click();
+      expect(folder.readFolderFile).toHaveBeenCalledWith(
+        'implementation-plan.md',
+      );
+
+      folder.document.set({
+        status: 'ready',
+        file: 'implementation-plan.md',
+        content: '# Plan',
+      });
       fixture.detectChanges();
-      return { fixture, host: fixture.nativeElement as HTMLElement };
-    }
-
-    /**
-     * Reading a document and opening it in the editor are different intents —
-     * "show me the plan" versus "I am about to change it" — so they are two
-     * controls. Collapsing them is what meant the panel could only ever do the
-     * second.
-     */
-    it('asks to READ on the row, and to EDIT on the separate control', () => {
-      const { fixture, host } = renderWithDoc({});
-      const read: Array<string | null> = [];
-      const opened: string[] = [];
-      fixture.componentInstance.readDocument.subscribe((file) =>
-        read.push(file),
+      expect(host.querySelector('ptah-task-folder-overview')).toBeNull();
+      expect(byId(host, 'task-doc-file')?.textContent).toContain(
+        'implementation-plan.md',
       );
-      fixture.componentInstance.openArtifact.subscribe((file) =>
-        opened.push(file),
+      const blocks = fixture.debugElement.queryAll(
+        By.directive(MarkdownBlockComponent),
       );
-
-      host
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="task-doc-read-implementation-plan.md"]',
-        )
-        ?.click();
-      expect(read).toEqual(['implementation-plan.md']);
-      expect(opened).toEqual([]);
-
-      host
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="task-doc-open-implementation-plan.md"]',
-        )
-        ?.click();
-      expect(opened).toEqual(['implementation-plan.md']);
-      expect(read).toEqual(['implementation-plan.md']);
-    });
-
-    it('closes the open document when its own row is clicked again', () => {
-      const { fixture, host } = renderWithDoc({
-        openDocument: 'implementation-plan.md',
-      });
-      const read: Array<string | null> = [];
-      fixture.componentInstance.readDocument.subscribe((file) =>
-        read.push(file),
-      );
-
-      host
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="task-doc-read-implementation-plan.md"]',
-        )
-        ?.click();
-      expect(read).toEqual([null]);
-    });
-
-    it('renders the document through the markdown chokepoint', () => {
-      const { host } = renderWithDoc({
-        openDocument: 'implementation-plan.md',
-        documentContent: '# Plan\n\nStep one.',
-      });
-      const panel = host.querySelector('[data-testid="task-doc-panel"]');
-      expect(panel).not.toBeNull();
-      expect(panel?.querySelector('ptah-markdown-block')).not.toBeNull();
+      expect(blocks).toHaveLength(1);
+      const block: MarkdownBlockComponent = blocks[0].componentInstance;
+      expect(block.content()).toBe('# Plan');
+      expect(block.variant()).toBe('auto');
       expect(host.innerHTML).not.toContain('# Plan');
     });
 
-    /**
-     * Absent is not broken. Most tasks carry a handful of the fifteen
-     * recognised documents, and "failed to load" about the ordinary case sends
-     * the user hunting a fault that is not there.
-     */
-    it('says the document is absent rather than reporting a failure', () => {
-      const { host } = renderWithDoc({
-        openDocument: 'implementation-plan.md',
-        documentContent: null,
-      });
-      const absent = host.querySelector('[data-testid="task-doc-absent"]');
-      expect(absent?.textContent).toContain('does not contain');
-      expect(absent?.textContent).toContain('implementation-plan.md');
-    });
-
-    it('shows a spinner instead of an absence claim while the read is in flight', () => {
-      const { host } = renderWithDoc({
-        openDocument: 'implementation-plan.md',
-        documentContent: null,
-        documentLoading: true,
-      });
-      expect(host.querySelector('[data-testid="task-doc-absent"]')).toBeNull();
+    it('shows the last selected file after rapid switching', () => {
+      const fixture = render(planned());
+      const host = fixture.nativeElement as HTMLElement;
+      byId(host, 'task-folder-row-context.md')?.click();
+      byId(host, 'task-folder-row-implementation-plan.md')?.click();
+      fixture.detectChanges();
+      // The store keeps only the latest request; the panel shows its state.
+      expect(byId(host, 'task-doc-file')?.textContent).toContain(
+        'implementation-plan.md',
+      );
       expect(
-        host.querySelector('[data-testid="task-doc-panel"] .loading'),
-      ).not.toBeNull();
+        byId(host, 'task-folder-row-implementation-plan.md')?.getAttribute(
+          'aria-current',
+        ),
+      ).toBe('true');
+      expect(
+        byId(host, 'task-folder-row-context.md')?.getAttribute('aria-current'),
+      ).toBeNull();
     });
 
-    it('renders no document panel when nothing is open', () => {
-      const { host } = renderWithDoc({});
-      expect(host.querySelector('[data-testid="task-doc-panel"]')).toBeNull();
+    it('routes Open in editor to the openArtifact output', () => {
+      const fixture = render(planned());
+      const host = fixture.nativeElement as HTMLElement;
+      const opened: string[] = [];
+      fixture.componentInstance.openArtifact.subscribe((file) =>
+        opened.push(file),
+      );
+      byId(host, 'task-overview-open-editor')?.click();
+
+      folder.document.set({
+        status: 'ready',
+        file: CONTEXT_FILE,
+        content: 'x',
+      });
+      fixture.detectChanges();
+      byId(host, 'task-doc-open-editor')?.click();
+      expect(opened).toEqual([CARRIER_FILE, CONTEXT_FILE]);
     });
+
+    it('offers no editor action for a file the folder does not hold', () => {
+      const fixture = render(planned());
+      folder.document.set({ status: 'missing', file: 'test-report.md' });
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(byId(host, 'task-doc-missing')).not.toBeNull();
+      expect(byId(host, 'task-doc-open-editor')).toBeNull();
+    });
+
+    it('closes the reader back to the carrier overview', () => {
+      const fixture = render(planned());
+      folder.document.set({
+        status: 'ready',
+        file: CONTEXT_FILE,
+        content: 'x',
+      });
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      byId(host, 'task-doc-close')?.click();
+      fixture.detectChanges();
+      expect(folder.readFolderFile).toHaveBeenLastCalledWith(null);
+      expect(host.querySelector('ptah-task-folder-overview')).not.toBeNull();
+    });
+
+    it('browses a directory through the store instead of reading it', () => {
+      const host = render(planned()).nativeElement as HTMLElement;
+      byId(host, 'task-folder-row-prototype')?.click();
+      expect(folder.openFolderDirectory).toHaveBeenCalledWith('prototype');
+      expect(folder.readFolderFile).not.toHaveBeenCalled();
+    });
+
+    it('keeps the public host contract tasks-view binds', () => {
+      const fixture = render(planned());
+      const ref = fixture.componentRef;
+      expect(() => {
+        ref.setInput('folderHint', 'TASK_2026_200');
+        ref.setInput('starting', false);
+        ref.setInput('knownLabels', []);
+        ref.setInput('knownTaskIds', []);
+        ref.setInput('busy', false);
+        ref.setInput('openDocument', null);
+        ref.setInput('documentContent', null);
+        ref.setInput('documentLoading', false);
+        fixture.detectChanges();
+      }).not.toThrow();
+      const instance = fixture.componentInstance;
+      for (const emitter of [
+        instance.closed,
+        instance.startTask,
+        instance.statusChange,
+        instance.readDocument,
+        instance.openArtifact,
+        instance.openTask,
+        instance.applyMetadata,
+      ]) {
+        expect(typeof emitter.subscribe).toBe('function');
+      }
+    });
+  });
+
+  it('is a full page whose header Back, Start and Change status reach the host', () => {
+    const fixture = render(makeDetail({ status: 'backlog' }));
+    const host = fixture.nativeElement as HTMLElement;
+    const instance = fixture.componentInstance;
+    const events: unknown[] = [];
+    instance.closed.subscribe(() => events.push('closed'));
+    instance.startTask.subscribe((request) => events.push(request));
+    instance.statusChange.subscribe((change) => events.push(change));
+
+    expect(
+      host.querySelector('[data-testid="task-detail-page"]'),
+    ).not.toBeNull();
+    expect(host.querySelector('aside')).toBeNull();
+    expect(byId(host, 'task-detail-path')?.textContent).toContain(
+      '.ptah/specs/TASK_2026_200/',
+    );
+    byId(host, 'task-detail-back')?.click();
+    byId(host, 'task-detail-start')?.click();
+    (
+      host.querySelector(
+        '[data-testid="task-detail-status-menu"] [data-status="done"]',
+      ) as HTMLElement
+    ).click();
+
+    expect(events).toEqual([
+      'closed',
+      { taskId: 'TASK_2026_200', isolate: false },
+      { taskId: 'TASK_2026_200', status: 'done' },
+    ]);
   });
 
   it('renders frontmatter facts and depends_on', () => {
@@ -222,15 +420,15 @@ describe('TaskDetailComponent', () => {
   // name. That fallback is permanent — folders on disk are gitignored, so no
   // migration can be trusted to have run.
   it.each([BATCHES_FILE, LEGACY_BATCHES_FILE])(
-    'marks the batch-breakdown stage present for %s',
+    'lists the batch-breakdown stage as present for %s',
     (file) => {
       const fixture = render(makeDetail({ artifacts: [CARRIER_FILE, file] }));
-      const host = fixture.nativeElement as HTMLElement;
-      const row = Array.from(host.querySelectorAll('button')).find((el) =>
-        el.textContent?.includes(file),
+      const row = byId(
+        fixture.nativeElement as HTMLElement,
+        `task-folder-row-${file}`,
       );
-      expect(row).toBeDefined();
-      expect(row?.textContent).not.toContain('not generated');
+      expect(row?.getAttribute('data-presence')).toBe('present');
+      expect(row?.textContent).not.toContain('Missing');
     },
   );
 
@@ -610,5 +808,39 @@ describe('TaskDetailComponent', () => {
         '[data-testid="task-relations-group-related:authored"]',
       ),
     ).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Non-agent markdown stays plain (TASK_2026_413 R2)
+//
+// The task-detail panel renders a spec DOCUMENT, not agent output, and it has
+// no session tab — so a relative link inside it has no workspace to resolve
+// against, and hijacking it into the file viewer would open the wrong file or
+// nothing. The `data-ptah-file-links` opt-in is therefore deliberately ABSENT
+// here, and the document-level listener must ignore a link rendered in it.
+// ---------------------------------------------------------------------------
+describe('TaskDetailComponent — file-link opt-in', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [TaskDetailComponent],
+      providers: detailProviders(createFolderFacade()),
+    });
+  });
+
+  it('renders no file-link opt-in marker anywhere in the panel', () => {
+    const fixture = TestBed.createComponent(TaskDetailComponent);
+    fixture.componentRef.setInput(
+      'detail',
+      makeDetail({ body: 'See [the plan](implementation-plan.md:3).' }),
+    );
+    fixture.componentRef.setInput('loading', false);
+    fixture.componentRef.setInput('graph', null);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.hasAttribute('data-ptah-file-links')).toBe(false);
+    expect(host.querySelector('[data-ptah-file-links]')).toBeNull();
+    expect(host.closest('[data-ptah-file-links]')).toBeNull();
   });
 });

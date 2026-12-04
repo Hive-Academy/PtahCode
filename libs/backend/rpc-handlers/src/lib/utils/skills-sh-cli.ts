@@ -33,6 +33,7 @@
  */
 
 import crossSpawn from 'cross-spawn';
+import { killProcessTree } from '@ptah-extension/platform-core';
 
 import { isSafePathToken, parseSourceSlug } from '@ptah-extension/shared';
 
@@ -45,8 +46,15 @@ export interface SkillsCliResult {
   exitCode: number;
 }
 
-/** Default timeout for a `skills add` run — the CLI fetches from GitHub. */
-export const SKILLS_INSTALL_TIMEOUT_MS = 30000;
+/**
+ * Timeout for a `skills add` run.
+ *
+ * The CLI clones the WHOLE source repository from GitHub, not just the one
+ * skill, so the cost scales with the repo rather than the skill. Measured on a
+ * slow link: a shallow clone of an 80 MB repo took 17–35 s and a full install
+ * 11–46 s, so the previous 30 s limit killed installs that were progressing.
+ */
+export const SKILLS_INSTALL_TIMEOUT_MS = 120_000;
 
 /**
  * Relative path the CLI writes project-scope skills to, as path segments.
@@ -97,6 +105,8 @@ export function runSkillsCli(
 
     const child = crossSpawn('npx', ['skills', ...args], {
       cwd: cwd || undefined,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
       env: {
         ...process.env,
         FORCE_COLOR: '0',
@@ -134,7 +144,12 @@ export function runSkillsCli(
     });
 
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      const whenSpawned = Promise.resolve(child.pid ?? null);
+      void whenSpawned.then((pid) => {
+        if (pid && !child.killed) {
+          void killProcessTree(pid);
+        }
+      });
       settle({
         stdout,
         stderr: `CLI timed out after ${timeout}ms`,

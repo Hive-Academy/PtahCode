@@ -2,14 +2,33 @@
  * Git RPC Type Definitions: Git info and worktree types.
  */
 
+/**
+ * How an unmerged (`U`) entry conflicts. A closed set derived from the
+ * porcelain v2 `u` record:
+ * - `delete-modify` — one side deleted the path, the other changed it (`DU`/`UD`);
+ * - `add-add` — both sides added the path (`AA`);
+ * - `symlink` — a stage has mode `120000`;
+ * - `submodule` — the path is a submodule;
+ * - `content` — every other unmerged entry.
+ */
+export type GitConflictKind =
+  'content' | 'delete-modify' | 'add-add' | 'symlink' | 'submodule';
+
 /** Single file's git status */
 export interface GitFileStatus {
   /** Relative path from workspace root */
   path: string;
-  /** Git status code: M=modified, A=added, D=deleted, R=renamed, ??=untracked */
-  status: 'M' | 'A' | 'D' | 'R' | 'C' | '??' | '!';
+  /**
+   * Git status code: M=modified, A=added, D=deleted, R=renamed, C=copied,
+   * U=unmerged (conflicted), T=type changed, ??=untracked, !=ignored.
+   */
+  status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | 'T' | '??' | '!';
   /** Whether the change is staged (index) vs unstaged (worktree) */
   staged: boolean;
+  /** Present only when `status` is `'U'`: how the entry conflicts. */
+  conflict?: { kind: GitConflictKind };
+  /** True when the entry is a submodule. */
+  submodule?: boolean;
   /** Whether this entry is a directory (untracked directories from git status) */
   isDirectory?: boolean;
   /**
@@ -18,6 +37,60 @@ export interface GitFileStatus {
    * against this path at HEAD, not against `path`.
    */
   origPath?: string;
+  /** Text line additions, or null when Git cannot calculate them. */
+  additions?: number | null;
+  /** Text line deletions, or null when Git cannot calculate them. */
+  deletions?: number | null;
+  /** True when Git reports binary numstat markers for this change. */
+  binary?: boolean;
+}
+
+/** Parameters for a read-only merge-base-to-head branch review. */
+export interface GitReviewChangesParams extends GitWorkspaceScopedParams {
+  base: string;
+  head: string;
+}
+
+export interface GitResolvedReviewRef {
+  name: string;
+  sha: string;
+}
+
+export interface GitReviewFile {
+  path: string;
+  originalPath?: string;
+  status: 'M' | 'A' | 'D' | 'R' | 'C';
+  additions: number | null;
+  deletions: number | null;
+  binary: boolean;
+}
+
+export interface GitReviewChangesResult {
+  success: boolean;
+  base?: GitResolvedReviewRef;
+  head?: GitResolvedReviewRef;
+  mergeBaseSha?: string;
+  files: GitReviewFile[];
+  totals: { additions: number; deletions: number; binaryFiles: number };
+  error?: string;
+}
+
+export interface GitReviewFileParams extends GitWorkspaceScopedParams {
+  baseSha: string;
+  headSha: string;
+  path: string;
+  originalPath?: string;
+}
+
+export interface GitReviewFileResult {
+  success: boolean;
+  path: string;
+  originalPath: string;
+  baseSha: string;
+  headSha: string;
+  original: GitBlobRead;
+  modified: GitBlobRead;
+  error?: string;
 }
 
 /** Branch ahead/behind information */
@@ -46,6 +119,23 @@ export interface GitWorkspaceScopedParams {
 /** Parameters for git:info RPC method */
 export type GitInfoParams = GitWorkspaceScopedParams;
 
+/**
+ * Why `git:info` could not read the status. Every reason means an empty
+ * `files` list is NOT a clean tree:
+ * - `output-too-large` — status output passed the backend's cap; the run was killed.
+ * - `timeout` — git did not answer within the backend's timeout.
+ * - `error` — git failed for another reason (details stay in the backend log).
+ * - `locked` — another git process held the repository's `index.lock`.
+ * - `root-unavailable` — the named root is no longer a workspace folder or a
+ *   live worktree of one (`GIT_ROOT_UNAVAILABLE`); set by the webview only.
+ */
+export type GitStatusUnavailableReason =
+  | 'output-too-large'
+  | 'timeout'
+  | 'error'
+  | 'locked'
+  | 'root-unavailable';
+
 /** Response from git:info RPC method */
 export interface GitInfoResult {
   /** Branch and tracking info */
@@ -54,10 +144,88 @@ export interface GitInfoResult {
   files: GitFileStatus[];
   /** Whether the workspace is inside a git repository */
   isGitRepo: boolean;
+  /**
+   * Set when the status could not be read, so an empty `files` list does NOT
+   * mean a clean tree. `output-too-large`: git's status output passed the
+   * backend's cap and the run was killed (TASK_2026_437). See
+   * {@link GitStatusUnavailableReason} for the other reasons.
+   */
+  statusUnavailable?: GitStatusUnavailableReason;
+  /**
+   * The merge, rebase or cherry-pick in progress, with the paths that still
+   * conflict. Omitted when no operation is in progress or when it could not
+   * be read; the rest of the status is valid either way.
+   */
+  operation?: GitRepoOperation;
 }
 
+/** Which multi-step git operation is in progress in a worktree. */
+export type GitRepoOperationKind = 'merge' | 'rebase' | 'cherry-pick';
+
+/** An in-progress repository operation and its unresolved paths. */
+export interface GitRepoOperation {
+  kind: GitRepoOperationKind;
+  /** Workspace-relative paths of the unmerged (`U`) entries. */
+  conflictedPaths: string[];
+}
+
+/**
+ * Parameters for git:operationAbort. Names only the workspace folder: the
+ * backend re-detects which operation is in progress and never takes a kind
+ * from the client.
+ */
+export type GitOperationAbortParams = GitWorkspaceScopedParams;
+
+/** Parameters for git:operationContinue; same rule as {@link GitOperationAbortParams}. */
+export type GitOperationContinueParams = GitWorkspaceScopedParams;
+
+/** The operation ran to its end (continue) or was rolled back (abort). */
+export interface GitOperationCompleted {
+  status: 'completed';
+  /** The operation the backend detected and acted on. */
+  kind: GitRepoOperationKind;
+}
+
+/** No merge, rebase or cherry-pick is in progress; nothing was run. */
+export interface GitOperationNone {
+  status: 'no-operation';
+}
+
+/**
+ * The action did not complete. `kind` is absent when the repository state
+ * could not be read. `error` is a short sanitized line, never raw stderr.
+ */
+export interface GitOperationFailed {
+  status: 'failed';
+  kind?: GitRepoOperationKind;
+  code: GitMutationFailureCode;
+  error: string;
+}
+
+/** Result from git:operationAbort RPC method. */
+export type GitOperationAbortResult =
+  GitOperationCompleted | GitOperationNone | GitOperationFailed;
+
+/**
+ * Result from git:operationContinue RPC method.
+ * - `conflicts-remain` — refused without running git: these paths are still
+ *   unmerged.
+ * - `stopped` — git continued and stopped again (a later rebase or
+ *   cherry-pick step conflicted, or the user's todo list has a stop); the
+ *   operation is still in progress with `conflictedPaths`.
+ */
+export type GitOperationContinueResult =
+  | GitOperationCompleted
+  | GitOperationNone
+  | GitOperationFailed
+  | {
+      status: 'conflicts-remain' | 'stopped';
+      kind: GitRepoOperationKind;
+      conflictedPaths: string[];
+    };
+
 /** Parameters for git:worktrees RPC method */
-export type GitWorktreesParams = Record<string, never>;
+export type GitWorktreesParams = GitWorkspaceScopedParams;
 
 /** Single worktree entry */
 export interface GitWorktreeInfo {
@@ -71,6 +239,17 @@ export interface GitWorktreeInfo {
   isMain: boolean;
   /** Whether the worktree is bare */
   isBare: boolean;
+  /** Set when `git worktree lock` protects this worktree from prune and remove. */
+  locked?: boolean;
+  /** The reason given to `git worktree lock --reason`, when there is one. */
+  lockReason?: string;
+  /**
+   * Set when git reports the worktree's directory is gone (for example
+   * deleted with `rm -rf`), so `git worktree prune` would drop its entry.
+   */
+  prunable?: boolean;
+  /** Git's explanation of why the worktree is prunable. */
+  prunableReason?: string;
 }
 
 /** Response from git:worktrees RPC method */
@@ -79,10 +258,10 @@ export interface GitWorktreesResult {
 }
 
 /** Parameters for git:addWorktree RPC method */
-export interface GitAddWorktreeParams {
+export interface GitAddWorktreeParams extends GitWorkspaceScopedParams {
   /** Branch name to checkout in the new worktree */
   branch: string;
-  /** Optional custom path for the worktree directory (defaults to ../<branch>) */
+  /** Optional custom path for the worktree directory. */
   path?: string;
   /** Whether to create a new branch (vs checkout existing) */
   createBranch?: boolean;
@@ -108,7 +287,7 @@ export interface GitAddWorktreeResult {
 }
 
 /** Parameters for git:removeWorktree RPC method */
-export interface GitRemoveWorktreeParams {
+export interface GitRemoveWorktreeParams extends GitWorkspaceScopedParams {
   /** Absolute path to the worktree to remove */
   path: string;
   /** Whether to force removal (--force flag) */
@@ -151,6 +330,14 @@ export interface GitWorktreeChangedNotification {
    */
   operationId?: string;
   /**
+   * The real SDK session id whose agent created or removed the worktree.
+   * Present for SDK-hook-driven notifications whose session id is known, and
+   * for an agent's MCP `ptah_git_worktree_add` call whose caller resolves to
+   * an SDK session id (TASK_2026_580 lane rule L15); absent for user-initiated
+   * RPC worktree operations.
+   */
+  sessionId?: string;
+  /**
    * Whether the underlying git subprocess succeeded. Absent for SDK-hook
    * notifications (those are informational and always represent success).
    */
@@ -158,6 +345,19 @@ export interface GitWorktreeChangedNotification {
   /** Error message when success === false. */
   error?: string;
 }
+
+/**
+ * Why a git mutation failed, as a closed machine-readable set. Optional on
+ * every mutation result: older backends omit it and older clients ignore it.
+ * - `LOCKED` — another git process held `index.lock`; `error` is then exactly
+ *   `GIT_LOCKED_MESSAGE`, never raw stderr.
+ * - `HOOK_FAILED` — a git hook rejected the operation.
+ * - `TIMEOUT` — git did not finish within the backend's timeout.
+ * - `CANCELLED` — the caller cancelled the operation.
+ * - `GIT_ERROR` — any other git failure.
+ */
+export type GitMutationFailureCode =
+  'LOCKED' | 'HOOK_FAILED' | 'TIMEOUT' | 'CANCELLED' | 'GIT_ERROR';
 
 /** Parameters for git:stage RPC method */
 export interface GitStageParams extends GitWorkspaceScopedParams {
@@ -169,6 +369,8 @@ export interface GitStageParams extends GitWorkspaceScopedParams {
 export interface GitStageResult {
   success: boolean;
   error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
 }
 
 /** Parameters for git:unstage RPC method */
@@ -181,32 +383,121 @@ export interface GitUnstageParams extends GitWorkspaceScopedParams {
 export interface GitUnstageResult {
   success: boolean;
   error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
 }
 
 /** Parameters for git:discard RPC method */
 export interface GitDiscardParams extends GitWorkspaceScopedParams {
   /** File paths to discard changes for (relative to workspace root) */
   paths: string[];
+  /**
+   * Discard only working-tree changes, never the index (discard all): tracked
+   * edits are restored from the index, untracked files are removed, staged
+   * renames are never expanded and conflicted paths are skipped. Absent, a
+   * staged rename named by its new path is undone in the index too.
+   */
+  worktreeOnly?: boolean;
 }
 
 /** Result from git:discard RPC method */
 export interface GitDiscardResult {
   success: boolean;
   error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
 }
 
 /** Parameters for git:commit RPC method */
 export interface GitCommitParams extends GitWorkspaceScopedParams {
   /** Commit message */
   message: string;
+  /**
+   * Caller-chosen id for this commit while it runs. When present, the hook
+   * output streams as `git:operationOutput` pushes carrying this id, and
+   * `git:cancelOperation` with the same id stops the commit. Unique among
+   * running operations; a commit whose id is already running is refused.
+   */
+  operationId?: string;
 }
+
+/** Which git output stream a `git:operationOutput` chunk came from. */
+export type GitOperationOutputStream = 'stdout' | 'stderr';
+
+/**
+ * Push payload for `git:operationOutput` (backend → frontend): live output of
+ * a running git operation, such as the hooks of a `git:commit` sent with an
+ * `operationId`. Chunks arrive in order and are batched by the backend; they
+ * are not line-aligned. A push notification, not an RPC method.
+ */
+export interface GitOperationOutputPayload {
+  /** The `operationId` of the request that started the operation. */
+  operationId: string;
+  stream: GitOperationOutputStream;
+  chunk: string;
+}
+
+/** Parameters for git:cancelOperation RPC method */
+export interface GitCancelOperationParams {
+  /** The `operationId` the running operation was started with. */
+  operationId: string;
+}
+
+/** Result from git:cancelOperation RPC method */
+export interface GitCancelOperationResult {
+  /**
+   * True when a running operation with that id was told to stop. Its own
+   * result then reports `CANCELLED` — unless it had already finished.
+   * False when no operation with that id is running.
+   */
+  cancelled: boolean;
+}
+
+/** Parameters for git:generateCommitMessage RPC method */
+export type GitGenerateCommitMessageParams = GitWorkspaceScopedParams;
+
+/**
+ * Why no commit message was generated. The message field stays editable in
+ * every case; none of these blocks committing.
+ * - `no-staged-changes` — nothing is staged.
+ * - `no-provider` — no AI provider is configured.
+ * - `rate-limited` — the provider refused for quota.
+ * - `unreachable` — the provider or the staged diff could not be read.
+ * - `empty` — the provider answered without a usable message.
+ * - `timeout` — the provider did not answer in time.
+ */
+export type GitCommitMessageUnavailableReason =
+  | 'no-staged-changes'
+  | 'no-provider'
+  | 'rate-limited'
+  | 'unreachable'
+  | 'empty'
+  | 'timeout';
+
+/** Result from git:generateCommitMessage RPC method; never an empty message. */
+export type GitGenerateCommitMessageResult =
+  | { status: 'generated'; message: string }
+  | { status: 'unavailable'; reason: GitCommitMessageUnavailableReason };
 
 /** Result from git:commit RPC method */
 export interface GitCommitResult {
   success: boolean;
   /** Abbreviated commit hash on success */
   commitHash?: string;
+  /** Subject line of the created commit on success */
+  subject?: string;
   error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+  /**
+   * Hook output, verbatim, when a hook produced any (typically on
+   * `HOOK_FAILED`). Shown to the user as-is: it is output they asked to see.
+   * stdout and stderr interleaved in arrival order; only the last 256 KiB is
+   * kept, after a truncation line, when the hooks printed more.
+   */
+  hookOutput?: string;
+  /** git's exit code when the commit ran and failed. */
+  exitCode?: number;
 }
 
 /** Parameters for git:showFile RPC method */
@@ -254,10 +545,17 @@ export type GitReadErrorCode =
  * exist at that side (untracked file, staged addition, deletion). It is
  * distinct from `error`, which means the read could not be performed. Callers
  * MUST NOT render `error` as empty content.
+ *
+ * `too-large` means the side is bigger than the backend's per-side limit and
+ * was not shipped. `lfs-pointer` means the side is a Git LFS pointer file
+ * (`oid` and `size` describe the real object). Neither carries content, so no
+ * patch is computed and hunk operations are refused for both.
  */
 export type GitBlobRead =
   | { outcome: 'content'; content: string }
   | { outcome: 'binary'; byteLength: number }
+  | { outcome: 'too-large'; byteLength: number }
+  | { outcome: 'lfs-pointer'; oid: string; size: number }
   | { outcome: 'absent' }
   | { outcome: 'error'; code: GitReadErrorCode; message: string };
 
@@ -398,12 +696,90 @@ export interface GitApplyHunksResult {
   snapshotToken?: string;
 }
 
-/** Parameters for git:push RPC method */
+/**
+ * Parameters for git:push RPC method. Pushes the current branch; when the
+ * branch has no upstream the backend runs `git push -u <remote> HEAD`
+ * (remote: `origin` when it exists, else the repository's only remote).
+ */
 export type GitPushParams = GitWorkspaceScopedParams;
 
 /** Result from git:push RPC method */
 export interface GitPushResult {
   success: boolean;
+  error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+}
+
+/** Parameters for git:pull RPC method (`git pull --ff-only`). */
+export type GitPullParams = GitWorkspaceScopedParams;
+
+/** Result from git:pull RPC method */
+export interface GitPullResult {
+  success: boolean;
+  error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+}
+
+/** Parameters for git:fetch RPC method (`git fetch --prune`). */
+export type GitFetchParams = GitWorkspaceScopedParams;
+
+/** Result from git:fetch RPC method */
+export interface GitFetchResult {
+  success: boolean;
+  error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+}
+
+/** Names one stash entry: `stash@{index}`. `index` is a non-negative integer. */
+export interface GitStashRefParams extends GitWorkspaceScopedParams {
+  index: number;
+  /** Full commit SHA expected at stash@{index}; mutation or preview is refused on mismatch */
+  expectedHash?: string;
+}
+
+/** Parameters for git:stashApply RPC method (`git stash apply stash@{N}`). */
+export type GitStashApplyParams = GitStashRefParams;
+/** Parameters for git:stashPop RPC method (`git stash pop stash@{N}`). */
+export type GitStashPopParams = GitStashRefParams;
+/** Parameters for git:stashDrop RPC method (`git stash drop stash@{N}`). */
+export type GitStashDropParams = GitStashRefParams;
+
+/** Result from git:stashApply / git:stashPop / git:stashDrop */
+export interface GitStashMutationResult {
+  success: boolean;
+  error?: string;
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+}
+
+/**
+ * Parameters for git:stashShow RPC method.
+ *
+ * Diff preview of one file in the stash: the file list comes from here; the
+ * two sides come from the existing read-only review pair —
+ * `git:reviewChanges({ base: 'stash@{N}^1', head: 'stash@{N}' })` issues the
+ * review, then `git:reviewFile({ baseSha, headSha, path, originalPath })`
+ * reads both blobs. No `GitDiffComparison` variant exists for stashes: that
+ * union names mutable Source Control rows with hunk operations, and a stash
+ * diff has none.
+ */
+export type GitStashShowParams = GitStashRefParams;
+
+/** One file changed by a stash entry, relative to the stash's base commit. */
+export interface GitStashFileEntry {
+  path: string;
+  status: 'A' | 'M' | 'D' | 'R';
+  /** Pre-rename path, present only when `status === 'R'`. */
+  oldPath?: string;
+}
+
+/** Result from git:stashShow RPC method */
+export interface GitStashShowResult {
+  success: boolean;
+  files: GitStashFileEntry[];
   error?: string;
 }
 
@@ -451,22 +827,46 @@ export interface GitCheckoutParams extends GitWorkspaceScopedParams {
   branch: string;
   /** Whether to create a new branch (-b flag) */
   createNew?: boolean;
-  /** Force checkout even with a dirty working tree (--force flag) */
+  /** Discard local changes that would block the switch (`--discard-changes`) */
   force?: boolean;
+  /**
+   * Stash local changes (untracked files included) before switching. On
+   * success the result carries `stashRef`; if the switch fails the stash is
+   * popped back.
+   */
+  stash?: boolean;
+  /**
+   * `branch` names a remote-tracking ref (`origin/x`): switch to local `x`
+   * when it exists, otherwise create it tracking the remote. Never detaches.
+   * A `branch` that is not a remote-tracking ref fails the checkout.
+   */
+  track?: boolean;
 }
 
 /** Result from git:checkout RPC method */
 export interface GitCheckoutResult {
   success: boolean;
   error?: string;
-  /** True when working tree had uncommitted changes and force=false caused the checkout to abort */
+  /** Machine-readable failure reason; present only when `success` is false. */
+  code?: GitMutationFailureCode;
+  /** True when git refused the switch because local changes would be overwritten */
   dirty?: boolean;
+  /** With `dirty`: the paths git listed as would-be-overwritten */
+  conflictingPaths?: string[];
+  /**
+   * Commit SHA of the stash entry holding the changes set aside by
+   * `stash: true`. Present on success, and on failure when popping the stash
+   * back also failed (the entry is kept so nothing is lost).
+   */
+  stashRef?: string;
 }
 
 /** Single git stash entry */
 export interface StashEntry {
   /** Zero-based stash index (the N in stash@{N}) */
   index: number;
+  /** Full commit SHA of stash@{N} */
+  hash: string;
   /** Stash message */
   message: string;
   /** Branch name the stash was created on */
@@ -547,4 +947,156 @@ export interface GitLastCommitResult {
   authorEmail: string;
   /** Commit Unix timestamp in milliseconds */
   time: number;
+}
+
+/** Reason GitHub PR status is unavailable */
+export type GitPrUnavailableReason =
+  | 'gh-missing'
+  | 'not-authenticated'
+  | 'no-pr'
+  | 'not-github'
+  | 'timeout'
+  | 'failed';
+
+/** Summary of CI / status check rollup counts for a GitHub PR */
+export interface GitPrChecksSummary {
+  passing: number;
+  failing: number;
+  pending: number;
+  total: number;
+}
+
+/** A GitHub PR state; any value `gh` reports beyond the known three is `UNKNOWN`. */
+export type GitPrState = 'OPEN' | 'CLOSED' | 'MERGED' | 'UNKNOWN';
+
+/** A GitHub PR review decision; any other value `gh` reports becomes `null`. */
+export type GitPrReviewDecision =
+  'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED';
+
+/** Details of a GitHub Pull Request */
+export interface GitPrInfo {
+  number: number;
+  title: string;
+  state: GitPrState;
+  isDraft: boolean;
+  /** `null` when GitHub reports no decision (or one this type does not know). */
+  reviewDecision?: GitPrReviewDecision | null;
+  /** HTTPS URL to the pull request on GitHub; omitted if not an https: URL */
+  url?: string;
+  headRefName?: string;
+  baseRefName?: string;
+}
+
+/**
+ * Result from git:prStatus RPC method.
+ * Discriminated on `status`:
+ * - `ok`: PR was found and parsed successfully
+ * - `unavailable`: PR status could not be read with a quiet reason code
+ */
+export type GitPrStatusResult =
+  | {
+      status: 'ok';
+      pr: GitPrInfo;
+      checks: GitPrChecksSummary;
+    }
+  | {
+      status: 'unavailable';
+      reason: GitPrUnavailableReason;
+    };
+
+/**
+ * Parameters for git:prStatus RPC method. Names only the workspace folder:
+ * the backend resolves the current branch itself and never takes one from
+ * the client.
+ */
+export type GitPrStatusParams = GitWorkspaceScopedParams;
+
+/**
+ * Parameters for git:log RPC method (TASK_2026_576 Requirement 12). Names
+ * only the workspace folder: the backend resolves the base and the range
+ * itself and never takes a ref from the client.
+ */
+export type GitLogParams = GitWorkspaceScopedParams;
+
+/** One commit of the git:log history, newest first. */
+export interface GitHistoryCommit {
+  /** Full commit SHA. */
+  sha: string;
+  /** Abbreviated commit SHA (`%h`). */
+  shortSha: string;
+  /** Commit subject line. */
+  subject: string;
+  /** Author display name. */
+  authorName: string;
+  /** Author date, strict ISO 8601 with offset (`%aI`). */
+  authorDate: string;
+  /** Number of parents: 0 for a root commit, 2+ for a merge. */
+  parentCount: number;
+  /** True when the commit has no parent (a root commit has no `<sha>^`). */
+  isRoot: boolean;
+}
+
+/**
+ * Which list git:log returned:
+ * - `since-base` — the commits on HEAD that are not on `base` (at most 200);
+ * - `recent` — no base applies (HEAD is the base branch itself, or no base
+ *   resolved): the last commits of HEAD (at most 50).
+ */
+export type GitLogMode = 'since-base' | 'recent';
+
+/** Why git:log could not read the history. */
+export type GitLogUnavailableReason = 'not-a-repository' | 'git-failed';
+
+/**
+ * Result from git:log RPC method. Discriminated on `status`.
+ * - `ok` — `commits` may be empty: no own commits yet on the branch, or an
+ *   unborn branch.
+ * - `unavailable` — git could not be read; `reason` is a quiet code.
+ */
+export type GitLogResult =
+  | {
+      status: 'ok';
+      mode: GitLogMode;
+      /**
+       * The base the list is measured from (`origin/main`, `main`, `master`),
+       * or null when none resolved.
+       */
+      base: string | null;
+      /** Current branch, or null when HEAD is detached. */
+      branch: string | null;
+      /** Newest first. */
+      commits: GitHistoryCommit[];
+      /** True when more commits exist than the cap returned. */
+      truncated: boolean;
+    }
+  | {
+      status: 'unavailable';
+      reason: GitLogUnavailableReason;
+    };
+
+/**
+ * `git:watchRoots` — declarative watcher lease (TASK_2026_855).
+ *
+ * The renderer states the full set of extra roots it wants live
+ * `git:status-update` pushes for; each call REPLACES the lease's set. The
+ * backend validates every root (open folder or a live registered worktree of
+ * one), caps the global number of extra watchers, and expires a lease that is
+ * not renewed within its TTL. Hosts without the `gitRootWatch` capability do
+ * not register the method.
+ */
+export interface GitWatchRootsParams {
+  /** Renderer lease id, stable per renderer instance; 1..128 chars. */
+  leaseId: string;
+  /** Desired roots, highest priority first; at most 8 entries. */
+  roots: string[];
+}
+
+/** Result of `git:watchRoots`. */
+export interface GitWatchRootsResult {
+  /** Canonical roots now watched for this lease (validated, within the cap). */
+  watched: string[];
+  /** Requested roots refused: not an open folder or a registered worktree. */
+  rejected: string[];
+  /** Roots dropped by the global watcher cap. */
+  evicted: string[];
 }

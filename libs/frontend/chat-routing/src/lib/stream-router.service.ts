@@ -26,7 +26,13 @@
  * the conversation from the registry if no other tab still references it.
  */
 
-import { Injectable, effect, inject } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  effect,
+  inject,
+  untracked,
+} from '@angular/core';
 import {
   ConversationId,
   ConversationRegistry,
@@ -40,6 +46,7 @@ import {
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
+  BackgroundTaskStore,
   BatchedUpdateService,
   EventDeduplicationService,
   ExecutionTreeBuilderService,
@@ -47,6 +54,7 @@ import {
   SessionManager,
   StreamingAccumulatorCore,
   StreamingHandlerService,
+  SubagentExecutionStore,
   type AccumulatorContext,
 } from '@ptah-extension/chat-streaming';
 import type {
@@ -64,6 +72,7 @@ export class StreamRouter {
   private readonly tabManager = inject(TabManagerService);
   private readonly streamingHandler = inject(StreamingHandlerService);
   private readonly agentMonitorStore = inject(AgentMonitorStore);
+  private readonly subagentExecution = inject(SubagentExecutionStore);
   private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly surfaceRegistry = inject(StreamingSurfaceRegistry);
   private readonly claims = inject(WorkflowSessionClaimService);
@@ -72,15 +81,19 @@ export class StreamRouter {
   private readonly deduplication = inject(EventDeduplicationService);
   private readonly batchedUpdate = inject(BatchedUpdateService);
   private readonly backgroundAgentStore = inject(BackgroundAgentStore);
+  private readonly backgroundTaskStore = inject(BackgroundTaskStore);
   private readonly treeBuilder = inject(ExecutionTreeBuilderService);
+  private readonly destroyRef = inject(DestroyRef);
 
   constructor() {
     this.migratePersistedTabs();
-    effect(() => {
-      const evt = this.tabManager.closedTab();
-      if (!evt) return;
-      this.handleTabClosed(evt);
-    });
+    this.destroyRef.onDestroy(
+      this.tabManager.onTabClosed((evt) =>
+        // The teardown reads store signals (e.g. the agent list via
+        // `forceClearSessionAgents`), so keep those reads untracked.
+        untracked(() => this.handleTabClosed(evt)),
+      ),
+    );
     effect(() => {
       const pulse = this.permissionHandler.decisionPulse();
       if (!pulse) return;
@@ -287,7 +300,7 @@ export class StreamRouter {
       if (!tabsRemain && !surfacesRemain) {
         for (const sid of sessions) {
           this.streamingHandler.cleanupSessionDeduplication(sid);
-          this.agentMonitorStore.clearSessionAgents(sid);
+          this.clearSessionAgentState(sid);
         }
         this.registry.remove(convId);
       }
@@ -460,11 +473,7 @@ export class StreamRouter {
           conversationId: containing.id,
           surfaceCount: surfaces.length,
         });
-        this.permissionHandler.handlePermissionResponse({
-          id: prompt.id,
-          decision: 'deny',
-          reason: 'auto-deny: prompt arrived for surface-only conversation',
-        });
+        this.permissionHandler.closeUnroutablePrompt(prompt.id);
       }
     }
 
@@ -575,7 +584,7 @@ export class StreamRouter {
    *   2. `ClaudeSessionId` — the SDK's UUID, resolvable through
    *      `ConversationRegistry` once the session has reported it.
    *   3. A workflow CORRELATION id — minted by a surface host (New Project,
-   *      harness builder, tribunal) and handed to `chat:start` as `tabId`.
+   *      harness builder) and handed to `chat:start` as `tabId`.
    *
    * The backend puts the correlation id on BOTH `tabId` and `sessionId` of
    * every prompt it raises: `SdkQueryOptionsBuilder` derives its routing ids
@@ -594,19 +603,13 @@ export class StreamRouter {
    *
    * Returns null unless the claimed surface is also registered INTERACTIVE —
    * a background surface has no card to render on, and the existing
-   * auto-answer / auto-deny guards below must keep owning that case. Two live
-   * claimants depend on that gate:
+   * auto-answer / auto-deny guards below must keep owning that case. A live
+   * claimant depends on that gate:
    *   - the setup wizard's analysis phases register non-interactive surfaces
    *     (their queries run `bypassPermissions` with no `canUseTool`, so they
    *     cannot raise a prompt at all);
-   *   - Tribunal claims its CONDUCTOR TAB's id against a `SurfaceId` it never
-   *     registers an adapter for — the claim is a marker, and the conductor is
-   *     a normal chat tab that must keep routing as one.
-   *
    * Public because `chat-view` needs the same verdict to decide whether its
    * active-tile fallback should stand down. One rule, one implementation:
-   * duplicating the gate is how Tribunal's tab-shaped claim would have started
-   * suppressing cards that only the tab could show.
    */
   interactiveSurfaceOwning(prompt: {
     readonly tabId?: string;
@@ -627,7 +630,7 @@ export class StreamRouter {
    *
    * Question routing's surface counterpart to `tabsForSession`. A surface is
    * a valid question target only when its host registered it as interactive
-   * (harness workflow, tribunal conductor) — background surfaces run full-auto
+   * (harness workflow) — background surfaces run full-auto
    * and have no card to render on. Returns an empty array when the session is
    * unknown to the registry or every bound surface is non-interactive.
    */
@@ -925,7 +928,7 @@ export class StreamRouter {
   }
 
   /**
-   * Reactive cleanup driven by `TabManagerService.closedTab`. Performs:
+   * Synchronous cleanup driven by `TabManagerService.onTabClosed`. Performs:
    *   - cleanupSessionDeduplication (always, when sessionId present)
    *   - clearSessionAgents (on `kind === 'close'` or `'reset'` — pop-out
    *     transfers keep agents alive in the target panel)
@@ -935,23 +938,45 @@ export class StreamRouter {
    * `reset` (the `/clear` command) shares all of `close`'s teardown; the tab
    * itself survives — TabManager re-empties it rather than removing it.
    *
+   * Session-keyed teardown (agents, background agents, session tree memo) is
+   * skipped while another open tab — e.g. a second canvas tile — still shows
+   * the same session; the tab-keyed memos are always released.
+   *
    * Wrapped in try/catch so a single defect can't wedge the effect runner
    * for subsequent close events.
    */
+  private clearSessionAgentState(sessionId: string, force = false): void {
+    if (force) {
+      this.agentMonitorStore.forceClearSessionAgents(sessionId);
+      this.backgroundAgentStore.clearSession(sessionId);
+      this.backgroundTaskStore.clearSession(sessionId);
+    } else {
+      this.agentMonitorStore.clearSessionAgents(sessionId);
+      this.backgroundTaskStore.clearSession(sessionId);
+    }
+    this.subagentExecution.clearSession(sessionId);
+  }
+
   private handleTabClosed(evt: ClosedTabEvent): void {
     try {
       if (evt.sessionId) {
         const sid = evt.sessionId as ClaudeSessionId;
         this.streamingHandler.cleanupSessionDeduplication(sid);
-        if (evt.kind === 'close' || evt.kind === 'reset') {
-          this.agentMonitorStore.forceClearSessionAgents(sid);
-          this.backgroundAgentStore.clearSession(sid);
+        if (
+          (evt.kind === 'close' || evt.kind === 'reset') &&
+          !this.sessionShownByOtherTab(sid, evt.tabId)
+        ) {
+          this.clearSessionAgentState(sid, true);
           this.treeBuilder.clearForSession(sid);
         }
       }
 
-      if (evt.kind === 'close' || evt.kind === 'reset') {
-        this.treeBuilder.clearForTab(evt.tabId);
+      if (
+        evt.kind === 'close' ||
+        evt.kind === 'reset' ||
+        evt.kind === 'forceClose'
+      ) {
+        this.treeBuilder.clearForClosedTab(evt.tabId);
         this.batchedUpdate.clearPendingUpdates(evt.tabId);
       }
 
@@ -967,5 +992,14 @@ export class StreamRouter {
         evt,
       );
     }
+  }
+
+  private sessionShownByOtherTab(
+    sessionId: ClaudeSessionId,
+    closedTabId: string,
+  ): boolean {
+    return this.tabManager
+      .tabs()
+      .some((t) => t.id !== closedTabId && t.claudeSessionId === sessionId);
   }
 }

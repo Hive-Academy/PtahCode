@@ -1,264 +1,213 @@
+import { Component, input, output } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { AgentContinueInputComponent } from './agent-continue-input.component';
-import {
-  AgentMonitorStore,
-  type MonitoredAgent,
-} from '@ptah-extension/chat-streaming';
+import type { MonitoredAgent } from '@ptah-extension/chat-streaming';
+import { LaneComposerComponent } from '../lane-composer/lane-composer.component';
+import { AgentContinueInputComponent, laneStateChip } from './agent-continue-input.component';
+import type { LaneStateChip } from '../lane-composer/lane-composer-labels';
+
+const agentId = '11111111-1111-4111-8111-111111111111';
+
+/** Stands in for the lane composer; its behaviour is pinned by lane-composer.component.spec.ts. */
+@Component({ selector: 'ptah-lane-composer', standalone: true, template: '<textarea></textarea>' })
+class LaneComposerStubComponent {
+  readonly agentId = input.required<string>();
+  readonly laneLabel = input('lane');
+  readonly cli = input('CLI');
+  readonly stopped = input(false);
+  readonly showLaneControls = input(false);
+  readonly resumable = input(false);
+  readonly stopPending = input(false);
+  readonly resumePending = input(false);
+  readonly laneState = input<LaneStateChip | null>(null);
+  readonly stopRequested = output<Event>();
+  readonly resumeRequested = output<Event>();
+  readonly accepted = output<void>();
+}
 
 function makeAgent(overrides: Partial<MonitoredAgent> = {}): MonitoredAgent {
   return {
-    agentId: 'agent-1',
-    cli: 'codex',
-    task: 'Do work',
-    status: 'completed',
-    startedAt: Date.now(),
-    stdout: '',
-    stderr: '',
-    expanded: true,
-    segments: [],
-    streamEvents: [],
-    streamRevision: 0,
-    permissionQueue: [],
-    supportsContinuation: true,
+    agentId, cli: 'codex', task: 'Do work', status: 'running', startedAt: 1,
+    stdout: '', stderr: '', expanded: true, segments: [], streamEvents: [],
+    streamRevision: 0, permissionQueue: [], supportsContinuation: true,
     ...overrides,
   } as MonitoredAgent;
 }
 
+function capabilities(steer: 'supported' | 'unsupported'): NonNullable<MonitoredAgent['effectiveCapabilities']> {
+  return {
+    agentId: agentId as NonNullable<MonitoredAgent['effectiveCapabilities']>['agentId'],
+    resolvedAt: 1, source: 'live-handle',
+    messaging: {
+      steer: { state: steer }, interrupt: { state: 'unsupported' },
+      continuation: { state: 'unsupported' }, resume: { state: 'unsupported' },
+    },
+    mcp: { state: 'unsupported' },
+  };
+}
+
 describe('AgentContinueInputComponent', () => {
   let fixture: ComponentFixture<AgentContinueInputComponent>;
-  let component: AgentContinueInputComponent;
-  let continueAgent: jest.Mock;
-  let resumeAgentWithMessage: jest.Mock;
 
-  function setup(agent: MonitoredAgent): void {
-    continueAgent = jest.fn().mockResolvedValue({ ok: true });
-    resumeAgentWithMessage = jest.fn().mockResolvedValue({ ok: true });
+  function setup(agent = makeAgent(), variant: 'panel' | 'composer' = 'composer'): void {
     TestBed.resetTestingModule();
-    TestBed.configureTestingModule({
-      imports: [AgentContinueInputComponent],
-      providers: [
-        {
-          provide: AgentMonitorStore,
-          useValue: { continueAgent, resumeAgentWithMessage },
-        },
-      ],
+    TestBed.configureTestingModule({ imports: [AgentContinueInputComponent], errorOnUnknownProperties: true });
+    TestBed.overrideComponent(AgentContinueInputComponent, {
+      remove: { imports: [LaneComposerComponent] },
+      add: { imports: [LaneComposerStubComponent] },
     });
     fixture = TestBed.createComponent(AgentContinueInputComponent);
-    component = fixture.componentInstance;
     fixture.componentRef.setInput('agent', agent);
+    fixture.componentRef.setInput('variant', variant);
     fixture.detectChanges();
   }
 
-  it('renders nothing when supportsContinuation is not true', () => {
-    setup(makeAgent({ supportsContinuation: false }));
-    expect(fixture.nativeElement.querySelector('textarea')).toBeNull();
+  function composer(): LaneComposerStubComponent | null {
+    const debug = fixture.debugElement.query((element) => element.componentInstance instanceof LaneComposerStubComponent);
+    return (debug?.componentInstance as LaneComposerStubComponent | undefined) ?? null;
+  }
+
+  it('mounts one lane composer for the canvas and the panel, with no variant', () => {
+    setup();
+    expect(composer()?.showLaneControls()).toBe(true);
+    expect(composer()?.laneLabel()).toBe('codex');
+    expect(composer()?.stopped()).toBe(false);
+    setup(makeAgent({ displayName: 'Codex' }), 'panel');
+    expect(composer()?.showLaneControls()).toBe(false);
+    // The stub has no `variant` input, so a `[variant]` binding would fail to compile here.
+    expect(composer()?.laneLabel()).toBe('Codex');
   });
 
-  it('renders nothing when supportsContinuation is undefined', () => {
-    setup(makeAgent({ supportsContinuation: undefined }));
-    expect(fixture.nativeElement.querySelector('textarea')).toBeNull();
+  it('shows Stop without a text input while running and Resume when stopped', () => {
+    const running = makeAgent({ status: 'running', supportsContinuation: false });
+    setup(running);
+    expect(composer()).toBeNull();
+    expect(fixture.nativeElement.querySelector('[aria-label="Stop generating"]')).not.toBeNull();
+    fixture.componentRef.setInput('agent', { ...running, status: 'stopped', cliSessionId: 'cli-1' });
+    fixture.detectChanges();
+    expect(composer()?.stopped()).toBe(true);
+    expect(composer()?.resumable()).toBe(true);
+    expect(composer()?.laneState()?.label).toBe('Stopped');
   });
 
-  it('renders the input when supportsContinuation is true', () => {
-    setup(makeAgent({ supportsContinuation: true }));
-    expect(fixture.nativeElement.querySelector('textarea')).not.toBeNull();
+  it('names the Ptah budget monitor when a budget stop ended the lane', () => {
+    setup(makeAgent({ status: 'stopped', cliSessionId: 'cli-1', stopReason: 'budget' }));
+    expect(composer()?.laneState()).toEqual({ label: 'Budget stop', detail: 'Stopped by Ptah budget monitor', tone: 'need' });
+    setup(makeAgent({ status: 'stopped', cliSessionId: 'cli-1' }));
+    expect(composer()?.laneState()?.detail).not.toContain('budget monitor');
   });
 
-  it('leaves the input usable while the agent is running so a follow-up can be queued', () => {
-    setup(makeAgent({ status: 'running', supportsContinuation: true }));
-    const textarea = fixture.nativeElement.querySelector(
-      'textarea',
-    ) as HTMLTextAreaElement;
-    expect(textarea.disabled).toBe(false);
-    expect(component['subtitle']()).toContain('queues');
+  it('renders no line under the composer: the lane state goes into the composer chip', () => {
+    setup(makeAgent({ status: 'stopped', cliSessionId: '06d21aa3-x', stopReason: 'host-restart' }));
+    expect(composer()?.laneState()).toEqual({ label: 'Interrupted', detail: 'Stopped · Interrupted by host restart', tone: 'idle' });
+    const host = fixture.nativeElement as HTMLElement;
+    // Only the composer is in the block: no status line beside or under it.
+    expect(host.querySelector('[data-testid="lane-terminal-status"]')).toBeNull();
+    expect(host.querySelector('[data-testid="lane-state-chip"]')).toBeNull();
+    expect(host.textContent?.trim()).toBe('');
   });
 
-  it('clears the draft on successful submit', async () => {
-    setup(makeAgent());
-    component['draft'].set('follow up');
-
-    await component['submit']();
-
-    expect(continueAgent).toHaveBeenCalledWith('agent-1', 'follow up');
-    expect(component['draft']()).toBe('');
+  it('puts the state chip beside Stop or Resume when there is no composer card', () => {
+    setup(makeAgent({ status: 'stopped', supportsContinuation: false, cliSessionId: undefined, stopReason: 'repeat-call' }));
+    const chip = fixture.nativeElement.querySelector('[data-testid="lane-state-chip"]') as HTMLElement;
+    expect(chip.textContent).toContain('Stopped');
+    expect(chip.textContent).toContain('repeated the same tool call');
+    expect(chip.getAttribute('role')).toBe('status');
   });
 
-  it('re-queues rather than erroring when the backend still answers busy', async () => {
-    // The card's status lagged the backend. Erroring here is how the typed
-    // message used to be thrown away.
-    setup(makeAgent());
-    continueAgent.mockResolvedValueOnce({ ok: false, code: 'busy' });
-    component['draft'].set('follow up');
-
-    await component['submit']();
-
-    expect(component['queued']()).toBe('follow up');
-    expect(component['error']()).toBeNull();
+  it('offers Stop but no message composer while the lane is starting', () => {
+    setup(makeAgent({ status: 'starting', effectiveCapabilities: capabilities('supported') }));
+    expect(composer()).toBeNull();
+    const requested = jest.fn();
+    fixture.componentInstance.stopRequested.subscribe(requested);
+    (fixture.nativeElement.querySelector('[aria-label="Stop generating"]') as HTMLButtonElement).click();
+    expect(requested).toHaveBeenCalledTimes(1);
   });
 
-  it('does not call the store when the draft is blank', async () => {
-    setup(makeAgent());
-    component['draft'].set('   ');
-
-    await component['submit']();
-
-    expect(continueAgent).not.toHaveBeenCalled();
+  it('mounts the composer for a running steer-capable lane and relays its Stop and Resume', () => {
+    setup(makeAgent({ supportsContinuation: false, effectiveCapabilities: capabilities('supported') }));
+    const stop = jest.fn();
+    const resume = jest.fn();
+    fixture.componentInstance.stopRequested.subscribe(stop);
+    fixture.componentInstance.resumeRequested.subscribe(resume);
+    composer()?.stopRequested.emit(new Event('click'));
+    composer()?.resumeRequested.emit(new Event('click'));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledTimes(1);
+    fixture.componentRef.setInput('stopPending', true);
+    fixture.detectChanges();
+    expect(composer()?.stopPending()).toBe(true);
   });
 
-  describe('queue while running, flush at turn end (TASK_2026_294)', () => {
-    it('queues instead of calling the store while the agent is running', async () => {
-      setup(makeAgent({ status: 'running' }));
-      component['draft'].set('give the agent more time');
-
-      await component['submit']();
-
-      expect(continueAgent).not.toHaveBeenCalled();
-      expect(component['queued']()).toBe('give the agent more time');
-      expect(component['draft']()).toBe('');
-    });
-
-    it('coalesces repeat follow-ups into one message', async () => {
-      setup(makeAgent({ status: 'running' }));
-
-      component['draft'].set('first');
-      await component['submit']();
-      component['draft'].set('second');
-      await component['submit']();
-
-      expect(component['queued']()).toBe('first\nsecond');
-    });
-
-    it('sends the queued message once the agent leaves running', async () => {
-      setup(makeAgent({ status: 'running' }));
-      component['draft'].set('follow up');
-      await component['submit']();
-      expect(continueAgent).not.toHaveBeenCalled();
-
-      fixture.componentRef.setInput(
-        'agent',
-        makeAgent({ status: 'completed' }),
-      );
-      fixture.detectChanges();
-      await Promise.resolve();
-
-      expect(continueAgent).toHaveBeenCalledWith('agent-1', 'follow up');
-      expect(component['queued']()).toBeNull();
-    });
-
-    it('does not resend on later status changes', async () => {
-      setup(makeAgent({ status: 'running' }));
-      component['draft'].set('follow up');
-      await component['submit']();
-
-      fixture.componentRef.setInput(
-        'agent',
-        makeAgent({ status: 'completed' }),
-      );
-      fixture.detectChanges();
-      await Promise.resolve();
-      fixture.componentRef.setInput('agent', makeAgent({ status: 'failed' }));
-      fixture.detectChanges();
-      await Promise.resolve();
-
-      expect(continueAgent).toHaveBeenCalledTimes(1);
-    });
-
-    it('puts a queued message back in the box on unqueue', async () => {
-      setup(makeAgent({ status: 'running' }));
-      component['draft'].set('follow up');
-      await component['submit']();
-
-      component['unqueue']();
-
-      expect(component['queued']()).toBeNull();
-      expect(component['draft']()).toBe('follow up');
-    });
-
-    it('restores the message when the flush fails, instead of dropping it', async () => {
-      setup(makeAgent({ status: 'running' }));
-      component['draft'].set('follow up');
-      await component['submit']();
-      continueAgent.mockResolvedValueOnce({ ok: false, code: 'unknown' });
-
-      fixture.componentRef.setInput(
-        'agent',
-        makeAgent({ status: 'completed' }),
-      );
-      fixture.detectChanges();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(component['draft']()).toBe('follow up');
-      expect(component['error']()).toContain('Could not send');
-    });
+  it('mounts the composer for a running ACP lane from its declared capabilities before any turn ends (F3)', () => {
+    const declared = capabilities('unsupported');
+    const potential = { ...declared, messaging: { ...declared.messaging, continuation: { state: 'supported' as const } } };
+    setup(makeAgent({ cli: 'grok', supportsContinuation: undefined, cliSessionId: undefined, effectiveCapabilities: undefined,
+      potentialCapabilities: potential as unknown as MonitoredAgent['potentialCapabilities'] }));
+    expect(composer()).not.toBeNull();
+    expect(composer()?.stopped()).toBe(false);
   });
 
-  describe('expired records fall back to a session resume', () => {
-    it('resumes the session when continue answers not_found', async () => {
-      setup(makeAgent({ cliSessionId: 'session-9' }));
-      continueAgent.mockResolvedValueOnce({ ok: false, code: 'not_found' });
-      component['draft'].set('follow up');
+  it('mounts the composer for a running Grok lane shaped like the real spawn payload (F3, final check)', () => {
+    // agent:spawned for a new or resumed Grok lane: the effective snapshot is
+    // taken before the ACP session is set up (continuation unsupported), the
+    // handle does not continue yet and no session id is known.
+    const declared = capabilities('unsupported');
+    const potential = { ...declared, messaging: { ...declared.messaging,
+      interrupt: { state: 'supported' as const }, continuation: { state: 'supported' as const }, resume: { state: 'supported' as const } } };
+    setup(makeAgent({
+      cli: 'grok', status: 'running', supportsContinuation: false, cliSessionId: undefined,
+      potentialCapabilities: potential as unknown as MonitoredAgent['potentialCapabilities'],
+      effectiveCapabilities: { ...declared, source: 'live-handle' },
+    }));
+    expect(composer()).not.toBeNull();
+    expect(composer()?.stopped()).toBe(false);
+    expect(composer()?.showLaneControls()).toBe(true);
+    // No lone Stop next to it: Stop lives in the composer toolbar.
+    expect(fixture.nativeElement.querySelector('[aria-label="Stop generating"]')).toBeNull();
+  });
 
-      await component['submit']();
+  it('shows Stop alone for a running lane without steering or continuation', () => {
+    setup(makeAgent({ supportsContinuation: false, effectiveCapabilities: capabilities('unsupported') }));
+    expect(composer()).toBeNull();
+    expect(fixture.nativeElement.querySelector('[aria-label="Stop generating"]')).not.toBeNull();
+  });
 
-      // The conversation is still on disk. Telling the user to start a new
-      // agent would throw away the context they are following up ON.
-      expect(resumeAgentWithMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'agent-1' }),
-        'follow up',
-      );
-      expect(component['draft']()).toBe('');
-      expect(component['error']()).toBeNull();
-    });
+  it('renders no message field when continuation is unavailable', () => {
+    setup(makeAgent({ supportsContinuation: false, status: 'completed' }));
+    expect(composer()).toBeNull();
+    setup(makeAgent({ supportsContinuation: undefined, status: 'completed' }));
+    expect(composer()).toBeNull();
+  });
 
-    it('skips the doomed continue call once the card is known expired', async () => {
-      setup(
-        makeAgent({ continuationExpired: true, cliSessionId: 'session-9' }),
-      );
-      component['draft'].set('follow up');
+  it('reads "Stopping…" until the process exits, then stopped by you (D9)', () => {
+    const stopping = makeAgent({ status: 'stopped', cliSessionId: 'cli-1', stopRequestedAt: 5, stopAcknowledged: true, stoppedByUser: true });
+    setup(stopping);
+    expect(composer()?.laneState()?.label).toBe('Stopping…');
+    expect(composer()?.stopPending()).toBe(true);
+    fixture.componentRef.setInput('agent', { ...stopping, stopRequestedAt: undefined, stopAcknowledged: undefined });
+    fixture.detectChanges();
+    expect(composer()?.laneState()).toMatchObject({ label: 'Stopped', detail: 'Stopped by you' });
+    expect(composer()?.stopPending()).toBe(false);
+  });
 
-      await component['submit']();
+  it('announces why a Stop failed, in the chip beside Stop', () => {
+    setup(makeAgent({ status: 'running', supportsContinuation: false, stopError: 'Agent not found: lane' }));
+    const alert = fixture.nativeElement.querySelector('[data-testid="lane-state-chip"]') as HTMLElement;
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Stop failed');
+    expect(alert.textContent).toContain('Agent not found: lane');
+  });
 
-      expect(continueAgent).not.toHaveBeenCalled();
-      expect(resumeAgentWithMessage).toHaveBeenCalled();
-    });
+  it('shows Stopping… on a running lane the moment Stop is pressed', () => {
+    setup(makeAgent({ status: 'running', stopRequestedAt: 5, stoppedByUser: true }));
+    expect(composer()?.laneState()?.label).toBe('Stopping…');
+  });
 
-    it('says so when there is no session to resume with', async () => {
-      setup(makeAgent({ cliSessionId: undefined }));
-      continueAgent.mockResolvedValueOnce({ ok: false, code: 'not_found' });
-      component['draft'].set('follow up');
-
-      await component['submit']();
-
-      expect(resumeAgentWithMessage).not.toHaveBeenCalled();
-      expect(component['draft']()).toBe('follow up');
-      expect(component['error']()).toContain('no session to resume');
-    });
-
-    it('keeps the draft and quotes the reason when the resume fails', async () => {
-      setup(
-        makeAgent({ continuationExpired: true, cliSessionId: 'session-9' }),
-      );
-      resumeAgentWithMessage.mockResolvedValueOnce({
-        ok: false,
-        error: 'no such session file',
-      });
-      component['draft'].set('follow up');
-
-      await component['submit']();
-
-      expect(component['draft']()).toBe('follow up');
-      expect(component['error']()).toContain('no such session file');
-    });
-
-    it('announces the resume in the subtitle, but only with a session id', () => {
-      setup(
-        makeAgent({ continuationExpired: true, cliSessionId: 'session-9' }),
-      );
-      expect(component['subtitle']()).toContain('resumes the session');
-
-      setup(makeAgent({ continuationExpired: true, cliSessionId: undefined }));
-      expect(component['subtitle']()).toBe('Send a follow-up');
-    });
+  it('renders a user stop that an older host reports as failed as stopped, not failed (D13)', () => {
+    expect(laneStateChip(makeAgent({ status: 'failed', stoppedByUser: true }))).toEqual(
+      { label: 'Stopped', detail: 'Stopped by you', tone: 'idle' });
+    expect(laneStateChip(makeAgent({ status: 'failed' }))).toEqual({ label: 'Failed', detail: 'Failed', tone: 'err' });
+    expect(laneStateChip(makeAgent({ status: 'running' }))).toBeNull();
+    expect(laneStateChip(makeAgent({ status: 'completed' }))).toBeNull();
   });
 });

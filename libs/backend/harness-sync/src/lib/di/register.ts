@@ -3,11 +3,9 @@
  *
  * Pre-conditions: `TOKENS.LOGGER` (vscode-core) is registered.
  *
- * The caller supplies the target list, the source resolver and the CLI
- * detector. None is defaulted, and that is the point:
+ * The caller supplies the source resolver and the CLI detector; neither is
+ * defaulted, and that is the point:
  *
- * - **Targets** are host policy. A host that cannot spawn rival CLIs registers
- *   `[claudeTargetFactory]` and nothing else.
  * - **The source resolver** is where the plugin loader lives, which differs per
  *   host container. Passing it in keeps `harness-sync` free of any dependency
  *   on `agent-sdk` — see `sources/harness-source.port.ts`.
@@ -15,6 +13,12 @@
  *   CLIs. It is a port for the same reason: `CliDetectionService` lives in
  *   `cli-agent-runtime`, which now depends on THIS lib for its MCP install
  *   surface, so the dependency must not run both ways.
+ *
+ * **Targets ARE defaulted**, to `ALL_HARNESS_TARGET_FACTORIES`. They read like
+ * host policy and are not: all three hosts registered the identical list, one
+ * line each, because a workspace is populated for the tools the USER has and
+ * not for the one running Ptah. The option survives so a host that genuinely
+ * cannot spawn rival CLIs can still pass `[claudeTargetFactory]`.
  */
 
 import type { DependencyContainer } from 'tsyringe';
@@ -33,6 +37,7 @@ import {
 } from '../sources/user-layer-refresher.port';
 import { HarnessPropagationService } from '../propagation/harness-propagation.service';
 import { HarnessBlockedRepairService } from '../repair/blocked-repair.service';
+import { HarnessDestinationScanner } from '../health/harness-destination-scanner';
 import {
   HarnessPreflightService,
   type HarnessPreflightDeps,
@@ -51,7 +56,7 @@ import {
   createCodexTarget,
   createCopilotTarget,
   createCursorTarget,
-  createVscodeMcpTarget,
+  createOpencodeTarget,
   type RivalTargetDeps,
 } from '../targets/rival-targets';
 import { HARNESS_SYNC_TOKENS } from './tokens';
@@ -66,8 +71,9 @@ export interface HarnessSyncRegistrationOptions {
   /**
    * Factories, not instances, so every target shares the one manifest store the
    * reconciler uses — co-ownership between Codex and Antigravity depends on it.
+   * Defaults to {@link ALL_HARNESS_TARGET_FACTORIES}.
    */
-  targets: HarnessTargetFactory[];
+  targets?: HarnessTargetFactory[];
   sourceResolver: IHarnessSourceResolver;
   /** Defaults to "nothing installed", which skips every rival target (E17). */
   cliDetector?: IHarnessCliDetector;
@@ -75,7 +81,8 @@ export interface HarnessSyncRegistrationOptions {
    * Mirror + `reconcileAll` over the user layer. Host-supplied because it needs
    * the plugin loader, the content download service and the workspace provider
    * (see `IUserLayerRefresher`). Omitting it degrades propagation to
-   * "reconcile the layer as it stands", never to a failure.
+   * "reconcile the layer as it stands", never to a failure: the default
+   * `NO_USER_LAYER_REFRESH` reports every refresh as `'skipped'`.
    */
   userLayerRefresher?: IUserLayerRefresher;
   /** Session-start preflight tuning; every field has a working default. */
@@ -98,7 +105,7 @@ export {
   createCodexTarget as codexTargetFactory,
   createCopilotTarget as copilotTargetFactory,
   createCursorTarget as cursorTargetFactory,
-  createVscodeMcpTarget as vscodeMcpTargetFactory,
+  createOpencodeTarget as opencodeTargetFactory,
 };
 
 /**
@@ -112,7 +119,7 @@ export const ALL_HARNESS_TARGET_FACTORIES: HarnessTargetFactory[] = [
   createCopilotTarget,
   createCursorTarget,
   createAntigravityTarget,
-  createVscodeMcpTarget,
+  createOpencodeTarget,
 ];
 
 export function registerHarnessSyncServices(
@@ -123,10 +130,16 @@ export function registerHarnessSyncServices(
   const manifestStore = new ManagedManifestStore((message, detail) =>
     logger.warn(message, toDetail(detail)),
   );
-  const builder = new HarnessManifestBuilder();
+  const builder = new HarnessManifestBuilder(
+    (message, detail) => logger.warn(message, toDetail(detail)),
+    {
+      warn: (message, detail) => logger.warn(message, toDetail(detail)),
+      error: (message, error) => logger.error(message, error),
+    },
+  );
   const detector = options.cliDetector ?? NO_CLI_DETECTOR;
-  const targets = options.targets.map((factory) =>
-    factory({ manifestStore, detector }),
+  const targets = (options.targets ?? ALL_HARNESS_TARGET_FACTORIES).map(
+    (factory) => factory({ manifestStore, detector, logger }),
   );
 
   container.register(HARNESS_SYNC_TOKENS.MANIFEST_STORE, {
@@ -201,6 +214,16 @@ export function registerHarnessSyncServices(
       reconcilerLogger,
       reconciler,
       propagation,
+      manifestStore,
+    ),
+  });
+  // Read-only and lock-free: it reports what sits at each destination and
+  // writes nothing, so like the repair it is reachable from no pass.
+  container.register(HARNESS_SYNC_TOKENS.DESTINATION_SCANNER, {
+    useValue: new HarnessDestinationScanner(
+      reconcilerLogger,
+      targets,
+      manifestStore,
     ),
   });
   container.register(HARNESS_SYNC_TOKENS.PREFLIGHT, {

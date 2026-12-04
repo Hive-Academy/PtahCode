@@ -10,6 +10,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   AskUserQuestionService,
+  ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
   type AskUserQuestionResponse,
   type WebviewManagerLike,
 } from './ask-user-question.service';
@@ -39,7 +40,7 @@ function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
 }
 
-function makeService(delivered = true): {
+function makeService(delivered = true, hostAttention?: { resolve(key: string, generation: number): void }): {
   service: AskUserQuestionService;
   logger: MockLogger;
   sent: SentMessage[];
@@ -69,10 +70,45 @@ function makeService(delivered = true): {
     webviewManager as unknown as WebviewManagerLike,
     asLogger(logger),
     registry,
+    hostAttention,
   );
 
   return { service, logger, sent, registry };
 }
+
+describe('AskUserQuestionService host attention resolution', () => {
+  it('resolves the timed-out question with its request generation', async () => {
+    jest.useFakeTimers();
+    try {
+      const hostAttention = { resolve: jest.fn() };
+      const { service, sent } = makeService(true, hostAttention);
+      const pending = service.handleAskUserQuestion(makeAskInput(), 'tool-timeout');
+      const request = sent.find((message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)?.payload;
+      expect(request).toBeDefined();
+      await jest.advanceTimersByTimeAsync(ASK_USER_QUESTION_IDLE_TIMEOUT_MS);
+      await pending;
+      expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+      expect(hostAttention.resolve).toHaveBeenCalledWith(`question:${request!['id']}`, request!['timestamp']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it.each(['answered', 'aborted', 'withdrawn'] as const)('resolves a %s question once', async (settlement) => {
+    const hostAttention = { resolve: jest.fn() };
+    const { service, sent } = makeService(true, hostAttention);
+    const controller = new AbortController();
+    const pending = service.handleAskUserQuestion(makeAskInput(), 'tool-attention', asSessionId('11111111-2222-4333-8444-555555555555'), controller.signal);
+    await flushMicrotasks();
+    const request = sent.find((message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)?.payload;
+    expect(request).toBeDefined();
+    if (settlement === 'answered') service.handleQuestionResponse({ id: request!['id'] as string, answers: { 'Pick a strategy?': 'A' } });
+    if (settlement === 'aborted') controller.abort();
+    if (settlement === 'withdrawn') service.cleanupBySession('11111111-2222-4333-8444-555555555555');
+    await pending;
+    expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+    expect(hostAttention.resolve).toHaveBeenCalledWith(`question:${request!['id']}`, request!['timestamp']);
+  });
+});
 
 function makeAskInput() {
   return {
@@ -244,6 +280,49 @@ describe('AskUserQuestionService - webviewManager.sendMessage contract', () => {
   });
 });
 
+describe('AskUserQuestionService - lane agentId', () => {
+  const SESSION_ID = '11111111-2222-4333-8444-555555555555';
+
+  async function sentPayload(
+    agentId?: string,
+  ): Promise<Record<string, unknown>> {
+    const { service, sent } = makeService();
+    const ac = new AbortController();
+    const pending = service.handleAskUserQuestion(
+      makeAskInput(),
+      'tool-lane-question',
+      asSessionId(SESSION_ID),
+      ac.signal,
+      undefined,
+      agentId,
+    );
+    await flushMicrotasks();
+    const broadcast = sent.find(
+      (m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+    );
+    expect(broadcast).toBeDefined();
+    ac.abort();
+    await pending;
+    return broadcast!.payload;
+  }
+
+  it('stamps the lane agentId on the request', async () => {
+    const payload = await sentPayload('lane-agent-7');
+    expect(payload['agentId']).toBe('lane-agent-7');
+    expect(payload['sessionId']).toBe(SESSION_ID);
+  });
+
+  it('adds no agentId key for a main chat question', async () => {
+    const payload = await sentPayload();
+    expect('agentId' in payload).toBe(false);
+  });
+
+  it('adds no agentId key when the lane id is empty', async () => {
+    const payload = await sentPayload('');
+    expect('agentId' in payload).toBe(false);
+  });
+});
+
 describe('AskUserQuestionService - idle-timeout answer keying (Fix 6)', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -305,6 +384,44 @@ describe('AskUserQuestionService - idle-timeout answer keying (Fix 6)', () => {
 
     expect(answers['Strategy']).toBeUndefined();
     expect(answers['DB']).toBeUndefined();
+  });
+});
+
+describe('AskUserQuestionService - empty questions array never parks forever', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  it('settles a delivered request with an empty questions array once the idle timeout elapses', async () => {
+    const { service } = makeService();
+
+    const ac = new AbortController();
+    const pending = service.handleAskUserQuestion(
+      { questions: [] },
+      'tool-empty-questions',
+      asSessionId('aaaaaaaa-bbbb-4ccc-8ddd-sess66666666'),
+      ac.signal,
+      undefined,
+    );
+
+    await flushMicrotasks();
+
+    await jest.advanceTimersByTimeAsync(ASK_USER_QUESTION_IDLE_TIMEOUT_MS);
+
+    const result = await pending;
+
+    expect(result).not.toBeNull();
+    const permResult = result as unknown as {
+      behavior: string;
+      updatedInput?: { answers?: Record<string, string> };
+    };
+    expect(permResult.behavior).toBe('allow');
+    expect(permResult.updatedInput?.answers ?? {}).toEqual({});
   });
 });
 

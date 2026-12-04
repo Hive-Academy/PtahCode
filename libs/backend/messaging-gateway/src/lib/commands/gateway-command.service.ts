@@ -163,6 +163,8 @@ export class GatewayCommandService implements IGatewayCommandHandler {
       }
       return await this.sessionChoices(req, binding);
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the chat platform
+      // gets an empty autocomplete list.
       this.logger.warn('[gateway] command autocomplete failed', {
         target: req.target,
         error: error instanceof Error ? error.message : String(error),
@@ -507,7 +509,10 @@ export class GatewayCommandService implements IGatewayCommandHandler {
    * case-insensitive basename / basename-prefix. All three are closed-set
    * membership tests; no raw path can be conjured (SEC-1/SEC-2, AC-6.2).
    */
-  private resolveWorkspacePick(pick: string, folders: string[]): string | null {
+  private resolveWorkspacePick(
+    pick: string,
+    folders: string[],
+  ): string | null {
     const trimmed = pick.trim();
     if (trimmed.length === 0) return null;
 
@@ -517,7 +522,9 @@ export class GatewayCommandService implements IGatewayCommandHandler {
     );
     if (exact !== undefined) return exact;
 
-    const byDigest = folders.filter((f) => workspaceRootDigest(f) === trimmed);
+    const byDigest = folders.filter(
+      (f) => workspaceRootDigest(f) === trimmed,
+    );
     if (byDigest.length === 1) return byDigest[0];
 
     const lower = trimmed.toLowerCase();

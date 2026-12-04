@@ -44,9 +44,8 @@ import {
 export class ModelStateService {
   private readonly rpc = inject(ClaudeRpcService);
   /**
-   * Which workspace a `config:models-list` answer belongs to. See
-   * {@link modelsInFlight} — this RPC carries no workspace parameter, so the
-   * scope is the only thing that can tell two of its answers apart.
+   * Which workspace a `config:models-list` answer belongs to. The request
+   * names that workspace and the response echoes it. See {@link modelsInFlight}.
    */
   private readonly scope = inject(WorkspaceScopeService);
   private readonly _currentModel = signal<string>(''); // Populated from backend RPC
@@ -72,13 +71,13 @@ export class ModelStateService {
    * burst of callers one request while leaving a LATER caller its own — a
    * refresh after an auth change must actually re-read.
    *
-   * **Keyed by workspace scope** (judge round 1). `config:models-list` carries
-   * no workspace parameter and the host resolves the active provider at
-   * RPC-PROCESSING time, so a request issued before a workspace switch may be
-   * answered with the OLD provider's models.
-   * `WorkspaceCoordinatorService.refreshWorkspaceProviderState` calls
-   * `refreshModels()` immediately after a switch precisely to get the NEW
-   * provider's list; an unkeyed latch let that caller await the pre-switch
+   * **Keyed by workspace scope** (judge round 1). Each request names the
+   * workspace it started in, and the host builds the list for that path
+   * rather than for whichever workspace is active when the catalog await
+   * resumes. A response whose echoed path or local generation does not match
+   * is discarded. `WorkspaceCoordinatorService.refreshWorkspaceProviderState`
+   * calls `refreshModels()` immediately after a switch precisely to get the
+   * NEW provider's list; an unkeyed latch let that caller await the pre-switch
    * request and receive the wrong one, defeating the coordinator's own
    * `switchGeneration` guard. A request is filed under the scope it started in
    * and only a caller in that same scope may join it.
@@ -88,6 +87,8 @@ export class ModelStateService {
    */
   private modelsInFlight: { scopeKey: string; promise: Promise<void> } | null =
     null;
+  /** Bumped by every `config:models-list` read; only the latest publishes. */
+  private modelsGeneration = 0;
   /**
    * Current selected model (full API name, e.g., 'claude-sonnet-4-20250514')
    * Read-only signal, updates reactively when model changes
@@ -158,7 +159,7 @@ export class ModelStateService {
    *
    * `pricing.utils` owns a module-level map, and the webview loads its own
    * instance of that module. Every hydration path — OpenRouter's catalog,
-   * `seedStaticModelPricing`, Ollama Cloud's metadata — runs host-side, so the
+   * the Anthropic rate card, Ollama Cloud's metadata — runs host-side, so the
    * renderer's map held nothing but the handful of bundled OpenAI/local entries
    * and knew no Claude model at all. Anything here that reads the map
    * (`getModelContextWindow`, and any future cost rendering) was answering from
@@ -243,8 +244,8 @@ export class ModelStateService {
    * Reload models from backend
    * Useful after configuration changes or to refresh the list
    */
-  async refreshModels(): Promise<void> {
-    await this.loadModels();
+  async refreshModels(options: { fresh?: boolean } = {}): Promise<void> {
+    await this.loadModels(options.fresh ?? false);
     // A boot that raced the catalog fetch left us on the bundled table. A
     // refresh is the natural retry point — the host has had time by now, and
     // re-merging an already-current map is a no-op.
@@ -257,45 +258,62 @@ export class ModelStateService {
    * Load available models and current selection from backend.
    *
    * Callers that arrive while a read is already in flight share it rather than
-   * issuing a second identical one; see {@link modelsInFlight}.
+   * issuing a second identical one; see {@link modelsInFlight}. A `fresh`
+   * caller (a provider switch inside the same scope) always starts its own
+   * read, and later callers join that one.
    *
    * @private
    */
-  private loadModels(): Promise<void> {
+  private loadModels(fresh = false): Promise<void> {
     const scopeKey = this.scope.scopeKey();
     const existing = this.modelsInFlight;
     // Same scope only. A caller that arrives after a workspace switch is asking
     // a DIFFERENT question — "what does the new workspace's provider offer" —
     // and handing it the pre-switch request's answer is the staleness this key
     // exists to prevent.
-    if (existing !== null && existing.scopeKey === scopeKey) {
+    if (!fresh && existing !== null && existing.scopeKey === scopeKey) {
       return existing.promise;
     }
 
-    const promise = this.fetchModels(scopeKey).finally(() => {
-      if (this.modelsInFlight?.promise === promise) {
-        this.modelsInFlight = null;
-      }
-    });
+    const promise = this.fetchModels(scopeKey, ++this.modelsGeneration).finally(
+      () => {
+        if (this.modelsInFlight?.promise === promise) {
+          this.modelsInFlight = null;
+        }
+      },
+    );
     this.modelsInFlight = { scopeKey, promise };
     return promise;
   }
 
   /** The actual round trip. Never rejects. */
-  private async fetchModels(scopeKey: string): Promise<void> {
+  private async fetchModels(
+    scopeKey: string,
+    generation: number,
+  ): Promise<void> {
+    const workspacePath = this.scope.activeWorkspacePath();
     try {
-      const result = await this.rpc.call('config:models-list', {});
+      const result = await this.rpc.call('config:models-list', {
+        workspacePath,
+      });
 
-      // The user switched while this was in flight. The host resolved the
-      // provider against whichever workspace was active when it PROCESSED the
-      // call, so this list may describe either one — publishing it would
-      // clobber the newer request's answer with a coin flip. This is the
-      // residual window `refreshWorkspaceProviderState` documents and could not
-      // close from its side.
+      // A newer read started while this one was in flight (a `fresh` caller
+      // after a provider switch); its answer is the one to publish.
+      if (generation !== this.modelsGeneration) return;
+
+      // The user switched while this was in flight. Publishing the old
+      // workspace's list would clobber the newer request.
       if (scopeKey !== this.scope.scopeKey()) return;
 
-      if (result.isSuccess() && result.data?.models) {
-        const models = result.data.models;
+      const data = result.data;
+      if (result.isSuccess() && data?.models) {
+        // The host echoes the workspace it actually answered. A list built
+        // for a different scope is dropped even when this generation is still
+        // the latest (the ambient workspace moved while the catalog was read).
+        if (!this.responseMatchesWorkspace(data, workspacePath)) {
+          return;
+        }
+        const models = data.models;
         this._availableModels.set(models);
         const selected = models.find((m) => m.isSelected);
         if (selected) {
@@ -329,6 +347,26 @@ export class ModelStateService {
       console.error('[ModelStateService] Error loading models:', error);
       this._isLoaded.set(true);
     }
+  }
+
+  /**
+   * Whether `data` was built for `requestedPath`.
+   *
+   * A response that omits `workspacePath` is a legacy answer (tests and hosts
+   * that have not echoed the scope yet). When the field is present it must
+   * equal the path this read asked for. `null` is the ambient scope.
+   */
+  private responseMatchesWorkspace(
+    data: { workspacePath?: string | null },
+    requestedPath: string | null,
+  ): boolean {
+    if (!Object.prototype.hasOwnProperty.call(data, 'workspacePath')) {
+      return true;
+    }
+    const answered = data.workspacePath;
+    const normalized =
+      typeof answered === 'string' && answered.length > 0 ? answered : null;
+    return normalized === requestedPath;
   }
 
   /**

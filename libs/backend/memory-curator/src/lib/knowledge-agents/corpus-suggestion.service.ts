@@ -205,6 +205,7 @@ export class CorpusSuggestionService {
     const base = `SELECT m.id AS id, m.type AS type, je.value AS concept
                     FROM memories m, json_each(m.concepts_json) je
                    WHERE m.kind != 'entity'
+                     AND m.owner_bot_id IS NULL
                      AND je.value != ''`;
     if (hasWorkspaceFilter) {
       return this.connection.db
@@ -332,7 +333,8 @@ export class CorpusSuggestionService {
 
     const base = `SELECT m.type AS type, COUNT(*) AS n
                     FROM memories m
-                   WHERE m.kind != 'entity'`;
+                   WHERE m.kind != 'entity'
+                     AND m.owner_bot_id IS NULL`;
     const rows = (
       hasWorkspaceFilter
         ? this.connection.db

@@ -11,13 +11,32 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
-import type { SentryService } from '@ptah-extension/vscode-core';
-import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
+import { z } from 'zod';
+import {
+  Logger,
+  RpcHandler,
+  RpcUserError,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  SentryService,
+} from '@ptah-extension/vscode-core';
+import {
+  getPtahCliLaneProvider,
+  modelListErrorText,
+  modelListNoticeText,
+} from '@ptah-extension/shared';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  PTAH_CLI_KEY_PREFIX,
   PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ProviderModelsService,
+} from '@ptah-extension/auth-providers';
+import { PtahCliReasoningEffortInputSchema } from '@ptah-extension/shared';
 import type {
   PtahCliListParams,
   PtahCliListResult,
@@ -31,8 +50,22 @@ import type {
   PtahCliTestConnectionResult,
   PtahCliListModelsParams,
   PtahCliListModelsResult,
+  PtahCliSummary,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+
+/**
+ * Fixed client-facing text for each RPC's unexpected-failure catch. A thrown
+ * error's message can carry an API key or a local path, so it never goes into
+ * the RPC result, the log or Sentry (see `reportFailure`).
+ */
+const PTAH_CLI_RPC_ERRORS = {
+  create: 'Could not create the Ptah CLI agent.',
+  update: 'Could not save the Ptah CLI agent.',
+  delete: 'Could not delete the Ptah CLI agent.',
+  testConnection: 'Could not test the connection.',
+  listModels: 'Could not load the model list.',
+} as const;
 
 /**
  * RPC handlers for Ptah CLI management operations
@@ -55,6 +88,13 @@ export class PtahCliRpcHandlers {
     private readonly ptahCliRegistry: PtahCliRegistry,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
+    private readonly providerModels: Pick<ProviderModelsService, 'fetchModels'>,
+    @inject(TOKENS.AUTH_SECRETS_SERVICE)
+    private readonly authSecrets: Pick<
+      IAuthSecretsService,
+      'getCredential' | 'getProviderKey'
+    >,
   ) {}
 
   /**
@@ -97,16 +137,13 @@ export class PtahCliRpcHandlers {
           });
 
           return { agents };
-        } catch (error) {
-          this.logger.error(
-            'RPC: ptahCli:list failed',
-            error instanceof Error ? error : new Error(String(error)),
+        } catch (error: unknown) {
+          this.reportFailure('ptahCli:list', 'registerList', error);
+          if (error instanceof RpcUserError) throw error;
+          throw new RpcUserError(
+            'Could not load the CLI agents.',
+            'PERSISTENCE_UNAVAILABLE',
           );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'PtahCliRpcHandlers.registerList' },
-          );
-          throw error;
         }
       },
     );
@@ -125,10 +162,14 @@ export class PtahCliRpcHandlers {
             providerId: params.providerId,
           });
 
+          const input = z.object({
+            name: z.string().min(1),
+            providerId: z.string().min(1),
+            apiKey: z.string().optional(),
+            credentialSource: z.enum(['instance', 'shared-connection']).optional(),
+          }).parse(params);
           const agent = await this.ptahCliRegistry.createAgent(
-            params.name,
-            params.providerId,
-            params.apiKey,
+            input.name, input.providerId, input.apiKey, input.credentialSource,
           );
 
           this.logger.info('RPC: ptahCli:create success', {
@@ -138,18 +179,9 @@ export class PtahCliRpcHandlers {
           });
 
           return { success: true, agent };
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : String(error);
-          this.logger.error(
-            'RPC: ptahCli:create failed',
-            error instanceof Error ? error : new Error(errorMessage),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(errorMessage),
-            { errorSource: 'PtahCliRpcHandlers.registerCreate' },
-          );
-          return { success: false, error: errorMessage };
+        } catch (error: unknown) {
+          this.reportFailure('ptahCli:create', 'registerCreate', error);
+          return { success: false, error: PTAH_CLI_RPC_ERRORS.create };
         }
       },
     );
@@ -171,6 +203,8 @@ export class PtahCliRpcHandlers {
             enabled?: boolean;
             tierMappings?: { sonnet?: string; opus?: string; haiku?: string };
             selectedModel?: string;
+            reasoningEffort?: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+            credentialSource?: 'instance' | 'shared-connection';
           } = {};
 
           if (params.name !== undefined) {
@@ -185,6 +219,14 @@ export class PtahCliRpcHandlers {
           if (params.selectedModel !== undefined) {
             updates.selectedModel = params.selectedModel;
           }
+          if (params.reasoningEffort !== undefined) {
+            updates.reasoningEffort = PtahCliReasoningEffortInputSchema.parse(
+              params.reasoningEffort,
+            );
+          }
+          if (params.credentialSource !== undefined) {
+            updates.credentialSource = z.enum(['instance', 'shared-connection']).parse(params.credentialSource);
+          }
 
           await this.ptahCliRegistry.updateAgent(
             params.id,
@@ -197,18 +239,9 @@ export class PtahCliRpcHandlers {
           });
 
           return { success: true };
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : String(error);
-          this.logger.error(
-            'RPC: ptahCli:update failed',
-            error instanceof Error ? error : new Error(errorMessage),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(errorMessage),
-            { errorSource: 'PtahCliRpcHandlers.registerUpdate' },
-          );
-          return { success: false, error: errorMessage };
+        } catch (error: unknown) {
+          this.reportFailure('ptahCli:update', 'registerUpdate', error);
+          return { success: false, error: PTAH_CLI_RPC_ERRORS.update };
         }
       },
     );
@@ -233,18 +266,9 @@ export class PtahCliRpcHandlers {
           });
 
           return { success: true };
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : String(error);
-          this.logger.error(
-            'RPC: ptahCli:delete failed',
-            error instanceof Error ? error : new Error(errorMessage),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(errorMessage),
-            { errorSource: 'PtahCliRpcHandlers.registerDelete' },
-          );
-          return { success: false, error: errorMessage };
+        } catch (error: unknown) {
+          this.reportFailure('ptahCli:delete', 'registerDelete', error);
+          return { success: false, error: PTAH_CLI_RPC_ERRORS.delete };
         }
       },
     );
@@ -274,28 +298,26 @@ export class PtahCliRpcHandlers {
         });
 
         return result;
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          'RPC: ptahCli:testConnection failed',
-          error instanceof Error ? error : new Error(errorMessage),
+      } catch (error: unknown) {
+        this.reportFailure(
+          'ptahCli:testConnection',
+          'registerTestConnection',
+          error,
         );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(errorMessage),
-          { errorSource: 'PtahCliRpcHandlers.registerTestConnection' },
-        );
-        return { success: false, error: errorMessage };
+        // Only this outer catch is fixed; the registry's own result above
+        // keeps its already-sanitized `error` (the UI's `reason`).
+        return { success: false, error: PTAH_CLI_RPC_ERRORS.testConnection };
       }
     });
   }
 
   /**
-   * ptahCli:listModels - List available models for a Ptah CLI agent's provider
+   * ptahCli:listModels - The model list of a Ptah CLI agent's provider.
    *
-   * Returns static model list from the provider registry. For providers with
-   * dynamic model APIs (e.g., OpenRouter), uses the static models as the list
-   * since dynamic model fetching is handled by ProviderModelsService separately.
+   * Goes through `ProviderModelsService.fetchModels` (live route, then the
+   * persisted catalog) with the agent's own credential, and maps the typed
+   * list to `{ models, source, failureReason?, error? }`. An unknown agent or
+   * provider keeps its text with `source: 'unavailable'`.
    */
   private registerListModels(): void {
     this.rpcHandler.registerMethod<
@@ -313,51 +335,107 @@ export class PtahCliRpcHandlers {
           this.logger.warn('RPC: ptahCli:listModels - agent not found', {
             id: params.id,
           });
-          return { models: [], isStatic: true, error: 'Agent not found' };
+          return { models: [], source: 'unavailable', error: 'Agent not found' };
         }
-        const provider = getAnthropicProvider(agent.providerId);
+        const provider = getPtahCliLaneProvider(agent.providerId);
 
         if (!provider) {
           this.logger.warn('RPC: ptahCli:listModels - provider not found', {
             providerId: agent.providerId,
           });
-          return { models: [], isStatic: true, error: 'Provider not found' };
+          return {
+            models: [],
+            source: 'unavailable',
+            error: 'Provider not found',
+          };
         }
-        const models = (provider.staticModels ?? []).map((m) => ({
+        const apiKey = await this.resolveAgentKey(agent);
+        const result = await this.providerModels.fetchModels(
+          agent.providerId,
+          apiKey,
+          false,
+        );
+        const models = result.models.map((m) => ({
           id: m.id,
           name: m.name,
           description: m.description,
           contextLength: m.contextLength,
         }));
 
-        const hasDynamicEndpoint = !!(
-          'modelsEndpoint' in provider && provider.modelsEndpoint
-        );
-
         this.logger.debug('RPC: ptahCli:listModels success', {
           id: params.id,
           providerId: agent.providerId,
           modelCount: models.length,
-          isStatic: !hasDynamicEndpoint,
+          source: result.source,
+          failureReason: result.failureReason,
         });
 
+        if (result.source === 'live' || !result.failureReason) {
+          return { models, source: result.source };
+        }
+        if (result.source === 'persisted') {
+          const { savedAt } = result;
+          return {
+            models,
+            source: result.source,
+            failureReason: result.failureReason,
+            ...(savedAt !== undefined && {
+              savedAt,
+              notice: modelListNoticeText(
+                result.failureReason,
+                provider.name,
+                savedAt,
+              ),
+            }),
+          };
+        }
         return {
-          models,
-          isStatic: !hasDynamicEndpoint,
+          models: [],
+          source: result.source,
+          failureReason: result.failureReason,
+          error: modelListErrorText(result.failureReason, provider.name),
         };
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          'RPC: ptahCli:listModels failed',
-          error instanceof Error ? error : new Error(errorMessage),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(errorMessage),
-          { errorSource: 'PtahCliRpcHandlers.registerListModels' },
-        );
-        return { models: [], isStatic: true, error: errorMessage };
+      } catch (error: unknown) {
+        this.reportFailure('ptahCli:listModels', 'registerListModels', error);
+        return {
+          models: [],
+          source: 'unavailable',
+          error: PTAH_CLI_RPC_ERRORS.listModels,
+        };
       }
     });
+  }
+
+  /**
+   * The agent's key, by the registry's credential-source rule
+   * (`PtahCliRegistry.listAgents`): a shared-connection Claude API lane reads
+   * the host's API key credential, every other agent its own
+   * `ptahCli.<agentId>` slot. `null` when none is stored; the key is passed
+   * on only and never logged.
+   */
+  private async resolveAgentKey(agent: PtahCliSummary): Promise<string | null> {
+    const key =
+      agent.providerId === 'anthropic-api' &&
+      agent.credentialSource === 'shared-connection'
+        ? await this.authSecrets.getCredential('apiKey')
+        : await this.authSecrets.getProviderKey(
+            `${PTAH_CLI_KEY_PREFIX}.${agent.id}`,
+          );
+    return key?.trim() ? key : null;
+  }
+
+  /**
+   * Log and capture an unexpected failure by error TYPE only. These calls can
+   * carry an API key (`ptahCli:create`/`update` take `apiKey`), and a registry
+   * or secret-store error can echo it, so the message never reaches the log
+   * or Sentry (the auth handlers' `keyStoreReadFailure` rule).
+   */
+  private reportFailure(method: string, source: string, error: unknown): void {
+    const errorType = error instanceof Error ? error.name : 'unknown';
+    this.logger.error(`RPC: ${method} failed`, { errorType });
+    this.sentryService.captureException(
+      new Error(`${method} failed (${errorType})`),
+      { errorSource: `PtahCliRpcHandlers.${source}` },
+    );
   }
 }

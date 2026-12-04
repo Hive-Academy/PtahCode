@@ -25,20 +25,31 @@
         "command": "npx playwright test --config=playwright.config.ts --grep @p0"
       }
     },
-    "e2e:checkout": {
-      "executor": "nx:run-commands",
-      "options": {
-        "cwd": "apps/ptah-landing-page-e2e",
-        "command": "npx playwright test --config=playwright.checkout.config.ts"
-      }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
-    },
     "typecheck": {
       "executor": "nx:run-commands",
       "options": {
         "command": "tsc --noEmit --project apps/ptah-landing-page-e2e/tsconfig.spec.json"
+      }
+    },
+    "lint": {
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "apps/ptah-landing-page-e2e",
+        "command": "eslint ."
       }
     }
   }

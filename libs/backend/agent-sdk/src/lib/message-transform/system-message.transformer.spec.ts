@@ -1,9 +1,26 @@
 import 'reflect-metadata';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SystemMessageTransformer } from './system-message.transformer';
 import type { TransformerState } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
+import { SubagentStopNotices } from '../helpers/compaction/subagent-stop-notices';
+import type { SDKBackgroundTasksChangedMessage } from '../types/sdk-types/claude-sdk.types';
 
 function makeState(): jest.Mocked<TransformerState> {
+  // Backs the announcement-mark mocks with a real Map (id → origin), so
+  // dedup, origin gating and emit-once behaviour are exercised across
+  // successive transform calls. Deliberately NOT cleared by the mocked
+  // `clearStreamingState` — mirrors the real state, which keeps the marks
+  // across compaction so the terminal event is never lost.
+  const backgroundAnnounced = new Map<
+    string,
+    'task_started' | 'task_updated' | 'task_tool'
+  >();
+  const terminalTaskParents = new Map<string, string | undefined>();
+  const taskParents = new Map<string, string>();
+  const lifecycleKey = (taskId: string, sessionId?: string): string =>
+    JSON.stringify([sessionId ?? null, taskId]);
   return {
     getMessageId: jest.fn().mockReturnValue(undefined),
     getCurrentModel: jest.fn().mockReturnValue(undefined),
@@ -13,9 +30,28 @@ function makeState(): jest.Mocked<TransformerState> {
     clearMessageSynthesized: jest.fn(),
     hasBackgroundTaskToolUseId: jest.fn().mockReturnValue(false),
     getBackgroundTaskInfo: jest.fn().mockReturnValue(undefined),
-    getTaskParentToolUseId: jest.fn().mockReturnValue(undefined),
+    getTaskParentToolUseId: jest.fn((taskId: string, sessionId?: string) =>
+      taskParents.get(lifecycleKey(taskId, sessionId)),
+    ),
+    isTaskTerminalEmitted: jest.fn(
+      (taskId: string, sessionId?: string, parentToolUseId?: string) => {
+        const key = lifecycleKey(taskId, sessionId);
+        return (
+          terminalTaskParents.has(key) &&
+          (parentToolUseId === undefined ||
+            terminalTaskParents.get(key) === parentToolUseId)
+        );
+      },
+    ),
     isTaskStartedEmitted: jest.fn().mockReturnValue(false),
+    isBackgroundAnnounced: jest.fn((id: string) => backgroundAnnounced.has(id)),
+    getBackgroundAnnounceOrigin: jest.fn((id: string) =>
+      backgroundAnnounced.get(id),
+    ),
     isNonAgentTask: jest.fn().mockReturnValue(false),
+    isBackgroundShellToolUse: jest.fn().mockReturnValue(false),
+    getShellTaskToolUseId: jest.fn().mockReturnValue(undefined),
+    getBackgroundTaskCommand: jest.fn().mockReturnValue(undefined),
     hasActiveSkillToolUseId: jest.fn().mockReturnValue(false),
     activeSkillToolUseIdsCount: jest.fn().mockReturnValue(0),
     snapshotActiveSkillToolUseIds: jest.fn().mockReturnValue([]),
@@ -30,10 +66,37 @@ function makeState(): jest.Mocked<TransformerState> {
     clearToolCallIdsForContext: jest.fn(),
     addBackgroundTaskToolUseId: jest.fn(),
     removeBackgroundTaskToolUseId: jest.fn(),
-    setTaskParent: jest.fn(),
-    clearTaskParent: jest.fn(),
+    setTaskParent: jest.fn(
+      (taskId: string, parentToolUseId: string, sessionId?: string) => {
+        const key = lifecycleKey(taskId, sessionId);
+        taskParents.set(key, parentToolUseId);
+        terminalTaskParents.delete(key);
+      },
+    ),
+    clearTaskParent: jest.fn((taskId: string, sessionId?: string) => {
+      taskParents.delete(lifecycleKey(taskId, sessionId));
+    }),
+    markTaskTerminalEmitted: jest.fn(
+      (taskId: string, sessionId?: string, parentToolUseId?: string) => {
+        terminalTaskParents.set(
+          lifecycleKey(taskId, sessionId),
+          parentToolUseId,
+        );
+      },
+    ),
     markTaskStartedEmitted: jest.fn(),
+    markBackgroundAnnounced: jest.fn(
+      (id: string, origin: 'task_started' | 'task_updated' | 'task_tool') => {
+        backgroundAnnounced.set(id, origin);
+      },
+    ),
+    clearBackgroundAnnounced: jest.fn((id: string) => {
+      backgroundAnnounced.delete(id);
+    }),
     markNonAgentTask: jest.fn(),
+    recordBackgroundBashCommand: jest.fn(),
+    retainBackgroundTaskCommands: jest.fn(),
+    cacheBackgroundTasksSnapshot: jest.fn(),
     addActiveSkillToolUseId: jest.fn(),
     clearActiveSkillToolUseIds: jest.fn(),
     clearStreamingState: jest.fn(),
@@ -58,6 +121,7 @@ function makeHelpers(
       peekPendingTeammateName: jest.fn().mockReturnValue(undefined),
       update: jest.fn(),
     },
+    stopNotices: new SubagentStopNotices(),
     modelResolver: { resolveForPricing: jest.fn() },
     sessionLifecycle: {
       getActiveSessionIds: jest.fn().mockReturnValue(activeIds),
@@ -73,6 +137,9 @@ function makeHelpers(
       applySnapshot: jest.fn().mockReturnValue(null),
       get: jest.fn().mockReturnValue(undefined),
     },
+    compactionBoundaryRegistry: {
+      recordExpectedBoundary: jest.fn(),
+    },
   } as unknown as jest.Mocked<TransformerHelpers>;
 }
 
@@ -85,22 +152,216 @@ describe('SystemMessageTransformer', () => {
     state = makeState();
   });
 
+  it('emits one replacement snapshot and excludes ambient SDK tasks', () => {
+    const message: SDKBackgroundTasksChangedMessage = {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      uuid: '00000000-0000-0000-0000-000000000001',
+      session_id: 'session-1',
+      tasks: [
+        {
+          task_id: 'bash-1',
+          task_type: 'local_bash',
+          description: 'Compile',
+          ambient: false,
+        },
+        {
+          task_id: 'watch-1',
+          task_type: 'watcher',
+          description: 'Watch',
+          ambient: true,
+        },
+      ],
+    };
+    state.getBackgroundTaskCommand.mockImplementation((owner, taskId) =>
+      owner === 'session-1' && taskId === 'bash-1'
+        ? 'npm test -- --watch'
+        : undefined,
+    );
+    const [event] = transformer.transformBackgroundTasksChanged(message, state);
+    expect(event.eventType).toBe('background_tasks_snapshot');
+    expect(event.sessionId).toBe('session-1');
+    expect(state.cacheBackgroundTasksSnapshot).toHaveBeenCalledWith(event);
+    expect(event.tasks).toEqual([
+      {
+        taskId: 'bash-1',
+        taskType: 'local_bash',
+        description: 'Compile',
+        command: 'npm test -- --watch',
+        status: 'running',
+      },
+    ]);
+    expect(state.retainBackgroundTaskCommands).toHaveBeenCalledWith(
+      'session-1',
+      ['bash-1'],
+    );
+    expect(
+      transformer.transformBackgroundTasksChanged(
+        { ...message, tasks: [] },
+        state,
+      )[0].tasks,
+    ).toEqual([]);
+    expect(state.retainBackgroundTaskCommands).toHaveBeenLastCalledWith(
+      'session-1',
+      [],
+    );
+    // A malformed push with no owner cannot be routed to a session.
+    expect(
+      transformer.transformBackgroundTasksChanged(
+        { ...message, session_id: '' },
+        state,
+      ),
+    ).toEqual([]);
+  });
+
   describe('compact_boundary', () => {
-    it('emits compaction_complete with sessionId resolved from active lifecycle ids', () => {
+    it('stamps a matched idle notice using the SDK session id', () => {
+      const helpers = makeHelpers(['active-sess']);
+      helpers.sessionLifecycle.idleCompactionNoticeFor = jest
+        .fn()
+        .mockReturnValue({ preTokens: 1200 });
+      const [event] = transformer.transformCompactBoundary(
+        {
+          session_id: 'sdk-sess',
+          compact_metadata: { trigger: 'auto', pre_tokens: 1000 },
+        } as never,
+        state,
+        helpers,
+        'routing-sess' as never,
+      );
+
+      expect(
+        helpers.sessionLifecycle.idleCompactionNoticeFor,
+      ).toHaveBeenCalledWith('sdk-sess');
+      expect(event).toHaveProperty('idleCompaction', { preTokens: 1200 });
+      expect(event).toHaveProperty('sessionId', 'routing-sess');
+    });
+
+    it('omits the idle field when the lifecycle has no matching notice', () => {
+      const helpers = makeHelpers(['active-sess']);
+      helpers.sessionLifecycle.idleCompactionNoticeFor = jest
+        .fn()
+        .mockReturnValue(undefined);
+      const [event] = transformer.transformCompactBoundary(
+        {
+          session_id: 'sdk-sess',
+          compact_metadata: { trigger: 'auto', pre_tokens: 1000 },
+        } as never,
+        state,
+        helpers,
+      );
+
+      expect(
+        helpers.sessionLifecycle.idleCompactionNoticeFor,
+      ).toHaveBeenCalledWith('sdk-sess');
+      expect(event).not.toHaveProperty('idleCompaction');
+    });
+
+    it('omits the idle field with a partial lifecycle fake', () => {
+      const [event] = transformer.transformCompactBoundary(
+        {
+          session_id: 'sdk-sess',
+          compact_metadata: { trigger: 'auto', pre_tokens: 1000 },
+        } as never,
+        state,
+        makeHelpers(),
+      );
+
+      expect(event).not.toHaveProperty('idleCompaction');
+    });
+
+    it('does not stamp a later manual boundary after a PostCompact-only idle path', () => {
+      const helpers = makeHelpers(['sdk-sess']);
+      helpers.sessionLifecycle.idleCompactionNoticeFor = jest
+        .fn()
+        .mockReturnValue(undefined);
+      const [event] = transformer.transformCompactBoundary(
+        {
+          session_id: 'sdk-sess',
+          compact_metadata: { trigger: 'manual', pre_tokens: 1000 },
+        } as never,
+        state,
+        helpers,
+      );
+
+      expect(event).toHaveProperty('eventType', 'compaction_complete');
+      expect(event).not.toHaveProperty('idleCompaction');
+    });
+
+    it('emits a measurement only for a complete same-boundary SDK pair', () => {
+      for (const [pre, post] of [
+        [1000, 600],
+        [0, 0],
+        [600, 1000],
+        [undefined, 600],
+        [1000, undefined],
+        [NaN, 600],
+        [1000, -1],
+        [Infinity, 600],
+      ]) {
+        const events = transformer.transformCompactBoundary(
+          {
+            uuid: 'boundary-418',
+            session_id: 'sess-418',
+            compact_metadata: {
+              trigger: 'auto',
+              pre_tokens: pre,
+              post_tokens: post,
+            },
+          } as never,
+          state,
+          makeHelpers(),
+        );
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          eventType: 'compaction_complete',
+          boundaryId: 'boundary-418',
+        });
+        if (
+          typeof pre === 'number' &&
+          Number.isFinite(pre) &&
+          pre >= 0 &&
+          typeof post === 'number' &&
+          Number.isFinite(post) &&
+          post >= 0
+        ) {
+          expect(events[0]).toHaveProperty('measurement', {
+            source: 'sdk-compact-metadata',
+            boundaryId: 'boundary-418',
+            preTokens: pre,
+            postTokens: post,
+          });
+        } else {
+          expect(events[0]).not.toHaveProperty('measurement');
+        }
+      }
+      const [event] = transformer.transformCompactBoundary(
+        {
+          session_id: 'sess-418',
+          compact_metadata: {
+            trigger: 'auto',
+            pre_tokens: 1000,
+            post_tokens: 600,
+          },
+        } as never,
+        state,
+        makeHelpers(['sess-418']),
+      );
+      expect(event).toHaveProperty('boundaryId', event.id);
+      expect(event).toHaveProperty('measurement.boundaryId', event.id);
+    });
+    it('skips a compact boundary with no owner despite an active session', () => {
       const helpers = makeHelpers(['active-sess']);
       const msg = {
         compact_metadata: { trigger: 'auto' as const, pre_tokens: 100 },
       } as never;
       const events = transformer.transformCompactBoundary(msg, state, helpers);
-      expect(events).toHaveLength(1);
-      expect(events[0].eventType).toBe('compaction_complete');
+      expect(events).toHaveLength(0);
       expect(state.clearStreamingState).toHaveBeenCalled();
-      expect(helpers.subagentRegistry.pruneSession).toHaveBeenCalledWith(
-        'active-sess',
-      );
+      expect(helpers.subagentRegistry.pruneSession).not.toHaveBeenCalled();
       expect(
         helpers.usageTracker.clearSessionTokenSnapshot,
-      ).toHaveBeenCalledWith('active-sess');
+      ).not.toHaveBeenCalled();
     });
 
     // TASK_2026_295: `sessionId || activeIds[0] || sdkMessage.session_id` put
@@ -178,6 +439,33 @@ describe('SystemMessageTransformer', () => {
       ]);
       expect((events[1] as { delta: string }).delta).toBe('output text');
     });
+
+    it('passes unrelated utilization stdout through unchanged', () => {
+      const content = 'Current capacity: 20% used';
+      const events = transformer.transformLocalCommandOutput(
+        { content, session_id: 'sess-x' } as never,
+        makeHelpers(),
+      );
+      expect(events[1]).toMatchObject({ delta: content });
+    });
+
+    it('renders /usage stdout as one ptah-ui block', () => {
+      const usage = readFileSync(
+        join(
+          __dirname,
+          '../../../../../shared/src/lib/local-command/__fixtures__/usage.txt',
+        ),
+        'utf8',
+      );
+      const events = transformer.transformLocalCommandOutput(
+        { content: usage, session_id: 'sess-x' } as never,
+        makeHelpers(),
+        undefined,
+      );
+      const delta = (events[1] as { delta: string }).delta;
+      expect(delta.startsWith('```ptah-ui')).toBe(true);
+      expect(delta).not.toBe(usage);
+    });
   });
 
   describe('task_started', () => {
@@ -191,7 +479,11 @@ describe('SystemMessageTransformer', () => {
         session_id: 'sess',
       } as never;
       transformer.transformTaskStarted(msg, state, helpers, 'sess' as never);
-      expect(state.setTaskParent).toHaveBeenCalledWith('task-1', 'tool-1');
+      expect(state.setTaskParent).toHaveBeenCalledWith(
+        'task-1',
+        'tool-1',
+        'sess',
+      );
       expect(helpers.subagentRegistry.setTaskId).toHaveBeenCalledWith(
         'tool-1',
         'task-1',
@@ -224,6 +516,48 @@ describe('SystemMessageTransformer', () => {
       expect(state.markTaskStartedEmitted).not.toHaveBeenCalled();
     });
 
+    it('names agent_start by subagent_type, not the local_agent task category', () => {
+      // task_started can beat the Task tool_use; its agent_start then is the
+      // only one, and the sidebar showed "local_agent" as the agent name.
+      const helpers = makeHelpers();
+      const msg = {
+        task_id: 'task-race',
+        tool_use_id: 'toolu_race',
+        skip_transcript: false,
+        task_type: 'local_agent',
+        subagent_type: 'code-reviewer',
+        description: 'Review the diff',
+      } as never;
+      const events = transformer.transformTaskStarted(
+        msg,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      expect(events[0]).toMatchObject({
+        eventType: 'agent_start',
+        toolCallId: 'toolu_race',
+        agentType: 'code-reviewer',
+      });
+    });
+
+    it('falls back to the task category when no subagent_type is known', () => {
+      const helpers = makeHelpers();
+      const msg = {
+        task_id: 'task-plain',
+        tool_use_id: 'toolu_plain',
+        skip_transcript: false,
+        task_type: 'local_agent',
+      } as never;
+      const events = transformer.transformTaskStarted(
+        msg,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      expect(events[0]).toMatchObject({ agentType: 'local_agent' });
+    });
+
     it('rejects a local_bash task_started: no agent_start, no bookkeeping, task marked', () => {
       const helpers = makeHelpers();
       const msg = {
@@ -243,7 +577,11 @@ describe('SystemMessageTransformer', () => {
       );
 
       expect(events).toEqual([]);
-      expect(state.markNonAgentTask).toHaveBeenCalledWith('task-bash');
+      expect(state.markNonAgentTask).toHaveBeenCalledWith(
+        'task-bash',
+        'toolu_bash',
+        'sess',
+      );
       expect(state.setTaskParent).not.toHaveBeenCalled();
       expect(helpers.subagentRegistry.setTaskId).not.toHaveBeenCalled();
       expect(state.markTaskStartedEmitted).not.toHaveBeenCalled();
@@ -399,6 +737,375 @@ describe('SystemMessageTransformer', () => {
       expect(
         helpers.subagentRegistry.peekPendingTeammateName,
       ).toHaveBeenCalledWith('tool-5');
+    });
+
+    describe('is_backgrounded (SendMessage-resumed subagent)', () => {
+      const bgMsg = (isBackgrounded?: boolean) =>
+        ({
+          task_id: 'task-resumed',
+          tool_use_id: 'toolu_sendmsg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          subagent_type: 'code-reviewer',
+          description: 'Continue the review',
+          is_backgrounded: isBackgrounded,
+        }) as never;
+
+      it('emits agent_start AND background_agent_started when is_backgrounded is true', () => {
+        const helpers = makeHelpers();
+        const events = transformer.transformTaskStarted(
+          bgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(events.map((e) => e.eventType)).toEqual([
+          'agent_start',
+          'background_agent_started',
+        ]);
+        expect(events[1]).toMatchObject({
+          toolCallId: 'toolu_sendmsg',
+          parentToolUseId: 'toolu_sendmsg',
+          agentType: 'code-reviewer',
+          agentDescription: 'Continue the review',
+          sessionId: 'sess',
+        });
+        // No record yet: the later SubagentStart registers it as background.
+        expect(
+          helpers.subagentRegistry.markPendingBackground,
+        ).toHaveBeenCalledWith('toolu_sendmsg');
+      });
+
+      it.each([false, undefined])(
+        'emits only agent_start when is_backgrounded is %s',
+        (flag) => {
+          const helpers = makeHelpers();
+          const events = transformer.transformTaskStarted(
+            bgMsg(flag),
+            state,
+            helpers,
+            'sess' as never,
+          );
+
+          expect(events.map((e) => e.eventType)).toEqual(['agent_start']);
+          expect(helpers.subagentRegistry.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('a later task_updated backgrounding the same task emits no duplicate', () => {
+        const helpers = makeHelpers();
+        const records = new Map<string, Record<string, unknown>>([
+          ['toolu_sendmsg', { toolCallId: 'toolu_sendmsg', status: 'running' }],
+        ]);
+        (helpers.subagentRegistry.get as jest.Mock).mockImplementation(
+          (id: string) => records.get(id) ?? null,
+        );
+        (helpers.subagentRegistry.update as jest.Mock).mockImplementation(
+          (id: string, patch: Record<string, unknown>) => {
+            records.set(id, { ...records.get(id), ...patch });
+          },
+        );
+
+        const started = transformer.transformTaskStarted(
+          bgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+        expect(
+          started.filter((e) => e.eventType === 'background_agent_started'),
+        ).toHaveLength(1);
+
+        state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+        const updated = transformer.transformTaskUpdated(
+          {
+            task_id: 'task-resumed',
+            patch: { status: 'running', is_backgrounded: true },
+          } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(updated.map((e) => e.eventType)).toEqual(['agent_status']);
+      });
+      it('a later task_updated backgrounding the same task emits no duplicate even with NO registry record', () => {
+        // A SendMessage-resumed subagent has no registry record under the
+        // SendMessage tool_use id: `get` → null and `update` is a no-op, so
+        // only the transformer's announcement mark can dedup the pair.
+        const helpers = makeHelpers();
+
+        const started = transformer.transformTaskStarted(
+          bgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+        expect(
+          started.filter((e) => e.eventType === 'background_agent_started'),
+        ).toHaveLength(1);
+
+        state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+        const updated = transformer.transformTaskUpdated(
+          {
+            task_id: 'task-resumed',
+            patch: { status: 'running', is_backgrounded: true },
+          } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(updated.map((e) => e.eventType)).toEqual(['agent_status']);
+        expect(state.markBackgroundAnnounced).toHaveBeenCalledTimes(1);
+        expect(state.markBackgroundAnnounced).toHaveBeenCalledWith(
+          'toolu_sendmsg',
+          'task_started',
+        );
+      });
+    });
+
+    describe('is_backgrounded after the Task tool_use already emitted agent_start', () => {
+      // The SDK backgrounds Task-tool subagents by default and OMITS
+      // `run_in_background` from the tool input, so the assistant transformer
+      // emits agent_start (and marks it emitted) without classifying the
+      // spawn as background. task_started is then the only signal.
+      const defaultBgMsg = (isBackgrounded?: boolean) =>
+        ({
+          task_id: 'task-default-bg',
+          tool_use_id: 'toolu_task',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          subagent_type: 'Explore',
+          description: 'Survey the repo',
+          is_backgrounded: isBackgrounded,
+        }) as never;
+
+      function makeRegistryBackedHelpers() {
+        const helpers = makeHelpers();
+        const records = new Map<string, Record<string, unknown>>([
+          [
+            'toolu_task',
+            {
+              toolCallId: 'toolu_task',
+              status: 'running',
+              isBackground: false,
+              agentType: 'Explore',
+            },
+          ],
+        ]);
+        (helpers.subagentRegistry.get as jest.Mock).mockImplementation(
+          (id: string) => records.get(id) ?? null,
+        );
+        (helpers.subagentRegistry.update as jest.Mock).mockImplementation(
+          (id: string, patch: Record<string, unknown>) => {
+            records.set(id, { ...records.get(id), ...patch });
+          },
+        );
+        return { helpers, records };
+      }
+
+      it('announces the background agent exactly once and no second agent_start', () => {
+        const { helpers, records } = makeRegistryBackedHelpers();
+        state.isTaskStartedEmitted.mockReturnValue(true);
+
+        const first = transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+        expect(first.map((e) => e.eventType)).toEqual([
+          'background_agent_started',
+        ]);
+        expect(first[0]).toMatchObject({
+          toolCallId: 'toolu_task',
+          agentType: 'Explore',
+          agentDescription: 'Survey the repo',
+          sessionId: 'sess',
+        });
+        expect(state.markTaskStartedEmitted).not.toHaveBeenCalled();
+        expect(records.get('toolu_task')).toMatchObject({
+          status: 'background',
+          isBackground: true,
+        });
+
+        // A repeated task_started (or a later task_updated) never re-announces.
+        const again = transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+        expect(again).toEqual([]);
+        expect(state.markBackgroundAnnounced).toHaveBeenCalledTimes(1);
+        expect(state.markBackgroundAnnounced).toHaveBeenCalledWith(
+          'toolu_task',
+          'task_tool',
+        );
+      });
+
+      it('marks the task pending background when SubagentStart has not registered it yet', () => {
+        const helpers = makeHelpers();
+        (helpers.subagentRegistry.get as jest.Mock).mockReturnValue(null);
+        state.isTaskStartedEmitted.mockReturnValue(true);
+
+        const events = transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(events.map((e) => e.eventType)).toEqual([
+          'background_agent_started',
+        ]);
+        expect(
+          helpers.subagentRegistry.markPendingBackground,
+        ).toHaveBeenCalledWith('toolu_task');
+        expect(helpers.subagentRegistry.update).not.toHaveBeenCalled();
+      });
+
+      it('leaves no pending marker for a foreground Task', () => {
+        const helpers = makeHelpers();
+        (helpers.subagentRegistry.get as jest.Mock).mockReturnValue(null);
+        state.isTaskStartedEmitted.mockReturnValue(true);
+
+        transformer.transformTaskStarted(
+          defaultBgMsg(false),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(
+          helpers.subagentRegistry.markPendingBackground,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('emits no transformer terminal on task_notification (SubagentStop ends the entry)', () => {
+        const { helpers } = makeRegistryBackedHelpers();
+        state.isTaskStartedEmitted.mockReturnValue(true);
+        transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        state.getTaskParentToolUseId.mockReturnValue('toolu_task');
+        const settled = transformer.transformTaskNotification(
+          {
+            task_id: 'task-default-bg',
+            tool_use_id: 'toolu_task',
+            status: 'completed',
+            summary: 'done',
+          } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(settled.map((e) => e.eventType)).toEqual(['agent_completed']);
+        expect(state.clearBackgroundAnnounced).toHaveBeenCalledWith(
+          'toolu_task',
+        );
+      });
+
+      it('reports a user stop as background_agent_stopped addressed by toolCallId', () => {
+        const { helpers, records } = makeRegistryBackedHelpers();
+        records.set('toolu_task', {
+          ...records.get('toolu_task'),
+          agentId: 'abc123',
+        });
+        state.isTaskStartedEmitted.mockReturnValue(true);
+        transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        state.getTaskParentToolUseId.mockReturnValue('toolu_task');
+        const stopped = transformer.transformTaskNotification(
+          {
+            task_id: 'task-default-bg',
+            tool_use_id: 'toolu_task',
+            status: 'stopped',
+          } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(stopped.map((e) => e.eventType)).toEqual([
+          'agent_completed',
+          'background_agent_stopped',
+        ]);
+        // agentId '' so the store resolves the entry by toolCallId even after
+        // SubagentStop re-keyed it onto its real agentId.
+        expect(stopped[1]).toMatchObject({
+          toolCallId: 'toolu_task',
+          agentId: '',
+        });
+      });
+
+      it('defers an explicit run_in_background spawn to its placeholder tool_result', () => {
+        const { helpers } = makeRegistryBackedHelpers();
+        state.isTaskStartedEmitted.mockReturnValue(true);
+        state.hasBackgroundTaskToolUseId.mockReturnValue(true);
+
+        const events = transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(events).toEqual([]);
+        expect(state.markBackgroundAnnounced).not.toHaveBeenCalled();
+        expect(helpers.subagentRegistry.update).not.toHaveBeenCalled();
+      });
+
+      it.each([false, undefined])(
+        'stays silent when is_backgrounded is %s',
+        (flag) => {
+          const { helpers } = makeRegistryBackedHelpers();
+          state.isTaskStartedEmitted.mockReturnValue(true);
+
+          const events = transformer.transformTaskStarted(
+            defaultBgMsg(flag),
+            state,
+            helpers,
+            'sess' as never,
+          );
+
+          expect(events).toEqual([]);
+          expect(helpers.subagentRegistry.update).not.toHaveBeenCalled();
+          expect(state.markBackgroundAnnounced).not.toHaveBeenCalled();
+        },
+      );
+
+      it('stays silent when the spawn was already classified as background', () => {
+        const { helpers, records } = makeRegistryBackedHelpers();
+        records.set('toolu_task', {
+          toolCallId: 'toolu_task',
+          status: 'background',
+          isBackground: true,
+        });
+        state.isTaskStartedEmitted.mockReturnValue(true);
+
+        const events = transformer.transformTaskStarted(
+          defaultBgMsg(true),
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(events).toEqual([]);
+        expect(state.markBackgroundAnnounced).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -613,7 +1320,112 @@ describe('SystemMessageTransformer', () => {
   });
 
   describe('task_notification', () => {
-    it('cleans up taskId mapping and emits agent_completed', () => {
+    it('uses a Ptah notice only for a recorded stopped task', () => {
+      const helpers = makeHelpers();
+      helpers.stopNotices.record(
+        'sess',
+        'task-budget',
+        'Ptah stopped `Explore`: handoff size. The user did not stop it.',
+      );
+      const stopped = {
+        task_id: 'task-budget',
+        tool_use_id: 'tool-budget',
+        status: 'stopped',
+        summary: 'Agent "Explore" was stopped by user',
+      };
+      const budgetEvents = transformer.transformTaskNotification(
+        stopped as never,
+        state,
+        helpers,
+      );
+      expect(budgetEvents[0]).toMatchObject({
+        eventType: 'agent_completed',
+        summary:
+          'Ptah stopped `Explore`: handoff size. The user did not stop it.',
+      });
+      expect(JSON.stringify(budgetEvents)).not.toContain('stopped by user');
+
+      const userEvents = transformer.transformTaskNotification(
+        { ...stopped, task_id: 'task-user', tool_use_id: 'tool-user' } as never,
+        state,
+        helpers,
+      );
+      expect(userEvents[0]).toMatchObject({
+        eventType: 'agent_completed',
+        summary: 'Agent "Explore" was stopped by user',
+      });
+    });
+
+    it.each(['stopped', 'killed'])(
+      'reads a %s task with a Ptah notice as a budget-monitor stop',
+      (status) => {
+        const helpers = makeHelpers();
+        const notice =
+          'Ptah stopped `Explore`: handoff size. The user did not stop it.';
+        helpers.stopNotices.record('sess', 'task-budget', notice);
+
+        const [event] = transformer.transformTaskNotification(
+          {
+            task_id: 'task-budget',
+            tool_use_id: 'tool-budget',
+            status,
+            summary: 'Agent "Explore" was stopped by user',
+          } as never,
+          state,
+          helpers,
+        );
+
+        expect(event).toMatchObject({
+          eventType: 'agent_completed',
+          status: 'stopped',
+          summary: notice,
+          stoppedBy: 'budget-monitor',
+        });
+      },
+    );
+
+    it('reads a killed task with no Ptah notice as a user stop', () => {
+      const helpers = makeHelpers();
+
+      const [event] = transformer.transformTaskNotification(
+        {
+          task_id: 'task-user',
+          tool_use_id: 'tool-user',
+          status: 'killed',
+          summary: 'Agent "Explore" was stopped by user',
+        } as never,
+        state,
+        helpers,
+      );
+
+      expect(event).toMatchObject({
+        eventType: 'agent_completed',
+        status: 'stopped',
+        summary: 'Agent "Explore" was stopped by user',
+      });
+      expect(event).not.toHaveProperty('stoppedBy');
+    });
+
+    it('ignores a Ptah notice for a task that completed normally', () => {
+      const helpers = makeHelpers();
+      helpers.stopNotices.record('sess', 'task-done', 'Ptah stopped it.');
+
+      const [event] = transformer.transformTaskNotification(
+        {
+          task_id: 'task-done',
+          tool_use_id: 'tool-done',
+          status: 'completed',
+          summary: 'done',
+        } as never,
+        state,
+        helpers,
+      );
+
+      expect(event).toMatchObject({ status: 'completed', summary: 'done' });
+      expect(event).not.toHaveProperty('stoppedBy');
+    });
+
+    it('cleans up taskId mapping and emits agent_completed for a missing notification tool_use_id', () => {
       state.getTaskParentToolUseId.mockReturnValue('tool-n');
       const helpers = makeHelpers();
       const msg = {
@@ -624,38 +1436,570 @@ describe('SystemMessageTransformer', () => {
         usage: { total_tokens: 1, tool_uses: 0, duration_ms: 1 },
       } as never;
       const events = transformer.transformTaskNotification(msg, state, helpers);
-      expect(state.clearTaskParent).toHaveBeenCalledWith('task-n');
+      expect(state.clearTaskParent).toHaveBeenCalledWith('task-n', undefined);
       expect(events).toHaveLength(1);
-      expect(events[0].eventType).toBe('agent_completed');
+      expect(events[0]).toMatchObject({
+        eventType: 'agent_completed',
+        parentToolUseId: 'tool-n',
+      });
     });
 
-    it('still cleans up taskId mapping when skip_transcript=true and emits nothing', () => {
+    it('emits agent_completed without transcript text when skip_transcript=true', () => {
       state.getTaskParentToolUseId.mockReturnValue('tool-skip');
       const helpers = makeHelpers();
       const msg = {
         task_id: 'task-skip',
-        status: 'success',
+        status: 'completed',
+        summary: 'hidden transcript',
+        output_file: '/tmp/hidden.jsonl',
         skip_transcript: true,
       } as never;
       const events = transformer.transformTaskNotification(msg, state, helpers);
-      expect(state.clearTaskParent).toHaveBeenCalledWith('task-skip');
-      expect(events).toEqual([]);
+      expect(state.clearTaskParent).toHaveBeenCalledWith(
+        'task-skip',
+        undefined,
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0].eventType).toBe('agent_completed');
+      expect(events[0]).toMatchObject({ summary: '', outputFile: '' });
+      expect(JSON.stringify(events[0])).not.toContain('hidden transcript');
     });
 
-    it('emits nothing for a task marked non-agent, and still clears the mapping', () => {
+    it('retains correlation from a skip_transcript start and emits one terminal for a skip_transcript notification', () => {
+      const helpers = makeHelpers();
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-skip-start',
+          tool_use_id: 'toolu_skip_start',
+          task_type: 'local_agent',
+          skip_transcript: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-skip-start',
+          status: 'completed',
+          summary: 'hidden transcript',
+          skip_transcript: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((event) => event.eventType)).toEqual([
+        'agent_completed',
+      ]);
+      expect(events[0]).toMatchObject({
+        parentToolUseId: 'toolu_skip_start',
+        status: 'completed',
+      });
+    });
+
+    it('settles no row and warns when notification correlation has no tool-use key', () => {
+      const helpers = makeHelpers();
+      const events = transformer.transformTaskNotification(
+        { task_id: 'task-unresolved', status: 'completed' } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events).toEqual([]);
+      expect(helpers.logger.warn).toHaveBeenCalledWith(
+        '[SdkMessageTransformer] task_notification: unresolved agent lifecycle, skipping terminal events',
+        { taskId: 'task-unresolved', status: 'completed', sessionId: 'sess' },
+      );
+    });
+
+    it('emits agent_completed once for a duplicate notification with an explicit tool_use_id', () => {
+      const helpers = makeHelpers();
+      const msg = {
+        task_id: 'task-duplicate',
+        tool_use_id: 'toolu_duplicate',
+        status: 'completed',
+      } as never;
+
+      const first = transformer.transformTaskNotification(
+        msg,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      const second = transformer.transformTaskNotification(
+        msg,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(first.map((event) => event.eventType)).toEqual([
+        'agent_completed',
+      ]);
+      expect(second).toEqual([]);
+    });
+
+    it('settles a local_bash task as a tool_result, and still clears the mapping', () => {
       state.isNonAgentTask.mockReturnValue(true);
       const helpers = makeHelpers();
       const msg = {
         task_id: 'task-bash',
         tool_use_id: 'toolu_bash',
-        status: 'success',
+        status: 'completed',
+        summary: 'Successfully ran target cli:test',
+        output_file: '/tmp/bash.log',
         usage: { total_tokens: 1, tool_uses: 0, duration_ms: 1 },
       } as never;
 
       const events = transformer.transformTaskNotification(msg, state, helpers);
 
-      expect(events).toEqual([]);
-      expect(state.clearTaskParent).toHaveBeenCalledWith('task-bash');
+      expect(events).toMatchObject([
+        {
+          eventType: 'tool_result',
+          toolCallId: 'toolu_bash',
+          isError: false,
+          output: {
+            summary: 'Successfully ran target cli:test',
+            outputFile: '/tmp/bash.log',
+          },
+        },
+      ]);
+      expect(state.clearTaskParent).toHaveBeenCalledWith(
+        'task-bash',
+        undefined,
+      );
+    });
+
+    it('emits both terminal events without transcript text for a skip_transcript SendMessage notification', () => {
+      const helpers = makeHelpers();
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-skip-background',
+          tool_use_id: 'toolu_skip_background',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      state.getTaskParentToolUseId.mockReturnValue('toolu_skip_background');
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-skip-background',
+          status: 'completed',
+          summary: 'hidden transcript',
+          output_file: '/tmp/hidden.jsonl',
+          skip_transcript: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((event) => event.eventType)).toEqual([
+        'agent_completed',
+        'background_agent_completed',
+      ]);
+      expect(events[0]).toMatchObject({ summary: '', outputFile: '' });
+      expect(JSON.stringify(events[0])).not.toContain('hidden transcript');
+      expect(events[1]).toMatchObject({ result: undefined });
+      expect(JSON.stringify(events[1])).not.toContain('hidden transcript');
+    });
+
+    it('emits background_agent_completed once for a task the transformer announced as background', () => {
+      const helpers = makeHelpers();
+      // SendMessage-resumed subagent: announced via task_started, no registry
+      // record under the SendMessage tool_use id, no agentId ever learned.
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-resumed',
+          tool_use_id: 'toolu_sendmsg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+      const notif = {
+        task_id: 'task-resumed',
+        status: 'completed',
+        summary: 'review finished',
+        usage: { total_tokens: 10, tool_uses: 2, duration_ms: 42 },
+      } as never;
+
+      const events = transformer.transformTaskNotification(
+        notif,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual([
+        'agent_completed',
+        'background_agent_completed',
+      ]);
+      expect(events[1]).toMatchObject({
+        toolCallId: 'toolu_sendmsg',
+        agentId: '',
+        agentType: 'unknown',
+        result: 'review finished',
+        duration: 42,
+        sessionId: 'sess',
+      });
+      expect(state.clearBackgroundAnnounced).toHaveBeenCalledWith(
+        'toolu_sendmsg',
+      );
+
+      // A repeated notification must not emit it a second time.
+      const again = transformer.transformTaskNotification(
+        notif,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      expect(
+        again.filter((e) => e.eventType === 'background_agent_completed'),
+      ).toHaveLength(0);
+    });
+
+    it('emits no background_agent_completed for a task it never announced', () => {
+      state.getTaskParentToolUseId.mockReturnValue('tool-plain');
+      const helpers = makeHelpers();
+      const msg = {
+        task_id: 'task-plain',
+        status: 'success',
+        summary: 'done',
+        usage: { total_tokens: 1, tool_uses: 0, duration_ms: 1 },
+      } as never;
+
+      const events = transformer.transformTaskNotification(msg, state, helpers);
+
+      expect(events.map((e) => e.eventType)).toEqual(['agent_completed']);
+      // Harmless delete of an absent mark — the settle path clears first, so
+      // a stale mark from any origin can never leak.
+      expect(state.clearBackgroundAnnounced).toHaveBeenCalledWith('tool-plain');
+    });
+
+    it('emits background_agent_completed with status "failed" for a failed SendMessage-resumed task', () => {
+      const helpers = makeHelpers();
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-resumed',
+          tool_use_id: 'toolu_sendmsg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-resumed',
+          status: 'failed',
+          summary: 'agent crashed',
+          usage: { total_tokens: 10, tool_uses: 1, duration_ms: 42 },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual([
+        'agent_completed',
+        'background_agent_completed',
+      ]);
+      expect(events[1]).toMatchObject({
+        toolCallId: 'toolu_sendmsg',
+        agentId: '',
+        status: 'failed',
+        result: 'agent crashed',
+      });
+    });
+
+    it('emits background_agent_stopped for a stopped SendMessage-resumed task', () => {
+      const helpers = makeHelpers();
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-resumed',
+          tool_use_id: 'toolu_sendmsg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-resumed',
+          status: 'stopped',
+          usage: { total_tokens: 10, tool_uses: 1, duration_ms: 42 },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual([
+        'agent_completed',
+        'background_agent_stopped',
+      ]);
+      expect(events[1]).toMatchObject({
+        toolCallId: 'toolu_sendmsg',
+        agentId: '',
+        agentType: 'unknown',
+      });
+      expect(events[1]).not.toHaveProperty('stoppedBy');
+      expect(events[1]).not.toHaveProperty('reason');
+    });
+
+    it.each(['stopped', 'killed'])(
+      'marks background_agent_stopped as a budget-monitor stop for a %s task with a Ptah notice',
+      (status) => {
+        const helpers = makeHelpers();
+        const notice =
+          'Ptah stopped `Explore`: budget. The user did not stop it.';
+        helpers.stopNotices.record('sess', 'task-resumed', notice);
+        transformer.transformTaskStarted(
+          {
+            task_id: 'task-resumed',
+            tool_use_id: 'toolu_sendmsg',
+            skip_transcript: false,
+            task_type: 'local_agent',
+            is_backgrounded: true,
+          } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+        const events = transformer.transformTaskNotification(
+          { task_id: 'task-resumed', status } as never,
+          state,
+          helpers,
+          'sess' as never,
+        );
+
+        expect(events.map((e) => e.eventType)).toEqual([
+          'agent_completed',
+          'background_agent_stopped',
+        ]);
+        expect(events[0]).toMatchObject({
+          status: 'stopped',
+          stoppedBy: 'budget-monitor',
+        });
+        expect(events[1]).toMatchObject({
+          toolCallId: 'toolu_sendmsg',
+          stoppedBy: 'budget-monitor',
+          reason: notice,
+        });
+      },
+    );
+
+    it('emits NO terminal background event for a task announced via task_updated (SubagentStop owns it)', () => {
+      const helpers = makeHelpers();
+      // A Task backgrounded mid-run: announced by `task_updated`, not
+      // `task_started`, and the registry record under the same tool_use id
+      // means the SubagentStop hook path ends the tray entry. A second
+      // terminal event here would insert a duplicate entry.
+      state.getTaskParentToolUseId.mockReturnValue('toolu_midrun');
+      const updated = transformer.transformTaskUpdated(
+        {
+          task_id: 'task-midrun',
+          patch: { status: 'running', is_backgrounded: true },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+      expect(
+        updated.filter((e) => e.eventType === 'background_agent_started'),
+      ).toHaveLength(1);
+      expect(state.getBackgroundAnnounceOrigin('toolu_midrun')).toBe(
+        'task_updated',
+      );
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-midrun',
+          status: 'completed',
+          summary: 'done',
+          usage: { total_tokens: 1, tool_uses: 0, duration_ms: 1 },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual(['agent_completed']);
+      // The mark is dropped when the task settles whatever its origin —
+      // compaction no longer clears it, so a task_updated mark must not leak.
+      expect(state.clearBackgroundAnnounced).toHaveBeenCalledWith(
+        'toolu_midrun',
+      );
+    });
+
+    it('a compact boundary between announcement and notification does not lose the terminal event', () => {
+      const helpers = makeHelpers();
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-resumed',
+          tool_use_id: 'toolu_sendmsg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      // Compaction lands while the background task is still settling. The
+      // real transformer state keeps the announcement marks across
+      // `clearStreamingState`; the mock mirrors that (the Map is module
+      // scope and `clearStreamingState` is a plain jest.fn()).
+      transformer.transformCompactBoundary(
+        {
+          compact_metadata: { trigger: 'auto' as const, pre_tokens: 100 },
+        } as never,
+        state,
+        helpers,
+      );
+      expect(state.clearStreamingState).toHaveBeenCalled();
+
+      state.getTaskParentToolUseId.mockReturnValue('toolu_sendmsg');
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-resumed',
+          status: 'completed',
+          summary: 'review finished',
+          usage: { total_tokens: 10, tool_uses: 2, duration_ms: 42 },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual([
+        'agent_completed',
+        'background_agent_completed',
+      ]);
+    });
+
+    it('(b) background local_agent subagent still emits agent_completed and its background terminal', () => {
+      const helpers = makeHelpers();
+      (helpers.turnState.get as jest.Mock).mockReturnValue({
+        backgroundTasks: [
+          {
+            id: 'task-bg-agent',
+            type: 'local_agent',
+            status: 'running',
+            description: 'review',
+          },
+        ],
+      });
+      transformer.transformTaskStarted(
+        {
+          task_id: 'task-bg-agent',
+          tool_use_id: 'toolu_agent_bg',
+          skip_transcript: false,
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-bg-agent',
+          tool_use_id: 'toolu_agent_bg',
+          status: 'completed',
+          summary: 'review finished',
+          usage: { total_tokens: 10, tool_uses: 2, duration_ms: 42 },
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(
+        events.map((e) => e.eventType).filter((t) => t !== 'turn_state'),
+      ).toEqual(['agent_completed', 'background_agent_completed']);
+    });
+
+    it('(a) background shell with a lost mark but a known shell tool_use emits tool_result, not agent_completed', () => {
+      const helpers = makeHelpers();
+      state.isBackgroundShellToolUse.mockImplementation(
+        (toolUseId, sessionId) =>
+          toolUseId === 'toolu_shell' && sessionId === 'sess',
+      );
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-shell',
+          tool_use_id: 'toolu_shell',
+          status: 'stopped',
+          summary: 'Background command stopped',
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual(['tool_result']);
+      expect(events[0]).toMatchObject({
+        toolCallId: 'toolu_shell',
+        isError: true,
+      });
+    });
+
+    it('(a) background shell known only from the turn-state snapshot emits tool_result, not agent_completed', () => {
+      const helpers = makeHelpers();
+      (helpers.turnState.get as jest.Mock).mockReturnValue({
+        backgroundTasks: [
+          {
+            id: 'task-shell-snap',
+            type: 'local_bash',
+            status: 'running',
+            description: 'npm run watch',
+          },
+        ],
+      });
+
+      const events = transformer.transformTaskNotification(
+        {
+          task_id: 'task-shell-snap',
+          tool_use_id: 'toolu_shell_snap',
+          status: 'completed',
+          summary: 'exit 0',
+        } as never,
+        state,
+        helpers,
+        'sess' as never,
+      );
+
+      expect(events.map((e) => e.eventType)).toEqual(['tool_result']);
     });
   });
 });
@@ -730,7 +2074,10 @@ describe('SystemMessageTransformer - task_notification turn_state (TASK_2026_360
       'sess-1' as never,
     );
 
-    expect(events.map((e) => e.eventType)).toEqual(['turn_state']);
+    expect(events.map((e) => e.eventType)).toEqual([
+      'tool_result',
+      'turn_state',
+    ]);
   });
 
   it('emits no turn_state while generating (applySnapshot returns null)', () => {

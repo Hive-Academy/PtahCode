@@ -6,8 +6,10 @@
  * `get_state` request, parses JSONL events/responses from stdout, resolves the
  * turn on the RPC-only `agent_settled` event, then kills the child so no
  * persistent process leaks. Tests mock cli-adapter.utils (spawnCli /
- * resolveCliPath / probeCliVersion) and fs/promises (auth.json) so no real
- * process or disk access happens. Covers: detect() (installed/not, supportsSteer
+ * resolveCliPath / probeCliVersion / probeCliVersionDetailed) so no real
+ * process access happens. ensureTokensFresh() is driven through mocked
+ * `pi auth check --provider <id>` exit codes (0 ready, 1 not-ready, anything
+ * else unknown). Covers: detect() (installed/not, capabilities
  * true), listModels() parsing, runSdk() arg construction (--mode rpc / -a /
  * --model / --thinking, NO positional prompt), initial prompt + get_state written
  * to stdin, session id capture (session header + get_state response),
@@ -106,6 +108,7 @@ let spawnedChildren: FakeChildControls[] = [];
 const mockSpawnCli = jest.fn();
 const mockResolveCliPath = jest.fn();
 const mockProbeCliVersion = jest.fn();
+const mockProbeCliVersionDetailed = jest.fn();
 const mockKillProcessTree = jest.fn();
 
 jest.mock('./cli-adapter.utils', () => {
@@ -117,21 +120,34 @@ jest.mock('./cli-adapter.utils', () => {
     spawnCli: (...args: unknown[]) => mockSpawnCli(...args),
     resolveCliPath: (...args: unknown[]) => mockResolveCliPath(...args),
     probeCliVersion: (...args: unknown[]) => mockProbeCliVersion(...args),
-    // Settle/abort teardown tree-kills the child by PID. Mock it so the test
-    // never issues a real process.kill(-pid) group-kill against the runner.
+    probeCliVersionDetailed: (...args: unknown[]) =>
+      mockProbeCliVersionDetailed(...args),
+  };
+});
+
+jest.mock('@ptah-extension/platform-core', () => {
+  const actual = jest.requireActual<
+    typeof import('@ptah-extension/platform-core')
+  >('@ptah-extension/platform-core');
+  return {
+    ...actual,
     killProcessTree: (...args: unknown[]) => mockKillProcessTree(...args),
   };
 });
 
-const mockReadFile = jest.fn();
-
-jest.mock('fs/promises', () => ({
-  readFile: (...args: unknown[]) => mockReadFile(...args),
-}));
-
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import type { Logger } from '@ptah-extension/vscode-core';
+import { laneTurnInputContractViolations } from '../testing/lane-turn-input-contract';
 import { PiCliAdapter } from './pi-cli.adapter';
 import type { SdkHandle } from './cli-adapter.interface';
-import type { CliOutputSegment } from '@ptah-extension/shared';
+import type {
+  AgentRoleDefinition,
+  CliOutputSegment,
+} from '@ptah-extension/shared';
+import { buildTaskPrompt, renderRoleBlock } from './cli-adapter.utils';
+import { resolveCliLanePolicy } from '../cli-lane-policy-resolver';
+import { LaneInstructionFileStore } from '../lane-instruction-file-store';
+import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 
 /** Drain a handle's raw output + structured segments into arrays. */
 function collect(handle: SdkHandle): {
@@ -169,12 +185,131 @@ describe('PiCliAdapter (RPC mode)', () => {
       spawnedChildren.push(currentChild);
       return currentChild.child;
     });
-    mockReadFile.mockRejectedValue(new Error('missing'));
+    mockProbeCliVersionDetailed.mockResolvedValue({
+      version: undefined,
+      exitCode: null,
+    });
     adapter = new PiCliAdapter();
   });
 
+  it('emits one summed turn telemetry record at settle without counting turn_end twice', async () => {
+    const handle = await adapter.runSdk({
+      task: 'Count',
+      workingDirectory: '/proj',
+      model: 'provider/model',
+    });
+    const { segments } = collect(handle);
+    const write = (value: unknown) =>
+      currentChild?.stdout.write(`${JSON.stringify(value)}\n`);
+    write({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        model: 'provider/model',
+        usage: {
+          input: 10,
+          output: 2,
+          cacheRead: 3,
+          cacheWrite: 1,
+          cost: { total: 0.1 },
+        },
+      },
+    });
+    write({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        model: 'provider/model',
+        usage: {
+          input: 5,
+          output: 4,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cost: { total: 0.2 },
+        },
+      },
+    });
+    write({
+      type: 'turn_end',
+      message: {
+        role: 'assistant',
+        model: 'provider/model',
+        usage: { input: 5, output: 4 },
+      },
+    });
+    expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(0);
+    write({ type: 'agent_settled' });
+    await handle.done;
+    const telemetry = segments.filter((segment) => segment.turnTelemetry);
+    expect(telemetry).toHaveLength(1);
+    expect(telemetry[0].turnTelemetry).toMatchObject({
+      status: 'reported',
+      usage: { inputTokens: 15, outputTokens: 6, modelId: 'provider/model' },
+    });
+    expect(telemetry[0].usage).toMatchObject({
+      inputTokens: 15,
+      outputTokens: 6,
+    });
+    expect(handle).toMatchObject({
+      outcomeUsageIsTurnTotal: true,
+      usageScope: 'turn',
+    });
+  });
+
+  it('uses turn_end as fallback and marks a turn with no usage event unavailable', async () => {
+    const handle = await adapter.runSdk({
+      task: 'Count',
+      workingDirectory: '/proj',
+      model: 'provider/model',
+    });
+    const { segments } = collect(handle);
+    currentChild?.stdout.write(
+      `${JSON.stringify({ type: 'turn_end', message: { role: 'assistant', model: 'provider/model', usage: { input: 7, output: 3 } } })}\n`,
+    );
+    currentChild?.stdout.write('{"type":"agent_settled"}\n');
+    await handle.done;
+    expect(
+      segments.filter((segment) => segment.turnTelemetry)[0].turnTelemetry,
+    ).toMatchObject({
+      status: 'reported',
+      usage: { inputTokens: 7, outputTokens: 3 },
+    });
+    const next = await handle.continue?.('Again');
+    spawnedChildren[1].stdout.write('{"type":"agent_settled"}\n');
+    await next?.done;
+    expect(
+      segments
+        .filter((segment) => segment.turnTelemetry)
+        .map((segment) => segment.turnTelemetry?.status),
+    ).toEqual(['reported', 'unavailable']);
+  });
+
+  it('does not report a complete turn from a valid subset of assistant messages', async () => {
+    const handle = await adapter.runSdk({
+      task: 'Count',
+      workingDirectory: '/proj',
+      model: 'provider/model',
+    });
+    const { segments } = collect(handle);
+    const write = (value: unknown) =>
+      currentChild?.stdout.write(`${JSON.stringify(value)}\n`);
+    write({
+      type: 'message_end',
+      message: { role: 'assistant', usage: { input: 7, output: 3 } },
+    });
+    write({
+      type: 'message_end',
+      message: { role: 'assistant', usage: { output: 2 } },
+    });
+    write({ type: 'agent_settled' });
+    await handle.done;
+    const terminal = segments.filter((segment) => segment.turnTelemetry)[0];
+    expect(terminal.usage).toBeUndefined();
+    expect(terminal.turnTelemetry).toMatchObject({ status: 'unavailable' });
+  });
+
   describe('detect()', () => {
-    it('reports installed and supportsSteer true when the binary is found', async () => {
+    it('reports installed and a steer messagingMode when the binary is found', async () => {
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/pi');
       mockProbeCliVersion.mockResolvedValue('pi 0.80.10');
 
@@ -183,14 +318,14 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(result.installed).toBe(true);
       expect(result.path).toBe('/usr/local/bin/pi');
       expect(result.version).toBe('pi 0.80.10');
-      expect(result.supportsSteer).toBe(true);
+      expect(result.messagingMode).toBe('steer');
     });
 
     it('reports NOT installed when resolveCliPath returns null', async () => {
       mockResolveCliPath.mockResolvedValue(null);
       const result = await adapter.detect();
       expect(result.installed).toBe(false);
-      expect(result.supportsSteer).toBe(false);
+      expect(result.messagingMode).toBe('steer');
     });
   });
 
@@ -209,6 +344,35 @@ describe('PiCliAdapter (RPC mode)', () => {
       ]);
       const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
       expect(argsArg).toEqual(['--list-models']);
+    });
+
+    it('turns the Pi 0.80 table into provider/model ids and skips the header', async () => {
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/pi');
+      const models = adapter.listModels();
+
+      await flush();
+      currentChild?.stdout.write(
+        [
+          'provider      model                   context  max-out  thinking  images',
+          'ollama-cloud  deepseek-v3.1:671b      163.8K   32.8K    yes       no    ',
+          'ollama-cloud  deepseek-v3.2           163.8K   32.8K    yes       no    ',
+          'openai        gpt-6-sol               272K     128K     yes       yes   ',
+          '',
+        ].join('\n'),
+      );
+      currentChild?.emitClose(0);
+
+      expect(await models).toEqual([
+        {
+          id: 'ollama-cloud/deepseek-v3.1:671b',
+          name: 'ollama-cloud/deepseek-v3.1:671b',
+        },
+        {
+          id: 'ollama-cloud/deepseek-v3.2',
+          name: 'ollama-cloud/deepseek-v3.2',
+        },
+        { id: 'openai/gpt-6-sol', name: 'openai/gpt-6-sol' },
+      ]);
     });
 
     it('returns an empty list when the probe produces no output', async () => {
@@ -290,9 +454,18 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(argsArg).not.toContain('--no-approve');
     });
 
-    it('ignores mcpPort (Pi has no MCP support)', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, mcpPort: 51820 });
+    it.each([undefined, 'sess-uuid'])('offers no Ptah attachment and requires a final-message report (resume=%s)', async (resumeSessionId) => {
+      // Pi has no MCP transport. Transport support is tracked separately.
+      expect(adapter.supportsMcp).toBe(false);
+      const handle = await adapter.runSdk({
+        ...baseOptions, agentId: 'pi-lane', mcpPort: 51820, mcpToken: 'fixture-token', resumeSessionId,
+      });
       collect(handle);
+      if (!currentChild) throw new Error('Pi did not spawn');
+      const prompt = String(writtenRequests(currentChild)[0]?.['message']);
+      expect(prompt).not.toContain('Two-way messaging:');
+      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+      expect(prompt).toContain('the absolute path of each file, and anything you could not do');
       currentChild?.stdout.write(
         JSON.stringify({ type: 'agent_settled' }) + '\n',
       );
@@ -300,6 +473,7 @@ describe('PiCliAdapter (RPC mode)', () => {
 
       const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
       expect(argsArg.join(' ')).not.toContain('51820');
+      expect(argsArg.join(' ')).not.toContain('fixture-token');
     });
 
     it('passes binaryPath through to spawnCli when provided', async () => {
@@ -313,6 +487,9 @@ describe('PiCliAdapter (RPC mode)', () => {
       );
       await handle.done;
 
+      expect(mockSpawnCli.mock.calls[0][2]).toEqual(
+        expect.objectContaining({ windowsJobPolicy: 'job' }),
+      );
       const [binaryArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
       expect(binaryArg).toBe('C:/pi/bin/pi.exe');
     });
@@ -342,6 +519,190 @@ describe('PiCliAdapter (RPC mode)', () => {
     });
   });
 
+  describe('runSdk() — role delivery (task-prompt)', () => {
+    const role: AgentRoleDefinition = {
+      name: 'reviewer',
+      body: 'Review the diff before approving.',
+      sourcePath: '/proj/.claude/agents/reviewer.md',
+      bytes: 33,
+    };
+    const baseOptions = {
+      task: 'Do the thing',
+      workingDirectory: '/proj',
+      projectGuidance: 'HARNESS CONTEXT',
+      model: 'openai/gpt-4o',
+      reasoningEffort: 'high',
+    };
+
+    it('declares the additive system prompt channel', () => {
+      expect(adapter.roleChannel).toBe('system-prompt');
+    });
+
+    it('writes the policy once to a process instruction file and leaves it out of RPC task text', async () => {
+      const store = new LaneInstructionFileStore({} as IFileSystemProvider);
+      const path = '/proj/.ptah/lanes/pi-lane/pi-append-system.md';
+      const write = jest.spyOn(store, 'write').mockResolvedValue(path);
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        role,
+        agentId: 'pi-lane',
+        instructionFileStore: store,
+      });
+      const [, args] = mockSpawnCli.mock.calls[0] as [string, string[]];
+      expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(path);
+      expect(handle.getLanePolicyDelivery?.()).toBe('system-prompt');
+      expect(write).toHaveBeenCalledWith(
+        '/proj',
+        'pi-lane',
+        'pi-append-system.md',
+        expect.stringContaining('Lane policy id: ptah-lane-policy-v2'),
+      );
+      const content = write.mock.calls[0][3];
+      expect(
+        content.match(/Lane policy id: ptah-lane-policy-v2/g),
+      ).toHaveLength(1);
+      expect(content).toContain('HARNESS CONTEXT');
+      expect(content).toContain(renderRoleBlock(role, 'pi'));
+      const [firstPrompt] = writtenRequests(spawnedChildren[0]);
+      expect(String(firstPrompt['message'])).not.toContain('Lane policy id:');
+      expect(String(firstPrompt['message'])).not.toContain('HARNESS CONTEXT');
+      currentChild?.emitClose(0);
+      await handle.done;
+    });
+
+    it('rewrites the policy file before each follow-up process and falls back to RPC text on write failure', async () => {
+      const store = new LaneInstructionFileStore({} as IFileSystemProvider);
+      const path = '/proj/.ptah/lanes/pi-lane/pi-append-system.md';
+      const write = jest.spyOn(store, 'write').mockResolvedValue(path);
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        role,
+        agentId: 'pi-lane',
+        instructionFileStore: store,
+      });
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'session', version: 3, id: 'sess-file' }) + '\n',
+      );
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await handle.done;
+
+      const followUp = await handle.continue?.('second turn');
+      expect(write).toHaveBeenCalledTimes(2);
+      const [, args] = mockSpawnCli.mock.calls[1] as [string, string[]];
+      expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(path);
+      spawnedChildren[1].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await followUp?.done;
+
+      write.mockRejectedValueOnce(new Error('locked'));
+      const fallback = await handle.continue?.('third turn');
+      const [, fallbackArgs] = mockSpawnCli.mock.calls[2] as [string, string[]];
+      expect(fallbackArgs).not.toContain('--append-system-prompt');
+      expect(
+        String(writtenRequests(spawnedChildren[2])[0]['message']),
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
+      spawnedChildren[2].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await fallback?.done;
+    });
+
+    it('keeps the policy in follow-up RPC text when neither instruction write succeeds', async () => {
+      const store = new LaneInstructionFileStore({} as IFileSystemProvider);
+      jest.spyOn(store, 'write').mockRejectedValue(new Error('locked'));
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        role,
+        agentId: 'pi-lane',
+        instructionFileStore: store,
+      });
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'session', version: 3, id: 'sess-file' }) + '\n',
+      );
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await handle.done;
+
+      const followUp = await handle.continue?.('second turn');
+      const [, args] = mockSpawnCli.mock.calls[1] as [string, string[]];
+      expect(args).not.toContain('--append-system-prompt');
+      expect(
+        String(writtenRequests(spawnedChildren[1])[0]['message']),
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
+      spawnedChildren[1].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await followUp?.done;
+    });
+
+    it('includes the policy in a new resumed process when no instruction file proves delivery', async () => {
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        resumeSessionId: 'external-session',
+      });
+      expect(
+        String(writtenRequests(spawnedChildren[0])[0]['message']),
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
+      currentChild?.emitClose(0);
+      await handle.done;
+    });
+
+    it('sends the role block in the first stdin prompt and not on continuation', async () => {
+      const handle = await adapter.runSdk({ ...baseOptions, role });
+      collect(handle);
+
+      const [firstPrompt] = writtenRequests(spawnedChildren[0]);
+      expect(firstPrompt).toEqual({
+        type: 'prompt',
+        message: buildTaskPrompt({ ...baseOptions, role }, 'pi'),
+        id: 'p1',
+      });
+      expect(String(firstPrompt['message'])).toContain(
+        renderRoleBlock(role, 'pi'),
+      );
+
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'session', version: 3, id: 'sess-role' }) + '\n',
+      );
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await handle.done;
+
+      const outcome = await handle.continue?.('now add tests');
+      const [continuedPrompt] = writtenRequests(spawnedChildren[1]);
+      expect(continuedPrompt).toEqual({
+        type: 'prompt',
+        message: 'now add tests',
+        id: 'p1',
+      });
+
+      spawnedChildren[1].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await outcome?.done;
+    });
+
+    it('spawns with identical arguments whether or not a role is set', async () => {
+      for (const options of [baseOptions, { ...baseOptions, role }]) {
+        const handle = await adapter.runSdk(options);
+        collect(handle);
+        currentChild?.stdout.write(
+          JSON.stringify({ type: 'agent_settled' }) + '\n',
+        );
+        await handle.done;
+      }
+
+      const [, roleless] = mockSpawnCli.mock.calls[0] as [string, string[]];
+      const [, withRole] = mockSpawnCli.mock.calls[1] as [string, string[]];
+      expect(withRole).toEqual(roleless);
+    });
+  });
+
   describe('runSdk() — session id capture', () => {
     const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
 
@@ -364,30 +725,65 @@ describe('PiCliAdapter (RPC mode)', () => {
 
       expect(handle.getSessionId?.()).toBe('uuid-123');
       // Session header produces no segment.
-      expect(segments).toHaveLength(0);
+      expect(segments.filter((segment) => !segment.turnTelemetry)).toHaveLength(
+        0,
+      );
     });
 
-    it('captures the session id from a get_state response', async () => {
-      const handle = await adapter.runSdk(baseOptions);
-      collect(handle);
+    it.each([
+      {
+        label: 'native',
+        fields: {
+          model: { provider: 'anthropic', id: 'claude-sonnet', name: 'Sonnet' },
+          thinkingLevel: 'high',
+        },
+        model: 'anthropic/claude-sonnet',
+        effort: 'high',
+      },
+      { label: 'unknown', fields: {}, model: null, effort: null },
+      {
+        label: 'effort only',
+        fields: { model: { id: 'invalid' }, thinkingLevel: 'off' },
+        model: null,
+        effort: 'off',
+      },
+    ])(
+      'captures session identity and $label settings from get_state',
+      async ({ fields, model, effort }) => {
+        const handle = await adapter.runSdk({
+          ...baseOptions,
+          model: 'requested-model',
+          reasoningEffort: 'medium',
+        });
+        collect(handle);
 
-      currentChild?.stdout.write(
-        JSON.stringify({
-          type: 'response',
-          command: 'get_state',
-          success: true,
-          id: 's0',
-          data: { sessionId: 'uuid-gs', sessionFile: '/sessions/uuid-gs.json' },
-        }) + '\n',
-      );
-      currentChild?.stdout.write(
-        JSON.stringify({ type: 'agent_settled' }) + '\n',
-      );
-      await handle.done;
+        currentChild?.stdout.write(
+          JSON.stringify({
+            type: 'response',
+            command: 'get_state',
+            success: true,
+            id: 's0',
+            data: {
+              sessionId: 'uuid-gs',
+              sessionFile: '/sessions/uuid-gs.json',
+              ...fields,
+            },
+          }) + '\n',
+        );
+        currentChild?.stdout.write(
+          JSON.stringify({ type: 'agent_settled' }) + '\n',
+        );
+        await handle.done;
 
-      expect(handle.getSessionId?.()).toBe('uuid-gs');
-      expect(handle.supportsContinuation?.()).toBe(true);
-    });
+        expect(handle.getSessionId?.()).toBe('uuid-gs');
+        expect(handle.supportsContinuation?.()).toBe(true);
+        expect(handle.reportedSession?.()).toEqual({
+          model,
+          effort,
+          efforts: { provenance: 'unknown' },
+        });
+      },
+    );
   });
 
   describe('runSdk() — JSONL → segment mapping', () => {
@@ -545,7 +941,9 @@ describe('PiCliAdapter (RPC mode)', () => {
       );
       await handle.done;
 
-      expect(segments).toHaveLength(0);
+      expect(segments.filter((segment) => !segment.turnTelemetry)).toHaveLength(
+        0,
+      );
     });
 
     it('emits an error segment for stderr and a non-zero exit', async () => {
@@ -664,60 +1062,311 @@ describe('PiCliAdapter (RPC mode)', () => {
   });
 
   describe('ensureTokensFresh()', () => {
-    it('returns true when auth.json has a provider entry', async () => {
-      mockReadFile.mockResolvedValue(
-        JSON.stringify({ anthropic: { type: 'api_key', key: 'sk-ant' } }),
+    const ENV_KEYS = [
+      'ANTHROPIC_API_KEY',
+      'OPENAI_API_KEY',
+      'DEEPSEEK_API_KEY',
+      'GEMINI_API_KEY',
+      'MISTRAL_API_KEY',
+      'GROQ_API_KEY',
+      'XAI_API_KEY',
+      'OPENROUTER_API_KEY',
+    ];
+    const PROVIDERS = [
+      'anthropic',
+      'openai',
+      'deepseek',
+      'google',
+      'mistral',
+      'groq',
+      'xai',
+      'openrouter',
+    ];
+    const savedEnv: Record<string, string | undefined> = {};
+
+    /** Resolve `pi auth check --provider <id>` with a per-provider exit code. */
+    function authCheckExits(exits: Record<string, number | null>): void {
+      mockProbeCliVersionDetailed.mockImplementation(
+        async (_bin: string, args: string[]) => {
+          const provider = args[args.indexOf('--provider') + 1];
+          return { version: undefined, exitCode: exits[provider] ?? null };
+        },
+      );
+    }
+
+    beforeEach(() => {
+      mockResolveCliPath.mockResolvedValue('/usr/bin/pi');
+      for (const k of ENV_KEYS) {
+        savedEnv[k] = process.env[k];
+        delete process.env[k];
+      }
+    });
+
+    afterEach(() => {
+      for (const k of ENV_KEYS) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    });
+
+    it('runs `pi auth check --provider <id>` for every candidate provider', async () => {
+      await adapter.ensureTokensFresh();
+      expect(mockProbeCliVersionDetailed).toHaveBeenCalledTimes(
+        PROVIDERS.length,
+      );
+      for (const provider of PROVIDERS) {
+        expect(mockProbeCliVersionDetailed).toHaveBeenCalledWith(
+          '/usr/bin/pi',
+          ['auth', 'check', '--provider', provider],
+          expect.any(Number),
+          undefined,
+        );
+      }
+    });
+
+    it('returns true when any provider check exits 0 (ready)', async () => {
+      authCheckExits({ anthropic: 0, openai: 1 });
+      expect(await adapter.ensureTokensFresh()).toBe(true);
+    });
+
+    it('keeps auth unknown when every shortlisted provider is not-ready', async () => {
+      authCheckExits(
+        Object.fromEntries(PROVIDERS.map((provider) => [provider, 1])),
       );
       expect(await adapter.ensureTokensFresh()).toBe(true);
     });
 
-    it('falls back to an env var when auth.json is missing', async () => {
-      mockReadFile.mockRejectedValue(new Error('missing'));
-      const prev = process.env['ANTHROPIC_API_KEY'];
+    it('returns true from an env var when checks are not-ready', async () => {
+      authCheckExits(
+        Object.fromEntries(PROVIDERS.map((provider) => [provider, 1])),
+      );
       process.env['ANTHROPIC_API_KEY'] = 'sk-ant-env';
-      try {
-        expect(await adapter.ensureTokensFresh()).toBe(true);
-      } finally {
-        if (prev === undefined) delete process.env['ANTHROPIC_API_KEY'];
-        else process.env['ANTHROPIC_API_KEY'] = prev;
-      }
+      expect(await adapter.ensureTokensFresh()).toBe(true);
     });
 
-    it('returns false when neither auth.json nor env keys are present', async () => {
-      mockReadFile.mockRejectedValue(new Error('missing'));
-      const saved: Record<string, string | undefined> = {};
-      const keys = [
-        'ANTHROPIC_API_KEY',
-        'OPENAI_API_KEY',
-        'DEEPSEEK_API_KEY',
-        'GEMINI_API_KEY',
-        'MISTRAL_API_KEY',
-        'GROQ_API_KEY',
-        'XAI_API_KEY',
-        'OPENROUTER_API_KEY',
-      ];
-      for (const k of keys) {
-        saved[k] = process.env[k];
-        delete process.env[k];
-      }
-      try {
-        expect(await adapter.ensureTokensFresh()).toBe(false);
-      } finally {
-        for (const k of keys) {
-          if (saved[k] !== undefined) process.env[k] = saved[k];
-        }
-      }
+    it('keeps a mix of definite negatives and timeouts unknown', async () => {
+      authCheckExits({ anthropic: 1, openai: null });
+      expect(await adapter.ensureTokensFresh()).toBe(true);
+    });
+
+    it('keeps a synchronous spawner throw unknown and settles the other probes', async () => {
+      const { probeCliVersionDetailed } = jest.requireActual<
+        typeof import('./cli-adapter.utils')
+      >('./cli-adapter.utils');
+      const spawner = {
+        spawnProcess: jest.fn(() => {
+          throw new Error('synthetic spawn failure');
+        }),
+      };
+      mockProbeCliVersionDetailed
+        .mockResolvedValue({ version: undefined, exitCode: 1 })
+        .mockImplementationOnce(probeCliVersionDetailed);
+
+      await expect(new PiCliAdapter(spawner).ensureTokensFresh()).resolves.toBe(
+        true,
+      );
+      expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
+      expect(mockProbeCliVersionDetailed).toHaveBeenCalledTimes(
+        PROVIDERS.length,
+      );
+    });
+
+    it('returns true from an env var when every check is unknown', async () => {
+      process.env['OPENAI_API_KEY'] = 'sk-env';
+      expect(await adapter.ensureTokensFresh()).toBe(true);
+    });
+
+    it('treats exit 2, other exit codes and timeouts (null) as unknown', async () => {
+      authCheckExits({ anthropic: 2, openai: 127, google: null });
+      // Every provider unknown (no exit 1 anywhere) -> optimistic true.
+      expect(await adapter.ensureTokensFresh()).toBe(true);
+    });
+
+    it('stays optimistic (true) and logs when every check is unknown (older Pi)', async () => {
+      const logger = createMockLogger();
+      const loggedAdapter = new PiCliAdapter(
+        undefined,
+        undefined,
+        logger as unknown as Logger,
+      );
+      expect(await loggedAdapter.ensureTokensFresh()).toBe(true);
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'auth status unknown after checking common providers',
+        ),
+      );
+    });
+
+    it('uses the bare `pi` command when the binary path cannot be resolved', async () => {
+      mockResolveCliPath.mockResolvedValue(null);
+      await adapter.ensureTokensFresh();
+      expect(mockProbeCliVersionDetailed).toHaveBeenCalledWith(
+        'pi',
+        expect.arrayContaining(['auth', 'check']),
+        expect.any(Number),
+        undefined,
+      );
     });
   });
 
-  describe('supportsSteer() / parseOutput() / supportsMcp', () => {
-    it('reports supportsSteer() true and supportsMcp false', () => {
-      expect(adapter.supportsSteer()).toBe(true);
+  describe('capabilities() / parseOutput() / supportsMcp', () => {
+    it('reports a steering capability and supportsMcp false', () => {
+      expect(adapter.capabilities().messaging.steer.state).toBe('supported');
+      expect(adapter.capabilities().limitReader.state).toBe(
+        'no-reliable-source',
+      );
       expect(adapter.supportsMcp).toBe(false);
+    });
+
+    it('has no built-in lane policy because no permission mode is verified', () => {
+      expect(() =>
+        resolveCliLanePolicy({
+          cli: 'pi',
+          manifest: adapter.capabilities(),
+          saved: {},
+          request: {},
+        }),
+      ).toThrow('supports no verified permission mode');
     });
 
     it('strips ANSI escape codes', () => {
       expect(adapter.parseOutput('\x1b[32mok\x1b[0m')).toBe('ok');
     });
+  });
+});
+
+describe('PiCliAdapter lane turn input (B9)', () => {
+  let adapter: PiCliAdapter;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    currentChild = null;
+    spawnedChildren = [];
+    mockSpawnCli.mockImplementation(() => {
+      currentChild = createFakeChild();
+      spawnedChildren.push(currentChild);
+      return currentChild.child;
+    });
+    mockProbeCliVersionDetailed.mockResolvedValue({
+      version: undefined,
+      exitCode: null,
+    });
+    adapter = new PiCliAdapter();
+  });
+
+  async function firstTurn(): Promise<{
+    handle: SdkHandle;
+    segments: CliOutputSegment[];
+  }> {
+    const handle = await adapter.runSdk({
+      task: 'Count',
+      workingDirectory: '/proj',
+      model: 'provider/model',
+    });
+    const { segments } = collect(handle);
+    currentChild?.stdout.write(
+      `${JSON.stringify({ type: 'session', id: 'pi-session-1' })}\n`,
+    );
+    currentChild?.stdout.write('{"type":"agent_settled"}\n');
+    await handle.done;
+    return { handle, segments };
+  }
+
+  it('declares next-spawn settings, live usage and images unsupported per A7', async () => {
+    const manifest = adapter.capabilities();
+    expect(manifest.turnInput).toMatchObject({
+      model: { state: 'supported', appliesAt: 'next-spawn' },
+      effort: { state: 'supported', appliesAt: 'next-spawn' },
+      images: {
+        state: 'unsupported',
+        reason: 'Pi image input over RPC is not confirmed.',
+      },
+      files: { state: 'unsupported' },
+      commands: { state: 'unsupported' },
+      skills: { state: 'unsupported' },
+    });
+    expect(manifest.usage).toEqual({ timing: 'live' });
+    const { handle } = await firstTurn();
+    expect(laneTurnInputContractViolations(handle, manifest)).toEqual([]);
+  });
+
+  it('spawns the next turn with the applied model and thinking level', async () => {
+    const { handle } = await firstTurn();
+    jest.spyOn(adapter, 'listModels').mockResolvedValue([
+      { id: 'provider/model', name: 'provider/model' },
+      { id: 'provider/other', name: 'provider/other' },
+    ]);
+    await expect(
+      handle.applyTurnSettings?.({
+        model: 'provider/other',
+        reasoningEffort: 'high',
+      }),
+    ).resolves.toEqual({
+      model: 'provider/other',
+      reasoningEffort: 'high',
+      appliesAt: 'next-spawn',
+    });
+    const next = await handle.continue?.('Again');
+    spawnedChildren[1].stdout.write('{"type":"agent_settled"}\n');
+    await next?.done;
+    const args = (mockSpawnCli.mock.calls[1] as [string, string[]])[1];
+    expect(args[args.indexOf('--model') + 1]).toBe('provider/other');
+    expect(args[args.indexOf('--thinking') + 1]).toBe('high');
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      currentModel: 'provider/other',
+      currentEffort: 'high',
+      efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    });
+  });
+
+  it('refuses an unknown model and thinking level', async () => {
+    const { handle } = await firstTurn();
+    jest
+      .spyOn(adapter, 'listModels')
+      .mockResolvedValue([{ id: 'provider/model', name: 'provider/model' }]);
+    await expect(
+      handle.applyTurnSettings?.({ model: 'nope/x' }),
+    ).rejects.toMatchObject({
+      field: 'model',
+      reason: 'Pi has no model "nope/x".',
+    });
+    await expect(
+      handle.applyTurnSettings?.({ reasoningEffort: 'inherit' }),
+    ).rejects.toMatchObject({
+      field: 'reasoningEffort',
+      reason: 'Pi has no thinking level "inherit".',
+    });
+  });
+
+  it('streams each message_end usage before the turn settles', async () => {
+    const handle = await adapter.runSdk({
+      task: 'Count',
+      workingDirectory: '/proj',
+      model: 'provider/model',
+    });
+    const { segments } = collect(handle);
+    currentChild?.stdout.write(
+      `${JSON.stringify({ type: 'message_end', message: { role: 'assistant', model: 'provider/model', usage: { input: 10, output: 2, cacheRead: 3 } } })}\n`,
+    );
+    expect(segments.filter((segment) => segment.usage)).toEqual([
+      {
+        type: 'info',
+        content: 'Pi message usage.',
+        usageScope: 'message',
+        usage: {
+          model: 'provider/model',
+          inputTokens: 10,
+          outputTokens: 2,
+          cacheReadTokens: 3,
+        },
+      },
+    ]);
+    currentChild?.stdout.write('{"type":"agent_settled"}\n');
+    await handle.done;
+    expect(
+      segments
+        .filter((segment) => segment.usage)
+        .map((segment) => segment.usageScope),
+    ).toEqual(['message', 'turn']);
   });
 });

@@ -1,0 +1,60 @@
+{
+  "name": "@ptah-extension/usage-analytics",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/backend/usage-analytics/src",
+  "projectType": "library",
+  "tags": ["scope:extension", "type:feature"],
+  "targets": {
+    "build": {
+      "executor": "@nx/esbuild:esbuild",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/libs/backend/usage-analytics",
+        "main": "libs/backend/usage-analytics/src/index.ts",
+        "tsConfig": "libs/backend/usage-analytics/tsconfig.lib.json",
+        "assets": ["libs/backend/usage-analytics/*.md"],
+        "format": ["cjs"],
+        "external": [
+          "vscode",
+          "tsyringe",
+          "eventemitter3",
+          "rxjs",
+          "better-sqlite3",
+          "@anthropic-ai/claude-agent-sdk"
+        ]
+      }
+    },
+    "test": {
+      "options": {
+        "passWithNoTests": true
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project libs/backend/usage-analytics/tsconfig.lib.json"
+      }
+    },
+    "lint": {
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "libs/backend/usage-analytics",
+        "command": "eslint ."
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { flattenSettingsTree } from '@ptah-extension/shared';
 import type { MemoryTriggersDto } from '@ptah-extension/shared';
 
 export const MEMORY_TRIGGER_SECTION = 'ptah';
@@ -15,7 +16,6 @@ export const MEMORY_TRIGGER_KEYS = {
    * resolves from `~/.ptah/settings.json` on every host.
    */
   enabled: 'memory.enabled',
-  preCompact: 'memory.triggers.preCompact',
   idleMs: 'memory.triggers.idleMs',
   turnThreshold: 'memory.triggers.turnThreshold',
   bootScan: 'memory.triggers.bootScan',
@@ -29,7 +29,7 @@ export const MEMORY_TRIGGER_KEYS = {
   bootScanDelayMs: 'memory.triggers.bootScanDelayMs',
   /**
    * How recent foreground chat activity has to be for a due boot scan to
-   * re-arm instead of running. See `MemoryTriggerService.scheduleBootScan`.
+   * re-arm instead of running. See `BootScanScheduler.schedule`.
    */
   bootScanIdleBackoffMs: 'memory.triggers.bootScanIdleBackoffMs',
   userPromptSubmit: {
@@ -72,7 +72,6 @@ export const DEFAULT_CUE_LIST: readonly string[] = [
 
 export const MEMORY_TRIGGER_DEFAULTS = {
   enabled: true,
-  preCompact: true,
   idleMs: 600000,
   turnThreshold: 20,
   bootScan: true,
@@ -122,7 +121,6 @@ export const MEMORY_TRIGGER_DEFAULTS = {
 
 export const MEMORY_TRIGGER_PREFIXES: Record<keyof MemoryTriggersDto, string> =
   {
-    preCompact: MEMORY_TRIGGER_KEYS.preCompact,
     idleMs: MEMORY_TRIGGER_KEYS.idleMs,
     turnThreshold: MEMORY_TRIGGER_KEYS.turnThreshold,
     bootScan: MEMORY_TRIGGER_KEYS.bootScan,
@@ -137,7 +135,6 @@ export const MEMORY_TRIGGER_PREFIXES: Record<keyof MemoryTriggersDto, string> =
   };
 
 export interface PopulatedMemoryTriggers {
-  readonly preCompact: boolean;
   readonly idleMs: number;
   readonly turnThreshold: number;
   readonly bootScan: boolean;
@@ -171,12 +168,6 @@ export interface PopulatedMemoryTriggers {
 export function readMemoryTriggers(
   ws: IWorkspaceProvider,
 ): PopulatedMemoryTriggers {
-  const preCompact =
-    ws.getConfiguration<boolean>(
-      MEMORY_TRIGGER_SECTION,
-      MEMORY_TRIGGER_KEYS.preCompact,
-      MEMORY_TRIGGER_DEFAULTS.preCompact,
-    ) ?? MEMORY_TRIGGER_DEFAULTS.preCompact;
   const idleMs =
     ws.getConfiguration<number>(
       MEMORY_TRIGGER_SECTION,
@@ -259,7 +250,6 @@ export function readMemoryTriggers(
       MEMORY_TRIGGER_DEFAULTS.curatorModel,
     ) ?? MEMORY_TRIGGER_DEFAULTS.curatorModel;
   return {
-    preCompact,
     idleMs,
     turnThreshold,
     bootScan,
@@ -337,18 +327,7 @@ export function flattenMemoryTriggers(
   for (const [key, value] of entries) {
     if (value === undefined) continue;
     const prefix = MEMORY_TRIGGER_PREFIXES[key];
-    out.push(...flatten(prefix, value));
-  }
-  return out;
-}
-
-function flatten(prefix: string, value: unknown): Array<[string, unknown]> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return [[prefix, value]];
-  }
-  const out: Array<[string, unknown]> = [];
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out.push(...flatten(`${prefix}.${k}`, v));
+    out.push(...flattenSettingsTree(prefix, value));
   }
   return out;
 }

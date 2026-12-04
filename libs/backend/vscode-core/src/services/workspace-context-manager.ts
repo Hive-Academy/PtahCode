@@ -24,6 +24,9 @@ import type { WorkspaceAwareStateStorage } from './workspace-aware-state-storage
  * Returns true if accessible, false otherwise.
  */
 async function pathExists(filePath: string): Promise<boolean> {
+  // degradation-audit: optional-capability - existence is the question being
+  // asked, so an inaccessible path legitimately answers false and the caller
+  // treats the workspace folder as missing.
   return fs.promises
     .access(filePath)
     .then(() => true)
@@ -133,6 +136,7 @@ export class WorkspaceContextManager {
       }
     }
 
+    await this.workspaceAwareStorage.whenWorkspaceReady(normalizedPath);
     this.workspaceAwareStorage.setActiveWorkspace(normalizedPath);
     return encodeWorkspacePath(normalizedPath);
   }
@@ -182,11 +186,13 @@ export class WorkspaceContextManager {
           .getAllWorkspacePaths()
           .includes(normalizedActive)
       ) {
+        await this.workspaceAwareStorage.whenWorkspaceReady(normalizedActive);
         this.workspaceAwareStorage.setActiveWorkspace(normalizedActive);
       }
     } else if (paths.length > 0) {
       const allPaths = this.workspaceAwareStorage.getAllWorkspacePaths();
       if (allPaths.length > 0) {
+        await this.workspaceAwareStorage.whenWorkspaceReady(allPaths[0]);
         this.workspaceAwareStorage.setActiveWorkspace(allPaths[0]);
       }
     }

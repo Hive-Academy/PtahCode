@@ -7,6 +7,18 @@
 import type { IEvent, SecretChangeEvent } from '../types/platform.types';
 
 export interface ISecretStorage {
+  storageMode?(): 'encrypted' | 'plaintext';
+
+  /** Current backend capability. An absent method means the capability is unknown. */
+  getStorageBackend?(): 'protected' | 'basic_text' | 'unavailable' | 'unknown';
+
+  /** Stored representation, independent of current backend availability. */
+  getValueProtection?(
+    key: string,
+  ): 'protected' | 'plaintext' | 'unknown' | 'missing';
+
+  /** Recheck backend protection at write time and reject without plaintext fallback. */
+  storeProtected?(key: string, value: string): Promise<void>;
   /**
    * Get a secret by key.
    * Replaces: vscode.SecretStorage.get(key)
@@ -24,6 +36,15 @@ export interface ISecretStorage {
    * Replaces: vscode.SecretStorage.delete(key)
    */
   delete(key: string): Promise<void>;
+
+  /**
+   * Delete every stored entry whose key starts with `prefix`, by key only:
+   * no value is read or decrypted, so an entry the current keyring cannot
+   * decrypt is removed too. Writes at most once and returns the number of
+   * removed entries. An empty prefix removes nothing. Absent on stores that
+   * cannot list their keys.
+   */
+  deleteKeysWithPrefix?(prefix: string): Promise<number>;
 
   /**
    * Event fired when a secret changes.

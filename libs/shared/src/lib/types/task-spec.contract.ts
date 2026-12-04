@@ -44,6 +44,64 @@ export const SPECS_README_FILE = 'README.md';
 /** Bumped only when the on-disk carrier shape changes. */
 export const SPEC_CONTRACT_VERSION = 1;
 
+// ---------------------------------------------------------------------------
+// Named per-task documents
+//
+// Each name below is written ONCE, here, and {@link DOC_FILES} is built from
+// these constants, so every one of them is a `DocFile` by construction. They
+// exist for consumers that need a SPECIFIC document (the Tasks inspector's
+// derived Stage ladder, the batch-breakdown fallback) without hand-writing the
+// filename — which the contract guard forbids outside this module.
+// ---------------------------------------------------------------------------
+
+/** The agent-owned prose document. Machines never write it. */
+export const CONTEXT_FILE = 'context.md';
+
+/** The plan phase's scoped requirements. */
+export const TASK_DESCRIPTION_FILE = 'task-description.md';
+
+/** The architect's implementation plan. */
+export const IMPLEMENTATION_PLAN_FILE = 'implementation-plan.md';
+
+/** Current name of the batch phase breakdown. */
+export const BATCHES_FILE = 'batches.md';
+
+/** The tests phase evidence report. */
+export const TEST_REPORT_FILE = 'test-report.md';
+
+/** Legacy code style review report filename, kept for old task records. */
+export const CODE_STYLE_REVIEW_FILE = 'code-style-review.md';
+
+/** Legacy code logic review report filename, kept for old task records. */
+export const CODE_LOGIC_REVIEW_FILE = 'code-logic-review.md';
+
+/** The visual-review phase report filename. */
+export const VISUAL_REVIEW_FILE = 'visual-review.md';
+
+/** The design phase's section-by-section visual specification. */
+export const VISUAL_DESIGN_SPECIFICATION_FILE =
+  'visual-design-specification.md';
+
+/** The design phase's visual specification. */
+export const DESIGN_SPEC_FILE = 'design-spec.md';
+
+/** The design phase's developer handoff. */
+export const DESIGN_HANDOFF_FILE = 'design-handoff.md';
+
+/** Permanent fallback name for {@link BATCHES_FILE}. */
+export const LEGACY_BATCHES_FILE = 'tasks.md';
+
+export const DECISIONS_FILE = 'decisions.md';
+
+/** Numbered session handoffs, capturing the handoff number. */
+export const TASK_HANDOFF_FILE_PATTERN = /^handoff-(\d+)\.md$/;
+
+/** Captures the optional review subject and qualifier. */
+export const REVIEW_FILE_PATTERN = /^(?:(.+?)-)?(?:re-?)?review(?:-([a-z0-9-]+?))?\.md$/i;
+
+/** Captures the stem and revision of a document name without its extension. */
+export const VERSIONED_DOC_PATTERN = /^(.+?)-(?:v|rev)(\d+)$/i;
+
 /**
  * The CLOSED set of per-task documents Ptah recognises inside a task folder.
  *
@@ -59,33 +117,37 @@ export const SPEC_CONTRACT_VERSION = 1;
  * delete working workflow outputs:
  *
  *  - `design-handoff.md`, `design-assets-inventory.md` —
- *    `ui-ux-designer.template.md:148,152` writes them; `software-architect` and
- *    `frontend-developer` read them back.
- *  - `content-specification.md` — `technical-content-writer.template.md:555`.
- *  - `testing-infrastructure-escalation.md` — `senior-tester.template.md:528`.
+ *    the design phase writes them; the architecture phase and
+ *    `implement` read them back.
+ *  - `design-spec.md` — the visual specification the design phase
+ *    writes into the task folder (`.ptah/specs/<TASK_FOLDER>/design-spec.md`);
+ *    orchestration checkpoints Gate 1.7 reads it before the next phase runs.
+ *  - `content-specification.md` — the docs phase deliverable.
+ *  - `testing-infrastructure-escalation.md` — `phases/tests.md`.
  *
  * A fifth offender, `code-review.md`, was NOT admitted: the reviewer templates
  * themselves already write `code-style-review.md` / `code-logic-review.md`, so
  * the stale name was fixed in the assets instead.
  */
 export const DOC_FILES = [
-  'context.md',
-  'task-description.md',
-  'implementation-plan.md',
-  'batches.md',
-  'test-report.md',
+  CONTEXT_FILE,
+  TASK_DESCRIPTION_FILE,
+  IMPLEMENTATION_PLAN_FILE,
+  BATCHES_FILE,
+  TEST_REPORT_FILE,
   'testing-infrastructure-escalation.md',
-  'code-style-review.md',
-  'code-logic-review.md',
-  'visual-review.md',
-  'visual-design-specification.md',
-  'design-handoff.md',
+  CODE_STYLE_REVIEW_FILE,
+  CODE_LOGIC_REVIEW_FILE,
+  VISUAL_REVIEW_FILE,
+  VISUAL_DESIGN_SPECIFICATION_FILE,
+  DESIGN_SPEC_FILE,
+  DESIGN_HANDOFF_FILE,
   'design-assets-inventory.md',
   'content-specification.md',
   'research-report.md',
   'future-enhancements.md',
   /** legacy — see `LEGACY_DOC_FILES`. */
-  'tasks.md',
+  LEGACY_BATCHES_FILE,
 ] as const;
 
 /** Literal union of every recognised per-task document. */
@@ -99,19 +161,10 @@ export type DocFile = (typeof DOC_FILES)[number];
  * deprecation-warned: existing task folders on disk are gitignored, so there is
  * no migration that can be trusted to have run.
  */
-export const LEGACY_DOC_FILES = ['tasks.md'] as const;
+export const LEGACY_DOC_FILES = [LEGACY_BATCHES_FILE] as const;
 
 /** Literal union of the legacy document names. */
 export type LegacyDocFile = (typeof LEGACY_DOC_FILES)[number];
-
-/** Current name of the team-leader batch breakdown. */
-export const BATCHES_FILE = 'batches.md';
-
-/** Permanent fallback name for {@link BATCHES_FILE}. */
-export const LEGACY_BATCHES_FILE = 'tasks.md';
-
-/** The agent-owned prose document. Machines never write it. */
-export const CONTEXT_FILE = 'context.md';
 
 /**
  * Crucible's frozen grading rubric (the tribunal skill's `crucible.md`).
@@ -424,7 +477,7 @@ export function renderSpecsReadme(): string {
 
 <!-- Generated by Ptah (spec contract v${SPEC_CONTRACT_VERSION}). Edits are overwritten. -->
 
-One sub-folder per task, named \`TASK_YYYY_NNN\`. **The folder name is the
+One sub-folder per task, named \`TASK_YYYY_NNN_xxxx\`. **The folder name is the
 canonical task id.** A frontmatter \`id:\` that disagrees with the folder name is
 a warning only — the folder name wins, and nothing is auto-renamed.
 
@@ -458,7 +511,7 @@ Never put narrative in \`${CARRIER_FILE}\`. Its body is a banner, a one-line
 summary, and a pointer — that is the entire body contract.
 
 - \`${CONTEXT_FILE}\` — user intent, background, the settled plan.
-- \`${BATCHES_FILE}\` — the team-leader batch breakdown. This is a DIFFERENT file
+- \`${BATCHES_FILE}\` — the batch phase breakdown. This is a DIFFERENT file
   from \`${CARRIER_FILE}\`; do not confuse the two. Its former name
   \`${LEGACY_BATCHES_FILE}\` is still read, permanently.
 
@@ -472,11 +525,17 @@ plus \`${LEGACY_BATCHES_FILE}\` (legacy name for \`${BATCHES_FILE}\`).
 
 ## Allocating an id
 
-Scan the \`TASK_*\` folders on disk, take the highest \`NNN\` for the current
-year, add one, zero-pad to three digits. Never derive the next id from
-\`registry.md\` — that file is generated and can be stale.
+Scan \`${SPEC_ROOT}\` on \`origin/main\` (run \`git fetch\`, then \`git ls-tree\`),
+every path from \`git worktree list\`, and the local folder. Take the highest
+\`NNN\` for the current year, add one, zero-pad to at least three digits, and
+append an underscore plus four random lowercase hex characters
+(\`TASK_YYYY_NNN_xxxx\`). Claim the folder with an exclusive, fail-if-exists
+\`mkdir\`; it is the lock. Never derive the next id from \`registry.md\` — that
+file is generated and can be stale. Never rename an existing folder.
 `;
 }
+
+export type TaskSpecAgentAudience = 'coordinator' | 'specialist';
 
 /**
  * Render the task-spec rules block that every subagent template embeds.
@@ -498,37 +557,80 @@ year, add one, zero-pad to three digits. Never derive the next id from
  *
  * Written as RULES, not prose: an agent reads this mid-prompt and the only
  * useful shape is the shortest one that still says what is forbidden.
+ *
+ * `coordinator` renders id allocation and carrier authoring for the roles that
+ * create tasks and record state; `specialist` renders only what a role writing
+ * one deliverable into a folder it was handed needs.
  */
-export function renderTaskSpecAgentBlock(): string {
+export function renderTaskSpecAgentBlock(
+  audience: TaskSpecAgentAudience,
+): string {
+  return audience === 'coordinator'
+    ? renderCoordinatorBlock()
+    : renderSpecialistBlock();
+}
+
+/**
+ * The subagent handoff rule both audiences carry, word for word as in the
+ * `.claude/agents/*.md` "Task folder" line: Ptah's subagent budget monitor
+ * leaves a handoff record (and a stub in the task folder) for work a stopped
+ * subagent left unfinished, and the record's `status:` line is the one write
+ * an agent makes besides its deliverable.
+ */
+export const SUBAGENT_HANDOFF_RULE =
+  'Subagent handoffs: a Ptah line naming a `.ptah/subagent-handoffs/*.handoff.md` record, or a ' +
+  '`subagent-handoff-*.md` stub in your task folder (it names the record), marks work a stopped ' +
+  "subagent left unfinished. If the record's frontmatter has `status: pending` and it concerns your " +
+  'deliverable: read it, continue from it instead of redoing it, then set `status: consumed` (or ' +
+  '`status: dismissed` only if you will not continue it, or its subagent finished normally and ' +
+  'returned its result; if its subagent is still running, leave the record pending). A record ' +
+  'marked as from another or an ended session: continue it only if that ' +
+  'session is not running. Never edit the stub; that status line is the one write allowed besides ' +
+  'your deliverable.';
+
+function recognisedDocList(): string {
+  return `${DOC_FILES.filter((name) => !isLegacyDocFile(name))
+    .map((name) => `\`${name}\``)
+    .join(', ')}, plus \`${LEGACY_BATCHES_FILE}\``;
+}
+
+function renderSpecialistBlock(): string {
+  return `## Task specs (\`${SPEC_ROOT}/\`)
+
+- Folder \`TASK_YYYY_NNN_xxxx\` (name = canonical id). Never create, allocate or rename a task folder.
+- \`${CARRIER_FILE}\` is machine-owned: read it, never edit it. \`${CONTEXT_FILE}\` holds intent.
+  \`${BATCHES_FILE}\` holds the batch phase breakdown; its former name \`${LEGACY_BATCHES_FILE}\` is still read.
+- State is not yours: the carrier \`status:\` and task states in \`${BATCHES_FILE}\` belong to the batch phase owner
+  (status also to the orchestrator and plan phase owner). Report what you finished, with evidence.
+- Write only the deliverable your output contract names. Read from a task folder: ${recognisedDocList()}.
+- ${SUBAGENT_HANDOFF_RULE}
+`;
+}
+
+function renderCoordinatorBlock(): string {
   const statuses = TASK_STATUSES.join(' | ');
 
   return `## Task specs (\`${SPEC_ROOT}/\`)
 
-- One folder per task, \`TASK_YYYY_NNN\`. **The folder name is the canonical id.**
-  A frontmatter \`id:\` that disagrees is a warning — never rename the folder to
-  match it.
-- \`${CARRIER_FILE}\` is the machine-owned carrier: frontmatter (\`status\`,
-  \`type\`, \`title\`) plus a short pointer body. A folder without it is invisible
-  to the Tasks board. Never write prose into it.
-- \`${CONTEXT_FILE}\` holds intent and narrative. \`${BATCHES_FILE}\` holds the
-  team-leader batch breakdown and is a DIFFERENT file from \`${CARRIER_FILE}\`;
-  its former name \`${LEGACY_BATCHES_FILE}\` is still read, permanently.
-- To change status, \`Edit\` exactly the \`status:\` line
-  (\`${statuses}\`). Never rewrite the carrier with \`Write\` — Ptah writes this
-  file too, and a whole-file write from a stale snapshot discards the other
-  writer's change.
-- \`description\` (and any \`title\` containing a colon) MUST be a \`>-\` block
-  scalar. A plain YAML scalar ends at the first colon-space, so one quoted code
-  snippet makes the carrier unparseable and the task vanishes from the board.
-- Allocate a new id by scanning \`${SPEC_ROOT}/TASK_*\` on disk: highest \`NNN\`
-  for the current year, plus one, zero-padded to three digits. Never read the id
-  from \`registry.md\` — it is generated and can be stale.
-- Only these documents are read from a task folder: ${DOC_FILES.filter(
-    (name) => !isLegacyDocFile(name),
-  )
-    .map((name) => `\`${name}\``)
-    .join(
-      ', ',
-    )}, plus \`${LEGACY_BATCHES_FILE}\`. Any other name is not picked up.
+- One folder per task, \`TASK_YYYY_NNN_xxxx\`; the folder name is the canonical id. A disagreeing
+  frontmatter \`id:\` is a warning — never rename the folder to match it.
+- \`${CARRIER_FILE}\` is the machine-owned carrier: frontmatter (\`status\`, \`type\`, \`title\`) plus a
+  short pointer body, never prose. Without it the task is invisible to the board.
+- \`${CONTEXT_FILE}\` holds intent. \`${BATCHES_FILE}\` holds the batch phase breakdown and is a
+  DIFFERENT file from \`${CARRIER_FILE}\`; its former name \`${LEGACY_BATCHES_FILE}\` is still read.
+- To change status, \`Edit\` exactly the \`status:\` line (\`${statuses}\`). Never rewrite the carrier
+  with \`Write\` — Ptah writes it too, and a stale whole-file write discards the other writer's change.
+- The batch phase owner sets task states in \`${BATCHES_FILE}\`. Specialists never edit
+  \`${CARRIER_FILE}\` or \`${BATCHES_FILE}\`; do not ask them to. They do set the \`status:\`
+  line of a subagent handoff record they continue (below).
+- ${SUBAGENT_HANDOFF_RULE}
+- \`description\` (and a \`title\` with a colon) MUST be a \`>-\` block scalar, or the carrier is
+  unparseable and the task vanishes from the board.
+- Allocate an id: scan \`${SPEC_ROOT}\` on \`origin/main\` (\`git fetch\`, \`git ls-tree\`), every path
+  from \`git worktree list\`, and the local folder; take the highest \`NNN\` for the year, add one,
+  zero-pad to at least three digits, append \`_\` plus four random lowercase hex characters
+  (\`TASK_YYYY_NNN_xxxx\`). Claim the folder with an exclusive, fail-if-exists \`mkdir\` (the lock).
+  Never read the id from \`registry.md\` (generated, can be stale). Never rename an existing folder.
+- Read from a task folder: ${recognisedDocList()}. Any other name is not picked up.
 `;
 }

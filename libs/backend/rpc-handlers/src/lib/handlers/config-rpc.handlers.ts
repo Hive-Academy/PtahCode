@@ -13,7 +13,14 @@ import {
   ConfigManager,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
+import { resolveAuthProviderKey } from '@ptah-extension/platform-core';
+import {
+  AUTH_METHOD_DEF,
+  ANTHROPIC_PROVIDER_ID_DEF,
+  providerSelectedModelDef,
+  SETTINGS_TOKENS,
+  WorkspaceScopeResolver,
+} from '@ptah-extension/settings-core';
 import type {
   ModelSettings,
   ReasoningSettings,
@@ -22,6 +29,7 @@ import {
   SdkAgentAdapter,
   SdkPermissionHandler,
   SDK_TOKENS,
+  type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import type { IPricingProvider } from '@ptah-extension/agent-sdk';
 import {
@@ -30,28 +38,54 @@ import {
 } from '@ptah-extension/auth-providers';
 import type { ModelResolver } from '@ptah-extension/auth-providers';
 import {
-  PermissionLevel,
   ConfigModelSwitchParams,
   ConfigModelSwitchResult,
   ConfigModelGetResult,
   ConfigAutopilotToggleParams,
   ConfigAutopilotToggleResult,
+  ConfigAutopilotGetParams,
   ConfigAutopilotGetResult,
   ConfigModelsListResult,
+  SdkModelInfo,
   ConfigEffortSetParams,
   ConfigEffortSetResult,
   ConfigEffortGetResult,
   ConfigPricingGetResult,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  DEFAULT_PROVIDER_ID,
   getModelPricingDescription,
   getPricingMap,
-  type EffortLevel,
+  getProviderSessionProfile,
+  normalizeAuthMethod,
+  isDirectAnthropic,
+  type AuthEnv,
+  type PermissionLevel,
+  type SessionId,
+  type SessionRuntimeControls,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
 import {
   parsePermissionLevel,
   parseEffortLevel,
   parseApplyTo,
+  parseModelsListParams,
 } from './config-rpc.schema';
+import { configRuntimeControls } from './config-runtime-controls';
+import { isTierAlias, savedModelOption } from './config-saved-model-option';
+import { modelPickerGroups } from './model-picker-groups';
+import { providerSessionModelOptions } from './config-provider-session-models';
+
+/**
+ * Copy of an auth env taken for one `config:models-list` request.
+ *
+ * `ModelResolver` reads the shared `SDK_AUTH_ENV` object when no override is
+ * passed, and that object is mutated when the active provider changes. A
+ * shallow copy keeps the values from the moment of the request. The object
+ * is a flat map of strings, so the copy does not share later writes.
+ */
+function snapshotAuthEnv(env: AuthEnv): AuthEnv {
+  return { ...env };
+}
 
 /**
  * RPC handlers for configuration operations
@@ -91,6 +125,18 @@ export class ConfigRpcHandlers {
     private readonly reasoningSettings: ReasoningSettings,
     @inject(SDK_TOKENS.PRICING_PROVIDER)
     private readonly pricingProvider: IPricingProvider,
+    @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
+    private readonly lifecycle: SessionLifecycleManager | null = null,
+    @inject(SDK_TOKENS.SESSION_RUNTIME_ROUTER, { isOptional: true })
+    private readonly runtimeControls: SessionRuntimeControls | null = null,
+    @inject(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { isOptional: true })
+    private readonly scopeResolver: WorkspaceScopeResolver | null = null,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { isOptional: true })
+    private readonly authEnv: AuthEnv | null = null,
+    @inject(SDK_TOKENS.ROUTING_AGENT_ADAPTER, { isOptional: true })
+    private readonly nativePermissions: {
+      getPermissionLevel(id: string): PermissionLevel | undefined;
+    } | null = null,
   ) {}
 
   /**
@@ -140,7 +186,7 @@ export class ConfigRpcHandlers {
    *
    * `pricing.utils` stores its map in a module-level `let`, and the webview
    * bundle holds its OWN instance of that module. Every hydration path —
-   * OpenRouter's catalog, `seedStaticModelPricing`, Ollama Cloud's metadata —
+   * OpenRouter's catalog, live model lists, Ollama Cloud's metadata —
    * runs in the extension host, so the renderer's copy never held anything but
    * the handful of bundled entries. There is no way to share the map short of
    * sending it, which is what this does.
@@ -194,22 +240,25 @@ export class ConfigRpcHandlers {
             startsWithClaude: model.startsWith('claude-'),
           },
         );
-        await this.modelSettings.selectedModel.set(model, applyTo);
-        if (sessionId) {
-          try {
-            await this.sdkAdapter.setSessionModel(sessionId, model);
-            this.logger.debug('Model synced to active session', {
-              sessionId,
-              model,
-            });
-          } catch (syncError) {
-            this.logger.warn(
-              'Failed to sync model to active session (config saved)',
-              syncError instanceof Error
-                ? syncError
-                : new Error(String(syncError)),
-            );
-          }
+        if (sessionId && this.runtimeControls) {
+          await this.runtimeControls.setModel(sessionId, model, { applyTo });
+        } else {
+          const previous = sessionId
+            ? this.lifecycle?.find(sessionId)?.currentModel
+            : undefined;
+          await this.saveFallback(
+            () =>
+              sessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setModel(
+                    sessionId,
+                    model,
+                  )
+                : Promise.resolve(false),
+            () => this.modelSettings.selectedModel.set(model, applyTo),
+            sessionId && previous !== undefined
+              ? () => this.sdkAdapter.setSessionModel(sessionId, previous)
+              : undefined,
+          );
         }
 
         this.logger.info('Model switched successfully', { model });
@@ -278,7 +327,15 @@ export class ConfigRpcHandlers {
   }
 
   /**
-   * config:model-get - Get current model selection
+   * config:model-get - Get current model selection.
+   *
+   * A pure read: returns the stored value verbatim. It used to "migrate" every
+   * value not starting with `claude-` by re-saving it at the default (global)
+   * target, and `ComputedSettingHandle.set` then cleared the more specific
+   * scopes. A model saved for "This workspace" (e.g. `gpt-6-luna`, `haiku`)
+   * was therefore copied to the global key and its workspace override wiped by
+   * the Settings read-back. Tier aliases and third-party ids are valid as
+   * stored; `config:models-list` resolves them for the picker.
    */
   private registerModelGet(): void {
     this.rpcHandler.registerMethod<void, ConfigModelGetResult>(
@@ -286,20 +343,7 @@ export class ConfigRpcHandlers {
       async () => {
         try {
           this.logger.debug('RPC: config:model-get called');
-
           const stored = this.modelSettings.selectedModel.get() || '';
-          if (stored === 'default') {
-            return { model: stored };
-          }
-          if (stored && !stored.startsWith('claude-')) {
-            const resolved = this.modelResolver.resolve(stored);
-            this.logger.info(
-              `RPC: config:model-get migrating legacy value '${stored}' → '${resolved}'`,
-            );
-            await this.modelSettings.selectedModel.set(resolved);
-            return { model: resolved };
-          }
-
           return { model: stored || 'default' };
         } catch (error) {
           this.logger.error(
@@ -349,49 +393,74 @@ export class ConfigRpcHandlers {
           );
         }
 
-        await this.configManager.set('autopilot.enabled', enabled);
-        await this.configManager.set(
-          'autopilot.permissionLevel',
-          permissionLevel,
-        );
-        const effectiveLevel = enabled
-          ? (permissionLevel as PermissionLevel)
-          : 'ask';
-        this.permissionHandler.setPermissionLevel(effectiveLevel);
-        // The autopilot popover does not pass a sessionId, so fall back to the
-        // most-recently-active session. Permission gating is now per-session
-        // (each session reads its own level), so the toggle must reach a
-        // concrete session to take effect on a running turn.
-        //
-        // An empty sessionId counts as "not supplied": `??` alone kept it, and
-        // the truthiness check below then discarded it, so the toggle reached
-        // no session at all and the fallback never fired.
-        const requestedSessionId = sessionId ? sessionId : undefined;
-        const targetSessionId =
-          requestedSessionId ?? this.sdkAdapter.getActiveSessionIds()[0];
-        if (targetSessionId) {
-          try {
-            const sdkMode = enabled
-              ? this.mapPermissionToSdkMode(permissionLevel)
-              : 'default';
-            await this.sdkAdapter.setSessionPermissionLevel(
-              targetSessionId,
-              sdkMode,
-            );
-            this.logger.debug('Permission mode synced to active session', {
-              sessionId: targetSessionId,
-              sdkMode,
-              enabled,
-            });
-          } catch (syncError) {
-            this.logger.warn(
-              'Failed to sync permission mode to active session (config saved)',
-              syncError instanceof Error
-                ? syncError
-                : new Error(String(syncError)),
-            );
-          }
+        const effectiveLevel = enabled ? permissionLevel : 'ask';
+        const targetSessionId = this.autopilotTargetSession(sessionId);
+        if (targetSessionId && this.runtimeControls) {
+          await this.runtimeControls.setPermission(
+            targetSessionId,
+            effectiveLevel,
+            {
+              applyTo: 'global',
+              autopilot: { enabled, permissionLevel },
+            },
+          );
+        } else {
+          const previousLive = targetSessionId
+            ? this.lifecycle?.find(targetSessionId)?.permissionLevel
+            : undefined;
+          const previousEnabled = this.configManager.getWithDefault<boolean>(
+            'autopilot.enabled',
+            false,
+          );
+          const previousLevel = this.configManager.getWithDefault<string>(
+            'autopilot.permissionLevel',
+            'ask',
+          );
+          await this.saveFallback(
+            () =>
+              targetSessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setPermission(
+                    targetSessionId,
+                    effectiveLevel,
+                  )
+                : Promise.resolve(false),
+            async () => {
+              try {
+                await this.configManager.set('autopilot.enabled', enabled);
+                await this.configManager.set(
+                  'autopilot.permissionLevel',
+                  permissionLevel,
+                );
+              } catch (error) {
+                const restores = await Promise.allSettled([
+                  this.configManager.set('autopilot.enabled', previousEnabled),
+                  this.configManager.set(
+                    'autopilot.permissionLevel',
+                    previousLevel,
+                  ),
+                ]);
+                for (const restore of restores) {
+                  if (restore.status === 'rejected')
+                    this.logger.error(
+                      'Permission settings restore failed',
+                      restore.reason instanceof Error
+                        ? restore.reason
+                        : new Error(String(restore.reason)),
+                    );
+                }
+                throw error;
+              }
+            },
+            targetSessionId && previousLive !== undefined
+              ? () =>
+                  this.sdkAdapter.setSessionPermissionLevel(
+                    targetSessionId,
+                    previousLive,
+                  )
+              : undefined,
+          );
         }
+        this.permissionHandler.setPermissionLevel(effectiveLevel);
 
         this.logger.info('Autopilot state updated', {
           enabled,
@@ -414,62 +483,118 @@ export class ConfigRpcHandlers {
   }
 
   /**
-   * config:autopilot-get - Get current autopilot state
+   * The live session a `config:autopilot-toggle` re-gates, or undefined for
+   * none. Permission gating is per-session (each session reads its own
+   * level), so a toggle must reach a concrete session to affect a running turn.
+   *
+   * - A session id: that session.
+   * - `null`: the webview's tab has no SDK session yet (TASK_2026_660). The
+   *   toggle saves the default for new sessions and re-gates NO live session;
+   *   falling back here would change an unrelated parent or gateway session.
+   * - Omitted (legacy CLI/TUI callers): the most recently active session.
+   *   An empty string counts as omitted: `??` alone kept it, and the
+   *   truthiness check after it discarded it, so the fallback never fired.
+   */
+  private autopilotTargetSession(
+    sessionId: ConfigAutopilotToggleParams['sessionId'],
+  ): SessionId | undefined {
+    if (sessionId === null) return undefined;
+    if (sessionId) return sessionId;
+    return this.sdkAdapter.getActiveSessionIds()[0];
+  }
+
+  /**
+   * config:autopilot-get - Get current autopilot state: the saved default and,
+   * when a `sessionId` is given, that session's live level (TASK_2026_660), so
+   * each tab's popover shows its own session rather than the last toggle made
+   * in any tab.
    */
   private registerAutopilotGet(): void {
-    this.rpcHandler.registerMethod<void, ConfigAutopilotGetResult>(
-      'config:autopilot-get',
-      async () => {
-        try {
-          this.logger.debug('RPC: config:autopilot-get called');
+    this.rpcHandler.registerMethod<
+      ConfigAutopilotGetParams | undefined,
+      ConfigAutopilotGetResult
+    >('config:autopilot-get', async (params) => {
+      try {
+        this.logger.debug('RPC: config:autopilot-get called');
 
-          const enabled = this.configManager.getWithDefault<boolean>(
-            'autopilot.enabled',
-            false,
-          );
-          const permissionLevel = parsePermissionLevel(
-            this.configManager.getWithDefault<string>(
-              'autopilot.permissionLevel',
-              'ask',
-            ),
-          );
+        const enabled = this.configManager.getWithDefault<boolean>(
+          'autopilot.enabled',
+          false,
+        );
+        const permissionLevel = parsePermissionLevel(
+          this.configManager.getWithDefault<string>(
+            'autopilot.permissionLevel',
+            'ask',
+          ),
+        );
 
-          return { enabled, permissionLevel };
-        } catch (error) {
-          this.logger.error(
-            'RPC: config:autopilot-get failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'ConfigRpcHandlers.registerAutopilotGet' },
-          );
-          throw error;
-        }
-      },
-    );
+        const sessionId = params?.sessionId;
+        if (!sessionId) return { enabled, permissionLevel };
+        // Native sessions are tracked by their adapters outside the SDK lifecycle.
+        const sessionPermissionLevel =
+          this.lifecycle?.find(sessionId)?.permissionLevel ??
+          this.nativePermissions?.getPermissionLevel(sessionId) ??
+          null;
+        return { enabled, permissionLevel, sessionPermissionLevel };
+      } catch (error) {
+        this.logger.error(
+          'RPC: config:autopilot-get failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        this.sentryService.captureException(
+          error instanceof Error ? error : new Error(String(error)),
+          { errorSource: 'ConfigRpcHandlers.registerAutopilotGet' },
+        );
+        throw error;
+      }
+    });
   }
 
   /**
    * config:models-list - Get available models with metadata
    *
    * Merges two model sources:
-   * 1. SDK's supportedModels() â€” 3 tier slots (opus/sonnet/haiku) as recommended shortcuts
-   * 2. Anthropic /v1/models API â€” ALL available models for specific version selection
+   * 1. SDK's supportedModels() — 3 tier slots (opus/sonnet/haiku) as recommended shortcuts
+   * 2. Anthropic /v1/models API — ALL available models for specific version selection
    *
    * SDK tier models appear first (as "latest" recommended options), followed by
    * additional API models not already covered by a tier. The SDK accepts any model
    * string in setModel(), so all models work regardless of source.
+   *
+   * Provider, saved model, and tier overrides are captured before those
+   * awaits. The resolution env is a copy of the shared auth env for both
+   * scopes, taken before the catalog awaits. That env belongs to the active
+   * workspace once auth has resolved; the frontend starts a fresh read after
+   * each workspace auth refresh, so a pre-auth read is superseded. Candidate matching and subscription labelling
+   * use that copy. A later change to the ambient auth env must not rewrite
+   * this answer.
    */
   private registerModelsList(): void {
-    this.rpcHandler.registerMethod<void, ConfigModelsListResult>(
+    this.rpcHandler.registerMethod<unknown, ConfigModelsListResult>(
       'config:models-list',
-      async () => {
+      async (params) => {
         try {
-          this.logger.debug('RPC: config:models-list called');
-          const savedModel =
-            this.modelSettings.selectedModel.get() || 'default';
-          const resolvedSavedModel = this.modelResolver.resolve(savedModel);
+          const requested = parseModelsListParams(params);
+          const scope = this.captureModelsListScope(requested.workspacePath);
+          this.logger.debug('RPC: config:models-list called', {
+            workspacePath: scope.workspacePath,
+          });
+          // A provider-session provider never serves the Claude SDK: list its
+          // own CLI catalog, not the SDK tier slots (live test: the composer
+          // showed Opus / Sonnet / Haiku for an Antigravity session).
+          if (getProviderSessionProfile(scope.providerId)) {
+            const models = await providerSessionModelOptions(
+              scope.providerId,
+              scope.savedModel,
+              (providerId) => this.providerModels.fetchModels(providerId, null),
+              (error) =>
+                this.logger.warn(
+                  'RPC: config:models-list - provider catalog unavailable',
+                  { providerId: scope.providerId, error: error.message },
+                ),
+            );
+            return { models, workspacePath: scope.workspacePath };
+          }
           const sdkModels = await this.sdkAdapter.getSupportedModels();
           const apiModels = await this.sdkAdapter.getApiModels();
 
@@ -479,31 +604,44 @@ export class ConfigRpcHandlers {
             sdkValues: sdkModels.map((m) => m.value),
             apiValues: apiModels.map((m) => m.value).slice(0, 10),
           });
-          const tierOverrides = this.getTierOverrides();
+          const {
+            savedModel,
+            resolvedSavedModel,
+            tierOverrides,
+            resolutionEnv,
+          } = scope;
 
           this.logger.info('RPC: config:models-list tier context', {
-            activeProviderId: this.providerModels.resolveActiveProviderId(),
+            activeProviderId: scope.providerId,
             tierOverrides: tierOverrides ?? 'null',
             savedModel,
+            workspacePath: scope.workspacePath,
           });
-          // Rates are the published ones either way; the active provider's
-          // billing policy only decides whether the line says they are
-          // charged per token or absorbed by a flat fee.
+          // Rates are the published ones either way. The pinned provider's
+          // billing policy decides whether the line says they are charged
+          // per token or absorbed by a flat fee.
           const pricingOptions = {
-            subscriptionCovered: this.modelResolver.isSubscriptionCovered(),
+            subscriptionCovered: scope.subscriptionCovered,
           };
           const sdkModelIds = new Set(sdkModels.map((m) => m.value));
-          const models: Array<{
-            id: string;
-            name: string;
-            description: string;
-            isSelected: boolean;
-            isRecommended: boolean;
-            providerModelId: string | null;
-            tier: 'opus' | 'sonnet' | 'haiku' | undefined;
-          }> = [];
+          // A saved Claude id or bare tier alias selects the entry it
+          // resolves to (Codex `haiku` -> the listed `gpt-6-luna`), so a
+          // workspace saved as `haiku` no longer shows "Default".
+          // `resolutionEnv` is the snapshot from before the catalog awaits.
+          const resolvesSaved =
+            savedModel.startsWith('claude-') || isTierAlias(savedModel);
+          const matchesSaved = (value: string): boolean =>
+            value === savedModel ||
+            (resolvesSaved &&
+              value.toLowerCase() !== 'default' &&
+              this.modelResolver.resolve(value, resolutionEnv) ===
+                resolvedSavedModel);
+          const models: SdkModelInfo[] = [];
+          const groups = isDirectAnthropic(resolutionEnv)
+            ? modelPickerGroups(sdkModels)
+            : null;
 
-          for (const m of sdkModels) {
+          for (const [index, m] of sdkModels.entries()) {
             let tier = this.modelResolver.detectTier(m.value);
             if (!tier && tierOverrides) {
               const match = Object.entries(tierOverrides).find(
@@ -523,12 +661,8 @@ export class ConfigRpcHandlers {
               description: providerModelId
                 ? getModelPricingDescription(providerModelId, pricingOptions)
                 : m.description,
-              isSelected:
-                m.value === savedModel ||
-                (savedModel.startsWith('claude-') &&
-                  m.value.toLowerCase() !== 'default' &&
-                  this.modelResolver.resolve(m.value) === resolvedSavedModel),
-              isRecommended: m.value.toLowerCase().includes('sonnet'),
+              isSelected: matchesSaved(m.value),
+              ...(groups ? { group: groups[index] } : {}),
               providerModelId,
               tier,
             });
@@ -548,15 +682,18 @@ export class ConfigRpcHandlers {
               description: providerModelId
                 ? getModelPricingDescription(providerModelId, pricingOptions)
                 : getModelPricingDescription(m.value, pricingOptions),
-              isSelected:
-                m.value === savedModel ||
-                (savedModel.startsWith('claude-') &&
-                  m.value.toLowerCase() !== 'default' &&
-                  this.modelResolver.resolve(m.value) === resolvedSavedModel),
-              isRecommended: false,
+              isSelected: matchesSaved(m.value),
               providerModelId,
               tier,
             });
+          }
+          if (!models.some((m) => m.isSelected)) {
+            this.appendSavedModel(
+              models,
+              savedModel,
+              pricingOptions,
+              scope.cachedModelIds,
+            );
           }
           const exactMatchIndex = models.findIndex((m) => m.id === savedModel);
           if (exactMatchIndex !== -1) {
@@ -573,6 +710,7 @@ export class ConfigRpcHandlers {
             '[ModelDiag] config:models-list SENDING to frontend dropdown',
             {
               savedModel,
+              workspacePath: scope.workspacePath,
               tierOverrides: tierOverrides ?? 'none',
               models: models.map((m) => ({
                 id: m.id,
@@ -584,7 +722,7 @@ export class ConfigRpcHandlers {
             },
           );
 
-          return { models };
+          return { models, workspacePath: scope.workspacePath };
         } catch (error) {
           this.logger.error(
             'RPC: config:models-list failed',
@@ -601,23 +739,143 @@ export class ConfigRpcHandlers {
   }
 
   /**
+   * Provider, saved main-agent model, and catalog for one request scope.
+   * Those reads happen before `getSupportedModels` / `getApiModels` await,
+   * so a workspace switch during the catalog fetch cannot replace them.
+   *
+   * Both scopes copy the shared auth env before the first catalog await.
+   * Workspace switches make other-workspace replies stale in ModelStateService.
+   */
+  private captureModelsListScope(workspacePath: string | null): {
+    workspacePath: string | null;
+    providerId: string;
+    savedModel: string;
+    resolvedSavedModel: string;
+    cachedModelIds: readonly string[] | null;
+    tierOverrides: ReturnType<ProviderModelsService['getModelTiers']> | null;
+    subscriptionCovered: boolean;
+    resolutionEnv: AuthEnv;
+  } {
+    const pinned = workspacePath
+      ? this.readWorkspaceModelScope(workspacePath)
+      : {
+          providerId: this.providerModels.resolveActiveProviderId(),
+          savedModel: this.modelSettings.selectedModel.get() || 'default',
+        };
+    const cached = this.providerModels.getCachedModelIds(pinned.providerId);
+    const savedModel = pinned.savedModel;
+    const tierOverrides = this.getTierOverrides(pinned.providerId);
+    // The shared env belongs to the active workspace; a workspace switch
+    // makes a reply for another scope stale before ModelStateService uses it.
+    const resolutionEnv = this.snapshotSharedAuthEnv();
+    return {
+      workspacePath,
+      providerId: pinned.providerId,
+      savedModel,
+      resolvedSavedModel: this.modelResolver.resolve(savedModel, resolutionEnv),
+      cachedModelIds: cached ? cached.slice() : null,
+      tierOverrides,
+      subscriptionCovered:
+        this.modelResolver.isSubscriptionCovered(resolutionEnv),
+      resolutionEnv,
+    };
+  }
+
+  /** Shallow copy of the shared auth env `ModelResolver` defaults to. */
+  private snapshotSharedAuthEnv(): AuthEnv {
+    return snapshotAuthEnv(this.authEnv ?? {});
+  }
+
+  /**
+   * Saved model and provider for an explicit workspace, not the ambient one.
+   * Resolution matches `ModelSettings.selectedModel` (app-scopable provider
+   * key) and `ActiveProviderResolver.resolveActiveAuthForPath`.
+   */
+  private readWorkspaceModelScope(workspacePath: string): {
+    providerId: string;
+    savedModel: string;
+  } {
+    const resolver = this.scopeResolver;
+    if (!resolver) {
+      throw new Error(
+        'config:models-list cannot read a workspace scope without a scope resolver',
+      );
+    }
+    const authMethod = normalizeAuthMethod(
+      resolver.readForPath<string>(AUTH_METHOD_DEF.key, workspacePath, true),
+    );
+    const storedProviderId = resolver.readForPath<string>(
+      ANTHROPIC_PROVIDER_ID_DEF.key,
+      workspacePath,
+      true,
+    );
+    const providerIdForKey = storedProviderId ?? DEFAULT_PROVIDER_ID;
+    const authKey = resolveAuthProviderKey(authMethod, providerIdForKey);
+    const providerId =
+      authMethod === 'thirdParty'
+        ? providerIdForKey
+        : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const savedRaw = resolver.readForPath<string>(
+      providerSelectedModelDef(authKey).key,
+      workspacePath,
+      true,
+    );
+    const savedModel = savedRaw && savedRaw.length > 0 ? savedRaw : 'default';
+    return { providerId, savedModel };
+  }
+
+  /**
+   * Offer a saved model the list did not carry (D1): a concrete id the active
+   * provider's cached catalog lists but that is not one of its tier mappings.
+   * Without this the picker selected nothing and "Default" ran the turn on the
+   * opus tier.
+   *
+   * `cachedModelIds` is the snapshot from the start of the request.
+   * Re-reading it here would follow a workspace switch that happened while
+   * the catalog fetch was in flight.
+   */
+  private appendSavedModel(
+    models: SdkModelInfo[],
+    savedModel: string,
+    pricingOptions: { subscriptionCovered: boolean },
+    cachedModelIds: readonly string[] | null,
+  ): void {
+    const option = savedModelOption(savedModel, cachedModelIds);
+    if (!option) return;
+    models.push({
+      id: option.id,
+      name: option.name,
+      description:
+        option.description ||
+        getModelPricingDescription(option.id, pricingOptions),
+      isSelected: true,
+      providerModelId: null,
+      tier: undefined,
+    });
+  }
+
+  /**
    * Get provider tier overrides for model mapping (OpenRouter etc.).
    *
-   * Returns null for direct Anthropic â€” tierâ†’model-id remapping only applies
+   * Returns null for direct Anthropic — tier→model-id remapping only applies
    * to third-party providers that use different model IDs (e.g., OpenRouter's
    * 'anthropic/claude-sonnet-4'). For api.anthropic.com, model IDs are valid
    * as-is and the CLI/SDK handles tier resolution natively.
+   *
+   * `providerId` is the scope captured for this request, not a fresh ambient read.
    */
-  private getTierOverrides(): ReturnType<
-    ProviderModelsService['getModelTiers']
-  > | null {
+  private getTierOverrides(
+    providerId: string,
+  ): ReturnType<ProviderModelsService['getModelTiers']> | null {
     try {
-      const providerId = this.providerModels.resolveActiveProviderId();
-      if (providerId === 'anthropic') {
+      if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
         return null;
       }
       return this.providerModels.getModelTiers(providerId, 'mainAgent');
     } catch (e) {
+      // degradation-audit: optional-capability - tier overrides are a
+      // third-party-provider remapping layer; null uses the model ids as
+      // written, which is the Anthropic-direct behaviour.
       this.logger.warn(
         'Failed to read provider tier overrides',
         e instanceof Error ? e : new Error(String(e)),
@@ -654,9 +912,38 @@ export class ConfigRpcHandlers {
     });
   }
 
-  /**
-   * config:effort-set - Save reasoning effort level
-   */
+  /** Restore only authoritative live snapshots; persisted defaults may differ. */
+  private async saveFallback(
+    apply: () => Promise<unknown>,
+    save: () => Promise<void>,
+    rollback?: () => Promise<void>,
+  ): Promise<void> {
+    const applied = await apply();
+    try {
+      await save();
+    } catch (error) {
+      if (applied !== false) {
+        if (rollback) {
+          try {
+            await rollback();
+          } catch (restoreError) {
+            this.logger.error(
+              'Live setting restore failed',
+              restoreError instanceof Error
+                ? restoreError
+                : new Error(String(restoreError)),
+            );
+          }
+        } else {
+          this.logger.warn(
+            'Cannot restore live setting: previous session value unavailable',
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
   private registerEffortSet(): void {
     this.rpcHandler.registerMethod<
       ConfigEffortSetParams,
@@ -671,23 +958,20 @@ export class ConfigRpcHandlers {
           sessionId: sessionId ?? null,
         });
 
-        await this.reasoningSettings.effort.set(effort || '', applyTo);
-
-        if (sessionId) {
-          try {
-            await this.sdkAdapter.setSessionEffort(sessionId, effort);
-            this.logger.debug('Effort synced to active session', {
-              sessionId,
-              effort,
-            });
-          } catch (syncError) {
-            this.logger.warn(
-              'Failed to sync effort to active session (config saved)',
-              syncError instanceof Error
-                ? syncError
-                : new Error(String(syncError)),
-            );
-          }
+        if (sessionId && this.runtimeControls) {
+          await this.runtimeControls.setEffort(sessionId, effort, { applyTo });
+        } else {
+          // SessionControl does not track live effort; config.effort is only the launch value.
+          await this.saveFallback(
+            () =>
+              sessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setEffort(
+                    sessionId,
+                    effort,
+                  )
+                : Promise.resolve(false),
+            () => this.reasoningSettings.effort.set(effort || '', applyTo),
+          );
         }
 
         this.logger.info('Reasoning effort saved', { effort });
@@ -704,23 +988,5 @@ export class ConfigRpcHandlers {
         throw error;
       }
     });
-  }
-
-  /**
-   * Map frontend permission level to SDK permission mode
-   */
-  private mapPermissionToSdkMode(
-    level: PermissionLevel,
-  ): 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' {
-    const modeMap: Record<
-      PermissionLevel,
-      'default' | 'acceptEdits' | 'bypassPermissions' | 'plan'
-    > = {
-      ask: 'default',
-      'auto-edit': 'acceptEdits',
-      yolo: 'bypassPermissions',
-      plan: 'plan',
-    };
-    return modeMap[level];
   }
 }

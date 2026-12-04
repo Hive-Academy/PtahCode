@@ -11,21 +11,46 @@ import {
   OnDestroy,
   DestroyRef,
 } from '@angular/core';
-import { LucideAngularModule, Search, Check } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
-import type {
-  McpRegistryEntry,
-  McpInstallTarget,
-  McpServerConfig,
-  InstalledMcpServer,
+import { LucideAngularModule, Search } from 'lucide-angular';
+import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
+import {
+  MCP_DIRECTORY_CALL_FAILURE_COPY,
+  MCP_INSTALL_RESULT_COPY,
+  MCP_REGISTRY_ERROR_MESSAGES,
+  registryEntryToInstallConfig,
+  type McpRegistryEntry,
+  type McpHomeInstallTarget,
+  type McpInstallResult,
+  type McpInstallTarget,
+  type InstalledMcpServer,
 } from '@ptah-extension/shared';
-
-/** Grouped installed servers for the Installed tab */
-interface InstalledServerGroup {
-  key: string;
-  servers: InstalledMcpServer[];
-  targets: McpInstallTarget[];
-}
+import {
+  CatalogCardComponent,
+  CatalogCardSkeletonComponent,
+  CatalogGridComponent,
+  MonogramTileComponent,
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahCheckboxDirective,
+  PtahFieldComponent,
+  PtahInputDirective,
+  PtahRichSelectComponent,
+  type PtahSelectOption,
+  StorefrontPanelComponent,
+  resolveListingBrandSlug,
+  type CatalogCardBadge,
+} from '@ptah-extension/ui';
+// Its own declaration, used only inside @defer: the compiler then emits a
+// dynamic import, keeping the vendored logo table out of the eager chunk (R7).
+import { BrandMarkComponent } from '@ptah-extension/ui/brand-mark';
+import {
+  InstallScopeFieldComponent,
+  defaultInstallScope,
+  effectiveInstallScope,
+  type InstallScopeChoice,
+} from './install-scope-field.component';
+import { mcpTargetLabel } from './installed-mcp-groups';
+import { MARKETPLACE_RPC_TIMEOUTS } from './marketplace-rpc-timeouts';
 
 const ALL_TARGETS: McpInstallTarget[] = [
   'vscode',
@@ -34,333 +59,423 @@ const ALL_TARGETS: McpInstallTarget[] = [
   'copilot',
   'codex',
   'antigravity',
+  'opencode',
 ];
 
-const TARGET_LABELS: Record<McpInstallTarget, string> = {
-  vscode: 'VS Code',
-  // Codex has its own target now — it reads ~/.codex/config.toml, never
-  // .mcp.json, so it was never actually covered by the Claude entry.
-  claude: 'Claude Code',
-  cursor: 'Cursor',
-  copilot: 'Copilot CLI',
-  codex: 'Codex CLI',
-  // Same story as Codex: `agy` reads ~/.gemini/config/mcp_config.json and
-  // nothing else, so until TASK_2026_285 it could not be offered at all.
-  antigravity: 'Antigravity CLI',
-};
+/**
+ * Targets whose config lives in the user's home folder. A workspace-scope
+ * install never writes them (the server refuses one that names them), so they
+ * are offered only for All workspaces (design-spec §2, decision #15).
+ */
+const HOME_TARGETS: readonly McpHomeInstallTarget[] = [
+  'copilot',
+  'codex',
+  'antigravity',
+];
+
+function isHomeTarget(
+  target: McpInstallTarget,
+): target is McpHomeInstallTarget {
+  return (HOME_TARGETS as readonly McpInstallTarget[]).includes(target);
+}
+
+/** The project-file targets a workspace install preselects. */
+const WORKSPACE_TARGETS: readonly McpInstallTarget[] = ALL_TARGETS.filter(
+  (target) => !isHomeTarget(target),
+);
 
 /**
- * McpDirectoryBrowserComponent - Browse, search, install, and manage MCP servers
+ * Shown when a global install was saved with no folder open: nothing is
+ * written until a folder is opened and reconciled (Phase D review L5).
+ */
+export const MCP_INSTALL_DEFERRED_NOTICE =
+  'Saved for all workspaces. Config files are written when you open a folder.';
+
+/** The per-target failure copy for a result's code, never its host text. */
+function failureCopy(result: McpInstallResult): string {
+  return MCP_INSTALL_RESULT_COPY[result.code ?? 'install-failed'];
+}
+
+const INSTALLED_BADGE: CatalogCardBadge = {
+  label: 'Installed',
+  tone: 'success',
+};
+
+/** One registry listing, resolved once per list change for the card. */
+interface RegistryCardView {
+  readonly server: McpRegistryEntry;
+  readonly displayName: string;
+  /** Version, transport and repository id; blanks are dropped by the card. */
+  readonly meta: readonly string[];
+  /** Vendor mark only on a catalogue URL or allowlisted namespace, else null. */
+  readonly brandSlug: string | null;
+  readonly installed: boolean;
+}
+
+/**
+ * McpDirectoryBrowserComponent - Browse, search and install MCP servers from
+ * the Official MCP Registry.
  *
- * Mirrors the SkillShBrowserComponent pattern for the Official MCP Registry.
- * Supports multi-target installation (VS Code, Claude, Cursor, Copilot).
+ * A discovery view only (plan C11): what is already installed is listed by the
+ * marketplace, so this view keeps no Installed tab and no removal path. It
+ * still reads `mcpDirectory:listInstalled` itself, only to badge results that
+ * are already installed.
  *
- * Complexity Level: 2 (Medium - RPC communication + search debounce + install flow + dual views)
- * Patterns: Signal-based state, DaisyUI compact styling, debounced search, inline install panel
+ * Results render as storefront catalog cards (plan C13); the install step for
+ * the expanded result is a storefront panel spanning the grid row under it.
+ * The panel asks for the install scope first (design-spec §2): This
+ * workspace preselects the four project-file targets and disables the three
+ * home-folder ones; an explicit All workspaces checks all seven (decision
+ * #15). Each home target keeps its own choice across scope switches, and the
+ * install sends the chosen `scope`.
+ * A result's mark comes from `resolveListingBrandSlug`: a listing's name is
+ * chosen by its publisher, so it never earns a vendor mark on its own.
  */
 @Component({
   selector: 'ptah-mcp-directory-browser',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    LucideAngularModule,
+    BrandMarkComponent,
+    CatalogCardComponent,
+    CatalogCardSkeletonComponent,
+    CatalogGridComponent,
+    MonogramTileComponent,
+    StorefrontPanelComponent,
+    InstallScopeFieldComponent,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahCheckboxDirective,
+    PtahInputDirective,
+    PtahFieldComponent,
+    PtahRichSelectComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-3">
-      <!-- View Toggle -->
-      <div class="tabs tabs-boxed tabs-xs bg-base-300/50 p-0.5">
-        <button
-          class="tab tab-xs"
-          [class.tab-active]="activeView() === 'browse'"
-          (click)="activeView.set('browse')"
-          type="button"
+      @if (notice()) {
+        <div class="alert alert-info alert-sm py-1 px-2" role="status">
+          <span class="text-xs" data-testid="mcp-notice">{{ notice() }}</span>
+          <button
+            ptahButton
+            variant="ghost"
+            size="xs"
+            density="compact"
+            (click)="notice.set(null)"
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      }
+
+      @if (error()) {
+        <div class="alert alert-error alert-sm py-1 px-2" role="alert">
+          <span class="text-xs" data-testid="mcp-error">{{ error() }}</span>
+          <button
+            ptahButton
+            variant="ghost"
+            size="xs"
+            density="compact"
+            (click)="error.set(null)"
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      }
+
+      <div class="relative">
+        <span
+          class="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-base-content-muted"
+          aria-hidden="true"
         >
-          Browse
-        </button>
-        <button
-          class="tab tab-xs"
-          [class.tab-active]="activeView() === 'installed'"
-          (click)="activeView.set('installed')"
-          type="button"
-        >
-          Installed ({{ installedCount() }})
-        </button>
+          <lucide-angular [img]="SearchIcon" class="h-3.5 w-3.5" />
+        </span>
+        <input
+          ptahInput
+          size="sm"
+          type="search"
+          class="w-full pl-8 text-xs"
+          placeholder="Search MCP servers..."
+          [value]="searchQuery()"
+          (input)="onSearchInput($event)"
+          aria-label="Search MCP servers"
+        />
+        @if (isSearching()) {
+          <span
+            class="loading loading-spinner loading-xs absolute right-2.5 top-1/2 -translate-y-1/2"
+          ></span>
+        }
       </div>
 
-      <!-- ===== Browse View ===== -->
-      @if (activeView() === 'browse') {
-        <!-- Search Input -->
-        <div class="relative">
-          <lucide-angular
-            [img]="SearchIcon"
-            class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-base-content-muted"
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            class="input input-bordered input-sm w-full pl-8 text-xs"
-            placeholder="Search MCP servers..."
-            [value]="searchQuery()"
-            (input)="onSearchInput($event)"
-            aria-label="Search MCP servers"
-          />
-          @if (isSearching()) {
-            <span
-              class="loading loading-spinner loading-xs absolute right-2.5 top-1/2 -translate-y-1/2"
-            ></span>
-          }
-        </div>
+      <section class="space-y-2" aria-labelledby="mcp-registry-results-heading">
+        <h2
+          id="mcp-registry-results-heading"
+          class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+        >
+          {{ searchQuery() ? 'Search Results' : 'Popular Servers' }}
+        </h2>
 
-        <!-- Error -->
-        @if (error()) {
-          <div class="alert alert-error alert-sm py-1 px-2">
-            <span class="text-xs">{{ error() }}</span>
-            <button
-              class="btn btn-ghost btn-xs"
-              (click)="error.set(null)"
-              type="button"
-            >
-              Dismiss
-            </button>
-          </div>
-        }
+        @if (isLoadingPopular() && !searchQuery()) {
+          <ptah-catalog-grid ariaLabel="MCP servers loading" aria-busy="true">
+            @for (i of [1, 2, 3, 4]; track i) {
+              <ptah-catalog-card-skeleton role="listitem" />
+            }
+          </ptah-catalog-grid>
+        } @else if (cards().length === 0 && !error()) {
+          <p class="py-4 text-center text-xs text-base-content-muted">
+            {{
+              searchQuery()
+                ? 'No servers found for "' + searchQuery() + '"'
+                : 'No servers available'
+            }}
+          </p>
+        } @else {
+          <ptah-catalog-grid
+            [ariaLabel]="
+              searchQuery()
+                ? 'MCP server search results'
+                : 'Popular MCP servers'
+            "
+          >
+            @for (card of cards(); track card.server.name) {
+              <ptah-catalog-card
+                role="listitem"
+                [heading]="card.displayName"
+                [description]="
+                  card.server.description || 'No description available'
+                "
+                [meta]="card.meta"
+                [badge]="card.installed ? installedBadge : null"
+              >
+                @if (card.brandSlug; as slug) {
+                  <!-- Deferred: the mark's artwork table is a lazy chunk (R7). -->
+                  <span card-mark class="flex">
+                    @defer (on immediate) {
+                      <ptah-brand-mark
+                        [brandSlug]="slug"
+                        [label]="card.displayName"
+                      />
+                    } @placeholder {
+                      <ptah-monogram-tile [label]="card.displayName" />
+                    } @error {
+                      <ptah-monogram-tile [label]="card.displayName" />
+                    }
+                  </span>
+                } @else {
+                  <ptah-monogram-tile card-mark [label]="card.displayName" />
+                }
+                <div card-actions>
+                  <button
+                    ptahButton
+                    variant="primary"
+                    [disabled]="installingServerNames().has(card.server.name)"
+                    (click)="toggleInstallPanel(card.server)"
+                    type="button"
+                    [attr.aria-expanded]="
+                      expandedServerName() === card.server.name
+                    "
+                    [attr.aria-label]="'Install ' + card.displayName"
+                  >
+                    @if (installingServerNames().has(card.server.name)) {
+                      <span class="loading loading-spinner loading-xs"></span>
+                    } @else if (expandedServerName() === card.server.name) {
+                      Cancel
+                    } @else {
+                      Install
+                    }
+                  </button>
+                </div>
+              </ptah-catalog-card>
 
-        <!-- Popular / Search Results -->
-        <div>
-          @if (isLoadingPopular() && !searchQuery()) {
-            @for (i of [1, 2, 3, 4, 5]; track i) {
-              <div class="skeleton h-16 w-full rounded-lg mb-1.5"></div>
-            }
-          } @else {
-            <div
-              class="text-[11px] text-base-content-muted uppercase tracking-wide mb-1.5 font-medium"
-            >
-              {{ searchQuery() ? 'Search Results' : 'Popular Servers' }}
-            </div>
-            @if (displayServers().length === 0) {
-              <div class="text-xs text-base-content-muted text-center py-4">
-                {{
-                  searchQuery()
-                    ? 'No servers found for "' + searchQuery() + '"'
-                    : 'No servers available'
-                }}
-              </div>
-            }
-            <div class="space-y-1.5">
-              @for (server of displayServers(); track server.name) {
-                <div
-                  class="rounded-lg border border-base-300 bg-base-200/30 hover:bg-base-200/60 transition-colors"
-                >
-                  <!-- Server Card Row -->
-                  <div class="flex items-start gap-2 p-2">
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center gap-1.5 flex-wrap">
-                        <span class="text-xs font-medium text-base-content">{{
-                          getDisplayName(server.name)
-                        }}</span>
-                        @if (getTransportType(server); as transport) {
-                          <span
-                            class="badge badge-xs badge-outline text-[10px]"
-                            >{{ transport }}</span
-                          >
-                        }
-                        @if (isServerInstalled(server.name)) {
-                          <span
-                            class="badge badge-xs badge-success text-[10px] gap-0.5"
-                          >
-                            <lucide-angular
-                              [img]="CheckIcon"
-                              class="w-2 h-2"
-                              aria-hidden="true"
-                            />
-                            Installed
-                          </span>
-                        }
+              @if (expandedServerName() === card.server.name) {
+                <div role="listitem" class="col-span-full">
+                  <ptah-storefront-panel
+                    [heading]="'Install ' + card.displayName"
+                    [subtitle]="card.server.name"
+                  >
+                    @if (isLoadingDetails()) {
+                      <div class="space-y-2" aria-busy="true">
+                        <span class="sr-only">Loading server details</span>
+                        <div class="skeleton h-8 w-full rounded"></div>
+                        <div class="skeleton h-6 w-3/4 rounded"></div>
                       </div>
-                      <p
-                        class="text-[11px] text-base-content-muted leading-relaxed line-clamp-2 mt-0.5"
-                      >
-                        {{ server.description || 'No description available' }}
-                      </p>
-                      @if (server.repository?.id) {
-                        <span
-                          class="text-[10px] text-base-content-muted font-mono"
-                          >{{ server.repository?.id }}</span
-                        >
-                      }
-                    </div>
-                    <div class="shrink-0">
-                      <button
-                        class="btn btn-primary btn-xs"
-                        [disabled]="installingServerNames().has(server.name)"
-                        (click)="toggleInstallPanel(server)"
-                        type="button"
-                        [attr.aria-label]="
-                          'Install ' + getDisplayName(server.name)
-                        "
-                      >
-                        @if (installingServerNames().has(server.name)) {
-                          <span
-                            class="loading loading-spinner loading-xs"
-                          ></span>
-                        } @else if (expandedServerName() === server.name) {
-                          Cancel
-                        } @else {
-                          Install
-                        }
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- Inline Install Panel -->
-                  @if (expandedServerName() === server.name) {
-                    <div class="px-2 pb-2">
-                      <div
-                        class="p-2 rounded-lg bg-base-300/50 border border-base-300 space-y-2"
-                      >
-                        @if (isLoadingDetails()) {
-                          <div class="skeleton h-8 w-full rounded"></div>
-                          <div class="skeleton h-6 w-3/4 rounded"></div>
-                        } @else if (suggestedConfig()) {
-                          <!-- Config Preview -->
-                          <div
-                            class="text-[10px] text-base-content-muted uppercase tracking-wide font-medium"
+                    } @else if (suggestedConfig(); as config) {
+                      <div class="space-y-3">
+                        <div class="space-y-1.5">
+                          <p
+                            class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
                           >
                             Configuration
-                          </div>
-                          <div
-                            class="text-[11px] bg-base-100 p-1.5 rounded font-mono break-all"
+                          </p>
+                          <p
+                            class="break-all rounded-lg bg-base-100 p-2 font-mono text-xs"
                           >
-                            <span class="badge badge-xs badge-neutral mr-1">{{
-                              suggestedConfig()!.type
+                            <span ptahBadge tone="neutral" size="sm" class="mr-1">{{
+                              config.type
                             }}</span>
                             {{ getConfigSummary() }}
-                          </div>
+                          </p>
+                        </div>
 
-                          <!-- Target Selection -->
+                        @if (requiredInputs().length > 0) {
                           <div
-                            class="text-[10px] text-base-content-muted uppercase tracking-wide font-medium"
+                            class="space-y-2"
+                            data-testid="mcp-required-inputs"
+                          >
+                            <p
+                              class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+                            >
+                              Required inputs
+                            </p>
+                            @for (
+                              requiredInput of requiredInputs();
+                              track requiredInput.key
+                            ) {
+                              <ptah-field
+                                appearance="stacked"
+                                [label]="
+                                  requiredInput.isSecret
+                                    ? requiredInput.name + ' (secret)'
+                                    : requiredInput.name
+                                "
+                                [hint]="requiredInput.description ?? null"
+                              >
+                                @if (requiredInput.choices; as choices) {
+                                  <ptah-select
+                                    [triggerId]="'mcp-required-input-' + $index"
+                                    placeholder="Select a value"
+                                    [options]="choiceOptions(choices)"
+                                    [value]="
+                                      inputValues()[requiredInput.key] || null
+                                    "
+                                    (valueChange)="
+                                      setRequiredInput(requiredInput.key, $event)
+                                    "
+                                  />
+                                } @else {
+                                  <input
+                                    ptahInput
+                                    tone="mono"
+                                    [id]="'mcp-required-input-' + $index"
+                                    [type]="requiredInput.isSecret ? 'password' : 'text'"
+                                    [value]="inputValues()[requiredInput.key] ?? ''"
+                                    (input)="
+                                      onRequiredInputChange(requiredInput.key, $event)
+                                    "
+                                  />
+                                }
+                              </ptah-field>
+                            }
+                          </div>
+                        }
+
+                        <ptah-install-scope-field
+                          legend="Install for"
+                          itemKind="server"
+                          [workspaceName]="workspaceName()"
+                          [disabled]="
+                            installingServerNames().has(card.server.name)
+                          "
+                          [(scope)]="scopeChoice"
+                        />
+
+                        <fieldset
+                          class="space-y-1.5"
+                          [attr.aria-describedby]="
+                            homeTargetsLocked() ? 'mcp-targets-help' : null
+                          "
+                        >
+                          <legend
+                            class="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
                           >
                             Install to
-                          </div>
+                          </legend>
                           <div class="flex flex-wrap gap-x-3 gap-y-1">
                             @for (target of allTargets; track target) {
                               <label
-                                class="flex items-center gap-1 cursor-pointer"
+                                class="flex items-center gap-1"
+                                [class.cursor-pointer]="!isTargetLocked(target)"
+                                [class.cursor-not-allowed]="
+                                  isTargetLocked(target)
+                                "
                               >
                                 <input
+                                  ptahCheckbox
+                                  size="xs"
                                   type="checkbox"
-                                  class="checkbox checkbox-xs checkbox-primary"
                                   [checked]="selectedTargets().has(target)"
+                                  [disabled]="isTargetLocked(target)"
                                   (change)="toggleTarget(target)"
                                 />
-                                <span class="text-[11px]">{{
+                                <span class="text-xs">{{
                                   getTargetLabel(target)
                                 }}</span>
+                                @if (isTargetLocked(target)) {
+                                  <span
+                                    ptahBadge tone="warn" size="xs" appearance="outline"
+                                    >Global only</span
+                                  >
+                                }
                               </label>
                             }
                           </div>
-
-                          <!-- Confirm Install Button -->
-                          <button
-                            class="btn btn-primary btn-xs w-full"
-                            [disabled]="
-                              selectedTargets().size === 0 ||
-                              installingServerNames().has(server.name)
-                            "
-                            (click)="confirmInstall(server)"
-                            type="button"
-                          >
-                            @if (installingServerNames().has(server.name)) {
-                              <span
-                                class="loading loading-spinner loading-xs"
-                              ></span>
-                              Installing...
-                            } @else {
-                              Install to {{ selectedTargets().size }}
-                              {{
-                                selectedTargets().size === 1
-                                  ? 'target'
-                                  : 'targets'
-                              }}
-                            }
-                          </button>
-                        } @else {
-                          <div
-                            class="text-xs text-base-content-muted text-center py-2"
-                          >
-                            Could not auto-detect configuration for this server.
-                          </div>
-                        }
+                          @if (homeTargetsLocked()) {
+                            <p
+                              id="mcp-targets-help"
+                              class="text-xs text-base-content-muted"
+                            >
+                              Global-only targets are greyed out while This
+                              workspace is selected.
+                            </p>
+                          }
+                        </fieldset>
                       </div>
-                    </div>
-                  }
+                    } @else {
+                      <p
+                        class="py-2 text-center text-xs text-base-content-muted"
+                      >
+                        {{ configError() }}
+                      </p>
+                    }
+
+                    @if (!isLoadingDetails() && suggestedConfig()) {
+                      <div panel-footer>
+                        <button
+                          ptahButton
+                          variant="primary"
+                          [disabled]="
+                            !installable() ||
+                            !canInstall() ||
+                            installingServerNames().has(card.server.name)
+                          "
+                          (click)="confirmInstall(card.server)"
+                          type="button"
+                        >
+                          @if (installingServerNames().has(card.server.name)) {
+                            <span
+                              class="loading loading-spinner loading-xs"
+                            ></span>
+                            Installing...
+                          } @else {
+                            Install to {{ selectedTargets().size }}
+                            {{
+                              selectedTargets().size === 1
+                                ? 'target'
+                                : 'targets'
+                            }}
+                          }
+                        </button>
+                      </div>
+                    }
+                  </ptah-storefront-panel>
                 </div>
               }
-            </div>
-          }
-        </div>
-      }
-
-      <!-- ===== Installed View ===== -->
-      @if (activeView() === 'installed') {
-        @if (isLoadingInstalled()) {
-          @for (i of [1, 2, 3]; track i) {
-            <div class="skeleton h-14 w-full rounded-lg mb-1.5"></div>
-          }
-        } @else if (installedGroups().length === 0) {
-          <div class="text-xs text-base-content-muted text-center py-6">
-            <p class="mb-1">No MCP servers installed yet</p>
-            <button
-              class="btn btn-ghost btn-xs"
-              (click)="activeView.set('browse')"
-              type="button"
-            >
-              Browse servers
-            </button>
-          </div>
-        } @else {
-          <div class="space-y-1.5">
-            @for (group of installedGroups(); track group.key) {
-              <div
-                class="flex items-start gap-2 p-2 rounded-lg border border-base-300 bg-base-200/30"
-              >
-                <div class="flex-1 min-w-0">
-                  <div class="text-xs font-medium">{{ group.key }}</div>
-                  <div class="flex flex-wrap gap-1 mt-0.5">
-                    @for (target of group.targets; track target) {
-                      <span class="badge badge-xs badge-outline text-[9px]">{{
-                        getTargetLabel(target)
-                      }}</span>
-                    }
-                  </div>
-                  <div class="flex items-center gap-1 mt-0.5">
-                    <span class="badge badge-xs badge-neutral text-[9px]">{{
-                      group.servers[0].config.type
-                    }}</span>
-                    @if (group.servers[0].managedByPtah) {
-                      <span class="text-[9px] text-base-content-muted"
-                        >managed by Ptah</span
-                      >
-                    }
-                  </div>
-                </div>
-                <button
-                  class="btn btn-ghost btn-xs text-error shrink-0"
-                  [disabled]="uninstallingServerKeys().has(group.key)"
-                  (click)="uninstallServer(group.key, group.targets)"
-                  type="button"
-                  [attr.aria-label]="'Remove ' + group.key"
-                >
-                  @if (uninstallingServerKeys().has(group.key)) {
-                    <span class="loading loading-spinner loading-xs"></span>
-                  } @else {
-                    Remove
-                  }
-                </button>
-              </div>
             }
-          </div>
+          </ptah-catalog-grid>
         }
-      }
+      </section>
 
       <!-- MCP Registry attribution -->
       <div class="text-[10px] text-base-content-muted text-center pt-1">
@@ -385,6 +500,7 @@ const TARGET_LABELS: Record<McpInstallTarget, string> = {
 })
 export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
   private readonly rpcService = inject(ClaudeRpcService);
+  private readonly appState = inject(AppStateManager);
   private readonly destroyRef = inject(DestroyRef);
   private destroyed = false;
 
@@ -396,59 +512,134 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     serverName: string;
     targets: McpInstallTarget[];
   }>();
-  /** Emitted when a server is successfully uninstalled */
-  readonly serverUninstalled = output<string>();
 
   /** Lucide icon references */
   protected readonly SearchIcon = Search;
-  protected readonly CheckIcon = Check;
   protected readonly allTargets = ALL_TARGETS;
+  protected readonly installedBadge = INSTALLED_BADGE;
 
   readonly searchQuery = signal('');
   readonly searchResults = signal<McpRegistryEntry[]>([]);
   readonly popularServers = signal<McpRegistryEntry[]>([]);
+  /** Installed servers from `mcpDirectory:listInstalled`, for the badges. */
   readonly installedServers = signal<InstalledMcpServer[]>([]);
   readonly isSearching = signal(false);
   readonly isLoadingPopular = signal(false);
-  readonly isLoadingInstalled = signal(false);
   readonly isLoadingDetails = signal(false);
   readonly installingServerNames = signal<Set<string>>(new Set());
-  readonly uninstallingServerKeys = signal<Set<string>>(new Set());
+  /**
+   * Fixed copy only: every message comes from this file or the shared
+   * per-code copy, never from a host exception (paths, config values).
+   */
   readonly error = signal<string | null>(null);
-  readonly activeView = signal<'browse' | 'installed'>('browse');
+  /** A fixed informational line, e.g. a global install saved for later. */
+  readonly notice = signal<string | null>(null);
   readonly expandedServerName = signal<string | null>(null);
-  readonly suggestedConfig = signal<McpServerConfig | null>(null);
-  readonly selectedTargets = signal<Set<McpInstallTarget>>(
-    new Set(ALL_TARGETS),
+  private readonly officialEntry = signal<McpRegistryEntry | null>(null);
+  /** Supplied values keyed by `McpRequiredInput.key`; never logged. */
+  readonly inputValues = signal<Readonly<Record<string, string>>>({});
+  private readonly installConfig = computed(() => {
+    const entry = this.officialEntry();
+    return entry === null
+      ? null
+      : registryEntryToInstallConfig(entry, this.inputValues());
+  });
+  readonly suggestedConfig = computed(() => {
+    const result = this.installConfig();
+    return result !== null && result.ok ? result.config : null;
+  });
+  private readonly configPreview = computed(() => {
+    const result = this.installConfig();
+    return result !== null && result.ok ? result.preview : null;
+  });
+  readonly requiredInputs = computed(() => {
+    const result = this.installConfig();
+    return result !== null && result.ok ? result.requiredInputs : [];
+  });
+  readonly installable = computed(() => {
+    const result = this.installConfig();
+    return result !== null && result.ok && result.installable;
+  });
+  readonly configError = signal<string | null>(null);
+
+  /** The open folder's name for the scope help, `null` with no folder open. */
+  readonly workspaceName = computed<string | null>(() => {
+    const info = this.appState.workspaceInfo();
+    if (!info) return null;
+    return info.name || this.lastPathSegment(info.path);
+  });
+
+  /** The scope radios of the open panel; reset to the default per panel. */
+  readonly scopeChoice = signal<InstallScopeChoice>(null);
+
+  /** The scope an install would send; `null` keeps the install disabled. */
+  readonly installScope = computed(() =>
+    effectiveInstallScope(this.scopeChoice(), this.workspaceName() !== null),
   );
 
-  readonly installedCount = computed(() => {
-    const keys = new Set(this.installedServers().map((s) => s.serverKey));
-    return keys.size;
+  /** The user's project-file target choices, kept whatever the scope. */
+  private readonly workspaceTargetChoices = signal<
+    ReadonlySet<McpInstallTarget>
+  >(new Set(WORKSPACE_TARGETS));
+
+  /**
+   * Each home target's own choice. It applies only under All workspaces and
+   * survives a switch to This workspace and back (design-spec §2).
+   */
+  private readonly homeTargetChoices = signal<
+    ReadonlySet<McpHomeInstallTarget>
+  >(new Set(HOME_TARGETS));
+
+  /** True while the home targets are disabled: any scope but All workspaces. */
+  readonly homeTargetsLocked = computed(() => this.installScope() !== 'global');
+
+  /** The targets the install would write, in display order. */
+  readonly selectedTargets = computed<ReadonlySet<McpInstallTarget>>(() => {
+    const workspace = this.workspaceTargetChoices();
+    const homeLocked = this.homeTargetsLocked();
+    const home = this.homeTargetChoices();
+    return new Set(
+      ALL_TARGETS.filter((target) =>
+        isHomeTarget(target)
+          ? !homeLocked && home.has(target)
+          : workspace.has(target),
+      ),
+    );
   });
+
+  readonly canInstall = computed(
+    () => this.installScope() !== null && this.selectedTargets().size > 0,
+  );
 
   readonly displayServers = computed(() =>
     this.searchQuery() ? this.searchResults() : this.popularServers(),
   );
 
-  readonly installedGroups = computed<InstalledServerGroup[]>(() => {
-    const servers = this.installedServers();
-    const map = new Map<string, InstalledMcpServer[]>();
-    for (const server of servers) {
-      const existing = map.get(server.serverKey) || [];
-      existing.push(server);
-      map.set(server.serverKey, existing);
-    }
-    return Array.from(map.entries()).map(([key, grouped]) => ({
-      key,
-      servers: grouped,
-      targets: grouped.map((s) => s.target),
-    }));
-  });
-
   private readonly installedKeySet = computed(
     () => new Set(this.installedServers().map((s) => s.serverKey)),
   );
+
+  protected readonly cards = computed<RegistryCardView[]>(() => {
+    const installed = this.installedKeySet();
+    return this.displayServers().map((server) => {
+      const version = server.version;
+      const remoteUrls = (server.remotes ?? []).map((remote) => remote.url);
+      return {
+        server,
+        displayName: this.getDisplayName(server.name),
+        meta: [
+          version ? `v${version}` : '',
+          this.getTransportType(server) ?? '',
+          server.repository?.id ?? '',
+        ],
+        brandSlug: resolveListingBrandSlug({
+          registryName: server.name,
+          remoteUrls,
+        }),
+        installed: installed.has(this.deriveServerKey(server.name)),
+      };
+    });
+  });
 
   private searchTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -493,59 +684,115 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
   }
 
   async toggleInstallPanel(server: McpRegistryEntry): Promise<void> {
+    const showFallback = (): void => {
+      this.officialEntry.set(null);
+      this.configError.set(
+        'Could not auto-detect configuration for this server.',
+      );
+    };
+    const applyOfficialConfig = (entry: McpRegistryEntry): void => {
+      this.officialEntry.set(entry);
+      const result = this.installConfig();
+      this.configError.set(
+        result !== null && !result.ok
+          ? `${result.code}: ${MCP_REGISTRY_ERROR_MESSAGES[result.code]}`
+          : null,
+      );
+    };
+
     if (this.expandedServerName() === server.name) {
       this.expandedServerName.set(null);
-      this.suggestedConfig.set(null);
+      this.officialEntry.set(null);
+      this.inputValues.set({});
+      this.configError.set(null);
       return;
     }
 
     this.expandedServerName.set(server.name);
-    this.selectedTargets.set(new Set(ALL_TARGETS));
-    this.suggestedConfig.set(null);
-    if (server.version_detail) {
-      this.suggestedConfig.set(this.generateConfig(server));
+    this.scopeChoice.set(defaultInstallScope(this.workspaceName() !== null));
+    this.workspaceTargetChoices.set(new Set(WORKSPACE_TARGETS));
+    this.homeTargetChoices.set(new Set(HOME_TARGETS));
+    this.officialEntry.set(null);
+    this.inputValues.set({});
+    this.configError.set(null);
+    if (server.packages !== undefined || server.remotes !== undefined) {
+      applyOfficialConfig(server);
       return;
     }
     this.isLoadingDetails.set(true);
     try {
-      const result = await this.rpcService.call('mcpDirectory:getDetails', {
-        name: server.name,
-      });
+      const result = await this.rpcService.call(
+        'mcpDirectory:getDetails',
+        { name: server.name },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
 
       if (this.destroyed) return;
 
-      if (result.isSuccess() && result.data.version_detail) {
-        this.suggestedConfig.set(this.generateConfig(result.data));
+      if (result.isSuccess()) {
+        if (result.data.errorCode) {
+          this.officialEntry.set(null);
+          this.configError.set(
+            `${result.data.errorCode}: ${
+              result.data.error ??
+              MCP_REGISTRY_ERROR_MESSAGES[result.data.errorCode]
+            }`,
+          );
+        } else {
+          applyOfficialConfig(result.data);
+        }
       } else {
-        this.suggestedConfig.set(null);
+        showFallback();
       }
     } catch {
+      // degradation-audit: reported - shown to the user through configError
+      // ("Could not auto-detect configuration"); a destroyed panel drops it.
       if (this.destroyed) return;
-      this.suggestedConfig.set(null);
+      showFallback();
     } finally {
       if (!this.destroyed) this.isLoadingDetails.set(false);
     }
   }
 
+  onRequiredInputChange(key: string, event: Event): void {
+    const target = event.target as HTMLInputElement | HTMLSelectElement;
+    const value = target.value;
+    this.inputValues.update((values) => ({ ...values, [key]: value }));
+  }
+
+  setRequiredInput(key: string, value: string | null): void {
+    this.inputValues.update((values) => ({ ...values, [key]: value ?? '' }));
+  }
+
+  choiceOptions(choices: readonly string[]): PtahSelectOption<string>[] {
+    return choices.map((choice) => ({ value: choice, label: choice }));
+  }
+
+  /** A home target is locked (disabled, "Global only") outside All workspaces. */
+  isTargetLocked(target: McpInstallTarget): boolean {
+    return isHomeTarget(target) && this.homeTargetsLocked();
+  }
+
   toggleTarget(target: McpInstallTarget): void {
-    this.selectedTargets.update((set) => {
-      const next = new Set(set);
-      if (next.has(target)) {
-        next.delete(target);
-      } else {
-        next.add(target);
-      }
-      return next;
-    });
+    if (isHomeTarget(target)) {
+      if (this.homeTargetsLocked()) return;
+      this.homeTargetChoices.update((set) => this.toggled(set, target));
+      return;
+    }
+    this.workspaceTargetChoices.update((set) => this.toggled(set, target));
   }
 
   async confirmInstall(server: McpRegistryEntry): Promise<void> {
-    const config = this.suggestedConfig();
-    if (!config || this.selectedTargets().size === 0) return;
+    const result = this.installConfig();
+    const config =
+      result !== null && result.ok && result.installable ? result.config : null;
+    const scope = this.installScope();
+    if (!config || scope === null || !this.canInstall()) return;
     if (this.installingServerNames().has(server.name)) return;
 
     this.addToSet(this.installingServerNames, server.name);
     this.error.set(null);
+    this.notice.set(null);
 
     try {
       const result = await this.rpcService.call('mcpDirectory:install', {
@@ -553,13 +800,26 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
         serverKey: this.deriveServerKey(server.name),
         config,
         targets: Array.from(this.selectedTargets()),
+        scope,
       });
 
       if (this.destroyed) return;
 
       if (result.isSuccess()) {
         const successes = result.data.results.filter((r) => r.success);
-        const failures = result.data.results.filter((r) => !r.success);
+        const deferred = result.data.results.filter((r) => r.deferred === true);
+        const failures = result.data.results.filter(
+          (r) => !r.success && r.deferred !== true,
+        );
+        const warning = result.data.capabilityWarning;
+
+        if (deferred.length > 0) {
+          // Saved, not failed: the panel closes and says when it applies.
+          this.expandedServerName.set(null);
+          this.officialEntry.set(null);
+          this.inputValues.set({});
+          this.notice.set(MCP_INSTALL_DEFERRED_NOTICE);
+        }
 
         if (successes.length > 0) {
           this.serverInstalled.emit({
@@ -568,16 +828,39 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
           });
           await this.loadInstalled();
           this.expandedServerName.set(null);
-          this.suggestedConfig.set(null);
+          this.officialEntry.set(null);
+          this.inputValues.set({});
+          // After the reload, so it is not overwritten; a reload error is
+          // kept beside it. A failure message below leads, warning appended.
+          if (warning) {
+            this.error.update((prev) =>
+              prev ? `${prev} ${warning}` : warning,
+            );
+          }
         }
 
         if (failures.length > 0) {
           this.error.set(
-            `Failed for: ${failures.map((r) => `${r.target} (${r.error})`).join(', ')}`,
+            `Failed for: ${failures
+              .map(
+                (r) => `${this.getTargetLabel(r.target)} (${failureCopy(r)})`,
+              )
+              .join(', ')}${warning ? ` ${warning}` : ''}`,
           );
         }
+      } else {
+        // A refused install used to leave the panel open and say nothing.
+        // Only a deliberate refusal (`errorCode`) carries fixed host copy;
+        // any other RPC error text is the host's exception and stays there.
+        this.error.set(
+          result.errorCode !== undefined && result.error
+            ? result.error
+            : `Could not install "${server.name}".`,
+        );
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Install failed"); a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Install failed');
     } finally {
@@ -586,62 +869,48 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     }
   }
 
-  async uninstallServer(
-    serverKey: string,
-    targets: McpInstallTarget[],
-  ): Promise<void> {
-    if (this.uninstallingServerKeys().has(serverKey)) return;
-
-    this.addToSet(this.uninstallingServerKeys, serverKey);
-    this.error.set(null);
-
-    try {
-      const result = await this.rpcService.call('mcpDirectory:uninstall', {
-        serverKey,
-        targets,
-      });
-
-      if (this.destroyed) return;
-
-      if (result.isSuccess()) {
-        this.serverUninstalled.emit(serverKey);
-        await this.loadInstalled();
-      }
-    } catch {
-      if (this.destroyed) return;
-      this.error.set('Uninstall failed');
-    } finally {
-      if (!this.destroyed)
-        this.removeFromSet(this.uninstallingServerKeys, serverKey);
-    }
-  }
-
-  isServerInstalled(serverName: string): boolean {
-    const key = this.deriveServerKey(serverName);
-    return this.installedKeySet().has(key);
-  }
-
   getDisplayName(name: string): string {
     const parts = name.split('/');
     return parts[parts.length - 1] || name;
   }
 
   getTransportType(server: McpRegistryEntry): string | null {
-    const transport = server.version_detail?.transports?.[0];
-    return transport?.type || null;
+    const result = registryEntryToInstallConfig(server);
+    if (result.ok) {
+      if (result.source === 'package') return 'stdio';
+      return result.config.type === 'http' ? 'streamable-http' : 'sse';
+    }
+    return (
+      server.remotes?.[0]?.type ??
+      server.packages?.[0]?.transport.type ??
+      null
+    );
   }
 
+  /** Template-facing alias for the shared label table. */
   getTargetLabel(target: McpInstallTarget): string {
-    return TARGET_LABELS[target];
+    return mcpTargetLabel(target);
   }
 
   getConfigSummary(): string {
-    const config = this.suggestedConfig();
-    if (!config) return '';
-    if (config.type === 'stdio') {
-      return `${config.command} ${config.args?.join(' ') || ''}`.trim();
+    const preview = this.configPreview();
+    if (!preview) return '';
+    if (preview.type === 'stdio') {
+      return `${preview.command} ${preview.args?.join(' ') || ''}`.trim();
     }
-    return config.url;
+    return preview.url;
+  }
+
+  private toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
+    const next = new Set(set);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+    return next;
+  }
+
+  private lastPathSegment(path: string): string {
+    const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
+    return parts[parts.length - 1] ?? path;
   }
 
   private deriveServerKey(name: string): string {
@@ -649,62 +918,33 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     return parts[parts.length - 1] || name;
   }
 
-  private generateConfig(entry: McpRegistryEntry): McpServerConfig | null {
-    const vd = entry.version_detail;
-    if (!vd) return null;
-
-    const stdioTransport = vd.transports.find((t) => t.type === 'stdio');
-    const httpTransport = vd.transports.find((t) => t.type === 'http');
-    const sseTransport = vd.transports.find((t) => t.type === 'sse');
-
-    if (stdioTransport) {
-      const npmPkg = vd.packages.find((p) => p.registry_name === 'npm');
-      const pypiPkg = vd.packages.find((p) => p.registry_name === 'pypi');
-      const dockerPkg = vd.packages.find((p) => p.registry_name === 'docker');
-
-      if (npmPkg) {
-        return { type: 'stdio', command: 'npx', args: ['-y', npmPkg.name] };
-      }
-      if (pypiPkg) {
-        return { type: 'stdio', command: 'uvx', args: [pypiPkg.name] };
-      }
-      if (dockerPkg) {
-        return {
-          type: 'stdio',
-          command: 'docker',
-          args: ['run', '-i', '--rm', dockerPkg.name],
-        };
-      }
-    }
-
-    if (httpTransport?.url) {
-      return { type: 'http', url: httpTransport.url };
-    }
-
-    if (sseTransport?.url) {
-      return { type: 'sse', url: sseTransport.url };
-    }
-
-    return null;
-  }
-
   private async performSearch(query: string): Promise<void> {
     this.error.set(null);
 
     try {
-      const result = await this.rpcService.call('mcpDirectory:search', {
-        query,
-      });
+      const result = await this.rpcService.call(
+        'mcpDirectory:search',
+        { query },
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
 
       if (this.destroyed) return;
 
       if (result.isSuccess()) {
         this.searchResults.set(result.data.servers);
+        if (result.data.errorCode) {
+          this.error.set(
+            result.data.error ??
+              MCP_REGISTRY_ERROR_MESSAGES[result.data.errorCode],
+          );
+        }
       } else {
         this.error.set('Search failed');
         this.searchResults.set([]);
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Search failed") with an empty result list; a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Search failed');
       this.searchResults.set([]);
@@ -718,17 +958,29 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     this.error.set(null);
 
     try {
-      const result = await this.rpcService.call('mcpDirectory:getPopular', {});
+      const result = await this.rpcService.call(
+        'mcpDirectory:getPopular',
+        {},
+        { timeout: MARKETPLACE_RPC_TIMEOUTS.MCP_SINGLE_REQUEST_MS },
+      );
 
       if (this.destroyed) return;
 
       if (result.isSuccess()) {
         this.popularServers.set(result.data.servers);
+        if (result.data.errorCode) {
+          this.error.set(
+            result.data.error ??
+              MCP_REGISTRY_ERROR_MESSAGES[result.data.errorCode],
+          );
+        }
       } else {
         this.error.set('Failed to load popular MCP servers');
         this.popularServers.set([]);
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Failed to load popular MCP servers"); a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Failed to load popular MCP servers');
       this.popularServers.set([]);
@@ -737,9 +989,8 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Reads the installed servers; only the "Installed" badges consume them. */
   private async loadInstalled(): Promise<void> {
-    this.isLoadingInstalled.set(true);
-
     try {
       const result = await this.rpcService.call(
         'mcpDirectory:listInstalled',
@@ -748,13 +999,23 @@ export class McpDirectoryBrowserComponent implements OnInit, OnDestroy {
 
       if (this.destroyed) return;
 
-      if (result.isSuccess()) {
+      if (result.isSuccess() && result.data.code !== undefined) {
+        this.error.set(MCP_DIRECTORY_CALL_FAILURE_COPY[result.data.code]);
+      } else if (result.isSuccess()) {
         this.installedServers.set(result.data.servers);
+      } else {
+        this.error.set(
+          result.errorCode !== undefined && result.error
+            ? result.error
+            : 'Could not load the installed MCP servers.',
+        );
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Could not load the installed MCP servers."); a destroyed panel
+      // drops it.
       if (this.destroyed) return;
-    } finally {
-      if (!this.destroyed) this.isLoadingInstalled.set(false);
+      this.error.set('Could not load the installed MCP servers.');
     }
   }
 

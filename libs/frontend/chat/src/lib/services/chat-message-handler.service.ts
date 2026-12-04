@@ -9,22 +9,28 @@
  * - CHAT_COMPLETE: Chat completion signal (marks tab idle)
  * - CHAT_ERROR: Chat error signal
  * - PERMISSION_REQUEST: Permission prompt from backend
- * - AGENT_SUMMARY_CHUNK: Real-time agent summary streaming
  * - SESSION_STATS: Cost/token data after completion (authoritative completion signal)
+ * - SESSION_STATS_LIVE: In-turn session snapshot for the header only (never a completion signal)
  * - SESSION_ID_RESOLVED: Real SDK UUID resolution
  * - ASK_USER_QUESTION_REQUEST: AskUserQuestion tool from SDK
  * - PERMISSION_AUTO_RESOLVED: Always Allow sibling resolution
  * - PERMISSION_SESSION_CLEANUP: Session abort cleanup
+ * - AGENT_SESSION_OPENED: Agent-started child session tab (TASK_2026_584)
+ * - SESSION_HANDOFF_OPENED: Session a handoff started to continue the work (TASK_2026_655)
+ * - SESSION_HANDOFF_LINKED: Durable handoff edge written; inspectors reload the chain (TASK_2026_876)
+ * - CHAT_QUEUED_MESSAGE_STATE: A backend-held follow-up changed state, any tab (TASK_2026_884)
  */
 
-import { Injectable, inject } from '@angular/core';
-import { type MessageHandler } from '@ptah-extension/core';
+import { Injectable, Injector, inject } from '@angular/core';
+import { LoggingService, type MessageHandler } from '@ptah-extension/core';
 import {
   FlatStreamEventUnion,
+  type ChatStreamSnapshotPayload,
   GatewaySessionAttachedPayload,
   GatewaySessionDetachedPayload,
   MESSAGE_TYPES,
   SessionId,
+  type SessionOrganizationChangedPayload,
   isTurnStateEvent,
   parseAskUserQuestionRequest,
   parsePermissionRequest,
@@ -33,10 +39,29 @@ import {
   parseSdkTurnEndedPayload,
   parseSdkTurnFailedPayload,
   parseSessionMcpStatusPayload,
+  parseSessionStatsLivePayload,
 } from '@ptah-extension/shared';
 import { ChatStore } from './chat.store';
 import {
+  ProviderCarryOverService,
+  type CarryOverClaim,
+} from './provider-carry-over.service';
+import { StreamFlushScheduler } from './stream-flush-scheduler.service';
+import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import { StreamViewportController } from './stream-viewport-controller.service';
+import { SessionOrganizerService } from './session-list/session-organizer.service';
+import { SessionOrganizationCache } from './session-organization/session-organization-cache.store';
+import {
+  AgentSessionAdoptionService,
+  parseAgentSessionOpenedPayload,
+  parseSessionHandoffLinkedPayload,
+  parseSessionHandoffOpenedPayload,
+} from './agent-session-adoption.service';
+import { HandoffChainClient } from './session-inspector/handoff-chain.client';
+import { AutoHandoffSourceCloserService } from './auto-handoff-source-closer.service';
+import {
   AgentMonitorStore,
+  BackgroundTaskStore,
   TurnStateApplier,
 } from '@ptah-extension/chat-streaming';
 import {
@@ -56,13 +81,23 @@ import {
 @Injectable({ providedIn: 'root' })
 export class ChatMessageHandler implements MessageHandler {
   private readonly chatStore = inject(ChatStore);
+  private readonly streamScheduler = inject(StreamFlushScheduler);
+  // Eager construction installs the layout declaration effect before streams arrive.
+  private readonly streamViewport = inject(StreamViewportController);
   private readonly agentMonitorStore = inject(AgentMonitorStore);
+  private readonly backgroundTaskStore = inject(BackgroundTaskStore);
   private readonly tabManager = inject(TabManagerService);
   private readonly liveness = inject(SessionLivenessRegistry);
   private readonly mcpStatus = inject(SessionMcpStatusRegistry);
   private readonly turnStateApplier = inject(TurnStateApplier);
   private readonly workflowClaims = inject(WorkflowSessionClaimService);
   private readonly surfaceRegistry = inject(StreamingSurfaceRegistry);
+  private readonly agentSessionAdoption = inject(AgentSessionAdoptionService);
+  private readonly organizer = inject(SessionOrganizerService);
+  private readonly organizationCache = inject(SessionOrganizationCache);
+  private readonly handoffChain = inject(HandoffChainClient);
+  private readonly injector = inject(Injector);
+  private readonly logger = inject(LoggingService);
   /**
    * Authoritative StreamRouter.
    *
@@ -74,6 +109,8 @@ export class ChatMessageHandler implements MessageHandler {
    * tree update (no behavior change for content rendering).
    */
   private readonly streamRouter = inject(StreamRouter);
+  private readonly carryOver = inject(ProviderCarryOverService);
+  private readonly followUps = inject(FollowUpQueueService);
 
   private static readonly METADATA_DEBOUNCE_MS = 250;
 
@@ -98,28 +135,51 @@ export class ChatMessageHandler implements MessageHandler {
     return `${name}{${Object.keys(payload as object).join(',')}}`;
   }
 
+  /**
+   * The session ids of a `session:organizationChanged` push. A payload that
+   * does not match {@link SessionOrganizationChangedPayload} yields no ids;
+   * the list refresh still runs.
+   */
+  private static organizationChangedIds(payload: unknown): readonly string[] {
+    if (!payload || typeof payload !== 'object') return [];
+    const { sessionIds } =
+      payload as Partial<SessionOrganizationChangedPayload>;
+    return Array.isArray(sessionIds)
+      ? sessionIds.filter((id): id is string => typeof id === 'string')
+      : [];
+  }
+
   private _metadataChangedTimeout: ReturnType<typeof setTimeout> | null = null;
 
   readonly handledMessageTypes = [
     MESSAGE_TYPES.CHAT_CHUNK,
+    MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT,
     MESSAGE_TYPES.CHAT_COMPLETE,
     MESSAGE_TYPES.CHAT_ERROR,
+    MESSAGE_TYPES.CHAT_SESSION_ENDED,
     MESSAGE_TYPES.PERMISSION_REQUEST,
-    MESSAGE_TYPES.AGENT_SUMMARY_CHUNK,
     MESSAGE_TYPES.SESSION_STATS,
+    MESSAGE_TYPES.SESSION_STATS_LIVE,
     MESSAGE_TYPES.SESSION_MCP_STATUS,
     MESSAGE_TYPES.SESSION_ID_RESOLVED,
     MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
     MESSAGE_TYPES.ASK_USER_QUESTION_AUTO_RESOLVED,
     MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
+    MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED,
     MESSAGE_TYPES.PERMISSION_SESSION_CLEANUP,
     MESSAGE_TYPES.SESSION_METADATA_CHANGED,
+    MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
     MESSAGE_TYPES.SESSION_COMPACTION_COMPLETE,
     MESSAGE_TYPES.SESSION_TURN_ENDED,
     MESSAGE_TYPES.SESSION_TURN_FAILED,
     MESSAGE_TYPES.SESSION_SUBAGENT_ENDED,
     MESSAGE_TYPES.GATEWAY_SESSION_ATTACHED,
     MESSAGE_TYPES.GATEWAY_SESSION_DETACHED,
+    MESSAGE_TYPES.AGENT_SESSION_OPENED,
+    MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
+    MESSAGE_TYPES.SESSION_HANDOFF_CLOSE_PREDECESSOR,
+    MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
+    MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE,
   ] as const;
 
   handleMessage(message: { type: string; payload?: unknown }): void {
@@ -127,20 +187,26 @@ export class ChatMessageHandler implements MessageHandler {
       case MESSAGE_TYPES.CHAT_CHUNK:
         this.handleChatChunk(message.payload);
         break;
+      case MESSAGE_TYPES.CHAT_STREAM_SNAPSHOT:
+        this.handleStreamSnapshot(message.payload);
+        break;
       case MESSAGE_TYPES.CHAT_COMPLETE:
         this.handleChatComplete(message.payload);
         break;
       case MESSAGE_TYPES.CHAT_ERROR:
         this.handleChatError(message.payload);
         break;
+      case MESSAGE_TYPES.CHAT_SESSION_ENDED:
+        this.handleSessionEnded(message.payload);
+        break;
       case MESSAGE_TYPES.PERMISSION_REQUEST:
         this.handlePermissionRequest(message.payload);
         break;
-      case MESSAGE_TYPES.AGENT_SUMMARY_CHUNK:
-        this.handleAgentSummaryChunk(message.payload);
-        break;
       case MESSAGE_TYPES.SESSION_STATS:
         this.handleSessionStats(message.payload);
+        break;
+      case MESSAGE_TYPES.SESSION_STATS_LIVE:
+        this.handleSessionStatsLive(message.payload);
         break;
       case MESSAGE_TYPES.SESSION_MCP_STATUS:
         this.handleSessionMcpStatus(message.payload);
@@ -157,12 +223,29 @@ export class ChatMessageHandler implements MessageHandler {
       case MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED:
         this.handlePermissionAutoResolved(message.payload);
         break;
+      case MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED:
+        this.handlePermissionPromptCancelled(message.payload);
+        break;
       case MESSAGE_TYPES.PERMISSION_SESSION_CLEANUP:
         this.handlePermissionSessionCleanup(message.payload);
         break;
       case MESSAGE_TYPES.SESSION_METADATA_CHANGED:
         this.handleSessionMetadataChanged();
         break;
+      // Organization pushes carry ids only; they share the debounced
+      // session-list refresh (TASK_2026_580), and the organization editor
+      // re-reads a session it shows from outside the loaded list
+      // (TASK_2026_679), and so does the organization cache behind the
+      // session cards (TASK_2026_854).
+      case MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED: {
+        this.handleSessionMetadataChanged();
+        const changedIds = ChatMessageHandler.organizationChangedIds(
+          message.payload,
+        );
+        this.organizer.onOrganizationChanged(changedIds);
+        this.organizationCache.onOrganizationChanged(changedIds);
+        break;
+      }
       case MESSAGE_TYPES.SESSION_COMPACTION_COMPLETE:
         this.handleSessionCompactionComplete(message.payload);
         break;
@@ -181,7 +264,83 @@ export class ChatMessageHandler implements MessageHandler {
       case MESSAGE_TYPES.GATEWAY_SESSION_DETACHED:
         this.handleGatewaySessionDetached(message.payload);
         break;
+      case MESSAGE_TYPES.AGENT_SESSION_OPENED:
+        this.handleAgentSessionOpened(message.payload);
+        break;
+      case MESSAGE_TYPES.SESSION_HANDOFF_OPENED:
+        this.handleSessionHandoffOpened(message.payload);
+        break;
+      case MESSAGE_TYPES.SESSION_HANDOFF_CLOSE_PREDECESSOR:
+        try {
+          void this.injector.get(AutoHandoffSourceCloserService).closePredecessor(message.payload);
+        } catch (error: unknown) {
+          this.logger.warn('[SessionAutoHandoff]', 'predecessor close dispatch failed', { error });
+        }
+        break;
+      case MESSAGE_TYPES.SESSION_HANDOFF_LINKED:
+        this.handleSessionHandoffLinked(message.payload);
+        break;
+      case MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE:
+        // Every tab, shown or hidden (TASK_2026_884). Records state only.
+        this.followUps.handleStateEvent(message.payload);
+        break;
     }
+  }
+
+  /**
+   * `sessionHandoff:linked` — a handoff edge was written to the durable chain
+   * (TASK_2026_876). An expanded inspector showing a session in that chain
+   * reloads it once; nothing else changes.
+   */
+  private handleSessionHandoffLinked(payload: unknown): void {
+    const parsed = parseSessionHandoffLinkedPayload(payload);
+    if (!parsed) {
+      console.warn(
+        '[ChatMessageHandler] sessionHandoff:linked payload rejected — dropped',
+        ChatMessageHandler.describePayload(payload),
+      );
+      return;
+    }
+    this.handoffChain.onLinked(parsed);
+  }
+
+  /**
+   * `sessionHandoff:opened` — a session started a new top-level session with
+   * `ptah_session_handoff` to continue its work (TASK_2026_655). Pushed before
+   * the new session's first chunk. The panel that holds the source tab adopts
+   * it after that tab; every other panel's adoption is a no-op.
+   */
+  private handleSessionHandoffOpened(payload: unknown): void {
+    const parsed = parseSessionHandoffOpenedPayload(payload);
+    if (!parsed) {
+      console.warn(
+        '[ChatMessageHandler] sessionHandoff:opened payload rejected — dropped',
+        ChatMessageHandler.describePayload(payload),
+      );
+      return;
+    }
+    // Never throws (the service catches an adoption fault).
+    this.agentSessionAdoption.adoptHandoff(parsed);
+  }
+
+  /**
+   * `agentSession:opened` — a parent session started a child chat session
+   * with `ptah_session_start` (TASK_2026_584). Pushed before the child's first
+   * chunk, so the tab exists when its stream arrives. The panel that holds the
+   * parent tab adopts it; every other panel's adoption is a no-op.
+   */
+  private handleAgentSessionOpened(payload: unknown): void {
+    const parsed = parseAgentSessionOpenedPayload(payload);
+    if (!parsed) {
+      console.warn(
+        '[ChatMessageHandler] agentSession:opened payload rejected — dropped',
+        ChatMessageHandler.describePayload(payload),
+      );
+      return;
+    }
+    // Never throws (the service catches an adoption fault), so the switch
+    // keeps handling the messages that follow.
+    this.agentSessionAdoption.adopt(parsed, 'live');
   }
 
   /**
@@ -273,9 +432,8 @@ export class ChatMessageHandler implements MessageHandler {
     if (memoized !== undefined) return memoized;
 
     const workspacePath =
-      this.tabManager.findTabBySessionIdAcrossWorkspaces(
-        sessionId,
-      )?.workspacePath;
+      this.tabManager.findTabBySessionIdAcrossWorkspaces(sessionId)
+        ?.workspacePath ?? undefined;
     if (workspacePath !== undefined) {
       this._workspaceBySession.set(sessionId, workspacePath);
     }
@@ -428,12 +586,21 @@ export class ChatMessageHandler implements MessageHandler {
       return;
     }
 
-    const { tabId, sessionId, event, surfaceMode } = payload as {
+    const { tabId, sessionId, event, surfaceMode, statusOnly, turnRan } = payload as {
       tabId?: string;
       sessionId?: string;
       event: FlatStreamEventUnion;
       surfaceMode?: boolean;
+      statusOnly?: boolean;
+      turnRan?: boolean;
     };
+
+    if (statusOnly === true) {
+      if (tabId && event && isTurnStateEvent(event)) {
+        this.tabManager.applyHiddenTurnStateStatus(tabId, event, sessionId ?? event.sessionId, { turnRan });
+      }
+      return;
+    }
 
     const claimedSurface = this.renderedSurfaceFor(tabId);
     if (claimedSurface) {
@@ -454,9 +621,144 @@ export class ChatMessageHandler implements MessageHandler {
 
     // Liveness is no longer pinged per chunk: `StreamingHandlerService`
     // intercepts the `turn_state` event and `TurnStateApplier` marks it.
-    this.chatStore.processStreamEvent(event, tabId, sessionId);
-    const originTabId = tabId ? TabId.safeParse(tabId) : null;
-    this.streamRouter.routeStreamEvent(event, originTabId ?? undefined);
+    this.streamScheduler.enqueue(tabId, () =>
+      this.applyChatStreamEvent(event, tabId, sessionId),
+    );
+  }
+
+  private applyChatStreamEvent(
+    event: FlatStreamEventUnion,
+    tabId: string | undefined,
+    sessionId: string | undefined,
+  ): void {
+    const deliver = (excludeTabIds?: ReadonlySet<string>): void => {
+      const boundSessionId = sessionId ?? event.sessionId;
+      if (excludeTabIds?.size && boundSessionId) {
+        for (const tab of this.tabManager.tabs()) {
+          if (
+            tab.claudeSessionId !== boundSessionId ||
+            excludeTabIds.has(tab.id)
+          )
+            continue;
+          this.chatStore.processStreamEvent(event, tab.id, boundSessionId, {
+            fanOut: false,
+          });
+        }
+      } else {
+        this.chatStore.processStreamEvent(event, tabId, sessionId);
+      }
+      const originTabId = tabId ? TabId.safeParse(tabId) : null;
+      this.streamRouter.routeStreamEvent(event, originTabId ?? undefined);
+    };
+    // A tab still replaying resume history in chunks takes this event after
+    // its history, not between two chunks (TASK_2026_437 C15).
+    if (this.chatStore.deferLiveStreamEvent(event, tabId, sessionId, deliver)) {
+      return;
+    }
+    deliver();
+  }
+  private handleStreamSnapshot(payload: unknown): void {
+    const snapshot = this.parseStreamSnapshot(payload);
+    if (!snapshot) return;
+    if (snapshot.resyncRequired) {
+      const sessionId =
+        snapshot.sessionId ?? this.tabsSessionId(snapshot.tabId);
+      if (sessionId) {
+        if (
+          snapshot.liveSeed !== undefined ||
+          snapshot.liveSeedBlocks !== undefined
+        ) {
+          void this.chatStore.resyncStream(snapshot.tabId, sessionId, {
+            events: snapshot.liveSeed ?? [],
+            apply: (events) => {
+              for (const event of events) {
+                this.chatStore.processStreamEvent(
+                  event,
+                  snapshot.tabId,
+                  sessionId,
+                  { fanOut: false },
+                );
+                const originTabId = TabId.safeParse(snapshot.tabId);
+                this.streamRouter.routeStreamEvent(
+                  event,
+                  originTabId ?? undefined,
+                );
+              }
+            },
+            liveSeedBlocks: snapshot.liveSeedBlocks,
+          });
+        } else {
+          void this.chatStore.resyncStream(snapshot.tabId, sessionId);
+        }
+      }
+      return;
+    }
+    this.streamScheduler.enqueueSnapshot(snapshot, () => {
+      for (const event of snapshot.events ?? []) {
+        this.applyChatStreamEvent(event, snapshot.tabId, snapshot.sessionId);
+      }
+    });
+  }
+
+  private tabsSessionId(tabId: string): string | undefined {
+    return (
+      this.tabManager.tabs().find((tab) => tab.id === tabId)?.claudeSessionId ??
+      undefined
+    );
+  }
+
+  private parseStreamSnapshot(
+    payload: unknown,
+  ): ChatStreamSnapshotPayload | null {
+    if (!payload || typeof payload !== 'object') return null;
+    const value = payload as Partial<ChatStreamSnapshotPayload>;
+    if (
+      value.protocolVersion !== 2 ||
+      typeof value.tabId !== 'string' ||
+      value.tabId.length === 0 ||
+      (value.sessionId !== undefined && typeof value.sessionId !== 'string') ||
+      !Number.isInteger(value.fromSequence) ||
+      !Number.isInteger(value.toSequence) ||
+      (value.fromSequence ?? -1) < 0 ||
+      (value.toSequence ?? -1) < (value.fromSequence ?? 0) ||
+      (value.resyncRequired === true && value.events !== undefined) ||
+      (value.resyncRequired !== true && !Array.isArray(value.events))
+    ) {
+      return null;
+    }
+    if (
+      value.liveSeed !== undefined &&
+      (!Array.isArray(value.liveSeed) ||
+        value.resyncRequired !== true ||
+        value.liveSeed.some(
+          (event: unknown) =>
+            event === null ||
+            typeof event !== 'object' ||
+            typeof (event as { eventType?: unknown }).eventType !== 'string',
+        ))
+    )
+      return null;
+    if (value.liveSeedBlocks !== undefined) {
+      const blocks = value.liveSeedBlocks;
+      if (
+        value.resyncRequired !== true ||
+        !blocks ||
+        typeof blocks !== 'object' ||
+        Array.isArray(blocks) ||
+        Object.getPrototypeOf(blocks) !== Object.prototype ||
+        Object.entries(blocks).some(
+          ([key, count]) =>
+            key.length === 0 || !Number.isSafeInteger(count) || count < 0,
+        )
+      ) {
+        console.warn('[ChatMessageHandler] Ignoring malformed liveSeedBlocks');
+        return {
+          ...value,
+          liveSeedBlocks: undefined,
+        } as ChatStreamSnapshotPayload;
+      }
+    }
+    return value as ChatStreamSnapshotPayload;
   }
   private handleChatError(payload: unknown): void {
     const { tabId, sessionId, error, surfaceMode } =
@@ -484,17 +786,28 @@ export class ChatMessageHandler implements MessageHandler {
       return;
     }
 
-    console.error('[ChatMessageHandler] Chat error:', {
-      tabId,
-      sessionId,
-      error,
-    });
-
     this.chatStore.handleChatError({
       tabId,
       sessionId,
       error: error ?? 'Unknown error',
     });
+  }
+  private handleSessionEnded(payload: unknown): void {
+    if (!payload || typeof payload !== 'object') return;
+    const { tabId, sessionId } = payload as { tabId?: unknown; sessionId?: unknown };
+    if (typeof sessionId !== 'string') return;
+    if (typeof tabId === 'string') {
+      this.chatStore.retireEndedSessionPrompts(tabId, sessionId);
+    }
+    this.backgroundTaskStore.clearSession(sessionId);
+    // An ended session is neither Running nor Waiting on background work
+    // (TASK_2026_876). Both ids are marked: the registry folds a tab id onto
+    // its SDK id once the two were rekeyed, and stores either one otherwise.
+    for (const id of new Set([tabId, sessionId])) {
+      if (typeof id === 'string' && id.length > 0) {
+        this.liveness.markIdle(id, this.workspaceFor(id));
+      }
+    }
   }
   private handlePermissionRequest(payload: unknown): void {
     if (!payload) {
@@ -516,17 +829,6 @@ export class ChatMessageHandler implements MessageHandler {
     >[0];
     this.chatStore.handlePermissionRequest(prompt);
     this.streamRouter.routePermissionPrompt(prompt);
-  }
-  private handleAgentSummaryChunk(payload: unknown): void {
-    if (!payload) {
-      console.warn(
-        '[ChatMessageHandler] agent:summary-chunk received but payload is undefined!',
-      );
-      return;
-    }
-    this.chatStore.handleAgentSummaryChunk(
-      payload as Parameters<typeof this.chatStore.handleAgentSummaryChunk>[0],
-    );
   }
   /**
    * `session:mcpStatus` — what the CLI reported about this session's MCP
@@ -563,14 +865,58 @@ export class ChatMessageHandler implements MessageHandler {
       payload as Parameters<typeof this.chatStore.handleSessionStats>[0],
     );
   }
+
+  /**
+   * `session:stats-live` — an in-turn session snapshot for the header
+   * (TASK_2026_626). Never a completion signal. A payload the parser refuses
+   * is dropped with one warning that names only its session, never the
+   * snapshot's figures.
+   */
+  private handleSessionStatsLive(payload: unknown): void {
+    const parsed = parseSessionStatsLivePayload(payload);
+    if (!parsed) {
+      const sessionId = (payload as { sessionId?: unknown } | null | undefined)
+        ?.sessionId;
+      console.warn(
+        '[ChatMessageHandler] session:stats-live payload rejected — dropped',
+        { sessionId: typeof sessionId === 'string' ? sessionId : undefined },
+      );
+      return;
+    }
+    this.chatStore.handleSessionStatsLive(parsed);
+  }
   private handleSessionIdResolved(payload: unknown): void {
-    const { tabId, realSessionId } =
+    const { tabId, realSessionId, carryOverRequestId } =
       (payload as {
         tabId?: string;
         realSessionId?: string;
+        /** Stamped by the host on a provider carry-over's resolution (R1). */
+        carryOverRequestId?: unknown;
       }) ?? {};
+    const requestId =
+      typeof carryOverRequestId === 'string' ? carryOverRequestId : undefined;
 
     if (realSessionId) {
+      const claimedSurface = this.renderedSurfaceFor(tabId);
+      // A carry-over pending on a surface-claimed tab decides before anything
+      // binds (F3). It runs before the liveness rekey so that a skipped
+      // resolution never rekeys the refused tab to the aborted session (P7).
+      // The lifecycle branch below claims for unclaimed tabs itself.
+      const claim =
+        claimedSurface && tabId
+          ? this.claimCarryOver(tabId, realSessionId, requestId)
+          : 'none';
+      if (claim === 'skip') {
+        // Nothing binds; only the session list learns of the new session
+        // (A9), as the lifecycle branch's skip does.
+        this.chatStore.loadSessions().catch((err) => {
+          console.warn(
+            '[ChatMessageHandler] Failed to refresh sessions after a skipped carry-over:',
+            err,
+          );
+        });
+        return;
+      }
       // The stream keeps carrying the placeholder id (the tab id) after this
       // resolve, while turn-end / stats / failure arrive under the real uuid.
       // Fold the two into one liveness entry, or the placeholder stays
@@ -578,7 +924,6 @@ export class ChatMessageHandler implements MessageHandler {
       if (tabId) {
         this.liveness.rekey(tabId, realSessionId);
       }
-      const claimedSurface = this.renderedSurfaceFor(tabId);
       if (claimedSurface) {
         // The surface conversation was minted before the backend knew the
         // real session id, so it does not contain `realSessionId` yet and
@@ -592,11 +937,23 @@ export class ChatMessageHandler implements MessageHandler {
         this.streamRouter.refreshQuestionTargetsForSession(
           realSessionId as ClaudeSessionId,
         );
+        if (claim === 'bind' && tabId) {
+          // Attach the owning tab and finish the carry-over through the one
+          // binding path (Decision K20); its claim is pure for 'bind'.
+          this.chatStore.handleSessionIdResolved({
+            tabId,
+            realSessionId,
+            ...(requestId !== undefined
+              ? { carryOverRequestId: requestId }
+              : {}),
+          });
+        }
         return;
       }
       this.chatStore.handleSessionIdResolved({
         tabId: tabId as string,
         realSessionId: realSessionId as string,
+        ...(requestId !== undefined ? { carryOverRequestId: requestId } : {}),
       });
       this.streamRouter.refreshQuestionTargetsForSession(
         realSessionId as ClaudeSessionId,
@@ -608,6 +965,35 @@ export class ChatMessageHandler implements MessageHandler {
       console.warn(
         '[ChatMessageHandler] session:id-resolved received but realSessionId is undefined!',
       );
+    }
+  }
+
+  /**
+   * The carry-over claim for a surface-claimed tab. A throw counts as
+   * `'none'`, so a guard bug can never break session resolution.
+   */
+  private claimCarryOver(
+    tabId: string,
+    realSessionId: string,
+    requestId: string | undefined,
+  ): CarryOverClaim {
+    try {
+      return this.carryOver.claimSessionResolution(
+        tabId,
+        realSessionId,
+        requestId,
+      );
+    } catch (error) {
+      // degradation-audit: reported — a claim bug is logged and resolution continues as 'none'.
+      console.warn(
+        '[ChatMessageHandler] Carry-over claim failed; resolving as usual',
+        {
+          tabId,
+          realSessionId,
+          error: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return 'none';
     }
   }
   private handleAskUserQuestion(payload: unknown): void {
@@ -649,6 +1035,30 @@ export class ChatMessageHandler implements MessageHandler {
       );
     }
   }
+  private handlePermissionPromptCancelled(payload: unknown): void {
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      !('sessionId' in payload) ||
+      typeof payload.sessionId !== 'string' ||
+      !('requestId' in payload) ||
+      typeof payload.requestId !== 'string'
+    ) {
+      return;
+    }
+    const prompt = this.chatStore.permissionRequests().find(
+      (request) =>
+        request.id === payload.requestId &&
+        request.sessionId === payload.sessionId,
+    );
+    if (prompt) {
+      this.chatStore.handlePermissionAutoResolved({
+        id: prompt.id,
+        toolName: prompt.toolName,
+      });
+    }
+  }
+
   private handlePermissionSessionCleanup(payload: unknown): void {
     const { sessionId } = (payload as { sessionId?: string }) ?? {};
     if (sessionId) {

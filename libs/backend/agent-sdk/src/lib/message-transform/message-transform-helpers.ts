@@ -18,6 +18,26 @@ export function generateEventId(): string {
 }
 
 /**
+ * The ONE rule for "this transcript record is bookkeeping, not conversation":
+ * the SDK's own `isMeta` / `isSynthetic` flags.
+ *
+ * Both readers of a JSONL transcript must ask this same question — the replay
+ * that produces the live-shaped event stream (`session-replay.service.ts`) and
+ * the projection behind the text history readers
+ * (`SessionHistoryReaderService.projectHistoryMessages`). When they disagree,
+ * a history reader shows a record the replayed event stream hides, which is the
+ * event/message parity break PR #493 review C set out to close and closed only
+ * for `isSynthetic`. Shared rather than duplicated so a third flag cannot be
+ * added to one side alone.
+ */
+export function isHiddenTranscriptRecord(record: {
+  readonly isMeta?: boolean;
+  readonly isSynthetic?: boolean;
+}): boolean {
+  return record.isMeta === true || record.isSynthetic === true;
+}
+
+/**
  * Detect SDK meta/skill content in a user message.
  *
  * The SDK wraps some internal messages (skill .md content, command metadata,
@@ -52,6 +72,16 @@ export function isSkillOrMetaContent(sdkMessage: SDKUserMessage): boolean {
       .join('\n');
   }
 
+  return isSkillOrMetaText(textContent);
+}
+
+/**
+ * The content markers of {@link isSkillOrMetaContent}, applied to a user
+ * message's text (its text blocks joined by newlines). Shared so a reader of
+ * raw transcript records — the `session:list` message counter — applies the
+ * same rules as the replay without building an `SDKUserMessage`.
+ */
+export function isSkillOrMetaText(textContent: string): boolean {
   if (!textContent) return false;
   if (textContent.includes('<skill-format>true</skill-format>')) return true;
   if (textContent.includes('<command-message>')) return true;

@@ -5,22 +5,41 @@ import * as os from 'os';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IPlatformInfo } from '@ptah-extension/platform-core';
-import type { AuthEnv } from '@ptah-extension/shared';
+import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+  type AuthEnv,
+  type EffectiveCapabilitySet,
+  type ICapabilityResolver,
+  type ModelPair,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   createFakeAsyncGenerator,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { SdkQueryRunner } from './sdk-query-runner.service';
+import type {
+  ModelDispatchProvenanceTap,
+  ModelDispatchRoute,
+} from '../curator-llm-adapter/model-dispatch-provenance';
+import { getActiveProviderId } from './sdk-query-options-builder';
+import {
+  SdkQueryRunner,
+  type OneShotRunInput,
+} from './sdk-query-runner.service';
 import type { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import { SdkError } from '../errors';
+import { McpServersDeliveryRefusal } from './mcp-servers-delivery';
+import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
 import type { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import type { SdkModuleLoader } from './sdk-module-loader';
 import type { SubagentHookHandler } from './subagent-hook-handler';
 import type { CompactionConfigProvider } from './compaction-config-provider';
 import type { SdkModelService } from './sdk-model-service';
 import type { Query } from './session-lifecycle-manager';
+import { EventEmitter } from 'node:events';
 import type {
   Options as SdkQueryOptions,
   QueryFunction,
@@ -32,6 +51,20 @@ import type {
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
+}
+
+/**
+ * The interactive path takes an iterable prompt and never a string — a string
+ * is what makes the SDK mark the query single-turn and close its input on the
+ * first `result` (TASK_2026_472). These specs care about the runner's launch
+ * seam, not about the prompt's contents, so an empty iterable is enough.
+ */
+function emptyPrompt(): AsyncIterable<SDKUserMessage> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      // yields nothing
+    },
+  };
 }
 
 function createFakeQuery(tag = 'fake'): Query & { close: jest.Mock } {
@@ -55,10 +88,14 @@ function createRuntimeState(
   opts: {
     status?: 'available' | 'error';
     cliJsPath?: string | null;
+    cliVersion?: string;
     initialized?: boolean;
   } = {},
 ): jest.Mocked<
-  Pick<SdkRuntimeStateService, 'getHealth' | 'getCliJsPath' | 'hasInitialized'>
+  Pick<
+    SdkRuntimeStateService,
+    'getHealth' | 'getCliJsPath' | 'getCliVersion' | 'hasInitialized'
+  >
 > {
   return {
     getHealth: jest.fn().mockReturnValue({
@@ -66,16 +103,21 @@ function createRuntimeState(
       lastCheck: Date.now(),
     }),
     getCliJsPath: jest.fn().mockReturnValue(opts.cliJsPath ?? null),
+    getCliVersion: jest.fn().mockReturnValue(opts.cliVersion),
     hasInitialized: jest.fn().mockReturnValue(opts.initialized ?? true),
   };
 }
 
 function createModuleLoader(): jest.Mocked<
-  Pick<SdkModuleLoader, 'getQueryFunction' | 'getCliJsPath'>
+  Pick<
+    SdkModuleLoader,
+    'getQueryFunction' | 'getCliJsPath' | 'cachedCliVersionFor'
+  >
 > {
   return {
     getQueryFunction: jest.fn(),
     getCliJsPath: jest.fn().mockResolvedValue(null),
+    cachedCliVersionFor: jest.fn().mockReturnValue(undefined),
   };
 }
 
@@ -96,6 +138,7 @@ interface RunnerHarness {
   queryFn: jest.Mock;
   subagentHooks: { createHooks: jest.Mock };
   processSpawner: ReturnType<typeof createProcessSpawner>;
+  credentials: { issue: jest.Mock; revokeSubject: jest.Mock };
 }
 
 function makeRunner(
@@ -107,6 +150,9 @@ function makeRunner(
     }) => Query;
     authEnv?: AuthEnv;
     extensionPath?: string;
+    capabilityResolver?: ICapabilityResolver;
+    provenanceTap?: ModelDispatchProvenanceTap | null;
+    resolveModelId?: (model: string, envOverride?: AuthEnv) => string;
   } = {},
 ): RunnerHarness {
   const logger = createMockLogger();
@@ -118,7 +164,7 @@ function makeRunner(
   const compactionConfig = {
     getConfig: jest
       .fn()
-      .mockReturnValue({ enabled: true, contextTokenThreshold: 100_000 }),
+      .mockReturnValue({ enabled: true, contextTokenThreshold: null }),
   } as unknown as CompactionConfigProvider;
   const authEnv: AuthEnv = opts.authEnv ?? ({} as AuthEnv);
   // Mirrors the one branch of ModelResolver.resolve() these specs exercise: a
@@ -126,17 +172,19 @@ function makeRunner(
   // effective env defines one. Identity otherwise. The tier remap matters
   // because the identity clarification now names the RESOLVED model, so a
   // pass-through stub would hide whether the override env reached resolution.
-  const resolveModelId = (m: string, envOverride?: AuthEnv): string => {
-    const env = envOverride ?? authEnv;
-    const tierVar = m.startsWith('claude-sonnet-')
-      ? env.ANTHROPIC_DEFAULT_SONNET_MODEL
-      : m.startsWith('claude-opus-')
-        ? env.ANTHROPIC_DEFAULT_OPUS_MODEL
-        : m.startsWith('claude-haiku-')
-          ? env.ANTHROPIC_DEFAULT_HAIKU_MODEL
-          : undefined;
-    return tierVar && tierVar !== m ? tierVar : m;
-  };
+  const resolveModelId =
+    opts.resolveModelId ??
+    ((m: string, envOverride?: AuthEnv): string => {
+      const env = envOverride ?? authEnv;
+      const tierVar = m.startsWith('claude-sonnet-')
+        ? env.ANTHROPIC_DEFAULT_SONNET_MODEL
+        : m.startsWith('claude-opus-')
+          ? env.ANTHROPIC_DEFAULT_OPUS_MODEL
+          : m.startsWith('claude-haiku-')
+            ? env.ANTHROPIC_DEFAULT_HAIKU_MODEL
+            : undefined;
+      return tierVar && tierVar !== m ? tierVar : m;
+    });
   const modelService = {
     resolveModelId: jest.fn(resolveModelId),
   } as unknown as SdkModelService;
@@ -153,6 +201,10 @@ function makeRunner(
   };
 
   const processSpawner = createProcessSpawner();
+  const credentials = {
+    issue: jest.fn().mockReturnValue('test-token'),
+    revokeSubject: jest.fn(),
+  };
 
   const runner = new SdkQueryRunner(
     asLogger(logger),
@@ -164,6 +216,11 @@ function makeRunner(
     modelService,
     platformInfo as unknown as IPlatformInfo,
     processSpawner as unknown as OffThreadProcessSpawner,
+    opts.capabilityResolver ?? null,
+    opts.provenanceTap ?? null,
+    null,
+    null,
+    credentials,
   );
 
   return {
@@ -174,10 +231,41 @@ function makeRunner(
     queryFn,
     subagentHooks,
     processSpawner,
+    credentials,
   };
 }
 
 describe('SdkQueryRunner', () => {
+  it('issues and revokes an internal-query credential after close', async () => {
+    const h = makeRunner();
+    const result = await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work/project',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'hi',
+      mcpServerRunning: true,
+    });
+    const options = (
+      h.queryFn.mock.calls[0] as [{ options: SdkQueryOptions }]
+    )[0].options;
+    expect(options.mcpServers?.['ptah']).toEqual(
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer test-token' },
+      }),
+    );
+    expect(h.credentials.issue).toHaveBeenCalledWith(
+      {
+        kind: 'internal-query',
+        workspaceRoot: '/work/project',
+        capability: 'privileged',
+      },
+      expect.stringMatching(/^claude-internal-query:/),
+      15 * 60 * 1000,
+    );
+    const subject = h.credentials.issue.mock.calls[0][1] as string;
+    result.close();
+    expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subject);
+  });
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -218,6 +306,137 @@ describe('SdkQueryRunner', () => {
       expect(params.options.permissionMode).toBe('bypassPermissions');
       expect(params.options.persistSession).toBe(false);
     });
+  });
+
+  /**
+   * TASK_2026_853 (C AC7): the internal one-shot query keeps the claude_code
+   * preset and still appends the full PTAH_CORE_SYSTEM_PROMPT after the core
+   * prompt was trimmed, whatever tool access the caller requests.
+   */
+  describe('runOneShot — core prompt is still appended', () => {
+    async function capturedSystemPrompt(
+      extra: {
+        toolAccess?: 'claude-code' | 'none';
+        systemPromptAppend?: string;
+      } = {},
+    ): Promise<{ type?: string; preset?: string; append?: string }> {
+      const h = makeRunner();
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: false,
+        ...extra,
+      });
+      const [params] = h.queryFn.mock.calls[0] as [
+        { prompt: unknown; options: SdkQueryOptions },
+      ];
+      return params.options.systemPrompt as {
+        type?: string;
+        preset?: string;
+        append?: string;
+      };
+    }
+
+    it('appends PTAH_CORE_SYSTEM_PROMPT to the claude_code preset', async () => {
+      const systemPrompt = await capturedSystemPrompt();
+      expect(systemPrompt.type).toBe('preset');
+      expect(systemPrompt.preset).toBe('claude_code');
+      expect(systemPrompt.append).toContain(PTAH_CORE_SYSTEM_PROMPT);
+    });
+
+    it("still appends it when toolAccess is 'none'", async () => {
+      const systemPrompt = await capturedSystemPrompt({ toolAccess: 'none' });
+      expect(systemPrompt.append).toContain(PTAH_CORE_SYSTEM_PROMPT);
+    });
+
+    it('places a caller append after the core prompt', async () => {
+      const systemPrompt = await capturedSystemPrompt({
+        systemPromptAppend: 'CALLER-APPEND-MARKER',
+      });
+      const append = systemPrompt.append ?? '';
+      expect(append.indexOf(PTAH_CORE_SYSTEM_PROMPT)).toBeGreaterThanOrEqual(0);
+      expect(append.indexOf('CALLER-APPEND-MARKER')).toBeGreaterThan(
+        append.indexOf(PTAH_CORE_SYSTEM_PROMPT),
+      );
+    });
+  });
+
+  /**
+   * TASK_2026_576 (Batch 47): a one-shot whose prompt carries untrusted
+   * repository text (the commit-message generator's staged diff) must not be
+   * able to run any tool, whatever the prompt asks for.
+   */
+  describe('runOneShot — toolAccess', () => {
+    async function capturedOptions(
+      toolAccess: 'claude-code' | 'none' | undefined,
+    ): Promise<SdkQueryOptions> {
+      const h = makeRunner();
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        mcpPort: 51820,
+        toolAccess,
+      });
+      const [params] = h.queryFn.mock.calls[0] as [
+        { prompt: unknown; options: SdkQueryOptions },
+      ];
+      return params.options;
+    }
+
+    it("'none' removes every built-in tool, every MCP server and skill", async () => {
+      const options = await capturedOptions('none');
+      expect(options.tools).toEqual([]);
+      expect(options.mcpServers).toEqual({});
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.skills).toEqual([]);
+    });
+
+    it("'none' runs without bypassPermissions and pre-approves nothing", async () => {
+      const options = await capturedOptions('none');
+      expect(options.permissionMode).toBe('dontAsk');
+      expect(options.allowDangerouslySkipPermissions).toBe(false);
+      expect(options.allowedTools).toEqual([]);
+    });
+
+    it("'none' denies any tool the CLI still asks about", async () => {
+      const options = await capturedOptions('none');
+      const canUseTool = options.canUseTool;
+      expect(canUseTool).toBeDefined();
+      for (const tool of ['Bash', 'Read', 'Write', 'WebFetch', 'mcp__x__y']) {
+        await expect(
+          canUseTool?.(
+            tool,
+            {},
+            {
+              signal: new AbortController().signal,
+              toolUseID: 't',
+              requestId: 'r',
+            },
+          ),
+        ).resolves.toEqual(expect.objectContaining({ behavior: 'deny' }));
+      }
+    });
+
+    it.each([undefined, 'claude-code' as const])(
+      'leaves the default (%s) on the Claude Code preset with bypassPermissions',
+      async (toolAccess) => {
+        const options = await capturedOptions(toolAccess);
+        expect(options.tools).toEqual({
+          type: 'preset',
+          preset: 'claude_code',
+        });
+        expect(options.permissionMode).toBe('bypassPermissions');
+        expect(options.allowDangerouslySkipPermissions).toBe(true);
+        expect(options.canUseTool).toBeUndefined();
+        expect(options.allowedTools).toBeUndefined();
+        expect(Object.keys(options.mcpServers ?? {})).toContain('ptah');
+      },
+    );
   });
 
   describe('isInitialized — the pre-check headless callers need', () => {
@@ -261,7 +480,7 @@ describe('SdkQueryRunner', () => {
     }
 
     it('rewrites the app install dir to the user home so it never reaches the SDK', async () => {
-      const installDir = '/home/abdo/.local/programs/ptah';
+      const installDir = '/home/dev/.local/programs/ptah';
       const cwd = await capturedCwd(installDir);
       expect(cwd).toBe(os.homedir());
       expect(cwd).not.toBe(installDir);
@@ -296,9 +515,365 @@ describe('SdkQueryRunner', () => {
       ];
       expect(params.options.cwd).toBe(os.homedir());
     });
+
+    it('warns once per unsafe cwd while keeping every rewrite', async () => {
+      const h = makeRunner({
+        extensionPath: '/home/dev/.local/programs/ptah/resources/app.asar',
+      });
+      for (const cwd of ['', '', '/home/dev/.local/programs/ptah']) {
+        await h.runner.runOneShot({
+          mode: 'oneShot',
+          cwd,
+          model: 'claude-sonnet-4-20250514',
+          prompt: 'hi',
+          mcpServerRunning: false,
+        });
+      }
+      expect(
+        h.logger.warn.mock.calls.filter(([message]) =>
+          String(message).includes('Unsafe one-shot cwd rewritten'),
+        ),
+      ).toHaveLength(2);
+    });
+  });
+
+  /**
+   * TASK_2026_364 blocker B3 — the one-shot query was the last anonymous Ptah
+   * MCP consumer.
+   *
+   * A bare `http://localhost:{port}` cannot say which folder the caller belongs
+   * to, so its path-resolving tool calls landed on whichever workspace was most
+   * recently activated. Worse, `McpCallerWorkspaceResolver` now REFUSES an
+   * anonymous caller outright when more than one folder is open, so every
+   * `ptah_agent_*` call from a one-shot hard-failed in a two-folder window —
+   * this query runs `bypassPermissions` and its system prompt tells the model
+   * to spawn CLI agents.
+   */
+  describe('runOneShot — the MCP URL declares the query workspace', () => {
+    async function capturedPtahMcpUrl(cwd: string): Promise<string> {
+      const h = makeRunner();
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd,
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        mcpPort: 51820,
+      });
+      const [params] = h.queryFn.mock.calls[0] as [
+        { prompt: unknown; options: SdkQueryOptions },
+      ];
+      const servers = params.options.mcpServers as Record<
+        string,
+        { url?: string }
+      >;
+      return servers['ptah'].url as string;
+    }
+
+    it('carries the /workspace/{encoded cwd} segment, never the bare origin', async () => {
+      await expect(capturedPtahMcpUrl('/work/project')).resolves.toBe(
+        'http://localhost:51820/workspace/%2Fwork%2Fproject',
+      );
+    });
+
+    it('percent-encodes a Windows root, so no separator survives as a path segment', async () => {
+      const url = await capturedPtahMcpUrl('D:\\projects\\ptah-extension');
+      expect(url).toBe(
+        'http://localhost:51820/workspace/D%3A%5Cprojects%5Cptah-extension',
+      );
+      // `harness-sync`'s `inferTransportType` reads a literal `/sse` anywhere in
+      // a URL as an SSE endpoint. Encoding every separator is what makes that
+      // impossible for a scoped URL, whatever the directory is called.
+      expect(url.slice('http://localhost:51820/workspace/'.length)).not.toMatch(
+        /[/\\]/,
+      );
+    });
+
+    it('declares the SANITIZED cwd — the same directory the SDK is given', async () => {
+      // An empty cwd is rewritten to the home directory before the SDK sees it;
+      // the URL must name that directory too, not an anonymous origin.
+      const url = await capturedPtahMcpUrl('');
+      expect(url).toBe(
+        `http://localhost:51820/workspace/${encodeURIComponent(os.homedir())}`,
+      );
+    });
+  });
+
+  /**
+   * TASK_2026_560 (C5): one-shots carry the same capability flags as an
+   * interactive session, or run strict MCP with ptah only and no skills when
+   * the policy is unverified, the resolver is missing, or it throws (R8).
+   */
+  describe('runOneShot — capability policy', () => {
+    function policy(
+      overrides: Partial<EffectiveCapabilitySet> = {},
+    ): EffectiveCapabilitySet {
+      return {
+        physicalRoot: '/work/project',
+        policyKey: '/work/project',
+        status: 'verified',
+        reasons: [],
+        ptahEnabled: true,
+        deniedMcpServers: ['firecrawl'],
+        approvedProjectMcpServers: ['repo-server'],
+        deniedSkillNames: ['off-skill', 'plug:off-skill'],
+        disabledPluginIds: ['plug'],
+        harnessFingerprint: 'fp',
+        ...overrides,
+      };
+    }
+
+    async function oneShotOptions(
+      capabilityResolver?: ICapabilityResolver,
+    ): Promise<SdkQueryOptions> {
+      const h = makeRunner({ capabilityResolver });
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        mcpPort: 51820,
+      });
+      const [params] = h.queryFn.mock.calls[0] as [
+        { prompt: unknown; options: SdkQueryOptions },
+      ];
+      return params.options;
+    }
+
+    function resolverFor(set: EffectiveCapabilitySet): {
+      resolver: ICapabilityResolver;
+      resolve: jest.Mock;
+    } {
+      const resolve = jest.fn().mockResolvedValue(set);
+      return {
+        resolver: { resolve } as unknown as ICapabilityResolver,
+        resolve,
+      };
+    }
+
+    it('resolves the policy for the one-shot cwd and applies the flag-tier lists', async () => {
+      const { resolver, resolve } = resolverFor(policy());
+      const options = await oneShotOptions(resolver);
+
+      expect(resolve).toHaveBeenCalledWith('/work/project');
+      expect(options.settings).toMatchObject({
+        deniedMcpServers: [{ serverName: 'firecrawl' }],
+        disabledMcpjsonServers: ['firecrawl'],
+        enabledMcpjsonServers: ['repo-server'],
+        skillOverrides: { 'off-skill': 'off', 'plug:off-skill': 'off' },
+      });
+      expect(options.strictMcpConfig).toBeUndefined();
+      expect(options.skills).toBeUndefined();
+      expect(Object.keys(options.mcpServers ?? {})).toEqual(['ptah']);
+    });
+
+    it('drops ptah when the verified policy turned it OFF', async () => {
+      const { resolver } = resolverFor(policy({ ptahEnabled: false }));
+      const options = await oneShotOptions(resolver);
+
+      expect(options.mcpServers).toEqual({});
+    });
+
+    it('runs strict MCP with ptah only and no skills under an unverified policy', async () => {
+      const { resolver } = resolverFor(
+        policy({
+          status: 'unverified',
+          reasons: [{ path: '/x/imported.json', error: 'invalid JSON' }],
+        }),
+      );
+      const options = await oneShotOptions(resolver);
+
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.skills).toEqual([]);
+      expect(Object.keys(options.mcpServers ?? {})).toEqual(['ptah']);
+      // Nothing from an unreadable policy reaches the flag tier.
+      expect(options.settings).not.toHaveProperty('skillOverrides');
+      expect(options.settings).not.toHaveProperty('enabledMcpjsonServers');
+    });
+
+    it('fails closed when no resolver is registered', async () => {
+      const options = await oneShotOptions(undefined);
+
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.skills).toEqual([]);
+      expect(Object.keys(options.mcpServers ?? {})).toEqual(['ptah']);
+    });
+
+    it('fails closed when the resolver throws', async () => {
+      const resolver = {
+        resolve: jest.fn().mockRejectedValue(new Error('boom')),
+      } as unknown as ICapabilityResolver;
+      const options = await oneShotOptions(resolver);
+
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.skills).toEqual([]);
+    });
+  });
+
+  describe('MCP bearer stays off argv at the interactive funnels (TASK_2026_2392)', () => {
+    const TOKEN = 'runner-sentinel-token';
+    const withPtah = (path: string, env?: Record<string, string>): SdkQueryOptions => ({
+      pathToClaudeCodeExecutable: path,
+      ...(env ? { env } : {}),
+      mcpServers: {
+        ptah: {
+          type: 'http',
+          url: 'http://localhost:51820/session/s/workspace/w',
+          headers: { Authorization: `Bearer ${TOKEN}` },
+        },
+      },
+    });
+
+    it('sends the servers over stdin to the detected Claude Code when its version reads them', () => {
+      const h = makeRunner({
+        runtimeState: { cliJsPath: '/opt/claude/cli.js', cliVersion: '2.1.333' },
+      });
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const options = withPtah('/opt/claude/cli.js');
+      h.runner.invokeWithLoadedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(options.mcpServersDelivery).toBe('initialize');
+    });
+
+    it('moves the bearer into the env for a Claude Code of unknown version', () => {
+      const h = makeRunner({ runtimeState: { cliJsPath: '/opt/claude/cli.js' } });
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const options = withPtah('/other/claude', {});
+      h.runner.invokeWithLoadedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(options.mcpServersDelivery).toBe('argv');
+      expect(JSON.stringify(options.mcpServers)).not.toContain(TOKEN);
+      expect(options.env?.['PTAH_MCP_HEADER_0'] === `Bearer ${TOKEN}`).toBe(true);
+    });
+
+    it('refuses a named launch that would need the env fallback, before any spawn', () => {
+      const h = makeRunner();
+      const env = { CERTIFIED: '1' };
+      const options = withPtah('/certified/claude', env);
+      expect(() =>
+        h.runner.invokeNamedQuery(
+          h.queryFn as unknown as QueryFunction,
+          emptyPrompt(),
+          options,
+        ),
+      ).toThrow(McpServersDeliveryRefusal);
+      expect(h.queryFn).not.toHaveBeenCalled();
+      expect(options.env).toBe(env);
+    });
+
+    it('lets a named launch with stdin delivery through with its env intact', () => {
+      const h = makeRunner();
+      h.queryFn.mockReturnValueOnce(createFakeQuery('fresh'));
+      const env = { CERTIFIED: '1' };
+      const options: SdkQueryOptions = {
+        ...withPtah('/certified/claude', env),
+        mcpServersDelivery: 'initialize',
+      };
+      h.runner.invokeNamedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        options,
+      );
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+      expect(options.env).toBe(env);
+    });
+  });
+
+  describe('invokeNamedQuery — termination proof', () => {
+    /** Spawns `child` through the observed seam and reports whether `terminated` settled. */
+    async function terminatedAfter(
+      child: EventEmitter,
+      exit: readonly [number | null, NodeJS.Signals | null],
+    ): Promise<boolean> {
+      const h = makeRunner({
+        queryFnImpl: ({ options }) => {
+          options.spawnClaudeCodeProcess?.({
+            command: 'claude',
+            args: [],
+            env: {},
+            signal: new AbortController().signal,
+          } as SpawnOptions);
+          return createFakeQuery('fresh');
+        },
+      });
+      h.processSpawner.spawn.mockReturnValue(child);
+      const handle = h.runner.invokeNamedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        {} as SdkQueryOptions,
+      );
+      child.emit('exit', ...exit);
+      return Promise.race([
+        handle.terminated.then(() => true),
+        new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+      ]);
+    }
+
+    it('settles on a numeric exit status', async () => {
+      await expect(
+        terminatedAfter(new EventEmitter(), [1, null]),
+      ).resolves.toBe(true);
+    });
+
+    it('settles on a signal death the spawner observed (the SDK close/abort path)', async () => {
+      const child = Object.assign(new EventEmitter(), { exitObserved: true });
+      await expect(terminatedAfter(child, [null, 'SIGTERM'])).resolves.toBe(
+        true,
+      );
+    });
+
+    it('reports the spawned child pid from the spawner', async () => {
+      const child = Object.assign(new EventEmitter(), {
+        whenSpawned: Promise.resolve(4321),
+      });
+      const h = makeRunner({
+        queryFnImpl: ({ options }) => {
+          options.spawnClaudeCodeProcess?.({
+            command: 'claude',
+            args: [],
+            env: {},
+            signal: new AbortController().signal,
+          } as SpawnOptions);
+          return createFakeQuery('fresh');
+        },
+      });
+      h.processSpawner.spawn.mockReturnValue(child);
+      const handle = h.runner.invokeNamedQuery(
+        h.queryFn as unknown as QueryFunction,
+        emptyPrompt(),
+        {} as SdkQueryOptions,
+      );
+      await expect(handle.childPid).resolves.toBe(4321);
+    });
+
+    it('stays unsettled on a synthesized signal-only exit', async () => {
+      const child = Object.assign(new EventEmitter(), { exitObserved: false });
+      await expect(terminatedAfter(child, [null, 'SIGTERM'])).resolves.toBe(
+        false,
+      );
+    });
   });
 
   describe('invokeWithLoadedQuery', () => {
+    it('refuses stale Codex auth on the interactive launch path', () => {
+      const h = makeRunner();
+      const queryFn: QueryFunction = () => {
+        throw new Error('query should not run');
+      };
+      expect(() =>
+        h.runner.invokeWithLoadedQuery(queryFn, emptyPrompt(), {
+          env: { ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER },
+        } as SdkQueryOptions),
+      ).toThrow('Codex chat requires a host with the native Codex runtime.');
+    });
+
     it('invokes the loaded queryFn with the prompt + options and returns its query', () => {
       const h = makeRunner();
       const freshQuery = createFakeQuery('fresh');
@@ -306,7 +881,7 @@ describe('SdkQueryRunner', () => {
 
       const result = h.runner.invokeWithLoadedQuery(
         h.queryFn as unknown as QueryFunction,
-        'prompt-z',
+        emptyPrompt(),
         {} as SdkQueryOptions,
       );
 
@@ -358,6 +933,127 @@ describe('SdkQueryRunner', () => {
     });
   });
 
+  describe('runOneShot — provider admission', () => {
+    const codexError =
+      'Codex chat requires a host with the native Codex runtime.';
+    const input = {
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'Analyze setup',
+      mcpServerRunning: false,
+    } as const;
+    const auth = {
+      providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+      env: { ANTHROPIC_AUTH_TOKEN: 'setup-subscription-token' },
+    };
+
+    function withHealthError(error = codexError): RunnerHarness {
+      const h = makeRunner({
+        authEnv: {
+          ANTHROPIC_API_KEY: 'main-chat-key',
+          ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:4141',
+        },
+      });
+      h.runtimeState.getHealth.mockReturnValue({
+        status: 'error',
+        errorMessage: error,
+        lastCheck: 0,
+      });
+      return h;
+    }
+
+    it('launches explicit Anthropic Setup auth despite the shared Codex health error', async () => {
+      const h = withHealthError();
+      const onProviderSubmit = jest.fn();
+
+      await h.runner.runOneShot({ ...input, auth, onProviderSubmit });
+
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+      const [{ options }] = h.queryFn.mock.calls[0] as [
+        { options: SdkQueryOptions },
+      ];
+      expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBe(
+        'setup-subscription-token',
+      );
+      expect(options.env?.['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(options.env?.['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(onProviderSubmit).toHaveBeenCalledTimes(1);
+      expect(onProviderSubmit).toHaveBeenCalledWith({
+        provider: ANTHROPIC_DIRECT_PROVIDER_ID,
+        model: input.model,
+      });
+    });
+
+    it('rejects an implicit one-shot when shared Codex health is in error', async () => {
+      const h = withHealthError();
+
+      await expect(h.runner.runOneShot(input)).rejects.toThrow(codexError);
+
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+    });
+
+    it('retains unrelated health errors with an explicit auth selection', async () => {
+      const h = withHealthError('Claude CLI installation not found');
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toThrow(
+        'Claude CLI installation not found',
+      );
+
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a module load failure after explicit auth admission', async () => {
+      const h = withHealthError();
+      const failure = new Error('SDK module failed to load');
+      h.moduleLoader.getQueryFunction.mockRejectedValueOnce(failure);
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toBe(
+        failure,
+      );
+      expect(h.queryFn).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a CLI launch failure after explicit auth admission', async () => {
+      const h = withHealthError();
+      const failure = new Error('Claude CLI executable not found');
+      h.queryFn.mockImplementationOnce(() => {
+        throw failure;
+      });
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toThrow(
+        failure.message,
+      );
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses explicit stale Codex auth before provider submission', async () => {
+      const h = withHealthError();
+      const onProviderSubmit = jest.fn();
+
+      await expect(
+        h.runner.runOneShot({
+          ...input,
+          auth: {
+            env: { ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER },
+          },
+          onProviderSubmit,
+        }),
+      ).rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'openai-codex',
+        message: codexError,
+      });
+      expect(h.queryFn).not.toHaveBeenCalled();
+      expect(onProviderSubmit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('runOneShot — compaction hooks never wired (TASK_2026_376 finding 4)', () => {
     // `maxTurns` was the wrong axis (B6). The one-shot session id is
     // synthetic BY CONSTRUCTION for every caller, whatever its turn budget,
@@ -404,7 +1100,7 @@ describe('SdkQueryRunner', () => {
 
       const result = await h.runner.runInteractive({
         mode: 'interactive',
-        prompt: 'interactive-prompt',
+        prompt: emptyPrompt(),
         options: {} as SdkQueryOptions,
       });
 
@@ -438,7 +1134,7 @@ describe('SdkQueryRunner', () => {
         ANTHROPIC_AUTH_TOKEN: 'chat-token',
       } as AuthEnv;
       const overrideEnv: AuthEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic',
+        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
         ANTHROPIC_API_KEY: 'curator-key',
       } as AuthEnv;
       const h = makeRunner({ authEnv: chatEnv });
@@ -446,9 +1142,7 @@ describe('SdkQueryRunner', () => {
       const options = await capturedOptions(h, { env: overrideEnv });
       const env = options.env as Record<string, string | undefined>;
 
-      expect(env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.moonshot.ai/anthropic',
-      );
+      expect(env['ANTHROPIC_BASE_URL']).toBe('https://api.kimi.ai/coding/');
       expect(env['ANTHROPIC_API_KEY']).toBe('curator-key');
       expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
       expect(options.settingSources).toEqual(['user', 'project', 'local']);
@@ -467,7 +1161,7 @@ describe('SdkQueryRunner', () => {
 
         const options = await capturedOptions(h, {
           env: {
-            ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic',
+            ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
             ANTHROPIC_API_KEY: 'curator-key',
           } as AuthEnv,
         });
@@ -488,14 +1182,14 @@ describe('SdkQueryRunner', () => {
       // The clearing is scoped to the override path. A normal run still
       // inherits process.env exactly as it did before.
       const previous = process.env['ANTHROPIC_AUTH_TOKEN'];
-      process.env['ANTHROPIC_AUTH_TOKEN'] = 'codex-proxy-managed';
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-claude-token';
       try {
         const h = makeRunner({ authEnv: {} as AuthEnv });
 
         const options = await capturedOptions(h);
         const env = options.env as Record<string, string | undefined>;
 
-        expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('codex-proxy-managed');
+        expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('ambient-claude-token');
       } finally {
         if (previous === undefined) {
           delete process.env['ANTHROPIC_AUTH_TOKEN'];
@@ -526,8 +1220,8 @@ describe('SdkQueryRunner', () => {
 
     it('builds the override identity prompt from the override env (not this.authEnv)', async () => {
       const overrideEnv: AuthEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic',
-        ANTHROPIC_DEFAULT_SONNET_MODEL: 'kimi-k2-curator',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/paas/v4/',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.2-curator',
       } as AuthEnv;
       const h = makeRunner({ authEnv: {} as AuthEnv });
 
@@ -535,12 +1229,12 @@ describe('SdkQueryRunner', () => {
       const append = (options.systemPrompt as { append?: string } | undefined)
         ?.append;
 
-      expect(append).toContain('kimi-k2-curator');
+      expect(append).toContain('glm-5.2-curator');
     });
 
     it('is byte-identical to today when input.auth is undefined (env keys + derived values)', async () => {
       const chatEnv: AuthEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic',
+        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
         ANTHROPIC_API_KEY: 'chat-key',
         ANTHROPIC_DEFAULT_SONNET_MODEL: 'kimi-chat',
       } as AuthEnv;
@@ -734,7 +1428,7 @@ describe('SdkQueryRunner', () => {
 
       h.runner.invokeWithLoadedQuery(
         h.queryFn as unknown as QueryFunction,
-        'prompt',
+        emptyPrompt(),
         options,
       );
 
@@ -756,7 +1450,7 @@ describe('SdkQueryRunner', () => {
 
       h.runner.invokeWithLoadedQuery(
         h.queryFn as unknown as QueryFunction,
-        'prompt',
+        emptyPrompt(),
         options,
       );
 
@@ -781,7 +1475,7 @@ describe('SdkQueryRunner', () => {
 
       h.runner.invokeWithLoadedQuery(
         h.queryFn as unknown as QueryFunction,
-        'prompt',
+        emptyPrompt(),
         {} as SdkQueryOptions,
       );
 
@@ -800,5 +1494,472 @@ describe('SdkQueryRunner', () => {
         expect.anything(),
       );
     });
+  });
+});
+
+describe('SdkQueryRunner — one-shot provider submission', () => {
+  const input: OneShotRunInput = {
+    mode: 'oneShot',
+    cwd: '/work',
+    model: 'haiku',
+    prompt: 'judge',
+    mcpServerRunning: false,
+    auth: {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4141',
+        ANTHROPIC_AUTH_TOKEN: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'openai/gpt-5-mini',
+      },
+    },
+  };
+
+  it('reports the effective resolved model immediately before queryFn', async () => {
+    const h = makeRunner({
+      resolveModelId: (model, env) =>
+        env?.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? model,
+    });
+    const onProviderSubmit = jest.fn(() => {
+      expect(h.queryFn).not.toHaveBeenCalled();
+    });
+
+    const handle = await h.runner.runOneShot({ ...input, onProviderSubmit });
+
+    expect(onProviderSubmit).toHaveBeenCalledTimes(1);
+    expect(onProviderSubmit).toHaveBeenCalledWith({
+      provider: 'openrouter',
+      model: 'openai/gpt-5-mini',
+    });
+    expect(h.queryFn).toHaveBeenCalledTimes(1);
+    expect(h.queryFn).toHaveBeenCalledWith({
+      prompt: input.prompt,
+      options: expect.objectContaining({ model: 'openai/gpt-5-mini' }),
+    });
+    handle.close();
+  });
+
+  it.each([
+    ['ollama-cloud', 'http://127.0.0.1:11434'],
+    ['ollama-cloud', 'https://ollama.com'],
+    ['z-ai', 'https://custom-models.example.test'],
+  ])('reports %s from the auth override at %s', async (providerId, baseUrl) => {
+    const h = makeRunner();
+    const model = 'configured-model';
+    const onProviderSubmit = jest.fn();
+    const handle = await h.runner.runOneShot({
+      ...input,
+      model,
+      auth: { providerId, env: { ANTHROPIC_BASE_URL: baseUrl } },
+      onProviderSubmit,
+    });
+
+    expect(onProviderSubmit).toHaveBeenCalledTimes(1);
+    expect(onProviderSubmit).toHaveBeenCalledWith({
+      provider: providerId,
+      model,
+    });
+    expect(h.queryFn).toHaveBeenCalledWith({
+      prompt: input.prompt,
+      options: expect.objectContaining({
+        model,
+        env: expect.objectContaining({ ANTHROPIC_BASE_URL: baseUrl }),
+      }),
+    });
+    handle.close();
+  });
+
+  it('submits a concrete model unchanged and keeps the pair after a caller timeout', async () => {
+    const h = makeRunner();
+    const model = 'openai/gpt-5-mini';
+    const abortController = new AbortController();
+    const trace: { pairAttempted?: ModelPair } = {};
+    const handle = await h.runner.runOneShot({
+      ...input,
+      model,
+      abortController,
+      onProviderSubmit: (submitted) => {
+        trace.pairAttempted = submitted;
+      },
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(() => {
+        abortController.abort();
+        resolve();
+      }, 0);
+    });
+
+    expect(h.queryFn).toHaveBeenCalledWith({
+      prompt: input.prompt,
+      options: expect.objectContaining({ model }),
+    });
+    expect(trace.pairAttempted).toEqual({ provider: 'openrouter', model });
+    handle.close();
+  });
+
+  it('does not mark submission if buildOneShotOptions fails', async () => {
+    const failure = new Error('Model options could not be resolved');
+    const h = makeRunner({
+      resolveModelId: () => {
+        throw failure;
+      },
+    });
+    const onProviderSubmit = jest.fn();
+
+    await expect(
+      h.runner.runOneShot({ ...input, onProviderSubmit }),
+    ).rejects.toBe(failure);
+    expect(onProviderSubmit).not.toHaveBeenCalled();
+    expect(h.queryFn).not.toHaveBeenCalled();
+  });
+
+  it('suppresses queryFn and onProviderSubmit when aborted before launch', async () => {
+    const abortController = new AbortController();
+    const h = makeRunner({
+      resolveModelId: (model) => {
+        abortController.abort();
+        return model;
+      },
+    });
+    const onProviderSubmit = jest.fn();
+
+    await expect(
+      h.runner.runOneShot({ ...input, abortController, onProviderSubmit }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onProviderSubmit).not.toHaveBeenCalled();
+    expect(h.queryFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('SdkQueryRunner — concrete dispatch provenance', () => {
+  const order: string[] = [];
+  const tap: ModelDispatchProvenanceTap & { onModelDispatched: jest.Mock } = {
+    onModelDispatched: jest.fn(() => {
+      order.push('tap');
+    }),
+  };
+  const ride = (
+    component: ModelDispatchRoute['component'],
+    laneId: string,
+  ): ModelDispatchRoute => ({
+    providerSource: 'ride-active',
+    component,
+    laneId,
+  });
+
+  function providerOf(env: AuthEnv | undefined): string {
+    return getActiveProviderId(env ?? {}) ?? ANTHROPIC_DIRECT_PROVIDER_ID;
+  }
+
+  function mappedRunner(
+    onTap?: ModelDispatchProvenanceTap['onModelDispatched'],
+    authEnv: AuthEnv = { ANTHROPIC_AUTH_TOKEN: 'anthropic-token' } as AuthEnv,
+  ) {
+    return makeRunner({
+      authEnv,
+      provenanceTap: onTap ? { onModelDispatched: onTap } : tap,
+      resolveModelId: (model, envOverride) => {
+        const env = envOverride ?? authEnv;
+        if (model !== 'haiku') return model;
+        if (env.ANTHROPIC_AUTH_TOKEN === 'codex-token') return 'gpt-5.6-terra';
+        if (env.ANTHROPIC_AUTH_TOKEN === 'router-token') return 'gpt-router-1';
+        return 'claude-haiku-4-5';
+      },
+    });
+  }
+
+  beforeEach(() => {
+    order.length = 0;
+    tap.onModelDispatched.mockImplementation(() => {
+      order.push('tap');
+    });
+  });
+
+  it('reports the concrete model for the curator override and the lane ride-active path', async () => {
+    const seen: string[] = [];
+    const h = makeRunner({
+      authEnv: { ANTHROPIC_AUTH_TOKEN: 'anthropic-token' } as AuthEnv,
+      provenanceTap: {
+        onModelDispatched: (provenance) => {
+          seen.push(
+            `${provenance.component}:${provenance.resolvedProviderId}:${provenance.resolvedModelId}`,
+          );
+        },
+      },
+      queryFnImpl: (params) => {
+        seen.push(`sdk:${String(params.options.model)}`);
+        return createFakeQuery('fresh');
+      },
+      resolveModelId: (model, envOverride) => {
+        const token = envOverride?.ANTHROPIC_AUTH_TOKEN ?? 'anthropic-token';
+        if (model !== 'haiku') return model;
+        return token === 'codex-token' ? 'gpt-5.6-terra' : 'claude-haiku-4-5';
+      },
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'curate',
+      mcpServerRunning: false,
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'codex-token' } },
+      dispatch: {
+        providerSource: 'override',
+        overrideProviderId: 'openai-codex',
+        component: 'memory-curator',
+        laneId: 'memory-curator',
+      },
+    });
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'judge',
+      mcpServerRunning: false,
+      dispatch: ride('skill-lane', 'judge'),
+    });
+
+    expect(seen).toEqual([
+      'sdk:gpt-5.6-terra',
+      'memory-curator:openai-codex:gpt-5.6-terra',
+      'sdk:claude-haiku-4-5',
+      'skill-lane:anthropic:claude-haiku-4-5',
+    ]);
+  });
+
+  it('does not call resolveActiveAuth when no tap is registered', async () => {
+    const resolveActiveAuth = jest.fn(() => ({ providerId: 'openai-codex' }));
+    const h = makeRunner();
+    for (const dispatch of [
+      ride('memory-curator', 'memory-curator'),
+      ride('skill-lane', 'judge'),
+    ]) {
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work',
+        model: 'haiku',
+        prompt: 'hi',
+        mcpServerRunning: false,
+        dispatch,
+      });
+    }
+    expect(resolveActiveAuth).not.toHaveBeenCalled();
+    expect(h.queryFn).toHaveBeenCalledTimes(2);
+    expect(h.logger.warn).not.toHaveBeenCalledWith(
+      '[model-dispatch] provenance tap failed',
+      expect.anything(),
+    );
+  });
+
+  it('classifies stale Codex auth but refuses it at the query launch gate', async () => {
+    const authEnv = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:4141',
+      ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
+    } as AuthEnv;
+    const seen: { provider: string; model: string; envProvider: string }[] = [];
+    const h = mappedRunner((provenance) => {
+      const call = h.queryFn.mock.calls.at(-1)?.[0] as
+        { options: SdkQueryOptions } | undefined;
+      const env = (call?.options.env ?? {}) as AuthEnv;
+      seen.push({
+        provider: provenance.resolvedProviderId,
+        model: provenance.resolvedModelId,
+        envProvider: providerOf(env),
+      });
+    }, authEnv);
+
+    const onProviderSubmit = jest.fn();
+    expect(providerOf(authEnv)).toBe('openai-codex');
+    await expect(
+      h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work',
+        model: 'haiku',
+        prompt: 'curate',
+        mcpServerRunning: false,
+        dispatch: ride('memory-curator', 'memory-curator'),
+        onProviderSubmit,
+      }),
+    ).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'openai-codex',
+      message: 'Codex chat requires a host with the native Codex runtime.',
+    });
+    await Promise.resolve();
+    expect(h.queryFn).not.toHaveBeenCalled();
+    expect(onProviderSubmit).not.toHaveBeenCalled();
+    expect(seen).toEqual([]);
+  });
+
+  it('reports the provider used after async setup, not the earlier one', async () => {
+    const authEnv = {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_AUTH_TOKEN: 'user-key',
+    } as AuthEnv;
+    const later = [
+      CODEX_PROXY_TOKEN_PLACEHOLDER,
+      OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+    ];
+    let call = 0;
+    const seen: string[] = [];
+    const h = mappedRunner((provenance) => {
+      seen.push(`${provenance.component}:${provenance.resolvedProviderId}`);
+    }, authEnv);
+    h.moduleLoader.getQueryFunction.mockImplementation(async () => {
+      authEnv.ANTHROPIC_BASE_URL = 'http://127.0.0.1:4141';
+      authEnv.ANTHROPIC_AUTH_TOKEN = later[call] ?? later[0];
+      call += 1;
+      return h.queryFn as unknown as QueryFunction;
+    });
+
+    expect(providerOf({ ...authEnv })).toBe(ANTHROPIC_DIRECT_PROVIDER_ID);
+
+    await expect(
+      h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work',
+        model: 'haiku',
+        prompt: 'curate',
+        mcpServerRunning: false,
+        dispatch: ride('memory-curator', 'memory-curator'),
+      }),
+    ).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'openai-codex',
+    });
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'judge',
+      mcpServerRunning: false,
+      dispatch: ride('skill-lane', 'judge'),
+    });
+
+    expect(seen).toEqual(['skill-lane:openrouter']);
+    const tokens = h.queryFn.mock.calls.map(
+      (args) =>
+        (args[0] as { options: SdkQueryOptions }).options.env?.[
+          'ANTHROPIC_AUTH_TOKEN'
+        ],
+    );
+    expect(tokens).toEqual([OPENROUTER_PROXY_TOKEN_PLACEHOLDER]);
+  });
+
+  it('reports the override provider and the concrete model', async () => {
+    const resolveActiveAuth = jest.fn();
+    const authEnv = {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_AUTH_TOKEN: 'user-key',
+    } as AuthEnv;
+    const seen: string[] = [];
+    const h = mappedRunner((provenance) => {
+      seen.push(
+        `${provenance.component}:${provenance.resolvedProviderId}:${provenance.resolvedModelId}`,
+      );
+    }, authEnv);
+    h.moduleLoader.getQueryFunction.mockImplementation(async () => {
+      authEnv.ANTHROPIC_BASE_URL = 'http://127.0.0.1:4141';
+      authEnv.ANTHROPIC_AUTH_TOKEN = OPENROUTER_PROXY_TOKEN_PLACEHOLDER;
+      return h.queryFn as unknown as QueryFunction;
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'curate',
+      mcpServerRunning: false,
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'codex-token' } },
+      dispatch: {
+        providerSource: 'override',
+        overrideProviderId: 'openai-codex',
+        component: 'memory-curator',
+        laneId: 'memory-curator',
+      },
+    });
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'judge',
+      mcpServerRunning: false,
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'router-token' } },
+      dispatch: {
+        providerSource: 'override',
+        overrideProviderId: 'openrouter',
+        component: 'skill-lane',
+        laneId: 'judge',
+      },
+    });
+
+    expect(resolveActiveAuth).not.toHaveBeenCalled();
+    expect(seen).toEqual([
+      'memory-curator:openai-codex:gpt-5.6-terra',
+      'skill-lane:openrouter:gpt-router-1',
+    ]);
+    const models = h.queryFn.mock.calls.map(
+      (args) => (args[0] as { options: SdkQueryOptions }).options.model,
+    );
+    expect(models).toEqual(['gpt-5.6-terra', 'gpt-router-1']);
+  });
+
+  it('starts the SDK query before a blocked tap runs', async () => {
+    const h = mappedRunner(() => {
+      const until = Date.now() + 40;
+      while (Date.now() < until) {
+        // Deliberately blocks. It must not run before query().
+      }
+      order.push('tap');
+    });
+    h.queryFn.mockImplementation(() => {
+      order.push('execute');
+      return createFakeQuery('fresh');
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'hi',
+      mcpServerRunning: false,
+      dispatch: ride('memory-curator', 'memory-curator'),
+    });
+
+    expect(order).toEqual(['execute', 'tap']);
+  });
+
+  it('logs a rejected async tap and does not reject the query', async () => {
+    const h = mappedRunner(() => Promise.reject(new Error('async tap')));
+
+    await expect(
+      h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work',
+        model: 'haiku',
+        prompt: 'hi',
+        mcpServerRunning: false,
+        dispatch: ride('skill-lane', 'judge'),
+      }),
+    ).resolves.toEqual(expect.objectContaining({ stream: expect.anything() }));
+    await Promise.resolve();
+
+    expect(h.queryFn).toHaveBeenCalledTimes(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[model-dispatch] provenance tap failed',
+      { error: 'async tap' },
+    );
+  });
+
+  it('does not notify when the caller did not attach a route', async () => {
+    const h = mappedRunner();
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'hi',
+      mcpServerRunning: false,
+    });
+    await Promise.resolve();
+    expect(tap.onModelDispatched).not.toHaveBeenCalled();
   });
 });

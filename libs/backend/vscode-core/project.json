@@ -18,10 +18,35 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/backend/**/*.ts",
+        "{workspaceRoot}/apps/**/tokens.ts"
+      ],
       "options": {
-        "jestConfig": "libs/backend/vscode-core/jest.config.ts"
+        "passWithNoTests": true
+      }
+    },
+    "test-real-git": {
+      "executor": "nx:run-commands",
+      "outputs": [],
+      "options": {
+        "command": "jest --config libs/backend/vscode-core/jest.real-git.config.ts",
+        "runInBand": true,
+        "passWithNoTests": false,
+        "env": {
+          "TS_NODE_COMPILER_OPTIONS": "{\"moduleResolution\":\"node10\",\"module\":\"commonjs\",\"customConditions\":null}"
+        }
+      },
+      "cache": true,
+      "inputs": ["default", "^production", "{workspaceRoot}/jest.preset.js"],
+      "configurations": {
+        "ci": {
+          "ci": true,
+          "coverage": true
+        }
       }
     },
     "typecheck": {
@@ -29,9 +54,6 @@
       "options": {
         "command": "tsc --noEmit --project libs/backend/vscode-core/tsconfig.lib.json"
       }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
     }
   }
 }

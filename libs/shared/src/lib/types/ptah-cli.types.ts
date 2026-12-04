@@ -2,7 +2,7 @@
  * Ptah CLI Agent Type Definitions
  *
  * Types for user-configured Ptah CLI agent instances that connect to
- * Anthropic-compatible providers (OpenRouter, Moonshot, Z.AI, etc.)
+ * Anthropic-compatible providers (OpenRouter, Z.AI, etc.)
  * via the Claude Agent SDK's query() function.
  */
 
@@ -13,10 +13,12 @@
 export interface PtahCliConfig {
   /** Unique instance ID (UUID, generated on creation) */
   readonly id: string;
-  /** User-facing display name (e.g., "My Kimi Agent") */
+  /** User-facing display name (e.g., "My GLM Agent") */
   readonly name: string;
-  /** Provider ID from the Anthropic-compatible registry (e.g., 'openrouter', 'moonshot', 'z-ai') */
+  /** Provider ID from the Anthropic-compatible registry (e.g., 'openrouter', 'z-ai') */
   readonly providerId: string;
+  /** Omitted on legacy instances, which continue to use their instance key. */
+  readonly credentialSource?: 'instance' | 'shared-connection';
   /** Whether this agent is enabled (appears in agent selector) */
   readonly enabled: boolean;
   /** Model tier mappings */
@@ -27,6 +29,8 @@ export interface PtahCliConfig {
   };
   /** Selected model ID for direct selection (overrides tier if set) */
   readonly selectedModel?: string;
+  /** Claude Agent SDK reasoning effort; absent uses the provider default. */
+  readonly reasoningEffort?: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /** Timestamp of last configuration change */
   readonly updatedAt: number;
 }
@@ -48,6 +52,8 @@ export interface PtahCliSummary {
   readonly name: string;
   readonly providerName: string;
   readonly providerId: string;
+  /** Which secret slot this instance reads; absent on older hosts. */
+  readonly credentialSource?: PtahCliConfig['credentialSource'];
   /** True when the agent can run: stored key, OR a provider needing none
    * (local Ollama/LM Studio, or ollama-cloud via `ollama signin`). Gates Test/run. */
   readonly hasApiKey: boolean;
@@ -57,4 +63,6 @@ export interface PtahCliSummary {
   readonly status: PtahCliState['status'];
   readonly enabled: boolean;
   readonly modelCount: number;
+  /** Saved Claude Agent SDK reasoning effort; absent means provider default. */
+  readonly reasoningEffort?: PtahCliConfig['reasoningEffort'];
 }

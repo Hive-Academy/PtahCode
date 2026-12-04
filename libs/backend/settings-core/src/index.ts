@@ -2,7 +2,11 @@ export { SETTINGS_TOKENS } from './di/tokens';
 export type { SecretEnvelope } from './encryption/secret-envelope';
 export { encryptValue, decryptValue } from './encryption/secret-envelope';
 export { SecretsFileStore } from './encryption/secrets-file-store';
-export type { ISettingsStore } from './ports/settings-store.interface';
+export type {
+  ISettingsStore,
+  IGlobalBatchSettingsStore,
+} from './ports/settings-store.interface';
+export { isGlobalBatchSettingsStore } from './ports/settings-store.interface';
 export type { ISettingsMigrator } from './ports/settings-migrator.interface';
 export { defineSetting } from './schema/definition';
 export type {
@@ -34,7 +38,6 @@ export {
   GATEWAY_DISCORD_TOKEN_DEF,
   GATEWAY_SLACK_TOKEN_DEF,
 } from './schema/gateway-schema';
-export { SMITHERY_API_KEY_DEF } from './schema/smithery-schema';
 export { OUTPUT_STYLE_SELECTED_NAME_DEF } from './schema/output-style-schema';
 export { MEMORY_SETTING_DEFS } from './schema/memory-schema';
 export { SKILL_SYNTHESIS_SETTING_DEFS } from './schema/skill-synthesis-schema';
@@ -63,6 +66,11 @@ export { ProviderSettings } from './repositories/provider-settings';
 export { GatewaySettings } from './repositories/gateway-settings';
 export { MemorySettings } from './repositories/memory-settings';
 export { SkillSynthesisSettings } from './repositories/skill-synthesis-settings';
+export {
+  AgentModelSettings,
+  AGENT_MODEL_SETTINGS_KEY,
+} from './repositories/agent-model-settings';
+export type { AgentModelScope } from './repositories/agent-model-settings';
 export { CronSettings } from './repositories/cron-settings';
 export { TasksSettings } from './repositories/tasks-settings';
 export {

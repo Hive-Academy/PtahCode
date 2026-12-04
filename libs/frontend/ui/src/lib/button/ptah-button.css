@@ -1,0 +1,461 @@
+/* Ptah button family look (approved; TASK_2026_929_26ca, TASK_2026_937_7e2e).
+   Scope: only elements that use ptahButton or ptahIconButton. Both directives
+   set the data-ptah-button host attribute (button-host.ts). A raw .btn keeps the
+   DaisyUI and glass rules of styles.css until it moves to a directive.
+   Uses --ptah-* tokens only.
+   Imported before @tailwind components in styles.css. The glass button rules in
+   styles.css have a specificity of (0,6,0). The :is(.btn, #ptah-button) tail
+   counts as one id, so each rule here wins without !important. The id never
+   matches an element: it only raises the specificity. */
+
+.btn[data-ptah-button]:is(.btn, #ptah-button) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ptah-gap-inline);
+  height: var(--ptah-control-h-sm);
+  min-height: var(--ptah-control-h-sm);
+  max-width: 100%;
+  padding-inline: var(--ptah-control-px);
+  padding-block: 0;
+  border-radius: var(--ptah-radius-control);
+  border-width: var(--ptah-border-width);
+  border-style: solid;
+  border-color: var(--ptah-btn-secondary-border);
+  background-color: var(--ptah-btn-secondary-bg);
+  background-image: none;
+  color: var(--ptah-btn-secondary-fg);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-label-weight);
+  text-transform: none;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--ptah-elevation-0);
+  outline: none;
+  filter: none;
+  transform: none;
+  /* DaisyUI .btn plays button-pop (scale up to 1.02) when a button renders. An
+     animated value wins over transform: none, so a full-width host grew past its
+     box and made its container scroll sideways for a moment. */
+  animation: none;
+  transition-property: background-color, border-color, color, opacity, box-shadow;
+  transition-duration: var(--ptah-duration-fast);
+  transition-timing-function: var(--ptah-ease-standard);
+}
+
+/* Sizes: xs (24 px), sm (32 px), md (40 px), lg (44 px) */
+.btn[data-ptah-button].btn-xs:is(.btn, #ptah-button) {
+  height: var(--ptah-control-h-xs);
+  min-height: var(--ptah-control-h-xs);
+  padding-inline: var(--ptah-control-px-xs);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-label-weight);
+}
+
+.btn[data-ptah-button].btn-sm:is(.btn, #ptah-button) {
+  height: var(--ptah-control-h-sm);
+  min-height: var(--ptah-control-h-sm);
+  padding-inline: var(--ptah-control-px);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-label-weight);
+}
+
+.btn[data-ptah-button].btn-md:is(.btn, #ptah-button) {
+  height: var(--ptah-control-h-md);
+  min-height: var(--ptah-control-h-md);
+  padding-inline: var(--ptah-control-px-md);
+  font-size: var(--ptah-text-group-title-size);
+  line-height: var(--ptah-text-group-title-leading);
+  font-weight: var(--ptah-text-group-title-weight);
+}
+
+.btn[data-ptah-button].btn-lg:is(.btn, #ptah-button) {
+  height: var(--ptah-control-h-lg);
+  min-height: var(--ptah-control-h-lg);
+  padding-inline: var(--ptah-control-px);
+  font-size: var(--ptah-text-label-size);
+  line-height: var(--ptah-text-label-leading);
+  font-weight: var(--ptah-text-label-weight);
+}
+
+.btn[data-ptah-button][data-align]:is(.btn, #ptah-button) {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.btn[data-ptah-button][data-align='row']:is(.btn, #ptah-button) {
+  font-weight: var(--ptah-btn-row-weight);
+}
+
+.btn[data-ptah-button].btn-pill:is(.btn, #ptah-button) {
+  border-radius: var(--ptah-radius-pill);
+  padding-inline: var(--ptah-btn-pill-px);
+}
+
+/* Icon sizing inside buttons */
+.btn[data-ptah-button]:is(.btn, #ptah-button) :where(svg) {
+  width: var(--ptah-icon-sm);
+  height: var(--ptah-icon-sm);
+  flex-shrink: 0;
+}
+
+.btn[data-ptah-button].btn-xs:is(.btn, #ptah-button) :where(svg) {
+  width: var(--ptah-icon-xs);
+  height: var(--ptah-icon-xs);
+}
+
+.btn[data-ptah-button].btn-sm:is(.btn, #ptah-button) :where(svg) {
+  width: var(--ptah-icon-sm);
+  height: var(--ptah-icon-sm);
+}
+
+.btn[data-ptah-button].btn-md:is(.btn, #ptah-button) :where(svg) {
+  width: var(--ptah-icon-md);
+  height: var(--ptah-icon-md);
+}
+
+/* Square icon buttons: width equals control height */
+.btn[data-ptah-button].btn-square:is(.btn, #ptah-button) {
+  width: var(--ptah-control-h-sm);
+  min-width: var(--ptah-control-h-sm);
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button].btn-xs.btn-square:is(.btn, #ptah-button) {
+  width: var(--ptah-control-h-xs);
+  min-width: var(--ptah-control-h-xs);
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button].btn-sm.btn-square:is(.btn, #ptah-button) {
+  width: var(--ptah-control-h-sm);
+  min-width: var(--ptah-control-h-sm);
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button].btn-md.btn-square:is(.btn, #ptah-button) {
+  width: var(--ptah-control-h-md);
+  min-width: var(--ptah-control-h-md);
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button].btn-lg.btn-square:is(.btn, #ptah-button) {
+  width: var(--ptah-control-h-lg);
+  min-width: var(--ptah-control-h-lg);
+  padding-inline: 0;
+}
+
+/* Raw compact footprints. Default density keeps the approved size scale. */
+.btn[data-ptah-button][data-density='compact'].btn-xs:is(.btn, #ptah-button) {
+  height: 1.25rem;
+  min-height: 1.25rem;
+  padding-inline: 0.25rem;
+  font-size: 0.6875rem;
+}
+
+.btn[data-ptah-button][data-density='compact'].btn-sm:is(.btn, #ptah-button) {
+  height: 1.75rem;
+  min-height: 1.75rem;
+  padding-inline: 0.5rem;
+}
+
+.btn[data-ptah-button][data-density='compact'].btn-xs.btn-square:is(.btn, #ptah-button) {
+  width: 1.25rem;
+  min-width: 1.25rem;
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button][data-density='compact'].btn-sm.btn-square:is(.btn, #ptah-button) {
+  width: 1.75rem;
+  min-width: 1.75rem;
+  padding-inline: 0;
+}
+
+.btn[data-ptah-button].btn-link[data-no-padding]:is(.btn, #ptah-button) {
+  padding-inline: 0;
+}
+
+/* Variant 1: primary (the one main action of a surface) */
+.btn[data-ptah-button].btn-primary:is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-primary-bg);
+  border-color: var(--ptah-btn-primary-bg);
+  color: var(--ptah-btn-primary-fg);
+  box-shadow: var(--ptah-elevation-1);
+}
+
+.btn[data-ptah-button].btn-primary:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-primary-bg-hover);
+  border-color: var(--ptah-btn-primary-bg-hover);
+  color: var(--ptah-btn-primary-fg);
+}
+
+.btn[data-ptah-button].btn-primary:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-primary-bg-active);
+  border-color: var(--ptah-btn-primary-bg-active);
+  color: var(--ptah-btn-primary-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+/* Variant 2: secondary (neutral peer: visible edge, quiet fill) */
+.btn[data-ptah-button].btn-secondary:is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-secondary-bg);
+  border-color: var(--ptah-btn-secondary-border);
+  color: var(--ptah-btn-secondary-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-secondary:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-secondary-bg-hover);
+  border-color: var(--ptah-btn-secondary-border-hover);
+  color: var(--ptah-btn-secondary-fg);
+}
+
+.btn[data-ptah-button].btn-secondary:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-secondary-bg-active);
+  border-color: var(--ptah-btn-secondary-border-hover);
+  color: var(--ptah-btn-secondary-fg);
+}
+
+/* Outline: transparent neutral action with the DaisyUI outline fill on hover. */
+.btn[data-ptah-button].btn-outline:is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: var(--ptah-btn-secondary-fg);
+  color: var(--ptah-btn-secondary-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-outline:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-secondary-fg);
+  border-color: var(--ptah-btn-secondary-fg);
+  color: var(--ptah-btn-secondary-bg);
+}
+
+.btn[data-ptah-button].btn-outline:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-secondary-fg);
+  border-color: var(--ptah-btn-secondary-fg);
+  color: var(--ptah-btn-secondary-bg);
+}
+
+/* Variant 3: ghost (toolbar and row actions: no edge at rest) */
+.btn[data-ptah-button].btn-ghost:is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ptah-btn-ghost-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-ghost[data-tone='danger']:is(.btn, #ptah-button) {
+  color: var(--ptah-state-err);
+}
+
+.btn[data-ptah-button].btn-ghost[data-tone='muted-danger']:is(.btn, #ptah-button) {
+  color: var(--ptah-btn-ghost-fg-muted);
+}
+
+.btn[data-ptah-button].btn-ghost:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-ghost-bg-hover);
+  border-color: var(--ptah-border-color);
+  color: var(--ptah-btn-ghost-fg);
+}
+
+.btn[data-ptah-button].btn-ghost:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-ghost-bg-active);
+  border-color: var(--ptah-border-color-strong);
+  color: var(--ptah-btn-ghost-fg);
+}
+
+.btn[data-ptah-button].btn-ghost:is([data-tone='danger'], [data-tone='muted-danger']):is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  color: var(--ptah-state-err);
+  background-color: var(--ptah-btn-ghost-danger-bg-hover);
+}
+
+/* Variant 4: danger (destructive action, maps to .btn-error) */
+.btn[data-ptah-button].btn-error:is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-danger-bg);
+  border-color: var(--ptah-btn-danger-bg);
+  color: var(--ptah-btn-danger-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-error:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-danger-bg-hover);
+  border-color: var(--ptah-btn-danger-bg-hover);
+  color: var(--ptah-btn-danger-fg);
+}
+
+.btn[data-ptah-button].btn-error:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-danger-bg-active);
+  border-color: var(--ptah-btn-danger-bg-active);
+  color: var(--ptah-btn-danger-fg);
+}
+
+/* Warning tone for filled primary and outline actions. */
+.btn[data-ptah-button].btn-primary[data-tone='warning']:is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-warning-bg);
+  border-color: var(--ptah-btn-warning-bg);
+  color: var(--ptah-btn-warning-fg);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-primary[data-tone='warning']:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-warning-bg-hover);
+  border-color: var(--ptah-btn-warning-bg-hover);
+  color: var(--ptah-btn-warning-fg);
+}
+
+.btn[data-ptah-button].btn-primary[data-tone='warning']:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-warning-bg-active);
+  border-color: var(--ptah-btn-warning-bg-active);
+  color: var(--ptah-btn-warning-fg);
+}
+
+.btn[data-ptah-button].btn-outline[data-tone='warning']:is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: var(--ptah-state-warn);
+  color: var(--ptah-state-warn);
+}
+
+.btn[data-ptah-button].btn-outline[data-tone='warning']:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-warning-bg);
+  border-color: var(--ptah-btn-warning-bg);
+  color: var(--ptah-btn-warning-fg);
+}
+
+.btn[data-ptah-button].btn-outline[data-tone='warning']:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-warning-bg);
+  border-color: var(--ptah-btn-warning-bg);
+  color: var(--ptah-btn-warning-fg);
+}
+
+/* Variant 5: link (inline text action) */
+.btn[data-ptah-button].btn-link:is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ptah-btn-link-fg);
+  text-decoration: underline;
+  text-underline-offset: var(--ptah-space-1);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+.btn[data-ptah-button].btn-link:is(:hover, [data-state='hover']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ptah-btn-link-fg-hover);
+  text-decoration: underline;
+}
+
+.btn[data-ptah-button].btn-link:is(:active, [data-state='active']):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ptah-btn-link-fg-active);
+  text-decoration: underline;
+}
+
+/* Keyboard focus ring: shared outline, never a box shadow */
+.btn[data-ptah-button][data-selected]:not(.btn-primary, .btn-error):not(:disabled, [disabled], [aria-disabled='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-selected-bg);
+  border-color: var(--ptah-btn-selected-border);
+  color: var(--ptah-btn-selected-fg);
+}
+
+.btn[data-ptah-button]:is(:focus-visible, [data-state='focus']):is(.btn, #ptah-button) {
+  outline-style: solid;
+  outline-width: var(--ptah-focus-ring-width);
+  outline-offset: var(--ptah-focus-ring-offset);
+  outline-color: var(--ptah-focus-ring-color);
+  box-shadow: var(--ptah-elevation-0);
+}
+
+/* Disabled state (native disabled and aria-disabled when not busy) */
+.btn[data-ptah-button]:is(:disabled, [disabled], [aria-disabled='true']):not([aria-busy='true']):is(.btn, #ptah-button) {
+  background-color: var(--ptah-btn-disabled-bg);
+  border-color: var(--ptah-btn-disabled-border);
+  color: var(--ptah-btn-disabled-fg);
+  opacity: var(--ptah-btn-disabled-opacity);
+  box-shadow: var(--ptah-elevation-0);
+  cursor: not-allowed;
+  pointer-events: auto;
+}
+
+.btn[data-ptah-button]:is(.btn-ghost, .btn-link):is(:disabled, [disabled], [aria-disabled='true']):not([aria-busy='true']):is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.btn[data-ptah-button].btn-outline:is(:disabled, [disabled], [aria-disabled='true']):not([aria-busy='true']):is(.btn, #ptah-button) {
+  background-color: transparent;
+  border-color: var(--ptah-btn-disabled-border);
+  color: var(--ptah-btn-disabled-fg);
+}
+
+/* Loading / busy state: leave layout unchanged and overlay the spinner. */
+.btn[data-ptah-button][aria-busy='true']:is(.btn, #ptah-button) {
+  opacity: var(--ptah-btn-busy-opacity);
+  cursor: wait;
+  -webkit-text-fill-color: transparent;
+}
+
+.btn[data-ptah-button][aria-busy='true']:is(.btn, #ptah-button) > :where(svg) {
+  visibility: hidden;
+}
+
+.btn[data-ptah-button][aria-busy='true']:is(.btn, #ptah-button)::before {
+  content: '';
+  position: absolute;
+  inset-block-start: calc(50% - var(--ptah-icon-xs) / 2);
+  inset-inline-start: calc(50% - var(--ptah-icon-xs) / 2);
+  width: var(--ptah-icon-xs);
+  height: var(--ptah-icon-xs);
+  border-radius: var(--ptah-radius-chip);
+  border-width: var(--ptah-focus-ring-width);
+  border-style: solid;
+  border-color: var(--ptah-btn-secondary-fg);
+  border-inline-end-color: transparent;
+  animation: ptah-button-spin var(--ptah-btn-spinner-duration) linear infinite;
+}
+
+.btn[data-ptah-button].btn-primary[aria-busy='true']:is(.btn, #ptah-button)::before {
+  border-color: var(--ptah-btn-primary-fg);
+  border-inline-end-color: transparent;
+}
+
+.btn[data-ptah-button].btn-error[aria-busy='true']:is(.btn, #ptah-button)::before {
+  border-color: var(--ptah-btn-danger-fg);
+  border-inline-end-color: transparent;
+}
+
+.btn[data-ptah-button].btn-outline[data-tone='warning'][aria-busy='true']:is(.btn, #ptah-button)::before {
+  border-color: var(--ptah-state-warn);
+  border-inline-end-color: transparent;
+}
+
+.btn[data-ptah-button].btn-primary[data-tone='warning'][aria-busy='true']:is(.btn, #ptah-button)::before {
+  border-color: var(--ptah-btn-warning-fg);
+  border-inline-end-color: transparent;
+}
+
+.btn[data-ptah-button].btn-link[aria-busy='true']:is(.btn, #ptah-button) {
+  text-decoration-color: transparent;
+}
+
+.btn[data-ptah-button].btn-link[aria-busy='true']:is(.btn, #ptah-button)::before {
+  border-color: var(--ptah-btn-link-fg);
+  border-inline-end-color: transparent;
+}
+
+@keyframes ptah-button-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn[data-ptah-button][aria-busy='true']:is(.btn, #ptah-button)::before {
+    animation: none;
+  }
+}
+

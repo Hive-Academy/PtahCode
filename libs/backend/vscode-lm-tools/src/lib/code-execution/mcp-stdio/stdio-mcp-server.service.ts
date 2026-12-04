@@ -11,10 +11,11 @@
  *   - `initialize` returns a stable `serverInfo` so the MCP handshake can
  *     complete BEFORE `withEngine` finishes bootstrapping the agent SDK
  *     (Risk Register item #4).
- *   - `tools/list` returns the 7 MVP tool definitions with their MCP-wire
+ *   - `tools/list` returns the 12 MVP tool definitions with their MCP-wire
  *     names (no `ptah_` prefix).
- *   - `tools/call` routes to the {@link AgentToolDispatcher} for the six
- *     `agent_*` wrapper tools and to an injected {@link ISessionSubmitHandler}
+ *   - `tools/call` routes to the {@link AgentToolDispatcher} for the eleven
+ *     dispatcher tools (`agent_*`, `run_check`, `route_decide`,
+ *     `outcome_report`) and to an injected {@link ISessionSubmitHandler}
  *     for the composite `session_submit` tool. The CLI command supplies the
  *     handler via {@link setSessionSubmitHandler} after `withEngine`
  *     resolves; the dispatcher is constructed once on first
@@ -22,6 +23,13 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import { CLI_AGENT_RUNTIME_TOKENS, derivePrincipal, type ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
+import type { ExternalOwnerKey } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
+import { prepareCompletion } from '../mcp-core/completion-delivery';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
 import type {
   MCPRequest,
@@ -32,6 +40,7 @@ import type { IMcpServer } from '../mcp-core/types/mcp-transport.types';
 import type { PtahAPI } from '../types';
 import { PtahAPIBuilder } from '../ptah-api-builder.service';
 import { AgentToolDispatcher } from './agent-tool.dispatcher';
+import { killRunningChecks } from '../mcp-core/run-check.tool';
 import type {
   ISessionSubmitHandler,
   SessionSubmitCancellation,
@@ -58,7 +67,7 @@ export interface StdioMcpServerConfig {
   transport: IMcpServer;
   serverInfo: StdioMcpServerInfo;
   /**
-   * Optional override of the tool catalog. Defaults to the full 7-tool MVP
+   * Optional override of the tool catalog. Defaults to the full 12-tool MVP
    * list — the `--allow-tools` flag narrows this in `mcp-serve.ts`.
    */
   allowedTools?: readonly string[];
@@ -67,6 +76,8 @@ export interface StdioMcpServerConfig {
 @injectable()
 export class StdioMcpServerService {
   private agentDispatcher: AgentToolDispatcher | null = null;
+  private agentCallerSessionId?: string;
+  private agentCallerAgentId?: string;
   private sessionSubmitHandler: ISessionSubmitHandler | null = null;
   /**
    * Cached SDK-init failure. Set the first time
@@ -76,13 +87,47 @@ export class StdioMcpServerService {
    * builder. `null` means no failure has been observed yet.
    */
   private sdkInitError: Error | null = null;
+  /** Abort controllers of the wrapper-tool calls in flight, by JSON-RPC id. */
+  private readonly inFlightCalls = new Map<string | number, AbortController>();
+  /** Controllers in {@link inFlightCalls} that the peer's cancel aborted. */
+  private readonly peerCancelledCalls = new WeakSet<AbortController>();
+  /**
+   * `session_submit` calls in flight, by JSON-RPC id. The handler owns their
+   * cancellation; this only records that the peer asked for it.
+   */
+  private readonly inFlightSubmits = new Map<
+    string | number,
+    { cancelledByPeer: boolean }
+  >();
+  /** Replies to calls the peer cancelled: they must not be sent. */
+  private readonly cancelledResponses = new WeakSet<MCPResponse>();
+  private readonly owner: ExternalOwnerKey = Object.freeze({
+    transport: 'stdio',
+    principal: derivePrincipal(randomBytes(32).toString('hex')),
+    exclusive: true,
+  });
+  private disposed = false;
 
   constructor(
     @inject(TOKENS.LOGGER)
     private readonly logger: Logger,
     @inject(TOKENS.PTAH_API_BUILDER)
     private readonly apiBuilder: PtahAPIBuilder,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, { isOptional: true })
+    private readonly completionOutbox?: ExternalCompletionOutbox,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>,
   ) {}
+
+  /** The wire writer MUST call exactly one of success or failure per prepared response,
+   * and MUST call dispose on stream end. Without this, a claim lease expires and
+   * the completion is offered again. */
+  prepareToolResponse(response: MCPResponse): { response: MCPResponse; success(): void; failure(): void } {
+    if (this.disposed || this.wasCancelledByPeer(response)) {
+      return { response, success: () => undefined, failure: () => undefined };
+    }
+    return prepareCompletion(response, 'tools/call', this.owner, this.completionOutbox);
+  }
 
   /**
    * Register the CLI-supplied composite-tool handler. Called once by
@@ -142,14 +187,13 @@ export class StdioMcpServerService {
 
   /**
    * Dispatch a `tools/call` invocation through the agent-wrapper dispatcher
-   * (six tools) or the session-submit handler (one tool). Falls back to an
+   * (eleven tools) or the session-submit handler (one tool). Falls back to an
    * `isError: true` envelope when the tool name is not in the MVP catalog or
    * when the session-submit handler has not yet been registered.
    */
   async handleToolsCall(request: MCPRequest): Promise<MCPResponse> {
-    const params = request.params as
-      | { name?: unknown; arguments?: Record<string, unknown> }
-      | undefined;
+    const parsedParams = z.object({ name: z.unknown().optional(), arguments: z.unknown().optional() }).passthrough().safeParse(request.params);
+    const params = parsedParams.success ? parsedParams.data : undefined;
     const name = params?.name;
     if (typeof name !== 'string' || name.length === 0) {
       return {
@@ -207,7 +251,34 @@ export class StdioMcpServerService {
           },
         };
       }
-      return this.sessionSubmitHandler.dispatch(request, args);
+      if (
+        this.inFlightSubmits.has(request.id) ||
+        this.inFlightCalls.has(request.id)
+      ) {
+        this.logger.warn('[StdioMcpServer] tools/call id already in flight', {
+          id: request.id,
+          tool: name,
+        });
+        return {
+          jsonrpc: '2.0',
+          id: request.id,
+          error: {
+            code: -32600,
+            message: `Invalid Request: id ${String(request.id)} is already in use by a tools/call in flight`,
+          },
+        };
+      }
+      const submit = { cancelledByPeer: false };
+      this.inFlightSubmits.set(request.id, submit);
+      let submitResp: MCPResponse;
+      try {
+        submitResp = await this.sessionSubmitHandler.dispatch(request, args);
+      } finally {
+        if (this.inFlightSubmits.get(request.id) === submit) {
+          this.inFlightSubmits.delete(request.id);
+        }
+      }
+      return this.settle(submitResp, submit.cancelledByPeer, request.id, name);
     }
 
     let dispatcher: AgentToolDispatcher;
@@ -216,33 +287,128 @@ export class StdioMcpServerService {
     } catch (err) {
       return this.buildSdkInitFailedResponse(request, name, err);
     }
-    const resp = await dispatcher.dispatch(name, request, args);
-    if (resp !== null) return resp;
+    // One controller per call, keyed by the JSON-RPC id the peer names in
+    // `notifications/cancelled`. Removed when the call settles. JSON-RPC ids
+    // are unique among calls in flight: a second call reusing one is refused,
+    // so the first keeps its controller and a cancel still reaches it.
+    if (this.inFlightCalls.has(request.id)) {
+      this.logger.warn('[StdioMcpServer] tools/call id already in flight', {
+        id: request.id,
+        tool: name,
+      });
+      return {
+        jsonrpc: '2.0',
+        id: request.id,
+        error: {
+          code: -32600,
+          message: `Invalid Request: id ${String(request.id)} is already in use by a tools/call in flight`,
+        },
+      };
+    }
+    const controller = new AbortController();
+    this.inFlightCalls.set(request.id, controller);
+    let resp: MCPResponse | null;
+    try {
+      resp = await runWithMcpRequestContext(
+        {
+          callerSessionId: this.agentCallerSessionId,
+          callerAgentId: this.agentCallerAgentId,
+          externalOwner: this.owner,
+          signal: controller.signal,
+        },
+        () => dispatcher.dispatch(
+          name,
+          { ...request, _externalOwner: this.owner, _abortSignal: controller.signal },
+          args,
+        ),
+      );
+    } finally {
+      if (this.inFlightCalls.get(request.id) === controller) {
+        this.inFlightCalls.delete(request.id);
+      }
+    }
+    const cancelledByPeer = this.peerCancelledCalls.has(controller);
+    if (resp !== null) {
+      return this.settle(resp, cancelledByPeer, request.id, name);
+    }
 
     // Should never happen given the `known` check above + the MVP_TOOL_NAMES
     // table, but kept defensive in case the catalog and the dispatcher drift.
     this.logger.error('[StdioMcpServer] unrouted MVP tool', { tool: name });
-    return {
-      jsonrpc: '2.0',
-      id: request.id,
-      result: {
-        content: [
-          {
-            type: 'text',
-            text: `Tool ${name} is registered in the MVP catalog but has no dispatcher route.`,
-          },
-        ],
-        isError: true,
-        structuredContent: { ptah_code: 'internal_failure', tool: name },
+    return this.settle(
+      {
+        jsonrpc: '2.0',
+        id: request.id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: `Tool ${name} is registered in the MVP catalog but has no dispatcher route.`,
+            },
+          ],
+          isError: true,
+          structuredContent: { ptah_code: 'internal_failure', tool: name },
+        },
       },
-    };
+      cancelledByPeer,
+      request.id,
+      name,
+    );
   }
 
   /**
-   * Handle MCP `notifications/cancelled` from the peer. The session-submit
-   * handler tracks in-flight composite calls by their MCP `requestId`; the
-   * six wrapper tools execute synchronously against the in-process agent
-   * surface, so no cancellation surface is needed for them.
+   * True when `response` answers a `tools/call` the peer cancelled with
+   * `notifications/cancelled` while it ran. MCP says the receiver SHOULD NOT
+   * reply to a cancelled request, so the transport must drop it. A call that
+   * settled before the cancel arrived is answered normally.
+   */
+  wasCancelledByPeer(response: MCPResponse): boolean {
+    return this.cancelledResponses.has(response);
+  }
+
+  /** Record a peer-cancelled reply so {@link wasCancelledByPeer} reports it. */
+  private settle(
+    response: MCPResponse,
+    cancelledByPeer: boolean,
+    id: string | number,
+    tool: string,
+  ): MCPResponse {
+    if (cancelledByPeer) {
+      this.cancelledResponses.add(response);
+      this.logger.debug('[StdioMcpServer] tools/call cancelled by peer', {
+        id,
+        tool,
+      });
+    }
+    return response;
+  }
+
+  /**
+   * End every wrapper-tool call still in flight and kill every live
+   * `run_check` tree. Called when the stdio stream ends: nobody is left to
+   * read the replies, and an Nx tree must not outlive `ptah mcp-serve`.
+   * Never rejects; a kill failure is logged once.
+   */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.completionOutbox?.discardOwner(this.owner);
+    for (const controller of this.inFlightCalls.values()) controller.abort();
+    this.inFlightCalls.clear();
+    try {
+      await killRunningChecks();
+    } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn; shutdown continues.
+      this.logger.warn('[StdioMcpServer] killing running checks failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /**
+   * Handle MCP `notifications/cancelled` from the peer. A wrapper-tool call
+   * with that `requestId` is aborted (`run_check` kills its Nx tree). The
+   * session-submit handler tracks its own
+   * composite calls by the same id.
    */
   async handleCancelled(params: unknown): Promise<void> {
     const requestId =
@@ -257,6 +423,15 @@ export class StdioMcpServerService {
       requestId,
     });
     if (requestId === null) return;
+    const toolCall = this.inFlightCalls.get(requestId);
+    if (toolCall !== undefined) {
+      this.inFlightCalls.delete(requestId);
+      this.peerCancelledCalls.add(toolCall);
+      toolCall.abort();
+      return;
+    }
+    const submit = this.inFlightSubmits.get(requestId);
+    if (submit !== undefined) submit.cancelledByPeer = true;
     if (this.sessionSubmitHandler === null) return;
     const cancellation: SessionSubmitCancellation = { requestId };
     try {
@@ -314,11 +489,29 @@ export class StdioMcpServerService {
         typeof process !== 'undefined'
           ? process.env?.['PTAH_MCP_HOST_SESSION_ID']
           : undefined;
-      const callerSessionId = hostSessionId ? hostSessionId : undefined;
+      this.agentCallerSessionId = hostSessionId?.trim() || undefined;
+      // The stdio surface has no URL, so it cannot carry the `/agent/{id}`
+      // segment the HTTP surface reads its caller identity from. The launching
+      // process states it here instead — same trust level and same empty-string
+      // rule as the session id above. Absent is the normal case for an external
+      // host, and it makes `agent_report` refuse honestly rather than guess.
+      const hostAgentId =
+        typeof process !== 'undefined'
+          ? process.env?.['PTAH_MCP_HOST_AGENT_ID']
+          : undefined;
+      this.agentCallerAgentId = hostAgentId?.trim() || undefined;
       this.agentDispatcher = new AgentToolDispatcher(
         ptahAPI,
         this.logger,
-        callerSessionId,
+        this.agentCallerSessionId,
+        this.agentCallerAgentId,
+        () => Date.now(),
+        () => process.cwd(),
+        () =>
+          typeof this.apiBuilder.outcomeReportDependencies === 'function'
+            ? this.apiBuilder.outcomeReportDependencies()
+            : undefined,
+        this.workspaceProvider ? () => this.workspaceProvider?.getWorkspaceFolders() ?? [] : undefined,
       );
     }
     return this.agentDispatcher;
@@ -370,6 +563,7 @@ export class StdioMcpServerService {
 export function createStdioMcpServer(deps: {
   logger: Logger;
   apiBuilder: PtahAPIBuilder;
+  completionOutbox?: ExternalCompletionOutbox;
 }): StdioMcpServerService {
-  return new StdioMcpServerService(deps.logger, deps.apiBuilder);
+  return new StdioMcpServerService(deps.logger, deps.apiBuilder, deps.completionOutbox);
 }

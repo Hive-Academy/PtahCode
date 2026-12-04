@@ -1,64 +1,113 @@
 import {
   ApplicationConfig,
+  provideAppInitializer,
   provideBrowserGlobalErrorListeners,
   provideZoneChangeDetection,
+  provideZonelessChangeDetection,
   ErrorHandler,
+  Injector,
+  inject,
 } from '@angular/core';
-import { provideMonacoEditor } from 'ngx-monaco-editor-v2';
+import { PlatformLocation } from '@angular/common';
+import {
+  provideRouter,
+  withComponentInputBinding,
+  withDisabledInitialNavigation,
+} from '@angular/router';
 import {
   VSCodeService,
   provideVSCodeService,
   provideMessageRouter,
+  RendererFrameMonitorService,
   MESSAGE_HANDLERS,
+  ATTENTION_ACTION_DISPATCHER,
+  ATTENTION_LANE_OPENER,
+  NOTICE_ACTION_HANDLER,
+  NOTIFICATION_FOCUS_ROUTER,
   ClaudeRpcService,
   AutopilotStateService,
   AppStateManager,
   ElectronLayoutService,
+  BootStatusService,
+  BackOfficeActivityService,
+  PlanLimitsStore,
+  ProviderAccountsStateService,
+  CodexSignInService,
+  MemoryPlatformLocation,
   SESSION_DATA_PROVIDER,
   WORKSPACE_COORDINATOR,
-  WIZARD_VIEW_COMPONENT,
+  GIT_SESSION_SCOPE_SOURCE,
   ORCHESTRA_CANVAS_COMPONENT,
-  HARNESS_BUILDER_COMPONENT,
-  SETUP_HUB_COMPONENT,
-  MARKETPLACE_COMPONENT,
-  TRIBUNAL_COMPONENT,
-  TASKS_VIEW_COMPONENT,
+  FILE_LINK_OPENER,
+  AGENT_FEEDBACK_SENDER,
+  SETUP_RUN_ENTRY,
+  SURFACE_ACTIVE,
+  surfaceActiveFor,
+  ClockService,
+  SurfaceRouterService,
+  withSurfaceViewTransitions,
 } from '@ptah-extension/core';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
+import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
+import { appRoutes } from './app.routes';
+import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
 import {
   ChatMessageHandler,
+  ArtifactMessageHandler,
+  DisplayWindowSync,
+  GitWindowSync,
+  ChatAttentionSourceService,
+  ChatAttentionActionDispatcherService,
+  ChatAttentionHostMessageHandler,
+  NotificationFocusCoordinator,
+  AgentSessionAdoptionService,
+  ChatTabRouteSync,
   AgentMonitorMessageHandler,
   ChatStore,
   UpdateDialogService,
   WorkspaceCoordinatorService,
+  ChatGitSessionScopeSource,
+  FileLinkRouterService,
   VoiceDownloadProgressService,
   VoiceProviderErrorService,
+  ChangeSetStore,
+  SessionGitStatsStore,
+  ChatAgentFeedbackSender,
+  provideHarnessChatProposalStore,
   provideModelRefreshControl,
 } from '@ptah-extension/chat';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
-// NOTE: intentionally the WIDE barrel, and there is deliberately no
-// `@ptah-extension/setup-wizard/services` barrel (TASK_2026_187 R6/R15).
-// The setup wizard is a LAUNCH SURFACE: `onCommand:ptah.setupAgents`
-// (apps/ptah-extension-vscode/package.json:41) opens a dedicated webview panel
-// whose HTML hardcodes `initialView: 'setup-wizard'`
-// (agent-generation/.../wizard/webview-lifecycle.service.ts:153), so a fresh
-// Angular bootstrap lands straight on this component with a user waiting.
-// `WizardViewComponent` therefore stays eagerly imported here, which keeps the
-// wide barrel in the eager graph regardless of where the two services are
-// imported from — a narrow barrel would move zero bytes. Same structural
-// no-op as the dashboard barrel dropped in Batch 3.
+// NARROW `/app` entry on purpose, here and in `app.routes.ts`. The setup
+// wizard remains a legacy route during B5a, so its route stays a static
+// `component:`. But its later steps render inside `@defer`,
+// and the wide barrel re-exports those step components, so importing the
+// wide barrel from eager code would put them back into the initial bundle
+// (about 208 kB, TASK_2026_701).
 import {
-  WizardViewComponent,
   provideWizardInternalState,
   SetupWizardStateService,
-} from '@ptah-extension/setup-wizard';
+  SetupRunEntryService,
+  SetupRunStore,
+  SetupGenerationOpenHandler,
+  GenerationRunEventAdapter,
+} from '@ptah-extension/setup-wizard/app';
+import { provideAppsFocusRouter } from '@ptah-extension/mcp-apps-page/focus';
 import {
-  provideEditorInternalState,
-  EditorService,
+  provideOnboardingFirstRun,
+  provideOnboardingFocusRouter,
+} from '@ptah-extension/onboarding/services';
+import {
+  FileContentChangesService,
+  GitBranchesService,
+  GitOperationOutputService,
   GitStatusService,
-} from '@ptah-extension/editor/services';
+  ReviewDiffService,
+  WorktreeService,
+  provideGitStatusAttention,
+} from '@ptah-extension/git-ui/services';
 import { OrchestraCanvasComponent } from '@ptah-extension/canvas';
+import { CanvasAttentionLaneOpener } from '@ptah-extension/canvas/focus';
 import { GatewayStateService } from '@ptah-extension/messaging-gateway-ui/services';
-import { SkillSynthesisLiveService } from '@ptah-extension/skill-synthesis-ui/services';
 // NOTE: intentionally the WIDE barrel. A narrow `@ptah-extension/dashboard/services`
 // barrel was built and measured for this import and moved 0 bytes
 // (dashboard: 35.7 kB -> 35.8 kB), because `DashboardGridComponent` stays eager
@@ -66,19 +115,40 @@ import { SkillSynthesisLiveService } from '@ptah-extension/skill-synthesis-ui/se
 // (`ptah.openDashboard`) so it is deliberately NOT deferred. Dead scaffolding
 // dropped per TASK_2026_187 R6.
 import { ThothStatusService } from '@ptah-extension/dashboard';
-import { HarnessWorkflowMessageHandler } from '@ptah-extension/harness-builder/services';
 // NARROW barrel on purpose. `MARKETPLACE_COMPONENT` below is deferred, so
 // importing `HarnessHealthStore` from the wide barrel would pull the whole
 // marketplace hub back into the eager graph just to register one push handler.
-import { HarnessHealthStore } from '@ptah-extension/marketplace/services';
-import { TasksStore } from '@ptah-extension/tasks-ui/services';
+import {
+  HarnessHealthStore,
+  LibraryChangeFeed,
+} from '@ptah-extension/marketplace/services';
+import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
+// Board-free entry and the ONLY `tasks:changed` registration: the session
+// inspector's TASK section reads this feed, and the lazily loaded `TasksStore`
+// subscribes to it once the board opens (TASK_2026_871 — registering the store
+// here put it and its folder state in the initial bundle).
+import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
+// Component-free entry: the Machines view itself loads through `loadComponent`.
+import { MachinesFeed } from '@ptah-extension/machines-ui/services';
 import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
-import { provideMarkdownRendering } from '@ptah-extension/markdown';
+import {
+  MARKDOWN_FILE_LINK_HANDLER,
+  provideMarkdownFileLinks,
+  provideMarkdownRendering,
+} from '@ptah-extension/markdown';
+import { useZoneChangeDetectionFallback } from './zone-change-detection';
 class WebviewErrorHandler implements ErrorHandler {
   public handleError(error: unknown): void {
     const isError = (e: unknown): e is { name: string; message?: string } => {
       return typeof e === 'object' && e !== null && 'name' in e;
     };
+    // Kept as a tripwire, not as a workaround. Nothing in this application
+    // reaches the History API any more: `MemoryPlatformLocation` is bound at
+    // the `PlatformLocation` seam below, and `Location` forwards every state
+    // change to it. A `SecurityError` naming pushState/replaceState therefore
+    // means a third-party dependency called `history` directly — worth a
+    // warning and worth not crashing the webview over, but it is no longer an
+    // expected condition.
     if (
       isError(error) &&
       error.name === 'SecurityError' &&
@@ -86,9 +156,16 @@ class WebviewErrorHandler implements ErrorHandler {
         error.message?.includes('replaceState'))
     ) {
       console.warn(
-        'WebView: History API error detected - this should not occur with pure signal navigation',
+        'WebView: History API error detected — the app routes through MemoryPlatformLocation, so this came from outside it',
         error.message,
       );
+      return;
+    }
+    // Browsers report "ResizeObserver loop completed with undelivered
+    // notifications" as a window error when an observer's callback changes
+    // layout again in the same frame. The skipped notifications are delivered
+    // next frame, so nothing is lost and there is nothing to act on.
+    if (isError(error) && error.message?.includes('ResizeObserver loop')) {
       return;
     }
     if (isError(error) && error.message?.includes('Content Security Policy')) {
@@ -102,13 +179,90 @@ class WebviewErrorHandler implements ErrorHandler {
   }
 }
 
+const changeDetectionProvider = useZoneChangeDetectionFallback()
+  ? provideZoneChangeDetection({ eventCoalescing: true, runCoalescing: true })
+  : provideZonelessChangeDetection();
+
 export const appConfig: ApplicationConfig = {
   providers: [
+    { provide: PTAH_CLOCK, useExisting: ClockService },
+    // Root streaming ingestion serves both persistent layouts. The outlet and
+    // the two element boundaries provide their narrower surface signals.
+    { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
     provideBrowserGlobalErrorListeners(),
-    provideZoneChangeDetection({ eventCoalescing: true }),
+    // TODO(streaming-p6): remove zone fallback flag after one stable release
+    changeDetectionProvider,
     { provide: ErrorHandler, useClass: WebviewErrorHandler },
+    // THE ROUTER'S HOST SEAM — this provider is what makes routing possible in
+    // both hosts, and it is load-bearing.
+    //
+    // `BrowserPlatformLocation.pushState` forwards straight to
+    // `history.pushState` with no guard, and `withHashLocation()` is not an
+    // escape from it (`HashLocationStrategy.pushState` calls
+    // `platformLocation.pushState` too and never assigns `location.hash`). The
+    // Electron renderer loads through `mainWindow.loadFile(...)` and the HTML
+    // specification rejects a changed `file:` pathname, so a real
+    // `PlatformLocation` can raise a `SecurityError` there.
+    // `MemoryPlatformLocation` holds the logical URL, the state and the pop
+    // subscriptions itself and touches `window.history` nowhere.
+    //
+    // Binding it HERE, at the application injector, shadows the platform-level
+    // `PlatformLocation` provider for `Location`, `PathLocationStrategy` and
+    // the Router alike. Do not move it into a route's `providers`, which those
+    // root services would never see.
+    { provide: PlatformLocation, useClass: MemoryPlatformLocation },
+    // `withDisabledInitialNavigation()` is equally load-bearing: without it the
+    // Router resolves the empty URL before `App.handleInitialView` has read
+    // `window.ptahConfig.initialView`, and a panel opened on `setup-wizard`
+    // paints chat first. `App.handleInitialView` performs the one initial
+    // navigation.
+    provideRouter(
+      appRoutes,
+      withComponentInputBinding(),
+      withDisabledInitialNavigation(),
+      // Keep the surface transition feature beside the two routing boot features.
+      withSurfaceViewTransitions(),
+    ),
     provideVSCodeService(),
     provideMessageRouter(),
+    {
+      provide: ATTENTION_ACTION_DISPATCHER,
+      useExisting: ChatAttentionActionDispatcherService,
+    },
+    { provide: ATTENTION_LANE_OPENER, useExisting: CanvasAttentionLaneOpener },
+    {
+      provide: NOTICE_ACTION_HANDLER,
+      useExisting: VoiceProviderErrorService,
+      multi: true,
+    },
+    {
+      provide: NOTIFICATION_FOCUS_ROUTER,
+      useExisting: NotificationFocusCoordinator,
+    },
+    provideAppInitializer(() => {
+      inject(ChatAttentionSourceService);
+    }),
+    RendererFrameMonitorService,
+    provideAppInitializer(() => { inject(RendererFrameMonitorService); }),
+    { provide: SETUP_RUN_ENTRY, useExisting: SetupRunEntryService },
+    {
+      provide: SurfaceRouterService.generationRouteTabValidatorToken,
+      useFactory: () => {
+        const injector = inject(Injector);
+        return (id: string, workflow: SetupGenerationWorkflow) =>
+          injector.get(SetupRunStore).canRestoreGenerationRoute(id, workflow);
+      },
+    },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: SetupGenerationOpenHandler,
+      multi: true,
+    },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: GenerationRunEventAdapter,
+      multi: true,
+    },
     { provide: MESSAGE_HANDLERS, useExisting: VSCodeService, multi: true },
     { provide: MESSAGE_HANDLERS, useExisting: ClaudeRpcService, multi: true },
     {
@@ -120,7 +274,54 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: ChatMessageHandler, multi: true },
     {
       provide: MESSAGE_HANDLERS,
+      useExisting: ArtifactMessageHandler,
+      multi: true,
+    },
+    // Detached Display window (TASK_2026_853_3401): `displayWindow:closed`
+    // and child actions. It asks `displayWindow:status` on Electron at boot.
+    { provide: MESSAGE_HANDLERS, useExisting: DisplayWindowSync, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: GitWindowSync, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: ChatAttentionHostMessageHandler,
+      multi: true,
+    },
+    // Late adoption of agent-started child tabs (TASK_2026_584). The
+    // `agentSession:opened` push above only reaches a webview that is running
+    // when the child starts; this asks `chat:agent-sessions` at bootstrap and
+    // on every workspace switch for the children this panel missed. `start()`
+    // installs one root effect and returns; the RPC itself is detached.
+    provideAppInitializer(() => inject(AgentSessionAdoptionService).start()),
+    // `/chat/:tabId` follows the active tab, and a settled `/chat/<id>` selects
+    // it (TASK_2026_524 Batch 4c). One `NavigationEnd` subscription and one
+    // root effect; `TabManagerService` stays the owner of the active tab.
+    provideAppInitializer(() => inject(ChatTabRouteSync).start()),
+    // First-run onboarding (TASK_2026_ONBOARDING): one `Router.events`
+    // subscription that commits `shownAt` only when the chat guard's redirect
+    // actually lands on `/onboarding`. A superseded boot leaves it unset.
+    provideOnboardingFirstRun(),
+    // The ONE `surface:updated` intake for every host (TASK_2026_494, plan
+    // D3). Eager on purpose: a lazy consumer claims its routing id before
+    // `chat:start`, so nothing can arrive unclaimed, and the zod-free inbox
+    // keeps the contract validators out of the initial bundle.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: SurfaceUpdateInbox,
+      multi: true,
+    },
+    {
+      provide: MESSAGE_HANDLERS,
       useExisting: AgentMonitorMessageHandler,
+      multi: true,
+    },
+    // Turn change sets (TASK_2026_576; chip: TASK_2026_623): live `git:turnChangeSet` pushes,
+    // plus `session:turnEnded` and `git:status-update` as reconcile triggers.
+    // Eager because a push for the open session must merge before any chip
+    // chunk loads; the store imports nothing from git-ui.
+    { provide: MESSAGE_HANDLERS, useExisting: ChangeSetStore, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: SessionGitStatsStore,
       multi: true,
     },
     { provide: SESSION_DATA_PROVIDER, useExisting: ChatStore },
@@ -128,61 +329,62 @@ export const appConfig: ApplicationConfig = {
       provide: WORKSPACE_COORDINATOR,
       useExisting: WorkspaceCoordinatorService,
     },
-    // EAGER on purpose (TASK_2026_187 Batch 4, R15). `ptah.setupAgents` is a VS
-    // Code activation event that opens a new panel hardcoded to
-    // `initialView: 'setup-wizard'`, so this component IS the launch surface for
-    // that panel. Do not convert this to a loader — see the import note above.
-    { provide: WIZARD_VIEW_COMPONENT, useValue: WizardViewComponent },
+    // The git dock's session scope (TASK_2026_855): git-ui reads the chat
+    // sessions through this core token and never imports chat.
+    {
+      provide: GIT_SESSION_SCOPE_SOURCE,
+      useExisting: ChatGitSessionScopeSource,
+    },
+    // One router behind both ports. `useExisting` (NOT `useClass`) is
+    // load-bearing: two instances would mean a tool-call chip and an agent
+    // markdown link could resolve context differently, and the second would
+    // hold its own git-ui module cache.
+    { provide: FILE_LINK_OPENER, useExisting: FileLinkRouterService },
+    { provide: MARKDOWN_FILE_LINK_HANDLER, useExisting: FileLinkRouterService },
+    // Review feedback (TASK_2026_576): git-ui sends drafted comments to a chat
+    // session through this core port without importing chat.
+    { provide: AGENT_FEEDBACK_SENDER, useExisting: ChatAgentFeedbackSender },
     // EAGER on purpose (TASK_2026_187). Deferring the canvas cost 50-70 ms of
-    // Electron startup TTI, because ElectronShellComponent forces grid mode in
-    // its constructor — the canvas IS the launch surface there, so there is no
-    // path on which deferring it helps. Do not convert this to a loader.
+    // Electron startup TTI — the canvas IS the launch surface, so there is no
+    // path on which deferring it helps. Do not convert this to a loader, and
+    // do not turn it into a route: the canvas lives in the shell row that
+    // `AppShellComponent` retains with `*ptahRetainWhile` — detached on a
+    // standalone surface, never destroyed — so its single `CanvasStore`
+    // survives navigation. No `RouteReuseStrategy` exists; routed surfaces are
+    // not retained.
     { provide: ORCHESTRA_CANVAS_COMPONENT, useValue: OrchestraCanvasComponent },
-    // Deferred surfaces (TASK_2026_187). `useValue` with an arrow function —
-    // NEVER `useFactory`, which would invoke the arrow at injection time and
-    // start every import eagerly at bootstrap. LazyViewService.resolveWhen is
-    // what decides when each arrow actually runs.
-    // Both of these resolve out of @ptah-extension/harness-builder, so ONE lazy
-    // chunk serves both views. That is expected — do not restructure to force two.
     {
-      provide: HARNESS_BUILDER_COMPONENT,
-      useValue: () =>
-        import('@ptah-extension/harness-builder').then(
-          (m) => m.HarnessBuilderViewComponent,
-        ),
+      provide: MESSAGE_HANDLERS,
+      useExisting: TaskSessionLinksService,
+      multi: true,
     },
-    {
-      provide: SETUP_HUB_COMPONENT,
-      useValue: () =>
-        import('@ptah-extension/harness-builder').then(
-          (m) => m.SetupHubComponent,
-        ),
-    },
-    {
-      provide: MARKETPLACE_COMPONENT,
-      useValue: () =>
-        import('@ptah-extension/marketplace').then(
-          (m) => m.MarketplaceHubComponent,
-        ),
-    },
-    {
-      provide: TRIBUNAL_COMPONENT,
-      useValue: () =>
-        import('@ptah-extension/tribunal-panel').then(
-          (m) => m.TribunalPageComponent,
-        ),
-    },
-    {
-      provide: TASKS_VIEW_COMPONENT,
-      useValue: () =>
-        import('@ptah-extension/tasks-ui').then((m) => m.TasksViewComponent),
-    },
-    { provide: MESSAGE_HANDLERS, useExisting: TasksStore, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: TasksChangedFeed, multi: true },
+    // `machines:event` / `machines:state` pushes. Registered on every host like
+    // the tasks feed; only Electron main ever sends them (TASK_2026_858).
+    { provide: MESSAGE_HANDLERS, useExisting: MachinesFeed, multi: true },
     ...provideModelRefreshControl(),
     ...provideWizardInternalState(),
-    ...provideEditorInternalState(),
-    { provide: MESSAGE_HANDLERS, useExisting: EditorService, multi: true },
+    ...provideOnboardingFocusRouter(),
+    ...provideAppsFocusRouter(),
+    provideGitStatusAttention(),
     { provide: MESSAGE_HANDLERS, useExisting: GitStatusService, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: GitBranchesService, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: WorktreeService, multi: true },
+    // The review canvas's diff cache: revalidates on status and file-content pushes.
+    { provide: MESSAGE_HANDLERS, useExisting: ReviewDiffService, multi: true },
+    // Review shell pushes (TASK_2026_576): `file:content-changed` for the spot
+    // editor and `git:operationOutput` for the commit composer's hook log.
+    // Components cannot be handlers, so these root services relay to them.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: FileContentChangesService,
+      multi: true,
+    },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: GitOperationOutputService,
+      multi: true,
+    },
     {
       provide: MESSAGE_HANDLERS,
       useExisting: ElectronLayoutService,
@@ -196,11 +398,6 @@ export const appConfig: ApplicationConfig = {
     {
       provide: MESSAGE_HANDLERS,
       useExisting: GatewayStateService,
-      multi: true,
-    },
-    {
-      provide: MESSAGE_HANDLERS,
-      useExisting: SkillSynthesisLiveService,
       multi: true,
     },
     {
@@ -228,11 +425,7 @@ export const appConfig: ApplicationConfig = {
       useExisting: VecEmbedderRecoveryService,
       multi: true,
     },
-    {
-      provide: MESSAGE_HANDLERS,
-      useExisting: HarnessWorkflowMessageHandler,
-      multi: true,
-    },
+    ...provideHarnessChatProposalStore(),
     {
       provide: MESSAGE_HANDLERS,
       useExisting: SetupWizardStateService,
@@ -247,9 +440,40 @@ export const appConfig: ApplicationConfig = {
       useExisting: HarnessHealthStore,
       multi: true,
     },
-    provideMonacoEditor({
-      baseUrl: './assets/monaco/vs',
-    }),
+    // Same reason: `library:changed` follows a setup-wizard run or a plugin
+    // install, often before the Marketplace is opened. Registered for both
+    // hosts; the feed ignores the push outside Electron (D3).
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: LibraryChangeFeed,
+      multi: true,
+    },
+    // Boot readiness (TASK_2026_380). Registered for BOTH hosts on purpose:
+    // the service defaults to `ready`, so the VS Code webview — which never
+    // receives `boot:readinessChanged` — is unaffected by construction.
+    { provide: MESSAGE_HANDLERS, useExisting: BootStatusService, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: BackOfficeActivityService,
+      multi: true,
+    },
+    // Plan limits (TASK_2026_596): `planLimits:changed` carries a full
+    // snapshot. Registered eagerly so evidence pushed before the stats strip or
+    // the dashboard card first renders is not lost.
+    { provide: MESSAGE_HANDLERS, useExisting: PlanLimitsStore, multi: true },
+    // Provider accounts (TASK_2026_712): `provider:accountsChanged` carries a full
+    // revisioned snapshot. Registered for both hosts; the service is inert (no RPC,
+    // pushes ignored) unless the host is Electron, the only `providerAccounts` host.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: ProviderAccountsStateService,
+      multi: true,
+    },
+    { provide: MESSAGE_HANDLERS, useExisting: CodexSignInService, multi: true },
     provideMarkdownRendering({ extensions: 'full' }),
+    // Installs the document-level file-link listener. It acts only inside a
+    // container carrying `data-ptah-file-links`, so non-agent markdown (task
+    // detail, settings, release notes) keeps plain browser link behaviour.
+    provideMarkdownFileLinks(),
   ],
 };

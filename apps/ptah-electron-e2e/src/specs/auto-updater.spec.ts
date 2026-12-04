@@ -2,7 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { test, expect } from '../support/fixtures';
-import { launchPtah, resolveElectronEntry } from '../support/electron-launcher';
+import {
+  launchPtah,
+  resolveElectronEntry,
+  waitForPtahRenderer,
+} from '../support/electron-launcher';
 
 /**
  * Update-detection e2e specs.
@@ -96,6 +100,9 @@ test.describe('Update detection', () => {
     // opts back in explicitly.
     const app = await launchPtah({
       env: { NODE_ENV: 'production', PTAH_E2E_ALLOW_UPDATE_CHECK: '1' },
+      // Attach the log collector before the updater runs; readiness is awaited
+      // explicitly below after the collector is installed.
+      waitForRenderer: false,
     });
     const logs: string[] = [];
     app
@@ -122,7 +129,7 @@ test.describe('Update detection', () => {
         })
         .catch(() => undefined);
 
-      const win = await app.firstWindow();
+      const win = await waitForPtahRenderer(app, 60_000);
       await win.waitForLoadState('domcontentloaded');
       // Give the updater a reasonable window to either complete or fail.
       await win.waitForTimeout(2_500);
@@ -212,8 +219,15 @@ test.describe('Update detection', () => {
     await mainWindow.waitForLoadState('domcontentloaded');
     const marker = { e2eMarker: 'auto-updater-spec', ts: Date.now() };
     await rpcBridge.setState(marker);
-    await mainWindow.waitForTimeout(150);
-    const after = await rpcBridge.getState();
-    expect(JSON.stringify(after ?? {})).toContain('auto-updater-spec');
+    // 'set-state' is fire-and-forget: the IpcBridge handler awaits an async
+    // workspace-storage commit (worker round-trip), while 'get-state' answers
+    // synchronously from the in-memory cache. Under CI boot load that commit
+    // can outrun any fixed sleep, so poll the read until the marker lands
+    // instead of guessing a 150ms budget.
+    await expect
+      .poll(async () => JSON.stringify((await rpcBridge.getState()) ?? {}), {
+        timeout: 10_000,
+      })
+      .toContain('auto-updater-spec');
   });
 });

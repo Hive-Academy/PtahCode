@@ -6,7 +6,9 @@ import {
   TabId,
   type AskUserQuestionRequest,
   type QuestionItem,
+  attentionRequestKey,
 } from '@ptah-extension/shared';
+import type { HostAttentionCoordinator } from './host-attention-coordinator';
 import type { PermissionResult } from '../types/sdk-types/claude-sdk.types';
 import { generateRequestId } from './permission-description';
 import { PendingResponseRegistry } from './pending-response-registry';
@@ -34,6 +36,7 @@ export class AskUserQuestionService {
       AskUserQuestionResponse,
       AskUserQuestionRequest
     >,
+    private readonly hostAttention?: Pick<HostAttentionCoordinator, 'resolve'>,
   ) {}
 
   async handleAskUserQuestion(
@@ -42,6 +45,16 @@ export class AskUserQuestionService {
     sessionId?: SessionId,
     signal?: AbortSignal,
     tabId?: TabId,
+    /**
+     * Agent id of the CLI lane that asked. Set on the request only when
+     * present, so a main chat question keeps its existing shape.
+     */
+    agentId?: string,
+    /**
+     * Display label of the child session that asked, when the question is
+     * routed to its parent's tab. Set on the request only when present.
+     */
+    childLabel?: string,
   ): Promise<PermissionResult> {
     if (!isAskUserQuestionToolInput(input)) {
       this.logger.warn('[SdkPermissionHandler] Invalid AskUserQuestion input', {
@@ -67,6 +80,8 @@ export class AskUserQuestionService {
       timeoutAt: 0,
       sessionId,
       tabId: resolvedTabId,
+      ...(agentId ? { agentId } : {}),
+      ...(childLabel ? { childLabel } : {}),
     };
 
     if (!request.tabId) {
@@ -80,6 +95,7 @@ export class AskUserQuestionService {
       requestId,
       questionCount: input.questions.length,
       toolUseId,
+      agentId,
     });
 
     this.webviewManager
@@ -166,16 +182,19 @@ export class AskUserQuestionService {
     const requestId = request.id;
     const questions = request.questions;
     const resolvedTabId = request.tabId;
+    const resolveHostAttention = () =>
+      this.hostAttention?.resolve(attentionRequestKey('question', requestId), request.timestamp);
 
     return new Promise<AskUserQuestionResponse | null>((resolve) => {
       if (signal?.aborted) {
+        resolveHostAttention();
         this.registry.clear(requestId);
         resolve(null);
         return;
       }
 
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
-      if (ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0 && questions.length > 0) {
+      if (ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0) {
         idleTimer = setTimeout(() => {
           const pending = this.registry.getPending(requestId);
           if (!pending) return;
@@ -189,6 +208,7 @@ export class AskUserQuestionService {
             },
           );
           this.registry.clear(requestId);
+          resolveHostAttention();
           signal?.removeEventListener('abort', onAbort);
           this.webviewManager
             .sendMessage(
@@ -207,6 +227,7 @@ export class AskUserQuestionService {
       }
 
       const onAbort = () => {
+        resolveHostAttention();
         this.registry.clear(requestId);
         resolve(null);
       };
@@ -215,6 +236,7 @@ export class AskUserQuestionService {
       this.registry.register(requestId, {
         resolve: (response) => {
           signal?.removeEventListener('abort', onAbort);
+          resolveHostAttention();
           resolve(response);
         },
         sessionId,

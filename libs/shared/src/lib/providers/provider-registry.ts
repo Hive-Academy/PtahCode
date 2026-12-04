@@ -9,19 +9,19 @@
  *
  * Known providers:
  * - OpenRouter: Multi-model access (200+ models) — Bearer auth
- * - Moonshot (Kimi): Anthropic-compatible endpoint — Bearer auth
  * - Z.AI (GLM): Anthropic-compatible endpoint — Bearer auth
  *
  * @see https://openrouter.ai/docs/guides/claude-code-integration
- * @see https://platform.moonshot.ai/docs/guide/agent-support.en-US
  * @see https://docs.z.ai/devpack/tool/claude
  */
 
 import { z } from 'zod';
 
-import { updatePricingMap, type ModelPricing } from '../utils/pricing.utils';
+import type { ModelCapability } from '../types/auth-env.types';
+import type { ProviderSessionProfileId } from '../types/provider-session-profile.types';
+import type { SessionRuntimeKind } from '../types/session-runtime.types';
+
 import { isValidProviderBaseUrl } from './provider-base-url';
-import { COPILOT_PROVIDER_ENTRY } from './entries/copilot-provider-entry';
 import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
 import {
   OLLAMA_PROVIDER_ENTRY,
@@ -29,37 +29,23 @@ import {
   LM_STUDIO_PROVIDER_ENTRY,
 } from './entries/local-provider-entry';
 import { CLAUDE_CLI_PROVIDER_ENTRY } from './entries/claude-cli-provider-entry';
+import { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 import { SAKANA_PROVIDER_ENTRY } from './entries/sakana-provider-entry';
 import { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
-
-/**
- * Static model definition for providers without a dynamic models API
- */
-export interface ProviderStaticModel {
-  /** Model ID as used in API calls */
-  id: string;
-  /** Human-readable display name */
-  name: string;
-  /** Short description */
-  description: string;
-  /** Maximum context length in tokens */
-  contextLength: number;
-  /** Whether this model supports tool use */
-  supportsToolUse: boolean;
-  /** Cost per input token in USD (optional - for pricing override) */
-  inputCostPerToken?: number;
-  /** Cost per output token in USD (optional - for pricing override) */
-  outputCostPerToken?: number;
-  /** Cost per cache read token in USD (optional) */
-  cacheReadCostPerToken?: number;
-  /** Cost per cache creation token in USD (optional) */
-  cacheCreationCostPerToken?: number;
-}
+import {
+  OPENCODE_ZEN_PROVIDER_ENTRY,
+  OPENCODE_GO_PROVIDER_ENTRY,
+} from './entries/opencode-provider-entry';
+import {
+  ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  COPILOT_CLI_PROVIDER_ENTRY,
+  KIMI_CLI_PROVIDER_ENTRY,
+} from './entries/provider-session-provider-entries';
 
 /**
  * Which environment variable carries the provider's API key.
- * - 'ANTHROPIC_AUTH_TOKEN' → sends Authorization: Bearer header (OpenRouter, Moonshot, Z.AI)
- * - 'ANTHROPIC_API_KEY'    → sends x-api-key header (future providers)
+ * - 'ANTHROPIC_AUTH_TOKEN' → sends Authorization: Bearer header (OpenRouter, Z.AI)
+ * - 'ANTHROPIC_API_KEY'    → sends x-api-key header
  */
 export type ProviderAuthEnvVar = 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY';
 
@@ -87,8 +73,29 @@ export interface AnthropicProvider {
   maskedKeyDisplay: string;
   /** URL for /v1/models endpoint (if provider supports dynamic listing) */
   modelsEndpoint?: string;
-  /** Hardcoded models for providers without a dynamic API */
-  staticModels?: ProviderStaticModel[];
+  /**
+   * How the `modelsEndpoint` request carries the key.
+   *
+   * - absent or `'bearer'`: `Authorization: Bearer <key>`.
+   * - `'anthropic'`: `x-api-key: <key>` plus `anthropic-version`.
+   *
+   * Built-in entries only; `customEntryToAnthropicProvider` never sets it.
+   */
+  modelsAuthScheme?: 'bearer' | 'anthropic';
+  /**
+   * Capabilities every live model of this provider declares to the SDK
+   * (`ANTHROPIC_DEFAULT_<TIER>_MODEL_SUPPORTED_CAPABILITIES`), for vendors
+   * whose model rows do not report them. An SDK allowlist only: never a model
+   * list and never a tool-use flag. Built-in entries only.
+   */
+  liveModelCapabilities?: readonly ModelCapability[];
+  /**
+   * True only when every model this provider serves accepts image input
+   * (Anthropic's own API). A Ptah CLI lane offers image attachments only
+   * then; any other provider reports images unsupported, because no live
+   * catalog tells which of its models can read them.
+   */
+  imageInputOnEveryModel?: boolean;
   /**
    * Authentication type
    * - 'apiKey': Traditional API key input (default if not set)
@@ -145,6 +152,19 @@ export interface AnthropicProvider {
    */
   supportsOptionalApiKey?: boolean;
   /**
+   * An OAuth provider that also accepts a stored API key when its sign-in is
+   * unavailable.
+   *
+   * Distinct from `supportsOptionalApiKey` (a key-optional local provider whose
+   * key only unlocks metadata) and from `authType: 'apiKey'` (a key is the only
+   * credential). When true, the provider keeps `authType: 'oauth'` and
+   * `requiresProxy: true`, so it routes through its OAuth proxy; the proxy uses
+   * the sign-in first and the stored key as a fallback. Direct key paths
+   * (draft verification, connection check, Ptah CLI agents) still send the key
+   * through `authEnvVar` against `baseUrl`.
+   */
+  apiKeyFallback?: boolean;
+  /**
    * Native Claude auth — inherit the host's local Claude CLI login /
    * subscription instead of any base-url override or auth token.
    *
@@ -166,6 +186,14 @@ export interface AnthropicProvider {
    * built-in base URLs ship in Ptah's own source, a custom one does not.
    */
   isCustom?: boolean;
+  /**
+   * The provider-session profile that runs this provider as a native chat
+   * runtime (`@ptah-extension/provider-session-contracts`). Such a provider
+   * never serves the Claude SDK: global auth, one-shot queries, proxies and
+   * the messaging gateway refuse it. Built-in entries only; a custom entry
+   * cannot set it.
+   */
+  providerSession?: ProviderSessionProfileId;
 }
 
 /**
@@ -191,103 +219,6 @@ export const ANTHROPIC_PROVIDERS = [
     modelsEndpoint: 'https://openrouter.ai/api/v1/models',
   },
   {
-    id: 'moonshot',
-    name: 'Moonshot (Kimi)',
-    baseUrl: 'https://api.moonshot.ai/anthropic/',
-    authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
-    keyPrefix: '',
-    helpUrl: 'https://platform.moonshot.ai/console/api-keys',
-    description: 'Kimi models via Anthropic-compatible API',
-    keyPlaceholder: 'Enter Moonshot API key...',
-    maskedKeyDisplay: '••••••••••••',
-    modelsEndpoint: 'https://api.moonshot.ai/v1/models',
-    defaultTiers: {
-      sonnet: 'kimi-k2.6',
-      opus: 'kimi-k2.7-code',
-      haiku: 'kimi-k2.5',
-    },
-    staticModels: [
-      {
-        id: 'kimi-k2',
-        name: 'Kimi K2',
-        description: 'Flagship model (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.23e-6, // $0.23 per 1M tokens
-        outputCostPerToken: 3e-6, // $3.00 per 1M tokens
-        cacheReadCostPerToken: 0.023e-6, // 10% of input
-        cacheCreationCostPerToken: 0.2875e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2-0905-preview',
-        name: 'Kimi K2 (0905)',
-        description: 'Preview release (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.23e-6, // $0.23 per 1M tokens
-        outputCostPerToken: 3e-6, // $3.00 per 1M tokens
-        cacheReadCostPerToken: 0.023e-6, // 10% of input
-        cacheCreationCostPerToken: 0.2875e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2-thinking',
-        name: 'Kimi K2 Thinking',
-        description: 'Extended thinking model (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.4e-6, // $0.40 per 1M tokens
-        outputCostPerToken: 1.75e-6, // $1.75 per 1M tokens
-        cacheReadCostPerToken: 0.04e-6, // 10% of input
-        cacheCreationCostPerToken: 0.5e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2.5',
-        name: 'Kimi K2.5',
-        description: 'Latest generation model (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.23e-6, // $0.23 per 1M tokens
-        outputCostPerToken: 3e-6, // $3.00 per 1M tokens
-        cacheReadCostPerToken: 0.023e-6, // 10% of input
-        cacheCreationCostPerToken: 0.2875e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2.6',
-        name: 'Kimi K2.6',
-        description: 'Next-generation flagship model (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.95e-6, // $0.95 per 1M tokens (cache miss)
-        outputCostPerToken: 4e-6, // $4.00 per 1M tokens
-        cacheReadCostPerToken: 0.16e-6, // $0.16 per 1M tokens (cache hit)
-        cacheCreationCostPerToken: 1.1875e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2.7-code',
-        name: 'Kimi K2.7 Code',
-        description:
-          'Agentic coding model, 1T MoE / 32B active, forced thinking (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.95e-6, // $0.95 per 1M tokens
-        outputCostPerToken: 4e-6, // $4.00 per 1M tokens
-        cacheReadCostPerToken: 0.16e-6, // $0.16 per 1M tokens (cache hit)
-        cacheCreationCostPerToken: 1.1875e-6, // 125% of input
-      },
-      {
-        id: 'kimi-k2.7-code-highspeed',
-        name: 'Kimi K2.7 Code (Highspeed)',
-        description: 'Low-latency variant of K2.7 Code (256K context)',
-        contextLength: 256000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.95e-6, // $0.95 per 1M tokens (highspeed pricing TBD, mirrors K2.7 Code)
-        outputCostPerToken: 4e-6, // $4.00 per 1M tokens
-        cacheReadCostPerToken: 0.16e-6, // $0.16 per 1M tokens (cache hit)
-        cacheCreationCostPerToken: 1.1875e-6, // 125% of input
-      },
-    ],
-  },
-  {
     id: 'z-ai',
     name: 'Z.AI (GLM)',
     baseUrl: 'https://api.z.ai/api/anthropic',
@@ -295,173 +226,17 @@ export const ANTHROPIC_PROVIDERS = [
     keyPrefix: '',
     helpUrl: 'https://open.z.ai/open/api/openkey',
     description: 'GLM models via Anthropic-compatible API',
+    // Z.AI's model list is the OpenAI-compatible one; the IDs are the same on
+    // the Anthropic-compatible endpoint Ptah calls. Needs the API key.
+    modelsEndpoint: 'https://api.z.ai/api/paas/v4/models',
     keyPlaceholder: 'Enter Z.AI API key...',
     maskedKeyDisplay: '••••••••••••',
     defaultTiers: {
-      sonnet: 'glm-5.1',
-      opus: 'glm-5.2',
-      haiku: 'glm-4.7-flashx',
+      sonnet: 'glm-5.2',
+      opus: 'glm-5.3',
+      haiku: 'glm-5.3-flash',
     },
-    staticModels: [
-      {
-        id: 'glm-5.2',
-        name: 'GLM-5.2',
-        description:
-          'Flagship coding model, 744B params, strongest open-source coding (1M context)',
-        contextLength: 1000000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.4e-6, // $1.40 per 1M tokens
-        outputCostPerToken: 4.4e-6, // $4.40 per 1M tokens
-        cacheReadCostPerToken: 0.26e-6, // $0.26 per 1M tokens (cache hit)
-        cacheCreationCostPerToken: 1.75e-6, // 125% of input
-      },
-      {
-        id: 'glm-5.1',
-        name: 'GLM-5.1',
-        description:
-          'Latest flagship model, 94% of Opus 4.6 coding (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.0e-6, // $1.00 per 1M tokens (estimated, standalone API pricing TBD)
-        outputCostPerToken: 3.2e-6, // $3.20 per 1M tokens (estimated, standalone API pricing TBD)
-        cacheReadCostPerToken: 0.1e-6, // 10% of input
-        cacheCreationCostPerToken: 1.25e-6, // 125% of input
-      },
-      {
-        id: 'glm-5',
-        name: 'GLM-5',
-        description: 'Opus-class high-intelligence model (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.0e-6, // $1.00 per 1M tokens
-        outputCostPerToken: 3.2e-6, // $3.20 per 1M tokens
-        cacheReadCostPerToken: 0.1e-6, // 10% of input
-        cacheCreationCostPerToken: 1.25e-6, // 125% of input
-      },
-      {
-        id: 'glm-5-turbo',
-        name: 'GLM-5 Turbo',
-        description: 'Optimized performance variant (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.2e-6, // $1.20 per 1M tokens
-        outputCostPerToken: 4.0e-6, // $4.00 per 1M tokens
-        cacheReadCostPerToken: 0.12e-6, // 10% of input
-        cacheCreationCostPerToken: 1.5e-6, // 125% of input
-      },
-      {
-        id: 'glm-5-code',
-        name: 'GLM-5 Code',
-        description: 'Optimized for coding tasks (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.2e-6, // $1.20 per 1M tokens
-        outputCostPerToken: 5.0e-6, // $5.00 per 1M tokens
-        cacheReadCostPerToken: 0.12e-6, // 10% of input
-        cacheCreationCostPerToken: 1.5e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.7',
-        name: 'GLM-4.7',
-        description: 'Sonnet-class flagship model (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.6e-6, // $0.60 per 1M tokens
-        outputCostPerToken: 2.2e-6, // $2.20 per 1M tokens
-        cacheReadCostPerToken: 0.06e-6, // 10% of input
-        cacheCreationCostPerToken: 0.75e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.7-flashx',
-        name: 'GLM-4.7 FlashX',
-        description: 'Fast performance (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.07e-6, // $0.07 per 1M tokens
-        outputCostPerToken: 0.4e-6, // $0.40 per 1M tokens
-        cacheReadCostPerToken: 0.007e-6, // 10% of input
-        cacheCreationCostPerToken: 0.0875e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.7-flash',
-        name: 'GLM-4.7 Flash',
-        description: 'Free lightweight model (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 0, // Free
-        outputCostPerToken: 0, // Free
-        cacheReadCostPerToken: 0, // Free
-        cacheCreationCostPerToken: 0, // Free
-      },
-      {
-        id: 'glm-4.6',
-        name: 'GLM-4.6',
-        description: 'Unified reasoning (200K context)',
-        contextLength: 200000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.6e-6, // $0.60 per 1M tokens
-        outputCostPerToken: 2.2e-6, // $2.20 per 1M tokens
-        cacheReadCostPerToken: 0.06e-6, // 10% of input
-        cacheCreationCostPerToken: 0.75e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.5-x',
-        name: 'GLM-4.5-X',
-        description: 'Premium extended thinking (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 2.2e-6, // $2.20 per 1M tokens
-        outputCostPerToken: 8.9e-6, // $8.90 per 1M tokens
-        cacheReadCostPerToken: 0.22e-6, // 10% of input
-        cacheCreationCostPerToken: 2.75e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.5',
-        name: 'GLM-4.5',
-        description: 'Hybrid thinking (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.6e-6, // $0.60 per 1M tokens
-        outputCostPerToken: 2.2e-6, // $2.20 per 1M tokens
-        cacheReadCostPerToken: 0.06e-6, // 10% of input
-        cacheCreationCostPerToken: 0.75e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.5-airx',
-        name: 'GLM-4.5 AirX',
-        description: 'Accelerated MoE variant (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 1.1e-6, // $1.10 per 1M tokens
-        outputCostPerToken: 4.5e-6, // $4.50 per 1M tokens
-        cacheReadCostPerToken: 0.11e-6, // 10% of input
-        cacheCreationCostPerToken: 1.375e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.5-air',
-        name: 'GLM-4.5 Air',
-        description: 'Lightweight MoE (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 0.2e-6, // $0.20 per 1M tokens
-        outputCostPerToken: 1.1e-6, // $1.10 per 1M tokens
-        cacheReadCostPerToken: 0.02e-6, // 10% of input
-        cacheCreationCostPerToken: 0.25e-6, // 125% of input
-      },
-      {
-        id: 'glm-4.5-flash',
-        name: 'GLM-4.5 Flash',
-        description: 'Free lightweight model (128K context)',
-        contextLength: 128000,
-        supportsToolUse: true,
-        inputCostPerToken: 0, // Free
-        outputCostPerToken: 0, // Free
-        cacheReadCostPerToken: 0, // Free
-        cacheCreationCostPerToken: 0, // Free
-      },
-    ],
   },
-  COPILOT_PROVIDER_ENTRY,
   CODEX_PROVIDER_ENTRY,
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
@@ -469,6 +244,11 @@ export const ANTHROPIC_PROVIDERS = [
   CLAUDE_CLI_PROVIDER_ENTRY,
   SAKANA_PROVIDER_ENTRY,
   REQUESTY_PROVIDER_ENTRY,
+  OPENCODE_ZEN_PROVIDER_ENTRY,
+  OPENCODE_GO_PROVIDER_ENTRY,
+  ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  COPILOT_CLI_PROVIDER_ENTRY,
+  KIMI_CLI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
 
 /**
@@ -477,16 +257,35 @@ export const ANTHROPIC_PROVIDERS = [
  */
 export type AnthropicProviderId =
   | 'openrouter'
-  | 'moonshot'
   | 'z-ai'
-  | 'github-copilot'
   | 'openai-codex'
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
   | 'claude-cli'
   | 'sakana'
-  | 'requesty';
+  | 'requesty'
+  | 'opencode-zen'
+  | 'opencode-go'
+  | 'antigravity-cli'
+  | 'copilot-cli'
+  | 'kimi-cli';
+
+/**
+ * Provider ids reserved for provider-session entries (one per profile). An id
+ * is live only once its registry entry exists; until then every lookup below
+ * answers "not a provider session".
+ */
+export const PROVIDER_SESSION_PROVIDER_IDS = [
+  'antigravity-cli',
+  'copilot-cli',
+  'grok-cli',
+  'kimi-cli',
+  'opencode-cli',
+] as const;
+
+export type ProviderSessionProviderId =
+  (typeof PROVIDER_SESSION_PROVIDER_IDS)[number];
 
 /** Default provider when none is configured */
 export const DEFAULT_PROVIDER_ID: AnthropicProviderId = 'openrouter';
@@ -529,7 +328,8 @@ export const CUSTOM_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
  * is not in `ANTHROPIC_PROVIDERS` but is just as reserved.
  */
 export function isBuiltInProviderId(id: string): boolean {
-  if (id === ANTHROPIC_DIRECT_PROVIDER_ID) return true;
+  if (id === ANTHROPIC_DIRECT_PROVIDER_ID || id === ANTHROPIC_API_LANE_ENTRY.id)
+    return true;
   return ANTHROPIC_PROVIDERS.some((provider) => provider.id === id);
 }
 
@@ -830,6 +630,83 @@ export function getAnthropicProvider(
 }
 
 /**
+ * The provider-session profile of a built-in entry, or `undefined`. Only an
+ * id reserved in {@link PROVIDER_SESSION_PROVIDER_IDS} counts, so the
+ * predicate below never narrows to an id outside that union.
+ */
+export function getProviderSessionProfile(
+  providerId: string,
+): ProviderSessionProfileId | undefined {
+  if (
+    !(PROVIDER_SESSION_PROVIDER_IDS as readonly string[]).includes(providerId)
+  )
+    return undefined;
+  const provider: AnthropicProvider | undefined = ANTHROPIC_PROVIDERS.find(
+    (p) => p.id === providerId,
+  );
+  return provider?.providerSession;
+}
+
+/**
+ * The provider id a plan-limit owner of `providerId` carries. A
+ * provider-session entry bills its CLI's own account, whose owners are keyed
+ * by the profile (`antigravity-cli` -> `antigravity`); every other provider
+ * keeps its id. Used to match the main agent's provider to its plan owner.
+ */
+export function planOwnerProviderId(providerId: string): string {
+  return getProviderSessionProfile(providerId) ?? providerId;
+}
+
+/** True when `providerId` names a registry entry with a provider session. */
+export function isProviderSessionProviderId(
+  providerId: string,
+): providerId is ProviderSessionProviderId {
+  return getProviderSessionProfile(providerId) !== undefined;
+}
+
+/**
+ * Exact text of the deliberate provider-session refusal for `providerId`: a
+ * provider session is a chat or agent runtime and never serves Ptah's
+ * internal (Claude SDK) model calls. Not a general auth failure. Pure, so
+ * every caller and detector shares one spelling without a backend import.
+ */
+export function providerSessionNativeRuntimeRequiredMessage(
+  providerId: string,
+): string {
+  const name = getAnthropicProvider(providerId)?.name ?? providerId;
+  return `${name} runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.`;
+}
+
+/** The runtime that serves a new main-chat session on `providerId`. */
+export function providerRuntimeFor(providerId: string): SessionRuntimeKind {
+  if (providerId === CODEX_PROVIDER_ENTRY.id) return 'codex-app-server';
+  return getProviderSessionProfile(providerId) === undefined
+    ? 'claude-sdk'
+    : 'provider-session';
+}
+
+/** Resolve a CLI lane without exposing lane-only entries to main-agent routes. */
+export function getPtahCliLaneProvider(
+  id: string,
+): AnthropicProvider | undefined {
+  return id === ANTHROPIC_API_LANE_ENTRY.id
+    ? ANTHROPIC_API_LANE_ENTRY
+    : getAnthropicProvider(id);
+}
+
+/**
+ * Capabilities a provider declares for every live model, or undefined when
+ * the provider declares none. Resolves CLI lane entries too.
+ *
+ * @param providerId - Provider ID
+ */
+export function getProviderLiveModelCapabilities(
+  providerId: string,
+): readonly ModelCapability[] | undefined {
+  return getPtahCliLaneProvider(providerId)?.liveModelCapabilities;
+}
+
+/**
  * Get provider base URL by ID, with fallback to default provider
  *
  * @param id - Provider ID
@@ -873,49 +750,4 @@ export function isSubscriptionCoveredProvider(
 ): boolean {
   if (!providerId) return false;
   return getAnthropicProvider(providerId)?.pricingModel === 'subscription';
-}
-
-/**
- * Seed the pricing map with static model pricing from a provider.
- *
- * Called during provider activation as a fallback for models not on OpenRouter.
- * Creates pricing map entries with both exact and normalized keys.
- *
- * Subscription-billed providers are skipped: their static entries carry $0,
- * and publishing that under a bare model id makes the next session on a
- * usage-billed provider serving the same id read as free. They take their
- * rates from the catalog like everyone else.
- *
- * @param providerId - Provider ID to seed pricing for
- */
-export function seedStaticModelPricing(providerId: string): void {
-  if (isSubscriptionCoveredProvider(providerId)) return;
-  const provider = getAnthropicProvider(providerId);
-  if (!provider?.staticModels) return;
-
-  const entries: Record<string, ModelPricing> = {};
-
-  for (const model of provider.staticModels) {
-    if (model.inputCostPerToken == null || model.outputCostPerToken == null) {
-      continue;
-    }
-
-    const pricing: ModelPricing = {
-      inputCostPerToken: model.inputCostPerToken,
-      outputCostPerToken: model.outputCostPerToken,
-      cacheReadCostPerToken: model.cacheReadCostPerToken,
-      cacheCreationCostPerToken: model.cacheCreationCostPerToken,
-      provider: providerId,
-      maxTokens: model.contextLength,
-    };
-    entries[model.id] = pricing;
-    const lower = model.id.toLowerCase();
-    if (lower !== model.id) {
-      entries[lower] = pricing;
-    }
-  }
-
-  if (Object.keys(entries).length > 0) {
-    updatePricingMap(entries);
-  }
 }

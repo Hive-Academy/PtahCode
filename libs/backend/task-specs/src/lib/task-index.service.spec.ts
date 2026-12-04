@@ -9,21 +9,26 @@
  */
 import 'reflect-metadata';
 import * as path from 'path';
+import { container } from 'tsyringe';
 import {
   FileType,
+  PLATFORM_TOKENS,
   createEvent,
   type IFileSystemProvider,
   type IFileWatcher,
   type DirectoryEntry,
 } from '@ptah-extension/platform-core';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import {
   SPECS_README_FILE,
+  EMPTY_TASK_FILTER,
   renderSpecsReadme,
   roundJudgeFile,
 } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { TaskScannerService } from './task-scanner.service';
+import { TASK_SPECS_TOKENS } from './di/tokens';
 import {
   InMemoryTaskIndexStore,
   type ITaskIndexStore,
@@ -82,7 +87,9 @@ class FakeFs implements Partial<IFileSystemProvider> {
   async readFile(p: string): Promise<string> {
     const n = norm(p);
     const content = this.files.get(n);
-    if (content === undefined) throw new Error(`ENOENT ${n}`);
+    if (content === undefined) {
+      throw Object.assign(new Error(`ENOENT ${n}`), { code: 'ENOENT' });
+    }
     return content;
   }
 
@@ -97,6 +104,20 @@ class FakeFs implements Partial<IFileSystemProvider> {
       children.set(seg, isFile ? FileType.File : FileType.Directory);
     }
     return [...children.entries()].map(([name, type]) => ({ name, type }));
+  }
+
+  async lstat(p: string) {
+    const n = norm(p);
+    if (this.files.has(n)) return { type: FileType.File, size: Buffer.byteLength(this.files.get(n)!), ctime: 0, mtime: 0 };
+    if (await this.exists(p)) return { type: FileType.Directory, size: 0, ctime: 0, mtime: 0 };
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }
+
+  async realpath(p: string): Promise<string> { return norm(p); }
+
+  async readFileBoundedNoFollow(p: string, maxBytes: number) {
+    const bytes = new TextEncoder().encode(await this.readFile(p));
+    return { bytes: bytes.slice(0, maxBytes), truncated: bytes.length > maxBytes };
   }
 
   createFileWatcher(): IFileWatcher {
@@ -125,6 +146,8 @@ function validTask(id: string): string {
 function buildServiceWithParts(fs: FakeFs): {
   service: TaskIndexService;
   scanner: TaskScannerService;
+  logger: Logger;
+  store: InMemoryTaskIndexStore;
 } {
   const logger = makeLogger();
   const scanner = new TaskScannerService(
@@ -138,7 +161,7 @@ function buildServiceWithParts(fs: FakeFs): {
     scanner,
     store,
   );
-  return { service, scanner };
+  return { service, scanner, logger, store };
 }
 
 function buildService(fs: FakeFs): TaskIndexService {
@@ -309,6 +332,27 @@ describe('TaskIndexService rebuild — offline-store guard', () => {
     service.dispose();
   });
 
+  it('uses a full scan for a watcher folder after activation skipped its write', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner, store } = buildServiceWithParts(fs);
+      const isReady = jest.spyOn(store, 'isReady').mockReturnValue(false);
+      await service.ensureStarted(ROOT);
+      isReady.mockReturnValue(true);
+      const full = jest.spyOn(scanner, 'scan');
+      const folders = jest.spyOn(scanner, 'scanFolders');
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(folders).not.toHaveBeenCalled();
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
   /**
    * The whole point of 4.4: `Persistence is offline` was a PREDICTED failure
    * being reported in the channel reserved for unpredicted ones. Nothing on a
@@ -327,6 +371,19 @@ describe('TaskIndexService rebuild — offline-store guard', () => {
     expect(logger.debug).toHaveBeenCalledWith(
       expect.stringContaining('index rebuild write skipped'),
     );
+    service.dispose();
+  });
+
+  it('does not read meta or warn when the store is not ready', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const logger = makeLogger();
+    const { store } = offlineStore(logger);
+    const getMeta = jest.spyOn(store, 'getMeta').mockImplementation(() => { throw new Error('offline'); });
+    const service = buildServiceWith(fs, logger, store);
+    await service.ensureStarted(ROOT);
+    expect(getMeta).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalledWith('[task-specs] index getMeta failed', expect.anything());
     service.dispose();
   });
 
@@ -401,7 +458,13 @@ describe('TaskIndexService rebuild — offline-store guard', () => {
     await service.ensureStarted(ROOT);
 
     expect(replace).toHaveBeenCalledTimes(1);
-    expect(logger.debug).not.toHaveBeenCalled();
+    expect([
+      ...jest.mocked(logger.debug).mock.calls,
+      ...jest.mocked(logger.info).mock.calls,
+    ]).toContainEqual([
+      '[task-specs] index rebuild timing',
+      expect.objectContaining({ trigger: 'activation', rows: 2 }),
+    ]);
     expect(logger.warn).not.toHaveBeenCalled();
     expect((await service.list(ROOT)).tasks).toHaveLength(2);
     service.dispose();
@@ -505,6 +568,368 @@ describe('TaskIndexService specs README (self-write suppression)', () => {
 });
 
 describe('TaskIndexService watcher debounce', () => {
+  it('retries a ready-store watcher write after folder and full writes fail', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, store, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const folderWrite = jest.spyOn(store, 'applyFolderChanges').mockImplementationOnce(() => {
+        throw new Error('folder write failed');
+      });
+      const fullWrite = jest.spyOn(store, 'replaceWorkspace').mockImplementationOnce(() => {
+        throw new Error('full write failed');
+      });
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      const name = 'TASK_2026_004';
+      fs.setFile(carrier(name), validTask(name));
+      fs.fireCreate(carrier(name));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(folderWrite).toHaveBeenCalledTimes(1);
+      expect(fullWrite).toHaveBeenCalledTimes(1);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).not.toContain(name);
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(2);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain(name);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not suppress an unscanned watcher folder after a folder write', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      const { service } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const a = 'TASK_2026_001';
+      const b = 'TASK_2026_002';
+      fs.setFile(carrier(a), validTask(a));
+      fs.setFile(carrier(b), validTask(b));
+      fs.fireCreate(carrier(a));
+      fs.fireCreate(carrier(b));
+      const write = service.applyFolderChange(ROOT, a);
+      await flush();
+      jest.advanceTimersByTime(300);
+      await write;
+      await flush(); await flush();
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toEqual([a, b]);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('uses folder mode for a watcher status change with graph links', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      const { service, scanner, logger, store } = buildServiceWithParts(fs);
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('status: backlog', 'status: backlog\nparent: TASK_2026_002\nrelates_to: [TASK_2026_002]'));
+      fs.setFile(carrier('TASK_2026_002'), validTask('TASK_2026_002'));
+      await service.ensureStarted(ROOT);
+      const full = jest.spyOn(scanner, 'scan');
+      fs.setFile(carrier('TASK_2026_001'), (await fs.readFile(carrier('TASK_2026_001'))).replace('status: backlog', 'status: in_review'));
+      fs.fireChange(carrier('TASK_2026_001')); jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).not.toHaveBeenCalled();
+      expect(store.listByWorkspace(normalizeWorkspaceRoot(ROOT))[0].status).toBe('in_review');
+      expect(logger.debug).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mode: 'folders' }));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('preserves parent cycle issues during a folder rebuild', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('status: backlog', 'status: backlog\nparent: TASK_2026_002'));
+    fs.setFile(carrier('TASK_2026_002'), validTask('TASK_2026_002').replace('status: backlog', 'status: backlog\nparent: TASK_2026_001'));
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const full = jest.spyOn(scanner, 'scan');
+    fs.setFile(carrier('TASK_2026_001'), (await fs.readFile(carrier('TASK_2026_001'))).replace('status: backlog', 'status: in_review'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    expect(full).not.toHaveBeenCalled();
+    expect((await service.list(ROOT)).tasks.find((task) => task.id === 'TASK_2026_001')?.validationIssues).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'parent_cycle' })]));
+    service.dispose();
+  });
+
+  it('uses a full scan when an existing task changes parent', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const full = jest.spyOn(scanner, 'scan');
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('status: backlog', 'status: backlog\nparent: TASK_2026_002'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    expect(full).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
+
+  it('uses a full scan when a deleted folder is referenced', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    fs.setFile(carrier('TASK_2026_002'), validTask('TASK_2026_002').replace('status: backlog', 'status: backlog\nrelates_to: [TASK_2026_001]'));
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const full = jest.spyOn(scanner, 'scan');
+    fs.deleteFile(carrier('TASK_2026_001'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    expect(full).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
+
+  it('uses a full scan when a created folder resolves a dangling parent', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      fs.setFile(carrier('TASK_2026_002'), validTask('TASK_2026_002').replace('status: backlog', 'status: backlog\nparent: TASK_2026_001'));
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const full = jest.spyOn(scanner, 'scan');
+      const folders = jest.spyOn(scanner, 'scanFolders');
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+      fs.fireCreate(carrier('TASK_2026_001'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(folders).toHaveBeenCalledTimes(1);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('falls back to a full scan when a watcher folder store read fails', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('status: backlog', 'status: backlog\nparent: TASK_2026_002'));
+      fs.setFile(carrier('TASK_2026_002'), validTask('TASK_2026_002').replace('status: backlog', 'status: backlog\nparent: TASK_2026_001'));
+      const { service, scanner, store } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = store.listByWorkspace.bind(store);
+      jest.spyOn(store, 'listByWorkspace').mockImplementationOnce(() => { throw new Error('read failed'); }).mockImplementation(original);
+      const full = jest.spyOn(scanner, 'scan');
+      const replace = jest.spyOn(store, 'replaceWorkspace');
+      const apply = jest.spyOn(store, 'applyFolderChanges');
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('status: backlog', 'status: in_review\nparent: TASK_2026_002'));
+      fs.fireChange(carrier('TASK_2026_001'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(apply).not.toHaveBeenCalled();
+      expect(replace.mock.calls[0][1][0].validationIssues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'parent_cycle' })]));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('updates, deletes, and adds only touched folders without a full scan', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const full = jest.spyOn(scanner, 'scan');
+    const folders = jest.spyOn(scanner, 'scanFolders');
+    const before = (await service.list(ROOT)).tasks.find((task) => task.id === 'TASK_2026_002');
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('backlog', 'in_review'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    expect((await service.list(ROOT)).tasks.find((task) => task.id === 'TASK_2026_001')?.status).toBe('in_review');
+    expect((await service.list(ROOT)).tasks.find((task) => task.id === 'TASK_2026_002')).toEqual(before);
+    fs.deleteFile(carrier('TASK_2026_001'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).not.toContain('TASK_2026_001');
+    fs.setFile(carrier('TASK_2026_004'), validTask('TASK_2026_004'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_004');
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_004');
+    expect(folders).toHaveBeenCalledTimes(3);
+    expect(full).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('uses a full scan when the persisted excluded count has no loaded rows', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner, store } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    expect((await service.list(ROOT)).excludedCount).toBe(1);
+    // A new process: the SQLite store has the persisted count but no rows.
+    const original = store.getMeta.bind(store);
+    const meta = jest.spyOn(store, 'getMeta').mockImplementation((root) => {
+      const persisted = original(root);
+      return persisted ? { ...persisted, excluded: [] } : null;
+    });
+    const full = jest.spyOn(scanner, 'scan');
+    const folders = jest.spyOn(scanner, 'scanFolders');
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('backlog', 'in_review'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_001');
+    meta.mockRestore();
+    expect(folders).not.toHaveBeenCalled();
+    expect(full).toHaveBeenCalledTimes(1);
+    const result = await service.list(ROOT);
+    expect(result.excludedCount).toBe(1);
+    expect(result.excluded.map((row) => row.folderName)).toEqual(['TASK_2026_003']);
+    expect(result.tasks.find((task) => task.id === 'TASK_2026_001')?.status).toBe('in_review');
+    service.dispose();
+  });
+
+  it('returns folder counts without reading the store after the write', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const original = store.listByWorkspace.bind(store);
+    const read = jest.spyOn(store, 'listByWorkspace').mockImplementationOnce(original)
+      .mockImplementation(() => { throw new Error('unexpected second read'); });
+    fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+    await expect(service.applyFolderChange(ROOT, 'TASK_2026_007')).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
+
+  it('falls back to a full scan for an unknown watcher event and an oversized batch', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const full = jest.spyOn(scanner, 'scan');
+      fs.fireChange(specsDir());
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 65; i++) {
+        const name = `TASK_2026_${String(i + 100).padStart(3, '0')}`;
+        fs.setFile(carrier(name), validTask(name));
+        fs.fireCreate(carrier(name));
+      }
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(2);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('retries an unknown-only watcher event after its full scan rejects', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = scanner.scan.bind(scanner);
+      const full = jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('transient scan failure'))
+        .mockImplementation(original);
+      fs.fireChange(specsDir());
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(2);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('backs off consecutive unknown-only watcher flush failures', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = scanner.scan.bind(scanner);
+      const full = jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('first'))
+        .mockRejectedValueOnce(new Error('second')).mockImplementation(original);
+      fs.fireChange(specsDir());
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(4000);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalledTimes(3);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('coalesces distinct changed folders into one scoped scan', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const folders = jest.spyOn(scanner, 'scanFolders');
+      for (const name of ['TASK_2026_004', 'TASK_2026_005', 'TASK_2026_006']) {
+        fs.setFile(carrier(name), validTask(name));
+        fs.fireCreate(carrier(name));
+      }
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(folders).toHaveBeenCalledTimes(1);
+      expect(folders).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT), ['TASK_2026_004', 'TASK_2026_005', 'TASK_2026_006']);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+  it('rebuilds a folder changed after the scan read it', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      const name = 'TASK_2026_001';
+      fs.setFile(carrier(name), validTask(name));
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = scanner.scan.bind(scanner);
+      const scan = jest.spyOn(scanner, 'scan').mockImplementationOnce(async (root) => {
+        const snapshot = await original(root);
+        fs.setFile(carrier(name), validTask(name).replace('backlog', 'in_review'));
+        fs.fireChange(carrier(name));
+        return snapshot;
+      }).mockImplementation(original);
+      await service.reindex(ROOT);
+      expect((await service.list(ROOT)).tasks[0].status).toBe('backlog');
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect((await service.list(ROOT)).tasks[0].status).toBe('in_review');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+  it('skips an unchanged child and rebuilds after a same-size edit or deletion', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+      const logger = makeLogger();
+      const store = new InMemoryTaskIndexStore(logger);
+      const service = buildServiceWith(fs, logger, store);
+      const replace = jest.spyOn(store, 'applyFolderChanges');
+      await service.ensureStarted(ROOT);
+      expect(replace).toHaveBeenCalledTimes(0);
+      fs.fireChange(carrier('TASK_2026_001'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(replace).toHaveBeenCalledTimes(0);
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001').replace('backlog', 'active '));
+      fs.fireChange(carrier('TASK_2026_001'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(replace).toHaveBeenCalledTimes(1);
+      fs.deleteFile(carrier('TASK_2026_001'));
+      fs.fireDelete(carrier('TASK_2026_001'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(replace).toHaveBeenCalledTimes(2);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
   it('coalesces a burst of N events into ONE flush + ONE event', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     try {
@@ -560,6 +985,726 @@ describe('TaskIndexService watcher debounce', () => {
 });
 
 describe('TaskIndexService write-order (applyFolderChange)', () => {
+  it('coalesces five writers and settles them after one rebuild', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      const settled: string[] = [];
+      const names = [7, 8, 9, 10, 11].map((n) => `TASK_2026_0${n}`);
+      const writes = names.map((name) => {
+        fs.setFile(carrier(name), validTask(name));
+        return service.applyFolderChange(ROOT, name).then(() => { settled.push(name); });
+      });
+      await flush();
+      expect(scan).not.toHaveBeenCalled();
+      expect(settled).toHaveLength(0);
+      jest.advanceTimersByTime(300);
+      await Promise.all(writes);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveLength(5);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toEqual(expect.arrayContaining(names));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('rebuilds a writer folder even when its fingerprint is unchanged', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_001');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await write;
+      expect(scan).toHaveBeenCalledTimes(1);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('rejects a writer promise when its rebuild fails', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('scan failed'));
+      jest.spyOn(scanner, 'scanFolders').mockRejectedValueOnce(new Error('folder scan failed'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await expect(write).rejects.toThrow('scan failed');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('rejects a writer when the ready store does not persist the rebuild', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, store } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(store, 'applyFolderChanges').mockImplementationOnce(() => { throw new Error('folder write failed'); });
+      jest.spyOn(store, 'replaceWorkspace').mockImplementationOnce(() => { throw new Error('full write failed'); });
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await expect(write).rejects.toThrow('task index write not persisted');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('retries a failed writer batch with write reason and indexes the folder', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      const events: TaskIndexChangeEvent[] = [];
+      service.onDidChangeIndex((event) => events.push(event));
+      await service.ensureStarted(ROOT);
+      jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('scan failed'));
+      jest.spyOn(scanner, 'scanFolders').mockRejectedValueOnce(new Error('folder scan failed'));
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await expect(write).rejects.toThrow('scan failed');
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_007');
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ reason: 'write', folderNames: ['TASK_2026_007'] }),
+      ]));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('emits watcher reason for a watcher-only batch', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const service = buildService(fs);
+      const events: TaskIndexChangeEvent[] = [];
+      service.onDidChangeIndex((event) => events.push(event));
+      await service.ensureStarted(ROOT);
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ reason: 'watcher', folderNames: ['TASK_2026_007'] }),
+      ]));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('settles a pending writer when the watcher state is disposed', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      service.dispose();
+      await write;
+      expect(scan).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('keeps a trailing dispose drain silent while an earlier writer rebuild finishes', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const events: TaskIndexChangeEvent[] = [];
+      service.onDidChangeIndex((event) => events.push(event));
+      const original = scanner.scanFolders.bind(scanner);
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const scan = jest.spyOn(scanner, 'scanFolders').mockImplementationOnce(async (root, names) => {
+        await gate;
+        return original(root, names);
+      });
+      for (const name of ['TASK_2026_007', 'TASK_2026_008']) {
+        fs.setFile(carrier(name), validTask(name));
+      }
+      const first = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      const second = service.applyFolderChange(ROOT, 'TASK_2026_008');
+      await flush();
+      service.dispose();
+      release?.();
+      await Promise.all([first, second]);
+      expect(scan).toHaveBeenCalledTimes(2);
+      expect(events.map((event) => event.folderNames)).toEqual([['TASK_2026_007']]);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('rejects a dispose-drained writer when a ready store does not persist it', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, store } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(store, 'applyFolderChanges').mockImplementationOnce(() => { throw new Error('folder write failed'); });
+      jest.spyOn(store, 'replaceWorkspace').mockImplementationOnce(() => { throw new Error('full write failed'); });
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      const rejected = expect(write).rejects.toThrow('task index write not persisted');
+      await flush();
+      service.dispose();
+      await rejected;
+
+      const offline = buildServiceWithParts(fs);
+      jest.spyOn(offline.store, 'isReady').mockReturnValue(false);
+      await offline.service.ensureStarted(ROOT);
+      const offlineWrite = offline.service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      offline.service.dispose();
+      await expect(offlineWrite).resolves.toBe(false);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('rejects a pending writer when its dispose drain rebuild fails', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('drain failed'));
+      jest.spyOn(scanner, 'scanFolders').mockRejectedValueOnce(new Error('folder drain failed'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      const rejected = expect(write).rejects.toThrow('drain failed');
+      service.dispose();
+      await rejected;
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('finishes an active writer flush before disposing the rebuild queue', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const queue: { dispose: () => void } = Reflect.get(service, 'rebuildQueue');
+      const disposeQueue = jest.spyOn(queue, 'dispose');
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered: (() => void) | undefined;
+      const fingerprintEntered = new Promise<void>((resolve) => { entered = resolve; });
+      const readDirectory = fs.readDirectory.bind(fs);
+      jest.spyOn(fs, 'readDirectory').mockImplementationOnce(async (folder) => {
+        entered?.();
+        await gate;
+        return readDirectory(folder);
+      });
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await fingerprintEntered;
+      service.dispose();
+      expect(disposeQueue).not.toHaveBeenCalled();
+      release?.();
+      await write;
+      await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(disposeQueue).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not arm a retry when an active flush fails after disposal', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered: (() => void) | undefined;
+      const fingerprintEntered = new Promise<void>((resolve) => { entered = resolve; });
+      const readDirectory = fs.readDirectory.bind(fs);
+      jest.spyOn(fs, 'readDirectory').mockImplementationOnce(async (folder) => {
+        entered?.();
+        await gate;
+        return readDirectory(folder);
+      });
+      const scan = jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('scan failed'));
+      jest.spyOn(scanner, 'scanFolders').mockRejectedValueOnce(new Error('folder scan failed'));
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      const rejected = expect(write).rejects.toThrow('scan failed');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await fingerprintEntered;
+      service.dispose();
+      release?.();
+      await rejected;
+      await flush();
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(1000);
+      await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('runs a direct write rebuild when no watcher state exists', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    // Remove the state and stub startup to exercise the no-watcher fallback.
+    const states: Map<string, object> = Reflect.get(service, 'states');
+    states.delete(normalizeWorkspaceRoot(ROOT));
+    jest.spyOn(service, 'ensureStarted').mockResolvedValue(null);
+    const scan = jest.spyOn(scanner, 'scanFolders');
+    fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_007');
+    expect(scan).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
+
+  it('commits and pushes once for a writer notification plus its watcher echo', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const logger = makeLogger();
+      const store = new InMemoryTaskIndexStore(logger);
+      const replace = jest.spyOn(store, 'applyFolderChanges');
+      const service = buildServiceWith(fs, logger, store);
+      const events: TaskIndexChangeEvent[] = [];
+      service.onDidChangeIndex((event) => events.push(event));
+      await service.ensureStarted(ROOT);
+      replace.mockClear();
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      fs.fireCreate(carrier('TASK_2026_007'));
+      await flush();
+      jest.advanceTimersByTime(300);
+      await write;
+      await flush();
+      await flush();
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0].reason).toBe('write');
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_007');
+      service.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('runs one trailing rebuild when another request arrives during a scan', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const original = scanner.scanFolders.bind(scanner);
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const scan = jest.spyOn(scanner, 'scanFolders').mockImplementationOnce(async (root, names) => {
+      await gate;
+      return original(root, names);
+    });
+    fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+    const first = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    const second = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    const third = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    await flush();
+    release?.();
+    await Promise.all([first, second, third]);
+    expect(scan).toHaveBeenCalledTimes(2);
+    service.dispose();
+  });
+
+  it('merges every overlapping folder and settles callers after their run', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((event) => events.push(event));
+    const original = scanner.scanFolders.bind(scanner);
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const scan = jest.spyOn(scanner, 'scanFolders').mockImplementationOnce(async (root, names) => {
+      await gate;
+      return original(root, names);
+    });
+    for (const name of ['TASK_2026_007', 'TASK_2026_008', 'TASK_2026_009']) {
+      fs.setFile(carrier(name), validTask(name));
+    }
+    const settled: string[] = [];
+    const first = service.applyFolderChange(ROOT, 'TASK_2026_007').then(() => { settled.push('first'); });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    const second = service.applyFolderChange(ROOT, 'TASK_2026_008').then(() => { settled.push('second'); });
+    const third = service.applyFolderChange(ROOT, 'TASK_2026_009').then(() => { settled.push('third'); });
+    await flush();
+    release?.();
+    await Promise.all([first, second, third]);
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(events[1].folderNames).toEqual(['TASK_2026_008', 'TASK_2026_009']);
+    expect(settled).toEqual(expect.arrayContaining(['first', 'second', 'third']));
+    service.dispose();
+  });
+
+  it('runs a full scan when an unknown event follows a trailing writer folder rebuild', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = scanner.scanFolders.bind(scanner);
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      jest.spyOn(scanner, 'scanFolders').mockImplementationOnce(async (root, names) => {
+        await gate;
+        return original(root, names);
+      });
+      const full = jest.spyOn(scanner, 'scan');
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const first = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await flush();
+      fs.setFile(carrier('TASK_2026_008'), validTask('TASK_2026_008'));
+      const writer = service.applyFolderChange(ROOT, 'TASK_2026_008');
+      fs.fireChange(specsDir());
+      await flush();
+      jest.advanceTimersByTime(300);
+      await flush();
+      release?.();
+      await Promise.all([first, writer]);
+      await flush(); await flush();
+      expect(full).toHaveBeenCalled();
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_008');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('runs the trailing rebuild after a rejected first run and accepts later requests', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('scan failed'));
+    let rejectScan: ((error: Error) => void) | undefined;
+    const gate = new Promise<never>((_resolve, reject) => { rejectScan = reject; });
+    const scan = jest.spyOn(scanner, 'scanFolders').mockImplementationOnce(() => gate);
+    fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+    const first = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    fs.setFile(carrier('TASK_2026_008'), validTask('TASK_2026_008'));
+    const second = service.applyFolderChange(ROOT, 'TASK_2026_008');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    rejectScan?.(new Error('scan failed'));
+    await expect(first).rejects.toThrow('scan failed');
+    await second;
+    fs.setFile(carrier('TASK_2026_009'), validTask('TASK_2026_009'));
+    await service.applyFolderChange(ROOT, 'TASK_2026_009');
+    expect(scan).toHaveBeenCalledTimes(3);
+    expect((await scanner.scan(ROOT)).tasks).toHaveLength(5);
+    service.dispose();
+  });
+
+  it('runs one later trailing rebuild when two callers overlap after a rejected run', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('first run failed'));
+    const original = scanner.scanFolders.bind(scanner);
+    let rejectFirst: ((error: Error) => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const firstGate = new Promise<never>((_resolve, reject) => { rejectFirst = reject; });
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const scan = jest.spyOn(scanner, 'scanFolders')
+      .mockImplementationOnce(() => firstGate)
+      .mockImplementationOnce(async (root, names) => { await secondGate; return original(root, names); });
+    for (const name of ['TASK_2026_007', 'TASK_2026_008', 'TASK_2026_009', 'TASK_2026_010']) {
+      fs.setFile(carrier(name), validTask(name));
+    }
+    const first = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    const second = service.applyFolderChange(ROOT, 'TASK_2026_008');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    rejectFirst?.(new Error('first run failed'));
+    await expect(first).rejects.toThrow('first run failed');
+    await flush();
+    expect(scan).toHaveBeenCalledTimes(2);
+    const third = service.applyFolderChange(ROOT, 'TASK_2026_009');
+    const fourth = service.applyFolderChange(ROOT, 'TASK_2026_010');
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    releaseSecond?.();
+    await Promise.all([second, third, fourth]);
+    expect(scan).toHaveBeenCalledTimes(3);
+    service.dispose();
+  });
+
+  it('rebuilds for a real edit and a delete after writer notifications', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const firstWrite = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await firstWrite;
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007').replace('backlog', 'active'));
+      fs.fireChange(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(2);
+      fs.deleteFile(carrier('TASK_2026_007'));
+      fs.fireDelete(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(3);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).not.toContain('TASK_2026_007');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('requeues a watcher change when its rebuild fails', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(scanner, 'scan').mockRejectedValueOnce(new Error('transient scan failure'));
+      const original = scanner.scanFolders.bind(scanner);
+      const scan = jest.spyOn(scanner, 'scanFolders')
+        .mockRejectedValueOnce(new Error('transient scan failure'))
+        .mockImplementation(original);
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1000);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(2);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_007');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('keeps the debounce timer of a newer event when a failed flush arms its retry', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const original = scanner.scanFolders.bind(scanner);
+      let failFirstScan: (error: Error) => void = () => undefined;
+      const scan = jest.spyOn(scanner, 'scanFolders')
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirstScan = reject; }))
+        .mockImplementation(original);
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      // A newer event arrives while the first flush is in progress.
+      fs.setFile(carrier('TASK_2026_008'), validTask('TASK_2026_008'));
+      fs.fireCreate(carrier('TASK_2026_008'));
+      failFirstScan(new Error('transient scan failure'));
+      await flush(); await flush();
+      // The 300 ms debounce of the newer event is not replaced by the 1 s retry.
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(2);
+      const ids = (await service.list(ROOT)).tasks.map((task) => task.id);
+      expect(ids).toEqual(expect.arrayContaining(['TASK_2026_007', 'TASK_2026_008']));
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('keeps a watcher change pending after capped backoff', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      jest.spyOn(scanner, 'scan').mockRejectedValue(new Error('permanent failure'));
+      const scan = jest.spyOn(scanner, 'scanFolders').mockRejectedValue(new Error('permanent failure'));
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      for (const [index, delay] of [300, 1000, 5000, 30000].entries()) {
+        jest.advanceTimersByTime(delay);
+        await flush(); await flush();
+        expect(scan).toHaveBeenCalledTimes(index + 1);
+      }
+      jest.advanceTimersByTime(30000);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(5);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not retry a watcher rebuild when a change listener throws', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const logger = makeLogger();
+      const store = new InMemoryTaskIndexStore(logger);
+      const replace = jest.spyOn(store, 'applyFolderChanges');
+      const service = buildServiceWith(fs, logger, store);
+      await service.ensureStarted(ROOT);
+      replace.mockClear();
+      service.onDidChangeIndex(() => { throw new Error('listener failure'); });
+      const later = jest.fn();
+      service.onDidChangeIndex(later);
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith('[task-specs] index change listener failed', {
+        error: expect.any(Error),
+        errorClass: 'Error',
+      });
+      // A listener that throws does not stop the listeners after it.
+      expect(later).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(60000);
+      await flush();
+      expect(replace).toHaveBeenCalledTimes(1);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not suppress the watcher echo after a writer rebuild skips its write', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const logger = makeLogger();
+      const store = new InMemoryTaskIndexStore(logger);
+      const service = buildServiceWith(fs, logger, store);
+      await service.ensureStarted(ROOT);
+      const original = store.applyFolderChanges.bind(store);
+      const replace = jest.spyOn(store, 'applyFolderChanges')
+        .mockImplementationOnce(() => { throw new Error('transient SQLite failure'); })
+        .mockImplementation(original);
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await write;
+      expect(replace).toHaveBeenCalledTimes(1);
+      fs.fireCreate(carrier('TASK_2026_007'));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain('TASK_2026_007');
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('suppresses one watcher flush after two writer updates to the same carrier', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const fs = new FakeFs();
+      seedTwoValidOneExcluded(fs);
+      const { service, scanner } = buildServiceWithParts(fs);
+      await service.ensureStarted(ROOT);
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+      const firstWrite = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      await flush();
+      jest.advanceTimersByTime(300);
+      await firstWrite;
+      fs.fireCreate(carrier('TASK_2026_007'));
+      fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007').replace('backlog', 'active'));
+      const secondWrite = service.applyFolderChange(ROOT, 'TASK_2026_007');
+      fs.fireChange(carrier('TASK_2026_007'));
+      await flush();
+      jest.advanceTimersByTime(300);
+      await secondWrite;
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(2);
+      service.dispose();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('logs separate private phase durations without carrier content or paths', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const logger = makeLogger();
+    const service = buildServiceWith(fs, logger, new InMemoryTaskIndexStore(logger));
+    await service.ensureStarted(ROOT);
+    const calls = [
+      ...jest.mocked(logger.debug).mock.calls,
+      ...jest.mocked(logger.info).mock.calls,
+    ];
+    const timing = calls.find(([message]) => message === '[task-specs] index rebuild timing');
+    expect(timing?.[1]).toEqual(expect.objectContaining({
+      trigger: 'activation', carriers: 3, rows: 2,
+      rootId: expect.stringMatching(/^[a-f0-9]{8}$/), activeRoots: 1,
+      scanMs: expect.any(Number), rootRebuilds: 1, triggerRebuilds: 1,
+      enumerateMs: expect.any(Number),
+      readMs: expect.any(Number),
+      parseValidateMs: expect.any(Number),
+      sqliteReplaceMs: expect.any(Number),
+      listenerMs: expect.any(Number),
+      waitedMs: expect.any(Number),
+      totalMs: expect.any(Number),
+    }));
+    expect(JSON.stringify(timing)).not.toContain(ROOT);
+    expect(JSON.stringify(timing)).not.toContain('body of');
+    await service.reindex(ROOT);
+    const rebuildLogs = [
+      ...jest.mocked(logger.debug).mock.calls,
+      ...jest.mocked(logger.info).mock.calls,
+    ].filter(([message]) => message === '[task-specs] index rebuild timing');
+    expect(rebuildLogs.map(([, metrics]) => metrics)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rootRebuilds: 1, triggerRebuilds: 1 }),
+      expect.objectContaining({ rootRebuilds: 2, triggerRebuilds: 1 }),
+    ]));
+    service.dispose();
+  });
+
   it('reparses the changed folder and emits a write event', async () => {
     const fs = new FakeFs();
     seedTwoValidOneExcluded(fs);
@@ -581,6 +1726,56 @@ describe('TaskIndexService write-order (applyFolderChange)', () => {
 });
 
 describe('TaskIndexService.reindex', () => {
+  it('serializes reindex behind a scheduled write and keeps the latest rows', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    const original = scanner.scan.bind(scanner);
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const scan = jest.spyOn(scanner, 'scan').mockImplementationOnce(async (root) => {
+      await gate;
+      return original(root);
+    });
+    fs.setFile(carrier('TASK_2026_007'), validTask('TASK_2026_007'));
+    const write = service.applyFolderChange(ROOT, 'TASK_2026_007');
+    await flush();
+    fs.setFile(carrier('TASK_2026_008'), validTask('TASK_2026_008'));
+    const reindex = service.reindex(ROOT);
+    await flush();
+    expect(scan).toHaveBeenCalledTimes(1);
+    release?.();
+    await Promise.all([write, reindex]);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).toEqual(
+      expect.arrayContaining(['TASK_2026_007', 'TASK_2026_008']),
+    );
+    service.dispose();
+  });
+  it('reuses a successful first-start rebuild and still emits reindex', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, scanner } = buildServiceWithParts(fs);
+    const scanSpy = jest.spyOn(scanner, 'scan');
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((event) => events.push(event));
+
+    const result = await service.reindex(ROOT);
+
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(result.indexedCount).toBe(2);
+    expect(result.excludedCount).toBe(1);
+    expect(events).toEqual([
+      {
+        workspaceRoot: normalizeWorkspaceRoot(ROOT),
+        folderNames: [],
+        reason: 'reindex',
+      },
+    ]);
+    service.dispose();
+  });
+
   it('is equivalent to the watch-updated index (rebuild equivalence)', async () => {
     const fs = new FakeFs();
     seedTwoValidOneExcluded(fs);
@@ -601,7 +1796,89 @@ describe('TaskIndexService.reindex', () => {
   });
 });
 
+describe('TaskIndexService DI', () => {
+  it('resolves without a clock registration', () => {
+    const child = container.createChildContainer();
+    const logger = makeLogger();
+    const fs = createMockFileSystemProvider();
+    const scanner = new TaskScannerService(fs, logger);
+    const store = new InMemoryTaskIndexStore(logger);
+    child.registerInstance(TOKENS.LOGGER, logger);
+    child.registerInstance(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, fs);
+    child.registerInstance(TASK_SPECS_TOKENS.TASK_SCANNER, scanner);
+    child.registerInstance(TASK_SPECS_TOKENS.TASK_INDEX_STORE, store);
+    const service = child.resolve(TaskIndexService);
+    expect(service).toBeInstanceOf(TaskIndexService);
+    service.dispose();
+    child.clearInstances();
+  });
+});
+
 describe('TaskIndexService.getDetail', () => {
+  it('projects merged status in list, detail, and effective status filters', async () => {
+    const fs = new FakeFs();
+    const id = 'TASK_2026_001';
+    fs.setFile(carrier(id), validTask(id).replace('status: backlog', 'status: in_review'));
+    const logger = makeLogger();
+    const service = new TaskIndexService(logger, fs as unknown as IFileSystemProvider,
+      new TaskScannerService(fs as unknown as IFileSystemProvider, logger),
+      new InMemoryTaskIndexStore(logger), undefined,
+      { mergedTaskIds: () => new Set([id]) });
+    expect((await service.list(ROOT)).tasks[0]).toMatchObject({ status: 'done', carrierStatus: 'in_review' });
+    expect((await service.list(ROOT, { status: ['done'] })).tasks).toHaveLength(1);
+    expect((await service.list(ROOT, { status: ['in_review'] })).tasks).toHaveLength(0);
+    expect((await service.list(ROOT, { filter: { ...EMPTY_TASK_FILTER, statuses: ['done'] } })).tasks).toHaveLength(1);
+    expect(await service.getDetail(ROOT, id)).toMatchObject({ status: 'done', carrierStatus: 'in_review' });
+    service.dispose();
+  });
+  it.each(['TASK_2026_123_ABC', 'TASK_2026_123_ab_cd'])(
+    'reads every board-listed folder %s',
+    async (folder) => {
+      const fs = new FakeFs();
+      fs.setFile(carrier(folder), validTask(folder));
+      const service = buildService(fs);
+
+      const board = await service.list(ROOT);
+      expect(board.tasks.map((task) => task.id)).toContain(folder);
+      expect(await service.readFolderMarkdown(ROOT, folder, 'task.md')).toMatchObject({
+        state: 'ready', content: validTask(folder),
+      });
+      expect(await service.listFolderEntries(ROOT, folder, '')).toMatchObject({
+        state: 'ready', entries: [{ name: 'task.md', kind: 'file' }],
+      });
+      expect(await service.getDetail(ROOT, folder)).toMatchObject({
+        id: folder, body: `body of ${folder}`,
+      });
+      service.dispose();
+    },
+  );
+
+  it.each(['', '..', 'a/b', 'a\\b', 'C:work'])(
+    'rejects unsafe task folder %j in contained reads',
+    async (folder) => {
+      const fs = new FakeFs();
+      const service = buildService(fs);
+      expect((await service.readFolderMarkdown(ROOT, folder, 'task.md')).state).toBe('rejected');
+      expect((await service.listFolderEntries(ROOT, folder, '')).state).toBe('rejected');
+      await expect(service.getDetail(ROOT, folder)).rejects.toThrow('rejected');
+      service.dispose();
+    },
+  );
+
+  it('reports a scanned but unreadable folder name as excluded', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_123:stream'), validTask('TASK_2026_123:stream'));
+    const service = buildService(fs);
+
+    const board = await service.list(ROOT);
+    expect(board.tasks).toEqual([]);
+    expect(board.excluded).toContainEqual({
+      folderName: 'TASK_2026_123:stream', reason: 'unreadable',
+    });
+    expect(board.excludedCount).toBe(1);
+    service.dispose();
+  });
+
   it('returns body + folder artifacts for a valid task', async () => {
     const fs = new FakeFs();
     seedTwoValidOneExcluded(fs);
@@ -694,6 +1971,180 @@ describe('TaskIndexService.readRoundJudge', () => {
     await expect(
       service.readRoundJudge(ROOT, 'TASK_2026_999', 1),
     ).resolves.toBeNull();
+    service.dispose();
+  });
+});
+
+describe('task folder read and listing', () => {
+  it('rejects a linked recognized document and a linked carrier', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const document = path.join(specsDir(), 'TASK_2026_001', 'context.md');
+    fs.setFile(document, 'outside');
+    const original = fs.lstat.bind(fs);
+    fs.lstat = jest.fn(async (p) => norm(p) === norm(document)
+      ? { type: FileType.SymbolicLink, size: 0, ctime: 0, mtime: 0 }
+      : original(p));
+    const service = buildService(fs);
+    await expect(service.readArtifact(ROOT, 'TASK_2026_001', 'context.md')).rejects.toThrow('rejected');
+    fs.lstat = jest.fn(async (p) => norm(p) === norm(carrier('TASK_2026_001'))
+      ? { type: FileType.SymbolicLink, size: 0, ctime: 0, mtime: 0 }
+      : original(p));
+    await expect(service.getDetail(ROOT, 'TASK_2026_001')).rejects.toThrow('rejected');
+    service.dispose();
+  });
+
+  it('rejects an oversized recognized document before reading it', async () => {
+    const fs = new FakeFs();
+    const document = path.join(specsDir(), 'TASK_2026_001', 'context.md');
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    fs.setFile(document, 'x'.repeat(1048577));
+    const read = jest.spyOn(fs, 'readFileBoundedNoFollow');
+    const service = buildService(fs);
+    await expect(service.readArtifact(ROOT, 'TASK_2026_001', 'context.md')).rejects.toThrow('too_large');
+    expect(read).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('rejects a directory swapped during enumeration', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const directory = norm(path.join(specsDir(), 'TASK_2026_001'));
+    const original = fs.realpath.bind(fs);
+    let swapped = false;
+    const read = fs.readDirectory.bind(fs);
+    fs.readDirectory = jest.fn(async (p) => { const entries = await read(p); swapped = true; return entries; });
+    fs.realpath = jest.fn(async (p) => swapped && norm(p) === directory ? '/outside' : original(p));
+    const service = buildService(fs);
+    expect((await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).state).toBe('rejected');
+    service.dispose();
+  });
+
+  it('accepts a child write during listing even when directory timestamps change', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const directory = norm(path.join(specsDir(), 'TASK_2026_001'));
+    const originalStat = fs.lstat.bind(fs);
+    const originalRead = fs.readDirectory.bind(fs);
+    let wrote = false;
+    fs.readDirectory = jest.fn(async (p) => {
+      const entries = await originalRead(p);
+      wrote = true;
+      return entries;
+    });
+    fs.lstat = jest.fn(async (p) => {
+      const stat = await originalStat(p);
+      return norm(p) === directory && wrote ? { ...stat, mtime: 10, ctime: 10 } : stat;
+    });
+    const service = buildService(fs);
+    expect((await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).state).toBe('ready');
+    service.dispose();
+  });
+
+  it('rejects a swapped directory before classifying more than 200 names', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const directory = norm(path.join(specsDir(), 'TASK_2026_001'));
+    const originalRealpath = fs.realpath.bind(fs);
+    let swapped = false;
+    fs.readDirectory = jest.fn(async () => {
+      swapped = true;
+      return Array.from({ length: 201 }, (_, i) => ({ name: `item-${i}`, type: FileType.File }));
+    });
+    fs.realpath = jest.fn(async (p) => {
+      if (swapped && norm(p) === directory) return '/outside';
+      return originalRealpath(p);
+    });
+    const service = buildService(fs);
+    expect((await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).state).toBe('rejected');
+    service.dispose();
+  });
+
+  it('fails detail when folder enumeration exceeds the 200-name cap', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    fs.readDirectory = jest.fn(async () => Array.from({ length: 201 }, (_, i) => ({ name: `item-${i}`, type: FileType.File })));
+    const service = buildService(fs);
+    expect((await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).state).toBe('too_many');
+    await expect(service.getDetail(ROOT, 'TASK_2026_001')).rejects.toThrow('too_many');
+    service.dispose();
+  });
+
+  it('fails detail if folder enumeration fails or the folder changes', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const service = buildService(fs);
+    fs.readDirectory = jest.fn(async () => { throw new Error('access denied'); });
+    await expect(service.getDetail(ROOT, 'TASK_2026_001')).rejects.toThrow('unreadable');
+    const directory = norm(path.join(specsDir(), 'TASK_2026_001'));
+    const originalRealpath = fs.realpath.bind(fs);
+    let swapped = false;
+    fs.readDirectory = jest.fn(async () => { swapped = true; return [{ name: 'foreign.md', type: FileType.File }]; });
+    fs.realpath = jest.fn(async (p) => swapped && norm(p) === directory ? '/outside' : originalRealpath(p));
+    await expect(service.getDetail(ROOT, 'TASK_2026_001')).rejects.toThrow('rejected');
+    service.dispose();
+  });
+
+  it('discards document bytes if the parent or file canonical path changes during read', async () => {
+    for (const changed of ['parent', 'file'] as const) {
+      const fs = new FakeFs();
+      const document = path.join(specsDir(), 'TASK_2026_001', 'context.md');
+      const directory = norm(path.dirname(document));
+      fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+      fs.setFile(document, 'safe');
+      const originalRead = fs.readFileBoundedNoFollow.bind(fs);
+      const originalRealpath = fs.realpath.bind(fs);
+      let swapped = false;
+      fs.readFileBoundedNoFollow = jest.fn(async (p, max) => {
+        const result = await originalRead(p, max);
+        swapped = true;
+        return result;
+      });
+      fs.realpath = jest.fn(async (p) => swapped && norm(p) === (changed === 'parent' ? directory : norm(document))
+        ? '/outside' : originalRealpath(p));
+      const service = buildService(fs);
+      expect((await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'context.md')).state).toBe('rejected');
+      service.dispose();
+    }
+  });
+
+  it('reads a direct markdown child and rejects traversal as a result', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    fs.setFile(path.join(specsDir(), 'TASK_2026_001', 'decisions.md'), '# Decisions');
+    const service = buildService(fs);
+    expect(await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'decisions.md')).toMatchObject({ state: 'ready', content: '# Decisions' });
+    expect(await service.readFolderMarkdown(ROOT, 'TASK_2026_001', '../secret.md')).toMatchObject({ state: 'rejected', content: null });
+    expect(await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).toMatchObject({ state: 'ready' });
+    service.dispose();
+  });
+
+  it('rejects a linked task folder and a canonical escape', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const originalLstat = fs.lstat.bind(fs);
+    fs.lstat = jest.fn(async (p) => norm(p).endsWith('TASK_2026_001')
+      ? { type: FileType.SymbolicLink, size: 0, ctime: 0, mtime: 0 }
+      : originalLstat(p));
+    const service = buildService(fs);
+    expect((await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'task.md')).state).toBe('rejected');
+    expect((await service.listFolderEntries(ROOT, 'TASK_2026_001', '')).state).toBe('rejected');
+    service.dispose();
+
+    fs.lstat = originalLstat;
+    const originalRealpath = fs.realpath.bind(fs);
+    fs.realpath = jest.fn(async (p) => norm(p).endsWith('TASK_2026_001') ? path.resolve(ROOT, '..', 'outside') : originalRealpath(p));
+    const escaped = buildService(fs);
+    expect((await escaped.readFolderMarkdown(ROOT, 'TASK_2026_001', 'task.md')).state).toBe('rejected');
+    escaped.dispose();
+  });
+
+  it('returns unreadable if the file changes during a bounded read', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    fs.readFileBoundedNoFollow = jest.fn(async () => { throw Object.assign(new Error('changed'), { code: 'ELOOP' }); });
+    const service = buildService(fs);
+    expect((await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'task.md')).state).toBe('unreadable');
     service.dispose();
   });
 });

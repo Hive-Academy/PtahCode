@@ -3,22 +3,53 @@
  *
  * Surface under test: `./setup-rpc.schema.ts`, the Zod boundary for the
  * `wizard:` query/resume DTOs handled by `SetupRpcHandlers`
- * (TASK_2026_361 Batch 3). `wizard:recommend-agents` is deliberately absent:
- * its raw analysis input is validated by `ProjectAnalysisZodSchema` inside
- * the handler.
+ * (TASK_2026_361 Batch 3).
  */
 
 import 'reflect-metadata';
 
+// The schemas import the agent-generation
+// barrel; that reaches workspace-intelligence, whose tree-sitter loader
+// evaluates `import.meta.url` at load time (unparseable under ts-jest's CJS
+// transform). Same guard as `wizard-generation-rpc.schema.spec.ts`.
+jest.mock('@ptah-extension/workspace-intelligence', () => ({
+  ProjectType: { Node: 'node', General: 'general', Unknown: 'unknown' },
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
+  TreeSitterParserService: class TreeSitterParserServiceStub {},
+  WorkspaceAnalyzerService: class WorkspaceAnalyzerServiceStub {},
+  ProjectDetectorService: class ProjectDetectorServiceStub {},
+  FrameworkDetectorService: class FrameworkDetectorServiceStub {},
+  MonorepoDetectorService: class MonorepoDetectorServiceStub {},
+}));
+
 import {
+  WizardCancelSkillInstallParamsSchema,
   WizardDeepAnalyzeParamsSchema,
+  WizardRecommendAnalysisSkillsParamsSchema,
   WizardGetResumableRunParamsSchema,
-  WizardInstallPackAgentsParamsSchema,
   WizardListAnalysesParamsSchema,
   WizardLoadAnalysisParamsSchema,
 } from './setup-rpc.schema';
 
 describe('setup-rpc.schema', () => {
+  it('requires a bounded runId and accepts an optional workspace path', () => {
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: 'run-1' })
+        .success,
+    ).toBe(true);
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: '' })
+        .success,
+    ).toBe(false);
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({
+        runId: 'run-1',
+        workspacePath: '/tmp',
+      }).success,
+    ).toBe(true);
+  });
   describe('WizardDeepAnalyzeParamsSchema', () => {
     it('accepts an empty object (backend root, fresh run)', () => {
       const result = WizardDeepAnalyzeParamsSchema.safeParse({});
@@ -75,6 +106,29 @@ describe('setup-rpc.schema', () => {
     });
   });
 
+  describe('WizardCancelSkillInstallParamsSchema', () => {
+    it('accepts an install run ID', () => {
+      expect(
+        WizardCancelSkillInstallParamsSchema.safeParse({
+          installRunId: 'install-1',
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each([
+      undefined,
+      {},
+      { installRunId: ' ' },
+      { installRunId: 1 },
+      { installRunId: 'a'.repeat(201) },
+      { installRunId: 'install-1', workspacePath: '/ws' },
+    ])('rejects invalid cancel params %p', (params) => {
+      expect(
+        WizardCancelSkillInstallParamsSchema.safeParse(params).success,
+      ).toBe(false);
+    });
+  });
+
   describe('WizardLoadAnalysisParamsSchema', () => {
     it('requires a non-empty filename', () => {
       expect(WizardLoadAnalysisParamsSchema.safeParse({}).success).toBe(false);
@@ -83,23 +137,6 @@ describe('setup-rpc.schema', () => {
       ).toBe(false);
       expect(
         WizardLoadAnalysisParamsSchema.safeParse({ filename: 'slug' }).success,
-      ).toBe(true);
-    });
-  });
-
-  describe('WizardInstallPackAgentsParamsSchema', () => {
-    it('requires a source and at least one agent file', () => {
-      expect(
-        WizardInstallPackAgentsParamsSchema.safeParse({
-          source: 'https://example.com/pack',
-          agentFiles: [],
-        }).success,
-      ).toBe(false);
-      expect(
-        WizardInstallPackAgentsParamsSchema.safeParse({
-          source: 'https://example.com/pack',
-          agentFiles: ['a.md'],
-        }).success,
       ).toBe(true);
     });
   });

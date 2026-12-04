@@ -94,6 +94,22 @@ export class CliSecretStorage implements ISecretStorage {
     this.fireChange({ key });
   }
 
+  async deleteKeysWithPrefix(prefix: string): Promise<number> {
+    if (prefix === '') return 0;
+    const matches = Object.keys(this.secrets).filter((key) =>
+      key.startsWith(prefix),
+    );
+    if (matches.length === 0) return 0;
+    for (const key of matches) delete this.secrets[key];
+    this.writePromise = this.writePromise.then(
+      () => this.persist(),
+      () => this.persist(),
+    );
+    await this.writePromise;
+    for (const key of matches) this.fireChange({ key });
+    return matches.length;
+  }
+
   /**
    * Derive a machine-specific identifier for key derivation.
    * Not cryptographically strong, but provides local-only secret binding.
@@ -157,6 +173,10 @@ export class CliSecretStorage implements ISecretStorage {
       decrypted += decipher.final('utf-8');
       return decrypted;
     } catch {
+      // degradation-audit: reported - the only caller, loadSync(), logs a
+      // null result at console.warn ("Failed to decrypt secrets file") and
+      // starts with an empty store. No error text is logged: it concerns
+      // secret material.
       return null;
     }
   }

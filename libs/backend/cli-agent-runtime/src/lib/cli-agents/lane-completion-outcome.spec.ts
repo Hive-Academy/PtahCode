@@ -1,0 +1,310 @@
+import {
+  InMemoryLaneOutcomeStore,
+  LaneOutcomeRecorder,
+  OutcomeWritePipeline,
+} from '@ptah-extension/lane-outcomes';
+import { AgentId, type AgentProcessInfo, type LaneCompletionSignal, type PhaseKind } from '@ptah-extension/shared';
+import { Logger } from '@ptah-extension/vscode-core';
+import type { SessionUsageSink, SessionUsageContribution } from '@ptah-extension/platform-core';
+import { enqueueLaneCompletionOutcome, recordLaneUsageOutcome } from './lane-completion-outcome';
+
+describe('enqueueLaneCompletionOutcome', () => {
+  const info: AgentProcessInfo = {
+    agentId: AgentId.create(), cli: 'claude', task: 'test',
+    workingDirectory: '/workspace', status: 'completed',
+    startedAt: '2026-11-08T00:00:00.000Z', model: 'requested-alias',
+  };
+  const signal: LaneCompletionSignal = {
+    agentId: info.agentId, cli: info.cli, agentLabel: 'Claude',
+    status: info.status, startedAt: info.startedAt, completedAt: '2026-11-08T00:01:00.000Z',
+    durationMs: 60_000, taskHeadline: 'test', deliverables: [], verdict: 'delivered', reportsDelivered: 0,
+  };
+  const routeFacts: NonNullable<AgentProcessInfo['routeFacts']> = {
+    routeId: 'route-1', phaseId: 'phase-1', laneId: 'claude', model: 'routed-model',
+    effort: 'display-only', routedEffort: 'max', source: 'model', decisionModel: `claude:${'a'.repeat(128)}`, proposalConfidence: 0.75,
+    calibration: {
+      taskType: 'FEATURE', depth: 'Full', proposalTaskType: 'BUG', proposalDepth: 'Partial', proposalConfidence: 0.5,
+    },
+  };
+
+  async function writeOutcome(overrides: Partial<Parameters<typeof enqueueLaneCompletionOutcome>[2]>) {
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    jest.spyOn(logger, 'error').mockImplementation();
+    const store = new InMemoryLaneOutcomeStore();
+    const pipeline = new OutcomeWritePipeline(store, logger);
+    const recorder = new LaneOutcomeRecorder(pipeline, store, logger);
+    try {
+      enqueueLaneCompletionOutcome(() => recorder, logger, { ...info, ...overrides }, 'run-1', signal, false, false, null);
+      await pipeline.flush();
+      return await store.get('run-1');
+    } finally {
+      await pipeline.dispose();
+    }
+  }
+
+  it('stores working directory case on case-sensitive hosts', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    try {
+      expect(await writeOutcome({ workingDirectory: '/work/Repo' })).toMatchObject({
+        workspaceRoot: '/work/Repo',
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  const phaseCases: { overrides: Partial<AgentProcessInfo>; expected: PhaseKind | null }[] = [
+    { overrides: { taskKind: 'implement' }, expected: 'implement' },
+    { overrides: { taskKind: 'review', phaseKind: 'visual-review' }, expected: 'visual-review' },
+    { overrides: {}, expected: null },
+  ];
+
+  it.each(phaseCases)('records phase $expected for $overrides', async ({ overrides, expected }) => {
+    const outcome = await writeOutcome(overrides);
+    expect(outcome).toMatchObject({ phaseKind: expected, verdict: 'delivered', failureClass: null });
+    expect(outcome).not.toHaveProperty('declaredSkills');
+
+    const logger = Object.create(Logger.prototype) as Logger;
+    const recordUsage = jest.fn<void, [SessionUsageContribution]>();
+    recordLaneUsageOutcome({ recordUsage }, logger, { ...info, ...overrides }, signal.completedAt, {
+      inputTokens: 1, outputTokens: 1,
+    });
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    const [contribution] = recordUsage.mock.calls[0];
+    expect(contribution.sessionId).toBe(String(info.agentId));
+    expect(contribution.phaseKind ?? null).toBe(expected);
+  });
+
+  it.each([
+    ['verified override', { ...routeFacts, source: 'pin', pinOverride: true }, 'route-1', 'phase-1'],
+    ['synthetic pin', { ...routeFacts, source: 'pin' }, null, null],
+    ['policy off', { ...routeFacts, source: 'pin', pinOverride: true, spawnRoutingPolicy: 'off' }, null, null],
+  ] as const)('attributes the %s and records only verified override identity', async (_name, facts, routeId, phaseId) => {
+    expect(await writeOutcome({ routeFacts: facts })).toMatchObject({
+      routingSource: 'pin', routeId, phaseId,
+    });
+  });
+
+  it('leaves the routed values null when routing supplies only display defaults', async () => {
+    expect(await writeOutcome({
+      routeFacts: { ...routeFacts, model: 'lane-default', routedEffort: undefined },
+      modelSource: 'setting',
+    })).toMatchObject({ modelSource: 'setting', routedModel: null, routedEffort: null });
+  });
+
+  it('persists all routing and native facts, including a truncated decision model', async () => {
+    expect(await writeOutcome({
+      modelSource: 'request',
+      observedModel: 'telemetry-model',
+      reportedSession: { model: 'native-model', effort: 'medium', efforts: { provenance: 'unknown' } },
+      spawnEffort: {
+        requested: 'max', sent: 'high', source: 'request',
+        provenance: 'ptah-fallback', disposition: 'fallback-mapped',
+      },
+      routeFacts,
+      routingSource: 'pin',
+    })).toMatchObject({
+      model: 'requested-alias',
+      modelSource: 'request',
+      resolvedModel: 'native-model',
+      resolvedModelProvenance: 'native',
+      requestedEffort: 'max',
+      effort: 'high',
+      effortSource: 'request',
+      effortProvenance: 'ptah-fallback',
+      effortDisposition: 'fallback-mapped',
+      resolvedEffort: 'medium',
+      resolvedEffortProvenance: 'native',
+      routedModel: 'routed-model',
+      routedEffort: 'max',
+      decisionModel: `claude:${'a'.repeat(121)}`,
+      proposalConfidence: 0.75,
+      routingSource: 'model',
+      calibrationTaskType: 'FEATURE',
+      calibrationDepth: 'Full',
+      proposalTaskType: 'BUG',
+      proposalDepth: 'Partial',
+    });
+  });
+
+  it('records unequal gate and pre-flight proposal confidences independently', async () => {
+    expect(await writeOutcome({ routeFacts })).toMatchObject({
+      proposalConfidence: 0.75,
+      calibrationProposalConfidence: 0.5,
+    });
+  });
+
+  it('preserves explicit null calibration fields and zero pre-flight confidence', async () => {
+    expect(await writeOutcome({
+      routeFacts: {
+        ...routeFacts,
+        proposalConfidence: null,
+        calibration: { taskType: null, depth: null, proposalTaskType: null, proposalDepth: null, proposalConfidence: 0 },
+      },
+    })).toMatchObject({
+      calibrationTaskType: null,
+      calibrationDepth: null,
+      proposalTaskType: null,
+      proposalDepth: null,
+      proposalConfidence: null,
+      calibrationProposalConfidence: 0,
+    });
+  });
+
+  it('stores an outcome even when model and effort values exceed the row bounds', async () => {
+    expect(await writeOutcome({
+      reportedSession: {
+        model: ` ${'m'.repeat(205)} `,
+        effort: ` ${'e'.repeat(38)} `,
+        efforts: { provenance: 'unknown' },
+      },
+      spawnEffort: {
+        requested: 'r'.repeat(33), sent: 's'.repeat(34), source: 'request',
+        provenance: 'native', disposition: 'native-match',
+      },
+      routeFacts: { ...routeFacts, model: 'n'.repeat(201), routedEffort: 't'.repeat(33) },
+    })).toMatchObject({
+      resolvedModel: 'm'.repeat(200),
+      resolvedModelProvenance: 'native',
+      resolvedEffort: 'e'.repeat(32),
+      resolvedEffortProvenance: 'native',
+      requestedEffort: 'r'.repeat(32),
+      effort: 's'.repeat(32),
+      routedModel: 'n'.repeat(200),
+      routedEffort: 't'.repeat(32),
+    });
+  });
+
+  it('records blank reported model, effort and decision model as absent', async () => {
+    expect(await writeOutcome({
+      reportedSession: { model: '', effort: '  ', efforts: { provenance: 'unknown' } },
+      routeFacts: { ...routeFacts, decisionModel: '  ' },
+    })).toMatchObject({
+      resolvedModel: null,
+      resolvedModelProvenance: 'unknown',
+      resolvedEffort: null,
+      resolvedEffortProvenance: 'unknown',
+      decisionModel: null,
+    });
+  });
+
+  it('uses telemetry only when the adapter has no session state', async () => {
+    expect(await writeOutcome({ observedModel: 'telemetry-model', routeFacts })).toMatchObject({
+      resolvedModel: 'telemetry-model',
+      resolvedModelProvenance: 'native',
+      resolvedEffort: null,
+      resolvedEffortProvenance: 'unknown',
+      routingSource: 'model',
+    });
+    expect(await writeOutcome({
+      observedModel: 'telemetry-model',
+      reportedSession: { model: null, effort: null, efforts: { provenance: 'unknown' } },
+    })).toMatchObject({
+      resolvedModel: null,
+      resolvedModelProvenance: 'unknown',
+      resolvedEffort: null,
+      resolvedEffortProvenance: 'unknown',
+    });
+  });
+
+  it('records unknown resolved values and null facts when neither source reports them', async () => {
+    expect(await writeOutcome({})).toMatchObject({
+      modelSource: null,
+      resolvedModel: null,
+      resolvedModelProvenance: 'unknown',
+      requestedEffort: null,
+      effort: null,
+      effortSource: null,
+      effortProvenance: null,
+      effortDisposition: null,
+      resolvedEffort: null,
+      resolvedEffortProvenance: 'unknown',
+      routedModel: null,
+      routedEffort: null,
+      decisionModel: null,
+      proposalConfidence: null,
+      routingSource: 'not-routed',
+      calibrationTaskType: null,
+      calibrationDepth: null,
+      proposalTaskType: null,
+      proposalDepth: null,
+    });
+  });
+});
+
+describe('recordLaneUsageOutcome model attribution', () => {
+  const info: AgentProcessInfo = {
+    agentId: AgentId.create(), cli: 'claude', task: 'test',
+    workingDirectory: 'C:/workspace', status: 'completed',
+    startedAt: '2026-11-08T00:00:00.000Z', model: 'requested-alias',
+  };
+  const logger = Object.create(Logger.prototype) as Logger;
+  jest.spyOn(logger, 'warn').mockImplementation();
+  jest.spyOn(logger, 'error').mockImplementation();
+
+  it.each([
+    ['one model', 'actual-model', 'actual-model'],
+    ['mixed models', undefined, null],
+    ['missing model', undefined, null],
+  ])('%s does not attribute cost to the requested alias', (_, model, expected) => {
+    const records: SessionUsageContribution[] = [];
+    const sink: SessionUsageSink = { recordUsage: (value) => { records.push(value); } };
+    recordLaneUsageOutcome(sink, logger, info, '2026-11-08T00:01:00.000Z', {
+      inputTokens: 10, outputTokens: 2, costUsd: 0.001,
+      ...(model ? { model } : {}),
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0].models[0].modelId).toBe(expected);
+  });
+
+  it('records lane executor and phase dimensions', () => {
+    const records: SessionUsageContribution[] = [];
+    const sink: SessionUsageSink = { recordUsage: (value) => { records.push(value); } };
+    const phasedInfo: AgentProcessInfo = { ...info, phaseKind: 'implement' };
+    recordLaneUsageOutcome(sink, logger, phasedInfo, '2026-11-08T00:01:00.000Z', {
+      inputTokens: 1, outputTokens: 1,
+    });
+    expect(records[0]).toMatchObject({ executorType: 'lane', phaseKind: 'implement' });
+  });
+
+  it('keys the contribution by the workspace override when one is given', () => {
+    const records: SessionUsageContribution[] = [];
+    const sink: SessionUsageSink = { recordUsage: (value) => { records.push(value); } };
+    recordLaneUsageOutcome(sink, logger, info, '2026-11-08T00:01:00.000Z', {
+      inputTokens: 1, outputTokens: 1,
+    }, null, undefined, undefined, 'D:/review-root');
+    expect(records).toHaveLength(1);
+    expect(records[0].workspaceKey).toBe('D:/review-root');
+  });
+
+  it('keys the contribution by the working directory without an override', () => {
+    const records: SessionUsageContribution[] = [];
+    const sink: SessionUsageSink = { recordUsage: (value) => { records.push(value); } };
+    recordLaneUsageOutcome(sink, logger, info, '2026-11-08T00:01:00.000Z', {
+      inputTokens: 1, outputTokens: 1,
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0].workspaceKey).toBe('C:/workspace');
+  });
+});
+
+describe('enqueueLaneCompletionOutcome verdict', () => {
+  it('records a caller stop as a failed row with status stopped', () => {
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    const recordLaneCompletion = jest.fn();
+    const info: AgentProcessInfo = {
+      agentId: AgentId.create(), cli: 'claude', task: 'test',
+      workingDirectory: 'C:/workspace', status: 'stopped',
+      startedAt: '2026-11-08T00:00:00.000Z',
+    };
+    const signal = { verdict: 'stopped', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000 } as LaneCompletionSignal;
+    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    expect(recordLaneCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ verdict: 'failed', status: 'stopped', failureClass: 'user-stop' }),
+      expect.anything(),
+    );
+  });
+});

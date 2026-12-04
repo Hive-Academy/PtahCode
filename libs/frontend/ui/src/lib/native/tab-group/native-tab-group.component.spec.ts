@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, signal, ChangeDetectionStrategy } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import {
@@ -9,9 +9,11 @@ import {
 @Component({
   standalone: true,
   imports: [NativeTabGroupComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <ptah-native-tab-group
       [tabs]="tabs()"
+      [busy]="busy()"
       [(activeId)]="activeId"
       [ariaLabel]="'Library sections'"
       (tabSelected)="onSelected($event)"
@@ -27,6 +29,7 @@ class HostComponent {
     { id: 'command', label: 'Commands', count: 0 },
   ]);
   activeId = signal<string | null>(null);
+  busy = signal(false);
   selections: string[] = [];
 
   onSelected(id: string): void {
@@ -204,5 +207,124 @@ describe('NativeTabGroupComponent', () => {
     host.tabs.set([{ id: 'skill', label: 'Skills' }]);
     fixture.detectChanges();
     expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('uses the tabpanel as the motion stage and follows visual tab order', () => {
+    const panel = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="native-tabpanel"]',
+    ) as HTMLElement;
+    expect(panel.classList.contains('ptah-motion-stage')).toBe(true);
+    expect(panel.dataset['motionDir']).toBe('forward');
+    host.activeId.set('command');
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('forward');
+    host.activeId.set('skill');
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+  });
+
+  it('keeps direction when tabs before the selection change or no tab is active', () => {
+    const panel = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="native-tabpanel"]',
+    ) as HTMLElement;
+    host.activeId.set('command');
+    fixture.detectChanges();
+    host.activeId.set('agent');
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+
+    host.tabs.set([{ id: 'new', label: 'New' }, ...host.tabs()]);
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+    host.tabs.set(host.tabs().filter((tab) => tab.id !== 'new'));
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+
+    host.tabs.set([]);
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+    host.tabs.set([{ id: 'agent', label: 'Agents' }]);
+    fixture.detectChanges();
+    expect(panel.dataset['motionDir']).toBe('back');
+  });
+
+  it('keeps the active panel visible and blocks clicks until busy clears', () => {
+    host.activeId.set('agent');
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const panel = root.querySelector('[role="tabpanel"]');
+    const content = panel?.querySelector('[data-testid="panel-content"]');
+    const [first, active, last] = tabs();
+
+    host.busy.set(true);
+    fixture.detectChanges();
+
+    expect(tabs()).toEqual([first, active, last]);
+    expect(first.disabled).toBe(true);
+    expect(first.getAttribute('aria-disabled')).toBe('true');
+    expect(last.getAttribute('aria-disabled')).toBe('true');
+    expect(active.disabled).toBe(false);
+    expect(active.getAttribute('aria-disabled')).toBeNull();
+    expect(active.getAttribute('aria-selected')).toBe('true');
+    expect(active.tabIndex).toBe(0);
+
+    first.click();
+    last.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+
+    expect(host.activeId()).toBe('agent');
+    expect(host.selections).toEqual([]);
+    expect(root.querySelector('[role="tabpanel"]')).toBe(panel);
+    expect(panel?.getAttribute('aria-labelledby')).toBe(active.id);
+    expect(panel?.querySelector('[data-testid="panel-content"]')).toBe(content);
+    expect(content?.textContent).toBe('agent');
+
+    host.busy.set(false);
+    fixture.detectChanges();
+    expect(first.disabled).toBe(false);
+    expect(first.getAttribute('aria-disabled')).toBeNull();
+    expect(host.activeId()).toBe('agent');
+
+    first.click();
+    fixture.detectChanges();
+    expect(host.activeId()).toBe('skill');
+    expect(host.selections).toEqual(['skill']);
+  });
+
+  it.each([
+    ['ArrowLeft', 'skill'],
+    ['ArrowRight', 'command'],
+    ['ArrowUp', 'skill'],
+    ['ArrowDown', 'command'],
+    ['Home', 'skill'],
+    ['End', 'command'],
+  ])('blocks %s while busy and restores it after unlock', (key, target) => {
+    host.activeId.set('agent');
+    host.busy.set(true);
+    fixture.detectChanges();
+    const active = tabs()[1];
+    active.focus();
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+
+    active.dispatchEvent(event);
+    fixture.detectChanges();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(host.activeId()).toBe('agent');
+    expect(host.selections).toEqual([]);
+    expect(document.activeElement).toBe(active);
+
+    host.busy.set(false);
+    fixture.detectChanges();
+    press(key);
+    expect(host.activeId()).toBe(target);
+    expect(host.selections).toEqual([target]);
+    expect(document.activeElement).toBe(
+      tabs().find((tab) => tab.dataset['tabId'] === target),
+    );
   });
 });

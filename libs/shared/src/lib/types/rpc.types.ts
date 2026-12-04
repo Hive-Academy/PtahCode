@@ -9,19 +9,149 @@
  */
 
 export * from './rpc/rpc-chat.types';
+export * from './rpc/rpc-attention.types';
 export * from './rpc/rpc-session.types';
+export * from './rpc/rpc-analytics.types';
+import type {
+  UsageSummary,
+  UsageSummaryParams,
+} from './rpc/rpc-analytics.types';
+import type { WorkspaceListRecentResult } from './rpc/rpc-workspace.types';
+
+/** Stack fields of the deep analysis accepted by the skill RPC boundary. */
+export interface DeepProjectAnalysis {
+  projectType: string | number;
+  frameworks: string[];
+}
+
+/** A skills.sh entry recommended for the detected project stack. */
+export interface SkillRecommendation {
+  skill: SkillShEntry;
+  evidence: string;
+  score: number;
+  /** Omitted by older clients and servers. */
+  rankedBy?: 'decision-model' | 'session-model' | 'heuristic';
+  /** Optional explanation supplied only by the session model. */
+  reason?: string;
+  /** One-based position in the ranked recommendations (1 is first). */
+  rank?: number;
+}
+
+export interface ProjectGuidance {
+  category: string;
+  label: 'follow' | 'tolerate' | 'do_not_copy';
+  fact: string;
+  evidence?: string;
+}
+
+export interface SkillConsentRecord {
+  skillName: string;
+  contentHash: string;
+  consentDate: string;
+}
+
+/** One usage row of a session, grouped by a single dimension value. */
+export interface UsageDimensionTotalRow {
+  dimension: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /** Micro-USD sum of the priced turns. Null when no turn has a price. */
+  known_cost_micro_usd: number | null;
+  /** 1 when at least one turn of the row has no price. */
+  has_unpriced: number;
+}
+
+export interface UsageGetDimensionTotalsParams {
+  sessionId: string;
+}
+
+/** The two views are separate so tokens are never counted twice. */
+export interface UsageGetDimensionTotalsResult {
+  byPhaseKind: UsageDimensionTotalRow[];
+  byExecutorType: UsageDimensionTotalRow[];
+}
+
+export interface WizardRecommendSkillsParams {
+  analysis: DeepProjectAnalysis;
+}
+export interface WizardRecommendSkillsResponse {
+  skills: SkillRecommendation[];
+}
+export interface WizardSearchSkillsParams {
+  query: string;
+}
+export interface WizardSearchSkillsResponse {
+  skills: SkillShEntry[];
+}
+export interface WizardGetProjectGuidanceParams {
+  analysis: DeepProjectAnalysis;
+  ownerDecision?: 'match' | 'raise';
+}
+export interface WizardGetProjectGuidanceResponse {
+  facts: ProjectGuidance[];
+  ownerDecisionPrompt: string;
+  recordPath?: string;
+}
+export interface WizardPreviewSkillsForConsentParams {
+  skills: string[];
+}
+export interface WizardSkillConsentPreview {
+  skillName: string;
+  files: string[];
+  scriptFiles: string[];
+  hasScripts: boolean;
+  contentHash: string;
+}
+export interface WizardPreviewSkillsForConsentResponse {
+  skills: WizardSkillConsentPreview[];
+}
+export interface WizardInstallSkillsWithConsentParams {
+  skills: string[];
+  consentRecords: SkillConsentRecord[];
+  workspacePath?: string;
+  installRunId?: string;
+}
+export interface WizardInstallSkillsWithConsentResponse {
+  success: boolean;
+  /** Confirmed installed skill names in workspacePath, including partial progress. */
+  installed: string[];
+  workspacePath?: string;
+  cancelled?: boolean;
+  failedSkill?: string;
+  reason?: string;
+}
+export interface WizardCancelSkillInstallParams {
+  installRunId: string;
+}
+export interface WizardCancelSkillInstallResponse {
+  /** Whether the cancellation request matched an in-flight install. */
+  cancelled: boolean;
+}
+import type { CliLaneDefaults } from './cli-lane-defaults.types';
+import type { CodexSandboxMode } from './advanced-settings.types';
 export * from './rpc/rpc-config.types';
 export * from './rpc/rpc-auth.types';
 export * from './rpc/rpc-providers.types';
+export * from './rpc/rpc-provider-accounts.types';
 export * from './rpc/rpc-setup.types';
+export * from './rpc/rpc-setup-decisions.types';
+export * from './rpc/rpc-skill-judge.types';
 export * from './rpc/rpc-agents.types';
+import type { AgentPermissionRequest } from './agent-permission.types';
 export * from './rpc/rpc-misc.types';
+export * from './rpc/rpc-file-binary.types';
 export * from './rpc/rpc-git.types';
-export * from './rpc/rpc-terminal.types';
+export * from './rpc/rpc-change-set.types';
 export * from './rpc/rpc-editor.types';
 export * from './rpc/rpc-memory.types';
 export * from './rpc/rpc-mem.types';
 export * from './rpc/rpc-corpus.types';
+import type {
+  ArtifactListRequest,
+  ArtifactListResponse,
+} from '../../mcp-apps-contracts/artifact.types';
 
 export * from './rpc/rpc-indexing.types';
 
@@ -35,6 +165,77 @@ export * from './rpc/rpc-output-style.types';
 
 export * from './rpc/rpc-plugin-marketplace.types';
 
+export * from './rpc/rpc-peer-session.types';
+
+export * from './rpc/rpc-surface.types';
+
+export * from './rpc/rpc-display-window.types';
+export * from './rpc/rpc-git-window.types';
+
+export * from './rpc/rpc-capability.types';
+
+export * from './rpc/rpc-lane-plan-limits.types';
+
+export * from './rpc/rpc-lane-outcome.types';
+
+export * from './rpc/rpc-capability-matrix.types';
+export * from './rpc/rpc-routing-evidence.types';
+
+export * from './rpc/rpc-decision-model-catalog.types';
+
+// Remote machines (`machines:*`, TASK_2026_858 W11). Merged into
+// RpcMethodRegistry through `extends`.
+export * from './rpc/rpc-machines.types';
+
+import type {
+  AgentGetLanePlanLimitsParams,
+  AgentGetLanePlanLimitsResult,
+} from './rpc/rpc-lane-plan-limits.types';
+import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
+import type { BotsRpcMethods } from './rpc-bots.types';
+import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
+export type {
+  ReviewRpcMethodRegistry,
+  ReviewP2RpcMethodRegistry,
+} from './rpc-review.types';
+import type {
+  ReviewRpcMethodRegistry,
+  ReviewP2RpcMethodRegistry,
+} from './rpc-review.types';
+import type {
+  AttentionGetSnapshotParams,
+  AttentionGetSnapshotResult,
+} from './rpc/rpc-attention.types';
+
+import type {
+  AgentOutcomeSignalsParams,
+  AgentOutcomeSignalsResult,
+} from './rpc/rpc-lane-outcome.types';
+
+import type {
+  AgentGetCapabilityMatrixParams,
+  AgentGetCapabilityMatrixResult,
+} from './rpc/rpc-capability-matrix.types';
+
+import type {
+  AgentGetRoutingEvidenceParams,
+  AgentGetRoutingEvidenceResult,
+} from './rpc/rpc-routing-evidence.types';
+
+import type {
+  AgentListDecisionModelsParams,
+  AgentListDecisionModelsResult,
+} from './rpc/rpc-decision-model-catalog.types';
+
+import type {
+  CapabilitiesGetEffectiveParams,
+  CapabilitiesGetEffectiveResult,
+  CapabilitiesGetStateParams,
+  CapabilitiesGetStateResult,
+  CapabilitiesSetEnabledParams,
+  CapabilitiesSetEnabledResult,
+} from './rpc/rpc-capability.types';
+
 import type {
   ExternalInstallParams,
   ExternalInstallResponse,
@@ -42,38 +243,68 @@ import type {
   ExternalMarketplace,
   ExternalUninstallParams,
   ExternalUninstallResult,
+  KeptItem,
   ListMarketplacesResult,
   MarketplaceBrowseParams,
   MarketplaceSourceParams,
+  PluginsReplaceKeptItemsParams,
+  PluginsReplaceKeptItemsResult,
 } from './rpc/rpc-plugin-marketplace.types';
+import type { LibraryPassStatus } from './rpc/rpc-setup-decisions.types';
 
 import type {
   SubagentQueryParams,
   SubagentQueryResult,
   SubagentSendMessageParams,
   SubagentStopParams,
-  SubagentInterruptParams,
   SubagentBackgroundParams,
   SubagentBackgroundResult,
   SubagentCommandResult,
-  SubagentTranscriptParams,
-  SubagentTranscriptResult,
+  SubagentHistoryPageParams,
+  SubagentHistoryPageResult,
 } from './subagent-registry.types';
 import type { SavedAnalysisMetadata } from './wizard';
-import type { SkillDrainTier } from '../constants/skill-drain.constants';
 import type {
   ChatStartParams,
   ChatStartResult,
   ChatContinueParams,
   ChatContinueResult,
+  ChatSetStreamViewportParams,
+  ChatSetStreamViewportResult,
   ChatResumeParams,
   ChatResumeResult,
+  ChatHistoryPageParams,
+  ChatHistoryPageResult,
   ChatAbortParams,
   ChatAbortResult,
+  ChatTabClosedParams,
+  ChatTabClosedResult,
   ChatPendingQuestionsParams,
   ChatPendingQuestionsResult,
   ChatRunningAgentsParams,
   ChatRunningAgentsResult,
+  ChatDismissResumableSubagentsParams,
+  ChatDismissResumableSubagentsResult,
+  ChatAgentSessionsParams,
+  ChatAgentSessionsResult,
+  ChatCancelQueuedStartParams,
+  ChatCancelQueuedStartResult,
+} from './rpc/rpc-chat.types';
+// Carry-over (TASK_2026_865)
+import type {
+  ChatCarryOverCheckParams,
+  ChatCarryOverCheckResult,
+  ChatCarryOverParams,
+  ChatCarryOverResult,
+} from './rpc/rpc-chat.types';
+// Backend-owned follow-up queue (TASK_2026_884)
+import type {
+  ChatQueuedListParams,
+  ChatQueuedListResult,
+  ChatQueuedWithdrawParams,
+  ChatQueuedWithdrawResult,
+  ChatQueuedSteerParams,
+  ChatQueuedSteerResult,
 } from './rpc/rpc-chat.types';
 
 import type {
@@ -89,6 +320,8 @@ import type {
   SessionValidateResult,
   SessionCliSessionsParams,
   SessionCliSessionsResult,
+  SessionCliOutputPageParams,
+  SessionCliOutputPageResult,
   SessionStatsBatchParams,
   SessionStatsBatchResult,
   SessionForkParams,
@@ -97,6 +330,22 @@ import type {
   SessionRewindResult,
   SessionStatusParams,
   SessionStatusResponse,
+  SessionSetOrganizationParams,
+  SessionSetOrganizationResult,
+  SessionGetOrganizationParams,
+  SessionGetOrganizationResult,
+  SessionHandoffChainParams,
+  SessionHandoffChainResult,
+  SessionLinkTaskParams,
+  SessionLinkTaskResult,
+  SessionUnlinkTaskParams,
+  SessionUnlinkTaskResult,
+  SessionAddPrLinkParams,
+  SessionAddPrLinkResult,
+  SessionRemovePrLinkParams,
+  SessionRemovePrLinkResult,
+  SessionListForTasksParams,
+  SessionListForTasksResult,
 } from './rpc/rpc-session.types';
 
 import type {
@@ -108,7 +357,9 @@ import type {
   ConfigEffortGetResult,
   ConfigAutopilotToggleParams,
   ConfigAutopilotToggleResult,
+  ConfigAutopilotGetParams,
   ConfigAutopilotGetResult,
+  ConfigModelsListParams,
   ConfigModelsListResult,
   ConfigPricingGetResult,
 } from './rpc/rpc-config.types';
@@ -122,16 +373,29 @@ import type {
   AuthTestConnectionResponse,
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
-  AuthCopilotLoginParams,
-  AuthCopilotLoginResponse,
-  AuthCopilotLogoutParams,
-  AuthCopilotLogoutResponse,
-  AuthCopilotStatusParams,
-  AuthCopilotStatusResponse,
   AuthCodexLoginParams,
   AuthCodexLoginResponse,
+  AuthCodexLoginCancelParams,
+  AuthCodexLoginCancelResponse,
+  AuthGetCodexReadinessParams,
+  AuthGetCodexReadinessResponse,
+  AuthGetEffectiveRouteParams,
+  AuthGetEffectiveRouteResult,
+  ConfigGetScopesParams,
+  ConfigGetScopesResult,
+  ConfigClearScopeOverrideParams,
+  ConfigClearScopeOverrideResult,
   AuthGetScopeResult,
   AuthClearWorkspaceOverrideResult,
+  AuthVerifyDraftConnectionParams,
+  AuthVerifyDraftConnectionResult,
+  AuthCancelDraftVerificationParams,
+  AuthCancelDraftVerificationResult,
+  AuthDeleteStoredKeyParams,
+  AuthDeleteStoredKeyResult,
+  AuthGetApiKeyStatusResult,
+  AuthCheckConnectionParams,
+  AuthCheckConnectionResult,
 } from './rpc/rpc-auth.types';
 
 import type {
@@ -153,6 +417,10 @@ import type {
   ProviderRemoveCustomEntryResult,
   ProviderTestCustomEntryParams,
   ProviderTestCustomEntryResult,
+  ProviderGetAccountUsageParams,
+  ProviderGetAccountUsageResult,
+  ProviderGetPlanLimitsParams,
+  ProviderGetPlanLimitsResult,
   LlmGetProviderStatusParams,
   LlmProviderStatusResponse,
   LlmSetApiKeyParams,
@@ -181,23 +449,29 @@ import type {
 import type {
   SetupStatusGetParams,
   SetupStatusGetResponse,
-  SetupWizardLaunchParams,
-  SetupWizardLaunchResponse,
   WizardDeepAnalyzeParams,
   WizardDeepAnalyzeResponse,
   WizardGetResumableRunParams,
   WizardGetResumableRunResponse,
-  WizardRecommendAgentsParams,
-  WizardRecommendAgentsResponse,
+  WizardAnalysisStatusParams,
+  WizardAnalysisStatusResponse,
   WizardCancelAnalysisParams,
   WizardCancelAnalysisResponse,
   WizardSubmitSelectionParams,
   WizardSubmitSelectionResponse,
   WizardCancelParams,
   WizardCancelResponse,
+  WizardGetGenerationRunStateParams,
+  WizardGetGenerationRunStateResponse,
   WizardRetryItemParams,
   WizardRetryItemResponse,
+  WizardPreviewGenerationParams,
+  WizardPreviewGenerationResponse,
   MultiPhaseAnalysisResponse,
+  WizardRecommendAnalysisSkillsParams,
+  WizardRecommendAnalysisSkillsResult,
+  WizardGetSkillReviewParams,
+  WizardGetSkillReviewResult,
   EnhancedPromptsGetStatusParams,
   EnhancedPromptsGetStatusResponse,
   EnhancedPromptsRunWizardParams,
@@ -206,20 +480,53 @@ import type {
   EnhancedPromptsSetEnabledResponse,
   EnhancedPromptsRegenerateParams,
   EnhancedPromptsRegenerateResponse,
-  WizardListAgentPacksParams,
-  WizardListAgentPacksResult,
-  WizardInstallPackAgentsParams,
-  WizardInstallPackAgentsResult,
+  EnhancedPromptsCancelParams,
+  EnhancedPromptsCancelResponse,
+  EnhancedPromptsGetRunStateParams,
+  EnhancedPromptsGetRunStateResponse,
 } from './rpc/rpc-setup.types';
 
 import type {
+  WizardGenerateSkillDraftParams,
+  WizardGenerateSkillDraftResult,
+  WizardGetSetupModelParams,
+  WizardGetSetupModelResult,
+  WizardSetSetupModelParams,
+  WizardSetSetupModelResult,
+} from './rpc/rpc-skill-judge.types';
+
+import type {
   AgentOrchestrationConfig,
+  AgentSendMessageParams,
+  AgentSendMessageResult,
+  AgentListMessageReceiptsParams,
+  AgentListMessageReceiptsResult,
+  AgentGetQueuedMessageBodyParams,
+  AgentGetQueuedMessageBodyResult,
+  AgentGetLaneComposerOptionsParams,
+  AgentGetLaneComposerOptionsResult,
+  AgentRetryMessageParams,
+  AgentRetryMessageResult,
+  AgentCancelMessageParams,
+  AgentCancelMessageResult,
+  AgentListParentDeliveriesParams,
+  AgentListParentDeliveriesResult,
+  AgentRetryParentDeliveryParams,
+  AgentRetryParentDeliveryResult,
+  AgentCancelParentDeliveryParams,
+  AgentCancelParentDeliveryResult,
   AgentSetConfigParams,
+  AgentGetClaudeBuiltinsParams,
+  AgentGetClaudeBuiltinsResult,
+  AgentSetClaudeBuiltinParams,
+  AgentSetClaudeBuiltinResult,
   AgentListCliModelsResult,
-  AgentContinueErrorCode,
-  AgentPermissionDecision,
+  LanePermissionResponse,
   SkillShEntry,
   InstalledSkill,
+  SkillsShInstallParams,
+  SkillsShMakeGlobalParams,
+  SkillsShMakeGlobalResult,
   SkillDetectionResult,
   PtahCliListParams,
   PtahCliListResult,
@@ -236,6 +543,9 @@ import type {
 } from './rpc/rpc-agents.types';
 
 import type {
+  CapabilityScope,
+  McpInstallResult,
+  McpInstallTarget,
   McpDirectorySearchParams,
   McpDirectorySearchResult,
   McpDirectoryGetDetailsParams,
@@ -246,28 +556,10 @@ import type {
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
-  McpDirectorySetSmitheryApiKeyParams,
-  McpDirectorySetSmitheryApiKeyResult,
-  McpDirectoryGetSmitheryKeyStatusParams,
-  McpDirectoryGetSmitheryKeyStatusResult,
-  McpDirectoryResolveSmitheryParams,
-  McpDirectoryResolveSmitheryResult,
-  McpDirectoryInstallSmitheryParams,
-  McpDirectoryInstallSmitheryResult,
-  McpDirectoryUninstallSmitheryParams,
-  McpDirectoryUninstallSmitheryResult,
-  McpDirectoryListSmitheryInstalledParams,
-  McpDirectoryListSmitheryInstalledResult,
-  McpDirectorySmitheryAccountParams,
-  McpDirectorySmitheryAccountResult,
-  McpDirectoryListSmitheryConnectionsParams,
-  McpDirectoryListSmitheryConnectionsResult,
-  McpDirectorySmitheryConnectionStatusParams,
-  McpDirectorySmitheryConnectionStatusResult,
-  McpDirectoryOpenSmitherySetupParams,
-  McpDirectoryOpenSmitherySetupResult,
   McpDirectoryConnectOAuthParams,
   McpDirectoryConnectOAuthResult,
   McpDirectoryProbeOAuthDiscoveryParams,
@@ -285,6 +577,10 @@ import type {
 import type {
   GitInfoParams,
   GitInfoResult,
+  GitReviewChangesParams,
+  GitReviewChangesResult,
+  GitReviewFileParams,
+  GitReviewFileResult,
   GitWorktreesParams,
   GitWorktreesResult,
   GitAddWorktreeParams,
@@ -299,6 +595,18 @@ import type {
   GitDiscardResult,
   GitCommitParams,
   GitCommitResult,
+  GitCancelOperationParams,
+  GitCancelOperationResult,
+  GitGenerateCommitMessageParams,
+  GitGenerateCommitMessageResult,
+  GitPrStatusParams,
+  GitPrStatusResult,
+  GitOperationAbortParams,
+  GitOperationAbortResult,
+  GitOperationContinueParams,
+  GitOperationContinueResult,
+  GitLogParams,
+  GitLogResult,
   GitShowFileParams,
   GitShowFileResult,
   GitDiffFileParams,
@@ -307,6 +615,16 @@ import type {
   GitApplyHunksResult,
   GitPushParams,
   GitPushResult,
+  GitPullParams,
+  GitPullResult,
+  GitFetchParams,
+  GitFetchResult,
+  GitStashApplyParams,
+  GitStashPopParams,
+  GitStashDropParams,
+  GitStashMutationResult,
+  GitStashShowParams,
+  GitStashShowResult,
   GitBranchesParams,
   GitBranchesResult,
   GitCheckoutParams,
@@ -319,21 +637,17 @@ import type {
   GitRemotesResult,
   GitLastCommitParams,
   GitLastCommitResult,
+  GitWatchRootsParams,
+  GitWatchRootsResult,
 } from './rpc/rpc-git.types';
+import type {
+  GitTurnChangeSetsParams,
+  GitTurnChangeSetsResult,
+} from './rpc/rpc-change-set.types';
 
 import type {
-  TerminalCreateParams,
-  TerminalCreateResult,
-  TerminalKillParams,
-  TerminalKillResult,
-} from './rpc/rpc-terminal.types';
-
-import type {
-  EditorRevertFilesParams,
-  EditorRevertFilesResult,
-} from './rpc/rpc-editor.types';
-
-import type {
+  MemoryGraphParams,
+  MemoryGraphResult,
   MemoryListParams,
   MemoryListResult,
   MemorySearchParams,
@@ -354,6 +668,10 @@ import type {
   MemoryPurgeJunkResult,
   MemorySearchSymbolsParams,
   MemorySearchSymbolsResult,
+  MemoryListQuarantinedParams,
+  MemoryListQuarantinedResult,
+  MemoryRestoreQuarantinedParams,
+  MemoryRestoreQuarantinedResult,
 } from './rpc/rpc-memory.types';
 
 import type {
@@ -424,12 +742,22 @@ import type {
   SkillSynthesisRebaseCloneResult,
   SkillSynthesisKeepCloneParams,
   SkillSynthesisKeepCloneResult,
+  SkillSynthesisSaveCloneBodyParams,
+  SkillSynthesisSaveCloneBodyResult,
   SkillSynthesisInvocationStatsParams,
   SkillSynthesisInvocationStatsResult,
   SkillSynthesisGetScorecardsParams,
   SkillSynthesisGetScorecardsResult,
   SkillSynthesisGetScorecardDetailParams,
   SkillSynthesisGetScorecardDetailResult,
+  SkillSynthesisListQuarantinedAgentsParams,
+  SkillSynthesisListQuarantinedAgentsResult,
+  SkillSynthesisRestoreQuarantinedAgentParams,
+  SkillSynthesisRestoreQuarantinedAgentResult,
+  SkillSynthesisGetAgentModelsParams,
+  SkillSynthesisGetAgentModelsResult,
+  SkillSynthesisSetAgentModelParams,
+  SkillSynthesisSetAgentModelResult,
 } from './rpc/rpc-skill-clone.types';
 
 import type {
@@ -466,6 +794,10 @@ import type {
   HarnessWorkflowPromptParams,
   HarnessWorkflowPromptResponse,
 } from './rpc/rpc-harness.types';
+import type {
+  HarnessGetProposalParams,
+  HarnessGetProposalResult,
+} from './rpc/rpc-harness-proposal.types';
 
 // The reconciler's own surface (TASK_2026_278 Batch 4). It shares the
 // `harness:` namespace with the setup builder above but not its types: these
@@ -496,12 +828,10 @@ import type {
   AutocompleteCommandsResult,
   FileOpenParams,
   FileOpenResult,
-  LicenseGetStatusParams,
-  LicenseGetStatusResponse,
-  LicenseSetKeyParams,
-  LicenseSetKeyResponse,
-  LicenseClearKeyParams,
-  LicenseClearKeyResponse,
+  FileViewContentParams,
+  FileViewContentResult,
+  FileSaveContentParams,
+  FileSaveContentResult,
   CommandExecuteParams,
   CommandExecuteResponse,
   QualityGetAssessmentParams,
@@ -511,9 +841,25 @@ import type {
   QualityExportParams,
   QualityExportResult,
   PluginInfo,
-  PluginConfigState,
+  PluginConfigStateWithHome,
+  PluginsGetConfigParams,
   PluginSkillEntry,
+  PluginsResolveConfigHomeParams,
+  PluginsResolveConfigHomeResult,
 } from './rpc/rpc-misc.types';
+import type {
+  FileViewBinaryParams,
+  FileViewBinaryResult,
+} from './rpc/rpc-file-binary.types';
+import type {
+  EditorDetectTargetsParams,
+  EditorDetectTargetsResult,
+  EditorOpenFileParams,
+  EditorOpenWorkspaceParams,
+  EditorOpenResult,
+  EditorOpenMergeParams,
+  EditorOpenMergeResult,
+} from './rpc/rpc-editor.types';
 import type {
   DbHealthResult,
   DbResetResult,
@@ -524,6 +870,8 @@ import type {
   EmbedderRetryParams,
   EmbedderRetryResult,
 } from './rpc/rpc-persistence.types';
+
+import type { BootGetReadinessResult } from './rpc/rpc-readiness.types';
 
 import type {
   UpdateGetStateParams,
@@ -543,28 +891,20 @@ import type {
   MemorySetTriggersResult,
   MemoryGetTriggersParams,
   MemoryGetTriggersResult,
-  SkillDiagnosticsParams,
-  SkillDiagnosticsResult,
-  SkillAnalyzeNowParams,
-  SkillAnalyzeNowResult,
-  SkillSetTriggersParams,
-  SkillSetTriggersResult,
-  SkillGetTriggersParams,
-  SkillGetTriggersResult,
-  SkillSetLanesParams,
-  SkillSetLanesResult,
-  SkillGetLanesParams,
-  SkillGetLanesResult,
 } from './rpc/rpc-curator-diagnostics.types';
 import type {
   TasksListParams,
   TasksListResult,
   TasksGetParams,
   TasksGetResult,
+  TasksGetDigestParams,
+  TasksGetDigestResult,
   TasksGetArtifactParams,
   TasksGetArtifactResult,
-  TasksGetRoundJudgeParams,
-  TasksGetRoundJudgeResult,
+  TasksReadFolderMarkdownParams,
+  TasksReadFolderMarkdownResult,
+  TasksListFolderEntriesParams,
+  TasksListFolderEntriesResult,
   TasksCreateParams,
   TasksCreateResult,
   TasksSweepParams,
@@ -606,6 +946,201 @@ import type {
   OutputStyleDiagnoseParams,
   OutputStyleDiagnoseResult,
 } from './rpc/rpc-output-style.types';
+import type {
+  PeerSessionListParams,
+  PeerSessionListResult,
+  PeerSessionSendParams,
+  PeerSessionSendResult,
+} from './rpc/rpc-peer-session.types';
+import type {
+  SurfaceActionParams,
+  SurfaceActionResult,
+  SurfaceChangeParams,
+  SurfaceMutationResult,
+  SurfaceOperationParams,
+  SurfaceOperationResult,
+  SurfaceReadParams,
+  SurfaceReadResult,
+  SurfaceSelectParams,
+} from './rpc/rpc-surface.types';
+import type {
+  DisplayWindowActionParams,
+  DisplayWindowActionResult,
+  DisplayWindowCloseParams,
+  DisplayWindowCloseResult,
+  DisplayWindowGetStateParams,
+  DisplayWindowGetStateResult,
+  DisplayWindowOpenParams,
+  DisplayWindowOpenResult,
+  DisplayWindowPublishStateParams,
+  DisplayWindowPublishStateResult,
+  DisplayWindowStatusParams,
+  DisplayWindowStatusResult,
+} from './rpc/rpc-display-window.types';
+import type {
+  GitWindowCloseParams,
+  GitWindowCloseResult,
+  GitWindowGetScopeParams,
+  GitWindowGetScopeResult,
+  GitWindowOpenParams,
+  GitWindowOpenResult,
+  GitWindowPublishScopeParams,
+  GitWindowPublishScopeResult,
+  GitWindowSetModeParams,
+  GitWindowSetModeResult,
+  GitWindowStatusParams,
+  GitWindowStatusResult,
+} from './rpc/rpc-git-window.types';
+
+// ---------------------------------------------------------------------------
+// Install scope (TASK_2026_853 Phase D)
+//
+// Skills and MCP servers install into the open workspace by default; "All
+// workspaces" (`'global'`) is an explicit choice, and an existing workspace
+// install can be converted with a `makeGlobal` call. The scope vocabulary is
+// `CapabilityScope` from `mcp-directory.types.ts`, the same type that already
+// labels where an installed MCP row was declared.
+// ---------------------------------------------------------------------------
+
+/**
+ * The MCP targets whose config file lives in the user's home folder.
+ *
+ * A workspace-scope install never writes them (the server refuses one that
+ * names them), and `mcpDirectory:makeGlobal` adds them only when the user ticks
+ * them. Mirrors `USER_SCOPE_TARGETS` in `capability-toggle.types.ts`.
+ */
+export type McpHomeInstallTarget = Extract<
+  McpInstallTarget,
+  'codex' | 'copilot' | 'antigravity'
+>;
+
+/**
+ * Params for `mcpDirectory:install`: the directory install plus its scope.
+ *
+ * `scope` is optional on the wire; the handler's schema defaults it to
+ * `'workspace'`. A workspace-scope request that names a
+ * {@link McpHomeInstallTarget}, or that is made with no workspace open, is
+ * refused before anything is written.
+ */
+export interface McpDirectoryScopedInstallParams extends McpDirectoryInstallParams {
+  scope?: CapabilityScope;
+}
+
+/**
+ * Result of `mcpDirectory:install`. `scope` echoes the scope the server
+ * resolved, so the UI does not have to assume the default.
+ */
+export interface McpDirectoryScopedInstallResult extends McpDirectoryInstallResult {
+  scope?: CapabilityScope;
+}
+
+/** Params for `mcpDirectory:makeGlobal`: convert a workspace install to global. */
+export interface McpDirectoryMakeGlobalParams {
+  /** Server key of the workspace install, as listed by `mcpDirectory:listInstalled`. */
+  serverKey: string;
+  /**
+   * Home-folder targets to add during the conversion. Opt-in: the dialog
+   * leaves them unchecked, and `[]` adds none. Workspace targets carry over.
+   */
+  homeTargets: McpHomeInstallTarget[];
+}
+
+/** Result of `mcpDirectory:makeGlobal`. */
+export interface McpDirectoryMakeGlobalResult {
+  success: boolean;
+  /** One entry per target written for the global install. */
+  results: McpInstallResult[];
+  /** User-facing failure text. Never carries host paths or raw errors. */
+  error?: string;
+}
+
+/**
+ * The four counts of the one-time install-scope migration notice. Each item
+ * counts once however many workspaces it reached (design-spec §3).
+ */
+export interface InstallMigrationNoticeCounts {
+  /** Shared items that no longer load in every workspace. */
+  retired: number;
+  /** Copies Ptah created itself and deleted. */
+  deleted: number;
+  /** Workspace files kept because they were edited or git-tracked. */
+  kept: number;
+  /** Shared sources left on disk because Ptah could not prove it created them. */
+  onDisk: number;
+}
+
+/** What kind of shared source the migration left on disk. */
+export type InstallMigrationOnDiskKind = 'skills-sh-root' | 'mcp-home-entry';
+
+/** One shared source the migration retired but left on disk. */
+export interface InstallMigrationOnDiskEntry {
+  kind: InstallMigrationOnDiskKind;
+  /** skills.sh root id or MCP server key. */
+  name: string;
+  /** Absolute path of the root, or of the home config file holding the entry. */
+  path: string;
+}
+
+/**
+ * The migration notice. Shown until dismissed whenever any count is above 0,
+ * including a run that only retired items (decision #16).
+ */
+export interface InstallMigrationNotice {
+  counts: InstallMigrationNoticeCounts;
+  /** Absolute paths of the kept workspace files (`counts.kept` of them). */
+  keptPaths: string[];
+  /** The shared sources left on disk (`counts.onDisk` of them). */
+  onDisk: InstallMigrationOnDiskEntry[];
+}
+
+export type HarnessGetInstallMigrationNoticeParams = Record<string, never>;
+
+/**
+ * Result of `harness:get-install-migration-notice`. `notice` is `null` until
+ * the migration has completed, after it was dismissed, and when every count is 0.
+ */
+export interface HarnessGetInstallMigrationNoticeResult {
+  notice: InstallMigrationNotice | null;
+}
+
+export type HarnessDismissInstallMigrationNoticeParams = Record<string, never>;
+
+/** Result of `harness:dismiss-install-migration-notice` (records `noticeSeenAt`). */
+export interface HarnessDismissInstallMigrationNoticeResult {
+  success: boolean;
+}
+
+/**
+ * The install-scope RPC methods that Phase D adds.
+ *
+ * Declared apart from {@link RpcMethodRegistry} on purpose, following the
+ * `ProviderAccountRpcMethodRegistry` pattern: a registry entry is also a
+ * `RPC_METHOD_NAMES` entry, and `assertManifestInvariants` (rpc-handlers)
+ * requires every name to have a handler owner. Each method joined
+ * `RpcMethodRegistry` (`extends` plus the `RPC_METHOD_ENTRIES` keys) in the
+ * same change as its handler's `METHODS` entry: `mcpDirectory:makeGlobal`
+ * (`McpDirectoryRpcHandlers`), `skillsSh:makeGlobal` (`SkillsShRpcHandlers`)
+ * and the two `harness:*-install-migration-notice` methods
+ * (`InstallScopeNoticeRpcHandlers`). All four are joined.
+ */
+export interface InstallScopeRpcMethodRegistry {
+  'skillsSh:makeGlobal': {
+    params: SkillsShMakeGlobalParams;
+    result: SkillsShMakeGlobalResult;
+  };
+  'mcpDirectory:makeGlobal': {
+    params: McpDirectoryMakeGlobalParams;
+    result: McpDirectoryMakeGlobalResult;
+  };
+  'harness:get-install-migration-notice': {
+    params: HarnessGetInstallMigrationNoticeParams;
+    result: HarnessGetInstallMigrationNoticeResult;
+  };
+  'harness:dismiss-install-migration-notice': {
+    params: HarnessDismissInstallMigrationNoticeParams;
+    result: HarnessDismissInstallMigrationNoticeResult;
+  };
+}
 
 /**
  * RPC Method Registry
@@ -622,12 +1157,140 @@ import type {
  * 3. Give it an owner in RPC_HANDLER_MANIFEST (@ptah-extension/rpc-handlers)
  *
  * If a method is not in this registry, it CANNOT be called from frontend.
+ *
+ * Provider account methods (`provider:*Account*`, TASK_2026_712) are declared
+ * in `rpc/rpc-provider-accounts.types.ts` and merged in through `extends`.
+ * Install-scope methods from {@link InstallScopeRpcMethodRegistry} join the
+ * same way, each once its handler serves it.
+ *
+ * Remote machine methods (`machines:*`, TASK_2026_858) are declared in
+ * `rpc/rpc-machines.types.ts` as `MachinesRpcMethodRegistry` and merged in
+ * through `extends`; their `RPC_METHOD_ENTRIES` keys are listed below. They
+ * are owned by the host-owned `host.remoteMachines` manifest entry, gated on
+ * the `remoteMachines` capability.
  */
-export interface RpcMethodRegistry {
+export interface RpcMethodRegistry
+  extends
+    ProviderAccountRpcMethodRegistry,
+    MachinesRpcMethodRegistry,
+    BotsRpcMethods,
+    ReviewRpcMethodRegistry,
+    ReviewP2RpcMethodRegistry,
+    Pick<
+      InstallScopeRpcMethodRegistry,
+      | 'mcpDirectory:makeGlobal'
+      | 'skillsSh:makeGlobal'
+      | 'harness:get-install-migration-notice'
+      | 'harness:dismiss-install-migration-notice'
+    > {
+  'artifacts:list': {
+    params: ArtifactListRequest;
+    result: ArtifactListResponse;
+  };
+  'artifacts:openLink': {
+    params: { url: string };
+    result: { opened: boolean };
+  };
+  // Detached Display window (TASK_2026_853_3401). Electron only; other hosts
+  // answer `open` with `{ ok: false, reason: 'desktop-only' }`.
+  'displayWindow:open': {
+    params: DisplayWindowOpenParams;
+    result: DisplayWindowOpenResult;
+  };
+  'displayWindow:close': {
+    params: DisplayWindowCloseParams;
+    result: DisplayWindowCloseResult;
+  };
+  'displayWindow:status': {
+    params: DisplayWindowStatusParams;
+    result: DisplayWindowStatusResult;
+  };
+  'displayWindow:publishState': {
+    params: DisplayWindowPublishStateParams;
+    result: DisplayWindowPublishStateResult;
+  };
+  'displayWindow:getState': {
+    params: DisplayWindowGetStateParams;
+    result: DisplayWindowGetStateResult;
+  };
+  'displayWindow:action': {
+    params: DisplayWindowActionParams;
+    result: DisplayWindowActionResult;
+  };
+  'gitWindow:open': {
+    params: GitWindowOpenParams;
+    result: GitWindowOpenResult;
+  };
+  'gitWindow:close': {
+    params: GitWindowCloseParams;
+    result: GitWindowCloseResult;
+  };
+  'gitWindow:status': {
+    params: GitWindowStatusParams;
+    result: GitWindowStatusResult;
+  };
+  'gitWindow:publishScope': {
+    params: GitWindowPublishScopeParams;
+    result: GitWindowPublishScopeResult;
+  };
+  'gitWindow:getScope': {
+    params: GitWindowGetScopeParams;
+    result: GitWindowGetScopeResult;
+  };
+  'gitWindow:setMode': {
+    params: GitWindowSetModeParams;
+    result: GitWindowSetModeResult;
+  };
+  'analytics:spendSummary': {
+    params: UsageSummaryParams;
+    result: UsageSummary;
+  };
+  'usage:getDimensionTotals': {
+    params: UsageGetDimensionTotalsParams;
+    result: UsageGetDimensionTotalsResult;
+  };
+  'attention:getSnapshot': {
+    params: AttentionGetSnapshotParams;
+    result: AttentionGetSnapshotResult;
+  };
   'chat:start': { params: ChatStartParams; result: ChatStartResult };
   'chat:continue': { params: ChatContinueParams; result: ChatContinueResult };
+  // Carry-over (TASK_2026_865)
+  'chat:carry-over-check': {
+    params: ChatCarryOverCheckParams;
+    result: ChatCarryOverCheckResult;
+  };
+  'chat:carry-over': {
+    params: ChatCarryOverParams;
+    result: ChatCarryOverResult;
+  };
+  'chat:setStreamViewport': {
+    params: ChatSetStreamViewportParams;
+    result: ChatSetStreamViewportResult;
+  };
   'chat:resume': { params: ChatResumeParams; result: ChatResumeResult };
+  'chat:history-page': {
+    params: ChatHistoryPageParams;
+    result: ChatHistoryPageResult;
+  };
   'chat:abort': { params: ChatAbortParams; result: ChatAbortResult };
+  'chat:tab-closed': {
+    params: ChatTabClosedParams;
+    result: ChatTabClosedResult;
+  };
+  // Backend-owned follow-up queue (TASK_2026_884)
+  'chat:queued-list': {
+    params: ChatQueuedListParams;
+    result: ChatQueuedListResult;
+  };
+  'chat:queued-withdraw': {
+    params: ChatQueuedWithdrawParams;
+    result: ChatQueuedWithdrawResult;
+  };
+  'chat:queued-steer': {
+    params: ChatQueuedSteerParams;
+    result: ChatQueuedSteerResult;
+  };
   'chat:pending-questions': {
     params: ChatPendingQuestionsParams;
     result: ChatPendingQuestionsResult;
@@ -635,6 +1298,14 @@ export interface RpcMethodRegistry {
   'chat:running-agents': {
     params: ChatRunningAgentsParams;
     result: ChatRunningAgentsResult;
+  };
+  'chat:agent-sessions': {
+    params: ChatAgentSessionsParams;
+    result: ChatAgentSessionsResult;
+  };
+  'chat:cancel-queued-start': {
+    params: ChatCancelQueuedStartParams;
+    result: ChatCancelQueuedStartResult;
   };
   'session:list': { params: SessionListParams; result: SessionListResult };
   'session:load': { params: SessionLoadParams; result: SessionLoadResult };
@@ -654,6 +1325,10 @@ export interface RpcMethodRegistry {
     params: SessionCliSessionsParams;
     result: SessionCliSessionsResult;
   };
+  'session:cli-output-page': {
+    params: SessionCliOutputPageParams;
+    result: SessionCliOutputPageResult;
+  };
   'session:stats-batch': {
     params: SessionStatsBatchParams;
     result: SessionStatsBatchResult;
@@ -669,6 +1344,75 @@ export interface RpcMethodRegistry {
   'session:status': {
     params: SessionStatusParams;
     result: SessionStatusResponse;
+  };
+  // Session organization (TASK_2026_580). Served on every host; a host
+  // without the organization store answers `organization-unavailable`.
+  'session:setOrganization': {
+    params: SessionSetOrganizationParams;
+    result: SessionSetOrganizationResult;
+  };
+  'session:getOrganization': {
+    params: SessionGetOrganizationParams;
+    result: SessionGetOrganizationResult;
+  };
+  // Durable handoff chain (TASK_2026_876). Served on every host; no chain
+  // or no store answers `{ sessions: [] }`.
+  'session:handoffChain': {
+    params: SessionHandoffChainParams;
+    result: SessionHandoffChainResult;
+  };
+  'session:handoffStatus': {
+    params: { sessionId: string; tabId: string };
+    result: {
+      state:
+        | 'absent'
+        | 'starting'
+        | 'recorded'
+        | 'closePending'
+        | 'closeCompleted'
+        | 'unavailable';
+      successorSessionId: string | null;
+      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementWorkCount?: number;
+    };
+  };
+  'session:handoffWorkStatus': {
+    params: { sessionId: string; tabId: string };
+    result: {
+      state: 'quiet' | 'busy' | 'unknown';
+      work?: ReadonlyArray<{
+        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        ids: readonly string[];
+      }>;
+    };
+  };
+  'session:handoffCloseResult': {
+    params: {
+      requestId: string;
+      outcome: 'closed' | 'absent' | 'blocked';
+      blockerCode?: import('./messages/session-handoff').HandoffCloseBlockerCode;
+    };
+    result: { accepted: boolean };
+  };
+  'session:linkTask': {
+    params: SessionLinkTaskParams;
+    result: SessionLinkTaskResult;
+  };
+  'session:unlinkTask': {
+    params: SessionUnlinkTaskParams;
+    result: SessionUnlinkTaskResult;
+  };
+  'session:addPrLink': {
+    params: SessionAddPrLinkParams;
+    result: SessionAddPrLinkResult;
+  };
+  'session:removePrLink': {
+    params: SessionRemovePrLinkParams;
+    result: SessionRemovePrLinkResult;
+  };
+  'session:listForTasks': {
+    params: SessionListForTasksParams;
+    result: SessionListForTasksResult;
   };
   'context:getAllFiles': {
     params: ContextGetAllFilesParams;
@@ -687,6 +1431,34 @@ export interface RpcMethodRegistry {
     result: AutocompleteCommandsResult;
   };
   'file:open': { params: FileOpenParams; result: FileOpenResult };
+  'file:viewContent': {
+    params: FileViewContentParams;
+    result: FileViewContentResult;
+  };
+  'file:viewBinary': {
+    params: FileViewBinaryParams;
+    result: FileViewBinaryResult;
+  };
+  'file:saveContent': {
+    params: FileSaveContentParams;
+    result: FileSaveContentResult;
+  };
+  'editor:detectTargets': {
+    params: EditorDetectTargetsParams;
+    result: EditorDetectTargetsResult;
+  };
+  'editor:openFile': {
+    params: EditorOpenFileParams;
+    result: EditorOpenResult;
+  };
+  'editor:openWorkspace': {
+    params: EditorOpenWorkspaceParams;
+    result: EditorOpenResult;
+  };
+  'editor:openMerge': {
+    params: EditorOpenMergeParams;
+    result: EditorOpenMergeResult;
+  };
   'file:pick': {
     params: { multiple?: boolean };
     result: { files: Array<{ path: string; size: number }> };
@@ -714,11 +1486,11 @@ export interface RpcMethodRegistry {
     result: ConfigAutopilotToggleResult;
   };
   'config:autopilot-get': {
-    params: Record<string, never>;
+    params: ConfigAutopilotGetParams;
     result: ConfigAutopilotGetResult;
   };
   'config:models-list': {
-    params: Record<string, never>;
+    params: ConfigModelsListParams;
     result: ConfigModelsListResult;
   };
   'config:effort-get': {
@@ -749,21 +1521,33 @@ export interface RpcMethodRegistry {
     params: AuthGetAuthStatusParams;
     result: AuthGetAuthStatusResponse;
   };
-  'auth:copilotLogin': {
-    params: AuthCopilotLoginParams;
-    result: AuthCopilotLoginResponse;
-  };
-  'auth:copilotLogout': {
-    params: AuthCopilotLogoutParams;
-    result: AuthCopilotLogoutResponse;
-  };
-  'auth:copilotStatus': {
-    params: AuthCopilotStatusParams;
-    result: AuthCopilotStatusResponse;
-  };
   'auth:codexLogin': {
     params: AuthCodexLoginParams;
     result: AuthCodexLoginResponse;
+  };
+  'auth:codexLoginCancel': {
+    params: AuthCodexLoginCancelParams;
+    result: AuthCodexLoginCancelResponse;
+  };
+  'auth:getCodexReadiness': {
+    params: AuthGetCodexReadinessParams;
+    result: AuthGetCodexReadinessResponse;
+  };
+  'auth:getEffectiveRoute': {
+    params: AuthGetEffectiveRouteParams;
+    result: AuthGetEffectiveRouteResult;
+  };
+  'auth:checkConnection': {
+    params: AuthCheckConnectionParams;
+    result: AuthCheckConnectionResult;
+  };
+  'config:getScopes': {
+    params: ConfigGetScopesParams;
+    result: ConfigGetScopesResult;
+  };
+  'config:clearScopeOverride': {
+    params: ConfigClearScopeOverrideParams;
+    result: ConfigClearScopeOverrideResult;
   };
   'auth:getScope': {
     params: Record<string, never>;
@@ -773,13 +1557,17 @@ export interface RpcMethodRegistry {
     params: Record<string, never>;
     result: AuthClearWorkspaceOverrideResult;
   };
+  'auth:verifyDraftConnection': {
+    params: AuthVerifyDraftConnectionParams;
+    result: AuthVerifyDraftConnectionResult;
+  };
+  'auth:cancelDraftVerification': {
+    params: AuthCancelDraftVerificationParams;
+    result: AuthCancelDraftVerificationResult;
+  };
   'setup-status:get-status': {
     params: SetupStatusGetParams;
     result: SetupStatusGetResponse;
-  };
-  'setup-wizard:launch': {
-    params: SetupWizardLaunchParams;
-    result: SetupWizardLaunchResponse;
   };
   'wizard:deep-analyze': {
     params: WizardDeepAnalyzeParams;
@@ -789,9 +1577,53 @@ export interface RpcMethodRegistry {
     params: WizardGetResumableRunParams;
     result: WizardGetResumableRunResponse;
   };
-  'wizard:recommend-agents': {
-    params: WizardRecommendAgentsParams;
-    result: WizardRecommendAgentsResponse;
+  'wizard:analysis-status': {
+    params: WizardAnalysisStatusParams;
+    result: WizardAnalysisStatusResponse;
+  };
+  'wizard:recommend-skills': {
+    params: WizardRecommendSkillsParams;
+    result: WizardRecommendSkillsResponse;
+  };
+  'wizard:recommend-analysis-skills': {
+    params: WizardRecommendAnalysisSkillsParams;
+    result: WizardRecommendAnalysisSkillsResult;
+  };
+  'wizard:get-skill-review': {
+    params: WizardGetSkillReviewParams;
+    result: WizardGetSkillReviewResult;
+  };
+  'wizard:get-setup-model': {
+    params: WizardGetSetupModelParams;
+    result: WizardGetSetupModelResult;
+  };
+  'wizard:set-setup-model': {
+    params: WizardSetSetupModelParams;
+    result: WizardSetSetupModelResult;
+  };
+  'wizard:generate-skill-draft': {
+    params: WizardGenerateSkillDraftParams;
+    result: WizardGenerateSkillDraftResult;
+  };
+  'wizard:search-skills': {
+    params: WizardSearchSkillsParams;
+    result: WizardSearchSkillsResponse;
+  };
+  'wizard:get-project-guidance': {
+    params: WizardGetProjectGuidanceParams;
+    result: WizardGetProjectGuidanceResponse;
+  };
+  'wizard:preview-skills-for-consent': {
+    params: WizardPreviewSkillsForConsentParams;
+    result: WizardPreviewSkillsForConsentResponse;
+  };
+  'wizard:install-skills-with-consent': {
+    params: WizardInstallSkillsWithConsentParams;
+    result: WizardInstallSkillsWithConsentResponse;
+  };
+  'wizard:cancel-skill-install': {
+    params: WizardCancelSkillInstallParams;
+    result: WizardCancelSkillInstallResponse;
   };
   'wizard:cancel-analysis': {
     params: WizardCancelAnalysisParams;
@@ -805,37 +1637,25 @@ export interface RpcMethodRegistry {
     params: WizardCancelParams;
     result: WizardCancelResponse;
   };
+  'wizard:get-generation-run-state': {
+    params: WizardGetGenerationRunStateParams;
+    result: WizardGetGenerationRunStateResponse;
+  };
   'wizard:retry-item': {
     params: WizardRetryItemParams;
     result: WizardRetryItemResponse;
   };
+  'wizard:preview-generation': {
+    params: WizardPreviewGenerationParams;
+    result: WizardPreviewGenerationResponse;
+  };
   'wizard:list-analyses': {
-    params: Record<string, never>;
+    params: { workspacePath?: string };
     result: { analyses: SavedAnalysisMetadata[] };
   };
   'wizard:load-analysis': {
-    params: { filename: string };
+    params: { filename: string; workspacePath?: string };
     result: MultiPhaseAnalysisResponse;
-  };
-  'wizard:list-agent-packs': {
-    params: WizardListAgentPacksParams;
-    result: WizardListAgentPacksResult;
-  };
-  'wizard:install-pack-agents': {
-    params: WizardInstallPackAgentsParams;
-    result: WizardInstallPackAgentsResult;
-  };
-  'license:getStatus': {
-    params: LicenseGetStatusParams;
-    result: LicenseGetStatusResponse;
-  };
-  'license:setKey': {
-    params: LicenseSetKeyParams;
-    result: LicenseSetKeyResponse;
-  };
-  'license:clearKey': {
-    params: LicenseClearKeyParams;
-    result: LicenseClearKeyResponse;
   };
   'command:execute': {
     params: CommandExecuteParams;
@@ -922,9 +1742,21 @@ export interface RpcMethodRegistry {
     params: ProviderTestCustomEntryParams;
     result: ProviderTestCustomEntryResult;
   };
+  'provider:getAccountUsage': {
+    params: ProviderGetAccountUsageParams;
+    result: ProviderGetAccountUsageResult;
+  };
+  'provider:getPlanLimits': {
+    params: ProviderGetPlanLimitsParams;
+    result: ProviderGetPlanLimitsResult;
+  };
   'chat:subagent-query': {
     params: SubagentQueryParams;
     result: SubagentQueryResult;
+  };
+  'chat:dismiss-resumable-subagents': {
+    params: ChatDismissResumableSubagentsParams;
+    result: ChatDismissResumableSubagentsResult;
   };
   'subagent:send-message': {
     params: SubagentSendMessageParams;
@@ -934,17 +1766,13 @@ export interface RpcMethodRegistry {
     params: SubagentStopParams;
     result: SubagentCommandResult;
   };
-  'subagent:interrupt': {
-    params: SubagentInterruptParams;
-    result: SubagentCommandResult;
-  };
   'subagent:background': {
     params: SubagentBackgroundParams;
     result: SubagentBackgroundResult;
   };
-  'subagent:transcript': {
-    params: SubagentTranscriptParams;
-    result: SubagentTranscriptResult;
+  'subagent:history-page': {
+    params: SubagentHistoryPageParams;
+    result: SubagentHistoryPageResult;
   };
   'enhancedPrompts:getStatus': {
     params: EnhancedPromptsGetStatusParams;
@@ -961,6 +1789,14 @@ export interface RpcMethodRegistry {
   'enhancedPrompts:regenerate': {
     params: EnhancedPromptsRegenerateParams;
     result: EnhancedPromptsRegenerateResponse;
+  };
+  'enhancedPrompts:cancel': {
+    params: EnhancedPromptsCancelParams;
+    result: EnhancedPromptsCancelResponse;
+  };
+  'enhancedPrompts:getRunState': {
+    params: EnhancedPromptsGetRunStateParams;
+    result: EnhancedPromptsGetRunStateResponse;
   };
   'enhancedPrompts:getPromptContent': {
     params: { workspacePath: string };
@@ -987,8 +1823,9 @@ export interface RpcMethodRegistry {
     result: { plugins: PluginInfo[] };
   };
   'plugins:get-config': {
-    params: Record<string, never>;
-    result: PluginConfigState;
+    params: PluginsGetConfigParams;
+    /** `configHome` and `sessionNotice` are Electron-only and absent when no notice applies. */
+    result: PluginConfigStateWithHome;
   };
   'plugins:save-config': {
     params: {
@@ -1001,7 +1838,13 @@ export interface RpcMethodRegistry {
        */
       disabledPluginIds?: string[];
     };
-    result: { success: boolean; error?: string };
+    result: {
+      success: boolean;
+      error?: string;
+      /** Local items an enable left as the user's (plugin enable/agents). */
+      kept?: KeptItem[];
+      libraryPass?: LibraryPassStatus;
+    };
   };
   'plugins:list-skills': {
     params: { pluginIds: string[] };
@@ -1041,26 +1884,106 @@ export interface RpcMethodRegistry {
     params: ExternalUninstallParams;
     result: ExternalUninstallResult;
   };
+  /**
+   * Replace local items a no-dialog action (skills.sh install, plugin enable,
+   * plugin agents) kept. Accepts only server-issued approval ids.
+   */
+  'plugins:replace-kept-items': {
+    params: PluginsReplaceKeptItemsParams;
+    result: PluginsReplaceKeptItemsResult;
+  };
+  /** Adopt or dismiss one folder's saved plugin settings (D14, Electron). */
+  'plugins:resolve-config-home': {
+    params: PluginsResolveConfigHomeParams;
+    result: PluginsResolveConfigHomeResult;
+  };
   'agent:getConfig': {
     params: void;
     result: AgentOrchestrationConfig;
   };
   'agent:setConfig': {
     params: AgentSetConfigParams;
-    result: { success: boolean; error?: string };
+    result: {
+      success: boolean;
+      error?: string;
+      cliLaneDefaults?: CliLaneDefaults;
+      codexSandboxMode?: CodexSandboxMode;
+    };
+  };
+  /** Claude built-in tool and skill catalog with the stored opt-ins (TASK_2026_853). */
+  'agent:getClaudeBuiltins': {
+    params: AgentGetClaudeBuiltinsParams;
+    result: AgentGetClaudeBuiltinsResult;
+  };
+  /** Turn one Claude built-in tool or skill on or off (TASK_2026_853 R2). */
+  'agent:setClaudeBuiltin': {
+    params: AgentSetClaudeBuiltinParams;
+    result: AgentSetClaudeBuiltinResult;
   };
   'agent:detectClis': {
     params: void;
     result: { clis: import('./agent-process.types').CliDetectionResult[] };
   };
+  'agent:previewMessage': {
+    params: import('./agent-process.types').AgentMessagePreviewRequest;
+    result: import('./agent-process.types').AgentMessagePreview;
+  };
+  'agent:sendMessage': {
+    params: AgentSendMessageParams;
+    result: AgentSendMessageResult;
+  };
+  'agent:listMessageReceipts': {
+    params: AgentListMessageReceiptsParams;
+    result: AgentListMessageReceiptsResult;
+  };
+  'agent:getMessageReceipt': {
+    params: {
+      agentId: import('./agent-process.types').AgentId;
+      messageId: string;
+    };
+    result: import('./agent-process.types').AgentDeliveryReceipt;
+  };
+  'agent:getQueuedMessageBody': {
+    params: AgentGetQueuedMessageBodyParams;
+    result: AgentGetQueuedMessageBodyResult;
+  };
+  /** Models, efforts and slash commands one lane offers its composer. */
+  'agent:getLaneComposerOptions': {
+    params: AgentGetLaneComposerOptionsParams;
+    result: AgentGetLaneComposerOptionsResult;
+  };
+  'agent:retryMessage': {
+    params: AgentRetryMessageParams;
+    result: AgentRetryMessageResult;
+  };
+  'agent:cancelMessage': {
+    params: AgentCancelMessageParams;
+    result: AgentCancelMessageResult;
+  };
+  'agent:listParentDeliveries': {
+    params: AgentListParentDeliveriesParams;
+    result: AgentListParentDeliveriesResult;
+  };
+  'agent:retryParentDelivery': {
+    params: AgentRetryParentDeliveryParams;
+    result: AgentRetryParentDeliveryResult;
+  };
+  'agent:cancelParentDelivery': {
+    params: AgentCancelParentDeliveryParams;
+    result: AgentCancelParentDeliveryResult;
+  };
   'agent:listCliModels': {
     params: void;
     result: AgentListCliModelsResult;
   };
-  /** Route user's permission decision to Copilot SDK bridge */
+  /** Route a lane user's permission decision to the SDK handler or the Copilot bridge */
   'agent:permissionResponse': {
-    params: AgentPermissionDecision;
+    params: LanePermissionResponse;
     result: { success: boolean; error?: string };
+  };
+  'agent:pendingPermissions': {
+    params: void;
+    result: AgentPermissionRequest[];
   };
   /**
    * TEST-ONLY seam (TASK_2026_264). Invokes the real
@@ -1068,8 +1991,7 @@ export interface RpcMethodRegistry {
    * itself calls for every tool permission check — so an out-of-process e2e
    * can populate the REAL `pendingRequests` map without a live model. No-ops
    * with `{success:false, error:'e2e-only'}` unless `PTAH_E2E=1`, the same
-   * flag the e2e launcher already sets and the same gating precedent used by
-   * `apps/ptah-extension-vscode/src/activation/bootstrap.ts`'s license seed.
+   * flag the e2e launcher already sets.
    * Awaits the full permission round trip, so a call with no routable
    * `sessionId`/`tabId` blocks for up to the 60s unroutable-deny timeout.
    */
@@ -1094,10 +2016,6 @@ export interface RpcMethodRegistry {
     params: { agentId: string };
     result: { success: boolean; error?: string };
   };
-  'agent:continue': {
-    params: { agentId: string; message: string };
-    result: { success: boolean; error?: string; code?: AgentContinueErrorCode };
-  };
   /** Resume a CLI agent session by spawning a new process with resumeSessionId */
   'agent:resumeCliSession': {
     params: {
@@ -1114,7 +2032,15 @@ export interface RpcMethodRegistry {
       /** Previous agent ID (for in-place card replacement on resume) */
       previousAgentId?: string;
     };
-    result: { success: boolean; agentId?: string; error?: string };
+    result: {
+      success: boolean;
+      agentId?: string;
+      error?: string;
+      /** What the resume gate did: the session was resumed, or a fresh lane got a handoff brief, and why. */
+      resumeDecision?: import('./agent-process.types').AgentResumeOutcome;
+      /** Set with the fixed refusal text when the runtime refused the lane's named Claude account. */
+      code?: 'account_refused';
+    };
   };
   /** List background agents for a session */
   'agent:backgroundList': {
@@ -1128,6 +2054,42 @@ export interface RpcMethodRegistry {
         startedAt: number;
       }>;
     };
+  };
+  /**
+   * Read-only per-lane plan-limit rows, as `ptah_agent_list` prints them
+   * (TASK_2026_623 R10.1). Electron only; text and lane counts, no identity.
+   */
+  'agent:getLanePlanLimits': {
+    params: AgentGetLanePlanLimitsParams;
+    result: AgentGetLanePlanLimitsResult;
+  };
+  /**
+   * Per-slug outcome signals for the Agents tab (TASK_2026_646, Req 9.1).
+   * Read-only; ids, counts and ratios only, no text or identity.
+   */
+  'agent:outcomeSignals': {
+    params: AgentOutcomeSignalsParams;
+    result: AgentOutcomeSignalsResult;
+  };
+  /**
+   * Merged capability matrix for the Electron orchestration settings.
+   * Read-only. Unknown cells stay `kind: 'unknown'` ("unrated").
+   */
+  'agent:getCapabilityMatrix': {
+    params: AgentGetCapabilityMatrixParams;
+    result: AgentGetCapabilityMatrixResult;
+  };
+  'agent:getRoutingEvidence': {
+    params: AgentGetRoutingEvidenceParams;
+    result: AgentGetRoutingEvidenceResult;
+  };
+  /**
+   * Decision-capable models of one host, for the decision-model picker
+   * (TASK_2026_684, Requirement 4). Every host; ids and counts only.
+   */
+  'agent:listDecisionModels': {
+    params: AgentListDecisionModelsParams;
+    result: AgentListDecisionModelsResult;
   };
   'ptahCli:list': {
     params: PtahCliListParams;
@@ -1162,30 +2124,29 @@ export interface RpcMethodRegistry {
     result: { skills: InstalledSkill[] };
   };
   /**
-   * Install a skills.sh skill into its Ptah-owned source root, then propagate.
+   * Install a skills.sh skill into a Ptah-owned source root, then propagate.
    *
-   * Neither `scope` nor `agents` survives from the pre-TASK_2026_288 shape, and
-   * both were removed for the same reason: each named a choice the
-   * implementation could not make.
+   * `scope` picks the source root (TASK_2026_853 Phase D): `'workspace'` (the
+   * server default) is `{ws}/.ptah/plugins/ptah-skillssh-<id>` and loads only
+   * in that workspace; `'global'` is `~/.ptah/plugins/ptah-skillssh-<id>` and
+   * loads everywhere. It is not the pre-TASK_2026_288 `'project' | 'global'`
+   * parameter, which chose a CLI skills folder the reconciler now owns.
    *
-   * - `agents?: SkillAgentTarget[]` was declared, validated and then dropped on
-   *   the floor — every install hardcoded `--agent claude-code`. It is gone
-   *   rather than wired because target selection now has ONE owner: the
-   *   reconciler fans a skill out to every CLI `IHarnessCliDetector` finds.
-   *   Honouring a per-install list would be a second, divergent copy of that
-   *   decision, and a skill installed "for Codex only" would be silently
-   *   overwritten by the next pass anyway.
-   * - `scope: 'project' | 'global'` chose between `{ws}/.claude/skills` and
-   *   `~/.claude/skills`. The reconciler reconciles neither, so both values
-   *   became the same user-global source root. Per-workspace control moved to
-   *   `disabledPluginIds` / `disabledSkillIds`, which is reversible.
+   * `agents?: SkillAgentTarget[]` stays gone: target selection has ONE owner,
+   * the reconciler, which fans a skill out to every CLI `IHarnessCliDetector`
+   * finds. A per-install list would be a second, divergent copy of that rule.
    */
   'skillsSh:install': {
-    params: {
-      source: string;
-      skillId?: string;
+    params: SkillsShInstallParams;
+    result: {
+      success: boolean;
+      error?: string;
+      /** The scope the server resolved and installed into. */
+      scope?: CapabilityScope;
+      /** Local items the install left as the user's. */
+      kept?: KeptItem[];
+      libraryPass?: LibraryPassStatus;
     };
-    result: { success: boolean; error?: string };
   };
   'skillsSh:uninstall': {
     params: { name: string };
@@ -1208,8 +2169,8 @@ export interface RpcMethodRegistry {
     result: McpDirectoryGetDetailsResult;
   };
   'mcpDirectory:install': {
-    params: McpDirectoryInstallParams;
-    result: McpDirectoryInstallResult;
+    params: McpDirectoryScopedInstallParams;
+    result: McpDirectoryScopedInstallResult;
   };
   'mcpDirectory:uninstall': {
     params: McpDirectoryUninstallParams;
@@ -1219,49 +2180,13 @@ export interface RpcMethodRegistry {
     params: McpDirectoryListInstalledParams;
     result: McpDirectoryListInstalledResult;
   };
+  'mcpDirectory:setStdioApproval': {
+    params: McpDirectorySetStdioApprovalParams;
+    result: McpDirectorySetStdioApprovalResult;
+  };
   'mcpDirectory:getPopular': {
     params: McpDirectoryGetPopularParams;
     result: McpDirectoryGetPopularResult;
-  };
-  'mcpDirectory:setSmitheryApiKey': {
-    params: McpDirectorySetSmitheryApiKeyParams;
-    result: McpDirectorySetSmitheryApiKeyResult;
-  };
-  'mcpDirectory:getSmitheryKeyStatus': {
-    params: McpDirectoryGetSmitheryKeyStatusParams;
-    result: McpDirectoryGetSmitheryKeyStatusResult;
-  };
-  'mcpDirectory:resolveSmithery': {
-    params: McpDirectoryResolveSmitheryParams;
-    result: McpDirectoryResolveSmitheryResult;
-  };
-  'mcpDirectory:installSmithery': {
-    params: McpDirectoryInstallSmitheryParams;
-    result: McpDirectoryInstallSmitheryResult;
-  };
-  'mcpDirectory:uninstallSmithery': {
-    params: McpDirectoryUninstallSmitheryParams;
-    result: McpDirectoryUninstallSmitheryResult;
-  };
-  'mcpDirectory:listSmitheryInstalled': {
-    params: McpDirectoryListSmitheryInstalledParams;
-    result: McpDirectoryListSmitheryInstalledResult;
-  };
-  'mcpDirectory:smitheryAccount': {
-    params: McpDirectorySmitheryAccountParams;
-    result: McpDirectorySmitheryAccountResult;
-  };
-  'mcpDirectory:listSmitheryConnections': {
-    params: McpDirectoryListSmitheryConnectionsParams;
-    result: McpDirectoryListSmitheryConnectionsResult;
-  };
-  'mcpDirectory:smitheryConnectionStatus': {
-    params: McpDirectorySmitheryConnectionStatusParams;
-    result: McpDirectorySmitheryConnectionStatusResult;
-  };
-  'mcpDirectory:openSmitherySetup': {
-    params: McpDirectoryOpenSmitherySetupParams;
-    result: McpDirectoryOpenSmitherySetupResult;
   };
   'mcpDirectory:connectOAuth': {
     params: McpDirectoryConnectOAuthParams;
@@ -1287,6 +2212,21 @@ export interface RpcMethodRegistry {
     params: McpDirectoryGetOAuthRedirectUriParams;
     result: McpDirectoryGetOAuthRedirectUriResult;
   };
+  /** Every MCP server, skill and plugin row for the active workspace. */
+  'capabilities:getState': {
+    params: CapabilitiesGetStateParams;
+    result: CapabilitiesGetStateResult;
+  };
+  /** The effective set a session in the active workspace would load. */
+  'capabilities:getEffective': {
+    params: CapabilitiesGetEffectiveParams;
+    result: CapabilitiesGetEffectiveResult;
+  };
+  /** One workspace or global toggle; returns the re-resolved row. */
+  'capabilities:setEnabled': {
+    params: CapabilitiesSetEnabledParams;
+    result: CapabilitiesSetEnabledResult;
+  };
   'workspace:getInfo': {
     params: Record<string, never>;
     result: {
@@ -1297,7 +2237,7 @@ export interface RpcMethodRegistry {
     };
   };
   'workspace:addFolder': {
-    params: Record<string, never>;
+    params: { mode?: 'open' | 'create' };
     result: { path: string | null; name: string | null; error?: string };
   };
   'workspace:removeFolder': {
@@ -1312,103 +2252,9 @@ export interface RpcMethodRegistry {
     params: { path: string };
     result: { success: boolean; path: string; name: string; error?: string };
   };
-  'layout:persist': {
-    params: Record<string, unknown>;
-    result: { success: boolean };
-  };
-  'layout:restore': {
+  'workspace:listRecent': {
     params: Record<string, never>;
-    result: { success: boolean };
-  };
-  'editor:revertFiles': {
-    params: EditorRevertFilesParams;
-    result: EditorRevertFilesResult;
-  };
-  'editor:openFile': {
-    params: { filePath: string };
-    result: {
-      success: boolean;
-      content?: string;
-      filePath?: string;
-      error?: string;
-    };
-  };
-  'editor:saveFile': {
-    params: { filePath: string; content: string };
-    result: { success: boolean; error?: string };
-  };
-  'editor:getFileTree': {
-    params: { rootPath?: string };
-    result: {
-      success: boolean;
-      tree: Array<{
-        name: string;
-        path: string;
-        type: 'file' | 'directory';
-        children?: unknown[];
-      }>;
-      error?: string;
-    };
-  };
-
-  'editor:getDirectoryChildren': {
-    params: { dirPath: string };
-    result: {
-      success: boolean;
-      children: Array<{
-        name: string;
-        path: string;
-        type: 'file' | 'directory';
-      }>;
-      error?: string;
-    };
-  };
-  'editor:createFile': {
-    params: { filePath: string; content?: string };
-    result: { success: boolean; error?: string };
-  };
-  'editor:createFolder': {
-    params: { folderPath: string };
-    result: { success: boolean; error?: string };
-  };
-  'editor:renameItem': {
-    params: { oldPath: string; newPath: string };
-    result: { success: boolean; error?: string };
-  };
-  'editor:deleteItem': {
-    params: { itemPath: string; isDirectory: boolean };
-    result: { success: boolean; error?: string };
-  };
-  'editor:getSetting': {
-    params: { key: string };
-    result: { success: boolean; value?: unknown; error?: string };
-  };
-  'editor:updateSetting': {
-    params: { key: string; value: unknown };
-    result: { success: boolean; error?: string };
-  };
-  'editor:searchInFiles': {
-    params: {
-      query: string;
-      isRegex: boolean;
-      caseSensitive: boolean;
-      maxFileResults?: number;
-      maxMatchesPerFile?: number;
-    };
-    result: {
-      success: boolean;
-      files: Array<{
-        filePath: string;
-        matches: Array<{ line: number; lineText: string; matchText: string }>;
-      }>;
-      truncated: boolean;
-      totalMatches: number;
-      error?: string;
-    };
-  };
-  'editor:listAllFiles': {
-    params: Record<string, never>;
-    result: { success: boolean; files: string[]; error?: string };
+    result: WorkspaceListRecentResult;
   };
   'file:read': {
     params: { path: string };
@@ -1438,20 +2284,41 @@ export interface RpcMethodRegistry {
     params: { provider: string; apiKey: string };
     result: { success: boolean; error?: string };
   };
+  'auth:setDirectAnthropicApiKey': {
+    params: { apiKey: string | null };
+    result: { success: boolean; error?: string };
+  };
+  'auth:deleteStoredKey': {
+    params: AuthDeleteStoredKeyParams;
+    result: AuthDeleteStoredKeyResult;
+  };
   'auth:getStatus': {
     params: Record<string, never>;
     result: { isAuthenticated: boolean; provider: string; hasApiKey: boolean };
   };
   'auth:getApiKeyStatus': {
     params: Record<string, never>;
+    result: AuthGetApiKeyStatusResult;
+  };
+  'settings:get': {
+    params: { key: string };
+    result: { success: boolean; value?: unknown; error?: string };
+  };
+  'settings:getMotion': {
+    params: Record<string, never>;
     result: {
-      providers: Array<{
-        provider: string;
-        displayName: string;
-        hasApiKey: boolean;
-        isDefault: boolean;
-      }>;
+      success: boolean;
+      preference?: 'always' | 'system' | 'reduce';
+      error?: string;
     };
+  };
+  'settings:setMotion': {
+    params: { preference: 'always' | 'system' | 'reduce' };
+    result: { success: boolean; error?: string };
+  };
+  'settings:set': {
+    params: { key: string; value: unknown };
+    result: { success: boolean; error?: string };
   };
   'settings:export': {
     params: Record<string, never>;
@@ -1499,6 +2366,18 @@ export interface RpcMethodRegistry {
     result: { success: boolean };
   };
   'git:info': { params: GitInfoParams; result: GitInfoResult };
+  'git:watchRoots': {
+    params: GitWatchRootsParams;
+    result: GitWatchRootsResult;
+  };
+  'git:reviewChanges': {
+    params: GitReviewChangesParams;
+    result: GitReviewChangesResult;
+  };
+  'git:reviewFile': {
+    params: GitReviewFileParams;
+    result: GitReviewFileResult;
+  };
   'git:worktrees': { params: GitWorktreesParams; result: GitWorktreesResult };
   'git:addWorktree': {
     params: GitAddWorktreeParams;
@@ -1512,6 +2391,24 @@ export interface RpcMethodRegistry {
   'git:unstage': { params: GitUnstageParams; result: GitUnstageResult };
   'git:discard': { params: GitDiscardParams; result: GitDiscardResult };
   'git:commit': { params: GitCommitParams; result: GitCommitResult };
+  'git:cancelOperation': {
+    params: GitCancelOperationParams;
+    result: GitCancelOperationResult;
+  };
+  'git:generateCommitMessage': {
+    params: GitGenerateCommitMessageParams;
+    result: GitGenerateCommitMessageResult;
+  };
+  'git:prStatus': { params: GitPrStatusParams; result: GitPrStatusResult };
+  'git:operationAbort': {
+    params: GitOperationAbortParams;
+    result: GitOperationAbortResult;
+  };
+  'git:operationContinue': {
+    params: GitOperationContinueParams;
+    result: GitOperationContinueResult;
+  };
+  'git:log': { params: GitLogParams; result: GitLogResult };
   'git:showFile': { params: GitShowFileParams; result: GitShowFileResult };
   'git:diffFile': { params: GitDiffFileParams; result: GitDiffFileResult };
   'git:applyHunks': {
@@ -1519,20 +2416,31 @@ export interface RpcMethodRegistry {
     result: GitApplyHunksResult;
   };
   'git:push': { params: GitPushParams; result: GitPushResult };
+  'git:pull': { params: GitPullParams; result: GitPullResult };
+  'git:fetch': { params: GitFetchParams; result: GitFetchResult };
   'git:branches': { params: GitBranchesParams; result: GitBranchesResult };
   'git:checkout': { params: GitCheckoutParams; result: GitCheckoutResult };
   'git:stashList': { params: GitStashListParams; result: GitStashListResult };
+  'git:stashApply': {
+    params: GitStashApplyParams;
+    result: GitStashMutationResult;
+  };
+  'git:stashPop': { params: GitStashPopParams; result: GitStashMutationResult };
+  'git:stashDrop': {
+    params: GitStashDropParams;
+    result: GitStashMutationResult;
+  };
+  'git:stashShow': { params: GitStashShowParams; result: GitStashShowResult };
   'git:tags': { params: GitTagsParams; result: GitTagsResult };
   'git:remotes': { params: GitRemotesParams; result: GitRemotesResult };
   'git:lastCommit': {
     params: GitLastCommitParams;
     result: GitLastCommitResult;
   };
-  'terminal:create': {
-    params: TerminalCreateParams;
-    result: TerminalCreateResult;
+  'git:turnChangeSets': {
+    params: GitTurnChangeSetsParams;
+    result: GitTurnChangeSetsResult;
   };
-  'terminal:kill': { params: TerminalKillParams; result: TerminalKillResult };
   'harness:initialize': {
     params: HarnessInitializeParams;
     result: HarnessInitializeResponse;
@@ -1593,6 +2501,10 @@ export interface RpcMethodRegistry {
     params: HarnessStartNewProjectParams;
     result: HarnessStartNewProjectResult;
   };
+  'harness:get-proposal': {
+    params: HarnessGetProposalParams;
+    result: HarnessGetProposalResult;
+  };
   'harness:workflow-prompt': {
     params: HarnessWorkflowPromptParams;
     result: HarnessWorkflowPromptResponse;
@@ -1636,6 +2548,7 @@ export interface RpcMethodRegistry {
     result: HarnessSetSkillSelectionResult;
   };
   'memory:list': { params: MemoryListParams; result: MemoryListResult };
+  'memory:graph': { params: MemoryGraphParams; result: MemoryGraphResult };
   'memory:search': { params: MemorySearchParams; result: MemorySearchResult };
   'memory:get': { params: MemoryGetParams; result: MemoryGetResult };
   'memory:pin': { params: MemoryPinParams; result: MemoryPinResult };
@@ -1673,6 +2586,14 @@ export interface RpcMethodRegistry {
   'memory:getTriggers': {
     params: MemoryGetTriggersParams;
     result: MemoryGetTriggersResult;
+  };
+  'memory:listQuarantined': {
+    params: MemoryListQuarantinedParams;
+    result: MemoryListQuarantinedResult;
+  };
+  'memory:restoreQuarantined': {
+    params: MemoryRestoreQuarantinedParams;
+    result: MemoryRestoreQuarantinedResult;
   };
   'mem:searchIndex': {
     params: MemSearchIndexParams;
@@ -1722,74 +2643,6 @@ export interface RpcMethodRegistry {
     params: CorpusSuggestParams;
     result: CorpusSuggestResult;
   };
-  'skillSynthesis:listCandidates': {
-    params: SkillSynthesisListCandidatesParams;
-    result: SkillSynthesisListCandidatesResult;
-  };
-  'skillSynthesis:getCandidate': {
-    params: SkillSynthesisGetCandidateParams;
-    result: SkillSynthesisGetCandidateResult;
-  };
-  'skillSynthesis:promote': {
-    params: SkillSynthesisPromoteParams;
-    result: SkillSynthesisPromoteResult;
-  };
-  'skillSynthesis:reject': {
-    params: SkillSynthesisRejectParams;
-    result: SkillSynthesisRejectResult;
-  };
-  'skillSynthesis:invocations': {
-    params: SkillSynthesisInvocationsParams;
-    result: SkillSynthesisInvocationsResult;
-  };
-  'skillSynthesis:stats': {
-    params: SkillSynthesisStatsParams;
-    result: SkillSynthesisStatsResult;
-  };
-  'skillSynthesis:getSettings': {
-    params: SkillSynthesisGetSettingsParams;
-    result: SkillSynthesisGetSettingsResult;
-  };
-  'skillSynthesis:updateSettings': {
-    params: SkillSynthesisUpdateSettingsParams;
-    result: SkillSynthesisUpdateSettingsResult;
-  };
-  'skillSynthesis:pin': {
-    params: SkillSynthesisPinParams;
-    result: SkillSynthesisPinResult;
-  };
-  'skillSynthesis:unpin': {
-    params: SkillSynthesisUnpinParams;
-    result: SkillSynthesisUnpinResult;
-  };
-  'skillSynthesis:runCurator': {
-    params: SkillSynthesisRunCuratorParams;
-    result: SkillSynthesisRunCuratorResult;
-  };
-  'skillSynthesis:diagnostics': {
-    params: SkillDiagnosticsParams;
-    result: SkillDiagnosticsResult;
-  };
-  'skillSynthesis:analyzeNow': {
-    params: SkillAnalyzeNowParams;
-    result: SkillAnalyzeNowResult;
-  };
-  'skillSynthesis:setTriggers': {
-    params: SkillSetTriggersParams;
-    result: SkillSetTriggersResult;
-  };
-  'skillSynthesis:getTriggers': {
-    params: SkillGetTriggersParams;
-    result: SkillGetTriggersResult;
-  };
-  'skillSynthesis:setLanes': {
-    params: SkillSetLanesParams;
-    result: SkillSetLanesResult;
-  };
-  'skillSynthesis:getLanes': {
-    params: SkillGetLanesParams;
-    result: SkillGetLanesResult;
-  };
   'skillSynthesis:listClones': {
     params: SkillSynthesisListClonesParams;
     result: SkillSynthesisListClonesResult;
@@ -1797,10 +2650,6 @@ export interface RpcMethodRegistry {
   'skillSynthesis:getClone': {
     params: SkillSynthesisGetCloneParams;
     result: SkillSynthesisGetCloneResult;
-  };
-  'skillSynthesis:enhanceNow': {
-    params: SkillSynthesisEnhanceNowParams;
-    result: SkillSynthesisEnhanceNowResult;
   };
   'skillSynthesis:previewEnhancement': {
     params: SkillSynthesisPreviewEnhancementParams;
@@ -1826,6 +2675,26 @@ export interface RpcMethodRegistry {
     params: SkillSynthesisKeepCloneParams;
     result: SkillSynthesisKeepCloneResult;
   };
+  'skillSynthesis:saveCloneBody': {
+    params: SkillSynthesisSaveCloneBodyParams;
+    result: SkillSynthesisSaveCloneBodyResult;
+  };
+  'skillSynthesis:listQuarantinedAgents': {
+    params: SkillSynthesisListQuarantinedAgentsParams;
+    result: SkillSynthesisListQuarantinedAgentsResult;
+  };
+  'skillSynthesis:restoreQuarantinedAgent': {
+    params: SkillSynthesisRestoreQuarantinedAgentParams;
+    result: SkillSynthesisRestoreQuarantinedAgentResult;
+  };
+  'skillSynthesis:getAgentModels': {
+    params: SkillSynthesisGetAgentModelsParams;
+    result: SkillSynthesisGetAgentModelsResult;
+  };
+  'skillSynthesis:setAgentModel': {
+    params: SkillSynthesisSetAgentModelParams;
+    result: SkillSynthesisSetAgentModelResult;
+  };
   'skillSynthesis:invocationStats': {
     params: SkillSynthesisInvocationStatsParams;
     result: SkillSynthesisInvocationStatsResult;
@@ -1838,38 +2707,6 @@ export interface RpcMethodRegistry {
     params: SkillSynthesisGetScorecardDetailParams;
     result: SkillSynthesisGetScorecardDetailResult;
   };
-  'skillSynthesis:listSuggestions': {
-    params: SkillSynthesisListSuggestionsParams;
-    result: SkillSynthesisListSuggestionsResult;
-  };
-  'skillSynthesis:acceptSuggestion': {
-    params: SkillSynthesisAcceptSuggestionParams;
-    result: SkillSynthesisAcceptSuggestionResult;
-  };
-  'skillSynthesis:dismissSuggestion': {
-    params: SkillSynthesisDismissSuggestionParams;
-    result: SkillSynthesisDismissSuggestionResult;
-  };
-  'skillSynthesis:getSuggestion': {
-    params: SkillSynthesisGetSuggestionParams;
-    result: SkillSynthesisGetSuggestionResult;
-  };
-  'skillSynthesis:updateSuggestion': {
-    params: SkillSynthesisUpdateSuggestionParams;
-    result: SkillSynthesisUpdateSuggestionResult;
-  };
-  'skillSynthesis:rejectBulk': {
-    params: SkillSynthesisRejectBulkParams;
-    result: SkillSynthesisRejectBulkResult;
-  };
-  'skillSynthesis:promoteBulk': {
-    params: SkillSynthesisPromoteBulkParams;
-    result: SkillSynthesisPromoteBulkResult;
-  };
-  'skillSynthesis:rejectByPattern': {
-    params: SkillSynthesisRejectByPatternParams;
-    result: SkillSynthesisRejectByPatternResult;
-  };
   'skillSynthesis:listSpecs': {
     params: SkillSynthesisListSpecsParams;
     result: SkillSynthesisListSpecsResult;
@@ -1881,14 +2718,6 @@ export interface RpcMethodRegistry {
   'skillSynthesis:clearStaleSpecs': {
     params: SkillSynthesisClearStaleSpecsParams;
     result: SkillSynthesisClearStaleSpecsResult;
-  };
-  'skillSynthesis:queue': {
-    params: SkillSynthesisQueueParams;
-    result: SkillSynthesisQueueResult;
-  };
-  'skillSynthesis:digest': {
-    params: SkillSynthesisDigestParams;
-    result: SkillSynthesisDigestResult;
   };
   'cron:list': { params: CronListParams; result: CronListResult };
   'cron:get': { params: CronGetParams; result: CronGetResult };
@@ -2027,6 +2856,17 @@ export interface RpcMethodRegistry {
     result: VoiceTestConnectionResult;
   };
 
+  /**
+   * Pull the current boot readiness. Same shape as the
+   * `boot:readinessChanged` push, because a renderer that missed the push —
+   * Angular installs its message listener after `did-finish-load`, and a
+   * renderer reload gets no replay — must not need a second consumer path.
+   */
+  'boot:getReadiness': {
+    params: Record<string, never>;
+    result: BootGetReadinessResult;
+  };
+
   'db:health': {
     params: { fullCheck?: boolean };
     result: DbHealthResult;
@@ -2095,15 +2935,31 @@ export interface RpcMethodRegistry {
     params: UpdateMarkDownloadedParams;
     result: UpdateMarkDownloadedResult;
   };
+  'diagnostics:go-vet-consent-get': {
+    params: DiagnosticsGoVetConsentGetParams;
+    result: DiagnosticsGoVetConsentGetResult;
+  };
+  'diagnostics:go-vet-consent-set': {
+    params: DiagnosticsGoVetConsentSetParams;
+    result: DiagnosticsGoVetConsentSetResult;
+  };
   'tasks:list': { params: TasksListParams; result: TasksListResult };
   'tasks:get': { params: TasksGetParams; result: TasksGetResult };
+  'tasks:getDigest': {
+    params: TasksGetDigestParams;
+    result: TasksGetDigestResult;
+  };
   'tasks:getArtifact': {
     params: TasksGetArtifactParams;
     result: TasksGetArtifactResult;
   };
-  'tasks:getRoundJudge': {
-    params: TasksGetRoundJudgeParams;
-    result: TasksGetRoundJudgeResult;
+  'tasks:readFolderMarkdown': {
+    params: TasksReadFolderMarkdownParams;
+    result: TasksReadFolderMarkdownResult;
+  };
+  'tasks:listFolderEntries': {
+    params: TasksListFolderEntriesParams;
+    result: TasksListFolderEntriesResult;
   };
   'tasks:create': { params: TasksCreateParams; result: TasksCreateResult };
   'tasks:sweepFinished': {
@@ -2169,252 +3025,36 @@ export interface RpcMethodRegistry {
     params: OutputStyleDiagnoseParams;
     result: OutputStyleDiagnoseResult;
   };
-}
-
-/**
- * The judge verdict vocabulary on the wire (TASK_2026_180, Phase 1).
- *
- * Structural mirror of `JudgeStatus` in
- * `skill-synthesis/src/lib/types.ts` — declared here rather than imported
- * because `libs/shared` is the foundation layer and may not import a backend
- * lib. `SkillCandidateStore` remains the enforcing gate on both edges; this
- * union is the wire restatement, not a second validation layer.
- */
-export type SkillJudgeStatusDto = 'scored' | 'unscored' | 'disabled';
-
-/**
- * The five criteria the judge scores. Carried individually rather than only as
- * an average so the UI can render a scorecard instead of one collapsed number.
- * `null` per criterion means "this criterion was not scored".
- */
-export interface SkillJudgeCriteriaDto {
-  novelty: number | null;
-  actionability: number | null;
-  scope: number | null;
-  generalization: number | null;
-  triggerClarity: number | null;
-}
-
-/**
- * Who produced one entry in a judge PANEL, on the wire (TASK_2026_180, Phase 3).
- *
- * Structural mirror of `JudgePanelRole` in `skill-synthesis/src/lib/types.ts`,
- * restated here for the same reason `SkillJudgeStatusDto` is: `libs/shared` is
- * the foundation layer and may not import a backend lib.
- *
- * Three roles, not two: the escalation is a THIRD opinion taken when the two
- * panellists disagreed, not an edit of either one's. Folding it into a
- * panellist role would erase the fact that a disagreement happened, which is
- * the only reason the third call was ever paid for.
- */
-export type SkillJudgePanelRoleDto =
-  | 'panellist-a'
-  | 'panellist-b'
-  | 'escalation';
-
-/**
- * One panellist's answer, as the wire carries it.
- *
- * A panel entry is a VERDICT, and it carries the same `status`/`score`
- * contract `SkillSynthesisCandidateSummary.judgeScore` does: only `'scored'`
- * may carry a number, and every other status carries `score: null`. Letting
- * `{ status: 'unscored', score: 10 }` reach a renderer would be the fabricated
- * verdict Phase 1 removed, one field to the left.
- */
-export interface SkillJudgePanelRationaleDto {
-  role: SkillJudgePanelRoleDto;
-  status: SkillJudgeStatusDto;
-  /** Populated ONLY on `status: 'scored'`. Never `0` as a stand-in for absent. */
-  score: number | null;
-  /** `null` = this panellist produced no per-criterion breakdown. */
-  criteria: SkillJudgeCriteriaDto | null;
-  /** A judge reason, or a lane failure's own user-facing reason. */
-  reason: string;
-  /** The rendering the escalation prompt actually read, as stored. */
-  summary: string;
-}
-
-export interface SkillSynthesisCandidateSummary {
-  id: string;
-  /**
-   * The SLUG. An internal id and the `SKILL.md` folder name — never a title.
-   * Render `displayName` and fall back to this.
-   */
-  name: string;
-  description: string;
-  status: 'candidate' | 'promoted' | 'rejected';
-  successCount: number;
-  failureCount: number;
-  createdAt: number;
-  promotedAt: number | null;
-  rejectedAt: number | null;
-  rejectedReason: string | null;
-  pinned: boolean;
-  /**
-   * The workspace this candidate was captured in, or `null` when its origin is
-   * unknown (captured before the column existed and not resolvable from the
-   * synthesis queue). `null` is NOT "cross-project" and must not be rendered as
-   * one — the honest label is "unknown project".
-   */
-  workspaceRoot: string | null;
-  // ── Judge verdict (TASK_2026_180, Phase 1) ────────────────────────────────
-  /** Human-readable title. `null` = none yet; the UI falls back to `name`. */
-  displayName: string | null;
-  /**
-   * `null` = the candidate was NOT scored — never judged, judged while the
-   * gate was off, or a judge call that failed. It is NOT a low score and it is
-   * NEVER `0`. Coalescing this to zero re-introduces exactly the defect this
-   * field exists to remove: before it, a failed judge call fabricated a verdict
-   * the UI then rendered as genuine. Read `judgeStatus` to tell the cases
-   * apart.
-   */
-  judgeScore: number | null;
-  /** `null` = no verdict has ever been recorded for this candidate. */
-  judgeStatus: SkillJudgeStatusDto | null;
-  /**
-   * Why. For `'unscored'` this is the FAILURE ("rate limited"), not a critique.
-   */
-  judgeReason: string | null;
-  /** `null` = the judge produced no per-criterion breakdown. */
-  judgeCriteria: SkillJudgeCriteriaDto | null;
-  // ── Empirical gates (TASK_2026_180, Phase 3) ──────────────────────────────
-  // Every number below repeats the `judgeScore` rule, for the same reason and
-  // with the same consequence for getting it wrong: `null` is NOT zero.
-  /**
-   * Plan-vs-actual replay alignment, 0–1.
-   *
-   * `null` = the replay NEVER RAN — no hold-out session existed, the gate was
-   * off, or the replay produced no trustworthy number. A genuine `0` means the
-   * replay ran and the skill aligned with nothing, which is real evidence
-   * AGAINST promotion. A reader that coalesces `null` to `0` turns "we never
-   * measured this" into "we measured it and it failed" — exactly the
-   * fabricated verdict Phase 1 removed, and it also makes an unmeasured
-   * candidate look ineligible for the retry it is still owed.
-   */
-  replayConfidence: number | null;
-  /**
-   * Description-only trigger-retrieval score, derived from precision + recall.
-   *
-   * `null` = the trigger eval never ran. A genuine `0` means the description
-   * retrieved nothing. Same rule as {@link replayConfidence}: never coalesce.
-   */
-  triggerScore: number | null;
-  /**
-   * The panel's per-role rationales, parsed off the stored JSON.
-   *
-   * `null` = no readable panel — either none was ever convened, or the stored
-   * record failed to parse or to satisfy the `status`/`score` contract. Never
-   * `[]`: the store refuses to write a panel with no members, so an empty list
-   * would describe a deliberation nobody held.
-   */
-  judgePanelRationales: SkillJudgePanelRationaleDto[] | null;
-}
-
-export interface SkillSynthesisCandidateDetail extends SkillSynthesisCandidateSummary {
-  bodyPath: string;
-  body: string | null;
-  trajectoryHash: string;
-  sourceSessionIds: string[];
-}
-
-export interface SkillSynthesisInvocationEntry {
-  id: string;
-  skillId: string;
-  sessionId: string;
-  succeeded: boolean;
-  invokedAt: number;
-  notes: string | null;
-}
-
-/**
- * How wide the candidate list reaches across projects.
- *
- * `'workspace'` — the current workspace, PLUS every candidate whose origin is
- * unknown (`workspaceRoot: null`: captured before the origin column existed).
- * Unknown rows are included rather than hidden, because hiding them would make
- * pre-existing candidates unreachable in every project.
- *
- * `'all'` — every candidate in `~/.ptah/state/ptah.sqlite`, which is shared by
- * every workspace on the machine.
- */
-export type SkillSynthesisCandidateScope = 'workspace' | 'all';
-
-export interface SkillSynthesisListCandidatesParams {
-  status?: 'candidate' | 'promoted' | 'rejected' | 'all';
-  limit?: number;
-  /**
-   * Defaults to `'workspace'`. The default is deliberately the NARROW one: a
-   * candidate is unreviewed work captured from one session in one project, and
-   * before this existed a freshly opened project's review queue was every
-   * other project's backlog.
-   *
-   * This scopes the LIST only. Promotion, clustering, dedup, the residency
-   * budget and the empirical gates all read the candidate set across projects
-   * on purpose — a promoted skill is propagated into every workspace.
-   */
-  scope?: SkillSynthesisCandidateScope;
-}
-export interface SkillSynthesisListCandidatesResult {
-  candidates: SkillSynthesisCandidateSummary[];
-}
-
-export interface SkillSynthesisGetCandidateParams {
-  id: string;
-}
-export interface SkillSynthesisGetCandidateResult {
-  candidate: SkillSynthesisCandidateDetail | null;
-}
-
-export interface SkillSynthesisPromoteParams {
-  id: string;
-}
-export interface SkillSynthesisPromoteResult {
-  promoted: boolean;
-  reason: string | null;
-  filePath: string | null;
-}
-
-export interface SkillSynthesisRejectParams {
-  id: string;
-  reason?: string;
-}
-export interface SkillSynthesisRejectResult {
-  rejected: boolean;
-}
-
-export interface SkillSynthesisRejectBulkParams {
-  ids: string[];
-  reason?: string;
-}
-export interface SkillSynthesisRejectBulkResult {
-  rejected: number;
-}
-export interface SkillSynthesisPromoteBulkParams {
-  ids: string[];
-}
-export interface SkillSynthesisPromoteBulkDecision {
-  id: string;
-  promoted: boolean;
-  reason: string | null;
-  filePath: string | null;
-}
-export interface SkillSynthesisPromoteBulkResult {
-  decisions: SkillSynthesisPromoteBulkDecision[];
-  promoted: number;
-}
-export interface SkillSynthesisRejectByPatternParams {
-  pattern: string;
-  reason?: string;
-}
-export interface SkillSynthesisRejectByPatternResult {
-  rejected: number;
-  matched: number;
+  'peerSession:list': {
+    params: PeerSessionListParams;
+    result: PeerSessionListResult;
+  };
+  'peerSession:send': {
+    params: PeerSessionSendParams;
+    result: PeerSessionSendResult;
+  };
+  // Host-owned surface state (TASK_2026_538): the webview's only channel.
+  'surface:read': { params: SurfaceReadParams; result: SurfaceReadResult };
+  'surface:change': {
+    params: SurfaceChangeParams;
+    result: SurfaceMutationResult;
+  };
+  'surface:select': {
+    params: SurfaceSelectParams;
+    result: SurfaceMutationResult;
+  };
+  'surface:action': {
+    params: SurfaceActionParams;
+    result: SurfaceActionResult;
+  };
+  'surface:operation': {
+    params: SurfaceOperationParams;
+    result: SurfaceOperationResult;
+  };
 }
 
 export type SkillSynthesisSpecStatus =
-  | 'active'
-  | 'complete-unharvested'
-  | 'harvested';
+  'active' | 'complete-unharvested' | 'harvested';
 export interface SkillSynthesisSpecSummary {
   taskId: string;
   status: SkillSynthesisSpecStatus;
@@ -2431,6 +3071,10 @@ export interface SkillSynthesisHarvestSpecsResult {
   scanned: number;
   harvested: number;
   reconciled: number;
+  /** Scanned specs not yet done or cancelled. Optional for older hosts. */
+  pending?: number;
+  /** TASK_* folders skipped because they have no valid task.md. Optional. */
+  skippedFolders?: number;
 }
 export interface SkillSynthesisClearStaleSpecsParams {
   retentionDays?: number;
@@ -2442,391 +3086,11 @@ export interface SkillSynthesisClearStaleSpecsResult {
   taskIds: string[];
 }
 
-/**
- * Every `skill_synthesis_queue.stage` member (migration `0032`).
- *
- * This union is the wire-side restatement of `SkillQueueStage` in
- * `@ptah-extension/skill-synthesis`, which `libs/shared` may not import (it is
- * the foundation layer). Drift is caught at COMPILE TIME in the direction that
- * matters: the handler maps a backend row into this type, so a stage added to
- * `0032` and to the backend union but not here fails `nx typecheck rpc-handlers`.
- */
-export type SkillSynthesisQueueStage =
-  | 'prefilter'
-  | 'archaeology'
-  | 'synthesis'
-  | 'embedding'
-  | 'clustering'
-  | 'cluster-synthesis'
-  | 'judge'
-  | 'judge-panel'
-  | 'replay'
-  | 'trigger-eval'
-  | 'digest';
-
-/** Every `skill_synthesis_queue.status` member (migration `0032`). */
-export type SkillSynthesisQueueStatus =
-  | 'queued'
-  | 'claimed'
-  | 'running'
-  | 'done'
-  | 'failed'
-  | 'unscored'
-  | 'skipped';
-
-/**
- * One queue row as the Activity surface sees it.
- *
- * `last_error` is deliberately ABSENT. It holds whatever a stage threw —
- * an SDK message, a provider payload, a SQLite driver string — and forwarding
- * that verbatim to a renderer is the "never expose a raw error message across
- * the boundary" rule. `reason` is the short, deliberately-authored sentence the
- * drain writes for exactly this purpose; the full error stays in the log.
- */
-export interface SkillSynthesisQueueItem {
-  id: string;
-  sessionId: string;
-  /** Round-robin fairness key. `''` for cross-project stages. */
-  workspaceRoot: string;
-  stage: SkillSynthesisQueueStage;
-  status: SkillSynthesisQueueStatus;
-  attemptCount: number;
-  enqueuedAt: number;
-  /** Epoch ms before which the row is not eligible. `0` = eligible now. */
-  notBefore: number;
-  finishedAt: number | null;
-  /** Which provider lane ran (or will run) the row. `null` before Phase 1. */
-  lane: string | null;
-  /** Short and user-facing — a stall reason, a skip reason, a backoff note. */
-  reason: string | null;
-  candidateId: string | null;
-}
-
-/**
- * One drain `job_runs` row, resolved to its tier.
- *
- * `durationMs` is precomputed rather than left to the renderer: a run that is
- * still in flight has no end, and `null` says that unambiguously where
- * `endedAt - startedAt` would silently produce `NaN`.
- */
-export interface SkillSynthesisDrainRun {
-  id: string;
-  jobId: string;
-  tier: SkillDrainTier;
-  scheduledFor: number;
-  startedAt: number | null;
-  endedAt: number | null;
-  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
-  /** `null` while the run has not finished. */
-  durationMs: number | null;
-  /** The drain's own summary line. Never a raw error message. */
-  summary: string | null;
-}
-
-/**
- * What one stage has actually SPENT today, from `skill_synthesis_budget`
- * (migration `0035`, keyed `(day_key, stage)` in UTC).
- *
- * This is the real token counter, not a proxy. Queue rows carry dispatches;
- * only the ledger carries tokens, and the ledger is day-and-stage-keyed rather
- * than row-keyed — so the cost figure rides the RESPONSE, not
- * {@link SkillSynthesisQueueItem}. A stage can appear here with no queue rows
- * left (it spent, then finished), and rows can exist for a stage that has spent
- * nothing; both are true statements and neither is derivable from the other.
- *
- * `stage: ''` is the unattributed bucket — spend no queue stage owned, such as
- * the foreground promotion gate's judge call. It is reported rather than
- * dropped because the entries must sum to the day total the daily cap
- * (`skillSynthesis.budget.maxTokensPerDay`) is compared against; an entry list
- * that summed to less would read as headroom the user does not have.
- */
-export interface SkillSynthesisStageSpend {
-  /** A queue stage, or `''` for spend no queue stage owned. */
-  stage: SkillSynthesisQueueStage | '';
-  inputTokens: number;
-  outputTokens: number;
-  /** `inputTokens + outputTokens` — the figure the daily cap gates on. */
-  totalTokens: number;
-  costUsd: number;
-}
-
-export interface SkillSynthesisQueueParams {
-  /** Queue rows to return, newest-enqueued first. */
-  limit?: number;
-  /** Drain runs to return, most-recently-scheduled first. */
-  runLimit?: number;
-}
-
-export interface SkillSynthesisQueueResult {
-  items: SkillSynthesisQueueItem[];
-  recentRuns: SkillSynthesisDrainRun[];
-  /** Today's UTC token ledger, one entry per stage, heaviest first. */
-  stageSpend: SkillSynthesisStageSpend[];
-}
-
-/**
- * Which sweep produced a digest item (TASK_2026_180 Phase 4).
- *
- * The wire restatement of `DigestItemKind` in `@ptah-extension/skill-synthesis`,
- * which `libs/shared` may not import. The names carry the `SkillDigest` prefix
- * rather than the backend's bare `DigestItem` because the RPC handler imports
- * BOTH sides into one file to map between them, and two `DigestItem`s in one
- * import list is a rename waiting to be got wrong.
- */
-export type SkillDigestItemKind =
-  | 'missed-trigger'
-  | 'friction-opportunity'
-  | 'win-rate'
-  | 'memory-signal';
-
-/**
- * The receipts behind one digest item.
- *
- * `winRate` IS `number | null` AND `null` IS NEVER `0`. `null` means nobody has
- * measured this skill; `0` means it was measured and lost every measured
- * session. `0` is falsy, so `winRate || x` anywhere on this path silently
- * retitles a measured failure as an absent measurement — use `??` or an
- * explicit `=== null`. The backend half of this rule lives on
- * `SkillCandidateStore.getWinRates()` and `scoreForWinRate`; this is the same
- * rule at the wire.
- */
-export interface SkillDigestEvidence {
-  /** Sessions that justify the item. NEVER empty — an item with no receipts is not filed. */
-  sessionIds: string[];
-  /** Per-kind tallies (`missedSessions`, `retry`, `invocations`, `memoryHits`, …). */
-  counts: Record<string, number>;
-  /** `wins / measured` for the skill involved; `null` = unmeasured, NEVER `0`. */
-  winRate: number | null;
-}
-
-/**
- * One ranked nudge. `score` is a 0–1 attention weight and the digest arrives
- * sorted by it DESCENDING; it is not a quality score and carries no unit beyond
- * "look at this one first". A digest item is never an action — the user still
- * accepts or dismisses.
- */
-export interface SkillDigestItem {
-  kind: SkillDigestItemKind;
-  /** One short human-facing line. Safe to render as a heading. */
-  title: string;
-  /** Why this was surfaced, stated as measured facts rather than advice. */
-  rationale: string;
-  /** Attention weight, 0–1. Higher first. */
-  score: number;
-  evidence: SkillDigestEvidence;
-}
-
-export interface SkillSynthesisDigestParams {
-  /**
-   * The workspace whose sessions are swept. Omitted = the host's current
-   * workspace; `''` is the explicit cross-project feed and is NOT the same
-   * request as omitting the field.
-   */
-  workspaceRoot?: string;
-  /** Items returned after ranking. Defaults to the curator's own limit. */
-  limit?: number;
-  /**
-   * Whether this sweep may SPEND on the authoring lane.
-   *
-   * **Omitted means `false`, and that asymmetry is the whole point of the
-   * field.** The digest's one write — sweep (a)'s description rewrite — is
-   * authored by an LLM on the `synthesis` lane, and that lane is NOT covered by
-   * the drain's per-item token budget: no handler is registered for the
-   * `digest` queue stage and nothing enqueues a `digest` row, so
-   * `SkillGapCuratorService.runDigest` only ever runs in the foreground from
-   * this RPC. There is no budget gate underneath it.
-   *
-   * The digest is also refreshed AUTOMATICALLY — on tab init and, debounced, on
-   * four background event kinds — so a default of `true` would mean background
-   * activity buying unbudgeted LLM calls. The failure mode of getting this
-   * wrong is spending the user's money, so the safe value is the one a caller
-   * gets by saying nothing: every automatic path omits it or sends `false`, and
-   * only an explicit user-initiated refresh may send `true`.
-   *
-   * `false` does not degrade the digest. The sweep falls back to appending the
-   * archaeologist's VERBATIM session intents — exactly what shipped before the
-   * lane existed — so the ranking, the evidence and the write are all unchanged;
-   * only the wording of the appended clause is cheaper.
-   */
-  allowRewrite?: boolean;
-}
-
-export interface SkillSynthesisDigestResult {
-  /** Ranked by `score` DESCENDING. The order is part of the contract. */
-  items: SkillDigestItem[];
-}
-
-export interface SkillSynthesisInvocationsParams {
-  skillId: string;
-  limit?: number;
-}
-export interface SkillSynthesisInvocationsResult {
-  invocations: SkillSynthesisInvocationEntry[];
-}
-
-export type SkillSynthesisStatsParams = Record<string, never>;
-export interface SkillSynthesisStatsResult {
-  totalCandidates: number;
-  totalPromoted: number;
-  totalRejected: number;
-  totalInvocations: number;
-  activeSkills: number;
-}
-
-/**
- * DTO mirroring all SkillSynthesisSettings fields.
- * Shared between frontend and backend — no branded types.
- */
-export interface SkillSynthesisSettingsDto {
-  enabled: boolean;
-  successesToPromote: number;
-  dedupCosineThreshold: number;
-  maxActiveSkills: number;
-  candidatesDir: string;
-  eligibilityMinTurns: number;
-  evictionDecayRate: number;
-  generalizationContextThreshold: number;
-  dedupClusterThreshold: number;
-  prefilterMinEdits: number;
-  prefilterMinChars: number;
-  prefilterMinToolUses: number;
-  judgeEnabled: boolean;
-  minJudgeScore: number;
-  judgeModel: string;
-  maxPinnedSkills: number;
-  curatorEnabled: boolean;
-  curatorIntervalHours: number;
-  suggestionMinClusterSize: number;
-  suggestionMaxCandidates: number;
-  // TASK_2026_180 Phase 0 — the drain knobs.
-  //
-  // The keys are DOTTED because `skillSynthesis:getSettings` builds its config
-  // key as `skillSynthesis.${schemaKey}` and `updateSettings` writes back the
-  // same way. A key of `'drain.cronExpr'` is therefore literally the settings
-  // path `skillSynthesis.drain.cronExpr`; renaming it to `drainCronExpr` would
-  // silently read and write a key that no host stores.
-  'drain.cronExpr': string;
-  'drain.nightlyCronExpr': string;
-  'drain.weeklyCronExpr': string;
-  'drain.maxItemsPerRun': number;
-  'drain.nightlyMaxItemsPerRun': number;
-  'drain.weeklyMaxItemsPerRun': number;
-  'drain.perWorkspaceBatch': number;
-  'drain.foregroundBackoffMs': number;
-  'drain.pauseOnBattery': boolean;
-  'drain.maxAttempts': number;
-  'drain.staleClaimTtlMs': number;
-  'budget.maxTokensPerDay': number;
-  trayKeepalive: boolean;
-}
-
-export type SkillSynthesisGetSettingsParams = Record<string, never>;
-export interface SkillSynthesisGetSettingsResult {
-  settings: SkillSynthesisSettingsDto;
-}
-
-export interface SkillSynthesisUpdateSettingsParams {
-  settings: Partial<SkillSynthesisSettingsDto>;
-}
-export interface SkillSynthesisUpdateSettingsResult {
-  updated: boolean;
-}
-
-export interface SkillSynthesisPinParams {
-  id: string;
-}
-export interface SkillSynthesisPinResult {
-  pinned: boolean;
-}
-
-export interface SkillSynthesisUnpinParams {
-  id: string;
-}
-export interface SkillSynthesisUnpinResult {
-  pinned: boolean;
-}
-
-export type SkillSynthesisRunCuratorParams = Record<string, never>;
-
-export interface SkillSynthesisCuratorOverlap {
-  skillIdA: string;
-  skillIdB: string;
-  reason: string;
-}
-
-export interface SkillSynthesisRunCuratorResult {
-  reportPath: string;
-  changesQueued: number;
-  skippedPinned: number;
-  overlaps?: SkillSynthesisCuratorOverlap[];
-  suggestionsCreated: number;
-}
-
 export type SkillSuggestionStatus = 'pending' | 'accepted' | 'dismissed';
-
-export interface SkillSuggestionSummary {
-  id: string;
-  name: string;
-  description: string;
-  clusterSize: number;
-  technologyFingerprint: string;
-  judgeScore: number;
-  memberSessionIds: string[];
-  status: SkillSuggestionStatus;
-  createdAt: number;
-}
-
-export interface SkillSuggestionDetail extends SkillSuggestionSummary {
-  body: string;
-}
-
-export interface SkillSynthesisListSuggestionsParams {
-  status?: SkillSuggestionStatus;
-}
-export interface SkillSynthesisListSuggestionsResult {
-  suggestions: SkillSuggestionSummary[];
-}
-
-export interface SkillSynthesisAcceptSuggestionParams {
-  id: string;
-}
-export interface SkillSynthesisAcceptSuggestionResult {
-  accepted: boolean;
-  filePath: string;
-}
-
-export interface SkillSynthesisDismissSuggestionParams {
-  id: string;
-  reason?: string;
-}
-export interface SkillSynthesisDismissSuggestionResult {
-  dismissed: boolean;
-}
-
-export interface SkillSynthesisGetSuggestionParams {
-  id: string;
-}
-export interface SkillSynthesisGetSuggestionResult {
-  suggestion: SkillSuggestionDetail | null;
-}
-
-export interface SkillSynthesisUpdateSuggestionParams {
-  id: string;
-  name?: string;
-  description?: string;
-  body?: string;
-}
-export interface SkillSynthesisUpdateSuggestionResult {
-  updated: boolean;
-  suggestion: SkillSuggestionDetail | null;
-}
 
 export type GatewayPlatformId = 'telegram' | 'discord' | 'slack';
 export type GatewayApprovalStatus =
-  | 'pending'
-  | 'approved'
-  | 'rejected'
-  | 'revoked';
+  'pending' | 'approved' | 'rejected' | 'revoked';
 export type GatewayMessageDirection = 'inbound' | 'outbound';
 
 export interface GatewayBindingDto {
@@ -3073,8 +3337,7 @@ export interface VoiceConfigDto {
 export type VoiceGetConfigParams = Record<string, never>;
 
 export type VoiceGetConfigResult =
-  | { ok: true; config: VoiceConfigDto }
-  | { ok: false; error: string };
+  { ok: true; config: VoiceConfigDto } | { ok: false; error: string };
 
 export interface VoiceSetConfigParams {
   whisperModel: string;
@@ -3109,8 +3372,7 @@ export interface TtsConfigDto {
 export type VoiceGetTtsConfigParams = Record<string, never>;
 
 export type VoiceGetTtsConfigResult =
-  | { ok: true; config: TtsConfigDto }
-  | { ok: false; error: string };
+  { ok: true; config: TtsConfigDto } | { ok: false; error: string };
 
 export interface VoiceSetTtsConfigParams {
   voice: string;
@@ -3121,8 +3383,7 @@ export interface VoiceSetTtsConfigParams {
 }
 
 export type VoiceSetTtsConfigResult =
-  | { ok: true }
-  | { ok: false; error: string };
+  { ok: true } | { ok: false; error: string };
 
 export type VoiceDownloadTtsModelParams = Record<string, never>;
 
@@ -3218,8 +3479,7 @@ export interface VoiceProviderConfigDto {
 export type VoiceGetProviderConfigParams = Record<string, never>;
 
 export type VoiceGetProviderConfigResult =
-  | { ok: true; config: VoiceProviderConfigDto }
-  | { ok: false; error: string };
+  { ok: true; config: VoiceProviderConfigDto } | { ok: false; error: string };
 
 export interface VoiceSetProviderConfigParams {
   ttsProvider?: 'local' | 'elevenlabs';
@@ -3233,8 +3493,7 @@ export interface VoiceSetProviderConfigParams {
 }
 
 export type VoiceSetProviderConfigResult =
-  | { ok: true }
-  | { ok: false; error: string };
+  { ok: true } | { ok: false; error: string };
 
 export interface VoiceSetApiKeyParams {
   providerId: 'elevenlabs';
@@ -3251,10 +3510,15 @@ export interface VoiceTestConnectionParams {
 }
 
 export type VoiceTestConnectionResult =
-  | { ok: true }
-  | { ok: false; error: string; category?: string };
+  { ok: true } | { ok: false; error: string; category?: string };
+
+/** A verdict marker must equal a whole trimmed line of the terminal result. */
+export type RequiredOutput =
+  | { kind: 'file'; path: string }
+  | { kind: 'verdict'; marker: string };
 
 export interface ScheduledJobDto {
+  requiredOutputs?: RequiredOutput[] | null;
   id: string;
   name: string;
   cronExpr: string;
@@ -3266,17 +3530,42 @@ export interface ScheduledJobDto {
   updatedAt: number;
   lastRunAt: number | null;
   nextRunAt: number | null;
+  /** Who created the job: the user (UI) or an agent session (MCP tool). */
+  createdBy: CronJobCreatorDto;
+  /** Status of the most recent run, or null when the job never ran. */
+  lastRunStatus: JobRunStatusDto | null;
+  /** Turn budget for a prompt run. `null` keeps the runner's own default. */
+  maxTurns: number | null;
+  /** Provider id this job pins, or `null` to follow the workspace's active
+   * provider. */
+  providerId: string | null;
+  /** Model id/tier this job pins, or `null` for the resolved default. */
+  model: string | null;
 }
 
+/** Origin of a scheduled job (issue #1400). */
+export type CronJobCreatorDto =
+  { kind: 'user' } | { kind: 'session'; sessionId: string };
+
+export type JobRunStatusDto =
+  'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+
 export interface JobRunDto {
+  terminalSubtype?: string | null;
+  numTurns?: number | null;
+  stopReason?: string | null;
+  cancelSource?: 'caller-signal' | 'runner-abort' | null;
+  missingOutputs?: string[] | null;
   id: string;
   jobId: string;
   scheduledFor: number;
   startedAt: number | null;
   endedAt: number | null;
-  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+  status: JobRunStatusDto;
   resultSummary: string | null;
   errorMessage: string | null;
+  /** SDK session id of the headless run, or null (handler jobs, old rows). */
+  sessionId: string | null;
 }
 
 export interface CronListParams {
@@ -3302,12 +3591,16 @@ export interface CronGetResult {
 }
 
 export interface CronCreateParams {
+  requiredOutputs?: RequiredOutput[];
   name: string;
   cronExpr: string;
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 export interface CronCreateResult {
   job: ScheduledJobDto;
@@ -3316,12 +3609,16 @@ export interface CronCreateResult {
 export interface CronUpdateParams {
   id: string;
   patch: {
+    requiredOutputs?: RequiredOutput[];
     name?: string;
     cronExpr?: string;
     timezone?: string;
     prompt?: string;
     workspaceRoot?: string | null;
     enabled?: boolean;
+    maxTurns?: number | null;
+    providerId?: string | null;
+    model?: string | null;
   };
 }
 export interface CronUpdateResult {
@@ -3366,6 +3663,80 @@ export interface CronNextFireResult {
   nextRunAt: number | null;
 }
 
+// --- `go vet` consent (TASK_2026_559 Batch 37b1c, O2 §3) -------------------
+
+/** Per-workspace `go vet` consent as the host judges it now. */
+export type GoVetConsentStateDto = 'off' | 'on' | 'stale';
+
+/**
+ * Why a stored consent no longer holds (User Decision 25): the folder moved,
+ * was replaced, or the Go binary changed. A `stale` consent never runs vet.
+ */
+export type GoVetConsentStaleReasonDto =
+  'root-moved' | 'root-replaced' | 'go-changed';
+
+/** Params for `diagnostics:go-vet-consent-get` — none. */
+export type DiagnosticsGoVetConsentGetParams = Record<string, never>;
+
+/** Response from `diagnostics:go-vet-consent-get`. */
+export interface DiagnosticsGoVetConsentGetResult {
+  /** `false` when the host has no per-workspace state storage. */
+  supported: boolean;
+  /** The active, host-registered workspace root, or `null`. */
+  workspace: { root: string } | null;
+  state: GoVetConsentStateDto;
+  /** Set only when `state` is `stale`. */
+  staleReason?: GoVetConsentStaleReasonDto;
+  /** The binary the consent records (`on`) or a grant would record; display only. */
+  goBinary?: string;
+  /**
+   * Opaque, host-issued identity of what this answer displays: the root's
+   * real path and file identity, and the Go binary a grant would record.
+   * Present whenever `workspace` is. A SET that enables must send it back
+   * unchanged; the host refuses (`workspace-changed` / `go-changed`) when the
+   * folder or the binary is no longer the one shown.
+   */
+  confirmToken?: string;
+}
+
+/** Params for `diagnostics:go-vet-consent-set`. */
+export interface DiagnosticsGoVetConsentSetParams {
+  enabled: boolean;
+  /**
+   * The root the caller last displayed (from GET). A comparison token only:
+   * the host writes to its own active root, and refuses with
+   * `workspace-changed` when the two differ.
+   */
+  workspaceRoot: string;
+  /**
+   * The `confirmToken` of the GET whose root and binary the user saw.
+   * Required when `enabled` is `true` (else `invalid-params`); ignored on a
+   * revoke, which is never refused for a changed target.
+   */
+  confirmToken?: string;
+  source: 'settings-ui' | 'cli';
+}
+
+/** Fixed refusal codes of `diagnostics:go-vet-consent-set`. */
+export type DiagnosticsGoVetConsentSetError =
+  | 'invalid-params'
+  | 'unsupported'
+  | 'no-workspace'
+  | 'workspace-changed'
+  | 'go-changed'
+  | 'no-go-binary'
+  | 'persist-failed';
+
+/** Response from `diagnostics:go-vet-consent-set`; success only after read-back. */
+export type DiagnosticsGoVetConsentSetResult =
+  | {
+      success: true;
+      state: 'on' | 'off';
+      /** On a grant: the binary the committed record binds (display). */
+      goBinary?: string;
+    }
+  | { success: false; error: DiagnosticsGoVetConsentSetError };
+
 /**
  * Valid RPC method names (compile-time enforced)
  * Use this type to ensure only valid methods can be called
@@ -3389,27 +3760,87 @@ export type RpcMethodName = keyof RpcMethodRegistry;
  * verifyRpcRegistration uses set-membership checks only.
  */
 const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
+  'bots:list': true,
+  'bots:get': true,
+  'bots:create': true,
+  'bots:update': true,
+  'bots:set-enabled': true,
+  'bots:archive': true,
+  'bots:restore': true,
+  'bots:delete': true,
+  'bots:preview-import': true,
+  'bots:upload-avatar': true,
+  'bots:get-avatar': true,
+
+  'artifacts:list': true,
+  'artifacts:openLink': true,
+  'displayWindow:open': true,
+  'displayWindow:close': true,
+  'displayWindow:status': true,
+  'displayWindow:publishState': true,
+  'displayWindow:getState': true,
+  'displayWindow:action': true,
+  'gitWindow:open': true,
+  'gitWindow:close': true,
+  'gitWindow:status': true,
+  'gitWindow:publishScope': true,
+  'gitWindow:getScope': true,
+  'gitWindow:setMode': true,
+  'analytics:spendSummary': true,
+  'usage:getDimensionTotals': true,
+  'attention:getSnapshot': true,
   'chat:start': true,
   'chat:continue': true,
+  // Carry-over (TASK_2026_865)
+  'chat:carry-over-check': true,
+  'chat:carry-over': true,
+  'chat:setStreamViewport': true,
   'chat:abort': true,
+  'chat:tab-closed': true,
+  // Backend-owned follow-up queue (TASK_2026_884)
+  'chat:queued-list': true,
+  'chat:queued-withdraw': true,
+  'chat:queued-steer': true,
   'chat:pending-questions': true,
   'chat:running-agents': true,
+  'chat:agent-sessions': true,
+  'chat:cancel-queued-start': true,
   'chat:resume': true,
+  'chat:history-page': true,
   'session:list': true,
   'session:load': true,
   'session:delete': true,
   'session:rename': true,
   'session:validate': true,
   'session:cli-sessions': true,
+  'session:cli-output-page': true,
   'session:stats-batch': true,
   'session:forkSession': true,
   'session:rewindFiles': true,
   'session:status': true,
+  'session:setOrganization': true,
+  'session:getOrganization': true,
+  'session:handoffChain': true,
+  'session:handoffStatus': true,
+  'session:handoffWorkStatus': true,
+  'session:handoffCloseResult': true,
+  'session:linkTask': true,
+  'session:unlinkTask': true,
+  'session:addPrLink': true,
+  'session:removePrLink': true,
+  'session:listForTasks': true,
   'context:getAllFiles': true,
   'context:getFileSuggestions': true,
   'autocomplete:agents': true,
   'autocomplete:commands': true,
   'file:open': true,
+  'file:viewContent': true,
+  'file:viewBinary': true,
+  'file:saveContent': true,
+  'editor:detectTargets': true,
+  'editor:openFile': true,
+  'editor:openWorkspace': true,
+  'editor:openMerge': true,
   'file:pick': true,
   'file:pick-images': true,
   'config:model-switch': true,
@@ -3424,28 +3855,40 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:saveSettings': true,
   'auth:testConnection': true,
   'auth:getAuthStatus': true,
-  'auth:copilotLogin': true,
-  'auth:copilotLogout': true,
-  'auth:copilotStatus': true,
   'auth:codexLogin': true,
+  'auth:codexLoginCancel': true,
+  'auth:getCodexReadiness': true,
+  'auth:getEffectiveRoute': true,
+  'auth:checkConnection': true,
+  'config:getScopes': true,
+  'config:clearScopeOverride': true,
   'auth:getScope': true,
   'auth:clearWorkspaceOverride': true,
+  'auth:verifyDraftConnection': true,
+  'auth:cancelDraftVerification': true,
   'setup-status:get-status': true,
-  'setup-wizard:launch': true,
   'wizard:deep-analyze': true,
   'wizard:get-resumable-run': true,
-  'wizard:recommend-agents': true,
+  'wizard:analysis-status': true,
+  'wizard:recommend-skills': true,
+  'wizard:recommend-analysis-skills': true,
+  'wizard:get-skill-review': true,
+  'wizard:get-setup-model': true,
+  'wizard:set-setup-model': true,
+  'wizard:generate-skill-draft': true,
+  'wizard:search-skills': true,
+  'wizard:get-project-guidance': true,
+  'wizard:preview-skills-for-consent': true,
+  'wizard:install-skills-with-consent': true,
+  'wizard:cancel-skill-install': true,
   'wizard:cancel-analysis': true,
   'wizard:submit-selection': true,
   'wizard:cancel': true,
+  'wizard:get-generation-run-state': true,
   'wizard:retry-item': true,
+  'wizard:preview-generation': true,
   'wizard:list-analyses': true,
   'wizard:load-analysis': true,
-  'wizard:list-agent-packs': true,
-  'wizard:install-pack-agents': true,
-  'license:getStatus': true,
-  'license:setKey': true,
-  'license:clearKey': true,
   'command:execute': true,
   'llm:getProviderStatus': true,
   'llm:setApiKey': true,
@@ -3468,16 +3911,35 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'provider:updateCustomEntry': true,
   'provider:removeCustomEntry': true,
   'provider:testCustomEntry': true,
+  'provider:getAccountUsage': true,
+  'provider:getPlanLimits': true,
+  // TASK_2026_712 provider accounts (registry merged via `extends`). `provider:`
+  // is already in `ALLOWED_METHOD_PREFIXES`. Capability-gated to Electron in
+  // RPC_HANDLER_MANIFEST (`providerAccounts`).
+  'provider:listAccounts': true,
+  'provider:addAccount': true,
+  'provider:renameAccount': true,
+  'provider:removeAccount': true,
+  'provider:getAccountStatus': true,
+  'provider:revealAccountEmail': true,
+  'provider:startAccountSignIn': true,
+  'provider:cancelAccountSignIn': true,
+  'provider:signOutAccount': true,
+  'provider:setAccountSelection': true,
+  'provider:setAccountDefault': true,
+  'provider:getAmbientClaudeStatus': true,
   'chat:subagent-query': true,
+  'chat:dismiss-resumable-subagents': true,
   'subagent:send-message': true,
   'subagent:stop': true,
-  'subagent:interrupt': true,
   'subagent:background': true,
-  'subagent:transcript': true,
+  'subagent:history-page': true,
   'enhancedPrompts:getStatus': true,
   'enhancedPrompts:runWizard': true,
   'enhancedPrompts:setEnabled': true,
   'enhancedPrompts:regenerate': true,
+  'enhancedPrompts:cancel': true,
+  'enhancedPrompts:getRunState': true,
   'enhancedPrompts:getPromptContent': true,
   'enhancedPrompts:download': true,
   'quality:getAssessment': true,
@@ -3493,16 +3955,40 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'plugins:browse-marketplace': true,
   'plugins:install-external': true,
   'plugins:uninstall-external': true,
+  'plugins:replace-kept-items': true,
+  'plugins:resolve-config-home': true,
   'agent:getConfig': true,
   'agent:setConfig': true,
+  'agent:getClaudeBuiltins': true,
+  'agent:setClaudeBuiltin': true,
   'agent:detectClis': true,
+  'agent:previewMessage': true,
+  'agent:sendMessage': true,
+  'agent:listMessageReceipts': true,
+  'agent:getMessageReceipt': true,
+  'agent:getQueuedMessageBody': true,
+  'agent:getLaneComposerOptions': true,
+  'agent:retryMessage': true,
+  'agent:cancelMessage': true,
+  'agent:listParentDeliveries': true,
+  'agent:retryParentDelivery': true,
+  'agent:cancelParentDelivery': true,
   'agent:listCliModels': true,
   'agent:permissionResponse': true, // Copilot SDK permission response
+  'agent:pendingPermissions': true,
   'agent:e2eSeedPermission': true, // TEST-ONLY seam, PTAH_E2E-gated (TASK_2026_264)
   'agent:stop': true,
-  'agent:continue': true,
   'agent:resumeCliSession': true, // CLI agent session resume
   'agent:backgroundList': true, // Background agent listing
+  // TASK_2026_623 R10.1. `agent:` is ALREADY in `ALLOWED_METHOD_PREFIXES`, so
+  // the registry entry plus this allow-map entry are the whole of
+  // dual-registration. Capability-gated to Electron in RPC_HANDLER_MANIFEST.
+  'agent:getLanePlanLimits': true,
+  'agent:outcomeSignals': true,
+  // Routing-learning item 7. `agent:` is already in ALLOWED_METHOD_PREFIXES.
+  'agent:getCapabilityMatrix': true,
+  'agent:getRoutingEvidence': true,
+  'agent:listDecisionModels': true,
   'ptahCli:list': true,
   'ptahCli:create': true,
   'ptahCli:update': true,
@@ -3513,6 +3999,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'skillsSh:listInstalled': true,
   'skillsSh:install': true,
   'skillsSh:uninstall': true,
+  'skillsSh:makeGlobal': true,
   'skillsSh:getPopular': true,
   'skillsSh:detectRecommended': true,
   'mcpDirectory:search': true,
@@ -3520,50 +4007,37 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:install': true,
   'mcpDirectory:uninstall': true,
   'mcpDirectory:listInstalled': true,
+  'mcpDirectory:setStdioApproval': true,
+  'mcpDirectory:makeGlobal': true,
   'mcpDirectory:getPopular': true,
-  'mcpDirectory:setSmitheryApiKey': true,
-  'mcpDirectory:getSmitheryKeyStatus': true,
-  'mcpDirectory:resolveSmithery': true,
-  'mcpDirectory:installSmithery': true,
-  'mcpDirectory:uninstallSmithery': true,
-  'mcpDirectory:listSmitheryInstalled': true,
-  'mcpDirectory:smitheryAccount': true,
-  'mcpDirectory:listSmitheryConnections': true,
-  'mcpDirectory:smitheryConnectionStatus': true,
-  'mcpDirectory:openSmitherySetup': true,
   'mcpDirectory:connectOAuth': true,
   'mcpDirectory:probeOAuthDiscovery': true,
   'mcpDirectory:oauthStatus': true,
   'mcpDirectory:disconnectOAuth': true,
   'mcpDirectory:listOAuthConnected': true,
   'mcpDirectory:getOAuthRedirectUri': true,
+  'capabilities:getState': true,
+  'capabilities:getEffective': true,
+  'capabilities:setEnabled': true,
   'workspace:getInfo': true,
   'workspace:addFolder': true,
   'workspace:removeFolder': true,
   'workspace:switch': true,
   'workspace:registerFolder': true,
-  'layout:persist': true,
-  'layout:restore': true,
-  'editor:revertFiles': true,
-  'editor:openFile': true,
-  'editor:saveFile': true,
-  'editor:getFileTree': true,
-  'editor:getDirectoryChildren': true,
-  'editor:createFile': true,
-  'editor:createFolder': true,
-  'editor:renameItem': true,
-  'editor:deleteItem': true,
-  'editor:getSetting': true,
-  'editor:updateSetting': true,
-  'editor:searchInFiles': true,
-  'editor:listAllFiles': true,
+  'workspace:listRecent': true,
   'file:read': true,
   'file:exists': true,
   'file:save-dialog': true,
   'config:model-set': true,
   'auth:setApiKey': true,
+  'auth:setDirectAnthropicApiKey': true,
+  'auth:deleteStoredKey': true,
   'auth:getStatus': true,
   'auth:getApiKeyStatus': true,
+  'settings:get': true,
+  'settings:getMotion': true,
+  'settings:setMotion': true,
+  'settings:set': true,
   'settings:export': true,
   'settings:import': true,
   'webSearch:getApiKeyStatus': true,
@@ -3573,6 +4047,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'webSearch:getConfig': true,
   'webSearch:setConfig': true,
   'git:info': true,
+  'git:watchRoots': true,
+  'git:reviewChanges': true,
+  'git:reviewFile': true,
   'git:worktrees': true,
   'git:addWorktree': true,
   'git:removeWorktree': true,
@@ -3580,18 +4057,29 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'git:unstage': true,
   'git:discard': true,
   'git:commit': true,
+  'git:cancelOperation': true,
+  'git:generateCommitMessage': true,
+  'git:prStatus': true,
+  'git:operationAbort': true,
+  'git:operationContinue': true,
+  'git:log': true,
   'git:showFile': true,
   'git:diffFile': true,
   'git:applyHunks': true,
   'git:push': true,
+  'git:pull': true,
+  'git:fetch': true,
   'git:branches': true,
   'git:checkout': true,
   'git:stashList': true,
+  'git:stashApply': true,
+  'git:stashPop': true,
+  'git:stashDrop': true,
+  'git:stashShow': true,
   'git:tags': true,
   'git:remotes': true,
   'git:lastCommit': true,
-  'terminal:create': true,
-  'terminal:kill': true,
+  'git:turnChangeSets': true,
   'harness:initialize': true,
   'harness:suggest-config': true,
   'harness:search-skills': true,
@@ -3607,6 +4095,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:generate-document': true,
   'harness:analyze-intent': true,
   'harness:start-new-project': true,
+  'harness:get-proposal': true,
   'harness:workflow-prompt': true,
   'harness:health': true,
   'harness:reconcile': true,
@@ -3614,8 +4103,11 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:repairBlocked': true,
   'harness:get-skill-selection': true,
   'harness:set-skill-selection': true,
+  'harness:get-install-migration-notice': true,
+  'harness:dismiss-install-migration-notice': true,
 
   'memory:list': true,
+  'memory:graph': true,
   'memory:search': true,
   'memory:get': true,
   'memory:pin': true,
@@ -3630,6 +4122,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'memory:runNow': true,
   'memory:setTriggers': true,
   'memory:getTriggers': true,
+  'memory:listQuarantined': true,
+  'memory:restoreQuarantined': true,
 
   'mem:searchIndex': true,
   'mem:timeline': true,
@@ -3645,58 +4139,27 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'corpus:delete': true,
   'corpus:suggest': true,
 
-  'skillSynthesis:listCandidates': true,
-  'skillSynthesis:getCandidate': true,
-  'skillSynthesis:promote': true,
-  'skillSynthesis:reject': true,
-  'skillSynthesis:invocations': true,
-  'skillSynthesis:stats': true,
-  'skillSynthesis:getSettings': true,
-  'skillSynthesis:updateSettings': true,
-  'skillSynthesis:pin': true,
-  'skillSynthesis:unpin': true,
-  'skillSynthesis:runCurator': true,
-  'skillSynthesis:diagnostics': true,
-  'skillSynthesis:analyzeNow': true,
-  'skillSynthesis:setTriggers': true,
-  'skillSynthesis:getTriggers': true,
-  // TASK_2026_180 Phase 1. `skillSynthesis:` is ALREADY in
-  // `ALLOWED_METHOD_PREFIXES`, so only the compile-time half of
-  // dual-registration applies to these two: the registry entry above and this
-  // allow-map entry. Adding a runtime-guard entry per METHOD would be wrong —
-  // the guard is per PREFIX.
-  'skillSynthesis:setLanes': true,
-  'skillSynthesis:getLanes': true,
+  // The runtime guard accepts the skillSynthesis prefix; this map lists its
+  // retained methods individually for the compile-time contract.
   'skillSynthesis:listClones': true,
   'skillSynthesis:getClone': true,
-  'skillSynthesis:enhanceNow': true,
   'skillSynthesis:previewEnhancement': true,
   'skillSynthesis:applyProposal': true,
   'skillSynthesis:getHistoryBody': true,
   'skillSynthesis:revertEnhancement': true,
   'skillSynthesis:rebaseClone': true,
   'skillSynthesis:keepClone': true,
+  'skillSynthesis:saveCloneBody': true,
+  'skillSynthesis:listQuarantinedAgents': true,
+  'skillSynthesis:restoreQuarantinedAgent': true,
+  'skillSynthesis:getAgentModels': true,
+  'skillSynthesis:setAgentModel': true,
   'skillSynthesis:invocationStats': true,
   'skillSynthesis:getScorecards': true,
   'skillSynthesis:getScorecardDetail': true,
-  'skillSynthesis:listSuggestions': true,
-  'skillSynthesis:acceptSuggestion': true,
-  'skillSynthesis:dismissSuggestion': true,
-  'skillSynthesis:getSuggestion': true,
-  'skillSynthesis:updateSuggestion': true,
-  'skillSynthesis:rejectBulk': true,
-  'skillSynthesis:promoteBulk': true,
-  'skillSynthesis:rejectByPattern': true,
   'skillSynthesis:listSpecs': true,
   'skillSynthesis:harvestSpecs': true,
   'skillSynthesis:clearStaleSpecs': true,
-  'skillSynthesis:queue': true,
-  // TASK_2026_180 Phase 4 (correction C11). `skillSynthesis:` is ALREADY in
-  // `ALLOWED_METHOD_PREFIXES`, and that guard is per PREFIX — so the registry
-  // entry above plus this allow-map entry are the WHOLE of dual-registration
-  // for a new method in an existing namespace.
-  'skillSynthesis:digest': true,
-
   'cron:list': true,
   'cron:get': true,
   'cron:create': true,
@@ -3706,6 +4169,22 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'cron:runNow': true,
   'cron:runs': true,
   'cron:nextFire': true,
+  'review:listRuns': true,
+  'review:getRun': true,
+  'review:listFindings': true,
+  'review:listRepositories': true,
+  'review:getSettings': true,
+  'review:listLanes': true,
+  'review:updateSettings': true,
+  'review:setPublicationPause': true,
+  'review:retryHead': true,
+  'review:refresh': true,
+  'review:exportRun': true,
+  'review:respondToFinding': true,
+  'review:getBotIdentity': true,
+  'review:setBotToken': true,
+  'review:clearBotToken': true,
+  'review:rerun': true,
 
   'gateway:status': true,
   'gateway:start': true,
@@ -3740,6 +4219,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'voice:setApiKey': true,
   'voice:testConnection': true,
 
+  'boot:getReadiness': true,
+
   'db:health': true,
   'db:reset': true,
   'db:reloadVec': true,
@@ -3761,10 +4242,15 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'update:check-now': true,
   'update:mark-downloaded': true,
 
+  'diagnostics:go-vet-consent-get': true,
+  'diagnostics:go-vet-consent-set': true,
+
   'tasks:list': true,
   'tasks:get': true,
+  'tasks:getDigest': true,
   'tasks:getArtifact': true,
-  'tasks:getRoundJudge': true,
+  'tasks:readFolderMarkdown': true,
+  'tasks:listFolderEntries': true,
   'tasks:create': true,
   'tasks:sweepFinished': true,
   'tasks:updateStatus': true,
@@ -3785,6 +4271,47 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'outputStyle:save': true,
   'outputStyle:delete': true,
   'outputStyle:diagnose': true,
+
+  'peerSession:list': true,
+  'peerSession:send': true,
+
+  'surface:read': true,
+  'surface:change': true,
+  'surface:select': true,
+  'surface:action': true,
+  'surface:operation': true,
+
+  // TASK_2026_858 remote machines (registry merged via `extends`), in
+  // `MACHINES_RPC_METHOD_NAMES` order. Capability-gated to Electron in
+  // RPC_HANDLER_MANIFEST (`host.remoteMachines`).
+  'machines:list': true,
+  'machines:sshAliases': true,
+  'machines:add': true,
+  'machines:pair': true,
+  'machines:pairViaSsh': true,
+  'machines:remove': true,
+  'machines:retry': true,
+  'machines:readiness': true,
+  'machines:workspaces': true,
+  'machines:sessions': true,
+  'machines:session.attach': true,
+  'machines:session.detach': true,
+  'machines:session.replay': true,
+  'machines:session.start': true,
+  'machines:session.continue': true,
+  'machines:session.stop': true,
+  'machines:permission.respond': true,
+  'machines:draft.create': true,
+  'machines:draft.update': true,
+  'machines:draft.cancel': true,
+  'machines:draft.save': true,
+  'machines:hostKey.observe': true,
+  'machines:hostKey.confirm': true,
+  'machines:tunnel.install': true,
+  'machines:tunnel.cleanup': true,
+  'machines:inventory': true,
+  'machines:storage.preflight': true,
+  'machines:profile.apply': true,
 };
 
 /**

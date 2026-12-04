@@ -27,8 +27,61 @@ jest.mock('@ptah-extension/agent-generation', () => ({
   },
 }));
 
+import { TOKENS } from '@ptah-extension/vscode-core';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
+
 import { registerChatServices, CHAT_TOKENS } from './di';
+import { ChatCarryOverService } from './session/chat-carry-over.service';
+import { ChildChatSessionHostAdapter } from './session/child-chat-session-host.adapter';
 import { SessionMcpStatusRegistry } from './session/session-mcp-status.registry';
+import { SurfaceSubmitTurnService } from './session/surface-submit-turn.service';
+import { ChatFollowUpQueueService } from './follow-up/chat-follow-up-queue.service';
+
+describe('registerChatServices child setting router', () => {
+  it('binds CHILD_SETTING_ROUTER to the lane-routing router when it is registered', () => {
+    const c = rootContainer.createChildContainer();
+    const router = { route: jest.fn() };
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    c.register(LANE_ROUTING_TOKENS.CHILD_SETTING_ROUTER, { useValue: router });
+    registerChatServices(c);
+    expect(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CHILD_SETTING_ROUTER)).toBe(
+      router,
+    );
+  });
+
+  it('leaves CHILD_SETTING_ROUTER unbound when lane-routing is not registered', () => {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    registerChatServices(c);
+    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CHILD_SETTING_ROUTER)).toBe(
+      false,
+    );
+  });
+});
+
+describe('registerChatServices provider-session auth status default', () => {
+  // Pins the Electron start-up crash of PR #1458: `{ useValue: null }` is a
+  // class provider to tsyringe, so resolving the null default threw.
+  it('resolves the null default to null', () => {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    registerChatServices(c);
+    expect(c.resolve(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS)).toBeNull();
+  });
+
+  it('keeps a probe the host bound first', () => {
+    const c = rootContainer.createChildContainer();
+    const probe = { probe: jest.fn() };
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    c.register(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, { useValue: probe });
+    registerChatServices(c);
+    expect(c.resolve(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS)).toBe(probe);
+  });
+});
 
 describe('registerChatServices — output-style precondition', () => {
   it('throws when registerOutputStyleServices has not run', () => {
@@ -51,6 +104,8 @@ describe('registerChatServices — output-style precondition', () => {
 
     expect(() => registerChatServices(c)).not.toThrow();
     expect(c.isRegistered(CHAT_TOKENS.SESSION)).toBe(true);
+    expect(c.isRegistered(CHAT_TOKENS.HISTORY_READ)).toBe(true);
+    expect(c.isRegistered(CHAT_TOKENS.CARRY_OVER)).toBe(true);
   });
 
   it('accepts a registration inherited from a parent container', () => {
@@ -75,6 +130,7 @@ describe('registerChatServices — output-style precondition', () => {
 type ResolveSubscriber = (payload: {
   tabId: string | undefined;
   realSessionId: string;
+  isNewSession?: true;
 }) => void;
 
 describe('registerChatServices — SessionMcpStatusRegistry', () => {
@@ -125,6 +181,34 @@ describe('registerChatServices — SessionMcpStatusRegistry', () => {
     ]);
   });
 
+  it('marks only a brand-new session as holding its full resume state', () => {
+    const c = makeContainer();
+    const subscribers: ResolveSubscriber[] = [];
+    c.register(SDK_SESSION_ID_RESOLVED, {
+      useValue: {
+        register: (cb: ResolveSubscriber) => {
+          subscribers.push(cb);
+          return () => undefined;
+        },
+      },
+    });
+    const hydrateResumeState = jest.fn();
+    c.register(TOKENS.SUBAGENT_REGISTRY_SERVICE, {
+      useValue: { hydrateResumeState },
+    });
+    registerChatServices(c);
+
+    subscribers[0]?.({ tabId: 'tab-1', realSessionId: 'resumed-1' });
+    expect(hydrateResumeState).not.toHaveBeenCalled();
+
+    subscribers[0]?.({
+      tabId: 'tab-2',
+      realSessionId: 'new-1',
+      isNewSession: true,
+    });
+    expect(hydrateResumeState).toHaveBeenCalledWith('new-1', {});
+  });
+
   it('ignores a resolve event that carries no tabId — nothing to re-key', () => {
     const c = makeContainer();
     // Held in an array rather than a `let`: TypeScript's control-flow
@@ -154,5 +238,135 @@ describe('registerChatServices — SessionMcpStatusRegistry', () => {
 
     expect(() => registerChatServices(c)).not.toThrow();
     expect(c.isRegistered(CHAT_TOKENS.MCP_STATUS)).toBe(true);
+  });
+});
+
+/**
+ * TASK_2026_538 Task 5.2 — the surface submit-to-turn service is bound under
+ * its own token, as a singleton, so the `surface:action` submit branch and
+ * any other resolver share one pending-dispatch guard.
+ */
+describe('registerChatServices — SurfaceSubmitTurnService', () => {
+  function makeContainer() {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    return c;
+  }
+
+  it('registers SURFACE_SUBMIT_TURN', () => {
+    const c = makeContainer();
+    registerChatServices(c);
+
+    expect(c.isRegistered(CHAT_TOKENS.SURFACE_SUBMIT_TURN)).toBe(true);
+  });
+
+  it('resolves one shared instance from its collaborators', () => {
+    const c = makeContainer();
+    registerChatServices(c);
+    // Stand-ins for the cross-lib collaborators, bound AFTER registration so
+    // the broadcaster stand-in replaces the real class binding.
+    c.register(TOKENS.LOGGER, {
+      useValue: { debug: jest.fn(), info: jest.fn(), warn: jest.fn() },
+    });
+    c.register(TOKENS.AGENT_ADAPTER, { useValue: {} });
+    c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
+    c.register(CHAT_TOKENS.STREAM_BROADCASTER, { useValue: {} });
+
+    const first = c.resolve(CHAT_TOKENS.SURFACE_SUBMIT_TURN);
+
+    expect(first).toBeInstanceOf(SurfaceSubmitTurnService);
+    expect(c.resolve(CHAT_TOKENS.SURFACE_SUBMIT_TURN)).toBe(first);
+  });
+});
+
+/**
+ * TASK_2026_584 — the chat-path host port for child sessions. The spawner in
+ * `cli-agent-runtime` resolves it by token; this lib owns the only binding.
+ */
+describe('registerChatServices — ChildChatSessionHostAdapter', () => {
+  it('resolves CHILD_CHAT_SESSION_HOST to one shared ChildChatSessionHostAdapter', () => {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    registerChatServices(c);
+    // Stand-ins for the adapter's collaborators, bound AFTER registration so
+    // the session stand-in replaces the real class binding.
+    c.register(TOKENS.LOGGER, {
+      useValue: { debug: jest.fn(), info: jest.fn(), warn: jest.fn() },
+    });
+    c.register(TOKENS.WEBVIEW_MANAGER, { useValue: {} });
+    c.register(CHAT_TOKENS.SESSION, { useValue: {} });
+    // The adapter reads the follow-up queue, which needs the agent adapter.
+    c.register(TOKENS.AGENT_ADAPTER, {
+      useValue: { onQueuedFollowUpState: jest.fn(() => () => undefined) },
+    });
+
+    expect(
+      c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST),
+    ).toBe(true);
+    const first = c.resolve(CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST);
+
+    expect(first).toBeInstanceOf(ChildChatSessionHostAdapter);
+    expect(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CHILD_CHAT_SESSION_HOST)).toBe(
+      first,
+    );
+  });
+});
+
+/**
+ * TASK_2026_884 — the follow-up queue coordinator is one singleton, so the
+ * session service and the `chat:queued-*` handlers share its item bindings,
+ * and it subscribes to the adapter's queued follow-up states once.
+ */
+describe('registerChatServices — ChatFollowUpQueueService', () => {
+  it('resolves FOLLOW_UP_QUEUE to one shared instance subscribed once', () => {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    registerChatServices(c);
+    const onQueuedFollowUpState = jest.fn(() => () => undefined);
+    c.register(TOKENS.LOGGER, {
+      useValue: { debug: jest.fn(), info: jest.fn(), warn: jest.fn() },
+    });
+    c.register(TOKENS.WEBVIEW_MANAGER, { useValue: {} });
+    c.register(TOKENS.AGENT_ADAPTER, { useValue: { onQueuedFollowUpState } });
+
+    expect(c.isRegistered(CHAT_TOKENS.FOLLOW_UP_QUEUE)).toBe(true);
+    const first = c.resolve(CHAT_TOKENS.FOLLOW_UP_QUEUE);
+
+    expect(first).toBeInstanceOf(ChatFollowUpQueueService);
+    expect(c.resolve(CHAT_TOKENS.FOLLOW_UP_QUEUE)).toBe(first);
+    expect(onQueuedFollowUpState).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * TASK_2026_865 Task 5.1 — the carry-over service is bound under its own
+ * token, as a singleton, so `chat:carry-over` shares one in-flight guard.
+ */
+describe('registerChatServices — ChatCarryOverService', () => {
+  it('resolves CARRY_OVER to one shared ChatCarryOverService', () => {
+    const c = rootContainer.createChildContainer();
+    c.register(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { useValue: {} });
+    registerChatServices(c);
+    // Stand-ins for the collaborators, bound AFTER registration so the chat
+    // stand-ins replace the real class bindings. The active-provider and
+    // Codex-auth tokens stay unbound: both are optional injections.
+    c.register(TOKENS.LOGGER, {
+      useValue: { debug: jest.fn(), info: jest.fn(), warn: jest.fn() },
+    });
+    c.register(CHAT_TOKENS.SESSION, { useValue: {} });
+    c.register(CHAT_TOKENS.HISTORY_READ, { useValue: {} });
+    c.register(CHAT_TOKENS.RUNTIME_PROFILE, { useValue: {} });
+    c.register(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { useValue: {} });
+    c.register(SDK_TOKENS.SESSION_HISTORY_ROUTER, { useValue: {} });
+    c.register(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER, {
+      useValue: {},
+    });
+    c.register(SETTINGS_TOKENS.MODEL_SETTINGS, { useValue: {} });
+
+    expect(c.isRegistered(CHAT_TOKENS.CARRY_OVER)).toBe(true);
+    const first = c.resolve(CHAT_TOKENS.CARRY_OVER);
+
+    expect(first).toBeInstanceOf(ChatCarryOverService);
+    expect(c.resolve(CHAT_TOKENS.CARRY_OVER)).toBe(first);
   });
 });

@@ -1,27 +1,37 @@
 /**
  * CliFileSystemProvider — IFileSystemProvider implementation using Node.js fs/promises.
  *
- * Uses fast-glob for findFiles() and chokidar for createFileWatcher().
+ * Uses fast-glob for findFiles(). createFileWatcher() uses one recursive fs.watch
+ * on win32/darwin and chokidar elsewhere (see platform-core recursive-file-watcher).
  * No Electron imports required — pure Node.js implementation.
  *
  * Copied from ElectronFileSystemProvider (identical logic, CLI class prefix).
  */
 
 import * as fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import * as path from 'path';
 import type {
   IFileSystemProvider,
   FileStat,
   DirectoryEntry,
   IFileWatcher,
+  FileWatcherHostOptions,
 } from '@ptah-extension/platform-core';
 import {
   FileType,
+  IncompleteFileSearchError,
+  collectBounded,
   createEvent,
-  planGlobWatch,
+  createFailureTally,
+  createGlobFileWatcher,
+  searchRootError,
+  walkGlobMatches,
 } from '@ptah-extension/platform-core';
 
 export class CliFileSystemProvider implements IFileSystemProvider {
+  constructor(private readonly watchOptions: FileWatcherHostOptions = {}) {}
+
   async readFile(filePath: string): Promise<string> {
     return fs.readFile(filePath, 'utf-8');
   }
@@ -34,6 +44,20 @@ export class CliFileSystemProvider implements IFileSystemProvider {
   async writeFile(filePath: string, content: string): Promise<void> {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, content, 'utf-8');
+  }
+
+  /** `open(2)` with `wx`: fails with EEXIST in the same syscall. */
+  async writeFileExclusive(
+    filePath: string, content: string | Uint8Array, options?: { mode?: number },
+  ): Promise<void> {
+    const handle = await fs.open(filePath, 'wx', options?.mode ?? 0o666);
+    try {
+      await handle.writeFile(content, { encoding: 'utf-8' });
+      // Restore mode on the created inode, even if its pathname has been replaced.
+      if (options?.mode !== undefined) await handle.chmod(options.mode);
+    } finally {
+      await handle.close();
+    }
   }
 
   async writeFileBytes(filePath: string, content: Uint8Array): Promise<void> {
@@ -68,7 +92,59 @@ export class CliFileSystemProvider implements IFileSystemProvider {
       ctime: stats.ctimeMs,
       mtime: stats.mtimeMs,
       size: stats.size,
+      nlink: stats.nlink,
+      mode: stats.mode & 0o7777,
     };
+  }
+
+  async lstat(filePath: string): Promise<FileStat> {
+    const stats = await fs.lstat(filePath);
+    return {
+      type: stats.isSymbolicLink() ? FileType.SymbolicLink : stats.isFile() ? FileType.File : stats.isDirectory() ? FileType.Directory : FileType.Unknown,
+      ctime: stats.ctimeMs, mtime: stats.mtimeMs, size: stats.size,
+      nlink: stats.nlink,
+      mode: stats.mode & 0o7777,
+    };
+  }
+
+  async realpath(filePath: string): Promise<string> {
+    return fs.realpath(filePath);
+  }
+
+  async readFileBoundedNoFollow(filePath: string, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new RangeError('Invalid read bound');
+    return this.readRangeNoFollow(filePath, 0, maxBytes);
+  }
+
+  async readFileRangeNoFollow(filePath: string, offset: number, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 256 * 1024 || !Number.isSafeInteger(offset + maxBytes)) {
+      throw new RangeError('Invalid file range');
+    }
+    return this.readRangeNoFollow(filePath, offset, maxBytes);
+  }
+
+  private async readRangeNoFollow(filePath: string, offset: number, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+    const before = await fs.lstat(filePath);
+    if (!before.isFile() || before.isSymbolicLink()) throw new Error('Not a regular file');
+    // Windows has no O_NOFOLLOW; pre-open lstat, post-open dev/ino identity, and post-read lstat protect the read there.
+    const handle = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new Error('File changed');
+      const buffer = Buffer.alloc(maxBytes + 1);
+      let count = 0;
+      while (count < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, count, buffer.length - count, offset + count);
+        if (bytesRead === 0) break;
+        count += bytesRead;
+      }
+      const after = await fs.lstat(filePath);
+      const openedAfter = await handle.stat();
+      if (!after.isFile() || after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino || openedAfter.size !== opened.size || openedAfter.mtimeMs !== opened.mtimeMs) throw new Error('File changed');
+      return { bytes: new Uint8Array(buffer.subarray(0, Math.min(count, maxBytes))), truncated: count > maxBytes };
+    } finally {
+      await handle.close();
+    }
   }
 
   async exists(filePath: string): Promise<boolean> {
@@ -76,8 +152,14 @@ export class CliFileSystemProvider implements IFileSystemProvider {
       await fs.access(filePath);
       return true;
     } catch {
+      // degradation-audit: optional-capability - exists() answers "not
+      // accessible" as false by contract; callers branch on it.
       return false;
     }
+  }
+
+  async rename(source: string, destination: string): Promise<void> {
+    await fs.rename(source, destination);
   }
 
   async delete(
@@ -125,14 +207,46 @@ export class CliFileSystemProvider implements IFileSystemProvider {
     maxResults?: number,
     cwd?: string,
   ): Promise<string[]> {
+    const ignore = exclude && exclude.length > 0 ? exclude : undefined;
+    if (maxResults !== undefined && maxResults > 0) {
+      // A limit bounds the walk itself: fast-glob reads each directory whole
+      // and buffers its matches, so a bounded call walks one entry at a time
+      // and stops at the limit. Same options as below (no dot-files here).
+      // A path it could not read rejects, as fast-glob does, but with what
+      // was found and why (`IncompleteFileSearchError`).
+      const tally = createFailureTally();
+      const matches = await collectBounded(
+        walkGlobMatches(pattern, {
+          exclude: ignore,
+          cwd: cwd || undefined,
+          dot: false,
+          onFailure: tally.onFailure,
+        }),
+        maxResults,
+      );
+      const failures = tally.failures();
+      if (failures !== undefined) {
+        throw new IncompleteFileSearchError(matches, failures);
+      }
+      return matches;
+    }
+    // The unlimited path answers for the same root rule (review r5 B1):
+    // fast-glob reads a missing `cwd`, or one removed while it runs, as no
+    // files, so the root is checked before and after the search and a lost
+    // root rejects as incomplete, never as an empty workspace.
+    const root = cwd || process.cwd();
+    const before = await searchRootError(root, []);
+    if (before !== undefined) throw before;
     const fg = await import('fast-glob');
-    const results = await fg.default(pattern, {
-      ignore: exclude && exclude.length > 0 ? exclude : undefined,
+    const matches = await fg.default(pattern, {
+      ignore,
       absolute: true,
       onlyFiles: true,
       cwd: cwd || undefined,
     });
-    return maxResults ? results.slice(0, maxResults) : results;
+    const after = await searchRootError(root, matches);
+    if (after !== undefined) throw after;
+    return matches;
   }
 
   /**
@@ -146,58 +260,74 @@ export class CliFileSystemProvider implements IFileSystemProvider {
     pattern: string,
     options?: { exclude?: string[]; cwd?: string },
   ): IFileWatcher {
-    const [onDidChange, fireChange] = createEvent<string>();
-    const [onDidCreate, fireCreate] = createEvent<string>();
-    const [onDidDelete, fireDelete] = createEvent<string>();
+    return createGlobFileWatcher(
+      pattern,
+      { ...this.watchOptions, ...options },
+      (plan) => {
+        const [onDidChange, fireChange] = createEvent<string>();
+        const [onDidCreate, fireCreate] = createEvent<string>();
+        const [onDidDelete, fireDelete] = createEvent<string>();
 
-    let underlying: { close(): Promise<void> | void } | undefined;
-    let disposed = false;
-    const plan = planGlobWatch(pattern, options);
-    // chokidar echoes back the absolute root it was given, so paths arrive
-    // absolute — the same shape the VS Code adapter emits (`uri.fsPath`).
-    const emit =
-      (fire: (p: string) => void) =>
-      (filePath: string): void => {
-        const absolute = path.resolve(filePath);
-        if (plan.matches(absolute)) fire(absolute);
-      };
-    void (async () => {
-      const mod = (await import('chokidar')) as {
-        watch: (
-          target: string,
-          options: {
-            ignoreInitial: boolean;
-            persistent: boolean;
-            ignored?: (candidate: string) => boolean;
+        let underlying: { close(): Promise<void> | void } | undefined;
+        let disposed = false;
+        // chokidar echoes back the absolute root it was given, so paths arrive
+        // absolute — the same shape the VS Code adapter emits (`uri.fsPath`).
+        const emit =
+          (fire: (p: string) => void) =>
+          (filePath: string): void => {
+            if (disposed) return;
+            const absolute = path.resolve(filePath);
+            if (plan.matches(absolute)) fire(absolute);
+          };
+        void (async () => {
+          try {
+            const mod = (await import('chokidar')) as {
+              watch: (
+                target: string,
+                options: {
+                  ignoreInitial: boolean;
+                  persistent: boolean;
+                  ignored?: (candidate: string) => boolean;
+                },
+              ) => {
+                on(event: string, handler: (filePath: string) => void): unknown;
+                close(): Promise<void> | void;
+              };
+            };
+            if (disposed) return;
+            const watcher = mod.watch(plan.watchRoot, {
+              ignoreInitial: true,
+              persistent: true,
+              // A FUNCTION, not globs: chokidar v4+ does not glob here either.
+              ignored: (candidate: string) => plan.ignores(candidate),
+            });
+            watcher.on('change', emit(fireChange));
+            watcher.on('add', emit(fireCreate));
+            watcher.on('unlink', emit(fireDelete));
+            underlying = watcher;
+          } catch (error: unknown) {
+            // degradation-audit: reported - fallback load failure is logged at warn; returns a safe no-op watcher.
+            this.watchOptions.getLogger?.()?.warn(
+              '[file-watcher] chokidar unavailable, no-op watcher',
+              {
+                root: plan.watchRoot,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          }
+        })();
+
+        return {
+          onDidChange,
+          onDidCreate,
+          onDidDelete,
+          dispose() {
+            if (disposed) return;
+            disposed = true;
+            if (underlying) void underlying.close();
           },
-        ) => {
-          on(event: string, handler: (filePath: string) => void): unknown;
-          close(): Promise<void> | void;
         };
-      };
-      if (disposed) return;
-      const watcher = mod.watch(plan.watchRoot, {
-        ignoreInitial: true,
-        persistent: true,
-        // A FUNCTION, not globs: chokidar v4+ does not glob here either, and a
-        // function is consulted for directories, so it prunes `node_modules`
-        // rather than walking it and discarding the events.
-        ignored: (candidate: string) => plan.ignores(candidate),
-      });
-      watcher.on('change', emit(fireChange));
-      watcher.on('add', emit(fireCreate));
-      watcher.on('unlink', emit(fireDelete));
-      underlying = watcher;
-    })();
-
-    return {
-      onDidChange,
-      onDidCreate,
-      onDidDelete,
-      dispose() {
-        disposed = true;
-        if (underlying) void underlying.close();
       },
-    };
+    );
   }
 }

@@ -8,18 +8,23 @@
  * dependency on `agent-sdk`.
  */
 
+import { readFileSync } from 'fs';
 import * as os from 'os';
-import { join } from 'path';
+import { basename, isAbsolute, join } from 'path';
 import {
+  type AgentModelLayers,
+  isCapabilityPolicyUnknownError,
+  parseSkillsShRetiredRegistry,
+  SKILLS_SH_RETIRED_FILE,
   USER_LAYER_AGENTS_DIR_NAME,
   userLayerAgentDirName,
 } from '@ptah-extension/shared';
+import type { HarnessRetiredSources } from '../targets/harness-target.port';
 import type {
   HarnessSourceLayout,
   HarnessSourceState,
   IHarnessSourceResolver,
 } from './harness-source.port';
-import { McpIntentStore, type HarnessMcpIntent } from './mcp-intent-store';
 
 /**
  * The slice of `PluginLoaderService` the reconciler reads.
@@ -48,7 +53,40 @@ export interface HarnessPluginConfigReader {
     disabledPluginIds?: string[];
     disabledAgentIds?: string[];
   };
+  /**
+   * The LAYERED policy — the workspace config with the global layer beneath
+   * it — its fingerprint, and the overlay it implies, from one snapshot
+   * (TASK_2026_560). A structural mirror of agent-sdk's
+   * `EffectivePluginConfig`; this lib may not import agent-sdk.
+   *
+   * The three synchronous methods above read the WORKSPACE layer only, so a
+   * global OFF on an opt-out plugin or a default-ON skill never reaches them.
+   * When this method exists it is the ONLY one `resolve` calls.
+   *
+   * Rejects with an error `isCapabilityPolicyUnknownError` recognises when
+   * either layer is unreadable. Optional so a hand-built reader (every spec,
+   * and a host wrapper that predates the global layer) stays assignable.
+   */
+  getEffectivePluginConfig?(
+    workspaceRoot?: string,
+  ): Promise<HarnessEffectivePluginConfig>;
 }
+
+/** The slice of agent-sdk's `EffectivePluginConfig` this lib reads. */
+export interface HarnessEffectivePluginConfig {
+  config: {
+    disabledSkillIds: string[];
+    disabledPluginIds?: string[];
+    disabledAgentIds?: string[];
+  };
+  fingerprint: string;
+  overlayPluginPaths: string[];
+}
+
+/** Structural settings reader: hosts own settings-core and its lazy lifecycle. */
+export type AgentModelsFactory = () => {
+  layersForPath(workspacePath: string): AgentModelLayers;
+} | null;
 
 /**
  * `~/.ptah/user/{skills,commands,agents}`, plus the two other roots a legacy
@@ -64,9 +102,10 @@ export interface HarnessPluginConfigReader {
  * `PluginConfigSourceResolver.resolve` is the one caller that does so.
  */
 export function defaultHarnessSourceLayout(
-  homeDir: string = os.homedir(),
+  homeDir?: string,
 ): HarnessSourceLayout {
-  const ptahRoot = join(homeDir, '.ptah');
+  const ptahRoot =
+    homeDir === undefined ? defaultPtahRoot() : join(homeDir, '.ptah');
   const userRoot = join(ptahRoot, 'user');
   return {
     skillsRoot: join(userRoot, 'skills'),
@@ -74,6 +113,29 @@ export function defaultHarnessSourceLayout(
     agentsRoot: join(userRoot, USER_LAYER_AGENTS_DIR_NAME),
     legacyLinkRoots: [join(ptahRoot, 'plugins'), join(ptahRoot, 'skills')],
   };
+}
+
+/**
+ * `~/.ptah/plugins` — where skills.sh roots are installed, and where the
+ * retired-root registry (`SKILLS_SH_RETIRED_FILE`) sits beside them.
+ */
+export function defaultSkillsShPluginsRoot(homeDir?: string): string {
+  const ptahRoot =
+    homeDir === undefined ? defaultPtahRoot() : join(homeDir, '.ptah');
+  return join(ptahRoot, 'plugins');
+}
+
+/**
+ * The Ptah home directory when no home override is given. The SAME rule as
+ * `resolvePtahHomeDir` in `@ptah-extension/platform-core` (this lib does not
+ * depend on platform-core): an absolute `PTAH_SETTINGS_DIR` wins, so the dev
+ * Electron instance reads `~/.ptah-dev`, and otherwise `~/.ptah`. Change both
+ * together.
+ */
+export function defaultPtahRoot(): string {
+  const fromEnv = process.env['PTAH_SETTINGS_DIR'];
+  if (fromEnv?.trim() && isAbsolute(fromEnv)) return fromEnv;
+  return join(os.homedir(), '.ptah');
 }
 
 /**
@@ -110,12 +172,9 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
      */
     private readonly readerFactory: () => HarnessPluginConfigReader | null,
     private readonly layout: HarnessSourceLayout = defaultHarnessSourceLayout(),
-    /**
-     * MCP intents are read on every resolve, exactly like the plugin config:
-     * an `mcp:install` triggers a reconcile immediately afterwards and must see
-     * the entry it just recorded.
-     */
-    private readonly mcpIntents: McpIntentStore = new McpIntentStore(),
+    private readonly agentModelsFactory?: AgentModelsFactory,
+    /** The root the retired skills.sh registry and its roots live under. */
+    private readonly skillsShPluginsRoot: string = defaultSkillsShPluginsRoot(),
   ) {}
 
   /**
@@ -133,12 +192,18 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
    *   a reader ignores leaves that reader exactly as it was, which is the only
    *   fallback here that removes nothing.
    */
-  resolve(workspaceRoot?: string): HarnessSourceState {
-    const mcpIntents = this.readMcpIntents();
+  resolve(
+    workspaceRoot?: string,
+  ): HarnessSourceState | Promise<HarnessSourceState> {
+    // Read before the plugin reader is even asked: retirement is permanent and
+    // owes nothing to the policy, so every state below — the read failures
+    // and the frozen one included — carries the same answer.
+    const retired = this.readRetiredSources();
     // Scoped once, here, so the read-failure path below and the success path
     // cannot describe two different agent directories. The scope is a pure
     // function of the root and reads nothing, so it cannot itself fail.
     const layout = scopeAgentsRoot(this.layout, workspaceRoot);
+    const agentModels = this.readAgentModels(workspaceRoot);
     // Every `return empty` below is a READ FAILURE, not an observation that the
     // user has nothing enabled. It therefore deliberately omits
     // `overlayPluginPathsKnown`, which is what tells the manifest builder to
@@ -147,11 +212,12 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
     // workspace. Adding the flag to this literal is the whole failure mode.
     const empty: HarnessSourceState = {
       layout,
-      mcpIntents,
+      retired,
       overlayPluginPaths: [],
       disabledSkillIds: [],
       disabledPluginIds: [],
       disabledAgentIds: [],
+      ...(agentModels === undefined ? {} : { agentModels }),
     };
 
     let reader: HarnessPluginConfigReader | null;
@@ -162,6 +228,10 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
     }
     if (reader === null) return empty;
 
+    if (typeof reader.getEffectivePluginConfig === 'function') {
+      return this.resolveEffective(reader, workspaceRoot, empty);
+    }
+
     try {
       // One read, two fields. Two calls would let a loader that recomputes
       // between them hand the builder a plugin denylist and an agent denylist
@@ -169,7 +239,7 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
       const config = reader.getWorkspacePluginConfig(workspaceRoot);
       return {
         layout,
-        mcpIntents,
+        retired,
         overlayPluginPaths: reader.resolveCurrentPluginPaths(workspaceRoot),
         // The one path that actually asked the plugin loader and got an answer,
         // so the one path entitled to say the overlay is authoritative.
@@ -177,18 +247,111 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
         disabledSkillIds: reader.getDisabledSkillIds(workspaceRoot),
         disabledPluginIds: config.disabledPluginIds ?? [],
         disabledAgentIds: config.disabledAgentIds ?? [],
+        ...(agentModels === undefined ? {} : { agentModels }),
       };
     } catch {
       return empty;
     }
   }
 
-  private readMcpIntents(): HarnessMcpIntent[] {
+  /**
+   * The layered-policy path: ONE awaited read supplies the overlay, every
+   * denylist and the fingerprint. Mixing in a workspace-only synchronous call
+   * would put a global OFF in one field and not the other, which is a policy
+   * no workspace ever had.
+   *
+   * `async` so a reader that throws synchronously is caught here as well. It
+   * never rejects: an unknown policy becomes a frozen state, and any other
+   * failure becomes the same `empty` (unfiltered) state the synchronous path
+   * returns on a read failure.
+   */
+  private async resolveEffective(
+    reader: HarnessPluginConfigReader,
+    workspaceRoot: string | undefined,
+    empty: HarnessSourceState,
+  ): Promise<HarnessSourceState> {
     try {
-      return this.mcpIntents.list();
+      const effective = await reader.getEffectivePluginConfig?.(workspaceRoot);
+      if (effective === undefined) return empty;
+      return {
+        layout: empty.layout,
+        retired: empty.retired,
+        overlayPluginPaths: effective.overlayPluginPaths,
+        overlayPluginPathsKnown: true,
+        disabledSkillIds: effective.config.disabledSkillIds,
+        disabledPluginIds: effective.config.disabledPluginIds ?? [],
+        disabledAgentIds: effective.config.disabledAgentIds ?? [],
+        policyFingerprint: effective.fingerprint,
+        ...(empty.agentModels === undefined
+          ? {}
+          : { agentModels: empty.agentModels }),
+      };
+    } catch (error: unknown) {
+      // Recognised by name, not `instanceof`: the error class lives in
+      // agent-sdk, which this lib may not import. `empty` still omits
+      // `overlayPluginPathsKnown`, and the reconciler plans no skill, command
+      // or agent change for a frozen state, so nothing is re-added or reaped.
+      if (isCapabilityPolicyUnknownError(error)) {
+        return { ...empty, policyUnknown: true };
+      }
+      return empty;
+    }
+  }
+
+  private readAgentModels(
+    workspaceRoot: string | undefined,
+  ): AgentModelLayers | undefined {
+    // The reconciler already normalizes this root. Never substitute the host's
+    // active folder or read a machine default for an unscoped resolve.
+    if (!workspaceRoot) return undefined;
+    try {
+      return this.agentModelsFactory?.()?.layersForPath(workspaceRoot);
     } catch {
+      // degradation-audit: optional-capability - per-agent model overrides are
+      // optional; without them the sync keeps each agent's own model.
+      // Settings may not be ready yet; models are optional and must not prevent
+      // the existing source/policy resolution. This resolver has no logger.
+      return undefined;
+    }
+  }
+
+  /** The skills.sh registry, re-read and sorted on every pass. */
+  private readRetiredSources(): HarnessRetiredSources {
+    return { skillSourceRoots: this.readRetiredSkillSourceRoots() };
+  }
+
+  /**
+   * Absolute roots, `<plugins root>/<rootId>`, so the reconciler can match a
+   * manifest `source` by prefix and name the item `skills-sh:<basename>`.
+   * A root id that is not a plain directory name is dropped: it could only
+   * point outside the plugins root, and its item id would not round-trip.
+   */
+  private readRetiredSkillSourceRoots(): string[] {
+    let registry: ReturnType<typeof parseSkillsShRetiredRegistry>;
+    try {
+      registry = parseSkillsShRetiredRegistry(
+        JSON.parse(
+          readFileSync(
+            join(this.skillsShPluginsRoot, SKILLS_SH_RETIRED_FILE),
+            'utf-8',
+          ),
+        ),
+      );
+    } catch {
+      // degradation-audit: optional-capability - an absent registry is the
+      // normal state (no root was ever retired), and unparseable JSON is
+      // treated like a malformed registry below: nothing is retired.
       return [];
     }
+    // A malformed registry retires nothing: a copy it would have named is
+    // still manifest-owned and removed only under the ordinary hash rule.
+    if (registry === null) return [];
+    return Object.keys(registry.roots)
+      .filter(
+        (id) => id !== '' && id !== '.' && id !== '..' && basename(id) === id,
+      )
+      .sort()
+      .map((id) => join(this.skillsShPluginsRoot, id));
   }
 }
 
@@ -196,9 +359,13 @@ export class PluginConfigSourceResolver implements IHarnessSourceResolver {
 export function createPluginConfigSourceResolver(
   readerFactory: () => HarnessPluginConfigReader | null,
   layout?: HarnessSourceLayout,
-  mcpIntents?: McpIntentStore,
+  agentModelsFactory?: AgentModelsFactory,
 ): IHarnessSourceResolver {
-  return new PluginConfigSourceResolver(readerFactory, layout, mcpIntents);
+  return new PluginConfigSourceResolver(
+    readerFactory,
+    layout,
+    agentModelsFactory,
+  );
 }
 
 /** A resolver bound to fixed roots and no overlay. Used by tests and by hosts

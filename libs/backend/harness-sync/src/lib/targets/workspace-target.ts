@@ -1,9 +1,11 @@
 /**
  * One engine for every rival-CLI harness target.
  *
- * Codex, Copilot, Cursor, Antigravity and VS Code differ in four values —
- * which directory holds skills, which holds commands, how an agent is
- * transformed, and which MCP config file they read — and in nothing else. The
+ * Codex, Copilot, Cursor, Antigravity and OpenCode differ in three values —
+ * which directory holds skills, which holds commands, and how an agent is
+ * transformed — and in nothing else. No target writes an MCP config file
+ * (TASK_2026_979, decision row 10): servers reach every CLI through the Ptah
+ * gateway or the spawn adapter, never through harness sync. The
  * three services this replaces (`CliPluginSyncService`,
  * `MultiCliAgentWriterService`, the `mcp-directory` installers) each
  * rediscovered ownership, drift and reaping for their own artifact family, with
@@ -31,13 +33,15 @@
 
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'fs';
 import type { Stats } from 'fs';
-import { rm, unlink, writeFile, mkdir, readFile } from 'fs/promises';
+import { mkdir, readFile, rm, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import type {
   HarnessFacetMatrix,
   HarnessTargetHealth,
   HarnessTargetId,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
+import { isRetiredPtahAgent } from './retired-agent-origin';
 import { throwIfPassAborted } from '../abort/pass-abort';
 import {
   hashContent,
@@ -46,10 +50,11 @@ import {
   type ContentHashOptions,
 } from '../hash/content-hash';
 import { plannedTargetHealth } from '../health/harness-health';
-import type {
-  HarnessDesiredMcpServer,
-  HarnessDesiredState,
-} from '../manifest/desired-state.types';
+import type { HarnessDesiredState } from '../manifest/desired-state.types';
+import {
+  desiredAgentModel,
+  desiredAgentSourceHash,
+} from '../manifest/harness-manifest.builder';
 import {
   entrySourceHash,
   managedEntry,
@@ -64,24 +69,30 @@ import {
   copySingleFile,
   describeError,
   hashTransformedDir,
-  removeManaged,
   withWindowsRetry,
 } from './copy-engine';
+import {
+  prepareOwnedOverwrite,
+  publishFailureReason,
+  retireOwnedArtifact,
+} from './artifact-retirement';
 import type {
   HarnessApplyResult,
   HarnessMigration,
   HarnessPlan,
   HarnessPlanRemove,
   HarnessPlanWrite,
+  HarnessRetiredSources,
   IHarnessTarget,
 } from './harness-target.port';
-import type { IHarnessMcpFacet } from './mcp/mcp-facet.port';
 import {
-  applyMcpFacet,
-  emptyMcpFacetPlan,
-  planMcpFacet,
-  type McpFacetPlan,
-} from './mcp/mcp-facet-planner';
+  createGitTrackingProbe,
+  removeRetiredCopy,
+  retiredSourceItemId,
+  type GitTrackingProbe,
+} from './retirement-proof';
+import { isLinkedWorktreeRoot } from '../workspace/linked-worktree';
+import { keepsTrackedCopy } from './linked-worktree-guard';
 import type { IHarnessAgentTransformer } from './transformers/agent-transformer.port';
 
 /**
@@ -91,6 +102,16 @@ import type { IHarnessAgentTransformer } from './transformers/agent-transformer.
  * would read as a user file that must never be updated again (defect 9).
  */
 const LEGACY_RIVAL_MANIFEST = '.ptah-managed.json';
+
+function hasGitMarker(workspaceRoot: string): boolean {
+  let current = workspaceRoot;
+  while (true) {
+    if (existsSync(join(current, '.git'))) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
 
 export interface WorkspaceHarnessTargetOptions {
   id: HarnessTargetId;
@@ -102,26 +123,34 @@ export interface WorkspaceHarnessTargetOptions {
   /** Workspace-relative POSIX directory holding `<slug>.md` command files. */
   commandsDirRel?: string;
   agentTransformer?: IHarnessAgentTransformer;
-  mcpFacet?: IHarnessMcpFacet;
   /**
    * Targets that write into the same directories as this one. Their manifests
    * count as proof of Ptah ownership here.
    */
   coOwners?: HarnessTargetId[];
   /**
-   * A HOME directory swept of `ptah-`/`ptahsynth-` leftovers. Copilot resolves
-   * agents home-first, so a stale home copy shadows the workspace copy (E19).
+   * Answers whether git tracks a path, for the retired-copy proof (D-D7).
+   * Defaults to `git ls-files --error-unmatch` ({@link createGitTrackingProbe});
+   * specs substitute a runner to reach git-missing and timeout outcomes.
    */
-  homeReap?: { dir: () => string; prefixes: readonly string[] };
+  gitTrackingProbe?: GitTrackingProbe;
+  /**
+   * Receives a warning when an agent source cannot be read or transformed.
+   * Optional, so specs and callers without a logger keep working.
+   */
+  logger?: Pick<Logger, 'warn'>;
 }
 
 export class WorkspaceHarnessTarget implements IHarnessTarget {
   readonly id: HarnessTargetId;
   readonly facets: HarnessFacetMatrix;
+  private readonly probeGitTracking: GitTrackingProbe;
 
   constructor(private readonly options: WorkspaceHarnessTargetOptions) {
     this.id = options.id;
     this.facets = options.facets;
+    this.probeGitTracking =
+      options.gitTrackingProbe ?? createGitTrackingProbe();
   }
 
   /**
@@ -144,11 +173,17 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     return keys;
   }
 
+  /**
+   * @param retired the pass's retired sources (D-2). A removal whose manifest
+   *   source lies under a retired skill root is marked with `retiredItemId` so
+   *   apply runs the proof policy on it. Absent means nothing is retired.
+   */
   async plan(
     desired: HarnessDesiredState,
     workspaceRoot: string,
     manifest: ManagedManifest,
     signal?: AbortSignal,
+    retired?: HarnessRetiredSources,
   ): Promise<HarnessPlan> {
     const hashOptions: ContentHashOptions = { signal };
     const migrations: HarnessMigration[] = [];
@@ -161,14 +196,15 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
       adopted,
       hashOptions,
     );
-    this.planHomeReap(migrations, desired, baseEntries);
 
     const ownership = this.ownershipOracle(workspaceRoot, baseEntries);
-    const desiredEntries = this.desiredEntries(desired);
+    const desiredEntries = this.desiredEntries(desired, workspaceRoot);
 
     const writes: HarnessPlanWrite[] = [];
     const foreign: string[] = [];
     const blocked: string[] = [];
+    const keptLocalEdit: string[] = [];
+    const unchangedAgents: string[] = [];
     let unchanged = 0;
 
     for (const [relPath, entry] of desiredEntries) {
@@ -201,6 +237,16 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
           entry.sourceHash,
         );
         unchanged++;
+        if (entry.kind === 'agent') unchangedAgents.push(relPath);
+        continue;
+      }
+      if (outcome.kind === 'kept') {
+        // Kept with the hash Ptah recorded, never the edited one, so the next
+        // pass finds the same edit and keeps it again (D8). Claimed in THIS
+        // target's manifest for the same reason an unchanged copy is: borrowed
+        // ownership from a co-owner is not proof this target can keep.
+        baseEntries[relPath] ??= outcome.owned;
+        keptLocalEdit.push(relPath);
         continue;
       }
       if (outcome.adopted) adopted.push(relPath);
@@ -212,26 +258,33 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
         sourceHash: entry.sourceHash,
         isDirectory: entry.isDirectory,
         reason: outcome.reason,
-        overwritesLocalEdit: outcome.overwritesLocalEdit,
+        ...(entry.model === undefined ? {} : { model: entry.model }),
       });
     }
 
-    const mcpPlan = this.planMcp(desired, workspaceRoot, baseEntries);
-    const removals = this.planRemovals(baseEntries, desiredEntries, mcpPlan);
+    const removals = await this.planRemovals(
+      workspaceRoot,
+      baseEntries,
+      desiredEntries,
+      retired?.skillSourceRoots ?? [],
+      keptLocalEdit,
+    );
     this.scanForeignDirs(workspaceRoot, desiredEntries, ownership, foreign);
 
     return {
       target: this.id,
-      writes: [...writes, ...mcpPlan.writes],
-      removals: [...removals, ...mcpPlan.removals],
-      foreign: [...foreign, ...mcpPlan.foreign],
-      blocked: [...blocked, ...mcpPlan.blocked],
+      writes,
+      removals,
+      foreign,
+      blocked,
       collisions: desired.collisions,
       migrations,
       adopted,
+      keptLocalEdit,
       baseEntries,
-      unchanged: unchanged + mcpPlan.unchanged,
-      expected: desiredEntries.size + mcpPlan.expected,
+      unchanged,
+      unchangedAgents,
+      expected: desiredEntries.size,
     };
   }
 
@@ -239,42 +292,70 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     plan: HarnessPlan,
     workspaceRoot: string,
   ): Promise<HarnessApplyResult> {
+    const removedLocalEdit: string[] = [];
     const result: HarnessApplyResult = {
       written: {},
       removed: [],
       writeFailed: [],
-      overwrittenLocalEdit: [],
+      keptLocalEdit: [],
+      removedLocalEdit,
     };
+    const linkedWorktree = await isLinkedWorktreeRoot(workspaceRoot);
 
     await this.applyMigrations(plan.migrations, result);
 
     for (const removal of plan.removals) {
-      if (removal.kind === 'mcp') continue;
-      const absolute = toAbsolute(workspaceRoot, removal.relPath);
-      try {
-        await removeManaged(absolute, removal.isDirectory);
-        result.removed.push(removal.relPath);
-      } catch (error: unknown) {
-        result.writeFailed.push({
-          relPath: removal.relPath,
-          reason: `failed to remove: ${describeError(error)}`,
-        });
+      if (
+        await keepsTrackedCopy(
+          linkedWorktree,
+          workspaceRoot,
+          removal.relPath,
+          this.probeGitTracking,
+        )
+      ) {
+        (result.releasedTracked ??= []).push(removal.relPath);
+        continue;
       }
+      if (removal.retiredItemId !== undefined) {
+        await removeRetiredCopy({
+          workspaceRoot,
+          removal,
+          itemId: removal.retiredItemId,
+          baseEntries: plan.baseEntries,
+          probeGitTracking: this.probeGitTracking,
+          result,
+        });
+        continue;
+      }
+      if (removal.kind === 'command') {
+        const tracking = await this.probeGitTracking(
+          workspaceRoot,
+          removal.relPath,
+        );
+        if (
+          tracking === 'tracked' ||
+          (tracking === 'unverifiable' && hasGitMarker(workspaceRoot))
+        ) {
+          (result.releasedTracked ??= []).push(removal.relPath);
+          continue;
+        }
+      }
+      await this.retireOwned(
+        removal,
+        workspaceRoot,
+        plan.baseEntries,
+        result,
+        removedLocalEdit,
+      );
     }
 
     for (const write of plan.writes) {
-      if (write.kind === 'mcp') continue;
-      await this.applyWrite(write, workspaceRoot, result);
-    }
-
-    const facet = this.options.mcpFacet;
-    if (facet !== undefined) {
-      await applyMcpFacet(
-        facet,
-        plan.writes.filter((write) => write.kind === 'mcp'),
-        plan.removals.filter((removal) => removal.kind === 'mcp'),
+      await this.applyWrite(
+        write,
         workspaceRoot,
+        plan.baseEntries,
         result,
+        linkedWorktree,
       );
     }
 
@@ -285,8 +366,7 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
    * The directories this target fills, for the `.gitignore` block (E23).
    *
    * Derived from the same three option fields the plan is built from, so a
-   * target that gains a facet cannot forget to declare it. The MCP facet is
-   * absent by design — it writes into a config FILE the user commits.
+   * target that gains a facet cannot forget to declare it.
    */
   managedDirs(): readonly string[] {
     const dirs: string[] = [];
@@ -343,6 +423,7 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
    */
   private desiredEntries(
     desired: HarnessDesiredState,
+    workspaceRoot?: string,
   ): Map<string, DesiredEntry> {
     const entries = new Map<string, DesiredEntry>();
 
@@ -379,19 +460,28 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     const transformer = this.options.agentTransformer;
     if (transformer !== undefined) {
       for (const agent of desired.agents) {
+        // The wizard store suppresses only unchanged generated workspace agents.
+        if (
+          workspaceRoot !== undefined &&
+          isRetiredPtahAgent(workspaceRoot, agent.slug, agent.sourceFile)
+        )
+          continue;
+        const model = desiredAgentModel(agent, this.id);
         const rendered = this.renderAgent(
           transformer,
           agent.slug,
           agent.sourceFile,
+          model,
         );
         if (rendered === null) continue;
         entries.set(transformer.relPathFor(agent.slug), {
           kind: 'agent',
           source: agent.sourceFile,
-          sourceHash: agent.contentHash,
+          sourceHash: desiredAgentSourceHash(agent, this.id),
           outputHash: hashContent(rendered),
           isDirectory: false,
           transformed: true,
+          ...(model === undefined ? {} : { model }),
         });
       }
     }
@@ -404,32 +494,26 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     transformer: IHarnessAgentTransformer,
     agentId: string,
     sourceFile: string,
+    model: string | undefined,
   ): string | null {
     try {
       return transformer.transform({
         agentId,
         content: readFileSync(sourceFile, 'utf-8'),
+        ...(model === undefined ? {} : { model }),
       });
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn when a logger is passed;
+      // the caller leaves this agent out of the plan, so its copy is not
+      // written or updated on this pass.
+      this.options.logger?.warn('[harness-sync] agent could not be rendered', {
+        target: this.id,
+        agentId,
+        code: (error as NodeJS.ErrnoException | null)?.code,
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
       return null;
     }
-  }
-
-  private planMcp(
-    desired: HarnessDesiredState,
-    workspaceRoot: string,
-    baseEntries: ManagedEntries,
-  ): McpFacetPlan {
-    const facet = this.options.mcpFacet;
-    if (facet === undefined) return emptyMcpFacetPlan();
-    return planMcpFacet(
-      facet,
-      desired.mcp.filter((server: HarnessDesiredMcpServer) =>
-        server.targets.includes(this.id),
-      ),
-      workspaceRoot,
-      baseEntries,
-    );
   }
 
   // -------------------------------------------------------------------- plan
@@ -440,9 +524,9 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
    * Order matters. A path that does not exist is a `create` regardless of the
    * manifest — that is what heals a workspace whose target directory the user
    * deleted. A path that exists but nobody can prove Ptah wrote is FOREIGN and
-   * is never touched (E9). Only then do the two hashes get compared: the source
-   * hash decides whether the upstream changed, and the output hash decides
-   * whether someone edited the copy.
+   * is never touched (E9). Only then do the two hashes get compared: the output
+   * hash decides whether someone edited the copy, which is then kept (D8), and
+   * the source hash decides whether the upstream changed.
    *
    * The one exception to "unproven means foreign" is an unowned path whose
    * content is BYTE-IDENTICAL to what this pass would write. That is the
@@ -470,12 +554,7 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     const stat = lstatSyncOrNull(absolute);
 
     if (stat === null) {
-      return {
-        kind: 'write',
-        reason: 'create',
-        overwritesLocalEdit: false,
-        adopted: false,
-      };
+      return { kind: 'write', reason: 'create', adopted: false };
     }
 
     if (stat.isSymbolicLink()) {
@@ -502,32 +581,22 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
       // was lost, not the user's work. Adopt it and rewrite with current
       // output; anything that cannot prove it stays foreign (E9).
       return (await this.carriesWriterSignature(absolute, entry))
-        ? {
-            kind: 'write',
-            reason: 'update',
-            overwritesLocalEdit: false,
-            adopted: true,
-          }
+        ? { kind: 'write', reason: 'update', adopted: true }
         : { kind: 'foreign' };
     }
 
-    if (entrySourceHash(owned) !== entry.sourceHash) {
-      return {
-        kind: 'write',
-        reason: 'update',
-        overwritesLocalEdit: false,
-        adopted: false,
-      };
+    // Drift is judged on the copy alone: an edited copy is an edit whether or
+    // not its source (or model) also changed, so a source change must not hide
+    // it from the report (Part B review finding 3). It is kept (D8). A copy
+    // that cannot be hashed is not proof of an edit; it is planned as an
+    // update, and the detach in `applyWrite` decides on what is really there.
+    if (actual !== null && actual !== owned.hash) {
+      return { kind: 'kept', owned };
     }
-
-    if (actual === owned.hash) return { kind: 'unchanged', recordHash: actual };
-
-    return {
-      kind: 'write',
-      reason: 'update',
-      overwritesLocalEdit: true,
-      adopted: false,
-    };
+    if (actual !== null && entrySourceHash(owned) === entry.sourceHash) {
+      return { kind: 'unchanged', recordHash: owned.hash };
+    }
+    return { kind: 'write', reason: 'update', adopted: false };
   }
 
   /**
@@ -550,6 +619,8 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     try {
       return transformer.isPtahOutput(await readFile(absolute, 'utf-8'));
     } catch {
+      // degradation-audit: optional-capability - writer-signature detection is
+      // an ownership probe, and false preserves the unproven file as foreign.
       return false;
     }
   }
@@ -574,22 +645,47 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     return hashTransformedDir(entry.source, slug, hashOptions);
   }
 
-  /** Manifest-owned paths that are no longer desired. MCP is handled separately. */
-  private planRemovals(
+  /**
+   * Manifest-owned paths that are no longer desired. A pre-P2 `kind: 'mcp'`
+   * row never reaches here: the manifest store drops it on load (D1).
+   * A copy whose manifest source lies under a retired skills.sh root carries
+   * that root's item id (D-2).
+   */
+  private async planRemovals(
+    workspaceRoot: string,
     baseEntries: ManagedEntries,
     desiredEntries: Map<string, DesiredEntry>,
-    mcpPlan: McpFacetPlan,
-  ): HarnessPlanRemove[] {
+    retiredSkillRoots: readonly string[],
+    keptLocalEdit: string[],
+  ): Promise<HarnessPlanRemove[]> {
     const removals: HarnessPlanRemove[] = [];
     for (const relPath of Object.keys(baseEntries)) {
       if (desiredEntries.has(relPath)) continue;
       const entry = baseEntries[relPath];
-      if (entry.kind === 'mcp') continue; // owned by the facet planner
-      if (mcpPlan.ownedKeys.has(relPath)) continue;
+      if (entry.kind === 'agent') {
+        // Routine passes retain managed agent copies pending explicit removal.
+        // A copy already absent on disk only needs its stale claim removed.
+        try {
+          lstatSync(toAbsolute(workspaceRoot, relPath));
+          const actual = await hashFile(toAbsolute(workspaceRoot, relPath));
+          if (actual !== entry.hash) keptLocalEdit.push(relPath);
+          continue;
+        } catch (error) {
+          if (!isMissingFile(error)) {
+            keptLocalEdit.push(relPath);
+            continue;
+          }
+        }
+      }
+      const retiredItemId = retiredSourceItemId(
+        entry.source,
+        retiredSkillRoots,
+      );
       removals.push({
         relPath,
         kind: entry.kind,
         isDirectory: entry.kind === 'skill',
+        ...(retiredItemId === undefined ? {} : { retiredItemId }),
       });
     }
     return removals;
@@ -734,103 +830,41 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     }
   }
 
-  /**
-   * Queue leftovers in the CLI's home directory that Ptah can PROVE it wrote
-   * (E19).
-   *
-   * Copilot resolves agents home-first, so a stale `~/.copilot/agents/ptah-x.md`
-   * silently shadows the workspace copy this pass just wrote. Reaping it is
-   * necessary — but the original rule, "delete anything whose name starts with
-   * `ptah-` or `ptahsynth-`", was a name-prefix heuristic aimed at a directory
-   * Ptah does not own, applied to files it may never have written, with no
-   * report. A user with `~/.copilot/agents/ptah-notes.agent.md` lost it silently
-   * on the next activation.
-   *
-   * Two independent proofs, either of which is enough:
-   *
-   * - **The writer signature.** The deleted `MultiCliAgentWriterService` emitted
-   *   `source: ptah` in the frontmatter of every agent it produced, via the same
-   *   `rewriteFrontmatter` this lib now uses (`transformers/transform-rules.ts`).
-   *   A file carrying it came out of that pipeline, whatever it is called.
-   * - **A known agent id.** `<prefix><id>` where `id` is an agent the desired
-   *   state carries or the manifest already records. Covers a legacy file whose
-   *   frontmatter a user hand-edited away, without covering names Ptah never had
-   *   a reason to produce.
-   *
-   * Everything reaped lands in `result.removed` (see `applyMigrations`), because
-   * deleting a file in the user's home directory must never be invisible.
-   */
-  private planHomeReap(
-    migrations: HarnessMigration[],
-    desired: HarnessDesiredState,
-    baseEntries: ManagedEntries,
-  ): void {
-    const reap = this.options.homeReap;
-    if (reap === undefined) return;
-
-    let dir: string;
-    try {
-      dir = reap.dir();
-    } catch {
-      return;
-    }
-
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-
-    const knownAgentIds = this.knownAgentIds(desired, baseEntries);
-    for (const name of names) {
-      const prefix = reap.prefixes.find((candidate) =>
-        name.startsWith(candidate),
-      );
-      if (prefix === undefined) continue;
-      const path = join(dir, name);
-      const owned =
-        hasPtahWriterSignature(path) ||
-        knownAgentIds.has(this.homeEntryAgentId(name, prefix));
-      if (!owned) continue;
-      migrations.push({ kind: 'reap-home-entry', path });
-    }
-  }
-
-  /**
-   * Agent ids this target has EVER been asked to write: the ones desired now,
-   * plus the ones its manifest still records.
-   *
-   * The manifest half is what makes a reap of a just-disabled agent work — the
-   * home copy has to go on the same pass that removes the workspace copy, and by
-   * then the id is no longer in the desired state.
-   */
-  private knownAgentIds(
-    desired: HarnessDesiredState,
-    baseEntries: ManagedEntries,
-  ): ReadonlySet<string> {
-    const ids = new Set<string>(desired.agents.map((agent) => agent.slug));
-    const transformer = this.options.agentTransformer;
-    if (transformer !== undefined) {
-      for (const [relPath, entry] of Object.entries(baseEntries)) {
-        if (entry.kind !== 'agent') continue;
-        ids.add(basenameWithoutSuffix(relPath, transformer));
-      }
-    }
-    return ids;
-  }
-
-  /** `ptah-backend-developer.agent.md` -> `backend-developer`. */
-  private homeEntryAgentId(name: string, prefix: string): string {
-    const withoutPrefix = name.slice(prefix.length);
-    const transformer = this.options.agentTransformer;
-    const suffix = transformer?.relPathFor('').split('/').pop() ?? '.md';
-    return withoutPrefix.endsWith(suffix) && suffix !== ''
-      ? withoutPrefix.slice(0, withoutPrefix.length - suffix.length)
-      : withoutPrefix.replace(/\.md$/i, '');
-  }
-
   // ------------------------------------------------------------------- apply
+
+  /**
+   * Retire one manifest-owned copy without losing a byte the user put there
+   * (TASK_2026_609). Every retirement funnels through here — a deleted source,
+   * an agent that left the desired set or was disabled, and the explicit
+   * uninstall pass (`HarnessReconcilerService.remove`, E22).
+   *
+   * The rule (detach first, decide on the detached object) lives in
+   * `artifact-retirement.ts`. This maps its outcome: a kept local edit is in
+   * BOTH `removed` and `removedLocalEdit`; a failure lands in `writeFailed` and
+   * stays out of `removed`, which keeps its manifest entry alive for the next
+   * pass — the reconciler prunes only `result.removed`.
+   */
+  private async retireOwned(
+    removal: HarnessPlanRemove,
+    workspaceRoot: string,
+    baseEntries: ManagedEntries,
+    result: HarnessApplyResult,
+    removedLocalEdit: string[],
+  ): Promise<void> {
+    const { relPath, isDirectory } = removal;
+    const outcome = await retireOwnedArtifact({
+      workspaceRoot,
+      relPath,
+      isDirectory,
+      ownedHash: baseEntries[relPath]?.hash,
+    });
+    if (outcome.kind === 'failed') {
+      result.writeFailed.push({ relPath, reason: outcome.reason });
+      return;
+    }
+    result.removed.push(relPath);
+    if (outcome.kind === 'removed-local-edit') removedLocalEdit.push(relPath);
+  }
 
   private async applyMigrations(
     migrations: HarnessMigration[],
@@ -840,11 +874,6 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
       try {
         if (migration.kind === 'unlink-junction') {
           await withWindowsRetry(() => unlink(migration.path));
-        } else if (migration.kind === 'reap-home-entry') {
-          await withWindowsRetry(() =>
-            rm(migration.path, { recursive: true, force: true }),
-          );
-          result.removed.push(migration.path);
         } else {
           await withWindowsRetry(() => rm(migration.path, { force: true }));
         }
@@ -860,14 +889,66 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
     }
   }
 
+  /**
+   * Write one artifact (TASK_2026_609, Part B review finding 1; D8).
+   *
+   * The plan schedules an owned copy for an update only when it still held what
+   * Ptah wrote; an edited one is kept and never reaches this method. The plan
+   * is not trusted for that, though: the copy is first detached into the
+   * history store (`detachForOverwrite`) and decided on there. Ptah's own bytes
+   * are discarded and the replacement is published with an exclusive create,
+   * so a save landing after the detach survives as a conflict instead of being
+   * overwritten. Anything else is an edit saved between plan and apply, and it
+   * is put back where it was and reported kept, exactly as the plan would have
+   * kept it. Every failure lands in `writeFailed` and keeps the manifest entry
+   * for the next pass. Only an adopted copy (unowned, carrying a Ptah writer
+   * signature) is still replaced in place: its path is occupied by design.
+   */
   private async applyWrite(
     write: HarnessPlanWrite,
     workspaceRoot: string,
+    baseEntries: ManagedEntries,
     result: HarnessApplyResult,
+    linkedWorktree: boolean,
   ): Promise<void> {
+    // An update of a copy git tracks, adopted ones included, is a diff on the
+    // worktree's branch (#1469): release the claim instead of writing.
+    if (
+      write.reason === 'update' &&
+      (await keepsTrackedCopy(
+        linkedWorktree,
+        workspaceRoot,
+        write.relPath,
+        this.probeGitTracking,
+      ))
+    ) {
+      (result.releasedTracked ??= []).push(write.relPath);
+      return;
+    }
+    const owned = baseEntries[write.relPath];
+    const adopted = write.reason === 'update' && owned === undefined;
     const absolute = toAbsolute(workspaceRoot, write.relPath);
+    if (write.reason === 'update' && owned !== undefined) {
+      const gate = await prepareOwnedOverwrite({
+        workspaceRoot,
+        relPath: write.relPath,
+        isDirectory: write.isDirectory,
+        ownedHash: owned.hash,
+      });
+      if (gate.kind === 'failed') {
+        result.writeFailed.push({
+          relPath: write.relPath,
+          reason: gate.reason,
+        });
+        return;
+      }
+      if (gate.kind === 'kept-local-edit') {
+        result.keptLocalEdit.push(write.relPath);
+        return;
+      }
+    }
     try {
-      const outputHash = await this.writeArtifact(write, absolute);
+      const outputHash = await this.writeArtifact(write, absolute, !adopted);
       // Recorded ONLY after the write succeeded: a manifest entry for a file
       // that is not on disk is exactly the record corruption E21 forbids.
       result.written[write.relPath] = managedEntry(
@@ -876,25 +957,27 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
         write.kind,
         write.sourceHash,
       );
-      if (write.overwritesLocalEdit) {
-        result.overwrittenLocalEdit.push(write.relPath);
-      }
     } catch (error: unknown) {
       result.writeFailed.push({
         relPath: write.relPath,
-        reason: describeError(error),
+        reason: publishFailureReason(write.relPath, error),
       });
     }
   }
 
-  /** Perform one write and answer the hash of what actually landed on disk. */
+  /**
+   * Perform one write and answer the hash of what actually landed on disk.
+   * `exclusive` creates rather than replaces, failing with EEXIST when
+   * something already occupies the path.
+   */
   private async writeArtifact(
     write: HarnessPlanWrite,
     absolute: string,
+    exclusive: boolean,
   ): Promise<string> {
     if (write.kind === 'skill') {
       const slug = write.relPath.slice(write.relPath.lastIndexOf('/') + 1);
-      await copyDirectoryTransformed(write.source, absolute, slug);
+      await copyDirectoryTransformed(write.source, absolute, slug, exclusive);
       // Re-hashed rather than trusted: the copy was rewritten on the way out,
       // so only the result knows its own hash.
       // No signal: this is the APPLY phase, past the pass's commit point. A
@@ -908,18 +991,25 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
       if (transformer === undefined) {
         throw new Error(`Target "${this.id}" has no agent transformer`);
       }
+      const model = write.model;
       const content = transformer.transform({
         agentId: basenameWithoutSuffix(write.relPath, transformer),
         content: readFileSync(write.source, 'utf-8'),
+        ...(model === undefined ? {} : { model }),
       });
       await withWindowsRetry(() =>
         mkdir(dirname(absolute), { recursive: true }),
       );
-      await withWindowsRetry(() => writeFile(absolute, content, 'utf-8'));
+      await withWindowsRetry(() =>
+        writeFile(absolute, content, {
+          encoding: 'utf-8',
+          flag: exclusive ? 'wx' : 'w',
+        }),
+      );
       return hashContent(content);
     }
 
-    await copySingleFile(write.source, absolute, dirname(absolute));
+    await copySingleFile(write.source, absolute, dirname(absolute), exclusive);
     return write.hash;
   }
 }
@@ -936,10 +1026,11 @@ export class WorkspaceHarnessTarget implements IHarnessTarget {
 type PlanEntryOutcome =
   | { kind: 'foreign' }
   | { kind: 'unchanged'; recordHash: string }
+  /** A hand-edited owned copy, with the ownership record it is kept under. */
+  | { kind: 'kept'; owned: ManagedEntries[string] }
   | {
       kind: 'write';
       reason: 'create' | 'update';
-      overwritesLocalEdit: boolean;
       /** The write is taking over an unowned file that proved it was ours. */
       adopted: boolean;
     };
@@ -954,6 +1045,8 @@ interface DesiredEntry {
   outputHash: string;
   isDirectory: boolean;
   transformed: boolean;
+  /** Agents only: the model the copy carries. Absent writes no model field. */
+  model?: string;
 }
 
 interface OwnershipOracle {
@@ -990,34 +1083,19 @@ function lstatSyncOrNull(path: string): Stats | null {
   try {
     return lstatSync(path);
   } catch {
+    // degradation-audit: optional-capability - target stat is a presence probe,
+    // and null routes the path through the normal create-or-repair plan.
     return null;
   }
 }
 
-/**
- * `source: ptah` inside the leading YAML frontmatter — the marker every agent
- * the Ptah pipeline has ever emitted carries.
- *
- * `rewriteFrontmatter` (`transformers/transform-rules.ts`) writes it today and
- * wrote it in `agent-generation` before this lib absorbed the transformers
- * verbatim, so it identifies both the current output and the home-directory
- * leftovers of the deleted `MultiCliAgentWriterService`.
- *
- * Scoped to the frontmatter block on purpose: the same two words appearing in
- * the prose of an agent a user wrote must not authorise deleting it. A
- * directory, an unreadable path, or a file with no frontmatter all answer
- * `false` — the safe direction.
- */
-function hasPtahWriterSignature(path: string): boolean {
-  let content: string;
-  try {
-    content = readFileSync(path, 'utf-8');
-  } catch {
-    return false;
-  }
-  const frontmatter = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-  if (frontmatter === null) return false;
-  return /^source:\s*ptah\s*$/m.test(frontmatter[1]);
+function isMissingFile(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ENOENT'
+  );
 }
 
 /** Names recorded under `key` in a legacy `.ptah-managed.json`. */
@@ -1029,6 +1107,9 @@ function readLegacyNames(path: string, key: 'skills' | 'commands'): string[] {
     if (!Array.isArray(list)) return [];
     return list.filter((name): name is string => typeof name === 'string');
   } catch {
+    // degradation-audit: optional-capability - the legacy manifest is only
+    // migration evidence, and an unreadable list adopts nothing rather than
+    // guessing ownership.
     return [];
   }
 }

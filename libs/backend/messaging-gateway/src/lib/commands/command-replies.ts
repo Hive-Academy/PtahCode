@@ -15,7 +15,8 @@ export const PICKLIST_CAP = 25;
 
 export const COMMAND_REPLIES = {
   notPaired: "This channel isn't paired with Ptah.",
-  pendingApproval: 'This channel is awaiting approval in the Ptah desktop app.',
+  pendingApproval:
+    'This channel is awaiting approval in the Ptah desktop app.',
   rateLimited: "You're sending commands too quickly — try again in a minute.",
   turnInProgress:
     'A turn is running in this thread — finish or wait for the current turn first.',

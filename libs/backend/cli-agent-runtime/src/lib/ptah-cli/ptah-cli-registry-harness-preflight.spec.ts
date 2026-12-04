@@ -20,7 +20,12 @@ import type {
   SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
-import type { PtahCliConfig } from '@ptah-extension/shared';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type {
+  EffectiveCapabilitySet,
+  PtahCliConfig,
+} from '@ptah-extension/shared';
+import type { DependencyContainer } from 'tsyringe';
 import { PtahCliRegistry } from './ptah-cli-registry';
 import { createFakeSdkProcessSpawner } from './testing/fake-sdk-process-spawner';
 
@@ -29,20 +34,18 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     ...actual,
     getAnthropicProvider: jest.fn(() => ({
-      id: 'moonshot',
-      name: 'Moonshot (Kimi)',
-      baseUrl: 'https://api.moonshot.ai/anthropic/',
+      id: 'z-ai',
+      name: 'Z.AI (GLM)',
+      baseUrl: 'https://api.z.ai/api/anthropic',
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: { sonnet: 'kimi-tier-sonnet' },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
@@ -50,7 +53,7 @@ jest.mock('@ptah-extension/agent-sdk', () => {
 const CONFIG: PtahCliConfig = {
   id: 'pc-preflight-001',
   name: 'Preflight Test Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
@@ -58,6 +61,33 @@ const CONFIG: PtahCliConfig = {
 
 async function* emptyStream(): AsyncGenerator<never, void, unknown> {
   // The registry's stream loop accepts an empty completed SDK response.
+}
+
+/**
+ * A container holding a resolver that answers with a VERIFIED policy and no
+ * `HarnessPolicySync`: that is the path on which the bare preflight still runs
+ * (TASK_2026_560). An unverified policy skips every harness pass, which
+ * `ptah-cli-registry-capabilities.spec.ts` covers.
+ */
+function verifiedPolicyContainer(): DependencyContainer {
+  const policy: EffectiveCapabilitySet = {
+    physicalRoot: '/repo',
+    policyKey: '/repo',
+    status: 'verified',
+    reasons: [],
+    ptahEnabled: true,
+    deniedMcpServers: [],
+    approvedProjectMcpServers: [],
+    deniedSkillNames: [],
+    disabledPluginIds: [],
+    harnessFingerprint: 'fp-test',
+  };
+  const resolver = { resolve: jest.fn().mockResolvedValue(policy) };
+  return {
+    isRegistered: (token: symbol) =>
+      token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+    resolve: () => resolver,
+  } as unknown as DependencyContainer;
 }
 
 interface Harness {
@@ -76,9 +106,10 @@ function buildHarness(ensure: jest.Mock | null): Harness {
       jest.fn((_args: { options?: Options }) => emptyStream()),
     );
   const assembleSpawnOptions = jest.fn().mockResolvedValue({
+    builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
     mcpServers: {},
     hooks: undefined,
-    compactionControl: undefined,
+    autoCompact: {},
     systemPromptMode: 'append',
     systemPromptContent: undefined,
     outputStyleName: undefined,
@@ -106,6 +137,8 @@ function buildHarness(ensure: jest.Mock | null): Harness {
     null as never,
     null as never,
     {
+      resolveEffectiveTiers: jest.fn(specTierPreferences),
+      getCachedModelIds: jest.fn(() => null),
       getModelTiers: jest
         .fn()
         .mockReturnValue({ sonnet: null, opus: null, haiku: null }),
@@ -116,9 +149,28 @@ function buildHarness(ensure: jest.Mock | null): Harness {
     { get: jest.fn(() => undefined) } as never,
     createFakeSdkProcessSpawner(),
     ensure === null ? null : ({ ensure } as IHarnessPreflight),
+    verifiedPolicyContainer(),
   );
 
   return { registry, ensure, assembleSpawnOptions, getQueryFunction, logger };
+}
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
 }
 
 describe('PtahCliRegistry.spawnAgent — harness preflight', () => {

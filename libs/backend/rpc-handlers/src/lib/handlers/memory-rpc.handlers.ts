@@ -9,10 +9,16 @@ import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
   MEMORY_TOKENS,
+  MEMORY_TRIGGER_DEFAULTS,
+  MEMORY_TRIGGER_KEYS,
+  MEMORY_TRIGGER_SECTION,
   memoryId,
   flattenMemoryTriggers,
   readMemoryTriggers,
+  curatorRunMessage,
   type CodeSymbolStore,
+  type CuratorRunReason,
+  type CuratorRunStats,
   type Memory,
   type MemoryChunk,
   type MemoryCuratorService,
@@ -24,6 +30,10 @@ import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import {
+  CODE_SYMBOL_INDEXER,
+  type CodeSymbolIndexer,
+} from '@ptah-extension/workspace-intelligence';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import type {
   MemoryChunkWire,
@@ -35,7 +45,11 @@ import type {
   MemoryGetResult,
   MemoryGetTriggersParams,
   MemoryGetTriggersResult,
+  MemoryGraphParams,
+  MemoryGraphResult,
   MemoryListParams,
+  MemoryListQuarantinedParams,
+  MemoryListQuarantinedResult,
   MemoryListResult,
   MemoryPinParams,
   MemoryPinResult,
@@ -46,6 +60,9 @@ import type {
   MemoryQueryScope,
   MemoryRebuildIndexParams,
   MemoryRebuildIndexResult,
+  MemoryRestoreQuarantinedParams,
+  MemoryRestoreQuarantinedResult,
+  MemoryCuratorRunReason,
   MemoryRunNowParams,
   MemoryRunNowResult,
   MemorySearchHitWire,
@@ -65,7 +82,10 @@ import { z } from 'zod';
 import {
   MemoryDiagnosticsParamsSchema,
   MemoryGetTriggersParamsSchema,
+  MemoryGraphParamsSchema,
+  MemoryListQuarantinedParamsSchema,
   MemoryPurgeBySubjectPatternParamsSchema,
+  MemoryRestoreQuarantinedParamsSchema,
   MemoryRunNowParamsSchema,
   MemorySearchSymbolsParamsSchema,
   MemorySetTriggersParamsSchema,
@@ -73,6 +93,37 @@ import {
 } from './memory-rpc.schema';
 
 const WorkspaceRootSchema = z.string().min(1).optional();
+
+/**
+ * Compile-time parity between the curator's run reasons and the wire union
+ * (TASK_2026_878). A reason added on either side without the other fails
+ * typecheck here.
+ */
+type _AssertTrue<T extends true> = T;
+type _RunReasonParity = _AssertTrue<
+  [CuratorRunReason] extends [MemoryCuratorRunReason]
+    ? [MemoryCuratorRunReason] extends [CuratorRunReason]
+      ? true
+      : false
+    : false
+>;
+
+/**
+ * `outcome`, plus `reason` and the fixed `error` sentence when the pass did
+ * not run cleanly. Omitted keys stay absent rather than `undefined`, which the
+ * wire record type does not allow.
+ */
+function runOutcomeFields(stats: CuratorRunStats): {
+  readonly outcome: CuratorRunStats['outcome'];
+  readonly reason?: MemoryCuratorRunReason;
+  readonly error?: string;
+} {
+  return {
+    outcome: stats.outcome,
+    ...(stats.reason !== undefined ? { reason: stats.reason } : {}),
+    ...(stats.error !== undefined ? { error: stats.error } : {}),
+  };
+}
 
 function toMemoryWire(m: Memory): MemoryWire {
   return {
@@ -106,10 +157,14 @@ function toChunkWire(c: MemoryChunk): MemoryChunkWire {
   };
 }
 
+/** Budget of one `memory:graph` call; past it the result has no semantic edges. */
+const MEMORY_GRAPH_DEADLINE_MS = 4_000;
+
 @injectable()
 export class MemoryRpcHandlers {
   static readonly METHODS = [
     'memory:list',
+    'memory:graph',
     'memory:search',
     'memory:get',
     'memory:pin',
@@ -124,6 +179,8 @@ export class MemoryRpcHandlers {
     'memory:runNow',
     'memory:setTriggers',
     'memory:getTriggers',
+    'memory:listQuarantined',
+    'memory:restoreQuarantined',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -140,6 +197,16 @@ export class MemoryRpcHandlers {
     private readonly diagnostics: MemoryDiagnosticsService,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
+    /**
+     * The code index's live coverage (TASK_2026_559 Batch 24b r1 B2): a purge
+     * deletes indexed rows behind the indexer's back, so it invalidates that
+     * coverage first. Optional: a host without the SQLite index has none.
+     */
+    @inject(CODE_SYMBOL_INDEXER, { isOptional: true })
+    private readonly codeIndex: Pick<
+      CodeSymbolIndexer,
+      'invalidateCoverage'
+    > | null = null,
   ) {}
 
   /**
@@ -191,6 +258,53 @@ export class MemoryRpcHandlers {
     return this.workspaceProvider.getWorkspaceRoot() ?? null;
   }
 
+  /**
+   * `memory.enabled`, the memory pause switch, re-read on every call so a
+   * write from the tray, the CLI or a hand edit is honoured at once. A
+   * non-boolean stored value falls back to the default, as the trigger
+   * service's own read does.
+   */
+  private readMemoryEnabled(): boolean {
+    const value = this.workspaceProvider.getConfiguration<boolean>(
+      MEMORY_TRIGGER_SECTION,
+      MEMORY_TRIGGER_KEYS.enabled,
+      MEMORY_TRIGGER_DEFAULTS.enabled,
+    );
+    return typeof value === 'boolean' ? value : MEMORY_TRIGGER_DEFAULTS.enabled;
+  }
+
+  private async withSearchDeadline<T>(
+    startWork: () => Promise<T>,
+    deadlineMs: number,
+    started: number,
+    phase: string,
+    degraded: T,
+  ): Promise<T> {
+    const remaining = deadlineMs - performance.now();
+    if (remaining <= 0) {
+      this.logger.warn('[memory] search deadline expired', {
+        phase,
+        elapsedMs: performance.now() - started,
+      });
+      return degraded;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<T>((resolve) => {
+        timer = setTimeout(() => {
+          this.logger.warn('[memory] search deadline expired', {
+            phase,
+            elapsedMs: performance.now() - started,
+          });
+          resolve(degraded);
+        }, remaining);
+      });
+      return await Promise.race([timeout, startWork()]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   register(): void {
     this.rpcHandler.registerMethod(
       'memory:list',
@@ -215,16 +329,26 @@ export class MemoryRpcHandlers {
       async (
         params: MemorySearchParams | undefined,
       ): Promise<MemorySearchResult> => {
+        const started = performance.now();
+        const deadlineMs = started + 4_700;
         if (!params || typeof params.query !== 'string') {
           return { hits: [], bm25Only: false };
         }
         const workspaceRoot = WorkspaceRootSchema.safeParse(
           (params as { workspaceRoot?: unknown }).workspaceRoot,
         ).data;
-        const r = await this.search.searchRich(
-          params.query,
-          params.topK ?? 10,
-          workspaceRoot,
+        const r = await this.withSearchDeadline(
+          () =>
+            this.search.searchRich(
+              params.query,
+              params.topK ?? 10,
+              workspaceRoot,
+              deadlineMs,
+            ),
+          deadlineMs,
+          started,
+          'memory:search',
+          { hits: [], bm25Only: true },
         );
         const hits: MemorySearchHitWire[] = r.hits.map((h) => ({
           memory: toMemoryWire(h.memory),
@@ -242,9 +366,20 @@ export class MemoryRpcHandlers {
       async (params: MemoryGetParams | undefined): Promise<MemoryGetResult> => {
         if (!params?.id) return { memory: null, chunks: [] };
         const id = memoryId(params.id);
-        const memory = this.store.getById(id);
+        // A quarantined row reads as missing (and records no use): its
+        // content is reviewed through `memory:listQuarantined` and read in
+        // full only after `memory:restoreQuarantined`.
+        const memory = this.store.getActiveById(id);
         if (!memory) return { memory: null, chunks: [] };
-        const chunks = this.store.getChunks(id);
+        const chunks = await this.store.getChunksAsync(id);
+        try {
+          this.store.recordUse([params.id]);
+        } catch (error: unknown) {
+          // degradation-audit: reported - usage recording is best-effort and must not change the RPC read result
+          this.logger.warn('[memory] failed to record memory use', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         return {
           memory: toMemoryWire(memory),
           chunks: chunks.map(toChunkWire),
@@ -257,7 +392,11 @@ export class MemoryRpcHandlers {
       async (params: MemoryPinParams | undefined): Promise<MemoryPinResult> => {
         if (!params?.id) return { success: false, pinned: false };
         try {
-          this.store.setPinned(memoryId(params.id), true);
+          // `false` = no active row matched (missing or quarantined): report
+          // the same "not pinned" envelope as a missing id, never success.
+          if (!this.store.setPinned(memoryId(params.id), true)) {
+            return { success: false, pinned: false };
+          }
           return { success: true, pinned: true };
         } catch (err) {
           this.logger.warn('[memory] pin failed', { error: String(err) });
@@ -271,7 +410,9 @@ export class MemoryRpcHandlers {
       async (params: MemoryPinParams | undefined): Promise<MemoryPinResult> => {
         if (!params?.id) return { success: false, pinned: false };
         try {
-          this.store.setPinned(memoryId(params.id), false);
+          if (!this.store.setPinned(memoryId(params.id), false)) {
+            return { success: false, pinned: false };
+          }
           return { success: true, pinned: false };
         } catch (err) {
           this.logger.warn('[memory] unpin failed', { error: String(err) });
@@ -302,14 +443,57 @@ export class MemoryRpcHandlers {
         _params: MemoryRebuildIndexParams | undefined,
       ): Promise<MemoryRebuildIndexResult> => {
         try {
-          const r = await this.store.rebuildIndex();
-          return r;
-        } catch (err) {
+          return await this.store.rebuildIndex();
+        } catch (err: unknown) {
+          // Thrown, not `{ rebuiltFts: false }`: that result read as a
+          // successful no-op in the Memory tab (TASK_2026_878 component 7).
           this.logger.warn('[memory] rebuildIndex failed', {
-            error: String(err),
+            error: err instanceof Error ? err.message : String(err),
           });
-          return { rebuiltFts: false, rebuiltVec: false };
+          throw new RpcUserError(
+            'Could not rebuild the memory search index. See the logs for details.',
+            'PERSISTENCE_UNAVAILABLE',
+          );
         }
+      },
+    );
+
+    this.rpcHandler.registerMethod(
+      'memory:graph',
+      async (
+        params: MemoryGraphParams | undefined,
+      ): Promise<MemoryGraphResult> => {
+        let validated: z.infer<typeof MemoryGraphParamsSchema>;
+        try {
+          validated = MemoryGraphParamsSchema.parse(params ?? {});
+        } catch (err: unknown) {
+          this.logger.warn('[memory] graph — invalid params', {
+            err: String(err),
+          });
+          throw new RpcUserError(
+            'Invalid parameters for memory:graph',
+            'INVALID_PARAMS',
+          );
+        }
+        const { scope, workspaceRoot: requestedRoot, ...filters } = validated;
+        // Below this line `undefined` means "no workspace filter" and `null`
+        // means "unscoped rows only"; the two must not be merged.
+        const workspaceRoot = this.resolveReadScope(scope, requestedRoot);
+        const started = performance.now();
+        const result = await this.store.graphSnapshot(
+          { ...filters, workspaceRoot },
+          started + MEMORY_GRAPH_DEADLINE_MS,
+        );
+        this.logger.info('[memory] graph', {
+          scope,
+          nodes: result.nodes.length,
+          edges: result.edges.length,
+          totalMatching: result.totalMatching,
+          capped: result.capped,
+          semanticAvailable: result.semanticAvailable,
+          elapsedMs: Math.round(performance.now() - started),
+        });
+        return result;
       },
     );
 
@@ -355,6 +539,8 @@ export class MemoryRpcHandlers {
       async (
         params: MemorySearchSymbolsParams | undefined,
       ): Promise<MemorySearchSymbolsResult> => {
+        const started = performance.now();
+        const deadlineMs = started + 4_700;
         let validated: z.infer<typeof MemorySearchSymbolsParamsSchema>;
         try {
           validated = MemorySearchSymbolsParamsSchema.parse(params ?? {});
@@ -368,16 +554,26 @@ export class MemoryRpcHandlers {
           );
         }
         try {
-          const result = this.codeSymbols.search({
-            workspaceRoot: this.resolveReadScope(
-              validated.scope,
-              validated.workspaceRoot,
-            ),
-            query: validated.query,
-            kinds: validated.kinds,
-            limit: validated.limit,
-            offset: validated.offset,
-          });
+          const result = await this.withSearchDeadline(
+            () =>
+              this.codeSymbols.searchAsync(
+                {
+                  workspaceRoot: this.resolveReadScope(
+                    validated.scope,
+                    validated.workspaceRoot,
+                  ),
+                  query: validated.query,
+                  kinds: validated.kinds,
+                  limit: validated.limit,
+                  offset: validated.offset,
+                },
+                deadlineMs,
+              ),
+            deadlineMs,
+            started,
+            'memory:searchSymbols',
+            { items: [], total: 0 },
+          );
           return { items: result.items, total: result.total };
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
@@ -478,6 +674,9 @@ export class MemoryRpcHandlers {
             'UNAUTHORIZED_WORKSPACE',
           );
         }
+        // Before the delete, and whether or not it succeeds: a partial
+        // delete also leaves counted files without their rows.
+        this.codeIndex?.invalidateCoverage(workspaceRoot);
         try {
           const deleted = this.codeSymbols.purgeJunk(workspaceRoot);
           this.logger.info('[memory] purgeJunk complete', {
@@ -527,16 +726,9 @@ export class MemoryRpcHandlers {
                   merged: snapshot.lastRunStats.merged,
                   created: snapshot.lastRunStats.created,
                   skipped: snapshot.lastRunStats.skipped,
-                }
-              : null,
-            lastDecayAt: snapshot.lastDecayAt,
-            lastDecayStats: snapshot.lastDecayStats
-              ? {
-                  scanned: snapshot.lastDecayStats.scanned,
-                  promoted: snapshot.lastDecayStats.promoted,
-                  demoted: snapshot.lastDecayStats.demoted,
-                  archived: snapshot.lastDecayStats.archived,
-                  expired: snapshot.lastDecayStats.expired,
+                  // `error` is a fixed sentence from the curator's message
+                  // table, never provider text (TASK_2026_878).
+                  ...runOutcomeFields(snapshot.lastRunStats),
                 }
               : null,
             recentEvents: snapshot.recentEvents.map((e) => ({
@@ -559,8 +751,8 @@ export class MemoryRpcHandlers {
               mismatches: snapshot.dbHealth.mismatches,
               countErrors: snapshot.dbHealth.countErrors,
             },
+            storage: snapshot.storage,
             triggers: {
-              preCompact: snapshot.triggers.preCompact,
               idleMs: snapshot.triggers.idleMs,
               turnThreshold: snapshot.triggers.turnThreshold,
               bootScan: snapshot.triggers.bootScan,
@@ -618,11 +810,22 @@ export class MemoryRpcHandlers {
             'UNAUTHORIZED_WORKSPACE',
           );
         }
+        // The pause switch stops ALL memory model work, the manual run
+        // included (TASK_2026_620 B-P, user decision 3).
+        if (!this.readMemoryEnabled()) {
+          this.logger.info('[memory] runNow refused — memory is paused', {
+            sessionId: validated.sessionId,
+          });
+          throw new RpcUserError('Memory is paused', 'PAUSED');
+        }
         const startedAt = Date.now();
         try {
           const stats = await this.curator.curate({
             sessionId: validated.sessionId,
             workspaceRoot: validated.workspaceRoot,
+            // A user is waiting: the pass's LLM calls skip the background-work
+            // governor (TASK_2026_437 C14, Batch 16b). Only this RPC sets it.
+            userInitiated: true,
           });
           // `outcome` rides both the event and the response — TASK_2026_306
           // Batch 10, F-1.
@@ -635,19 +838,22 @@ export class MemoryRpcHandlers {
           // where a wrong reading is most expensive, because the user is
           // standing there deciding whether the feature works.
           //
-          // `success` stays `true`: the RPC completed and the false branch
-          // below is reserved for a thrown failure. Conflating "the gate
-          // stopped a background pass" with "your request errored" would trade
-          // one ambiguity for another. `stats.outcome` is the discriminator,
-          // and `MemoryRunNowResult.stats` is already
-          // `Record<string, number | string | boolean | null>`, so carrying it
-          // needs no wire-contract change and no frontend change.
+          // `success` is `false` when the pass failed, and when the provider
+          // can never run the curator (`provider-unsupported`): the user has
+          // to change a setting before a retry can help. A transient stall
+          // (quota, network, queue) keeps `success: true`, because the RPC
+          // completed and a later run can succeed unchanged (TASK_2026_878
+          // P2). `outcome`, `reason` and the fixed `error` sentence say which.
+          const outcomeFields = runOutcomeFields(stats);
           const runStats = {
             outcome: stats.outcome,
             extracted: stats.extracted,
             merged: stats.merged,
             created: stats.created,
             skipped: stats.skipped,
+            ...(outcomeFields.reason !== undefined
+              ? { reason: outcomeFields.reason }
+              : {}),
           };
           if (stats.outcome === 'stalled') {
             this.logger.info(
@@ -662,12 +868,17 @@ export class MemoryRpcHandlers {
             stats: runStats,
           });
           return {
-            success: true,
+            success:
+              stats.outcome !== 'failed' &&
+              stats.reason !== 'provider-unsupported',
             startedAt,
             completedAt: Date.now(),
             stats: runStats,
-          };
+            ...outcomeFields,
+          } satisfies MemoryRunNowResult;
         } catch (err: unknown) {
+          // The raw message can carry provider text, URLs or key fragments:
+          // it goes to the log, and the caller gets the fixed sentence.
           const message = err instanceof Error ? err.message : String(err);
           this.logger.error('[memory] runNow failed', { error: message });
           return {
@@ -675,8 +886,10 @@ export class MemoryRpcHandlers {
             startedAt,
             completedAt: Date.now(),
             stats: null,
-            error: message,
-          };
+            outcome: 'failed',
+            reason: 'curator-error',
+            error: curatorRunMessage('curator-error'),
+          } satisfies MemoryRunNowResult;
         }
       },
     );
@@ -708,7 +921,20 @@ export class MemoryRpcHandlers {
               flatValue,
             );
           }
-          return { triggers: readMemoryTriggers(this.workspaceProvider) };
+          // The master switch sits above the triggers and is written only when
+          // sent, so the pause toggle's `{ triggers: {}, enabled }` touches
+          // `memory.enabled` and nothing else.
+          if (validated.enabled !== undefined) {
+            await this.workspaceProvider.setConfiguration(
+              MEMORY_TRIGGER_SECTION,
+              MEMORY_TRIGGER_KEYS.enabled,
+              validated.enabled,
+            );
+          }
+          return {
+            triggers: readMemoryTriggers(this.workspaceProvider),
+            enabled: this.readMemoryEnabled(),
+          };
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           this.logger.error('[memory] setTriggers failed', { error: message });
@@ -736,7 +962,120 @@ export class MemoryRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        return { triggers: readMemoryTriggers(this.workspaceProvider) };
+        return {
+          triggers: readMemoryTriggers(this.workspaceProvider),
+          enabled: this.readMemoryEnabled(),
+        };
+      },
+    );
+
+    this.rpcHandler.registerMethod(
+      'memory:listQuarantined',
+      async (
+        params: MemoryListQuarantinedParams | undefined,
+      ): Promise<MemoryListQuarantinedResult> => {
+        let validated: z.infer<typeof MemoryListQuarantinedParamsSchema>;
+        try {
+          validated = MemoryListQuarantinedParamsSchema.parse(params ?? {});
+        } catch (err: unknown) {
+          this.logger.warn('[memory] listQuarantined — invalid params', {
+            err: String(err),
+          });
+          throw new RpcUserError(
+            'Invalid parameters for memory:listQuarantined',
+            'INVALID_PARAMS',
+          );
+        }
+        try {
+          const page = this.store.listQuarantined({
+            workspaceRoot: this.resolveReadScope(
+              validated.scope,
+              validated.workspaceRoot,
+            ),
+            reason: validated.reason,
+            limit: validated.limit,
+            offset: validated.offset,
+          });
+          return {
+            items: page.rows.map((row) => ({
+              id: row.id as unknown as string,
+              workspaceRoot: row.workspaceRoot,
+              subject: row.subject,
+              kind: row.kind,
+              tier: row.tier,
+              reason: row.reason,
+              quarantinedAt: row.quarantinedAt,
+              excerpt: row.excerpt,
+            })),
+            total: page.total,
+          };
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.error('[memory] listQuarantined failed', {
+            error: message,
+          });
+          throw new RpcUserError(
+            'memory:listQuarantined failed; please try again.',
+            'PERSISTENCE_UNAVAILABLE',
+          );
+        }
+      },
+    );
+
+    this.rpcHandler.registerMethod(
+      'memory:restoreQuarantined',
+      async (
+        params: MemoryRestoreQuarantinedParams | undefined,
+      ): Promise<MemoryRestoreQuarantinedResult> => {
+        // Scoped like the destructive `memory:purgeJunk` precedent, with one
+        // deliberate difference: an explicit `null` is accepted and targets
+        // exactly the unscoped rows. Restore only clears the two quarantine
+        // columns inside that exact scope — it cannot delete or widen — so the
+        // unscoped case is allowed where `purgeBySubjectPattern` refuses null.
+        // An omitted key fails the schema: never "current" and never "all".
+        let validated: z.infer<typeof MemoryRestoreQuarantinedParamsSchema>;
+        try {
+          validated = MemoryRestoreQuarantinedParamsSchema.parse(params);
+        } catch (err: unknown) {
+          this.logger.warn('[memory] restoreQuarantined — invalid params', {
+            err: String(err),
+          });
+          throw new RpcUserError(
+            'Invalid parameters for memory:restoreQuarantined',
+            'INVALID_PARAMS',
+          );
+        }
+        const workspaceRoot = validated.workspaceRoot;
+        if (workspaceRoot === null) {
+          this.logger.info('[memory] restoreQuarantined', {
+            scope: 'unscoped',
+          });
+        } else if (
+          !isAuthorizedWorkspace(workspaceRoot, this.workspaceProvider)
+        ) {
+          throw new RpcUserError(
+            'Workspace not authorized',
+            'UNAUTHORIZED_WORKSPACE',
+          );
+        }
+        const selector =
+          validated.ids !== undefined
+            ? { ids: validated.ids }
+            : validated.reason !== undefined
+              ? { reason: validated.reason }
+              : { all: true as const };
+        try {
+          return this.store.restoreQuarantined(selector, workspaceRoot);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.error('[memory] restoreQuarantined failed', {
+            error: message,
+          });
+          throw new RpcUserError(
+            'memory:restoreQuarantined failed; please try again.',
+            'PERSISTENCE_UNAVAILABLE',
+          );
+        }
       },
     );
 

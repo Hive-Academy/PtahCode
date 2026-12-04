@@ -29,10 +29,12 @@ import {
   viewChild,
   ElementRef,
   afterNextRender,
+  afterRenderEffect,
   DestroyRef,
+  NgZone,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { NgClass } from '@angular/common';
+import { NgClass, NgTemplateOutlet } from '@angular/common';
 import {
   LucideAngularModule,
   X,
@@ -41,27 +43,32 @@ import {
   Workflow,
   ChevronDown,
   ChevronRight,
+  Columns,
+  Square,
 } from 'lucide-angular';
-import { VSCodeService } from '@ptah-extension/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
-import type {
-  AgentPermissionRequest,
-  SubagentTranscriptMessage,
-} from '@ptah-extension/shared';
+import type { AgentPermissionRequest } from '@ptah-extension/shared';
 import {
   AgentMonitorStore,
+  knownSessionId,
   type MonitoredAgent,
   type SubagentRecord,
 } from '@ptah-extension/chat-streaming';
-import { SubagentTranscriptViewerComponent } from '@ptah-extension/chat-ui';
+import { TabManagerService } from '@ptah-extension/chat-state';
 import { PanelResizeService } from '../../services/panel-resize.service';
 import { AgentCardComponent } from '../molecules/agent-card/agent-card.component';
-import { AgentContinueInputComponent } from '../molecules/agent-continue-input/agent-continue-input.component';
+import { SubagentLaneComponent } from './subagent-lane/subagent-lane.component';
 import {
   groupAgentsByWorkflowRun,
   type WorkflowRunGroup,
 } from './agent-monitor-panel.grouping';
 
+import { AgentLaneGridComponent } from './agent-monitor/agent-lane-grid.component';
+import { laneColumnCount } from './agent-monitor/agent-lane-layout';
+import { WorkflowPermissionPresenterService } from './agent-monitor/workflow-permission-presenter.service';
+import { SESSION_CONTEXT } from '../../tokens/session-context.token';
+import { AgentPermissionResponder } from '../../services/agent-permission-responder';
+
+import { PtahButtonDirective, PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 // Re-export the pure grouping API alongside the component for consumers that
 // import from the component barrel. The implementation lives in
 // `agent-monitor-panel.grouping.ts` so it stays unit-testable without the
@@ -73,7 +80,7 @@ export { groupAgentsByWorkflowRun, type WorkflowRunGroup };
  * workflow agents — CLI `MonitoredAgent`s and SDK `SubagentRecord`s — into one
  * render/selection shape. `key` is the selection key (a MonitoredAgent
  * `agentId` or a SubagentRecord `parentToolUseId`); `kind` drives the detail
- * view (card vs transcript). Satisfies `WorkflowGroupable` structurally, so it
+ * view (card vs subagent lane). Satisfies `WorkflowGroupable` structurally, so it
  * feeds `groupAgentsByWorkflowRun` directly.
  */
 interface WorkflowTileVM {
@@ -86,12 +93,26 @@ interface WorkflowTileVM {
   readonly workflowRunId: string;
   readonly workflowName?: string;
   readonly totalTokens?: number;
+  readonly permissionCount: number;
+}
+
+/** Helper to check whether a subagent record is in a terminal state. */
+function isTerminalSubagent(r: SubagentRecord): boolean {
+  return (
+    r.status === 'completed' ||
+    r.status === 'failed' ||
+    r.status === 'killed' ||
+    r.status === 'stopped'
+  );
 }
 
 /** Map a raw lifecycle status onto the tile's status-dot bucket. */
 function statusDot(status: string): WorkflowTileVM['dot'] {
   switch (status) {
+    case 'starting':
     case 'running':
+    case 'pending':
+    case 'background':
       return 'running';
     case 'completed':
       return 'completed';
@@ -100,6 +121,7 @@ function statusDot(status: string): WorkflowTileVM['dot'] {
     case 'killed':
       return 'failed';
     case 'stopped':
+    case 'paused':
       return 'stopped';
     default:
       return 'neutral';
@@ -118,6 +140,7 @@ function agentToTile(a: MonitoredAgent): WorkflowTileVM {
     workflowRunId: a.workflowRunId as string,
     workflowName: a.workflowName,
     totalTokens: undefined,
+    permissionCount: a.permissionQueue.length,
   };
 }
 
@@ -126,29 +149,51 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
   return {
     key: r.parentToolUseId,
     kind: 'subagent',
-    name: r.teammateName || r.description || 'Subagent',
+    name: r.teammateName || r.description || r.agentType || 'Subagent',
     status: r.status,
     dot: statusDot(r.status),
-    workflowRunId: r.workflowRunId as string,
+    workflowRunId: r.workflowRunId ?? '',
     workflowName: r.workflowName,
     totalTokens: r.totalTokens,
+    permissionCount: 0,
   };
 }
 
 @Component({
   selector: 'ptah-agent-monitor-panel',
   standalone: true,
+  // Agent-output surface (agent cards render model markdown). A SCOPED panel
+  // also publishes the owning tab, so a relative link written by an agent in a
+  // background workspace resolves against THAT workspace rather than against
+  // whichever one happens to be active (AC 22 / L-7). The global panel renders
+  // the active tab's agents, so its absent marker is already the right answer.
+  host: {
+    'data-ptah-file-links': '',
+    '[attr.data-ptah-tab-id]': 'linkTabId()',
+    '[class.absolute]': 'effectiveOpen() && isOverlay()',
+    '[class.inset-0]': 'effectiveOpen() && isOverlay()',
+    '[class.w-full]': 'effectiveOpen() && isOverlay()',
+    '[class.h-full]': 'effectiveOpen() && isOverlay()',
+    '[class.z-20]': 'effectiveOpen() && isOverlay()',
+    '[class.bg-base-200]': 'effectiveOpen() && isOverlay()',
+  },
+  providers: [WorkflowPermissionPresenterService],
   imports: [
+    PtahBadgeDirective,
     NgClass,
+    NgTemplateOutlet,
+    AgentLaneGridComponent,
     LucideAngularModule,
     AgentCardComponent,
-    AgentContinueInputComponent,
-    SubagentTranscriptViewerComponent,
+    SubagentLaneComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     .agent-panel-open {
       width: 360px;
+      max-width: 100%;
     }
     @media (min-width: 1280px) {
       .agent-panel-open {
@@ -160,32 +205,58 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
         width: 540px;
       }
     }
+    /* Glass on: docked in the inspector's chrome pane, the panel stays clear
+       so the pane's blur shows through. Solid themes keep their fill. */
+    :host-context([data-glass='on']) .agent-panel-docked {
+      background: transparent;
+      box-shadow: none;
+    }
   `,
   template: `
     <aside
-      class="flex flex-col bg-base-200 border-l border-base-content/5 overflow-hidden h-full"
-      [class.agent-panel-open]="effectiveOpen()"
+      class="surface-1 flex flex-col min-w-0 overflow-hidden h-full"
+      [class.bg-base-200]="!isOverlay()"
+      [class.border-l]="!isOverlay() && !docked()"
+      [class.agent-panel-docked]="docked()"
+      [class.agent-panel-open]="effectiveOpen() && !isOverlay() && !docked()"
+      [class.w-full]="(effectiveOpen() && isOverlay()) || docked()"
       [class.w-0]="!effectiveOpen()"
-      [class.transition-all]="!resizeService.dragging()"
-      [class.duration-300]="!resizeService.dragging()"
-      [style.width.px]="effectiveOpen() ? resizeService.customWidth() : null"
+      [class.transition-all]="!resizeService.dragging() && !docked()"
+      [class.duration-300]="!resizeService.dragging() && !docked()"
+      [style.width.px]="
+        effectiveOpen() && !isOverlay() && !docked()
+          ? resizeService.customWidth()
+          : null
+      "
     >
       <!-- Header -->
       <div
-        class="flex items-center justify-between px-2.5 py-1.5 border-b border-base-content/10 flex-shrink-0"
-        style="min-width: 300px"
+        class="flex flex-wrap min-w-0 items-center justify-between px-2.5 py-1.5 border-b border-base-content/10 flex-shrink-0"
       >
         <div class="flex items-center gap-2">
           <span class="text-sm font-semibold">Agents</span>
           @if (totalCount() > 0) {
-            <span class="badge badge-sm badge-neutral">{{ totalCount() }}</span>
+            <span ptahBadge>{{ totalCount() }}</span>
           }
         </div>
         <div class="flex items-center gap-1">
+          @if (laneCapacity() >= 2 || forceSingle()) {
+            <button
+              type="button"
+              ptahIconButton size="xs" [label]="forceSingle() ? 'Show agents side by side' : 'Show one agent'"
+              [attr.aria-pressed]="forceSingle()"
+              (click)="forceSingle.set(!forceSingle())"
+            >
+              <lucide-angular
+                [img]="forceSingle() ? SquareIcon : ColumnsIcon"
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              />
+            </button>
+          }
           @if (effectiveAgents().length > 0 && !effectiveHasRunning()) {
             <button
-              class="btn btn-ghost btn-xs btn-square"
-              title="Clear completed"
+              ptahIconButton size="xs" label="Clear completed"
               (click)="onClearCompleted()"
             >
               <lucide-angular
@@ -195,25 +266,27 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
               />
             </button>
           }
-          <button
-            class="btn btn-ghost btn-xs btn-square"
-            title="Close panel"
-            (click)="onClose()"
-          >
-            <lucide-angular
-              [img]="XIcon"
-              class="w-3.5 h-3.5"
-              aria-hidden="true"
-            />
-          </button>
+          <!-- Docked: the dock header owns close. -->
+          @if (!docked()) {
+            <button
+              #closeButton
+              ptahIconButton size="xs" label="Close panel"
+              (click)="onClose()"
+            >
+              <lucide-angular
+                [img]="XIcon"
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              />
+            </button>
+          }
         </div>
       </div>
 
       <!-- Agent Tiles Bar -->
       @if (totalCount() > 0) {
         <div
-          class="flex flex-col border-b border-base-content/5 flex-shrink-0"
-          style="min-width: 300px"
+          class="flex flex-col min-w-0 overflow-hidden border-b border-base-content/5 flex-shrink-0"
         >
           <!-- Workflow run groups (collapsible), rendered above standalone tiles.
                Tiles come from BOTH sources: CLI MonitoredAgents that carry a run
@@ -254,7 +327,7 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
                   [class.bg-warning]="group.status === 'mixed'"
                   [class.animate-pulse]="group.status === 'running'"
                 ></span>
-                <span class="badge badge-xs badge-neutral shrink-0">
+                <span class="shrink-0" ptahBadge size="xs">
                   {{ group.running }}/{{ group.total }}
                 </span>
                 @if (group.totalTokens !== undefined) {
@@ -293,6 +366,16 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
                       <span class="text-xs font-medium truncate max-w-[120px]">
                         {{ tile.name }}
                       </span>
+                      @if (tile.permissionCount > 0) {
+                        <span
+                          class="animate-pulse" ptahBadge tone="warn" size="xs"
+                          [attr.aria-label]="
+                            tile.permissionCount + ' pending permissions'
+                          "
+                        >
+                          {{ tile.permissionCount }}
+                        </span>
+                      }
                       @if (tile.totalTokens !== undefined) {
                         <span
                           class="text-[10px] text-base-content-muted font-mono"
@@ -307,31 +390,46 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
             </div>
           }
 
-          <!-- Standalone agents (unchanged flat tile bar) -->
-          @if (standaloneAgents().length > 0) {
+          <!-- Standalone agents & subagents (flat tile bar) -->
+          @if (
+            standaloneAgents().length > 0 || sessionSubagentTiles().length > 0
+          ) {
             <div class="flex gap-1.5 px-2 py-1.5 overflow-x-auto">
               @for (agent of standaloneAgents(); track agent.agentId) {
                 <button
                   type="button"
                   class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-all shrink-0 cursor-pointer"
                   [ngClass]="
-                    agent.agentId === selectedAgentId()
+                    (
+                      lanesMode()
+                        ? laneGrid()?.shownIds()?.includes(agent.agentId)
+                        : agent.agentId === selectedAgentId()
+                    )
                       ? 'border-primary bg-primary/10 shadow-sm'
                       : 'border-base-300 bg-base-100 hover:border-primary/30 hover:bg-primary/5'
                   "
-                  (click)="selectAgent(agent.agentId)"
+                  (click)="pickStandalone(agent.agentId)"
+                  [attr.aria-pressed]="
+                    lanesMode()
+                      ? !!laneGrid()?.shownIds()?.includes(agent.agentId)
+                      : agent.agentId === selectedAgentId()
+                  "
                   [title]="agent.task"
                 >
                   <!-- Status dot -->
                   <span
                     class="w-2 h-2 rounded-full shrink-0"
-                    [class.bg-info]="agent.status === 'running'"
+                    [class.bg-info]="
+                      agent.status === 'running' || agent.status === 'starting'
+                    "
                     [class.bg-success]="agent.status === 'completed'"
                     [class.bg-error]="
                       agent.status === 'failed' || agent.status === 'timeout'
                     "
                     [class.bg-warning]="agent.status === 'stopped'"
-                    [class.animate-pulse]="agent.status === 'running'"
+                    [class.animate-pulse]="
+                      agent.status === 'running' || agent.status === 'starting'
+                    "
                   ></span>
 
                   <!-- Agent name -->
@@ -341,8 +439,40 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
 
                   <!-- Permission badge -->
                   @if (agent.permissionQueue.length > 0) {
-                    <span class="badge badge-xs badge-warning animate-pulse">
+                    <span class="animate-pulse" ptahBadge tone="warn" size="xs">
                       {{ agent.permissionQueue.length }}
+                    </span>
+                  }
+                </button>
+              }
+              @for (tile of sessionSubagentTiles(); track tile.key) {
+                <button
+                  type="button"
+                  class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-all shrink-0 cursor-pointer"
+                  [ngClass]="
+                    tile.key === selectedAgentId()
+                      ? 'border-primary bg-primary/10 shadow-sm'
+                      : 'border-base-300 bg-base-100 hover:border-primary/30 hover:bg-primary/5'
+                  "
+                  (click)="selectAgent(tile.key)"
+                  [title]="tile.name"
+                >
+                  <span
+                    class="w-2 h-2 rounded-full shrink-0"
+                    [class.bg-info]="tile.dot === 'running'"
+                    [class.bg-success]="tile.dot === 'completed'"
+                    [class.bg-error]="tile.dot === 'failed'"
+                    [class.bg-warning]="tile.dot === 'stopped'"
+                    [class.bg-base-content]="tile.dot === 'neutral'"
+                    [class.opacity-40]="tile.dot === 'neutral'"
+                    [class.animate-pulse]="tile.dot === 'running'"
+                  ></span>
+                  <span class="text-xs font-medium truncate max-w-[120px]">
+                    {{ tile.name }}
+                  </span>
+                  @if (tile.totalTokens !== undefined) {
+                    <span class="text-[10px] text-base-content-muted font-mono">
+                      {{ tile.totalTokens }}
                     </span>
                   }
                 </button>
@@ -352,101 +482,136 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
         </div>
       }
 
-      <!-- Selected Agent Detail -->
-      <div
-        #agentScroll
-        class="flex-1 overflow-y-auto min-h-0"
-        style="min-width: 300px"
-        (scroll)="onScroll()"
-      >
-        <div #agentScrollContent>
-          @if (selectedWorkflowSubagent(); as sub) {
-            <!-- Workflow subagent detail = its saved transcript. A SubagentRecord
-                 has no MonitoredAgent shape (no card / permissions / continue),
-                 so we render the shared transcript viewer instead. -->
-            <div class="p-1.5">
-              <ptah-subagent-transcript-viewer
-                [agentName]="sub.teammateName || sub.description || 'Subagent'"
-                [messages]="transcriptMessages()"
-                [loading]="transcriptLoading()"
-                [error]="transcriptError()"
-                (refresh)="reloadTranscript()"
-                (closed)="deselect()"
-              />
-            </div>
-          } @else if (effectiveSelectedAgent(); as agent) {
-            <!-- Permission requests for selected agent -->
-            @if (agent.permissionQueue.length > 0) {
-              <div class="border-b border-warning/30">
-                @for (perm of agent.permissionQueue; track perm.requestId) {
-                  <div
-                    class="bg-warning/10 px-2.5 py-1.5 flex flex-col gap-1 border-b border-warning/10 last:border-b-0"
+      <ng-template #agentDetail let-agent let-remove="remove">
+        <!-- Permission requests for selected agent -->
+        @if (agent.permissionQueue.length > 0) {
+          <div class="border-b border-warning/30">
+            @for (perm of agent.permissionQueue; track perm.requestId) {
+              <div
+                class="bg-warning/10 px-2.5 py-1.5 flex flex-col gap-1 border-b border-warning/10 last:border-b-0"
+              >
+                <div class="flex items-center gap-2">
+                  <lucide-angular
+                    [img]="ShieldAlertIcon"
+                    class="w-3.5 h-3.5 text-warning flex-shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span ptahBadge tone="warn" size="xs">Permission</span>
+                  @if (perm.timeoutAt > 0) {
+                    <span class="text-[10px] text-warning font-mono" role="timer"
+                      [attr.aria-label]="'Permission expires in ' + store.permissionSecondsRemaining(perm.timeoutAt) + ' seconds'">
+                      {{ store.permissionSecondsRemaining(perm.timeoutAt) }}s left
+                    </span>
+                  }
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <code
+                    class="text-[10px] font-mono text-accent bg-base-200/60 px-1.5 py-0.5 rounded"
                   >
-                    <div class="flex items-center gap-2">
-                      <lucide-angular
-                        [img]="ShieldAlertIcon"
-                        class="w-3.5 h-3.5 text-warning flex-shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span class="badge badge-xs badge-warning"
-                        >Permission</span
-                      >
-                    </div>
-                    <div class="flex items-center gap-1.5">
-                      <code
-                        class="text-[10px] font-mono text-accent bg-base-200/60 px-1.5 py-0.5 rounded"
-                      >
-                        {{ perm.toolName }}
-                      </code>
-                      @if (perm.toolArgs) {
-                        <span
-                          class="text-[10px] text-base-content-muted font-mono truncate"
-                        >
-                          {{ perm.toolArgs }}
-                        </span>
-                      }
-                    </div>
-                    <div class="flex gap-2">
-                      <button
-                        type="button"
-                        class="btn btn-xs btn-success"
-                        (click)="allowPermission(agent.agentId, perm)"
-                      >
-                        Allow
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-xs btn-error btn-outline"
-                        (click)="denyPermission(agent.agentId, perm)"
-                      >
-                        Deny
-                      </button>
-                    </div>
-                  </div>
-                }
+                    {{ perm.toolName }}
+                  </code>
+                  @if (perm.toolArgs) {
+                    <span
+                      class="text-[10px] text-base-content-muted font-mono truncate"
+                    >
+                      {{ perm.toolArgs }}
+                    </span>
+                  }
+                </div>
+                <div class="flex gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-xs btn-success"
+                    (click)="allowPermission(agent.agentId, perm)"
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-xs btn-error btn-outline"
+                    (click)="denyPermission(agent.agentId, perm)"
+                  >
+                    Deny
+                  </button>
+                </div>
               </div>
             }
+          </div>
+        }
 
-            <!-- Agent card (auto-expanded on selection) -->
-            <div class="p-1.5">
-              <ptah-agent-card
-                class="block h-full"
-                [agent]="agent"
-                (toggleExpanded)="store.toggleAgentExpanded(agent.agentId)"
-              />
-            </div>
+        <!-- Agent card (auto-expanded on selection) -->
+        <div class="p-1.5">
+          <ptah-agent-card
+            class="block h-full"
+            [agent]="agent"
+            [closable]="!!remove"
+            (toggleExpanded)="store.toggleAgentExpanded(agent.agentId)"
+            (closeLane)="remove?.($event)"
+          />
+        </div>
 
-            <ptah-agent-continue-input [agent]="agent" />
-          } @else {
-            <div
-              class="flex flex-col items-center justify-center h-32 text-center"
-            >
-              <span class="text-sm text-base-content-muted">No agents</span>
-              <span class="text-xs text-base-content-muted mt-1"
-                >Agents will appear here when spawned</span
-              >
-            </div>
-          }
+      </ng-template>
+      <div #panelBody class="flex-1 min-h-0 min-w-0 overflow-hidden">
+        @if (lanesMode()) {
+          <ptah-agent-lane-grid
+            [agents]="standaloneAgents()"
+            [capacity]="laneCapacity()"
+            [width]="bodyWidth()"
+            [detailTemplate]="agentDetail"
+            [style.display]="showLaneGrid() ? null : 'none'"
+            (expandAgent)="expandLaneAgent($event)"
+          />
+        }
+        <!-- Selected Agent Detail -->
+        <div
+          #agentScroll
+          class="h-full overflow-y-auto min-h-0 min-w-0"
+          [style.display]="showLaneGrid() ? 'none' : null"
+        >
+          <div #agentScrollContent>
+            @if (!showLaneGrid()) {
+              @if (selectedWorkflowSubagent(); as sub) {
+                <!-- The lane owns the execution tree and saved history. -->
+                <div class="p-1.5">
+                  <button
+                    type="button"
+                    ptahButton variant="ghost" size="xs" class="mb-1"
+                    (click)="deselect()"
+                  >
+                    Back to agents
+                  </button>
+                  <ptah-subagent-lane
+                    [record]="sub"
+                    [sessionId]="selectedSubagentSessionId()"
+                  />
+                </div>
+              } @else if (effectiveSelectedAgent(); as agent) {
+                <ng-container
+                  [ngTemplateOutlet]="agentDetail"
+                  [ngTemplateOutletContext]="{ $implicit: agent }"
+                />
+              } @else if (totalCount() > 0) {
+                <div
+                  class="flex flex-col items-center justify-center h-32 text-center"
+                >
+                  <span class="text-sm text-base-content-muted"
+                    >Select an agent to view details</span
+                  >
+                </div>
+              } @else {
+                <div
+                  class="flex flex-col items-center justify-center h-32 text-center"
+                >
+                  <span class="text-sm text-base-content-muted">{{
+                    docked() ? 'No agents in this session' : 'No agents'
+                  }}</span>
+                  <span class="text-xs text-base-content-muted mt-1"
+                    >Agents will appear here when spawned</span
+                  >
+                </div>
+              }
+            }
+          </div>
         </div>
       </div>
     </aside>
@@ -455,8 +620,17 @@ function subagentToTile(r: SubagentRecord): WorkflowTileVM {
 export class AgentMonitorPanelComponent {
   protected readonly store = inject(AgentMonitorStore);
   protected readonly resizeService = inject(PanelResizeService);
-  private readonly vscode = inject(VSCodeService);
+  private readonly permissionResponder = inject(AgentPermissionResponder);
+  private readonly tabManager = inject(TabManagerService);
+  private readonly strictSessionScope = !!inject(SESSION_CONTEXT, {
+    optional: true,
+  });
+  private readonly workflowPermissions = inject(
+    WorkflowPermissionPresenterService,
+  );
 
+  readonly ColumnsIcon = Columns;
+  readonly SquareIcon = Square;
   readonly XIcon = X;
   readonly Trash2Icon = Trash2;
   readonly ShieldAlertIcon = ShieldAlert;
@@ -470,48 +644,131 @@ export class AgentMonitorPanelComponent {
   /** Panel open state. When provided, panel uses this instead of global store. */
   readonly embeddedOpen = input<boolean | undefined>(undefined);
 
+  /** Whether the panel is rendering as a full-width overlay (narrow host). */
+  readonly isOverlay = input<boolean>(false);
+
   /**
-   * Owning session of this panel. `null` means the GLOBAL panel (no scope, act
-   * across every session). A string means a scoped surface — and `''` means a
-   * scoped surface whose session has not resolved yet, which must act on
-   * NOTHING rather than silently widening to global.
+   * Inside the Display dock's Agents tabpanel (TASK_2026_623, R1.13): the
+   * panel fills its parent, hides its own close button (the dock owns close)
+   * and its empty state reads "No agents in this session".
+   */
+  readonly docked = input(false);
+
+  /**
+   * Owning session of this panel. A host with SESSION_CONTEXT is scoped even
+   * while this value is null or empty; an unscoped host may act globally.
    */
   readonly sessionId = input<string | null>(null);
 
   /** Emits when close button clicked in embedded mode. */
   readonly closed = output<void>();
 
+  /**
+   * The tab a clicked file link in this panel belongs to, published as
+   * `data-ptah-tab-id` for `FileLinkRouterService.resolveContext`.
+   *
+   * Resolved from the scoped {@link sessionId} through the cross-workspace
+   * lookup, so a background-workspace session still names its own tab. `null`
+   * (global panel, unresolved scope, or a session with no tab) removes the
+   * attribute and leaves the router on its active-workspace fallback — the same
+   * behaviour as before, only now it is the exception rather than the rule.
+   */
+  protected readonly linkTabId = computed<string | null>(() => {
+    const sid = this.sessionId();
+    if (!sid) return null;
+    return (
+      this.tabManager.findTabBySessionIdAcrossWorkspaces(sid)?.tab.id ?? null
+    );
+  });
+
   readonly selectedAgentId = signal<string | null>(null);
+  readonly forceSingle = signal(false);
+  private readonly workflowDetailPicked = signal(false);
+  readonly bodyWidth = signal(0);
+  readonly laneGrid = viewChild(AgentLaneGridComponent);
+  private readonly panelBody = viewChild<ElementRef<HTMLElement>>('panelBody');
+  readonly laneCapacity = computed(() =>
+    laneColumnCount(this.bodyWidth(), this.standaloneAgents().length),
+  );
+  readonly lanesMode = computed(
+    () => !this.forceSingle() && this.laneCapacity() >= 2,
+  );
+  readonly showLaneGrid = computed(
+    () =>
+      this.lanesMode() &&
+      !(
+        this.workflowDetailPicked() &&
+        (this.selectedWorkflowSubagent() ||
+          this.explicitSelectedAgent()?.workflowRunId)
+      ),
+  );
   private prevAgentIds = new Set<string>();
+  private seenLanePermissions = new Set<string>();
 
   private readonly _scroll = viewChild<ElementRef<HTMLElement>>('agentScroll');
   private readonly _scrollContent =
     viewChild<ElementRef<HTMLElement>>('agentScrollContent');
+  private readonly _closeButton =
+    viewChild<ElementRef<HTMLButtonElement>>('closeButton');
   private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
   /** Auto-follow the streaming agent output unless the user scrolled up. */
   private pinnedToBottom = true;
   private resizeObserver: ResizeObserver | null = null;
+  /** Pending requestAnimationFrame handle for the coalesced pin measurement. */
+  private scrollMeasureFrame: number | null = null;
+  private readonly scrollHandler = (): void => this.onScroll();
   private static readonly NEAR_BOTTOM_PX = 80;
 
-  readonly effectiveAgents = computed(
-    () => this.embeddedAgents() ?? this.store.activeTabAgents(),
-  );
+  /**
+   * Ownership rule for this panel. A strict session tile shows only records
+   * that this session owns. The global (non-strict) panel also shows ownerless
+   * records: they are listed, never attributed to `sid`, and actions that
+   * need a session target stay disabled for them.
+   */
+  private belongsHere(
+    parentSessionId: string | undefined,
+    sid: string | null,
+  ): boolean {
+    if (parentSessionId && parentSessionId === sid) return true;
+    return !this.strictSessionScope && !parentSessionId;
+  }
+
+  readonly effectiveAgents = computed(() => {
+    const sid = this.sessionId();
+    if (this.strictSessionScope && !sid) return [];
+    // The global panel is the unscoped home for ownerless lanes. Session
+    // panels below still require exact ownership.
+    const agents =
+      this.embeddedAgents() ??
+      (this.strictSessionScope
+        ? this.store.activeTabAgents()
+        : [
+            ...this.store.activeTabAgents(),
+            ...this.store.agents().filter((agent) => !agent.parentSessionId),
+          ]);
+    return sid === null && !this.strictSessionScope
+      ? [...new Map(agents.map((agent) => [agent.agentId, agent])).values()]
+      : agents.filter((agent) => this.belongsHere(agent.parentSessionId, sid));
+  });
 
   readonly effectiveOpen = computed(
     () => this.embeddedOpen() ?? this.store.panelOpen(),
   );
 
   readonly effectivePermissions = computed(() => {
-    const embedded = this.embeddedAgents();
-    if (embedded === undefined) return this.store.pendingPermissions();
-    const agentIds = new Set(embedded.map((a) => a.agentId));
+    if (this.embeddedAgents() === undefined && !this.strictSessionScope)
+      return this.store.pendingPermissions();
+    const agentIds = new Set(this.effectiveAgents().map((a) => a.agentId));
     return this.store
       .pendingPermissions()
       .filter((a) => agentIds.has(a.agentId));
   });
 
   readonly effectiveHasRunning = computed(() =>
-    this.effectiveAgents().some((a) => a.status === 'running'),
+    this.effectiveAgents().some(
+      (a) => a.status === 'running' || a.status === 'starting',
+    ),
   );
 
   /**
@@ -521,13 +778,104 @@ export class AgentMonitorPanelComponent {
    */
   readonly effectiveWorkflowSubagents = computed<SubagentRecord[]>(() => {
     const sid = this.sessionId();
-    if (sid === null) return this.store.activeWorkflowSubagents();
-    // Scoped tile. `agentVisibleInSession` (via the store) owns both halves of
-    // the rule: an unresolved tile renders nothing rather than falling through
-    // to the active-tab branch and showing ANOTHER session's run groups, and a
-    // resolved tile also shows agents whose owner was never attributed.
-    return this.store.workflowSubagentsForSession(sid);
+    if (this.strictSessionScope && !sid) return [];
+    if (sid === null) {
+      const active = this.store.activeWorkflowSubagents();
+      const ownerless = [...(this.store.subagents?.().values() ?? [])].filter(
+        (agent) => !!agent.workflowRunId && !agent.parentSessionId,
+      );
+      return [
+        ...new Map(
+          [...active, ...ownerless].map((agent) => [
+            agent.parentToolUseId,
+            agent,
+          ]),
+        ).values(),
+      ];
+    }
+    const agents = this.store.workflowSubagentsForSession(sid);
+    return agents.filter((agent) =>
+      this.belongsHere(agent.parentSessionId, sid),
+    );
   });
+
+  /**
+   * Non-workflow active subagents (SDK `SubagentRecord`s with no run id) for the
+   * panel's scope. Embedded/canvas panels scope by their `sessionId` input; the
+   * global panel falls back to the active-tab selector.
+   */
+  readonly effectiveSessionSubagents = computed<SubagentRecord[]>(() => {
+    const sid = this.sessionId();
+    if (this.strictSessionScope && !sid) return [];
+    if (sid === null) {
+      const active = this.store.activeSessionSubagents();
+      const ownerless = [...(this.store.subagents?.().values() ?? [])].filter(
+        (agent) =>
+          !agent.workflowRunId &&
+          !agent.parentSessionId &&
+          (agent.status === 'running' ||
+            agent.status === 'pending' ||
+            agent.status === 'paused'),
+      );
+      return [
+        ...new Map(
+          [...active, ...ownerless].map((agent) => [
+            agent.parentToolUseId,
+            agent,
+          ]),
+        ).values(),
+      ];
+    }
+    const agents = this.store.sessionSubagentsForSession(sid);
+    return agents.filter((agent) =>
+      this.belongsHere(agent.parentSessionId, sid),
+    );
+  });
+
+  /**
+   * Session subagents filtered to avoid duplicating any record that may already
+   * appear in workflow subagents, and deduplicated by parentToolUseId.
+   * If the currently selected agent is a session subagent that has transitioned to
+   * a terminal state (completed, failed, etc.), it is preserved here so its tile
+   * and subagent lane remain visible until the user selects another agent
+   * or clicks clear completed.
+   */
+  readonly sessionSubagents = computed<SubagentRecord[]>(() => {
+    const workflowIds = new Set(
+      this.effectiveWorkflowSubagents().map((r) => r.parentToolUseId),
+    );
+    const seen = new Set<string>();
+    const result: SubagentRecord[] = [];
+    for (const r of this.effectiveSessionSubagents()) {
+      if (!workflowIds.has(r.parentToolUseId) && !seen.has(r.parentToolUseId)) {
+        seen.add(r.parentToolUseId);
+        result.push(r);
+      }
+    }
+    const selectedId = this.selectedAgentId();
+    if (selectedId && !seen.has(selectedId) && !workflowIds.has(selectedId)) {
+      const selectedRec = this.store.getSubagent(selectedId);
+      if (selectedRec && !selectedRec.workflowRunId) {
+        const sid = this.sessionId();
+        const isVisible =
+          this.strictSessionScope && !sid
+            ? false
+            : sid === null
+              ? true
+              : this.belongsHere(selectedRec.parentSessionId, sid);
+        if (isVisible) {
+          result.push(selectedRec);
+          seen.add(selectedId);
+        }
+      }
+    }
+    return result;
+  });
+
+  /** Normalized tiles for standalone session subagents. */
+  readonly sessionSubagentTiles = computed<WorkflowTileVM[]>(() =>
+    this.sessionSubagents().map(subagentToTile),
+  );
 
   /**
    * Normalized workflow tiles from BOTH sources — CLI MonitoredAgents that
@@ -551,17 +899,36 @@ export class AgentMonitorPanelComponent {
     this.effectiveAgents().filter((a) => !a.workflowRunId),
   );
 
-  /** Combined count across CLI agents + workflow subagents. */
+  /** Combined count across CLI agents + workflow subagents + session subagents. */
   readonly totalCount = computed(
     () =>
-      this.effectiveAgents().length + this.effectiveWorkflowSubagents().length,
+      this.effectiveAgents().length +
+      this.effectiveWorkflowSubagents().length +
+      this.sessionSubagents().length,
   );
 
-  /** Union of selectable keys (MonitoredAgent ids + workflow subagent ids). */
-  private readonly _selectableKeys = computed<string[]>(() => [
-    ...this.effectiveAgents().map((a) => a.agentId),
-    ...this.effectiveWorkflowSubagents().map((r) => r.parentToolUseId),
-  ]);
+  /** Union of selectable keys (MonitoredAgent ids + workflow subagent ids + session subagent ids). */
+  private readonly _selectableKeys = computed<string[]>(() => {
+    const keys = new Set<string>();
+    for (const a of this.effectiveAgents()) keys.add(a.agentId);
+    for (const r of this.effectiveWorkflowSubagents())
+      keys.add(r.parentToolUseId);
+    for (const s of this.sessionSubagents()) keys.add(s.parentToolUseId);
+    return Array.from(keys);
+  });
+
+  /**
+   * Keys that can trigger auto-selection (CLI agents + workflow subagents only).
+   * Session-level subagents must NEVER trigger auto-selection; they are selected
+   * only upon explicit user click.
+   */
+  private readonly _autoSelectableKeys = computed<string[]>(() => {
+    const keys = new Set<string>();
+    for (const a of this.effectiveAgents()) keys.add(a.agentId);
+    for (const r of this.effectiveWorkflowSubagents())
+      keys.add(r.parentToolUseId);
+    return Array.from(keys);
+  });
 
   /** Run ids the user has collapsed. Runs default to expanded. */
   private readonly _collapsedRuns = signal<ReadonlySet<string>>(new Set());
@@ -580,8 +947,8 @@ export class AgentMonitorPanelComponent {
   }
 
   /**
-   * The selected workflow SubagentRecord, when the current selection key points
-   * at one. Drives the transcript detail view (vs the MonitoredAgent card).
+   * The selected SubagentRecord (workflow or session-level), when the current selection
+   * key points at one. Drives the subagent lane (vs the MonitoredAgent card).
    */
   readonly selectedWorkflowSubagent = computed<SubagentRecord | null>(() => {
     const key = this.selectedAgentId();
@@ -589,9 +956,29 @@ export class AgentMonitorPanelComponent {
     return (
       this.effectiveWorkflowSubagents().find(
         (r) => r.parentToolUseId === key,
-      ) ?? null
+      ) ??
+      this.sessionSubagents().find((r) => r.parentToolUseId === key) ??
+      null
     );
   });
+
+  /**
+   * Session for the selected subagent's lane actions and history: its own
+   * recorded `parentSessionId`. An ownerless record has no session target.
+   */
+  readonly selectedSubagentSessionId = computed<string | null>(() => {
+    const sub = this.selectedWorkflowSubagent();
+    if (!sub) return null;
+    return knownSessionId(sub.parentSessionId) ?? null;
+  });
+
+  /** Exact selection only; a removed selection must not open a fallback workflow. */
+  private readonly explicitSelectedAgent = computed<MonitoredAgent | null>(
+    () =>
+      this.effectiveAgents().find(
+        (agent) => agent.agentId === this.selectedAgentId(),
+      ) ?? null,
+  );
 
   /**
    * The selected CLI MonitoredAgent, falling back to the first agent. Returns
@@ -609,64 +996,124 @@ export class AgentMonitorPanelComponent {
     return agents[0] ?? null;
   });
 
-  // Transcript state for a selected workflow subagent. Loaded on demand via the
-  // store's `subagent:transcript` RPC and fed to the presentational viewer. A
-  // monotonic token guards against out-of-order responses (rapid selection).
-  private readonly _transcriptMessages = signal<
-    readonly SubagentTranscriptMessage[]
-  >([]);
-  private readonly _transcriptLoading = signal(false);
-  private readonly _transcriptError = signal<string | null>(null);
-  readonly transcriptMessages = this._transcriptMessages.asReadonly();
-  readonly transcriptLoading = this._transcriptLoading.asReadonly();
-  readonly transcriptError = this._transcriptError.asReadonly();
-  private _transcriptToken = 0;
-  /** Identity of the last transcript we loaded, so we don't re-fetch on every
-   *  progress-driven SubagentRecord reference change. */
-  private _lastTranscriptKey: string | null = null;
-
   constructor() {
+    afterNextRender(() => {
+      const container = this._scroll()?.nativeElement;
+      if (!container) return;
+      this.ngZone.runOutsideAngular(() => {
+        container.addEventListener('scroll', this.scrollHandler, {
+          passive: true,
+        });
+      });
+      this.destroyRef.onDestroy(() =>
+        container.removeEventListener('scroll', this.scrollHandler),
+      );
+    });
+    afterNextRender(() => {
+      const body = this.panelBody()?.nativeElement;
+      if (!body || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries.find((item) => item.target === body);
+        if (entry) this.bodyWidth.set(entry.contentRect.width);
+      });
+      this.bodyWidth.set(body.clientWidth);
+      observer.observe(body);
+      this.destroyRef.onDestroy(() => observer.disconnect());
+    });
+    afterRenderEffect(() => {
+      const closeButton = this._closeButton();
+      if (this.effectiveOpen() && this.isOverlay() && closeButton) {
+        closeButton.nativeElement.focus();
+      }
+    });
+
     effect(() => {
-      const keys = this._selectableKeys();
-      const currentIds = new Set(keys);
+      const autoKeys = this._autoSelectableKeys();
+      const currentAutoIds = new Set(autoKeys);
+      const allSelectable = new Set(this._selectableKeys());
       const selectedId = untracked(() => this.selectedAgentId());
 
-      const newIds = keys.filter((id) => !this.prevAgentIds.has(id));
+      if (untracked(() => this.lanesMode())) {
+        this.prevAgentIds = currentAutoIds;
+        return;
+      }
+
+      const newIds = autoKeys.filter((id) => !this.prevAgentIds.has(id));
 
       if (newIds.length > 0) {
-        this.selectAgent(newIds[0]);
-      } else if (selectedId && !currentIds.has(selectedId)) {
-        if (keys.length > 0) {
-          this.selectAgent(keys[0]);
+        this.autoSelectAgent(newIds[0]);
+      } else if (selectedId && !allSelectable.has(selectedId)) {
+        if (autoKeys.length > 0) {
+          this.autoSelectAgent(autoKeys[0]);
         } else {
           this.selectedAgentId.set(null);
         }
-      } else if (!selectedId && keys.length > 0) {
-        this.selectAgent(keys[0]);
+      } else if (!selectedId && autoKeys.length > 0) {
+        this.autoSelectAgent(autoKeys[0]);
       }
 
-      this.prevAgentIds = currentIds;
+      this.prevAgentIds = currentAutoIds;
     });
     effect(() => {
       const perms = this.effectivePermissions();
-      if (perms.length > 0) {
-        this.selectAgent(perms[0].agentId);
-      }
-    });
-
-    // Load the transcript when the selected workflow subagent's identity
-    // (session + agentId) changes. Keyed so per-progress record churn doesn't
-    // re-fire the RPC.
-    effect(() => {
-      const sub = this.selectedWorkflowSubagent();
-      const key =
-        sub && sub.agentId && sub.parentSessionId
-          ? `${sub.parentSessionId}::${sub.agentId}`
-          : null;
+      const lanesMode = this.lanesMode();
+      const grid = this.laneGrid();
+      const agents = this.effectiveAgents();
+      // A parent effect can run before the grid receives this tick's new agents.
+      // Track its input so a rejected pick retries after those bindings update.
+      const gridAgentIds = new Set(
+        grid?.agents().map((agent) => agent.agentId),
+      );
       untracked(() => {
-        if (key === this._lastTranscriptKey) return;
-        this._lastTranscriptKey = key;
-        void this.loadTranscriptFor(sub);
+        if (!lanesMode) {
+          this.seenLanePermissions.clear();
+          if (perms.length > 0) this.autoSelectAgent(perms[0].agentId);
+          return;
+        }
+        // Keep shownIds untracked: a previously surfaced request must not undo
+        // a user's subsequent column removal or choice of workflow detail.
+        const pending = new Set<string>();
+        for (const permissionAgent of perms) {
+          const agent = agents.find(
+            (item) => item.agentId === permissionAgent.agentId,
+          );
+          if (!agent || agent.workflowRunId) continue;
+          for (const request of permissionAgent.permissionQueue) {
+            const key = `${agent.agentId}:${request.requestId}`;
+            if (this.seenLanePermissions.has(key)) {
+              pending.add(key);
+              continue;
+            }
+            if (grid && gridAgentIds.has(agent.agentId)) {
+              if (!grid.shownIds().includes(agent.agentId))
+                grid.pick(agent.agentId);
+              // A pick can be rejected while the child is catching up. Leave it
+              // unseen until it is actually present, then deduplicate updates.
+              if (grid.shownIds().includes(agent.agentId)) pending.add(key);
+            }
+          }
+        }
+        this.seenLanePermissions = pending;
+        const nextWorkflow = this.workflowPermissions.nextAgent(
+          agents,
+          this.showLaneGrid()
+            ? null
+            : (this.explicitSelectedAgent()?.agentId ?? null),
+        );
+        if (nextWorkflow) {
+          if (
+            this.showLaneGrid() ||
+            this.explicitSelectedAgent()?.agentId !== nextWorkflow
+          ) {
+            this.applyAgentSelection(nextWorkflow);
+          }
+          if (
+            !this.showLaneGrid() &&
+            this.explicitSelectedAgent()?.agentId === nextWorkflow
+          ) {
+            this.workflowPermissions.markShown(nextWorkflow);
+          }
+        }
       });
     });
 
@@ -677,7 +1124,8 @@ export class AgentMonitorPanelComponent {
     afterNextRender(() => {
       const container = this._scroll()?.nativeElement;
       const content = this._scrollContent()?.nativeElement;
-      if (!container || !content) return;
+      if (!container || !content || typeof ResizeObserver === 'undefined')
+        return;
       this.resizeObserver = new ResizeObserver(() => {
         if (this.pinnedToBottom) {
           container.scrollTop = container.scrollHeight;
@@ -686,71 +1134,79 @@ export class AgentMonitorPanelComponent {
       this.resizeObserver.observe(content);
       this.destroyRef.onDestroy(() => this.resizeObserver?.disconnect());
     });
+    this.destroyRef.onDestroy(() => this.cancelScrollMeasure());
   }
 
-  /** Track whether the user is pinned to the bottom (auto-follow) or scrolled up. */
+  /**
+   * Track whether the user is pinned to the bottom (auto-follow) or scrolled
+   * up. The `scrollHeight`/`scrollTop`/`clientHeight` read happens in one
+   * coalesced requestAnimationFrame per frame, not synchronously in the
+   * scroll handler: while a turn streams the document is layout-dirty, and a
+   * synchronous read forces a full-document reflow on every scroll event.
+   */
   onScroll(): void {
-    const el = this._scroll()?.nativeElement;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    this.pinnedToBottom = distance < AgentMonitorPanelComponent.NEAR_BOTTOM_PX;
+    if (this.scrollMeasureFrame !== null) return;
+    this.scrollMeasureFrame = requestAnimationFrame(() => {
+      this.scrollMeasureFrame = null;
+      const el = this._scroll()?.nativeElement;
+      if (!el) return;
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      this.pinnedToBottom =
+        distance < AgentMonitorPanelComponent.NEAR_BOTTOM_PX;
+    });
+  }
+
+  private cancelScrollMeasure(): void {
+    if (this.scrollMeasureFrame === null) return;
+    cancelAnimationFrame(this.scrollMeasureFrame);
+    this.scrollMeasureFrame = null;
+  }
+
+  pickStandalone(agentId: string): void {
+    this.selectAgent(agentId);
+    if (this.lanesMode()) this.laneGrid()?.pick(agentId);
+  }
+
+  expandLaneAgent(agentId: string): void {
+    const agent = this.effectiveAgents().find(
+      (item) => item.agentId === agentId,
+    );
+    if (agent && !agent.expanded) this.store.toggleAgentExpanded(agentId);
   }
 
   selectAgent(agentId: string): void {
+    if (this.selectedAgentId() !== agentId)
+      this.workflowPermissions.onUserNavigation();
+    this.applyAgentSelection(agentId);
+  }
+
+  private applyAgentSelection(agentId: string): void {
     this.selectedAgentId.set(agentId);
+    this.workflowDetailPicked.set(
+      !!this.explicitSelectedAgent()?.workflowRunId ||
+        !!this.selectedWorkflowSubagent(),
+    );
     // Switching/auto-selecting an agent re-follows its latest output.
     this.pinnedToBottom = true;
     // Expand only applies to CLI MonitoredAgents; workflow subagent keys won't
-    // match here and are left untouched (their detail is the transcript view).
+    // match here and are left untouched (their detail is the subagent lane).
     const agent = this.effectiveAgents().find((a) => a.agentId === agentId);
     if (agent && !agent.expanded) {
       this.store.toggleAgentExpanded(agentId);
     }
   }
 
-  /** Re-fetch the currently selected workflow subagent's transcript. */
-  reloadTranscript(): void {
-    void this.loadTranscriptFor(this.selectedWorkflowSubagent());
+  private autoSelectAgent(agentId: string): void {
+    this.applyAgentSelection(agentId);
+    this.workflowDetailPicked.set(false);
   }
 
-  /** Close the transcript view — land back on a standalone agent or clear. */
+  /** Leave the workflow detail and return to standalone agents. */
   deselect(): void {
+    this.workflowPermissions.onUserNavigation();
+    this.workflowDetailPicked.set(false);
     const first = this.standaloneAgents()[0];
     this.selectedAgentId.set(first ? first.agentId : null);
-  }
-
-  /**
-   * Fetch a workflow subagent's saved transcript via the store's
-   * `subagent:transcript` RPC. Reuses the existing store method (same path the
-   * inline bubble / background-agent tray use). A missing agentId/session (no
-   * viewable transcript) clears to the viewer's empty state.
-   */
-  private async loadTranscriptFor(sub: SubagentRecord | null): Promise<void> {
-    if (!sub || !sub.agentId || !sub.parentSessionId) {
-      this._transcriptToken++;
-      this._transcriptMessages.set([]);
-      this._transcriptError.set(null);
-      this._transcriptLoading.set(false);
-      return;
-    }
-    const token = ++this._transcriptToken;
-    this._transcriptLoading.set(true);
-    this._transcriptError.set(null);
-    try {
-      const messages = await this.store.getSubagentTranscript(
-        sub.parentSessionId,
-        sub.agentId,
-      );
-      if (token !== this._transcriptToken) return;
-      this._transcriptMessages.set(messages);
-    } catch (err: unknown) {
-      if (token !== this._transcriptToken) return;
-      this._transcriptError.set(
-        err instanceof Error ? err.message : 'Failed to load transcript',
-      );
-    } finally {
-      if (token === this._transcriptToken) this._transcriptLoading.set(false);
-    }
   }
 
   onClose(): void {
@@ -763,6 +1219,14 @@ export class AgentMonitorPanelComponent {
 
   onClearCompleted(): void {
     const sid = this.sessionId();
+    if (this.strictSessionScope && !sid) return;
+    const selectedId = this.selectedAgentId();
+    if (selectedId) {
+      const sub = this.store.getSubagent(selectedId);
+      if (sub && isTerminalSubagent(sub)) {
+        this.deselect();
+      }
+    }
     if (sid === null) {
       this.store.clearCompleted();
       return;
@@ -774,22 +1238,10 @@ export class AgentMonitorPanelComponent {
   }
 
   allowPermission(agentId: string, perm: AgentPermissionRequest): void {
-    this.vscode.postMessage({
-      type: MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE,
-      payload: { requestId: perm.requestId, decision: 'allow' },
-    });
-    this.store.clearPermission(agentId, perm.requestId);
+    this.permissionResponder.respondLane(agentId, perm.requestId, 'allow');
   }
 
   denyPermission(agentId: string, perm: AgentPermissionRequest): void {
-    this.vscode.postMessage({
-      type: MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE,
-      payload: {
-        requestId: perm.requestId,
-        decision: 'deny',
-        reason: 'User denied',
-      },
-    });
-    this.store.clearPermission(agentId, perm.requestId);
+    this.permissionResponder.respondLane(agentId, perm.requestId, 'deny');
   }
 }

@@ -1,12 +1,9 @@
-/**
- * CanvasStore — workspace-partitioned tile state coverage.
- */
-
 import {
+  ChangeDetectionStrategy,
   Component,
   Input,
   NgModule,
-  ChangeDetectionStrategy,
+  signal,
 } from '@angular/core';
 jest.mock('ngx-markdown', () => {
   @Component({
@@ -32,245 +29,511 @@ jest.mock('ngx-markdown', () => {
     SANITIZE: 'SANITIZE',
   };
 });
-
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
-
-import {
-  CanvasStore,
-  CanvasSeedTab,
-  RETAINED_WORKSPACE_CAP,
-} from './canvas.store';
-import { CanvasLayoutService } from './canvas-layout.service';
 import { TabManagerService } from '@ptah-extension/chat';
+import { SessionId } from '@ptah-extension/shared';
+import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
+import { ClockService } from '@ptah-extension/core';
+import { CanvasStore, RETAINED_WORKSPACE_CAP } from './canvas.store';
+import { CanvasLayoutPersistenceService } from './canvas-layout-persistence.service';
+import { DEFAULT_BOARD_STATE } from './canvas-board-mode';
+import type { CanvasLayoutLoadResult } from './canvas-layout-persistence.service';
+import type { TileIntent } from './canvas-layout-intent';
 
-const makeSeed = (
-  id: string,
-  sessionId: string | null = null,
-): CanvasSeedTab => ({
-  id,
-  claudeSessionId: sessionId,
-  name: id,
-});
-
-describe('CanvasStore workspace partitioning', () => {
+describe('CanvasStore', () => {
   let store: CanvasStore;
+  let tabs: ReturnType<
+    typeof signal<
+      Array<{
+        id: string;
+        claudeSessionId: string | null;
+        name: string;
+        status: 'loaded' | 'streaming' | 'resuming';
+      }>
+    >
+  >;
+  let agents: ReturnType<
+    typeof signal<
+      Array<{ parentSessionId: string; status: 'running' | 'completed' }>
+    >
+  >;
+  let subagents: ReturnType<
+    typeof signal<
+      ReadonlyMap<
+        string,
+        { parentSessionId: string; status: 'running' | 'completed' }
+      >
+    >
+  >;
+  let persistence: {
+    load: jest.Mock<CanvasLayoutLoadResult, [string]>;
+    markHydrated: jest.Mock;
+    schedule: jest.Mock;
+    remove: jest.Mock;
+  };
+
+  let getWorkspaceTabs: jest.Mock;
+  let activeWorkspacePath: ReturnType<typeof signal<string | null>>;
+  let clockNow: ReturnType<typeof signal<number>>;
+  let clockHolders: number;
 
   beforeEach(() => {
-    const tabManagerMock = {
-      tabs: signal<CanvasSeedTab[]>([]),
-      activeTabId: signal<string | null>(null),
-      createTab: jest.fn(
-        (_name?: string) => `tab-${Math.random().toString(36).slice(2, 7)}`,
-      ),
-      openSessionTab: jest.fn((sessionId: string) => `tab-from-${sessionId}`),
-      switchTab: jest.fn(),
-      closeTab: jest.fn().mockResolvedValue(undefined),
-      forceCloseTab: jest.fn(),
-    } as unknown as TabManagerService;
-
-    const layoutServiceMock = {
-      computeLayout: jest.fn((count: number) => ({
-        cellHeight: 120,
-        tiles: Array.from({ length: count }, (_, i) => ({
-          x: (i % 3) * 4,
-          y: Math.floor(i / 3) * 6,
-          w: 4,
-          h: 6,
-        })),
+    getWorkspaceTabs = jest.fn(() => []);
+    activeWorkspacePath = signal<string | null>(null);
+    tabs = signal([]);
+    agents = signal([]);
+    subagents = signal(new Map());
+    clockNow = signal(1_000);
+    clockHolders = 0;
+    persistence = {
+      load: jest.fn((_path: string) => ({
+        tiles: null,
+        writable: true,
+        needsWrite: false,
+        board: null,
+        readOnlyReason: null,
       })),
-    } as unknown as CanvasLayoutService;
-
+      markHydrated: jest.fn(),
+      schedule: jest.fn(),
+      remove: jest.fn(),
+    };
     TestBed.configureTestingModule({
       providers: [
         CanvasStore,
-        { provide: TabManagerService, useValue: tabManagerMock },
-        { provide: CanvasLayoutService, useValue: layoutServiceMock },
+        {
+          provide: ClockService,
+          useValue: {
+            now: clockNow,
+            acquire: () => {
+              clockHolders++;
+              return () => {
+                clockHolders--;
+              };
+            },
+          },
+        },
+        { provide: AgentMonitorStore, useValue: { agents, subagents } },
+        { provide: CanvasLayoutPersistenceService, useValue: persistence },
+        {
+          provide: TabManagerService,
+          useValue: {
+            onTabClosed: jest.fn(() => () => undefined),
+            tabs,
+            getWorkspaceTabs,
+            activeTabId: signal<string | null>(null),
+            activeWorkspacePath$: activeWorkspacePath,
+            createTab: jest.fn(() => `tab-${tabs().length + 1}`),
+            openSessionTab: jest.fn((id: string) => `tab-${id}`),
+            switchTab: jest.fn(),
+            closeTab: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     });
     store = TestBed.inject(CanvasStore);
   });
 
-  it('saves A tiles and seeds B empty when switching A->B with no B tabs', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.adoptTab('a-tab-2');
-    expect(store.tiles().length).toBe(2);
-
-    store.switchWorkspaceTiles('/ws/b', []);
-    expect(store.tiles().length).toBe(0);
-
-    store.switchWorkspaceTiles('/ws/a', []);
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['a-tab-1', 'a-tab-2']);
-  });
-
-  it('round-trip A->B->A preserves custom positions and focused tab', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.adoptTab('a-tab-2');
-    store.updateTilePosition('a-tab-1', { x: 7, y: 3, w: 5, h: 8 });
-    store.focusTile('a-tab-2');
-
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.switchWorkspaceTiles('/ws/a', []);
-
-    const restored = store.tiles().find((t) => t.tabId === 'a-tab-1');
-    expect(restored?.position).toEqual({ x: 7, y: 3, w: 5, h: 8 });
-    expect(store.focusedTabId()).toBe('a-tab-2');
-  });
-
-  it('seeds first-visit workspace from activeTabs using layout positions', () => {
-    store.switchWorkspaceTiles('/ws/a', [
-      makeSeed('t1'),
-      makeSeed('t2'),
-      makeSeed('t3'),
-    ]);
-
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['t1', 't2', 't3']);
-    expect(store.tiles()[0].position).toEqual({ x: 0, y: 0, w: 4, h: 6 });
-    expect(store.tiles()[1].position).toEqual({ x: 4, y: 0, w: 4, h: 6 });
-    expect(store.tiles()[2].position).toEqual({ x: 8, y: 0, w: 4, h: 6 });
-  });
-
-  it('removeWorkspaceTileState clears live signals when removing the active workspace', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.focusTile('a-tab-1');
-
-    store.removeWorkspaceTileState('/ws/a');
-
-    expect(store.tiles()).toEqual([]);
-    expect(store.focusedTabId()).toBeNull();
-  });
-
-  it('removeWorkspaceTileState for a background workspace does not change active signals', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.adoptTab('b-tab-1');
-
-    store.removeWorkspaceTileState('/ws/a');
-
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['b-tab-1']);
-
-    store.switchWorkspaceTiles('/ws/a', []);
-    expect(store.tiles()).toEqual([]);
-  });
-
-  it('seeding respects the MAX_TILES cap', () => {
-    const tooMany: CanvasSeedTab[] = Array.from({ length: 15 }, (_, i) =>
-      makeSeed(`t${i}`),
+  const hydrate = (path: string, ids: readonly string[]): void => {
+    activeWorkspacePath.set(path);
+    tabs.set(
+      ids.map((id) => ({
+        id,
+        claudeSessionId: null,
+        name: id,
+        status: 'loaded',
+      })),
     );
-    store.switchWorkspaceTiles('/ws/a', tooMany);
-    expect(store.tiles().length).toBe(CanvasStore.MAX_TILES);
-  });
+    store.hydrateWorkspace(path, ids);
+  };
 
-  it('keeps tiles/focusedTabId/tileCount/canAddTile as reactive accessors', () => {
-    expect(typeof store.tiles).toBe('function');
-    expect(typeof store.focusedTabId).toBe('function');
-    expect(typeof store.tileCount).toBe('function');
-    expect(typeof store.canAddTile).toBe('function');
-
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    expect(store.tileCount()).toBe(1);
+  it('counts only active tile sessions and reopens a slot when one finishes', () => {
+    const ids = Array.from({ length: 10 }, (_, i) => `tab-${i}`);
+    hydrate('/ws/a', ids);
+    tabs.set(
+      ids.map((id, i) => ({
+        id,
+        name: id,
+        claudeSessionId: `session-${i}`,
+        status: i < 9 ? 'streaming' : 'loaded',
+      })),
+    );
+    expect(store.runningSessionCount()).toBe(9);
+    expect(store.canStartRunningSession()).toBe(false);
+    expect(store.isSessionRunning('tab-9')).toBe(false);
+    expect(store.startBlockReason('tab-9')).toBe(
+      '9 sessions are running. Wait for one to finish to start another.',
+    );
+    expect(store.isSessionRunning('tab-0')).toBe(true);
+    expect(store.startBlockReason('tab-0')).toBeNull();
     expect(store.canAddTile()).toBe(true);
+    tabs.update((list) =>
+      list.map((tab, i) => (i === 0 ? { ...tab, status: 'loaded' } : tab)),
+    );
+    expect(store.runningSessionCount()).toBe(8);
+    expect(store.canStartRunningSession()).toBe(true);
+    expect(store.isSessionRunning('tab-9')).toBe(false);
+    expect(store.startBlockReason('tab-9')).toBeNull();
+    agents.set([{ parentSessionId: 'session-9', status: 'running' }]);
+    expect(store.runningSessionCount()).toBe(9);
+    expect(store.isSessionRunning('tab-9')).toBe(true);
+    expect(store.startBlockReason('tab-9')).toBeNull();
+    agents.set([]);
+    subagents.set(
+      new Map([['agent', { parentSessionId: 'session-9', status: 'running' }]]),
+    );
+    expect(store.runningSessionCount()).toBe(9);
+    expect(store.isSessionRunning('tab-9')).toBe(true);
   });
 
-  it('tiles() and focusedTabId() follow activeWorkspacePath across switches', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.focusTile('a-tab-1');
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.adoptTab('b-tab-1');
-
-    expect(store.activeWorkspacePath()).toBe('/ws/b');
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['b-tab-1']);
-    expect(store.focusedTabId()).toBeNull();
-
-    store.switchWorkspaceTiles('/ws/a', []);
-    expect(store.activeWorkspacePath()).toBe('/ws/a');
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['a-tab-1']);
-    expect(store.focusedTabId()).toBe('a-tab-1');
-  });
-
-  it('tilesFor(path) exposes each workspace tiles as a stable memoized signal', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.adoptTab('b-tab-1');
-
-    const aTiles = store.tilesFor('/ws/a');
-    expect(store.tilesFor('/ws/a')).toBe(aTiles);
-    expect(aTiles().map((t) => t.tabId)).toEqual(['a-tab-1']);
-    expect(
-      store
-        .tilesFor('/ws/b')()
-        .map((t) => t.tabId),
-    ).toEqual(['b-tab-1']);
-  });
-
-  it('workspacePaths lists mounted workspaces in insertion order', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.switchWorkspaceTiles('/ws/c', []);
-    expect(store.workspacePaths()).toEqual(['/ws/a', '/ws/b', '/ws/c']);
-  });
-
-  it('evicts the LRU workspace beyond RETAINED_WORKSPACE_CAP but restores its tiles on return', () => {
-    expect(RETAINED_WORKSPACE_CAP).toBe(4);
-
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.updateTilePosition('a-tab-1', { x: 5, y: 5, w: 5, h: 5 });
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.switchWorkspaceTiles('/ws/c', []);
-    store.switchWorkspaceTiles('/ws/d', []);
-    expect(store.workspacePaths()).toEqual([
-      '/ws/a',
-      '/ws/b',
-      '/ws/c',
-      '/ws/d',
+  it('counts running tiles across all workspaces, reading hidden tabs from the partition', () => {
+    const streaming = (ids: readonly string[]) =>
+      ids.map((id) => ({
+        id,
+        name: id,
+        claudeSessionId: null,
+        status: 'streaming' as const,
+      }));
+    const first = Array.from({ length: 5 }, (_, i) => `a-${i}`);
+    const second = Array.from({ length: 4 }, (_, i) => `b-${i}`);
+    const hiddenTabs = new Map([
+      ['/ws/a', streaming(first)],
+      ['/ws/b', streaming(second)],
     ]);
-
-    store.switchWorkspaceTiles('/ws/e', []);
-    // /ws/a is least-recently-active → drops out of the mounted set (grid unmounts)
-    expect(store.workspacePaths()).toEqual([
-      '/ws/b',
-      '/ws/c',
-      '/ws/d',
-      '/ws/e',
-    ]);
-
-    // returning re-mounts /ws/a with its saved tiles + positions intact
-    store.switchWorkspaceTiles('/ws/a', []);
-    expect(store.workspacePaths()).toContain('/ws/a');
-    expect(store.tiles().map((t) => t.tabId)).toEqual(['a-tab-1']);
-    expect(store.tiles()[0].position).toEqual({ x: 5, y: 5, w: 5, h: 5 });
+    getWorkspaceTabs.mockImplementation(
+      (path: string) => hiddenTabs.get(path) ?? [],
+    );
+    // `tabs()` holds only the active workspace, like the real TabManagerService.
+    tabs.set(streaming(first));
+    activeWorkspacePath.set('/ws/a');
+    store.hydrateWorkspace('/ws/a', first);
+    expect(store.runningSessionCount()).toBe(5);
+    tabs.set(streaming(second));
+    activeWorkspacePath.set('/ws/b');
+    store.hydrateWorkspace('/ws/b', second);
+    expect(store.runningSessionCount()).toBe(9);
+    expect(store.canStartRunningSession()).toBe(false);
+    tabs.set(streaming(first));
+    activeWorkspacePath.set('/ws/a');
+    store.hydrateWorkspace('/ws/a', first);
+    expect(store.canStartRunningSession()).toBe(false);
   });
 
-  it('allTabIds returns tabIds across every retained workspace', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.switchWorkspaceTiles('/ws/b', []);
-    store.adoptTab('b-tab-1');
-
-    expect([...store.allTabIds()].sort()).toEqual(['a-tab-1', 'b-tab-1']);
+  it('rechecks hidden tab status at the cap and stops polling when a slot opens', async () => {
+    const first = Array.from({ length: 5 }, (_, i) => `a-${i}`);
+    const second = Array.from({ length: 4 }, (_, i) => `b-${i}`);
+    const streaming = (ids: readonly string[]) =>
+      ids.map((id) => ({
+        id,
+        name: id,
+        claudeSessionId: null,
+        status: 'streaming' as const,
+      }));
+    let hiddenTabs = streaming(first).map((tab) => ({
+      ...tab,
+      status: 'streaming' as 'streaming' | 'loaded',
+    }));
+    getWorkspaceTabs.mockImplementation((path: string) =>
+      path === '/ws/a' ? hiddenTabs : [],
+    );
+    activeWorkspacePath.set('/ws/a');
+    tabs.set(streaming(first));
+    store.hydrateWorkspace('/ws/a', first);
+    activeWorkspacePath.set('/ws/b');
+    tabs.set(streaming(second));
+    store.hydrateWorkspace('/ws/b', second);
+    expect(store.canStartRunningSession()).toBe(false);
+    await Promise.resolve();
+    TestBed.flushEffects();
+    expect(clockHolders).toBe(1);
+    hiddenTabs = hiddenTabs.map((tab, index) =>
+      index === 0 ? { ...tab, status: 'loaded' } : tab,
+    );
+    clockNow.set(2_000);
+    TestBed.flushEffects();
+    expect(store.canStartRunningSession()).toBe(true);
+    expect(clockHolders).toBe(0);
   });
 
-  it('removeTileFromAnyWorkspace drops a tile from a background workspace', () => {
-    store.switchWorkspaceTiles('/ws/a', []);
-    store.adoptTab('a-tab-1');
-    store.adoptTab('a-tab-2');
-    store.switchWorkspaceTiles('/ws/b', []);
+  it('uses the tab manager active path during a workspace switch', () => {
+    const first = [
+      {
+        id: 'a',
+        name: 'a',
+        claudeSessionId: null,
+        status: 'streaming' as const,
+      },
+    ];
+    const second = [
+      {
+        id: 'b',
+        name: 'b',
+        claudeSessionId: null,
+        status: 'streaming' as const,
+      },
+    ];
+    tabs.set(first);
+    activeWorkspacePath.set('/ws/a');
+    store.hydrateWorkspace('/ws/a', ['a']);
+    getWorkspaceTabs.mockImplementation((path: string) =>
+      path === '/ws/a' ? first : second,
+    );
+    tabs.set(second);
+    activeWorkspacePath.set('/ws/b');
+    store.hydrateWorkspace('/ws/b', ['b']);
+    tabs.set(first);
+    activeWorkspacePath.set('/ws/a');
+    expect(store.runningSessionCount()).toBe(2);
+  });
 
-    store.removeTileFromAnyWorkspace('a-tab-1');
+  it('adoptTab of an already-tiled tab adds no second tile (agent re-adoption, TASK_2026_612)', () => {
+    hydrate('/ws/a', ['parent']);
 
-    expect(
-      store
-        .tilesFor('/ws/a')()
-        .map((t) => t.tabId),
-    ).toEqual(['a-tab-2']);
-    expect(store.tiles()).toEqual([]);
+    expect(store.adoptTab('child')).toBe('child');
+    // Re-adoption (e.g. chat:agent-sessions on webview bootstrap) must not
+    // double the tile; a fresh canvas mount restores it by hydration instead.
+    expect(store.adoptTab('child')).toBe('child');
+
+    expect(store.tiles().filter((tile) => tile.tabId === 'child')).toHaveLength(
+      1,
+    );
+  });
+
+  it('focuses an already-open session tile at the tile cap instead of reporting the cap (Phase 4 visual M2)', () => {
+    const sessionAt = (i: number) =>
+      SessionId.from(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const ids = Array.from(
+      { length: CanvasStore.MAX_TILES },
+      (_, i) => `tab-${i}`,
+    );
+    hydrate('/ws/a', ids);
+    tabs.set(
+      ids.map((id, i) => ({
+        id,
+        name: id,
+        claudeSessionId: sessionAt(i),
+        status: 'loaded',
+      })),
+    );
+    const tabManager = TestBed.inject(TabManagerService);
+    const openSessionTab = jest.mocked(tabManager.openSessionTab);
+    const switchTab = jest.mocked(tabManager.switchTab);
+
+    // The board is full, but this session already has a tile: focus it.
+    expect(store.addTileFromSession(sessionAt(3))).toBe('tab-3');
+    expect(store.focusedTabId()).toBe('tab-3');
+    expect(switchTab).toHaveBeenCalledWith('tab-3');
+    expect(openSessionTab).not.toHaveBeenCalled();
+    expect(store.tiles()).toHaveLength(CanvasStore.MAX_TILES);
+
+    // A session with no tile still needs a slot, so the cap still refuses it.
+    expect(store.addTileFromSession(sessionAt(999))).toBeNull();
+    expect(openSessionTab).not.toHaveBeenCalled();
+  });
+
+  it('hydrates exact authoritative ids once before enabling writes', () => {
+    const persisted: TileIntent[] = [
+      {
+        tabId: 'kept',
+        order: 0,
+        width: { kind: 'span', span: 'half' },
+        rowBreakBefore: false,
+      },
+      {
+        tabId: 'closed',
+        order: 1,
+        width: { kind: 'span', span: 'full' },
+        rowBreakBefore: true,
+      },
+    ];
+    persistence.load.mockReturnValue({
+      tiles: persisted,
+      writable: true,
+      needsWrite: false,
+      board: null,
+      readOnlyReason: null,
+    });
+    store.hydrateWorkspace('/ws/a', ['kept', 'new']);
+    store.hydrateWorkspace('/ws/a', ['kept', 'new']);
+    expect(persistence.load).toHaveBeenCalledTimes(1);
+    expect(store.tiles().map((tile) => tile.tabId)).toEqual(['kept', 'new']);
+    expect(persistence.markHydrated).toHaveBeenCalledWith('/ws/a', true);
+    expect(persistence.schedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('hydrates v2 tiles with Rail defaults and upgrades on the first board change', () => {
+    const tiles: TileIntent[] = [
+      {
+        tabId: 'A',
+        order: 0,
+        width: { kind: 'auto', weight: 1 },
+        rowBreakBefore: false,
+      },
+    ];
+    persistence.load.mockReturnValue({
+      tiles,
+      board: null,
+      writable: true,
+      needsWrite: false,
+      readOnlyReason: null,
+    });
+    store.hydrateWorkspace('/ws/a', ['A']);
+    expect(store.boardFor('/ws/a')).toEqual(DEFAULT_BOARD_STATE);
+    expect(store.tiles()).toEqual(tiles);
+    expect(persistence.schedule).not.toHaveBeenCalled();
+    store.setRailCollapsed('/ws/a', true);
+    expect(persistence.schedule).toHaveBeenCalledTimes(1);
+    expect(persistence.schedule.mock.calls[0][1]()).toEqual({
+      tiles,
+      board: { ...DEFAULT_BOARD_STATE, railCollapsed: true },
+    });
+  });
+
+  it('persists each changed board field once without changing tile identity or revision', () => {
+    hydrate('/ws/a', ['A']);
+    persistence.schedule.mockClear();
+    const tiles = store.tilesFor('/ws/a')();
+    const tileSignal = store.tilesFor('/ws/a');
+    const revision = store.workspaceRevision('/ws/a');
+    store.setRailCollapsed('/ws/a', true);
+    store.setRailDensity('/ws/a', 'comfortable');
+    store.setRailScrollTop('/ws/a', 12.6);
+    store.setRailSort('/ws/a', 'manual');
+    expect(persistence.schedule).toHaveBeenCalledTimes(4);
+    expect(store.boardFor('/ws/a')).toEqual({
+      ...DEFAULT_BOARD_STATE,
+      railCollapsed: true,
+      railDensity: 'comfortable',
+      railSort: 'manual',
+      railScrollTop: 13,
+    });
+    store.setRailScrollTop('/ws/a', 13);
+    store.setRailSort('/ws/a', 'manual');
+    expect(persistence.schedule).toHaveBeenCalledTimes(4);
+    expect(store.tilesFor('/ws/a')).toBe(tileSignal);
+    expect(store.tilesFor('/ws/a')()).toBe(tiles);
+    expect(store.workspaceRevision('/ws/a')).toBe(revision);
+  });
+
+  it('keeps hidden workspace board state and drops it on removal', () => {
+    hydrate('/ws/a', ['A']);
+    store.setRailCollapsed('/ws/a', true);
+    hydrate('/ws/b', ['B']);
+    store.setRailDensity('/ws/b', 'dense');
+    hydrate('/ws/a', ['A']);
+    expect(store.boardFor('/ws/a').railCollapsed).toBe(true);
+    expect(store.boardFor('/ws/b').railDensity).toBe('dense');
+    store.removeWorkspaceTileState('/ws/a');
+    expect(store.boardFor('/ws/a')).toEqual(DEFAULT_BOARD_STATE);
+  });
+
+  it('migrates implicit board state to the first real workspace', () => {
+    store.hydrateWorkspace(null, []);
+    store.setRailCollapsed('', true);
+    store.hydrateWorkspace('/ws/a', []);
+    expect(store.boardFor('/ws/a').railCollapsed).toBe(true);
+    expect(store.boardFor('')).toEqual(DEFAULT_BOARD_STATE);
+  });
+
+  it('clears stale layout focus carried from the implicit partition during hydration', () => {
+    store.hydrateWorkspace(null, ['ghost']);
+    expect(store.toggleLayoutFocus('', 'ghost')).toBe(true);
+    store.hydrateWorkspace('/ws/a', ['real']);
+    expect(store.layoutFocusTabIdFor('/ws/a')).toBeNull();
+  });
+
+  it('schedules a v2 persist when migrated intent already matches reconciliation', () => {
+    const migrated: TileIntent[] = [
+      {
+        tabId: 'A',
+        order: 0,
+        width: { kind: 'auto', weight: 5 },
+        rowBreakBefore: false,
+      },
+    ];
+    persistence.load.mockReturnValue({
+      tiles: migrated,
+      writable: true,
+      needsWrite: true,
+      board: null,
+      readOnlyReason: null,
+    });
+    store.hydrateWorkspace('/ws/a', ['A']);
+    expect(store.tiles()).toEqual(migrated);
+    expect(persistence.schedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps transient layout focus workspace scoped and clears it on removal', () => {
+    hydrate('/ws/a', ['A', 'B']);
+    const before = JSON.stringify(store.tiles());
+    expect(store.toggleLayoutFocus('/ws/a', 'B')).toBe(true);
+    expect(store.layoutFocusTabIdFor('/ws/a')).toBe('B');
+    expect(JSON.stringify(store.tiles())).toBe(before);
+    store.removeTileOnly('B');
+    expect(store.layoutFocusTabIdFor('/ws/a')).toBeNull();
+  });
+
+  it('partitions intent, preserves row boundaries on removal, and evicts only mounted grids', () => {
+    const tiles: TileIntent[] = ['A', 'B', 'C'].map((tabId, order) => ({
+      tabId,
+      order,
+      width: { kind: 'auto', weight: 1 },
+      rowBreakBefore: order === 1,
+    }));
+    persistence.load.mockReturnValueOnce({
+      tiles,
+      board: null,
+      writable: true,
+      needsWrite: false,
+      readOnlyReason: null,
+    });
+    hydrate('/ws/a', ['A', 'B', 'C']);
+    store.removeTileOnly('B');
+    expect(store.tiles()[1].rowBreakBefore).toBe(true);
+    for (let i = 0; i <= RETAINED_WORKSPACE_CAP; i++) {
+      store.hydrateWorkspace(`/ws/${i}`, [`T${i}`]);
+    }
+    expect(store.workspacePaths().length).toBe(RETAINED_WORKSPACE_CAP);
+    store.hydrateWorkspace('/ws/a', ['A', 'C']);
+    expect(store.tiles().map((tile) => tile.tabId)).toEqual(['A', 'C']);
+  });
+
+  describe('removeTile', () => {
+    const closeTabMock = (): jest.Mock =>
+      TestBed.inject(TabManagerService).closeTab as unknown as jest.Mock;
+
+    it('keeps the tile and focus when the close confirm is cancelled (tab still open)', async () => {
+      hydrate('/ws/a', ['A', 'B']);
+      expect(store.toggleLayoutFocus('/ws/a', 'B')).toBe(true);
+      // Cancelled confirm: closeTab resolves and the tab stays in the list.
+      closeTabMock().mockResolvedValueOnce(undefined);
+
+      await store.removeTile('B');
+
+      expect(closeTabMock()).toHaveBeenCalledWith('B');
+      expect(store.tiles().map((tile) => tile.tabId)).toEqual(['A', 'B']);
+      expect(store.layoutFocusTabIdFor('/ws/a')).toBe('B');
+    });
+
+    it('drops the tile and clears focus when the close goes through', async () => {
+      hydrate('/ws/a', ['A', 'B']);
+      expect(store.toggleLayoutFocus('/ws/a', 'B')).toBe(true);
+      closeTabMock().mockImplementationOnce(async (id: string) => {
+        tabs.update((list) => list.filter((t) => t.id !== id));
+      });
+
+      await store.removeTile('B');
+
+      expect(store.tiles().map((tile) => tile.tabId)).toEqual(['A']);
+      expect(store.layoutFocusTabIdFor('/ws/a')).toBeNull();
+    });
+  });
+
+  it('removes background tiles and deletes acknowledged workspace persistence', () => {
+    hydrate('/ws/a', ['A']);
+    store.hydrateWorkspace('/ws/b', ['B']);
+    store.removeTileFromAnyWorkspace('A');
+    expect(store.tilesFor('/ws/a')()).toEqual([]);
+    store.removeWorkspaceTileState('/ws/a');
+    expect(persistence.remove).toHaveBeenCalledWith('/ws/a');
   });
 });

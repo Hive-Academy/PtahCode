@@ -6,14 +6,14 @@
  * namespace tools by server name (e.g. `ptah:agent_spawn`), so the prefix
  * would be redundant on the wire.
  *
- * Phase 2 ships 7 MVP tool definitions (schemas only — `tools/call` dispatch
+ * Phase 2 ships the MVP tool definitions (schemas only — `tools/call` dispatch
  * lands in Phase 3). Each builder rewrites the canonical
  * `tool-description.builder.ts` definition with a clean MCP-native name; the
  * input schema is preserved so external hosts see the same contract the
  * internal subagents already consume over HTTP.
  *
- * The seventh tool, `session_submit`, is unique to the stdio surface — it
- * fires the full Team Leader harness in Phase 3. Phase 2 returns a stable
+ * The last tool, `session_submit`, is unique to the stdio surface — it
+ * fires the full orchestration workflow in Phase 3. Phase 2 returns a stable
  * schema definition so external hosts can see it advertised on `tools/list`
  * before dispatch logic ships.
  */
@@ -22,34 +22,79 @@ import {
   buildAgentSpawnTool,
   buildAgentStatusTool,
   buildAgentReadTool,
-  buildAgentSteerTool,
+  buildAgentMessageTool,
+  buildAgentMessageStatusTool,
+  buildAgentReportTool,
   buildAgentStopTool,
   buildAgentListTool,
 } from '../mcp-core/tool-description.builder';
+import { buildRunCheckTool } from '../mcp-core/run-check.tool';
+import { buildRouteDecideTool } from '../mcp-core/route-tools';
+import { buildOutcomeReportTool } from '../mcp-core/tools/outcome-report.tool';
+import { getToolResultBudget } from '../mcp-core/tool-result-budget';
 import type { MCPToolDefinition } from '../mcp-core/types/mcp-protocol.types';
+
+/** The `_meta` key a tool's result ceiling is declared under (as on HTTP). */
+const MAX_RESULT_SIZE_META = 'anthropic/maxResultSizeChars';
+
+/**
+ * Largest `session_submit` result text, in chars: the aggregate text cap its
+ * handler keeps (`AGGREGATE_BUFFER_CAP`, 1024 * 1024, in
+ * `apps/ptah-cli/src/services/mcp/session-submit.service.ts`, measured as
+ * string length). The handler lives in the app, which this lib must not
+ * import, so the value is restated here; the tool is not held to the agent
+ * tools' budget and must not declare it.
+ */
+const SESSION_SUBMIT_MAX_RESULT_CHARS = 1024 * 1024;
+
+/**
+ * The name a stdio agent tool's budget is kept under: its HTTP counterpart's
+ * (`agent_spawn` → `ptah_agent_spawn`), so both surfaces declare and enforce
+ * the same `getToolResultBudget` entry.
+ */
+export function agentToolBudgetName(tool: string): string {
+  return `ptah_${tool}`;
+}
 
 /** MCP-wire tool names as advertised on `tools/list`. */
 export const MCP_MVP_TOOL_NAMES = [
   'agent_spawn',
   'agent_status',
   'agent_read',
-  'agent_steer',
+  'agent_message',
+  'agent_message_status',
+  'agent_report',
   'agent_stop',
   'agent_list',
+  'run_check',
+  'route_decide',
+  'outcome_report',
   'session_submit',
 ] as const;
 
 export type McpMvpToolName = (typeof MCP_MVP_TOOL_NAMES)[number];
 
+/**
+ * The canonical definition under its MCP-wire name, declaring the result
+ * ceiling the stdio dispatcher holds this tool's text to.
+ */
 function rename(
   def: MCPToolDefinition,
   name: McpMvpToolName,
 ): MCPToolDefinition {
-  return { ...def, name };
+  return {
+    ...def,
+    name,
+    _meta: {
+      ...def._meta,
+      [MAX_RESULT_SIZE_META]: getToolResultBudget(agentToolBudgetName(name))
+        .chars,
+    },
+  };
 }
 
 export function buildMcpAgentSpawnTool(): MCPToolDefinition {
-  return rename(buildAgentSpawnTool(), 'agent_spawn');
+  return rename(buildAgentSpawnTool({ transport: 'stdio' }), 'agent_spawn');
 }
 
 export function buildMcpAgentStatusTool(): MCPToolDefinition {
@@ -60,8 +105,16 @@ export function buildMcpAgentReadTool(): MCPToolDefinition {
   return rename(buildAgentReadTool(), 'agent_read');
 }
 
-export function buildMcpAgentSteerTool(): MCPToolDefinition {
-  return rename(buildAgentSteerTool(), 'agent_steer');
+export function buildMcpAgentMessageTool(): MCPToolDefinition {
+  return rename(buildAgentMessageTool(), 'agent_message');
+}
+
+export function buildMcpAgentMessageStatusTool(): MCPToolDefinition {
+  return rename(buildAgentMessageStatusTool(), 'agent_message_status');
+}
+
+export function buildMcpAgentReportTool(): MCPToolDefinition {
+  return rename(buildAgentReportTool(), 'agent_report');
 }
 
 export function buildMcpAgentStopTool(): MCPToolDefinition {
@@ -72,10 +125,22 @@ export function buildMcpAgentListTool(): MCPToolDefinition {
   return rename(buildAgentListTool(), 'agent_list');
 }
 
+export function buildMcpRunCheckTool(): MCPToolDefinition {
+  return rename(buildRunCheckTool({ transport: 'stdio' }), 'run_check');
+}
+
+export function buildMcpRouteDecideTool(): MCPToolDefinition {
+  return rename(buildRouteDecideTool(), 'route_decide');
+}
+
+export function buildMcpOutcomeReportTool(): MCPToolDefinition {
+  return rename(buildOutcomeReportTool(), 'outcome_report');
+}
+
 /**
- * Builder for the composite `session_submit` tool. Wraps the Team Leader
+ * Builder for the composite `session_submit` tool. Wraps the orchestration
  * harness as a single MCP tool: the supplied task is decomposed into a
- * Team Leader prompt, executed through the configured agent SDK session,
+ * workflow prompt, executed through the configured agent SDK session,
  * and aggregated into a single MCP result. Sub-agent fan-out happens via
  * the agent SDK's Task tool when `allowSubagents` is true; cost + token
  * deltas stream as `notifications/message` frames during execution.
@@ -84,10 +149,10 @@ export function buildMcpSessionSubmitTool(): MCPToolDefinition {
   return {
     name: 'session_submit',
     description:
-      "Delegate an entire coding task to Ptah's Team Leader. Builds a Team " +
-      'Leader prompt from the supplied task text, runs it through the ' +
+      'Delegate an entire coding task to the orchestration workflow. Builds a ' +
+      'workflow prompt from the supplied task text, runs it through the ' +
       'configured agent SDK session, and aggregates the result. When ' +
-      'allowSubagents is true (default), the Team Leader fans out work to ' +
+      'allowSubagents is true (default), the workflow fans out work to ' +
       'sub-agents via the SDK Task tool and aggregates their results ' +
       'before reporting back. Mid-flight progress streams as MCP ' +
       '`notifications/progress` (when the host supplies a progressToken) ' +
@@ -113,7 +178,7 @@ export function buildMcpSessionSubmitTool(): MCPToolDefinition {
         allowSubagents: {
           type: 'boolean',
           description:
-            'When true (default), the Team Leader is instructed to fan ' +
+            'When true (default), the orchestration workflow can fan ' +
             'out subtasks via the agent SDK Task tool. When false, the ' +
             'task runs in a single session.',
         },
@@ -126,22 +191,28 @@ export function buildMcpSessionSubmitTool(): MCPToolDefinition {
       },
       required: ['task'],
     },
+    _meta: { [MAX_RESULT_SIZE_META]: SESSION_SUBMIT_MAX_RESULT_CHARS },
   };
 }
 
 /**
- * Build the full 7-tool MVP list advertised by `tools/list`. Order is
+ * Build the full MVP list advertised by `tools/list`. Order is
  * deterministic so external hosts that fingerprint the catalog see stable
- * output across `mcp-serve` boots.
+ * output across `mcp-serve` boots. `session_submit` stays last.
  */
 export function buildMcpMvpTools(): readonly MCPToolDefinition[] {
   return [
     buildMcpAgentSpawnTool(),
     buildMcpAgentStatusTool(),
     buildMcpAgentReadTool(),
-    buildMcpAgentSteerTool(),
+    buildMcpAgentMessageTool(),
+    buildMcpAgentMessageStatusTool(),
+    buildMcpAgentReportTool(),
     buildMcpAgentStopTool(),
     buildMcpAgentListTool(),
+    buildMcpRunCheckTool(),
+    buildMcpRouteDecideTool(),
+    buildMcpOutcomeReportTool(),
     buildMcpSessionSubmitTool(),
   ];
 }

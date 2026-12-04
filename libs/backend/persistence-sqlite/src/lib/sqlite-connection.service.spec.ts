@@ -14,6 +14,8 @@ import { SqliteConnectionService } from './sqlite-connection.service';
 import { FakeSqliteDatabase } from './testing/fake-sqlite-database';
 import { createMockLogger } from './testing/mock-logger';
 import { MIGRATIONS } from './migrations';
+import { SqliteMigrationRunner } from './migration-runner';
+import { skillPipelineArchiveRoot } from './db-path';
 
 function makeTempDbPath(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-persist-test-'));
@@ -21,6 +23,23 @@ function makeTempDbPath(): string {
 }
 
 describe('SqliteConnectionService', () => {
+  it('passes the DB-adjacent archive root to the migration runner', async () => {
+    const dbPath = makeTempDbPath();
+    const spy = jest.spyOn(SqliteMigrationRunner.prototype, 'applyAll').mockResolvedValue({ appliedVersions: [], skippedVersions: [], finalVersion: 0 });
+    try {
+      const service = new SqliteConnectionService(dbPath, createMockLogger());
+      service.configure({ factory: () => new FakeSqliteDatabase(), vecPathResolver: () => '/fake/vec/path' });
+      await service.openAndMigrate();
+      const runner: unknown = Reflect.get(service, 'migrationRunner');
+      expect(runner).toBeInstanceOf(SqliteMigrationRunner);
+      if (!(runner instanceof SqliteMigrationRunner)) throw new Error('Migration runner was not created');
+      expect(Reflect.get(runner, 'archiveRoot')).toBe(skillPipelineArchiveRoot(dbPath));
+      expect(service.isOpen).toBe(true);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
+    }
+  });
   it('opens the connection, applies pragmas, and runs every bundled migration', async () => {
     const dbPath = makeTempDbPath();
     const fake = new FakeSqliteDatabase();
@@ -291,25 +310,21 @@ describe('SqliteConnectionService', () => {
     ).toBe(true);
   });
 
-  // --- quick_check + boot continues ---
+  // --- the boot path runs NO integrity pragma (TASK_2026_380 B1) ---
 
-  it('D3: quick_check pass logs info and boot continues normally', async () => {
-    const fake = new FakeSqliteDatabase(); // default: quick_check returns 'ok'
-    const logger = createMockLogger();
-    const service = new SqliteConnectionService(':memory:', logger);
-    service.configure({ factory: () => fake, vecPathResolver: null });
-
-    await service.openAndMigrate();
-
-    expect(service.isOpen).toBe(true);
-    expect(
-      logger.entries.some(
-        (e) => e.level === 'info' && /quick_check passed/.test(e.message),
-      ),
-    ).toBe(true);
-  });
-
-  it('D3: quick_check failure logs error but boot continues and db is accessible', async () => {
+  it('D3: openAndMigrate runs neither quick_check nor foreign_key_check', async () => {
+    // `runBootChecks` was DELETED, not disabled. It ran both pragmas after
+    // `this.database = db` and before the migration runner, so `isOpen` was
+    // already true while `quick_check` blocked — measured at 1868 ms WARM and
+    // 20-26 s cold against a real 1 000.7 MB database, on the one `await` the
+    // post-window boot makes, with every renderer IPC reply queued behind it.
+    // It was wrapped in try/catch and never marked the connection unavailable,
+    // so it gated nothing and the removal is behaviour-preserving. The check
+    // now runs out of band in `SqliteIntegrityService`.
+    //
+    // Asserting on the PRAGMA LIST rather than on the absence of a log line is
+    // deliberate: a log assertion would still pass if the pragma ran and its
+    // logging were merely dropped, which is the expensive half.
     const fake = new FakeSqliteDatabase();
     fake.setQuickCheckResult('row 42 missing from index');
     const logger = createMockLogger();
@@ -318,14 +333,11 @@ describe('SqliteConnectionService', () => {
 
     await service.openAndMigrate();
 
-    // Connection must still be open — quick_check failure is non-fatal.
+    expect(fake.pragmas).not.toContain('quick_check');
+    expect(fake.pragmas).not.toContain('foreign_key_check');
+    // A corrupt-looking database still opens: the check never gated boot.
     expect(service.isOpen).toBe(true);
     expect(() => service.db).not.toThrow();
-    expect(
-      logger.entries.some(
-        (e) => e.level === 'error' && /quick_check FAILED/.test(e.message),
-      ),
-    ).toBe(true);
   });
 
   // --- logConnectionHealth ---
@@ -554,80 +566,78 @@ describe('SqliteConnectionService', () => {
     expect(acted).toBe(false);
     expect(service.isOpen).toBe(true);
   });
+});
 
-  // --- foreign_key_check at boot ---
+/**
+ * TASK_2026_437 C13 — the connection hands out the slow-statement timed view,
+ * so a blocking statement is named in the log without any consumer opting in.
+ */
+describe('SqliteConnectionService — slow statement timing', () => {
+  const ENV = 'PTAH_SQLITE_SLOW_WARN_MS';
 
-  it('D10: foreign_key_check is silent when there are no violations', async () => {
-    const fake = new FakeSqliteDatabase();
-    // Default: empty FK violations.
-    const logger = createMockLogger();
-    const service = new SqliteConnectionService(':memory:', logger);
-    service.configure({ factory: () => fake, vecPathResolver: null });
-
-    await service.openAndMigrate();
-
-    // No warn log mentioning foreign_key_check violations.
-    expect(
-      logger.entries.some(
-        (e) =>
-          e.level === 'warn' && /foreign_key_check violations/.test(e.message),
-      ),
-    ).toBe(false);
+  afterEach(() => {
+    delete process.env[ENV];
   });
 
-  it('D10: foreign_key_check logs warn with count and sample when violations found', async () => {
-    const fake = new FakeSqliteDatabase();
-    fake.setForeignKeyViolations([
-      { table: 'memories', rowid: 1, parent: 'workspaces', fkid: 0 },
-      { table: 'memories', rowid: 2, parent: 'workspaces', fkid: 0 },
-      { table: 'memories', rowid: 3, parent: 'workspaces', fkid: 0 },
-      { table: 'memories', rowid: 4, parent: 'workspaces', fkid: 0 },
-    ]);
+  const busyWait = (ms: number): void => {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      // Deliberately synchronous: this is the main-thread block being measured.
+    }
+  };
+
+  it('logs a transaction that blocks past PTAH_SQLITE_SLOW_WARN_MS and returns its result', async () => {
+    process.env[ENV] = '5';
     const logger = createMockLogger();
     const service = new SqliteConnectionService(':memory:', logger);
-    service.configure({ factory: () => fake, vecPathResolver: null });
-
+    service.configure({
+      factory: () => new FakeSqliteDatabase(),
+      vecPathResolver: null,
+    });
     await service.openAndMigrate();
 
-    // Must still open successfully — FK violations are non-fatal.
-    expect(service.isOpen).toBe(true);
+    const result = service.db.transaction(function reindexAll() {
+      busyWait(20);
+      return 'done';
+    })();
 
-    const fkWarnLogs = logger.entries.filter(
+    expect(result).toBe('done');
+    // Filter to this transaction: on a loaded machine a migration statement
+    // can cross the 5 ms bar too, and that line is correct, not a failure.
+    const slow = logger.entries.filter(
       (e) =>
-        e.level === 'warn' && /foreign_key_check violations/.test(e.message),
+        e.message === '[SQLite] slow statement' &&
+        (e.context as { sql?: string } | undefined)?.sql ===
+          '<transaction reindexAll>',
     );
-    expect(fkWarnLogs).toHaveLength(1);
-    const ctx = fkWarnLogs[0].context as Record<string, unknown>;
-    expect(ctx['count']).toBe(4);
-    const sample = ctx['sample'] as unknown[];
-    // Sample is capped at 3.
-    expect(sample).toHaveLength(3);
+    expect(slow).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        context: expect.objectContaining({
+          sql: '<transaction reindexAll>',
+          op: 'transaction',
+          failed: false,
+        }),
+      }),
+    ]);
   });
 
-  it('D10: foreign_key_check pragma error is swallowed — non-fatal', async () => {
-    const fake = new FakeSqliteDatabase();
-    const originalPragma = fake.pragma.bind(fake);
-    (fake as unknown as Record<string, unknown>)['pragma'] = (
-      p: string,
-      opts?: { simple?: boolean },
-    ) => {
-      if (/^foreign_key_check/i.test(p.trim())) {
-        throw new Error('foreign_key_check failed (fake)');
-      }
-      return originalPragma(p, opts);
-    };
-
+  it('stays silent for statements under PTAH_SQLITE_SLOW_WARN_MS', async () => {
+    // A bar no statement here can reach, so a loaded CI box cannot flake this.
+    process.env[ENV] = '600000';
     const logger = createMockLogger();
     const service = new SqliteConnectionService(':memory:', logger);
-    service.configure({ factory: () => fake, vecPathResolver: null });
+    service.configure({
+      factory: () => new FakeSqliteDatabase(),
+      vecPathResolver: null,
+    });
+    await service.openAndMigrate();
 
-    await expect(service.openAndMigrate()).resolves.not.toThrow();
-    expect(service.isOpen).toBe(true);
+    service.db.prepare('SELECT version FROM schema_migrations').all();
+
     expect(
-      logger.entries.some(
-        (e) => e.level === 'warn' && /foreign_key_check error/.test(e.message),
-      ),
-    ).toBe(true);
+      logger.entries.some((e) => e.message === '[SQLite] slow statement'),
+    ).toBe(false);
   });
 });
 

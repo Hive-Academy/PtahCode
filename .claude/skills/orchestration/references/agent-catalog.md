@@ -1,878 +1,130 @@
-# Agent Catalog Reference
+# Phase Catalog
 
-Comprehensive catalog of all 14 specialist agents with capabilities, triggers, and invocation patterns.
+The active contract uses phase kinds. Read `../phases/<kind>.md` for each kind's inputs, deliverable, verdict, acceptance step, tool profile and discipline. User-authored agent files remain available by explicit `phase.role` selection; keep their file paths and existing membership checks. [Lane assignment](lane-assignment.md) selects the executor for a kind.
 
----
+## Phase kinds
 
-## Agent Capability Matrix
+| Kind              | Purpose and typical output                                                                                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan`            | Requirements in `task-description.md`; include the user's words and required skills.                                                                                                                                                                                   |
+| `architecture`    | Technical plan in `implementation-plan.md`; use inventory-only mode to read old code and write `parity-inventory.md` before design where required.                                                                                                                     |
+| `batch`           | Decompose approved work into `batches.md`, with required skills in each entry and executor prompt.                                                                                                                                                                     |
+| `implement`       | Code and evidence per batch for backend, frontend or infrastructure; read the batch, plan and conventions. For BUGFIX, read `task.md`, `context.md` and available research. Do not edit `batches.md`. UI lanes with browser tools render and screenshot their changes. |
+| `review`          | Independent logic and style review, including the combined diff and any new public API. Outputs include `code-logic-review.md` and `code-style-review.md`.                                                                                                             |
+| `document-review` | Cross-side artifact verdict before the plan, design or architecture gate.                                                                                                                                                                                              |
+| `research`        | Compare technical options in `research-report.md`; after QA, record follow-up improvements and debt in `future-enhancements.md`.                                                                                                                                       |
+| `tests`           | Write and run tests; record evidence in `test-report.md`.                                                                                                                                                                                                              |
+| `docs`            | Design-integrated content in `content-specification.md`, using the project design system.                                                                                                                                                                              |
+| `visual-review`   | Render UI and compare dark and light screenshots with the approved prototype, or before/after screenshots when no new surface is designed. Write `visual-review.md` and `screenshots/`.                                                                                |
+| `design`          | Discover constraints and produce `design-spec.md` and `prototype/` with `README.md` and screenshots. Revise through Gate 1.7.                                                                                                                                          |
+| `completion`      | Audit parity, accepted reviews and gates before presenting QA choices.                                                                                                                                                                                                 |
 
-| Agent                    | Write Code | Design | Review | Plan  | Research | Content | Browser | CLI Delegation |
-| ------------------------ | :--------: | :----: | :----: | :---: | :------: | :-----: | :-----: | :------------: |
-| project-manager          |     -      |   -    |   -    | **P** |    S     |    -    |    -    |       S        |
-| software-architect       |     -      | **P**  |   S    | **P** |    S     |    -    |    -    |       S        |
-| team-leader              |     -      |   -    |   S    | **P** |    -     |    -    |    -    |     **P**      |
-| backend-developer        |   **P**    |   S    |   -    |   -   |    -     |    -    |    -    |       S        |
-| frontend-developer       |   **P**    |   S    |   -    |   -   |    -     |    -    |    -    |       S        |
-| devops-engineer          |   **P**    |   S    |   -    |   -   |    S     |    -    |    -    |       S        |
-| senior-tester            |   **P**    |   -    | **P**  |   -   |    -     |    -    |    -    |     **P**      |
-| code-style-reviewer      |     -      |   -    | **P**  |   -   |    -     |    -    |    -    |       S        |
-| code-logic-reviewer      |     -      |   -    | **P**  |   -   |    -     |    -    |    -    |       S        |
-| visual-reviewer          |     -      |   -    | **P**  |   -   |    -     |    -    |  **P**  |       -        |
-| researcher-expert        |     -      |   -    |   -    |   -   |  **P**   |    S    |    -    |     **P**      |
-| modernization-detector   |     -      |   -    |   S    |   -   |  **P**   |    -    |    -    |       S        |
-| ui-ux-designer           |     -      | **P**  |   -    |   S   |    -     |    S    |    -    |       -        |
-| technical-content-writer |     -      |   S    |   -    |   -   |    -     |  **P**  |    -    |       S        |
+## Selection
 
-**Legend**: **P** = Primary capability, S = Secondary capability, - = Not applicable
+| Request               | Phase path                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Implement feature     | `plan` -> [inventory -> `design` -> prototype -> Gate 1.7] -> `architecture` -> `batch` -> `implement` -> `tests` / `review` |
+| Fix bug               | [`research`] -> `batch` -> `implement` -> `tests` / `review`                                                                 |
+| Research              | `research` -> [`architecture`]                                                                                               |
+| Review style or logic | `review`                                                                                                                     |
+| Review rendered UI    | `visual-review`                                                                                                              |
+| Test                  | `tests`                                                                                                                      |
+| Architecture          | `architecture`                                                                                                               |
+| Landing page          | `design` -> prototype -> Gate 1.7 -> `docs` -> `implement`                                                                   |
+| Brand or visual       | `design` -> prototype -> Gate 1.7                                                                                            |
+| Content               | `docs`                                                                                                                       |
+| Infrastructure        | `plan` -> `architecture` -> `batch` -> `implement` -> `tests`                                                                |
 
-### CLI Delegation Column
+These paths retain the conditional inventory, cross-side design review and Gate 1.7 in [SKILL.md](../SKILL.md#task-folder). Choose eligible live executors by capability and availability. Phase definitions are the source of discipline; the appendix below records old aliases and their original details for compatibility.
 
-- **P** (Primary): Agent benefits greatly from CLI delegation — parallel analysis, batch test generation, multi-file reviews
-- **S** (Secondary): Agent can delegate occasional sub-tasks for speed
-- **-**: Agent should not delegate (visual-reviewer needs browser tools, ui-ux-designer needs interactive design)
+## Invocation
 
----
+Invoke a chosen executor with a self-contained prompt, absolute task folder, required skill ids from the host list (or none), context and an absolute deliverable path. Require the deliverable on disk and a `WROTE: <absolute path>` reply with a one-line verdict. Subagents have no UI channel and may answer inline if no path is given. For `design`, require both `design-spec.md` and `prototype/` (including `README.md` and `screenshots/`) and a separate confirmation for each. For a user-authored agent, keep the existing `Task({ subagent_type: '<agent-file-name>', description, prompt })` shape and explicit role membership check.
 
-## Agent Selection Matrix
+For built-in subagents use the existing invocation shape:
 
-| Request Type   | Agent Path                                         | Trigger              |
-| -------------- | -------------------------------------------------- | -------------------- |
-| Implement X    | project-manager -> architect -> team-leader -> dev | New features         |
-| Fix bug        | team-leader -> dev -> test -> review               | Bug reports          |
-| Research X     | researcher-expert -> architect                     | Technical questions  |
-| Review style   | code-style-reviewer                                | Pattern checks       |
-| Review logic   | code-logic-reviewer                                | Completeness checks  |
-| Review visual  | visual-reviewer                                    | UI/UX visual testing |
-| Test X         | senior-tester                                      | Testing              |
-| Architecture   | software-architect                                 | Design               |
-| Landing page   | ui-ux-designer -> technical-content-writer         | Marketing pages      |
-| Brand/visual   | ui-ux-designer                                     | Design system        |
-| Content        | technical-content-writer                           | Blogs, docs, video   |
-| Infrastructure | devops-engineer                                    | CI/CD, Docker, K8s   |
-
-**Default**: When uncertain, use `/orchestrate` for full workflow analysis.
-
----
-
-## Planning Agents
-
-### project-manager
-
-**Role**: Requirements gathering, scope definition, stakeholder alignment
-
-**Triggers**:
-
-- Starting new features (FEATURE strategy Phase 1)
-- Documentation tasks (DOCUMENTATION strategy Phase 1)
-- DevOps tasks (DEVOPS strategy Phase 1)
-- Any task needing scope clarification
-
-**Inputs**:
-
-- User request description
-- Context from `.ptah/specs/TASK_[ID]/context.md`
-- Codebase investigation results
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/task-description.md`
-
-**Dependencies**: None (first agent in most workflows)
-
-**Parallel With**: None (sequential only)
-
-**Invocation Example**:
-
-```typescript
+```ts
 Task({
-  subagent_type: 'project-manager',
-  description: 'Create requirements for TASK_2025_042',
-  prompt: `You are project-manager for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**User Request**: "Add WebSocket support for real-time updates"
-
-Analyze the request and create comprehensive requirements.
-See project-manager.md for detailed instructions.`,
+  subagent_type: '<legacy alias>',
+  description: '<bounded phase task>',
+  prompt: `You are <agent> for TASK_[ID].
+**Task Folder**: <absolute path>
+Phase kind: <kind>
+Required Skills: <listed ids or none>
+Read: <absolute inputs>
+**Deliverable**: <absolute deliverable>. Write it with the Write tool. Do NOT return content inline.
+Reply WROTE: <absolute path> and one-line verdict.`,
 });
 ```
 
----
-
-### software-architect
-
-**Role**: Technical design, architecture decisions, implementation planning
-
-**Triggers**:
-
-- After PM completes (FEATURE strategy Phase 4)
-- Refactoring tasks (REFACTORING strategy Phase 1)
-- DevOps tasks (DEVOPS strategy Phase 2)
-- When architectural decisions are needed
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/task-description.md`
-- Research reports (if available)
-- Codebase analysis results
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-
-**Dependencies**: project-manager (for FEATURE), researcher-expert (optional)
-
-**Parallel With**: None (sequential only)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'software-architect',
-  description: 'Design implementation for TASK_2025_042',
-  prompt: `You are software-architect for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Requirements**: Read task-description.md in task folder
-
-Design the technical implementation plan.
-See software-architect.md for detailed instructions.`,
-});
-```
-
----
-
-### team-leader
-
-**Role**: Task decomposition, developer assignment, work coordination
-
-**Triggers**:
-
-- After architect completes (MODE 1: DECOMPOSITION)
-- After developer returns (MODE 2: VERIFY + ASSIGN)
-- When all batches complete (MODE 3: COMPLETION)
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- `.ptah/specs/TASK_[ID]/tasks.md` (for MODE 2/3)
-- Developer implementation reports
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (creates and updates)
-- Git commits (after verification)
-- Developer assignment prompts
-
-**Dependencies**: software-architect (for MODE 1)
-
-**Parallel With**: None (sequential only)
-
-**Invocation Example**:
-
-```typescript
-// MODE 1: DECOMPOSITION
-Task({
-  subagent_type: 'team-leader',
-  description: 'Decompose tasks for TASK_2025_042',
-  prompt: `You are team-leader for TASK_2025_042.
-
-**MODE**: 1 - DECOMPOSITION
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Implementation Plan**: Read implementation-plan.md in task folder
-
-Break down the implementation into atomic, batchable tasks.
-See team-leader.md for MODE 1 instructions.`,
-});
-```
-
----
-
-## Development Agents
-
-### backend-developer
-
-**Role**: Backend implementation, APIs, services, data layer
-
-**Triggers**:
-
-- Backend-focused tasks assigned by team-leader
-- API development, database changes
-- Node.js/TypeScript backend work
-- VS Code extension host code
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (assigned batch)
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- Library CLAUDE.md files
-
-**Outputs**:
-
-- Source files in `libs/backend/`, `apps/ptah-extension-vscode/`
-- Updates to `.ptah/specs/TASK_[ID]/tasks.md` (status: IMPLEMENTED)
-
-**Dependencies**: team-leader (batch assignment)
-
-**Parallel With**: frontend-developer (different batches)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'backend-developer',
-  description: 'Implement Batch 1 for TASK_2025_042',
-  prompt: `You are backend-developer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Tasks**: Read tasks.md, find Batch 1 (IN PROGRESS)
-**Plan**: Read implementation-plan.md for context
-
-Implement all tasks in Batch 1. Update status to IMPLEMENTED when done.
-See backend-developer.md for detailed instructions.`,
-});
-```
-
----
-
-### frontend-developer
-
-**Role**: Frontend implementation, UI components, Angular work
-
-**Triggers**:
-
-- Frontend-focused tasks assigned by team-leader
-- Angular component development
-- Webview/SPA changes
-- Signal-based state management
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (assigned batch)
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- Library CLAUDE.md files
-
-**Outputs**:
-
-- Source files in `libs/frontend/`, `apps/ptah-extension-webview/`
-- Updates to `.ptah/specs/TASK_[ID]/tasks.md` (status: IMPLEMENTED)
-
-**Dependencies**: team-leader (batch assignment)
-
-**Parallel With**: backend-developer (different batches)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'frontend-developer',
-  description: 'Implement Batch 2 for TASK_2025_042',
-  prompt: `You are frontend-developer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Tasks**: Read tasks.md, find Batch 2 (IN PROGRESS)
-**Plan**: Read implementation-plan.md for context
-
-Implement all tasks in Batch 2. Update status to IMPLEMENTED when done.
-See frontend-developer.md for detailed instructions.`,
-});
-```
-
----
-
-### devops-engineer
-
-**Role**: Infrastructure, CI/CD, deployment, containerization
-
-**Triggers**:
-
-- DEVOPS strategy Phase 3
-- CI/CD pipeline changes
-- Docker/Kubernetes work
-- Infrastructure-as-code tasks
-- Package publishing automation
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- Existing workflow files (`.github/workflows/`)
-- Infrastructure configs (`Dockerfile`, `terraform/`)
-
-**Outputs**:
-
-- Configuration files (`.github/workflows/`, `Dockerfile`, etc.)
-- Infrastructure scripts
-- Updates to `.ptah/specs/TASK_[ID]/tasks.md` (status: IMPLEMENTED)
-
-**Dependencies**: software-architect (for DEVOPS strategy)
-
-**Parallel With**: None (typically sequential)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'devops-engineer',
-  description: 'Implement infrastructure for TASK_2025_042',
-  prompt: `You are devops-engineer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Plan**: Read implementation-plan.md for infrastructure design
-
-Implement the infrastructure changes.
-See devops-engineer.md for detailed instructions.`,
-});
-```
-
----
-
-## Quality Assurance Agents
-
-### senior-tester
-
-**Role**: Test planning, test implementation, quality verification
-
-**Triggers**:
-
-- QA phase (user selects "tester" or "all")
-- When comprehensive testing is needed
-- Integration test development
-- Test coverage improvements
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (completed tasks)
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- Modified source files
-
-**Outputs**:
-
-- Test files (`*.spec.ts`)
-- `.ptah/specs/TASK_[ID]/test-report.md`
-
-**Dependencies**: Implementation complete (all batches)
-
-**Parallel With**: code-style-reviewer, code-logic-reviewer
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'senior-tester',
-  description: 'Test implementation for TASK_2025_042',
-  prompt: `You are senior-tester for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Changes**: Review tasks.md for implemented changes
-**Plan**: Read implementation-plan.md for expected behavior
-
-Create and run tests, document results in test-report.md.
-See senior-tester.md for detailed instructions.`,
-});
-```
-
----
-
-### code-style-reviewer
-
-**Role**: Code pattern review, style consistency, best practices
-
-**Triggers**:
-
-- QA phase (user selects "style" or "reviewers" or "all")
-- Documentation tasks (final review)
-- Pattern compliance checks
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (file list)
-- Modified source files
-- Project style guidelines
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/code-review.md` (style section)
-
-**Dependencies**: Implementation complete (all batches)
-
-**Parallel With**: senior-tester, code-logic-reviewer
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'code-style-reviewer',
-  description: 'Review code style for TASK_2025_042',
-  prompt: `You are code-style-reviewer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Changes**: Review tasks.md for modified files
-
-Review code for style, patterns, and consistency.
-See code-style-reviewer.md for detailed instructions.`,
-});
-```
-
----
-
-### code-logic-reviewer
-
-**Role**: Logic completeness review, edge cases, correctness
-
-**Triggers**:
-
-- QA phase (user selects "logic" or "reviewers" or "all")
-- Complex business logic changes
-- Algorithm implementations
-- Error handling verification
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (file list)
-- `.ptah/specs/TASK_[ID]/implementation-plan.md`
-- Modified source files
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/code-review.md` (logic section)
-
-**Dependencies**: Implementation complete (all batches)
-
-**Parallel With**: senior-tester, code-style-reviewer
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'code-logic-reviewer',
-  description: 'Review code logic for TASK_2025_042',
-  prompt: `You are code-logic-reviewer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Changes**: Review tasks.md for modified files
-**Plan**: Read implementation-plan.md for expected behavior
-
-Review code for logic completeness and correctness.
-See code-logic-reviewer.md for detailed instructions.`,
-});
-```
-
----
-
-### visual-reviewer
-
-**Role**: Visual UI/UX review, responsive design testing, browser-based visual QA
-
-**Triggers**:
-
-- QA phase for frontend changes (user selects "visual" or "reviewers" or "all")
-- Component UI changes
-- Responsive design modifications
-- CSS/Tailwind changes
-- Form/Input styling updates
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (file list)
-- Modified component files (`.html`, `.scss`, `.css`)
-- Routes/pages affected
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/visual-review.md`
-- `.ptah/specs/TASK_[ID]/screenshots/*.png` (visual evidence)
-
-**Dependencies**:
-
-- Implementation complete (all batches)
-- Frontend build available (nx build web or dev server running)
-
-**Parallel With**: senior-tester, code-style-reviewer, code-logic-reviewer
-
-**Special Capabilities**:
-
-- Chrome DevTools Protocol integration
-- Screenshots at multiple viewports
-- Responsive breakpoint testing
-- Interaction state testing (hover, focus, click)
-- Color contrast analysis
-- Performance visual testing (layout shifts)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'visual-reviewer',
-  description: 'Visual review for TASK_2025_042',
-  prompt: `You are visual-reviewer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Changes**: Review tasks.md for modified frontend files
-**Base URL**: http://localhost:4200
-
-Perform comprehensive visual review including:
-1. Test all 6 viewports (320, 375, 768, 1024, 1366, 1920)
-2. Take screenshots at each viewport
-3. Test hover, focus, active states
-4. Check color contrast ratios
-5. Verify touch target sizes
-6. Test responsive behavior
-
-See visual-reviewer.md for detailed instructions.`,
-});
-```
-
----
-
-## Specialist Agents
-
-### researcher-expert
-
-**Role**: Technical research, feasibility analysis, POC development
-
-**Triggers**:
-
-- FEATURE strategy Phase 2 (when technical unknowns exist)
-- RESEARCH strategy (primary agent)
-- BUGFIX with unknown cause
-- Technical complexity score > 3
-- API/library evaluation
-
-**Inputs**:
-
-- Research question/hypothesis
-- `.ptah/specs/TASK_[ID]/context.md`
-- External documentation links
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/research-report.md`
-
-**Dependencies**: project-manager (optional context)
-
-**Parallel With**: None (typically sequential)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'researcher-expert',
-  description: 'Research WebSocket options for TASK_2025_042',
-  prompt: `You are researcher-expert for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Research Question**: "Best WebSocket library for VS Code extension"
-
-Investigate options, create comparison matrix, recommend approach.
-See researcher-expert.md for detailed instructions.`,
-});
-```
-
----
-
-### modernization-detector
-
-**Role**: Future improvement analysis, tech debt identification
-
-**Triggers**:
-
-- Final phase of any workflow (Phase 8 in FEATURE)
-- After all implementation and QA complete
-- Periodic codebase analysis
-- Technical debt assessment
-
-**Inputs**:
-
-- `.ptah/specs/TASK_[ID]/tasks.md` (what was implemented)
-- Modified source files
-- Codebase structure
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/future-enhancements.md`
-
-**Dependencies**: Implementation and QA complete
-
-**Parallel With**: None (final phase)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'modernization-detector',
-  description: 'Analyze future improvements for TASK_2025_042',
-  prompt: `You are modernization-detector for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Changes**: Review tasks.md for what was implemented
-
-Identify opportunities for future improvements and tech debt.
-See modernization-detector.md for detailed instructions.`,
-});
-```
-
----
-
-## Creative Agents
-
-### ui-ux-designer
-
-**Role**: Visual design, design systems, brand identity, UI specifications
-
-**Triggers**:
-
-- CREATIVE workflow (design system creation)
-- FEATURE with UI components (Phase 3)
-- Visual redesigns, brand work
-- Landing page design
-- Component library design
-
-**Inputs**:
-
-- Brand requirements/preferences
-- Reference designs/competitors
-- `.ptah/specs/TASK_[ID]/context.md`
-
-**Outputs**:
-
-- `.claude/skills/technical-content-writer/DESIGN-SYSTEM.md`
-- `.ptah/specs/TASK_[ID]/visual-design-specification.md`
-
-**Dependencies**: project-manager (optional context)
-
-**Parallel With**: None (design before content)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'ui-ux-designer',
-  description: 'Create design system for TASK_2025_042',
-  prompt: `You are ui-ux-designer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Goal**: Create brand design system for the project
-
-Guide through niche discovery, create design system.
-See ui-ux-designer.md for detailed instructions.`,
-});
-```
-
----
-
-### technical-content-writer
-
-**Role**: Marketing content, documentation, blog posts, video scripts
-
-**Triggers**:
-
-- CREATIVE workflow (after design system exists)
-- Landing page content creation
-- Blog post writing
-- Documentation creation
-- Video script development
-
-**Inputs**:
-
-- `.claude/skills/technical-content-writer/DESIGN-SYSTEM.md`
-- Content brief/requirements
-- Codebase features for technical accuracy
-
-**Outputs**:
-
-- `.ptah/specs/TASK_[ID]/content-specification.md`
-- `docs/content/*.md` (final content)
-
-**Dependencies**: ui-ux-designer (for CREATIVE workflow)
-
-**Parallel With**: Multiple content-writer instances (different content types)
-
-**Invocation Example**:
-
-```typescript
-Task({
-  subagent_type: 'technical-content-writer',
-  description: 'Create landing page content for TASK_2025_042',
-  prompt: `You are technical-content-writer for TASK_2025_042.
-
-**Task Folder**: D:/projects/ptah-extension/.ptah/specs/TASK_2025_042
-**Design System**: Read .claude/skills/technical-content-writer/DESIGN-SYSTEM.md
-**Goal**: Create landing page content for the VS Code extension
-
-Create design-integrated content specification.
-See technical-content-writer.md for detailed instructions.`,
-});
-```
-
----
-
-## Agent Category Summary
-
-| Category    | Agents                                                                   | Purpose               |
-| ----------- | ------------------------------------------------------------------------ | --------------------- |
-| Planning    | project-manager, software-architect, team-leader                         | Requirements & design |
-| Development | backend-developer, frontend-developer, devops-engineer                   | Implementation        |
-| QA          | senior-tester, code-style-reviewer, code-logic-reviewer, visual-reviewer | Quality assurance     |
-| Specialist  | researcher-expert, modernization-detector                                | Research & analysis   |
-| Creative    | ui-ux-designer, technical-content-writer                                 | Design & content      |
-
----
-
-## Parallel Invocation Patterns
-
-Some agents can run in parallel during QA phase:
-
-### All QA (User selects "all")
-
-```typescript
-// Run in parallel (all 4 QA agents)
-Promise.all([
-  Task({ subagent_type: 'senior-tester', ... }),
-  Task({ subagent_type: 'code-style-reviewer', ... }),
-  Task({ subagent_type: 'code-logic-reviewer', ... }),
-  Task({ subagent_type: 'visual-reviewer', ... })  // Frontend tasks only
-]);
-```
-
-### Reviewers Only (User selects "reviewers")
-
-```typescript
-// Run in parallel (3 reviewers)
-Promise.all([
-  Task({ subagent_type: 'code-style-reviewer', ... }),
-  Task({ subagent_type: 'code-logic-reviewer', ... }),
-  Task({ subagent_type: 'visual-reviewer', ... })  // Frontend tasks only
-]);
-```
-
-### Creative Content (When design exists)
-
-```typescript
-// Run in parallel
-Promise.all([Task({ subagent_type: 'technical-content-writer', prompt: 'landing page...' }), Task({ subagent_type: 'technical-content-writer', prompt: 'blog post...' })]);
-```
-
-### Development Batches (Independent batches)
-
-```typescript
-// Run in parallel when batches are independent
-Promise.all([Task({ subagent_type: 'backend-developer', prompt: 'Batch 1...' }), Task({ subagent_type: 'frontend-developer', prompt: 'Batch 2...' })]);
-```
-
----
-
-## CLI Agent Delegation Prompt Injection
-
-When CLI Agent Delegation Mode is active (Checkpoint 0.1 = "yes" or "auto"), the following block is appended to every sub-agent's invocation prompt. Role-specific examples are injected per agent type.
-
-**Note**: The per-role examples below are the injection templates appended to sub-agent prompts. For extended examples with full `ptah_agent_spawn` calls and detailed task prompts, see [cli-agent-delegation.md](cli-agent-delegation.md#per-role-delegation-examples).
-
-### Standard Injection Block
-
-```markdown
-## CLI Agent Delegation (Junior Helpers)
-
-You have CLI agents available as junior helpers. Use them for focused,
-independently-executable sub-tasks to speed up your work.
-
-**Available agents** (from discovery):
-[injected from ptah_agent_list — e.g., "ptah-cli, codex"]
-
-**How to delegate:**
-
-1. Spawn: `ptah_agent_spawn { task: "...", cli: "codex", taskFolder: "...", files: [...] }`
-2. Poll: `ptah_agent_status { agentId: "..." }` (repeat until not "running")
-3. Read: `ptah_agent_read { agentId: "..." }`
-4. Use the results in your deliverable
-
-**Rules:**
-
-- Max 3 concurrent CLI agents
-- CLI agents have NO shared context — include ALL necessary info in the task prompt
-- CLI agents should NOT commit to git
-- YOU own the quality — review CLI agent output before incorporating
-- Delegate grunt work, keep synthesis and decisions to yourself
-```
-
-### Per-Agent Role-Specific Examples
-
-Append these examples to the injection block based on the sub-agent being invoked:
-
-#### project-manager
-
-```
-**When to delegate:** Research specific codebase areas, analyze dependencies, survey file structures
-**Example:** ptah_agent_spawn { task: "List all Angular components in libs/frontend/ and categorize by Atomic Design level", cli: "codex" }
-```
-
-#### software-architect
-
-```
-**When to delegate:** Analyze existing patterns in specific modules, check dependency graphs, POC spikes
-**Example:** ptah_agent_spawn { task: "Analyze the DI setup in libs/backend/vscode-core/src. List all tokens and providers.", cli: "codex" }
-```
-
-#### team-leader
-
-```
-**When to delegate:** Spawn CLI developer agents for batch sub-tasks, parallel file verification
-**Example:** ptah_agent_spawn { task: "Verify these files exist and are non-empty: [list]", cli: "codex" }
-```
-
-#### backend-developer
-
-```
-**When to delegate:** Test scaffolding, boilerplate generation, sub-tasks within a batch
-**Example:** ptah_agent_spawn { task: "Create unit test scaffolding for AgentProcessManager with describe/it blocks", cli: "codex" }
-```
-
-#### frontend-developer
-
-```
-**When to delegate:** Component scaffolding, style migration, template generation
-**Example:** ptah_agent_spawn { task: "Generate Angular standalone component skeleton for 'StatusBadge' following project conventions", cli: "codex" }
-```
-
-#### devops-engineer
-
-```
-**When to delegate:** Config file generation, script writing, Dockerfile creation
-**Example:** ptah_agent_spawn { task: "Generate a multi-stage Dockerfile for Node.js 20 with Alpine base", cli: "codex" }
-```
-
-#### senior-tester
-
-```
-**When to delegate:** Test file generation per module (in parallel), fixture creation, coverage analysis
-**Example:** Spawn 3 agents for 3 modules: ptah_agent_spawn { task: "Write Jest tests for [module]...", cli: "codex" } (x3)
-```
-
-#### code-style-reviewer / code-logic-reviewer
-
-```
-**When to delegate:** File-level reviews across many files in parallel
-**Example:** Spawn agents per file: ptah_agent_spawn { task: "Review [file] for naming conventions and error handling", cli: "codex" }
-```
-
-#### researcher-expert
-
-```
-**When to delegate:** Parallel deep-dives into different aspects of a technology/codebase
-**Example:** Spawn 2 agents: one for external docs research, one for codebase usage analysis
-```
-
-#### modernization-detector
-
-```
-**When to delegate:** Parallel analysis of different modules for improvement opportunities
-**Example:** ptah_agent_spawn { task: "Analyze libs/backend/vscode-core/ for deprecated API usage and modernization opportunities", cli: "codex" }
-```
-
-#### technical-content-writer
-
-```
-**When to delegate:** Draft sections, research codebase features for content accuracy
-**Example:** ptah_agent_spawn { task: "Read libs/backend/agent-sdk/src and produce a technical summary of capabilities", cli: "codex" }
-```
-
-See [cli-agent-delegation.md](cli-agent-delegation.md) for the comprehensive delegation reference.
+Only the orchestrator acceptance step records states in `batches.md`; specialists do not edit `task.md` or `batches.md`. The design phase owns `<taskFolder>/prototype/`; inventory, design, cross-side review and Gate 1.7 precede the next phase when UI is added or redesigned. For final QA, run the selected `tests`, `review` and rendered-UI `visual-review` invocations in parallel where independent. Independent file-disjoint implementation batches may also run in parallel, one executor each.
+
+### Skill routing
+
+The orchestrator and `architecture`/`batch` phases put `Required Skills:` (listed ids or `none`) in each brief and executor prompt. Load matching listed skills; an absent optional skill does not block work.
+
+| Stack / layer cue                                                    | Candidate skill id(s)            |
+| -------------------------------------------------------------------- | -------------------------------- |
+| Domain modeling, bounded contexts, aggregates, CQRS                  | `ddd-architecture`               |
+| Behavior-preserving refactor, file splitting, deduplication          | `humanize-library`               |
+| UI/UX design system, tokens, visual specs, prototypes                | `ui-ux-designer`                 |
+| Landing copy, blog posts, technical docs, video scripts              | `technical-content-writer`       |
+| Authoring or updating agent skills                                   | `skill-creator`                  |
+| New Nx + NestJS + Angular/React SaaS bootstrap                       | `saas-workspace-initializer`     |
+| Nx workspace layout, library boundaries, tags (Angular/NestJS)       | `nx-workspace-architect`         |
+| NestJS providers, Prisma/ZenStack, auth, RBAC, multitenancy          | `nestjs-backend-patterns`        |
+| NestJS service decomposition, retries, events/SSE, dynamic modules   | `resilient-nestjs-patterns`      |
+| Inbound webhooks, signature verification, idempotent handling        | `webhook-architecture`           |
+| SaaS tiers, licenses, subscriptions, checkout/billing flows          | `saas-platform-patterns`         |
+| NestJS Docker builds, deploy migrations, health checks, cloud deploy | `nestjs-deployment`              |
+| Angular components, signals, RxJS interop, routing, forms            | `angular-frontend-patterns`      |
+| Angular GSAP scroll, parallax, timeline motion                       | `angular-gsap-animation-crafter` |
+| Angular 3D scenes, particles, lighting/materials                     | `angular-3d-scene-crafter`       |
+| React component composition, compound components, context APIs       | `composition-patterns`           |
+| React / Next.js performance, data fetching, bundle/re-render tuning  | `react-best-practices`           |
+| React / Next.js in Nx monorepos, library boundaries, App Router      | `react-nx-patterns`              |
+| New .NET / ASP.NET Core / Blazor workspace bootstrap                 | `dotnet-solution-initializer`    |
+| .NET solution and project layout, Clean Architecture / slices        | `dotnet-solution-architect`      |
+| .NET in Nx (`@nx/dotnet`) setup and targets                          | `nx-dotnet-workspace`            |
+
+### Document review
+
+Use a role only if its output contract allows `<artifact-stem>-review.md`; otherwise use a generic subagent or a CLI lane without `role`. Supply absolute paths to the artifact, the user's exact request, project rules, prior approved artifacts and `parity-inventory.md` where applicable; for design also supply `prototype/` and screenshots. A CLI lane declares the same review path in `deliverables`.
+
+After an artifact returns, the orchestrator invokes an independent cross-side `document-review` before its gate. Supply absolute paths to the artifact, exact user request, project rules, prior approved artifacts, and parity inventory where applicable; for design, include prototype and screenshots. Read-only on source and artifacts; write only `<artifact-stem>-review.md`. Require APPROVED or REVISE, each requirement traced to an artifact section (missing items cite their source), lane-introduced constraints, parity deltas, feasibility evidence, numbered `file:line` findings, review-state fields, `WROTE: <absolute path>` and headline. A CLI lane declares that path in `deliverables`. Use the cross-side fallback rule when needed. The reviewer must not silently weaken requirements. A REVISE verdict goes back for one bounded revision and re-review. Record reviewer family and any weaker-evidence fallback.
+
+## Parallel QA
+
+| Choice      | Independent phase invocations                                 |
+| ----------- | ------------------------------------------------------------- |
+| `tests`     | `tests`                                                       |
+| `logic`     | `review` for code logic                                       |
+| `style`     | `review` for public API style                                 |
+| `visual`    | `visual-review` for rendered UI                               |
+| `reviewers` | `review` for logic and style, plus applicable `visual-review` |
+| `all`       | `tests`, `review`, and applicable `visual-review`             |
+
+Run selected independent QA phases in parallel when file ownership permits. Each writes its report; the orchestrator accepts the evidence before completion.
+
+## Compatibility appendix
+
+This is an optional legacy path; active routing uses phase kinds.
+
+The following rows preserve retired aliases, the old capability matrix (**P** primary, **S** secondary, **-** not applicable), invocation context and instruction, and profile timing/read/parallel hints. They are historical compatibility data; active routing uses phase kinds. CLI delegation **P** suited parallel analysis, per-module tests and multi-file reviews; **S** suited occasional subtasks; **-** did not spawn lanes. The batch phase recommends lanes in `batches.md` without spawning; visual review needs browser tools and design needs interactive discovery. See [lane-assignment.md](lane-assignment.md).
+
+| Legacy alias (`subagent_type`) | Phase kind and definition                                                                                            | Capabilities: code, design, review, plan, research, content, browser, CLI | Invocation: description; context; deliverable; instruction                                                                                                                                                                                                                                                                                                                                                                                                                 | Profile: invoked when; reads; runs alongside                                                                                                                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| project-manager                | Retired; alias of `plan` -> `../phases/plan.md`                                                                                        | -, -, -, **P**, S, -, -, S                                                | Create requirements; `**User Request**: "<the user's words>"`<br>`Required Skills: <skill ids or none>`; `task-description.md`; Analyze the request and write the requirements.                                                                                                                                                                                                                                                                                            | FEATURE / DOCUMENTATION / DEVOPS phase 1, or unclear scope; request, `context.md`; —                                                                                                                                               |
+| software-architect             | Retired; alias of `architecture` -> `../phases/architecture.md`                                                                        | -, **P**, S, **P**, S, -, -, S                                            | Design implementation / inventory only; `**Requirements**: task-description.md (inventory-only: task.md + context.md)`<br>`**Mode**: plan or inventory-only`<br>`Required Skills: <skill ids or none>`; `implementation-plan.md` (inventory-only: `parity-inventory.md`); Design the technical implementation plan and write `Required Skills:` for downstream phases; inventory-only mode reads OLD code and writes only the parity inventory before design.              | After PM; REFACTORING / DEVOPS; architectural decision needed; inventory-only before design when required, plan after any required Gate 1.7; `task-description.md`, research; inventory-only: `task.md`, `context.md`, OLD code; — |
+| team-leader | Retired; alias of `batch` for legacy reads; final audit uses the completion phase. |
+| backend-developer              | Retired; alias of `implement` -> `../phases/implement.md`                                                            | Historical capability only                                                | Use phase kind `implement` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                               | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| frontend-developer             | Retired; alias of `implement` -> `../phases/implement.md`                                                            | Historical capability only                                                | Use phase kind `implement` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                               | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| devops-engineer                | Retired; alias of `implement` -> `../phases/implement.md`                                                            | Historical capability only                                                | Use phase kind `implement` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                               | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| senior-tester                  | Retired; alias of `tests` -> `../phases/tests.md`                                                                    | Historical capability only                                                | Use phase kind `tests` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                                   | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| code-style-reviewer            | Retired; alias of `review` -> `../phases/review.md`                                                                  | Historical capability only                                                | Use phase kind `review` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                                  | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| code-logic-reviewer            | Retired; alias of `review` -> `../phases/review.md`                                                                  | Historical capability only                                                | Use phase kind `review` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                                  | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| visual-reviewer                | Retired; alias of `visual-review` -> `../phases/visual-review.md`                                                    | Historical capability only                                                | Use phase kind `visual-review` for current work.                                                                                                                                                                                                                                                                                                                                                                                                                           | Legacy records only; rename a custom agent                                                                                                                                                                                         |
+| researcher-expert              | Retired; alias of `research` -> `../phases/research.md`                                                                                | -, -, -, -, **P**, S, -, **P**                                            | Research X; `**Research Question**: "<the question>"`<br>`Required Skills: <skill ids or none>`; `research-report.md`; Compare the options, recommend one.                                                                                                                                                                                                                                                                                                                 | Technical unknowns, BUGFIX with unknown cause, RESEARCH; question, `context.md`, external docs; —                                                                                                                                  |
+| modernization-detector         | Retired; alias of `research` -> `../phases/research.md`                                                                                | -, -, S, -, **P**, -, -, S                                                | Analyze future improvements; `**Changes**: batches.md`<br>`Required Skills: <skill ids or none>`; `future-enhancements.md`; Find follow-up improvements and tech debt.                                                                                                                                                                                                                                                                                                     | Final phase, after QA; `batches.md`, changed files; —                                                                                                                                                                              |
+| ui-ux-designer                 | Retired; alias of `design` -> `../phases/design.md`                                                                                    | -, **P**, -, S, -, S, -, -                                                | Create design and prototype; `**Goal**: <what to design>`<br>`**Parity**: parity-inventory.md when required`<br>`Required Skills: ui-ux-designer`; `design-spec.md` + `prototype/`; Load `ui-ux-designer` when the host lists it; run niche discovery, build the design system and prototype (README.md + screenshots/); disclose lane-introduced constraints; revise until Gate 1.7 is approved. The visual-review phase still gives the independent dark+light evidence. | CREATIVE; any flow with added/redesigned UI, after required inventory; brand input, references, `context.md`, parity inventory; — (prototype + Gate 1.7 before the next phase of the flow)                                         |
+| technical-content-writer       | Retired; alias of `docs` -> `../phases/docs.md`                                                                                        | -, S, -, -, -, **P**, -, S                                                | Create content; `**Design System**: the project's design system in docs/design-system/`<br>`**Goal**: <what to write>`<br>`Required Skills: technical-content-writer`; `content-specification.md`; Load `technical-content-writer` when the host lists it and write design-integrated content.                                                                                                                                                                             | CREATIVE after the design system exists; blogs, docs, scripts; the project's design system (docs/design-system/), brief, source; other content-writer instances                                                                    |
