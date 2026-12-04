@@ -20,3 +20,4 @@ The running Ptah Dev app has not loaded this worktree revision. Its single-insta
 - Final scoped lint and typecheck: 6/6 tasks succeeded for `cli-agent-runtime`, `rpc-handlers`, and `vscode-lm-tools` under the repository lock. The guidance experiment was removed afterward; the remaining source diff is in the first two projects.
 - `git diff --check`: passed after the guidance experiment was removed; rerun before commit.
 - No new Ptah Dev instance was launched. Vendor behavior on the revised build remains untested live.
+- `npm run electron:build:dev` through `verify --exec`: 1/1 task succeeded after the three cross-provider commits. The built revision is in this worktree only; the active Ptah Dev process has not been restarted onto it.
