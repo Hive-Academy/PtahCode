@@ -1,256 +1,164 @@
 /**
- * ModelSelectorComponent - Elegant AI Model Selection Dropdown
+ * ModelSelectorComponent - main chat's model pill.
  *
- * A standalone dropdown component for selecting Claude AI models.
- * Features rich model metadata display with title, description, and recommended badge.
+ * The tab container for `ComposerModelPickerComponent`: it resolves the
+ * effective model of the tab (canvas tile or active main-panel tab) from
+ * `ModelStateService` and `TabManagerService`, renders the shared picker and
+ * stores a pick as the tab's override. Pinned older versions fold into the
+ * picker's "Other versions" section.
  *
- * Pattern: Signal-based state from ModelStateService
- * UI: NativeDropdownComponent from @ptah-extension/ui with Floating UI positioning
- * Keyboard Navigation: Parent manages activeIndex signal for NativeOptionComponent
+ * Refresh: the picker's `opened` event triggers a fire-and-forget
+ * refreshModels().
  */
 
 import {
   Component,
   inject,
-  signal,
   computed,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { LucideAngularModule, ChevronDown, Check } from 'lucide-angular';
 import { ModelStateService } from '@ptah-extension/core';
-import {
-  NativeDropdownComponent,
-  NativeOptionComponent,
-  KeyboardNavigationService,
-} from '@ptah-extension/ui';
-import { ChatStore } from '../../../services/chat.store';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import { TabManagerService, resolveTabModel } from '@ptah-extension/chat-state';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
-import { SessionId } from '@ptah-extension/shared';
+import { ComposerModelPickerComponent } from '../composer-controls/composer-model-picker.component';
+
+/** Tier names a parent session can send instead of a model id. */
+const SESSION_MODEL_TIERS: readonly string[] = ['haiku', 'sonnet', 'opus'];
 
 @Component({
   selector: 'ptah-model-selector',
-  imports: [
-    LucideAngularModule,
-    NativeDropdownComponent,
-    NativeOptionComponent,
-  ],
-  providers: [KeyboardNavigationService],
+  imports: [ComposerModelPickerComponent],
   template: `
-    <ptah-native-dropdown
-      [isOpen]="isOpen()"
-      [placement]="'bottom-end'"
-      [closeOnBackdropClick]="true"
-      (closed)="closeDropdown()"
-      (backdropClicked)="closeDropdown()"
-    >
-      <button
-        trigger
-        class="btn btn-ghost btn-xs gap-1 font-normal h-6 min-h-0 px-1.5 max-w-[12rem]"
-        [class.ring-1]="isOpen()"
-        [class.ring-primary]="isOpen()"
-        type="button"
-        (click)="toggleDropdown()"
-        [disabled]="modelState.isPending()"
-      >
-        @if (modelState.isPending()) {
-          <span class="loading loading-spinner loading-xs"></span>
-        }
-        @if (effectiveModelProviderHint()) {
-          <!-- Provider override active: show provider model as primary -->
-          <span
-            class="text-[10px] font-mono text-accent truncate"
-            [title]="
-              effectiveModelDisplay() + ' → ' + effectiveModelProviderHint()
-            "
-            >{{ effectiveModelProviderHint() }}</span
-          >
-        } @else {
-          <!-- No provider override: show standard display name -->
-          <span
-            class="text-[10px] font-medium truncate"
-            [title]="effectiveModelDisplay()"
-            >{{ effectiveModelDisplay() }}</span
-          >
-        }
-        <lucide-angular
-          [img]="ChevronDownIcon"
-          class="w-2.5 h-2.5 flex-shrink-0 opacity-60"
-        />
-      </button>
-
-      <div content class="w-72 max-h-80 flex flex-col">
-        <!-- Header -->
-        <div class="px-2 py-1.5 border-b border-base-300">
-          <span
-            class="text-[11px] font-semibold text-base-content-muted uppercase tracking-wide"
-          >
-            Select Model
-          </span>
-        </div>
-
-        <!-- Model List -->
-        <div
-          class="flex flex-col overflow-y-auto overflow-x-hidden max-h-64 p-1"
-        >
-          @if (
-            modelState.isPending() && effectiveAvailableModels().length === 0
-          ) {
-            <div
-              class="flex items-center gap-2 px-4 py-3 text-xs text-base-content-muted"
-            >
-              <span class="loading loading-spinner loading-xs"></span>
-              Loading models...
-            </div>
-          } @else if (
-            modelState.isLoaded() && effectiveAvailableModels().length === 0
-          ) {
-            <div class="px-4 py-3 text-xs text-base-content-muted">
-              No models available. Check your provider connection.
-            </div>
-          }
-          @for (
-            model of effectiveAvailableModels();
-            track model.id;
-            let i = $index
-          ) {
-            <ptah-native-option
-              [optionId]="'model-' + i"
-              [value]="model"
-              [isActive]="i === activeIndex()"
-              (selected)="selectModel($event.id)"
-              (hovered)="onHover(i)"
-            >
-              <div class="flex items-start gap-3 py-0.5">
-                <!-- Checkmark for selected -->
-                <div class="w-4 h-4 mt-0.5 flex-shrink-0">
-                  @if (model.isSelected) {
-                    <lucide-angular [img]="CheckIcon" class="w-4 h-4" />
-                  }
-                </div>
-
-                <!-- Model Info -->
-                <div class="flex flex-col items-start flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="font-medium text-xs">{{ model.name }}</span>
-                    @if (model.isRecommended) {
-                      <span class="badge badge-xs badge-primary">
-                        Recommended
-                      </span>
-                    }
-                  </div>
-                  @if (model.providerModelId) {
-                    <span
-                      class="text-[11px] mt-0.5 font-mono text-accent truncate max-w-full"
-                    >
-                      {{ model.providerModelId }}
-                    </span>
-                  }
-                  <span class="text-[11px] mt-0.5 text-base-content-muted">
-                    {{ model.description }}
-                  </span>
-                </div>
-              </div>
-            </ptah-native-option>
-          }
-        </div>
-      </div>
-    </ptah-native-dropdown>
+    <ptah-composer-model-picker
+      [options]="modelState.availableModels()"
+      [selectedId]="selectedModelId()"
+      [loading]="modelState.isPending()"
+      [loaded]="modelState.isLoaded()"
+      (selected)="selectModel($event)"
+      (opened)="onDropdownOpened()"
+    />
+  `,
+  styles: `
+    :host {
+      display: block;
+      min-width: 3.5rem;
+      max-width: 12rem;
+    }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ModelSelectorComponent {
   readonly modelState = inject(ModelStateService);
-  private readonly chatStore = inject(ChatStore);
-  private readonly keyboardNav = inject(KeyboardNavigationService);
   private readonly tabManager = inject(TabManagerService);
   private readonly _sessionContext = inject(SESSION_CONTEXT, {
     optional: true,
   });
-  readonly ChevronDownIcon = ChevronDown;
-  readonly CheckIcon = Check;
-  private readonly _isOpen = signal(false);
-  readonly isOpen = this._isOpen.asReadonly();
-  readonly activeIndex = this.keyboardNav.activeIndex;
 
   /**
-   * Effective model for this context: per-tab override when in canvas tile,
-   * otherwise global ModelStateService selection.
+   * The tab this selector controls: the canvas tile's tab when present,
+   * otherwise the active main-panel tab.
+   */
+  private readonly contextTab = computed(() => {
+    const contextTabId = this._sessionContext?.();
+    return contextTabId
+      ? this.tabManager
+          .tabs()
+          .find((candidate) => candidate.id === contextTabId)
+      : this.tabManager.activeTab();
+  });
+
+  /**
+   * Effective model for this context. It follows the same rule as the send
+   * path (`resolveTabModel`): tab override, then the model of the session,
+   * then the global selection.
    */
   readonly effectiveModel = computed(() => {
-    const ctx = this._sessionContext;
-    if (ctx) {
-      const tabId = ctx();
-      if (tabId) {
-        const tab = this.tabManager.tabs().find((t) => t.id === tabId);
-        if (tab?.overrideModel) return tab.overrideModel;
-      }
+    const { model, origin } = resolveTabModel(
+      this.contextTab(),
+      this.modelState.currentModel(),
+    );
+    // An override the loaded list does not offer was picked under a provider
+    // the user switched away from. The send path drops it the same way
+    // (`MessageSenderService.resolveValidModel`), so showing it would name
+    // a model the next turn will not use. A model that belongs to the session
+    // is sent as it is, so it is shown as it is.
+    const models = this.modelState.availableModels();
+    if (
+      origin !== 'session' &&
+      model &&
+      models.length > 0 &&
+      !models.some((m) => m.id === model)
+    ) {
+      // Same fallback order as `resolveValidModel`.
+      const fallback =
+        models.find((m) => m.isSelected) ??
+        models.find((m) => m.id === 'default') ??
+        models[0];
+      return fallback.id;
     }
-    return this.modelState.currentModel();
+    return model;
+  });
+
+  /**
+   * The listed model that matches the effective model. A tier name such as
+   * `haiku` (sent by a parent session) matches the listed model of that tier.
+   */
+  private readonly effectiveListedModel = computed(() => {
+    const modelId = this.effectiveModel();
+    const models = this.modelState.availableModels();
+    const exact = models.find((m) => m.id === modelId);
+    if (exact || !modelId) {
+      return exact;
+    }
+    const tier = modelId.toLowerCase();
+    if (!SESSION_MODEL_TIERS.includes(tier)) {
+      return undefined;
+    }
+    return models.find(
+      (m) =>
+        m.id.toLowerCase().includes(tier) ||
+        m.name.toLowerCase().includes(tier),
+    );
   });
 
   /**
    * Display name for the effective model (resolves API name to human-readable).
    */
-  readonly effectiveModelDisplay = computed(() => {
-    const modelId = this.effectiveModel();
-    const models = this.modelState.availableModels();
-    const model = models.find((m) => m.id === modelId);
-    return model?.name ?? modelId;
-  });
+  readonly effectiveModelDisplay = computed(
+    () => this.effectiveListedModel()?.name ?? this.effectiveModel(),
+  );
 
   /**
-   * Provider hint for the effective model.
+   * The id the picker marks as selected: the listed model that matches the
+   * effective model, else the effective model as it is.
    */
-  readonly effectiveModelProviderHint = computed(() => {
-    const modelId = this.effectiveModel();
-    const models = this.modelState.availableModels();
-    const model = models.find((m) => m.id === modelId);
-    return model?.providerModelId ?? null;
-  });
+  readonly selectedModelId = computed(
+    () => this.effectiveListedModel()?.id ?? this.effectiveModel(),
+  );
 
   /**
-   * Available models with selection state reflecting the effective model.
-   */
-  readonly effectiveAvailableModels = computed(() => {
-    const effective = this.effectiveModel();
-    return this.modelState.availableModels().map((m) => ({
-      ...m,
-      isSelected: m.id === effective,
-    }));
-  });
-
-  toggleDropdown(): void {
-    this._isOpen.set(!this._isOpen());
-  }
-
-  closeDropdown(): void {
-    this._isOpen.set(false);
-  }
-
-  /**
-   * Select AI model. When in canvas tile context, stores override per-tab.
-   * Otherwise updates the global ModelStateService.
+   * Select AI model for the session of this tab only. The choice is stored on
+   * the tab. The send path applies it to the next turn of that session, so
+   * other tabs and the global selection stay as they are.
    */
   selectModel(model: string): void {
-    this.closeDropdown();
-
-    const ctx = this._sessionContext;
-    if (ctx) {
-      const tabId = ctx();
-      if (tabId) {
-        this.tabManager.setOverrideModel(tabId, model);
-        return;
-      }
+    const tabId = this.contextTab()?.id;
+    if (tabId) {
+      this.tabManager.setOverrideModel(tabId, model);
     }
-
-    const sessionId = this.chatStore.currentSessionId() as SessionId | null;
-    this.modelState.switchModel(model, sessionId).catch((error) => {
-      console.error('[ModelSelectorComponent] Failed to switch model:', error);
-    });
   }
 
-  onHover(index: number): void {
-    this.keyboardNav.setActiveIndex(index);
+  /**
+   * Fire-and-forget catalog refresh each time the picker's menu opens. The service
+   * merges concurrent calls and keeps the current list while the read runs;
+   * failures only log.
+   */
+  onDropdownOpened(): void {
+    this.modelState.refreshModels().catch((error) => {
+      console.error(
+        '[ModelSelectorComponent] Failed to refresh models:',
+        error,
+      );
+    });
   }
 }

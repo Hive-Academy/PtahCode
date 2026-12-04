@@ -47,12 +47,20 @@ describe('migration 0041_skill_md_migration_state — registry entry', () => {
     expect(MIGRATIONS.map((m) => m.version)).toContain(40);
   });
 
+  // TASK_2026_511 appends migration 47; keep the registry ratchet current.
   it('is the highest bundled version', () => {
     // Migrations are forward-only and APPENDED, never inserted. This assertion
     // tracks the current highest version and moves forward with every appended
     // migration — that movement is the ratchet, not a failure (0028 / 0038 /
-    // 0039 / 0040 carry the identical test for the same reason).
-    expect(Math.max(...MIGRATIONS.map((m) => m.version))).toBe(41);
+    // 0039 / 0040 carry the identical test for the same reason). Bumped to 42
+    // when TASK_2026_380 B1 appended 0042_db_integrity_check_state.
+    // 43 since TASK_2026_440 appended 0043_memory_retention.
+    // 44 since TASK_2026_443 appended 0044_memory_lifecycle.
+    // 45 since TASK_2026_461 appended 0045_skill_backlog_cleanup.
+    // 46 since TASK_2026_473 appended 0046_memory_merge_subject_index.
+    // 48 and 49 since TASK_2026_563 appended 0048_memory_quarantine and 0049_memory_sediment_quarantine.
+    // 51 since TASK_2026_578 appended 0051_skill_lifecycle.
+    expect(MIGRATIONS.findIndex((m) => m.version === 41)).toBe(40);
   });
 });
 

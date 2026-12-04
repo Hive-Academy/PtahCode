@@ -66,11 +66,11 @@ export function mcpEntryKey(configRelPath: string, serverKey: string): string {
  *   Ptah tools too. No manifest ever records it and no reconcile ever writes or
  *   reaps it — the facet planner only touches keys the desired state names or
  *   the manifest owns, and this key is in neither.
- * - **A spawn adapter may borrow it for one run and must RESTORE it, not
- *   delete it.** `AntigravityCliAdapter` overwrites the key with its own run's
- *   port before the spawn and puts back whatever it found after `done`. It used
- *   to delete unconditionally, which was right while it was the only writer and
- *   silently revokes the persistent registration now.
+ * - **A spawn adapter that borrows it for one run must RESTORE it, not delete
+ *   it.** The former writer, `AntigravityCliAdapter`'s per-spawn path (removed
+ *   in TASK_2026_2322), overwrote the key with its run's port and put back what
+ *   it found after `done`. Deleting unconditionally would silently revoke the
+ *   persistent registration, so any future borrower keeps the restore rule.
  * - Every OTHER key is either manifest-owned (a user install, reconciled) or
  *   the user's own (never touched).
  *
@@ -79,6 +79,34 @@ export function mcpEntryKey(configRelPath: string, serverKey: string): string {
  * ordinary collision rule: reported `foreign` and `blocked`, never overwritten.
  */
 export const PTAH_SPAWN_MCP_KEY = 'ptah';
+
+/**
+ * What reading one MCP config file established.
+ *
+ * - `ok` — the file was read and understood; `servers` is everything it
+ *   declares (possibly nothing).
+ * - `missing` — the file does not exist (ENOENT), or its scope cannot be
+ *   resolved (a workspace-scoped file with no workspace). It declares nothing,
+ *   and that is a fact, not a guess.
+ * - `error` — the file exists but could not be read or understood (EACCES, a
+ *   directory where the file should be, malformed content). `servers` is empty
+ *   because nothing is KNOWN, not because nothing is declared; a caller that
+ *   gates on this inventory must fail closed.
+ *
+ * `ok` means the file was read and parsed, not that every entry in it was
+ * understood. A facet whose dialect reader is lenient (Codex's TOML scanner)
+ * may leave out an entry it cannot interpret while still reporting `ok`; see
+ * that facet's `inspect`.
+ */
+export type McpSourceStatus = 'ok' | 'missing' | 'error';
+
+/** The result of {@link IHarnessMcpFacet.inspect}. */
+export interface McpFacetInspection {
+  status: McpSourceStatus;
+  /** Why the read failed. Present only when `status` is `error`. */
+  error?: string;
+  servers: Map<string, McpServerConfig>;
+}
 
 export interface IHarnessMcpFacet {
   /** The harness target this facet belongs to. */
@@ -109,6 +137,20 @@ export interface IHarnessMcpFacet {
    */
   readAll(workspaceRoot: string): Map<string, McpServerConfig>;
 
+  /**
+   * {@link readAll} with the reason attached: whether the file is present and
+   * readable, absent, or present and unreadable. Must never reject.
+   *
+   * Asynchronous, unlike `readAll`: it reads with `fs/promises` and may wait
+   * before a re-read, and its callers run on the extension host and Electron
+   * main thread, where a blocking wait would freeze the UI.
+   *
+   * `readAll` folds a missing file and an unreadable one into the same empty
+   * map, which is right for the reconciler (an unreadable file is left alone)
+   * and wrong for anything that treats "declares nothing" as a decision input.
+   */
+  inspect(workspaceRoot: string): Promise<McpFacetInspection>;
+
   /** Create or replace one server entry, leaving every other byte alone. */
   write(
     workspaceRoot: string,
@@ -118,4 +160,17 @@ export interface IHarnessMcpFacet {
 
   /** Remove one server entry. A no-op when it is already absent. */
   remove(workspaceRoot: string, serverKey: string): Promise<void>;
+
+  /**
+   * The config exactly as {@link readAll} will report it after {@link write}.
+   *
+   * A dialect can lose information on the way to disk: OpenCode and Codex
+   * spell every remote transport the same way and the reader infers `sse`
+   * from the URL, so an `sse` server on a `/mcp` endpoint reads back as
+   * `http`. The planner hashes THIS shape as the on-disk hash, so a lossy
+   * round trip compares equal on the next pass instead of being rewritten
+   * (and reported as a local edit) forever. Absent means the round trip is
+   * the identity.
+   */
+  canonicalize?(config: McpServerConfig): McpServerConfig;
 }

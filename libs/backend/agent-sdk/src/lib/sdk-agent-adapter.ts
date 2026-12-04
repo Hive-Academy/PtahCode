@@ -1,8 +1,20 @@
+import type {
+  ProviderAccountSelection,
+  PhaseDispatchV1,
+  PhaseSkillV1,
+  TurnStopCause,
+} from '@ptah-extension/shared';
+import { namedAccountRefusal } from './helpers/session-lifecycle/session-query-executor.service';
 import * as path from 'path';
 import * as os from 'os';
 import { existsSync } from 'fs';
+import { PhaseDispatchSchema } from '@ptah-extension/shared/schemas';
+import { z } from 'zod';
 import { injectable, inject } from 'tsyringe';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  authProviderIdOfSecretKey,
+} from '@ptah-extension/platform-core';
 import type {
   IPlatformInfo,
   IWorkspaceProvider,
@@ -16,6 +28,10 @@ import {
   ProviderCapabilities,
   AISessionConfig,
   AIMessageOptions,
+  type HeldPeerMessage,
+  type QueuedFollowUpSnapshot,
+  type QueuedFollowUpStateChange,
+  type SteerQueuedFollowUpResult,
   EffortLevel,
   SessionId,
   FlatStreamEventUnion,
@@ -23,6 +39,11 @@ import {
   type ProviderProfile,
   type MessageAnchorHint,
   type PermissionLevel,
+  type SessionBudgetState,
+  type SessionStatsEntry,
+  type LiveStatsCallback,
+  type AgentNoticeCallback,
+  type SessionStatsLivePayload,
   blankToUndefined,
 } from '@ptah-extension/shared';
 import type { SdkRuntimeStateService } from './helpers/sdk-runtime-state.service';
@@ -32,29 +53,49 @@ import { Logger, ConfigManager, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
-import { AuthRequiredError } from './errors';
+import { AuthRequiredError, SdkError } from './errors';
 import { getActiveProviderId } from './helpers';
-import { SessionMetadataStore } from './session-metadata-store';
+import type { SessionEndCause } from './helpers/session-end-callback-registry';
+import {
+  SessionMetadataStore,
+  isSessionPluginConfigAncestorRoots,
+  readSessionPluginConfigAncestorRoots,
+} from './session-metadata-store';
+import type { SessionHistoryReaderService } from './session-history-reader.service';
+import type {
+  OwnerLease,
+  RunPreparation,
+  SessionStatsOwnerService,
+  SessionStatsPrefix,
+} from './session-stats/session-stats-owner.service';
+import type { SessionBudgetService } from './helpers/session-budget/session-budget.service';
+import type { CompactionConfigProvider } from './helpers/compaction-config-provider';
+import { resolveAutoCompactControl } from './helpers/auto-compact-control';
+import { isCompactBoundary } from './types/sdk-types/claude-sdk.types';
 import {
   ModelInfo,
   type ForkSessionResult,
   type RewindFilesResult,
 } from './types/sdk-types/claude-sdk.types';
-import type { IAuthEnvProvider } from './auth-env.port';
+import type { AuthOperationContext, IAuthEnvProvider } from './auth-env.port';
+
 import {
   SessionLifecycleManager,
   StreamTransformer,
   SdkModuleLoader,
   SdkModelService,
+  type ApiModelsRead,
   SessionForkService,
   SdkAdapterCallbackRegistry,
   SessionIdResolvedCallbackRegistry,
+  AgentNoticeCallbackRegistry,
   type SessionIdResolvedCallback,
   type ResultStatsCallback,
   type CompactionStartCallback,
   type WorktreeCreatedCallback,
   type WorktreeRemovedCallback,
   type SlashCommandConfig,
+  type ExecuteQueryResult,
 } from './helpers';
 import {
   ClaudeCliDetector,
@@ -68,6 +109,14 @@ export type {
   WorktreeCreatedCallback,
   WorktreeRemovedCallback,
 } from './helpers';
+
+/** The stream callbacks of one run's compaction tap. */
+type StreamTap = Pick<
+  ExecuteQueryResult,
+  'onMessage' | 'onStreamEnd' | 'beforeLiveStatsDispose'
+>;
+
+const storedPhaseStateSchema = z.enum(['none', 'present']);
 
 const SDK_CAPABILITIES: ProviderCapabilities = {
   streaming: true,
@@ -114,10 +163,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * `initialized` is a LATCH, not a flight marker: it is only assigned after
    * `configureAuthentication` and `findExecutable()` have both returned, so
    * the whole expensive window used to be re-entrant. Four call sites can
-   * re-enter it — the config-change and auth-file watchers, `reset()`, and
-   * host activation — and the boot OAuth token refresh writes `~/.codex/auth.json`
-   * while the first pass is still running, so the adapter raced itself on
-   * every cold start with an expired token.
+   * re-enter it: the config-change and auth-file watchers, `reset()`, and
+   * host activation.
    *
    * Same shape as `AuthManager.configureAuthentication`: hold the promise,
    * hand it to the second caller, clear it in a `finally` so a FAILED init
@@ -146,6 +193,23 @@ export class SdkAgentAdapter implements IAgentAdapter {
    */
   private resetChain: Promise<void> | null = null;
 
+  /**
+   * Workspace-scoped auth changes in flight ({@link applyWorkspaceAuthChange}).
+   * While above zero the `configChanged` handler stands down: the change it
+   * would react to (a saved key fires the `ptah.auth.*` secret watcher) is
+   * already being applied to the one workspace it belongs to, and the
+   * handler's `disposeAllSessions()` would end every other workspace's chats.
+   */
+  private workspaceAuthChanges = 0;
+
+  /**
+   * The config-change re-initialization that is queued but not yet started.
+   * A burst of changes (a settings import writes many keys) joins it, so the
+   * burst runs one pass, plus one more for a change during a running pass —
+   * never one overlapping pass per change.
+   */
+  private configReinitQueued: Promise<void> | null = null;
+
   private cliInstallation: ClaudeInstallation | null = null;
 
   private lastConfiguredAuth: {
@@ -161,6 +225,34 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * session's first prompt and its system `init` message.
    */
   private readonly pendingUserActivity = new Map<string, PendingUserActivity>();
+  /** Phase inherited by later turns of a child session in this host process. */
+  private readonly phaseBySession = new Map<string, PhaseDispatchV1>();
+
+  /** An `observe` throw is WARNed once per adapter, never per result. */
+  private budgetObserveWarned = false;
+
+  /** An `observeLive` throw is WARNed once per adapter, never per estimate. */
+  private budgetObserveLiveWarned = false;
+
+  /** Disposer of the idle-eviction budget release; called in `dispose()`. */
+  private readonly stopEvictionRelease: () => void;
+
+  /**
+   * Each run's stream-tap callbacks, keyed by its SDK query, so the "already
+   * active" resume path passes the same tap as the stream that started the
+   * run (TASK_2026_614 G.8). Weak: an ended query drops its entry.
+   */
+  private readonly streamTaps = new WeakMap<
+    ExecuteQueryResult['sdkQuery'],
+    StreamTap
+  >();
+  private readonly pendingBudgetCompactions = new Map<
+    string,
+    {
+      postCompactionContextTokens: number | null;
+      effectiveAutoCompactWindowTokens: number | null;
+    }
+  >();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -202,21 +294,80 @@ export class SdkAgentAdapter implements IAgentAdapter {
      */
     @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY)
     private readonly sessionIdResolvedRegistry: SessionIdResolvedCallbackRegistry,
+    /**
+     * The single authority for session stats (TASK_2026_533). The adapter
+     * owns its lifecycle: a fixed history prefix before a run launches, the
+     * provisional → canonical id move, and release on deliberate end.
+     */
+    @inject(SDK_TOKENS.SDK_SESSION_STATS_OWNER)
+    private readonly statsOwner: SessionStatsOwnerService,
+    /** Reads a session's fixed history prefix and its last saved cost-state. */
+    @inject(SDK_TOKENS.SDK_SESSION_HISTORY_READER)
+    private readonly historyReader: Pick<
+      SessionHistoryReaderService,
+      'readSessionUsagePrefix' | 'readLastSavedCostState'
+    >,
+    /**
+     * The session budget stage machine (TASK_2026_597 N7): fed every result
+     * snapshot, told of every main-loop compaction, released on session end.
+     */
+    @inject(SDK_TOKENS.SDK_SESSION_BUDGET)
+    private readonly sessionBudget: Pick<
+      SessionBudgetService,
+      'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
+    >,
+    @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER, { isOptional: true })
+    private readonly compactionConfigProvider: {
+      getConfig(): Pick<
+        ReturnType<CompactionConfigProvider['getConfig']>,
+        'enabled' | 'contextTokenThreshold' | 'envWindow'
+      >;
+    } | null = null,
+    /** Carries subagent and overdue notices to the host UI (TASK_2026_2310). */
+    @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
+    private readonly agentNoticeRegistry: AgentNoticeCallbackRegistry | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
+    this.statsOwner.setLiveSessionIdsProvider(() =>
+      this.sessionLifecycle
+        .getLiveSessionIds()
+        .flatMap((id) => this.sessionKeys(id as SessionId)),
+    );
+    // An idle-evicted record never reaches `endSession`; its budget entry is
+    // released here so it does not outlive the record.
+    this.stopEvictionRelease = this.sessionLifecycle.onSessionEvicted((keys) =>
+      this.releaseBudget(keys),
+    );
     this.workspaceProvider.onDidChangeWorkspaceFolders(() => {
       this.handleWorkspaceChanged();
     });
-    this.events.onConfigChanged(async () => {
-      this.logger.info(
-        '[SdkAgentAdapter] Config change detected, re-initializing...',
-      );
-      this.flushAllPendingUserActivity();
-      await this.sessionLifecycle.disposeAllSessions();
-      this.cliDetector.clearCache();
-      this.modelService.clearCache();
-      this.cliInstallation = null;
-      await this.initialize();
+    this.events.onConfigChanged((event) => {
+      if (this.workspaceAuthChanges > 0) {
+        this.logger.info(
+          '[SdkAgentAdapter] Config change during a workspace-scoped auth save — applied to that workspace only',
+          { key: event?.key },
+        );
+        return;
+      }
+      // A provider key change re-initializes everything only when it belongs
+      // to the active provider. Otherwise only the live sessions of workspaces
+      // that use that provider end — another provider's key, or a save in a
+      // different VS Code window, must not end every live chat.
+      const changedProvider = event?.key
+        ? authProviderIdOfSecretKey(event.key)
+        : null;
+      if (changedProvider !== null && !this.usesProvider(changedProvider)) {
+        void this.queueAdapterPass(() =>
+          this.endSessionsUsingProvider(changedProvider),
+        ).catch((error: unknown) => {
+          this.logger.error(
+            '[SdkAgentAdapter] Ending sessions after a provider key change failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        });
+        return;
+      }
+      void this.requestConfigReinit();
     });
     this.events.onAuthFileChanged(async (event) => {
       // Only recover when the adapter is unusable. A healthy adapter reads
@@ -231,6 +382,114 @@ export class SdkAgentAdapter implements IAgentAdapter {
       );
       await this.initialize();
     });
+  }
+
+  /**
+   * True when `providerId` is the provider the active auth resolves to, or the
+   * one the auth env is configured for now (they differ until a pending
+   * reconfigure runs).
+   */
+  private usesProvider(providerId: string): boolean {
+    if (this.lastConfiguredAuth?.providerId === providerId) return true;
+    try {
+      return this.authManager.resolveActiveAuth().providerId === providerId;
+    } catch {
+      // degradation-audit: optional-capability - when the active auth cannot
+      // be read, re-initializing is the safe answer, as before this gate.
+      return true;
+    }
+  }
+
+  /**
+   * End the live sessions of every workspace whose own auth resolves to
+   * `providerId` (a workspace can use a provider other than the active one).
+   * A session is grouped by the workspace its provider was resolved for, so a
+   * child session running in a worktree goes with its parent workspace.
+   * Their running queries hold the old key; a new session reads the new one.
+   */
+  private async endSessionsUsingProvider(providerId: string): Promise<void> {
+    const roots = this.sessionLifecycle
+      .getLiveWorkspaceRoots()
+      .filter((root) => this.workspaceUsesProvider(root, providerId));
+    if (roots.length === 0) {
+      this.logger.info(
+        '[SdkAgentAdapter] Key change for a provider no session uses — sessions kept',
+        { providerId },
+      );
+      return;
+    }
+    this.logger.info(
+      '[SdkAgentAdapter] Key change for a workspace provider — ending only its sessions',
+      { providerId, workspaces: roots.length },
+    );
+    for (const root of roots) {
+      await this.endSessionsForWorkspace(root);
+    }
+  }
+
+  private workspaceUsesProvider(root: string, providerId: string): boolean {
+    try {
+      return (
+        this.authManager.resolveActiveAuthForPath(root).providerId ===
+        providerId
+      );
+    } catch {
+      // degradation-audit: optional-capability - an unreadable workspace auth
+      // is treated as affected: ending its sessions is the pre-gate behaviour.
+      return true;
+    }
+  }
+
+  /**
+   * Coalesced dispose + re-initialize after a config change, queued on the
+   * same chain as {@link reset} so the two never interleave. Changes that
+   * arrive while a pass is queued but not started join it (it starts after
+   * them); a change during a running pass queues exactly one more.
+   */
+  private requestConfigReinit(): Promise<void> {
+    if (this.configReinitQueued !== null) return this.configReinitQueued;
+    const pass = this.queueAdapterPass(async () => {
+      this.configReinitQueued = null;
+      this.logger.info(
+        '[SdkAgentAdapter] Config change detected, re-initializing...',
+      );
+      this.flushAllPendingUserActivity();
+      await this.sessionLifecycle.disposeAllSessions('config-reinit');
+      this.cliDetector.clearCache();
+      this.modelService.clearCache();
+      this.cliInstallation = null;
+      await this.initialize();
+    }).catch((error: unknown) => {
+      this.logger.error(
+        '[SdkAgentAdapter] Re-initialization after config change failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
+    this.configReinitQueued = pass;
+    return pass;
+  }
+
+  /**
+   * Run `work` after every pass queued before it (resets, config
+   * re-initializations, provider-scoped session ends). `work` never starts
+   * synchronously, so a caller can record the returned pass first.
+   */
+  private queueAdapterPass(work: () => Promise<void>): Promise<void> {
+    const previous = this.resetChain;
+    const pass: Promise<void> = (async () => {
+      // degradation-audit: reported - a failed pass must not wedge the chain
+      // shut for the ones behind it; its own caller already received that
+      // rejection.
+      await (previous ?? Promise.resolve()).catch(() => undefined);
+      await work();
+    })();
+    this.resetChain = pass;
+    const release = (): void => {
+      // Clear only when still the tail: a pass queued behind owns the slot.
+      if (this.resetChain === pass) this.resetChain = null;
+    };
+    pass.then(release, release);
+    return pass;
   }
 
   /**
@@ -263,6 +522,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
    */
   private handleWorkspaceChanged(): void {
     if (!this.initialized) {
+      this.retryInitializeForWorkspace();
       return;
     }
 
@@ -328,8 +588,70 @@ export class SdkAgentAdapter implements IAgentAdapter {
     });
   }
 
+  /**
+   * A set-up that failed for the previous workspace (for example an API-key
+   * route with no key stored) leaves the adapter not initialized. Without this
+   * retry a switch to a workspace whose route is usable kept every chat start
+   * failing with `AuthRequiredError` until a restart.
+   *
+   * The zero-folders rule above holds here too: with no folder open the
+   * resolver falls through to the global default, so nothing is attempted.
+   * The retry runs through `queueAdapterPass`, behind any reset or config
+   * re-initialization. A pass already in flight captured the PREVIOUS
+   * workspace's auth route, so the retry never joins it: it drains it first,
+   * then acts for the route that is current now. If that pass succeeded, the
+   * route change is reconciled through `reconfigureAuthIfChanged()` like any
+   * initialized switch; otherwise exactly one fresh pass runs. The folder
+   * count is checked again right before that, because the last folder can
+   * close while the retry waits in the queue. A failed retry leaves the
+   * adapter not initialized with the health error the failed pass recorded,
+   * which `notInitializedError()` surfaces.
+   */
+  private retryInitializeForWorkspace(): void {
+    if (this.workspaceProvider.getWorkspaceFolders().length === 0) {
+      return;
+    }
+    void this.queueAdapterPass(async () => {
+      // Each awaited pass is one that something else started; this drains
+      // them, it never starts one. It ends once no pass is in flight.
+      while (this.initInFlight !== null) {
+        // degradation-audit: reported - the drained pass belongs to its own
+        // caller, which receives its result or rejection; this retry only
+        // waits for it to settle.
+        await this.initInFlight.catch(() => false);
+      }
+      if (this.workspaceProvider.getWorkspaceFolders().length === 0) {
+        this.logger.debug(
+          '[SdkAgentAdapter] Last folder closed before the set-up retry ran — keeping the current auth configuration',
+        );
+        return;
+      }
+      if (this.initialized) {
+        await this.reconfigureAuthIfChanged();
+        return;
+      }
+      this.logger.info(
+        '[SdkAgentAdapter] Workspace changed while not initialized — retrying set-up for the new workspace',
+      );
+      const ok = await this.initialize();
+      if (!ok) {
+        this.logger.warn(
+          '[SdkAgentAdapter] Set-up retry after workspace change did not initialize the adapter',
+        );
+      }
+    }).catch((error: unknown) => {
+      this.logger.warn(
+        '[SdkAgentAdapter] Set-up retry after workspace change failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
+  }
+
   private async reconfigureAuthIfChanged(): Promise<void> {
-    const active = this.authManager.resolveActiveAuth();
+    // The probe-based read: a startup that found a configured `authMethod`
+    // never ran the credential default, so the synchronous reader can still
+    // hold `'apiKey'` for a workspace without one.
+    const active = await this.authManager.resolveActiveAuthWithDefault();
     if (
       this.lastConfiguredAuth &&
       this.lastConfiguredAuth.authMethod === active.authMethod &&
@@ -366,15 +688,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
   }
 
-  async initialize(): Promise<boolean> {
-    if (this.initInFlight) {
+  async initialize(context?: AuthOperationContext): Promise<boolean> {
+    if (this.initInFlight !== null) {
       this.logger.debug(
         '[SdkAgentAdapter] initialize already in progress, awaiting existing call',
       );
       return this.initInFlight;
     }
 
-    const pass = (this.initInFlight = this.doInitialize());
+    const pass = (this.initInFlight = this.doInitialize(context));
     try {
       return await pass;
     } finally {
@@ -395,32 +717,28 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * drains any in-flight pass before disposing, so it can never be answered by
    * the guard.
    */
-  private async doInitialize(): Promise<boolean> {
+  private async doInitialize(context?: AuthOperationContext): Promise<boolean> {
+    let authResult:
+      | Awaited<ReturnType<IAuthEnvProvider['configureAuthentication']>>
+      | undefined;
     try {
       this.logger.info('[SdkAgentAdapter] Initializing SDK adapter...');
 
+      // No argument: the auth manager resolves the active auth with its
+      // credential-aware default (a missing `authMethod` uses the connected
+      // Claude CLI login when no API key exists). `resolveActiveAuth()` then
+      // reports that same resolved method.
+      authResult =
+        context === undefined
+          ? await this.authManager.configureAuthentication()
+          : await this.authManager.configureAuthentication(undefined, context);
       const active = this.authManager.resolveActiveAuth();
       this.lastConfiguredAuth = {
         authMethod: active.authMethod,
         providerId: active.providerId,
       };
-      const authResult = await this.authManager.configureAuthentication(
-        active.authMethod,
-      );
 
-      if (!authResult.configured) {
-        this.runtimeState.setHealth({
-          status: 'error' as ProviderStatus,
-          lastCheck: Date.now(),
-          errorMessage: authResult.errorMessage,
-        });
-        this.events.emitInitialized({
-          success: false,
-          timestamp: Date.now(),
-        });
-        return false;
-      }
-
+      // Explicit-auth one-shots share CLI discovery even if main-chat auth fails.
       this.logger.info(
         '[SdkAgentAdapter] Detecting Claude CLI installation...',
       );
@@ -432,7 +750,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.cliInstallation = await this.cliDetector.findExecutable();
 
       if (this.cliInstallation) {
-        this.runtimeState.setCliJsPath(this.cliInstallation.cliJsPath ?? null);
+        this.runtimeState.setCliJsPath(
+          this.cliInstallation.cliJsPath ?? null,
+          this.cliInstallation.version,
+        );
         this.logger.info('[SdkAgentAdapter] Claude CLI found', {
           path: this.cliInstallation.path,
           source: this.cliInstallation.source,
@@ -457,6 +778,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
             new Error(`cli.js missing at ${bundledCliPath}`),
           );
         }
+      }
+
+      if (!authResult.configured) {
+        this.runtimeState.setHealth({
+          status: 'error' as ProviderStatus,
+          lastCheck: Date.now(),
+          errorMessage: authResult.errorMessage,
+        });
+        this.events.emitInitialized({
+          success: false,
+          timestamp: Date.now(),
+        });
+        return false;
       }
 
       this.initialized = true;
@@ -516,19 +850,27 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.runtimeState.setHealth({
         status: 'error' as ProviderStatus,
         lastCheck: Date.now(),
-        errorMessage: errorObj.message,
+        errorMessage:
+          authResult?.configured === false
+            ? authResult.errorMessage
+            : errorObj.message,
       });
       this.events.emitInitialized({ success: false, timestamp: Date.now() });
       return false;
     }
   }
 
-  dispose(): void {
+  dispose(cause: SessionEndCause = 'host-shutdown'): Promise<void> {
     this.logger.info('[SdkAgentAdapter] Disposing adapter...');
     this.events.emitDisposed({ timestamp: Date.now() });
     this.flushAllPendingUserActivity();
-    this.sessionLifecycle
-      .disposeAllSessions()
+    this.phaseBySession.clear();
+    const endedIds = this.sessionLifecycle
+      .getLiveSessionIds()
+      .flatMap((id) => this.sessionKeys(id as SessionId));
+    for (const id of endedIds) this.statsOwner.requestFinalization(id);
+    const sessionDisposal = this.sessionLifecycle
+      .disposeAllSessions(cause)
       .catch((err) => {
         this.logger.warn(
           '[SdkAgentAdapter] Error during session disposal',
@@ -540,9 +882,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
       });
     this.authManager.clearAuthentication();
     this.modelService.clearCache();
+    // Backend disposal ends every session; nothing may outlive it.
+    this.statsOwner.clearAll();
+    this.stopEvictionRelease();
+    this.pendingBudgetCompactions.clear();
+    this.sessionBudget.clearAll();
     this.initialized = false;
     this.runtimeState.reset();
     this.logger.info('[SdkAgentAdapter] Disposed successfully');
+    return sessionDisposal;
   }
 
   clearModelCache(): void {
@@ -574,12 +922,34 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return this.modelService.getNativeClaudeModels();
   }
 
+  /**
+   * {@link getSupportedModels} from a live fetch only, never a catalog
+   * restored from the cross-boot store. For the provider model-list chain,
+   * which saves what it is given as live.
+   */
+  async getLiveSupportedModels(): Promise<ModelInfo[]> {
+    return this.modelService.getLiveSupportedModels();
+  }
+
+  /** {@link getNativeClaudeModels} from a live fetch only (see above). */
+  async getLiveNativeClaudeModels(): Promise<ModelInfo[]> {
+    return this.modelService.getLiveNativeClaudeModels();
+  }
+
   async getDefaultModel(): Promise<string> {
     return this.modelService.getDefaultModel();
   }
 
   async getApiModels(): Promise<ModelInfo[]> {
     return this.modelService.getApiModelsNormalized();
+  }
+
+  /**
+   * /v1/models for the active API key, with the failure reason kept, for the
+   * provider model-list chain (see `SdkModelService.getLiveApiModels`).
+   */
+  async getLiveApiModels(): Promise<ApiModelsRead<ModelInfo>> {
+    return this.modelService.getLiveApiModels();
   }
 
   /**
@@ -601,24 +971,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * concurrent.
    */
   async reset(): Promise<void> {
-    const previous = this.resetChain;
-    const pass = (this.resetChain = (async () => {
-      // A failed reset must not wedge the chain shut for the ones behind it.
-      if (previous) {
-        await previous.catch(() => undefined);
-      }
-      await this.doReset();
-    })());
-    try {
-      await pass;
-    } finally {
-      // Clear only when we are still the tail — a reset queued behind us owns
-      // the slot now, and nulling it would let a third caller start a reset
-      // concurrent with the one still running.
-      if (this.resetChain === pass) {
-        this.resetChain = null;
-      }
-    }
+    await this.queueAdapterPass(() => this.doReset());
   }
 
   private async doReset(): Promise<void> {
@@ -627,15 +980,86 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // ANSWERED by the in-flight guard. Let a running pass settle first (its
     // result is discarded), then dispose and initialize from a clean slate.
     const running = this.initInFlight;
-    if (running) {
+    if (running !== null) {
+      // degradation-audit: optional-capability - the reset only waits out the
+      // in-flight init and discards its result either way; a failed pass is
+      // owned by its own caller and dispose + initialize follow regardless.
       await running.catch(() => false);
     }
-    this.dispose();
+    this.dispose('config-reinit');
     await this.initialize();
+  }
+
+  /**
+   * Apply an auth change saved for ONE workspace (`auth:saveSettings` with
+   * `applyTo: 'workspace'`). Unlike {@link reset}, which disposes the whole
+   * adapter and so ends every session in the process, this ends only the
+   * sessions of `workspacePath` and re-configures auth for the active
+   * workspace — the same per-workspace path a workspace switch takes.
+   *
+   * `write` performs the settings and secret writes. It runs inside the
+   * window in which the `configChanged` handler stands down, so a secret
+   * change it fires cannot tear down every other workspace's sessions.
+   */
+  async applyWorkspaceAuthChange(
+    workspacePath: string,
+    write: () => Promise<void>,
+  ): Promise<void> {
+    this.workspaceAuthChanges += 1;
+    try {
+      await write();
+      await this.endSessionsForWorkspace(workspacePath);
+      // Like `doReset`, never let an in-flight pass (started before the write)
+      // answer this one.
+      const running = this.initInFlight;
+      if (running !== null) {
+        // degradation-audit: optional-capability - the result of a pass that
+        // predates the write is discarded; a fresh pass follows regardless.
+        await running.catch(() => false);
+      }
+      this.cliDetector.clearCache();
+      this.modelService.invalidateForAuthChange();
+      await this.initialize();
+    } finally {
+      this.workspaceAuthChanges -= 1;
+    }
+  }
+
+  /**
+   * End every live session of one workspace with the same accounting the
+   * single-session `endSession` does (pending activity, stats owners, budget),
+   * captured before the teardown awaits while the records still exist.
+   */
+  private async endSessionsForWorkspace(workspacePath: string): Promise<void> {
+    const ids = this.sessionLifecycle.getSessionIdsForWorkspace(workspacePath);
+    const leases: OwnerLease[] = [];
+    const budgetKeys: string[] = [];
+    for (const id of ids) {
+      this.flushPendingUserActivityFor(id as SessionId);
+      leases.push(...this.captureStatsLeases(id as SessionId));
+      budgetKeys.push(...this.sessionKeys(id as SessionId));
+    }
+    await this.sessionLifecycle.disposeSessionsForWorkspace(
+      workspacePath,
+      'config-reinit',
+    );
+    const liveIds = new Set(
+      this.sessionLifecycle
+        .getLiveSessionIds()
+        .flatMap((id) => this.sessionKeys(id as SessionId)),
+    );
+    for (const id of budgetKeys) {
+      if (!liveIds.has(id)) this.statsOwner.requestFinalization(id);
+    }
+    this.releaseStatsOwners(leases);
+    this.releaseBudget(budgetKeys);
   }
 
   async startChatSession(
     config: AISessionConfig & {
+      phase?: PhaseDispatchV1;
+      skills?: readonly PhaseSkillV1[];
+      accountSelection?: ProviderAccountSelection;
       tabId: string;
       name?: string;
       prompt?: string;
@@ -647,10 +1071,22 @@ export class SdkAgentAdapter implements IAgentAdapter {
       includePartialMessages?: boolean;
       mcpServersOverride?: Record<string, McpHttpServerOverride>;
       providerProfile?: ProviderProfile;
+      /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
+      admissionDeadline?: number;
     },
-  ): Promise<AsyncIterable<FlatStreamEventUnion>> {
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  > {
     if (!this.initialized) {
       throw this.notInitializedError();
+    }
+    if (
+      config.pluginConfigAncestorRoots !== undefined &&
+      !isSessionPluginConfigAncestorRoots(config.pluginConfigAncestorRoots)
+    ) {
+      throw new SdkError(
+        'Cannot start session with malformed plugin configuration lineage',
+      );
     }
 
     const {
@@ -666,111 +1102,503 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const currentCliJsPath = this.runtimeState.getCliJsPath();
     const effectiveCliJsPath = providerProfile?.cliJsPath ?? currentCliJsPath;
     const effectiveAuthEnv = providerProfile?.authEnv;
-    const sessionConfigWithProfileModel: typeof config = providerProfile
-      ? { ...config, model: providerProfile.model }
-      : config;
+    // Metadata/registry naming and the SDK title are deliberately separate:
+    // providing Options.title disables the SDK's automatic title generation.
+    const callerSuppliedSessionName = config.sessionName?.trim()
+      ? config.sessionName
+      : config.name?.trim()
+        ? config.name
+        : undefined;
+    const callerSuppliedSessionTitle = config.sessionTitle?.trim()
+      ? config.sessionTitle
+      : config.name?.trim()
+        ? config.name
+        : undefined;
+    const resolvedSessionName =
+      callerSuppliedSessionName ?? `Session ${new Date().toLocaleDateString()}`;
+    const { sessionTitle: _ignoredSessionTitle, ...configWithoutSessionTitle } =
+      config;
+    const sessionConfigWithProfileModel: typeof config = {
+      ...configWithoutSessionTitle,
+      ...(providerProfile ? { model: providerProfile.model } : {}),
+      ...(providerProfile?.reasoningEffort
+        ? { effort: providerProfile.reasoningEffort }
+        : {}),
+      sessionName: resolvedSessionName,
+      ...(callerSuppliedSessionTitle
+        ? { sessionTitle: callerSuppliedSessionTitle }
+        : {}),
+    };
 
     this.logger.info(
       `[SdkAgentAdapter] Starting NEW chat session for tab: ${tabId}`,
       { mcpServerRunning, providerId: providerProfile?.providerId },
     );
 
-    const { sdkQuery, initialModel, activityWatchdog } =
-      await this.sessionLifecycle.executeQuery({
-        sessionId: trackingId,
-        sessionConfig: sessionConfigWithProfileModel,
-        initialPrompt: config.prompt
-          ? {
-              content: config.prompt,
-              files: config.files,
-              images: config.images as
-                | { data: string; mediaType: string }[]
-                | undefined,
-            }
-          : undefined,
-        onCompactionStart: this.callbacks.getCompactionStart(),
-        onWorktreeCreated: this.callbacks.getWorktreeCreated(),
-        onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
-        mcpServerRunning,
-        enhancedPromptsContent,
-        permissionLevel,
-        pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
-        includePartialMessages,
-        mcpServersOverride,
-        authEnvOverride: effectiveAuthEnv,
-      });
+    const {
+      sdkQuery,
+      initialModel,
+      activityWatchdog,
+      onMessage,
+      onStreamEnd,
+      beforeLiveStatsDispose,
+      sessionToken,
+      usageCostSource,
+      accountingAuthEnv,
+      capacityRoute,
+      toolProfileApplied,
+    } = await this.sessionLifecycle.executeQuery({
+      phase: config.phase,
+      skills: config.skills,
+      sessionId: trackingId,
+      sessionConfig: sessionConfigWithProfileModel,
+      initialPrompt: config.prompt
+        ? {
+            content: config.prompt,
+            files: config.files,
+            images: config.images as
+              { data: string; mediaType: string }[] | undefined,
+          }
+        : undefined,
+      onCompactionStart: this.callbacks.getCompactionStart(),
+      onWorktreeCreated: this.callbacks.getWorktreeCreated(),
+      onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
+      mcpServerRunning,
+      enhancedPromptsContent,
+      permissionLevel,
+      pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
+      includePartialMessages,
+      mcpServersOverride,
+      authEnvOverride: effectiveAuthEnv,
+      admissionDeadline: config.admissionDeadline,
+    });
+    if (config.phase) this.phaseBySession.set(tabId, config.phase);
+    // A brand-new session has a known-empty history and nothing saved to
+    // restore. It is keyed by the tab id until the SDK reports the canonical
+    // id (see createSessionIdCallback).
+    const statsLease = this.statsOwner.startNew(trackingId as string);
+    this.statsOwner.beginRun(
+      trackingId as string,
+      statsLease.generation,
+      sessionToken,
+      null,
+      { phaseKind: config.phase?.kind, executorType: 'session' },
+    );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
+    // The workspace a session is LISTED under can differ from the directory
+    // it RUNS in: an agent child session runs in a worktree of its parent's
+    // workspace (TASK_2026_584). Callers that omit `workspaceId` get today's
+    // record, where both are the project path.
     const sessionIdCallback = this.createSessionIdCallback(
+      blankToUndefined(config.workspaceId) ?? resolvedProjectPath,
       resolvedProjectPath,
-      config?.name || `Session ${new Date().toLocaleDateString()}`,
+      resolvedSessionName,
+      sessionToken,
+      statsLease.generation,
       config?.tabId,
+      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
+      config.pluginConfigAncestorRoots,
+      config.phase,
     );
 
     if (config.prompt) {
       this.recordPendingUserActivity(trackingId, resolvedProjectPath);
     }
 
-    return this.streamTransformer.transform({
-      sdkQuery,
-      sessionId: trackingId,
-      initialModel,
-      onSessionIdResolved: sessionIdCallback,
-      onResultStats: this.wrapResultStatsForActivity(
-        trackingId,
-        this.callbacks.getResultStats(),
-      ),
-      onTurnEnd: this.releaseTurnOnResult(trackingId),
-      tabId: config?.tabId,
-      activityWatchdog,
+    return Object.assign(
+      this.streamTransformer.transform({
+        sdkQuery,
+        sessionId: trackingId,
+        initialModel,
+        runToken: sessionToken,
+        usageCostSource,
+        accountingAuthEnv,
+        capacityRoute,
+        statsGeneration: statsLease.generation,
+        onSessionIdResolved: sessionIdCallback,
+        onResultStats: this.wrapResultStatsForActivity(
+          trackingId,
+          this.callbacks.getResultStats(),
+        ),
+        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
+        onTurnEnd: this.releaseTurnOnResult(trackingId),
+        turnIdentity: {
+          takeAtResult: (result) =>
+            this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
+          wasLastResultInterruptedLate: () =>
+            this.sessionLifecycle.wasLastResultInterruptedLate(trackingId),
+          takeInterruptRetirement: () =>
+            this.sessionLifecycle.takeInterruptRetirement(trackingId),
+          takeDisplacedRetirement: () =>
+            this.sessionLifecycle.takeDisplacedRetirement(trackingId),
+          subscribeRetirement: (wake) =>
+            this.sessionLifecycle.subscribeRetirement(trackingId, wake),
+        },
+        onCompactBoundary: this.recordBudgetCompaction,
+        tabId: config?.tabId,
+        activityWatchdog,
+        ...this.rememberStreamTap(
+          sdkQuery,
+          trackingId,
+          {
+            onMessage,
+            onStreamEnd,
+            beforeLiveStatsDispose,
+          },
+          capacityRoute?.kind === 'native',
+        ),
+      }),
+      toolProfileApplied ? { toolProfileApplied: true as const } : {},
+    );
+  }
+
+  endSession(sessionId: SessionId, cause: SessionEndCause = 'unknown'): void {
+    this.flushPendingUserActivityFor(sessionId);
+    const statsLeases = this.captureStatsLeases(sessionId);
+    const budgetKeys = this.sessionKeys(sessionId);
+    for (const key of budgetKeys) this.clearPendingBudgetCompaction(key);
+    this.sessionLifecycle
+      .endSession(sessionId, cause)
+      .then(() => {
+        for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
+        this.releaseStatsOwners(statsLeases);
+        this.releaseBudget(budgetKeys);
+      })
+      .catch((err) => {
+        this.logger.warn(
+          '[SdkAgentAdapter] Error ending session',
+          err instanceof Error ? err : new Error(String(err)),
+        );
+      });
+  }
+
+  /**
+   * The stats owner(s) this teardown is ending, captured BEFORE it awaits:
+   * the owner under any key it may be held under now (the id the caller used,
+   * the record's tab id and canonical id), as an owner lease.
+   */
+  private captureStatsLeases(sessionId: SessionId): OwnerLease[] {
+    const leases = new Map<number, OwnerLease>();
+    for (const key of this.sessionKeys(sessionId)) {
+      const lease = this.statsOwner.leaseOf(key);
+      if (lease) leases.set(lease.generation, lease);
+    }
+    return [...leases.values()];
+  }
+
+  /**
+   * Every key a session may be held under now: the id the caller used, the
+   * record's tab id and its canonical id. Captured BEFORE a teardown awaits,
+   * while the record still exists.
+   */
+  private sessionKeys(sessionId: SessionId): string[] {
+    const rec = this.sessionLifecycle.find(sessionId as string);
+    return [sessionId as string, rec?.tabId, rec?.realSessionId].filter(
+      (key): key is string => typeof key === 'string' && key.length > 0,
+    );
+  }
+
+  /**
+   * Drop the budget state of an ended session. The budget keys by the real
+   * SDK id (F1), which a caller holding only the tab id reaches through the
+   * record captured before teardown.
+   */
+  private releaseBudget(keys: readonly string[]): void {
+    for (const key of keys) {
+      this.clearPendingBudgetCompaction(key);
+      this.sessionBudget.release(key);
+      this.phaseBySession.delete(key);
+    }
+  }
+
+  /**
+   * Release the owners a teardown captured — those exact owners, wherever
+   * they are keyed now: an init that rebound the provisional tab key to the
+   * canonical id while the teardown awaited does not let the owner escape.
+   * A replacement owner, or a newer run prepared on the same owner meanwhile,
+   * survives. A later resume rebuilds from the transcript.
+   */
+  private releaseStatsOwners(leases: readonly OwnerLease[]): void {
+    for (const lease of leases) {
+      this.statsOwner.release(lease);
+    }
+  }
+
+  /**
+   * Prepare session accounting for a run on an existing transcript, BEFORE
+   * the query starts: the owner's fixed prefix (read at most once) and the
+   * raw `cost-state` on disk now, which is what the new process can restore.
+   */
+  private async prepareStatsForRun(
+    sessionId: SessionId,
+    workspacePath: string | undefined,
+  ): Promise<RunPreparation> {
+    // The caller's folder, else the session's own project. Never the active
+    // folder: it may be another project's, whose transcript this is not
+    // (PTAH-37).
+    const root = async (): Promise<string | null> => {
+      const found =
+        workspacePath ||
+        (await this.metadataStore.get(sessionId))?.workspaceId?.trim();
+      if (!found) {
+        this.logger.warn(
+          '[SdkAgentAdapter] No workspace to read session history from — session stats will report partial coverage',
+          { sessionId },
+        );
+      }
+      return found || null;
+    };
+    return this.statsOwner.prepareRun(sessionId as string, {
+      loadPrefix: async (): Promise<SessionStatsPrefix | null> => {
+        const dir = await root();
+        return dir
+          ? this.historyReader.readSessionUsagePrefix(sessionId as string, dir)
+          : null;
+      },
+      loadSavedCostState: async () => {
+        const dir = await root();
+        return dir
+          ? this.historyReader.readLastSavedCostState(sessionId as string, dir)
+          : null;
+      },
     });
   }
 
-  endSession(sessionId: SessionId): void {
-    this.flushPendingUserActivityFor(sessionId);
-    this.sessionLifecycle.endSession(sessionId).catch((err) => {
-      this.logger.warn(
-        '[SdkAgentAdapter] Error ending session',
-        err instanceof Error ? err : new Error(String(err)),
+  /** Remember `tap` for `sdkQuery` (see {@link streamTaps}) and return it. */
+  private rememberStreamTap(
+    sdkQuery: ExecuteQueryResult['sdkQuery'],
+    ownerId: SessionId,
+    tap: StreamTap,
+    nativeAnthropic: boolean,
+  ): StreamTap {
+    const observed: StreamTap = {
+      ...tap,
+      onMessage: (message) => {
+        if (isCompactBoundary(message)) {
+          const post = message.compact_metadata.post_tokens;
+          const config = this.compactionConfigProvider?.getConfig();
+          const configuredWindow = config
+            ? resolveAutoCompactControl({
+                enabled: config.enabled,
+                windowTokens: config.contextTokenThreshold,
+                envWindow: config.envWindow,
+                modelClass: nativeAnthropic ? 'claude' : 'proxied',
+              }).effectiveWindow
+            : null;
+          const override = this.sessionLifecycle.find(
+            ownerId as string,
+          )?.autoCompactOverride;
+          const sample = {
+            postCompactionContextTokens:
+              typeof post === 'number' && Number.isFinite(post) && post >= 0
+                ? post
+                : null,
+            effectiveAutoCompactWindowTokens:
+              override ??
+              configuredWindow ??
+              this.sessionLifecycle.getLastContextUsage(message.session_id)
+                ?.autoCompactThreshold ??
+              this.sessionLifecycle.getLastContextUsage(ownerId as string)
+                ?.autoCompactThreshold ??
+              null,
+          };
+          this.pendingBudgetCompactions.set(ownerId as string, sample);
+          this.pendingBudgetCompactions.set(message.session_id, sample);
+        }
+        return tap.onMessage?.(message);
+      },
+    };
+    this.streamTaps.set(sdkQuery, observed);
+    return observed;
+  }
+
+  /**
+   * Account precedence for a live continuation. Omitted (or the bound profile
+   * itself) continues on the owner's lease; the owner re-checks its route and
+   * identity before every turn it admits. Anything else would need a second
+   * route on a running child, so it refuses `conflict` and keeps the session.
+   */
+  private async assertLiveAccountSelection(
+    sessionId: SessionId,
+    live:
+      | { readonly provider: string; readonly routeFingerprint: string }
+      | undefined,
+    selection: ProviderAccountSelection | undefined,
+  ): Promise<void> {
+    if (!live) {
+      if (selection?.kind === 'named') throw namedAccountRefusal('conflict');
+      return;
+    }
+    if (selection === undefined || selection.kind === 'omitted') return;
+    if (selection.kind === 'ambient') throw namedAccountRefusal('conflict');
+    const stored = (await this.metadataStore.get(sessionId))?.accountBinding;
+    if (
+      !stored ||
+      stored.provider !== live.provider ||
+      stored.routeFingerprint !== live.routeFingerprint
+    ) {
+      throw namedAccountRefusal('invalid-bound');
+    }
+    if (stored.profileId !== selection.profileId)
+      throw namedAccountRefusal('conflict');
+  }
+
+  private async resolveStoredPluginConfigAncestorRoots(
+    sessionId: SessionId,
+    callerRoots: readonly string[] | undefined,
+  ): Promise<readonly string[] | undefined> {
+    const stored = readSessionPluginConfigAncestorRoots(
+      await this.metadataStore.get(sessionId),
+    );
+    if (stored.status === 'malformed') {
+      throw new SdkError(
+        'Cannot resume session with malformed stored plugin configuration lineage',
       );
-    });
+    }
+    if (stored.status === 'valid') return stored.roots;
+    if (
+      callerRoots !== undefined &&
+      !isSessionPluginConfigAncestorRoots(callerRoots)
+    ) {
+      throw new SdkError(
+        'Cannot resume session with malformed plugin configuration lineage',
+      );
+    }
+    return callerRoots;
   }
 
   async resumeSession(
     sessionId: SessionId,
     config?: AISessionConfig & {
+      phase?: PhaseDispatchV1;
+      skills?: readonly PhaseSkillV1[];
+      accountSelection?: ProviderAccountSelection;
       mcpServerRunning?: boolean;
       enhancedPromptsContent?: string;
       tabId?: string;
       permissionLevel?: PermissionLevel;
       includePartialMessages?: boolean;
       providerProfile?: ProviderProfile;
+      /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
+      admissionDeadline?: number;
+      knownSessionChild?: boolean;
     },
-  ): Promise<AsyncIterable<FlatStreamEventUnion>> {
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  > {
     if (!this.initialized) {
       throw this.notInitializedError();
     }
 
     const existingSession = this.sessionLifecycle.find(sessionId as string);
     if (existingSession && existingSession.query) {
+      // The live owner keeps its lease; this call never admits a second one.
+      await this.assertLiveAccountSelection(
+        sessionId,
+        existingSession.accountBinding,
+        config?.accountSelection,
+      );
       this.logger.info(
         `[SdkAgentAdapter] Session ${sessionId} already active, returning existing stream`,
       );
+      // Same query, same run: the record's token and frozen accounting. The
+      // owner already holds this run, so nothing is reseeded; with no owner
+      // (released), the stream publishes nothing rather than recreating one.
       return this.streamTransformer.transform({
         sdkQuery: existingSession.query,
         sessionId,
         initialModel: existingSession.currentModel,
+        runToken: existingSession.token,
+        usageCostSource: existingSession.usageCostSource,
+        accountingAuthEnv: existingSession.accountingAuthEnv,
+        capacityRoute: existingSession.capacityRoute,
+        statsGeneration:
+          this.statsOwner.leaseOf(sessionId as string)?.generation ?? null,
         onSessionIdResolved: this.callbacks.getSessionIdResolved(),
         onResultStats: this.wrapResultStatsForActivity(
           sessionId,
           this.callbacks.getResultStats(),
         ),
+        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
         onTurnEnd: this.releaseTurnOnResult(sessionId),
+        turnIdentity: {
+          takeAtResult: (result) =>
+            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+          wasLastResultInterruptedLate: () =>
+            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+          takeInterruptRetirement: () =>
+            this.sessionLifecycle.takeInterruptRetirement(sessionId),
+          takeDisplacedRetirement: () =>
+            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+          subscribeRetirement: (wake) =>
+            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+        },
+        onCompactBoundary: this.recordBudgetCompaction,
         tabId: config?.tabId,
+        // The run's compaction tap, as the stream that started it passes it.
+        ...this.streamTaps.get(existingSession.query),
       });
     }
 
     const mcpServerRunning = config?.mcpServerRunning ?? true;
+    const storedMetadata = await this.metadataStore.get(sessionId);
+    const storedPhase = storedMetadata?.phase;
+    const restoredPhase =
+      storedPhase === undefined
+        ? undefined
+        : PhaseDispatchSchema.safeParse(storedPhase);
+    if (restoredPhase && !restoredPhase.success) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase is malformed; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot resume a session with malformed phase metadata',
+      );
+    }
+    const storedPhaseState = storedMetadata?.phaseState;
+    if (
+      storedPhaseState !== undefined &&
+      !storedPhaseStateSchema.safeParse(storedPhaseState).success
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase state is malformed; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError('Cannot resume a session with malformed phase state');
+    }
+    if (config?.knownSessionChild && !storedMetadata && !config.phase) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Child metadata is absent; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError('Cannot resume a child without phase metadata');
+    }
+    if (
+      (config?.knownSessionChild || storedMetadata?.isChildSession === true) &&
+      storedPhaseState === undefined &&
+      !config?.phase &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Legacy child phase cannot be proven; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError('Cannot resume a legacy child without phase evidence');
+    }
+    if (storedPhaseState === 'present' && !storedPhase && !config?.phase) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Child phase metadata is missing; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError('Cannot resume a child with missing phase metadata');
+    }
+    const phase =
+      config?.phase ??
+      (restoredPhase?.success ? restoredPhase.data : undefined) ??
+      this.phaseBySession.get(sessionId as string) ??
+      (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
     const permissionLevel = config?.permissionLevel;
     const includePartialMessages = config?.includePartialMessages;
@@ -778,39 +1606,139 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const effectiveCliJsPath =
       providerProfile?.cliJsPath ?? this.runtimeState.getCliJsPath();
     const effectiveAuthEnv = providerProfile?.authEnv;
-    const sessionConfigWithProfileModel = providerProfile
-      ? { ...config, model: providerProfile.model }
-      : config;
+    // The resume caller does not carry the session's name — `resumeSession`'s
+    // config has no name field and no call site sets one — so without this read
+    // every RESUMED session would register as `ptah-<ws>-chat-<suffix>` and a
+    // peer browsing the registry would see `chat` for all of them. That is the
+    // common case, not the edge one: most sessions a user returns to are
+    // resumed. The stored metadata already holds the name, so this is a read,
+    // not a new source of truth.
+    //
+    // It reaches the TITLE surface only. The registry `--name` is fixed when
+    // the process spawns, and a resume spawns a new process, so the name does
+    // travel — but `Options.title` is a no-op on resume by SDK contract
+    // (`sdk.d.ts:1871-1877`: the persisted title wins), which is correct here
+    // because the persisted title is the same name.
+    let resumedName: string | undefined;
+    try {
+      resumedName = (await this.metadataStore.get(sessionId))?.name;
+    } catch (error: unknown) {
+      // A naming problem must never cost a session (Requirement 2, criterion
+      // 3). Fall through to the `chat` role.
+      this.logger.warn(
+        '[SdkAgentAdapter] Could not read the stored session name for resume — ' +
+          'the session resumes with the default role in its registry name',
+        { sessionId, error: error instanceof Error ? error.message : error },
+      );
+    }
+    const resolvedSessionName = config?.sessionName ?? resumedName;
+    const pluginConfigAncestorRoots =
+      await this.resolveStoredPluginConfigAncestorRoots(
+        sessionId,
+        config?.pluginConfigAncestorRoots,
+      );
+    const sessionConfigWithProfileModel = {
+      ...config,
+      pluginConfigAncestorRoots,
+      ...(providerProfile ? { model: providerProfile.model } : {}),
+      ...(providerProfile?.reasoningEffort
+        ? { effort: providerProfile.reasoningEffort }
+        : {}),
+      ...(resolvedSessionName ? { sessionName: resolvedSessionName } : {}),
+    } as typeof config;
 
     this.logger.info(`[SdkAgentAdapter] Resuming session: ${sessionId}`, {
       mcpServerRunning,
       providerId: providerProfile?.providerId,
+      hasSessionName: !!resolvedSessionName,
     });
 
-    const { sdkQuery, initialModel, activityWatchdog } =
-      await this.sessionLifecycle.executeQuery({
-        sessionId,
-        sessionConfig: sessionConfigWithProfileModel,
-        resumeSessionId: sessionId as string,
-        onCompactionStart: this.callbacks.getCompactionStart(),
-        onWorktreeCreated: this.callbacks.getWorktreeCreated(),
-        onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
-        mcpServerRunning,
-        enhancedPromptsContent,
-        permissionLevel,
-        pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
-        includePartialMessages,
-        authEnvOverride: effectiveAuthEnv,
-      });
+    const statsRun = await this.prepareStatsForRun(
+      sessionId,
+      config?.projectPath,
+    );
+
+    const {
+      sdkQuery,
+      initialModel,
+      activityWatchdog,
+      onMessage,
+      onStreamEnd,
+      beforeLiveStatsDispose,
+      sessionToken,
+      usageCostSource,
+      accountingAuthEnv,
+      capacityRoute,
+      toolProfileApplied,
+    } = await this.sessionLifecycle.executeQuery({
+      phase,
+      skills: config?.skills,
+      sessionId,
+      sessionConfig: sessionConfigWithProfileModel,
+      resumeSessionId: sessionId as string,
+      onCompactionStart: this.callbacks.getCompactionStart(),
+      onWorktreeCreated: this.callbacks.getWorktreeCreated(),
+      onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
+      mcpServerRunning,
+      enhancedPromptsContent,
+      permissionLevel,
+      pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
+      includePartialMessages,
+      authEnvOverride: effectiveAuthEnv,
+      admissionDeadline: config?.admissionDeadline,
+    });
+    if (config?.phase)
+      this.phaseBySession.set(sessionId as string, config.phase);
+    this.statsOwner.beginRun(
+      sessionId as string,
+      statsRun.generation,
+      sessionToken,
+      statsRun.candidate,
+      { phaseKind: phase?.kind, executorType: 'session' },
+    );
 
     const resumeCallback = async (
       tabId: string | undefined,
       realSessionId: string,
     ) => {
-      await this.metadataStore.touch(realSessionId);
+      // Same rule as `createSessionIdCallback`: `StreamTransformer` forwards
+      // `sdkMessage.session_id` verbatim, and a resume without a tabId reaches
+      // neither `bindRefused` nor any other check, so a blank id would touch
+      // the metadata store under '' and resolve the webview to ''.
+      if (blankToUndefined(realSessionId) === undefined) {
+        this.logger.warn(
+          `[SdkAgentAdapter] Resume reported an empty session id — skipping metadata touch and resolve notification (tabId: ${tabId})`,
+        );
+        return;
+      }
 
-      if (tabId) {
-        this.sessionLifecycle.bindRealSessionId(tabId, realSessionId);
+      if (tabId && this.bindRefused(tabId, realSessionId, sessionToken)) {
+        return;
+      }
+      // A fork reports a new id for the same run; the owner follows it.
+      this.statsOwner.rebind(
+        sessionId as string,
+        realSessionId,
+        statsRun.generation,
+      );
+
+      await this.metadataStore.touch(realSessionId);
+      const launchedProviderId = blankToUndefined(
+        providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
+      );
+      if (launchedProviderId) {
+        try {
+          await this.metadataStore.updateProvider(
+            realSessionId,
+            launchedProviderId,
+          );
+        } catch (error) {
+          // degradation-audit: reported — provider metadata is best effort during resume.
+          this.logger.error(
+            '[SdkAgentAdapter] Failed to update resumed session provider',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        }
       }
 
       this.callbacks.emitSessionIdResolved(tabId, realSessionId);
@@ -825,23 +1753,61 @@ export class SdkAgentAdapter implements IAgentAdapter {
       });
     };
 
-    return this.streamTransformer.transform({
-      sdkQuery,
-      sessionId,
-      initialModel,
-      onSessionIdResolved: resumeCallback,
-      onResultStats: this.wrapResultStatsForActivity(
+    return Object.assign(
+      this.streamTransformer.transform({
+        sdkQuery,
         sessionId,
-        this.callbacks.getResultStats(),
-      ),
-      onTurnEnd: this.releaseTurnOnResult(sessionId),
-      tabId: config?.tabId,
-      activityWatchdog,
-    });
+        initialModel,
+        runToken: sessionToken,
+        usageCostSource,
+        accountingAuthEnv,
+        capacityRoute,
+        statsGeneration: statsRun.generation,
+        onSessionIdResolved: resumeCallback,
+        onResultStats: this.wrapResultStatsForActivity(
+          sessionId,
+          this.callbacks.getResultStats(),
+        ),
+        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
+        onTurnEnd: this.releaseTurnOnResult(sessionId),
+        turnIdentity: {
+          takeAtResult: (result) =>
+            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+          wasLastResultInterruptedLate: () =>
+            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+          takeInterruptRetirement: () =>
+            this.sessionLifecycle.takeInterruptRetirement(sessionId),
+          takeDisplacedRetirement: () =>
+            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+          subscribeRetirement: (wake) =>
+            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+        },
+        onCompactBoundary: this.recordBudgetCompaction,
+        tabId: config?.tabId,
+        activityWatchdog,
+        ...this.rememberStreamTap(
+          sdkQuery,
+          sessionId,
+          {
+            onMessage,
+            onStreamEnd,
+            beforeLiveStatsDispose,
+          },
+          capacityRoute?.kind === 'native',
+        ),
+      }),
+      toolProfileApplied ? { toolProfileApplied: true as const } : {},
+    );
   }
 
   isSessionActive(sessionId: SessionId): boolean {
     return this.sessionLifecycle.find(sessionId as string) !== undefined;
+  }
+
+  getLiveSessionUsageIds(): string[] {
+    return this.sessionLifecycle
+      .getLiveSessionIds()
+      .flatMap((id) => this.sessionKeys(id as SessionId));
   }
 
   /**
@@ -861,6 +1827,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   async endSessionIfTokenMatches(
     sessionId: SessionId,
     token: string,
+    cause: SessionEndCause = 'unknown',
   ): Promise<boolean> {
     // Same pre-teardown flush `endSession` does, gated on the same token so a
     // losing caller does not publish activity for a session that stays alive.
@@ -870,13 +1837,31 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (this.sessionLifecycle.getSessionToken(sessionId) === token) {
       this.flushPendingUserActivityFor(sessionId);
     }
-    return this.sessionLifecycle.endSessionIfTokenMatches(sessionId, token);
+    const statsLeases = this.captureStatsLeases(sessionId);
+    const budgetKeys = this.sessionKeys(sessionId);
+    const ended = await this.sessionLifecycle.endSessionIfTokenMatches(
+      sessionId,
+      token,
+      cause,
+    );
+    if (ended) {
+      for (const id of budgetKeys) this.statsOwner.requestFinalization(id);
+      this.releaseStatsOwners(statsLeases);
+      this.releaseBudget(budgetKeys);
+    }
+    return ended;
   }
 
   private createSessionIdCallback(
     workspaceId: string,
+    workingDirectory: string,
     sessionName: string,
+    sessionToken: string,
+    statsGeneration: number,
     tabId?: string,
+    providerId?: string,
+    pluginConfigAncestorRoots?: readonly string[],
+    phase?: PhaseDispatchV1,
   ): (tabId: string | undefined, realSessionId: string) => void {
     return async (
       _tabIdFromCallback: string | undefined,
@@ -899,10 +1884,50 @@ export class SdkAgentAdapter implements IAgentAdapter {
         `[SdkAgentAdapter] Saving session metadata for ${realSessionId} (tabId: ${tabId})`,
       );
 
-      await this.metadataStore.create(realSessionId, workspaceId, sessionName);
+      // Read BEFORE the bind below: a `'rebound'` outcome overwrites the
+      // record's id, so a later read would see `realSessionId` itself. When the
+      // bind is then accepted, a defined value can only mean `'rebound'` —
+      // `'bound'` needs a null prior id and `'already-bound'` the same id.
+      const previousSessionId = tabId
+        ? this.readReboundSource(tabId, realSessionId)
+        : undefined;
+
+      if (tabId && this.bindRefused(tabId, realSessionId, sessionToken)) {
+        return;
+      }
+      if (tabId) {
+        // Synchronously, before the first await: the SDK reports `init`
+        // before any `result`, so the run's first result finds its owner
+        // under the canonical id.
+        this.statsOwner.rebind(tabId, realSessionId, statsGeneration);
+        const phase = this.phaseBySession.get(tabId);
+        if (phase) this.phaseBySession.set(realSessionId, phase);
+      }
+
+      const metadataArgs = [
+        realSessionId,
+        workspaceId,
+        sessionName,
+        'created',
+        workingDirectory === workspaceId ? undefined : workingDirectory,
+        blankToUndefined(providerId),
+      ] as const;
+      if (phase) {
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+          phase,
+        );
+      } else if (pluginConfigAncestorRoots !== undefined) {
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+        );
+      } else {
+        await this.metadataStore.create(...metadataArgs);
+      }
 
       if (tabId) {
-        this.sessionLifecycle.bindRealSessionId(tabId, realSessionId);
         // The bind above is what makes `resolveActivityIds` answer with the
         // SDK UUID, so the first turn's buffered activity is published here —
         // after the bind, under the canonical id.
@@ -918,9 +1943,81 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.sessionIdResolvedRegistry.notifyAll({
         tabId,
         realSessionId,
+        ...(previousSessionId === undefined ? {} : { previousSessionId }),
+        isNewSession: true,
         timestamp: Date.now(),
       });
     };
+  }
+
+  /**
+   * The id the tab's record is bound to right now, when a bind to
+   * `realSessionId` would move it: non-null and different. Read-only — it never
+   * binds, so `bindRefused` stays the single place the registry is changed.
+   * No record, an unbound record or the same id all answer `undefined`.
+   */
+  private readReboundSource(
+    tabId: string,
+    realSessionId: string,
+  ): string | undefined {
+    const priorId = this.sessionLifecycle.find(tabId)?.realSessionId;
+    if (
+      priorId === null ||
+      priorId === undefined ||
+      priorId === realSessionId
+    ) {
+      return undefined;
+    }
+    return priorId;
+  }
+
+  /**
+   * Bind the tab to the session the SDK just reported, and say whether the
+   * registry REFUSED to establish that identity.
+   *
+   * True means stop: do not flush activity, do not fire the single-slot
+   * callback, do not notify the fan-out registry.
+   *
+   * Only three outcomes are an announcement: `bound`, `already-bound` and
+   * `rebound`. Each one means the registry now holds this tab pointing at this
+   * session, so telling the RPC layer and the webview is telling them the
+   * truth.
+   *
+   * Every other outcome is a refusal, and announcing one publishes an identity
+   * the registry does not hold:
+   *
+   *  - `stale-mismatch` — an SDK process that outlived a restart of its tab and
+   *    is still emitting against it. Announcing its id told the RPC layer, the
+   *    webview and the agent-process-manager remap that the tab had moved BACK
+   *    to the dead session, which is how a restarted tab lost every CLI agent
+   *    linked to the live one (2026-09-17, tab `03497c14-…`).
+   *  - `no-record` — the tab owns no record at all, because it was ended or its
+   *    record was removed. Announcing names a session nothing can resolve.
+   *  - `invalid` — the id was blank. Announcing it resolves the tab to ''.
+   */
+  private bindRefused(
+    tabId: string,
+    realSessionId: string,
+    ownerToken: string,
+  ): boolean {
+    const outcome = this.sessionLifecycle.bindRealSessionId(
+      tabId,
+      realSessionId,
+      ownerToken,
+    );
+    if (
+      outcome === 'bound' ||
+      outcome === 'already-bound' ||
+      outcome === 'rebound'
+    ) {
+      return false;
+    }
+    this.logger.warn(
+      `[SdkAgentAdapter] Dropping a session-id resolution for tabId ${tabId}: ` +
+        `the registry refused ${realSessionId} (${outcome}), so it must not be ` +
+        'announced',
+    );
+    return true;
   }
 
   setSessionIdResolvedCallback(callback: SessionIdResolvedCallback): void {
@@ -931,9 +2028,28 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.callbacks.setResultStats(callback);
   }
 
+  /**
+   * Provisional in-turn snapshots. Passed to every stream through
+   * `wrapLiveStatsForBudget`, never `wrapResultStatsForActivity`: a live
+   * estimate is not a result, so it must not notify activity nor reach the
+   * budget's authoritative `observe`.
+   */
+  setLiveStatsCallback(callback: LiveStatsCallback): void {
+    this.callbacks.setLiveStats(callback);
+  }
+
   setCompactionStartCallback(callback: CompactionStartCallback): void {
     this.callbacks.setCompactionStart(callback);
   }
+
+  /** Single slot: a later call replaces the earlier subscription. */
+  setAgentNoticeCallback(callback: AgentNoticeCallback): void {
+    this.stopAgentNoticeSubscription?.();
+    this.stopAgentNoticeSubscription =
+      this.agentNoticeRegistry?.register(callback) ?? null;
+  }
+
+  private stopAgentNoticeSubscription: (() => void) | null = null;
 
   setWorktreeCreatedCallback(callback: WorktreeCreatedCallback): void {
     this.callbacks.setWorktreeCreated(callback);
@@ -943,45 +2059,249 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.callbacks.setWorktreeRemoved(callback);
   }
 
+  claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[] {
+    return this.sessionLifecycle.claimHeldPeerMessages(sessionId);
+  }
+
   async sendMessageToSession(
     sessionId: SessionId,
     content: string,
     options?: AIMessageOptions,
   ): Promise<void> {
+    // Runs before admission, so a `require-idle` send that is then refused
+    // still counts as user activity for the activity listeners.
     this.notifyActivity(sessionId, 'user');
     return this.sessionLifecycle.sendMessage(
       sessionId,
       content,
       options?.files,
       options?.images as { data: string; mediaType: string }[] | undefined,
+      // Forwarded verbatim. The factory defaults an absent origin to
+      // `{ kind: 'human' }`, and an absent admission holds a mid-turn
+      // message as before, so an interactive turn is unaffected.
+      {
+        origin: options?.origin,
+        admission: options?.admission,
+        clientMessageId: options?.clientMessageId,
+        queueIntent: options?.queueIntent,
+        resolveContent: options?.resolveContent,
+      },
+    );
+  }
+
+  onQueuedFollowUpState(
+    listener: (change: QueuedFollowUpStateChange) => void,
+  ): () => void {
+    return this.sessionLifecycle.onQueuedFollowUpState(listener);
+  }
+
+  withdrawQueuedFollowUp(
+    sessionId: SessionId,
+    clientMessageId: string,
+  ): Promise<boolean> {
+    return this.sessionLifecycle.withdrawQueuedFollowUp(
+      sessionId,
+      clientMessageId,
+    );
+  }
+
+  listQueuedFollowUps(sessionId: SessionId): readonly QueuedFollowUpSnapshot[] {
+    return this.sessionLifecycle.listQueuedFollowUps(sessionId);
+  }
+
+  steerQueuedFollowUp(
+    sessionId: SessionId,
+    clientMessageId: string,
+  ): Promise<SteerQueuedFollowUpResult> {
+    return this.sessionLifecycle.steerQueuedFollowUp(
+      sessionId,
+      clientMessageId,
     );
   }
 
   async executeSlashCommand(
     sessionId: SessionId,
     command: string,
-    config: SlashCommandConfig & { tabId?: string },
+    config: SlashCommandConfig & {
+      accountSelection?: ProviderAccountSelection;
+      tabId?: string;
+      providerProfile?: ProviderProfile;
+      knownSessionChild?: boolean;
+    },
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
     if (!this.initialized) {
       throw this.notInitializedError();
     }
 
+    // Same per-session provider pinning as start/resume: the relaunch runs on
+    // the profile's isolated auth env, model and cli.js when one is supplied.
+    const { providerProfile, accountSelection } = config;
+    const pluginConfigAncestorRoots =
+      await this.resolveStoredPluginConfigAncestorRoots(
+        sessionId,
+        config.sessionConfig?.pluginConfigAncestorRoots,
+      );
+    const baseSessionConfig = config.sessionConfig;
+    const profiledConfig =
+      providerProfile && baseSessionConfig
+        ? {
+            ...baseSessionConfig,
+            ...(pluginConfigAncestorRoots !== undefined
+              ? { pluginConfigAncestorRoots }
+              : {}),
+            model: providerProfile.model,
+            ...(providerProfile.reasoningEffort
+              ? { effort: providerProfile.reasoningEffort }
+              : {}),
+          }
+        : pluginConfigAncestorRoots !== undefined
+          ? { ...baseSessionConfig, pluginConfigAncestorRoots }
+          : baseSessionConfig;
+    // The router resolved the selection from the session's binding. A named
+    // relaunch resumes through the certified named lifecycle with that stored
+    // binding; ambient relaunches keep their config object unchanged.
+    const sessionConfig:
+      | (AISessionConfig & {
+          accountSelection?: ProviderAccountSelection;
+        })
+      | undefined =
+      accountSelection?.kind === 'named'
+        ? { ...profiledConfig, accountSelection }
+        : profiledConfig;
+
     this.logger.info(
       `[SdkAgentAdapter] Executing slash command for session: ${sessionId}`,
-      { command: command.substring(0, 50) },
+      {
+        command: command.substring(0, 50),
+        providerId: providerProfile?.providerId,
+      },
     );
 
-    const { sdkQuery, initialModel, activityWatchdog } =
-      await this.sessionLifecycle.executeSlashCommandQuery(sessionId, command, {
-        sessionConfig: config.sessionConfig,
+    // The re-query resumes the same transcript: same owner, new run. Its
+    // restore candidate is read AFTER the previous query has ended (what that
+    // process left on disk) and before the new one starts.
+    const prepared: { run: RunPreparation | null } = { run: null };
+    const slashMetadata = await this.metadataStore.get(sessionId);
+    const storedSlashPhase = slashMetadata?.phase;
+    const slashPhase =
+      storedSlashPhase === undefined
+        ? undefined
+        : PhaseDispatchSchema.safeParse(storedSlashPhase);
+    if (slashPhase && !slashPhase.success) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase is malformed; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a session with malformed phase metadata',
+      );
+    }
+    const slashPhaseState = slashMetadata?.phaseState;
+    if (
+      slashPhaseState !== undefined &&
+      !storedPhaseStateSchema.safeParse(slashPhaseState).success
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase state is malformed; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a session with malformed phase state',
+      );
+    }
+    if (slashPhaseState === 'present' && !slashPhase?.success) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Child phase metadata is missing; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError('Cannot relaunch a child with missing phase metadata');
+    }
+    if (
+      config.knownSessionChild &&
+      !slashMetadata &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Child metadata is absent; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError('Cannot relaunch a child without phase metadata');
+    }
+    if (
+      (config.knownSessionChild || slashMetadata?.isChildSession === true) &&
+      slashPhaseState === undefined &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Legacy child phase cannot be proven; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a legacy child without phase evidence',
+      );
+    }
+    const {
+      sdkQuery,
+      initialModel,
+      activityWatchdog,
+      onMessage,
+      onStreamEnd,
+      beforeLiveStatsDispose,
+      sessionToken,
+      usageCostSource,
+      accountingAuthEnv,
+      capacityRoute,
+    } = await this.sessionLifecycle.executeSlashCommandQuery(
+      sessionId,
+      command,
+      {
+        phase: slashPhase?.success
+          ? slashPhase.data
+          : this.phaseBySession.get(sessionId as string),
+        sessionConfig,
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,
         onCompactionStart: this.callbacks.getCompactionStart(),
         onWorktreeCreated: this.callbacks.getWorktreeCreated(),
         onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
         pathToClaudeCodeExecutable:
-          this.runtimeState.getCliJsPath() || undefined,
-      });
+          (providerProfile?.cliJsPath ?? this.runtimeState.getCliJsPath()) ||
+          undefined,
+        authEnvOverride: providerProfile?.authEnv,
+        ...(config.readQueryReplacementBlocker
+          ? { readQueryReplacementBlocker: config.readQueryReplacementBlocker }
+          : {}),
+        beforeRelaunch: async () => {
+          prepared.run = await this.prepareStatsForRun(
+            sessionId,
+            config.sessionConfig?.projectPath,
+          );
+        },
+      },
+    );
+    const launchedProviderId = blankToUndefined(
+      providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined,
+    );
+    if (launchedProviderId) {
+      try {
+        await this.metadataStore.updateProvider(sessionId, launchedProviderId);
+      } catch (error) {
+        // degradation-audit: reported — provider metadata is best effort after relaunch.
+        this.logger.error(
+          '[SdkAgentAdapter] Failed to update slash-command session provider',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+    const preparedRun = prepared.run;
+    if (preparedRun) {
+      this.statsOwner.beginRun(
+        sessionId as string,
+        preparedRun.generation,
+        sessionToken,
+        preparedRun.candidate,
+      );
+    }
 
     this.notifyActivity(sessionId, 'user');
 
@@ -989,28 +2309,72 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sdkQuery,
       sessionId,
       initialModel,
+      runToken: sessionToken,
+      usageCostSource,
+      accountingAuthEnv,
+      capacityRoute,
+      statsGeneration: preparedRun?.generation ?? null,
       onSessionIdResolved: this.callbacks.getSessionIdResolved(),
       onResultStats: this.wrapResultStatsForActivity(
         sessionId,
         this.callbacks.getResultStats(),
       ),
+      onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
       onTurnEnd: this.releaseTurnOnResult(sessionId),
+      turnIdentity: {
+        takeAtResult: (result) =>
+          this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+        wasLastResultInterruptedLate: () =>
+          this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+        takeInterruptRetirement: () =>
+          this.sessionLifecycle.takeInterruptRetirement(sessionId),
+        takeDisplacedRetirement: () =>
+          this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+        subscribeRetirement: (wake) =>
+          this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+      },
+      onCompactBoundary: this.recordBudgetCompaction,
       tabId: config.tabId,
       activityWatchdog,
+      ...this.rememberStreamTap(
+        sdkQuery,
+        sessionId,
+        {
+          onMessage,
+          onStreamEnd,
+          beforeLiveStatsDispose,
+        },
+        capacityRoute?.kind === 'native',
+      ),
     });
   }
 
-  async interruptCurrentTurn(sessionId: SessionId): Promise<boolean> {
+  async interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean> {
     this.logger.info(
       `[SdkAgentAdapter] Interrupting current turn: ${sessionId}`,
     );
-    return this.sessionLifecycle.interruptCurrentTurn(sessionId);
+    return this.sessionLifecycle.interruptCurrentTurn(sessionId, cause);
   }
 
-  async interruptSession(sessionId: SessionId): Promise<void> {
+  /**
+   * Stop (`chat:abort`), `/clear` and the dead-record cleanups before a resume
+   * or slash command. The record is torn down but the conversation goes on
+   * under the same SDK id, so the session budget is NOT released here: its
+   * stage and compactions must survive a Stop. Only a real end releases it (`endSession`,
+   * a token-matched stream-exit end, dispose).
+   */
+  async interruptSession(
+    sessionId: SessionId,
+    cause: SessionEndCause = 'unknown',
+  ): Promise<void> {
     this.logger.info(`[SdkAgentAdapter] Interrupting session: ${sessionId}`);
     this.flushPendingUserActivityFor(sessionId);
-    await this.sessionLifecycle.endSession(sessionId);
+    const statsLeases = this.captureStatsLeases(sessionId);
+    await this.sessionLifecycle.endSession(sessionId, cause);
+    this.releaseStatsOwners(statsLeases);
   }
 
   async forkSession(
@@ -1203,10 +2567,103 @@ export class SdkAgentAdapter implements IAgentAdapter {
   ): ResultStatsCallback {
     return (stats) => {
       this.notifyActivity(sessionId, 'assistant');
+      // The budget keys by `stats.sessionStats.sessionId` (the real SDK id),
+      // never by this wrapper's id, which is the tracking id for a new session.
+      const budget = this.observeBudget(stats.sessionStats);
       if (inner) {
-        inner(stats);
+        // The payload keeps the IDENTICAL `sessionStats` reference. `undefined`
+        // means a degraded/no-update observation and preserves the UI card;
+        // `null` is the explicit no-state marker.
+        inner(budget === undefined ? stats : { ...stats, budget });
       }
     };
+  }
+
+  /**
+   * Feed each in-turn estimate to the budget's display-only stage
+   * (`observeLive`, never `observe`), then the host callback with that stage
+   * as `liveBudgetStage`: omitted when the budget reports no change
+   * (`undefined`), set for `null` (clear) or a stage. Installed even without a
+   * host callback so every host feeds the budget. A budget throw is WARNed
+   * once, omits the field and never withholds the payload from the host.
+   */
+  private wrapLiveStatsForBudget(
+    inner: LiveStatsCallback | undefined,
+  ): LiveStatsCallback {
+    return (payload) => {
+      let liveBudgetStage: SessionStatsLivePayload['liveBudgetStage'];
+      try {
+        liveBudgetStage = this.sessionBudget.observeLive(payload.sessionStats);
+      } catch (error: unknown) {
+        if (!this.budgetObserveLiveWarned) {
+          this.budgetObserveLiveWarned = true;
+          this.logger.warn(
+            '[SdkAgentAdapter] Session budget live observe failed; the estimate is published without it',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        }
+      }
+      // Returned so the publisher still sees an async host failure.
+      return inner?.(
+        liveBudgetStage === undefined
+          ? payload
+          : { ...payload, liveBudgetStage },
+      );
+    };
+  }
+
+  /**
+   * Feed one result snapshot to the session budget. A throw never reaches the
+   * result-stats broadcast: it is WARNed once and the payload goes out as it
+   * would without a budget.
+   */
+  private observeBudget(
+    snapshot: SessionStatsEntry | undefined,
+  ): SessionBudgetState | null | undefined {
+    let budget: SessionBudgetState | null | undefined;
+    try {
+      budget = this.sessionBudget.observe(snapshot);
+    } catch (error: unknown) {
+      if (!this.budgetObserveWarned) {
+        this.budgetObserveWarned = true;
+        this.logger.warn(
+          '[SdkAgentAdapter] Session budget observe failed; stats are published without a budget',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+    return budget;
+  }
+
+  /**
+   * `StreamTransformer.onCompactBoundary`: one main-loop compaction for the
+   * session budget's handoff trigger. Never throws into the stream.
+   */
+  private readonly recordBudgetCompaction = (sessionId: SessionId): void => {
+    try {
+      const keys = this.sessionKeys(sessionId);
+      const sample = keys
+        .map((key) => this.pendingBudgetCompactions.get(key))
+        .find((entry) => entry !== undefined) ?? {
+        postCompactionContextTokens: null,
+        effectiveAutoCompactWindowTokens: null,
+      };
+      for (const key of keys) this.clearPendingBudgetCompaction(key);
+      this.sessionBudget.recordCompaction(sessionId as string, sample);
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[SdkAgentAdapter] Session budget could not record a compaction for ${sessionId}`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  };
+
+  private clearPendingBudgetCompaction(key: string): void {
+    const sample = this.pendingBudgetCompactions.get(key);
+    if (!sample) return;
+    for (const [alias, entry] of this.pendingBudgetCompactions) {
+      if (entry === sample) this.pendingBudgetCompactions.delete(alias);
+    }
   }
 
   /**
@@ -1216,7 +2673,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
    */
   private releaseTurnOnResult(sessionId: SessionId): () => void {
     return () => {
-      this.sessionLifecycle.markTurnEnded(sessionId);
+      this.sessionLifecycle.onTurnTerminal(sessionId);
     };
   }
 }

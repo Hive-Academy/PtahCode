@@ -30,6 +30,7 @@
 
 import 'reflect-metadata';
 import * as path from 'path';
+import { claudeProjectDir } from '@ptah-extension/shared';
 import { Readable } from 'node:stream';
 import { expectNormalizedPath } from '@ptah-extension/shared/testing';
 
@@ -141,6 +142,43 @@ describe('JsonlReaderService', () => {
     mockedHomedir.mockReturnValue('/home/testuser');
     logger = createMockLogger();
     service = new JsonlReaderService(asLogger(logger));
+  });
+
+  describe('listSessionsDirectories', () => {
+    it('returns null when the projects root is absent', async () => {
+      mockedReaddir.mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { code: 'ENOENT' }),
+      );
+
+      await expect(service.listSessionsDirectories()).resolves.toBeNull();
+    });
+
+    it('returns absolute immediate directories and filters files', async () => {
+      mockedReaddir.mockResolvedValueOnce([
+        { name: 'workspace-one', isDirectory: () => true },
+        { name: 'notes.txt', isDirectory: () => false },
+        { name: 'workspace-two', isDirectory: () => true },
+      ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+
+      await expect(service.listSessionsDirectories()).resolves.toEqual([
+        path.join('/home/testuser', '.claude', 'projects', 'workspace-one'),
+        path.join('/home/testuser', '.claude', 'projects', 'workspace-two'),
+      ]);
+      expect(mockedReaddir).toHaveBeenCalledWith(
+        path.join('/home/testuser', '.claude', 'projects'),
+        { withFileTypes: true },
+      );
+    });
+
+    it('returns null when listing fails', async () => {
+      mockedReaddir.mockRejectedValueOnce(new Error('permission denied'));
+
+      await expect(service.listSessionsDirectories()).resolves.toBeNull();
+      expect(logger.debug).toHaveBeenCalledWith(
+        '[JsonlReader] Could not list session directories',
+        expect.objectContaining({ error: 'permission denied' }),
+      );
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -350,7 +388,7 @@ describe('JsonlReaderService', () => {
         mockedStat.mockResolvedValue(dirStats(1000));
         mockedReaddir.mockResolvedValue(
           workspaces.map((w) =>
-            w.replace(/[:\\/]/g, '-'),
+            claudeProjectDir(w),
           ) as unknown as Awaited<ReturnType<typeof fs.readdir>>,
         );
 
@@ -376,7 +414,7 @@ describe('JsonlReaderService', () => {
         mockedStat.mockResolvedValue(dirStats(1000));
         mockedReaddir.mockResolvedValue(
           [hot, ...filler].map((w) =>
-            w.replace(/[:\\/]/g, '-'),
+            claudeProjectDir(w),
           ) as unknown as Awaited<ReturnType<typeof fs.readdir>>,
         );
 
@@ -496,6 +534,114 @@ describe('JsonlReaderService', () => {
       const out = await service.readJsonlMessages('/tmp/session.jsonl');
       expect(out).toHaveLength(1);
       expect(out[0].type).toBe('assistant');
+    });
+
+    it('preserves isSynthetic so replay can suppress synthetic user records', async () => {
+      // Regression (PR #493 review A): convertToSessionHistoryMessage dropped
+      // isSynthetic, so the replay filter in session-replay.service never saw
+      // it and synthetic user records leaked into replayed history.
+      const jsonl = [
+        JSON.stringify({
+          uuid: 'u-synthetic',
+          type: 'user',
+          isSynthetic: true,
+          message: { role: 'user', content: 'synthetic cue' },
+        }),
+        JSON.stringify({
+          uuid: 'u-real',
+          type: 'user',
+          message: { role: 'user', content: 'real message' },
+        }),
+      ].join('\n');
+      mockedStat.mockResolvedValueOnce(statsWithSize(Buffer.byteLength(jsonl)));
+      primeFileContent(jsonl);
+
+      const out = await service.readJsonlMessages('/tmp/session.jsonl');
+
+      expect(out).toHaveLength(2);
+      expect(out[0].isSynthetic).toBe(true);
+      expect(out[1].isSynthetic).toBeUndefined();
+    });
+
+    it('preserves the author fields replay uses to tell a peer turn from a typed prompt', async () => {
+      const jsonl = [
+        JSON.stringify({
+          uuid: 'u-human',
+          type: 'user',
+          origin: { kind: 'human' },
+          turnOrigin: 'human',
+          message: { role: 'user', content: 'typed' },
+        }),
+        JSON.stringify({
+          uuid: 'u-peer',
+          type: 'user',
+          turnOrigin: 'sdk',
+          isSidechain: true,
+          message: { role: 'user', content: 'injected' },
+        }),
+        JSON.stringify({
+          uuid: 'u-malformed',
+          type: 'user',
+          origin: 'human',
+          turnOrigin: 7,
+          isSidechain: 'yes',
+          message: { role: 'user', content: 'odd' },
+        }),
+      ].join('\n');
+      mockedStat.mockResolvedValueOnce(statsWithSize(Buffer.byteLength(jsonl)));
+      primeFileContent(jsonl);
+
+      const out = await service.readJsonlMessages('/tmp/session.jsonl');
+
+      expect(out[0]).toMatchObject({
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+      });
+      expect(out[0].isSidechain).toBeUndefined();
+      expect(out[1]).toMatchObject({ turnOrigin: 'sdk', isSidechain: true });
+      expect(out[1].origin).toBeUndefined();
+      expect(out[2].origin).toBeUndefined();
+      expect(out[2].turnOrigin).toBeUndefined();
+      expect(out[2].isSidechain).toBeUndefined();
+    });
+
+    it('projects only a literal true compact-summary flag without changing other fields', async () => {
+      const baseLine = {
+        uuid: 'u-summary',
+        sessionId: 's1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'user',
+        isSidechain: true,
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+        message: { role: 'user', content: 'summary' },
+      };
+      const jsonl = [true, false, 'true', 1, undefined]
+        .map((isCompactSummary) =>
+          JSON.stringify({ ...baseLine, isCompactSummary }),
+        )
+        .join('\n');
+      mockedStat.mockResolvedValueOnce(statsWithSize(Buffer.byteLength(jsonl)));
+      primeFileContent(jsonl);
+
+      const out = await service.readJsonlMessages('/tmp/session.jsonl');
+
+      expect(out).toHaveLength(5);
+      expect(out[0]).toEqual({ ...out[4], isCompactSummary: true });
+      expect(out[4]).toMatchObject({
+        uuid: 'u-summary',
+        sessionId: 's1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'user',
+        isSidechain: true,
+        origin: { kind: 'human' },
+        turnOrigin: 'human',
+        message: { role: 'user', content: 'summary' },
+      });
+      for (const message of out.slice(1)) {
+        expect(message).toEqual(out[4]);
+        expect(Object.hasOwn(message, 'isCompactSummary')).toBe(false);
+      }
     });
 
     it('rejects files over the 50 MB cap with SdkError before reading content', async () => {
@@ -632,14 +778,61 @@ describe('JsonlReaderService', () => {
 
       expect(out.map((a) => a.agentId)).toEqual(['agent-ok']);
     });
+
+    // TASK_2026_533 review F6: accounting must learn what could not be read.
+    it('reports an unreadable nested member with its owned file-name identity', async () => {
+      mockedReaddir.mockResolvedValueOnce([
+        'agent-broken.jsonl',
+      ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+      mockedStat.mockRejectedValueOnce(new Error('EACCES'));
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: 'agent-broken', owned: true }]);
+    });
+
+    it('reports an unreadable flat legacy file without assigning it an owner', async () => {
+      mockedReaddir.mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { code: 'ENOENT' }),
+      );
+      mockedReaddir.mockResolvedValueOnce([
+        'agent-legacy-broken.jsonl',
+      ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+      mockedStat.mockRejectedValueOnce(new Error('EACCES'));
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: null, owned: false }]);
+    });
+
+    it('reports a subagents directory that exists but cannot be listed', async () => {
+      mockedReaddir.mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: 'EACCES' }),
+      );
+      mockedReaddir.mockResolvedValueOnce(
+        [] as unknown as Awaited<ReturnType<typeof fs.readdir>>,
+      );
+      const unreadable: unknown[] = [];
+
+      await service.loadAgentSessions(sessionsDir, parentId, (member) =>
+        unreadable.push(member),
+      );
+
+      expect(unreadable).toEqual([{ agentId: null, owned: true }]);
+    });
   });
 
   // -------------------------------------------------------------------------
   // Parsed-transcript cache (TASK_2026_353)
   //
-  // `chat:resume` parses the same transcript twice — `readSessionHistory()`
-  // then `readHistoryAsMessages()` — and `session:stats-batch` parses it a
-  // third time moments later. The validity token is (size, mtimeMs).
+  // `chat:resume` parses the transcript once via `readSessionHistory()`, and
+  // `session:stats-batch` parses it again moments later. The validity token is (size, mtimeMs).
   // -------------------------------------------------------------------------
   describe('transcript cache', () => {
     const FILE = '/tmp/session.jsonl';
@@ -683,6 +876,42 @@ describe('JsonlReaderService', () => {
       await service.readJsonlMessages(FILE);
 
       expect(mockedCreateReadStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-parses when (size, mtimeMs) change and the new short transcript contains the expected boundary', async () => {
+      const short = JSON.stringify({
+        uuid: 'b1',
+        sessionId: 's1',
+        type: 'system',
+        subtype: 'compact_boundary',
+      });
+      const changed = [
+        short,
+        JSON.stringify({
+          uuid: 'b2',
+          sessionId: 's1',
+          type: 'system',
+          subtype: 'compact_boundary',
+        }),
+      ].join('\n');
+
+      mockedStat.mockResolvedValueOnce(statsOf(Buffer.byteLength(short), 1000));
+      mockedStat.mockResolvedValueOnce(statsOf(Buffer.byteLength(short), 1000));
+      mockedStat.mockResolvedValueOnce(
+        statsOf(Buffer.byteLength(changed), 2000),
+      );
+      primeFileContent(short, changed);
+
+      const first = await service.readJsonlMessages(FILE);
+      const second = await service.readJsonlMessages(FILE);
+      const third = await service.readJsonlMessages(FILE);
+
+      // First parse is cached; changed stats force a re-parse on the third call.
+      expect(mockedCreateReadStream).toHaveBeenCalledTimes(2);
+      expect(first).toHaveLength(1);
+      expect(second).toEqual(first);
+      expect(third).toHaveLength(2);
+      expect(third[1].uuid).toBe('b2');
     });
 
     it('keys on the file path — one transcript never answers for another', async () => {

@@ -32,7 +32,11 @@ import * as path from 'path';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
-import type { PluginConfigState } from '@ptah-extension/shared';
+import {
+  SKILLS_SH_RETIRED_FILE,
+  workspacePluginsDir,
+  type PluginConfigState,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -40,7 +44,15 @@ import {
 
 import { ExternalPluginStateStore } from '@ptah-extension/plugin-marketplace';
 
-import { PluginLoaderService } from './plugin-loader.service';
+import { SdkError } from '../errors';
+import {
+  PLUGIN_CONFIG_HOME_KEY_PREFIX,
+  canonicalRootKey,
+} from './plugin-config-home';
+import {
+  PluginLoaderService,
+  type PluginLoaderInitOptions,
+} from './plugin-loader.service';
 
 /**
  * A consent record for an external plugin, shaped as the store persists it.
@@ -108,6 +120,8 @@ function makeHarness(options: {
     Array<{ dir: string; name?: string; description?: string }>
   >;
   enabledPluginIds?: string[];
+  /** No stored plugin configuration yet. */
+  freshConfig?: boolean;
   disabledSkillIds?: string[];
   disabledPluginIds?: string[];
   /** Omit the persisted disabledPluginIds key entirely (pre-toggle configs). */
@@ -229,7 +243,7 @@ function makeHarness(options: {
     externalStore,
     createWorkspaceProvider(workspaceRoot) as never,
   );
-  service.initialize(pluginsBasePath, createStateStorage(persisted));
+  service.initialize(pluginsBasePath, createStateStorage(options.freshConfig ? undefined : persisted));
 
   return {
     service,
@@ -399,6 +413,28 @@ describe('PluginLoaderService — workspace-scoped harness plugins', () => {
       expect.stringContaining('shadows a user-global one'),
       expect.objectContaining({ pluginId: 'ptah-harness-dup' }),
     );
+    h.service.resolveCurrentPluginPaths();
+    expect(
+      h.logger.warn.mock.calls.filter(([message]) =>
+        String(message).includes('shadows a user-global one'),
+      ),
+    ).toHaveLength(1);
+    expect(
+      h.service['shouldLogShadow'](
+        'harness',
+        'ptah-harness-dup',
+        '/new/workspace',
+        '/global',
+      ),
+    ).toBe(true);
+    expect(
+      h.service['shouldLogShadow'](
+        'harness',
+        'ptah-harness-dup',
+        '/new/workspace',
+        '/global',
+      ),
+    ).toBe(false);
   });
 
   it('lists them in getAvailablePlugins, tagged workspace, so they are toggleable', () => {
@@ -747,6 +783,26 @@ describe('PluginLoaderService.getAvailablePlugins (marketplace visibility)', () 
 });
 
 describe('PluginLoaderService.resolveCurrentPluginPaths (junction source of truth)', () => {
+  it('enables only ptah-core in a fresh workspace and exposes its SDK path', async () => {
+    const h = track(makeHarness({
+      bundledDirs: ['ptah-core', 'ptah-angular'],
+      freshConfig: true,
+    }));
+    const core = path.join(h.pluginsBasePath, 'ptah-core');
+    expect(h.service.getWorkspacePluginConfig().enabledPluginIds).toEqual(['ptah-core']);
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([core]);
+    expect((await h.service.getEffectivePluginConfig()).overlayPluginPaths).toEqual([core]);
+  });
+
+  it('keeps a saved empty choice and an explicit core disable off', () => {
+    const empty = track(makeHarness({ bundledDirs: ['ptah-core'], enabledPluginIds: [] }));
+    const disabled = track(makeHarness({
+      bundledDirs: ['ptah-core'],
+      disabledPluginIds: ['ptah-core'],
+    }));
+    expect(empty.service.resolveCurrentPluginPaths()).toEqual([]);
+    expect(disabled.service.resolveCurrentPluginPaths()).toEqual([]);
+  });
   it('appends harness plugin dirs after the enabled bundled plugins', () => {
     const h = track(
       makeHarness({
@@ -1506,6 +1562,23 @@ describe('PluginLoaderService — reads scoped to a workspace root', () => {
     ).toEqual(['a-only-skill']);
   });
 
+  it("[560] a root that names B through a symlink still reads B's config, never the empty default", () => {
+    const h = makeScopedHarness();
+    const linkParent = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-scoped-link-'),
+    );
+    created.push(linkParent);
+    const link = path.join(linkParent, 'ws-b-link');
+    // `junction` needs no elevation on win32 and is ignored elsewhere.
+    fs.symlinkSync(h.rootB, link, 'junction');
+
+    // The capability resolver asks with one spelling of the root and the host
+    // registered another; a miss would read as "nothing switched off".
+    expect(h.service.getWorkspacePluginConfig(link).disabledSkillIds).toEqual([
+      'b-only-skill',
+    ]);
+  });
+
   it('[346/4] a no-argument call still answers for the ACTIVE workspace, exactly as before', () => {
     const h = makeScopedHarness();
 
@@ -1571,5 +1644,1127 @@ describe('PluginLoaderService — reads scoped to a workspace root', () => {
     expect(h.service.resolveCurrentPluginPaths(root)).toEqual([
       wsPlugin(h, 'ptah-harness-solo'),
     ]);
+  });
+});
+
+describe('PluginLoaderService — harness-root configuration home (D14)', () => {
+  const CONFIG_KEY = 'ptah.plugins.config';
+
+  type MapStorage = IStateStorage & { raw: Map<string, unknown> };
+
+  function mapStorage(initial?: unknown): MapStorage {
+    const raw = new Map<string, unknown>();
+    if (initial !== undefined) raw.set(CONFIG_KEY, initial);
+    return {
+      raw,
+      get: <T>(key: string, defaultValue?: T): T | undefined =>
+        raw.has(key) ? (raw.get(key) as T) : defaultValue,
+      update: async (key: string, value: unknown): Promise<void> => {
+        raw.set(key, value);
+      },
+      keys: (): readonly string[] => [...raw.keys()],
+    };
+  }
+
+  /** Global storage whose writes can be failed or held open. */
+  function createHomeStorage() {
+    const raw = new Map<string, unknown>();
+    const writes: Array<{ key: string; value: unknown }> = [];
+    let failures = 0;
+    let gate: Promise<void> | null = null;
+    const storage: IStateStorage = {
+      get: <T>(key: string, defaultValue?: T): T | undefined =>
+        raw.has(key) ? (raw.get(key) as T) : defaultValue,
+      update: async (key: string, value: unknown): Promise<void> => {
+        writes.push({ key, value });
+        if (gate !== null) await gate;
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('disk full');
+        }
+        raw.set(key, value);
+      },
+      keys: (): readonly string[] => [...raw.keys()],
+    };
+    return {
+      storage,
+      raw,
+      writes,
+      failNextWrites(count: number): void {
+        failures = count;
+      },
+      /** Hold every write until the returned release is called. */
+      hold(): () => void {
+        let release: () => void = () => undefined;
+        gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return () => {
+          gate = null;
+          release();
+        };
+      },
+    };
+  }
+
+  function cfg(overrides: Partial<PluginConfigState> = {}): PluginConfigState {
+    return {
+      enabledPluginIds: [],
+      disabledSkillIds: [],
+      disabledPluginIds: [],
+      disabledAgentIds: [],
+      ...overrides,
+    };
+  }
+
+  /** Every microtask and the write chains behind them have run. */
+  const flush = (): Promise<void> =>
+    new Promise<void>((resolve) => setImmediate(resolve));
+
+  interface HomeEnv {
+    service: PluginLoaderService;
+    logger: MockLogger;
+    repo: string;
+    a: string;
+    b: string;
+    nested: string;
+    folders: Map<string, MapStorage>;
+    home: ReturnType<typeof createHomeStorage>;
+    open(folder: string, config?: unknown): void;
+    close(folder: string): void;
+    setActive(folder: string): void;
+    /** The home record of `root` (the repository by default). */
+    record(root?: string): unknown;
+    /** The stored folder config of `folder`. */
+    folderConfig(folder: string): unknown;
+  }
+
+  function makeHomeEnv(options: { withHome?: boolean } = {}): HomeEnv {
+    const pluginsBasePath = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-home-plugins-'),
+    );
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-home-repo-'));
+    created.push(pluginsBasePath, repo);
+    const a = path.join(repo, 'a');
+    const b = path.join(repo, 'b');
+    const nested = path.join(repo, 'nested');
+    for (const dir of [a, b, nested]) fs.mkdirSync(dir, { recursive: true });
+
+    const folders = new Map<string, MapStorage>();
+    let active = a;
+    const activeStorage = (): MapStorage => {
+      const storage = folders.get(path.resolve(active));
+      if (storage === undefined) throw new Error('no active folder storage');
+      return storage;
+    };
+    const scoped = {
+      get: <T>(key: string, defaultValue?: T): T | undefined =>
+        folders.get(path.resolve(active))?.get<T>(key, defaultValue),
+      update: (key: string, value: unknown): Promise<void> =>
+        activeStorage().update(key, value),
+      keys: (): readonly string[] =>
+        folders.get(path.resolve(active))?.keys() ?? [],
+      getStorageForWorkspace: (workspacePath: string) =>
+        folders.get(workspacePath),
+      getAllWorkspacePaths: () => [...folders.keys()],
+    };
+
+    // `nested` is its own repository; everything else belongs to `repo`.
+    const nestedKey = canonicalRootKey(nested);
+    const harnessRootOf = (folder: string): string => {
+      const key = canonicalRootKey(folder);
+      return key === nestedKey || key.startsWith(nestedKey + path.sep)
+        ? nested
+        : repo;
+    };
+
+    const home = createHomeStorage();
+    const logger = createMockLogger();
+    const externalStore = new ExternalPluginStateStore();
+    externalStore.initialize(pluginsBasePath);
+    const service = new PluginLoaderService(
+      logger as unknown as Logger,
+      externalStore,
+      { getWorkspaceRoot: () => active } as never,
+    );
+    service.initialize(
+      pluginsBasePath,
+      scoped as unknown as IStateStorage,
+      options.withHome === false
+        ? undefined
+        : { harnessRootOf, homeStorage: home.storage },
+    );
+
+    return {
+      service,
+      logger,
+      repo,
+      a,
+      b,
+      nested,
+      folders,
+      home,
+      open(folder, config) {
+        folders.set(path.resolve(folder), mapStorage(config));
+      },
+      close(folder) {
+        folders.delete(path.resolve(folder));
+      },
+      setActive(folder) {
+        active = folder;
+      },
+      record(root = repo) {
+        return home.raw.get(
+          `${PLUGIN_CONFIG_HOME_KEY_PREFIX}${canonicalRootKey(root)}`,
+        );
+      },
+      folderConfig(folder) {
+        return folders.get(path.resolve(folder))?.raw.get(CONFIG_KEY);
+      },
+    };
+  }
+
+  function seedRecord(env: HomeEnv, config: unknown): void {
+    env.home.raw.set(
+      `${PLUGIN_CONFIG_HOME_KEY_PREFIX}${canonicalRootKey(env.repo)}`,
+      {
+        version: 1,
+        harnessRoot: path.resolve(env.repo),
+        config,
+        origin: 'saved',
+        sourceFolders: [],
+        dismissed: {},
+      },
+    );
+  }
+
+  const withoutStamp = (config: unknown): PluginConfigState => ({
+    ...(config as PluginConfigState),
+    lastUpdated: undefined,
+  });
+
+  it('options are whole or absent: a half-configured home does not compile, and an unusable one is reported', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-home-half-'));
+    created.push(root);
+    const logger = createMockLogger();
+    const externalStore = new ExternalPluginStateStore();
+    externalStore.initialize(root);
+    const service = new PluginLoaderService(
+      logger as never,
+      externalStore,
+      createWorkspaceProvider(root) as never,
+    );
+    const home = createHomeStorage();
+
+    // S2: the type enforces the pair. Each half alone is rejected.
+    // @ts-expect-error -- `harnessRootOf` is required alongside `homeStorage`.
+    const homeOnly: PluginLoaderInitOptions = { homeStorage: home.storage };
+    // @ts-expect-error -- `homeStorage` is required alongside `harnessRootOf`.
+    const rootOnly: PluginLoaderInitOptions = { harnessRootOf: () => root };
+    expect([homeOnly, rootOnly]).toHaveLength(2);
+
+    // A complete home over a storage that is not workspace-scoped cannot be
+    // used; the loader says so instead of silently ignoring it.
+    service.initialize(root, mapStorage(cfg()), {
+      harnessRootOf: () => root,
+      homeStorage: home.storage,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/configuration home ignored/i),
+    );
+  });
+
+  it('home inactive: a single-scope storage with both options reads and saves exactly as without them', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-home-single-'));
+    const pluginsBasePath = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-home-single-plugins-'),
+    );
+    created.push(root, pluginsBasePath);
+    const stored = cfg({ disabledSkillIds: ['x'], lastUpdated: 't1' });
+    const make = (withOptions: boolean) => {
+      const storage = mapStorage(stored);
+      const home = createHomeStorage();
+      const externalStore = new ExternalPluginStateStore();
+      externalStore.initialize(pluginsBasePath);
+      const service = new PluginLoaderService(
+        createMockLogger() as unknown as Logger,
+        externalStore,
+        createWorkspaceProvider(root) as never,
+      );
+      service.initialize(
+        pluginsBasePath,
+        storage,
+        withOptions
+          ? { harnessRootOf: () => root, homeStorage: home.storage }
+          : undefined,
+      );
+      return { service, storage, home };
+    };
+    const plain = make(false);
+    const withOptions = make(true);
+
+    for (const target of [undefined, root, path.join(root, 'elsewhere')]) {
+      expect(withOptions.service.getWorkspacePluginConfig(target)).toEqual(
+        plain.service.getWorkspacePluginConfig(target),
+      );
+      expect(
+        (await withOptions.service.getEffectivePluginConfig(target)).config,
+      ).toEqual((await plain.service.getEffectivePluginConfig(target)).config);
+    }
+
+    const payload = { enabledPluginIds: ['ptah-core'], disabledSkillIds: [] };
+    await plain.service.saveWorkspacePluginConfig(payload);
+    await withOptions.service.saveWorkspacePluginConfig(payload);
+    expect(withoutStamp(withOptions.storage.get(CONFIG_KEY))).toEqual(
+      withoutStamp(plain.storage.get(CONFIG_KEY)),
+    );
+    expect(withOptions.home.writes).toEqual([]);
+    expect(withOptions.service.getConfigHomeStatus()).toBeNull();
+    await expect(
+      withOptions.service.adoptFolderConfig(root, root),
+    ).rejects.toBeInstanceOf(SdkError);
+  });
+
+  it('home inactive: workspace-scoped storage without options keeps per-folder reads', () => {
+    const env = makeHomeEnv({ withHome: false });
+    env.open(env.a, cfg({ disabledSkillIds: ['a-skill'] }));
+    env.open(env.b, cfg({ disabledSkillIds: ['b-skill'] }));
+
+    expect(
+      env.service.getWorkspacePluginConfig(env.b).disabledSkillIds,
+    ).toEqual(['b-skill']);
+    expect(env.service.hasWorkspaceState(env.repo)).toBe(false);
+    expect(env.service.getConfigHomeStatus(env.a)).toBeNull();
+    expect(env.home.writes).toEqual([]);
+  });
+
+  it('sole legacy config in a sub-folder, empty home: the read returns it and the record is imported once (idempotent)', async () => {
+    const env = makeHomeEnv();
+    const legacy = cfg({
+      disabledSkillIds: ['s1'],
+      lastUpdated: '2026-01-01T00:00:00.000Z',
+    });
+    env.open(env.a, legacy);
+
+    expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(legacy);
+    await flush();
+    expect(env.home.writes).toHaveLength(1);
+    expect(env.record()).toMatchObject({
+      version: 1,
+      origin: 'imported',
+      sourceFolders: [path.resolve(env.a)],
+      config: { disabledSkillIds: ['s1'] },
+    });
+    expect(env.service.getConfigHomeStatus(env.a)).toMatchObject({
+      harnessRoot: path.resolve(env.repo),
+      state: 'imported',
+    });
+
+    env.service.getWorkspacePluginConfig(env.a);
+    env.service.getWorkspacePluginConfig(env.b);
+    env.service.getWorkspacePluginConfig();
+    await flush();
+    expect(env.home.writes).toHaveLength(1);
+    // The folder record is read only.
+    expect(env.folderConfig(env.a)).toEqual(legacy);
+
+    // The import notice is dismissible.
+    await env.service.dismissFolderConfig(env.repo, env.a);
+    expect(env.service.getConfigHomeStatus(env.a)).toBeNull();
+  });
+
+  it('an intentionally saved empty config is present: it is imported as empty, not treated as absent', async () => {
+    const env = makeHomeEnv();
+    const empty = cfg({ lastUpdated: '2026-02-01T00:00:00.000Z' });
+    env.open(env.a, empty);
+
+    expect(env.service.getWorkspacePluginConfig(env.b)).toEqual(empty);
+    await flush();
+    expect(env.record()).toMatchObject({ origin: 'imported', config: empty });
+
+    // Beside a non-empty sibling it is a real, different choice.
+    const other = makeHomeEnv();
+    other.open(other.a, empty);
+    other.open(
+      other.b,
+      cfg({
+        disabledSkillIds: ['s2'],
+        lastUpdated: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+    expect(other.service.getConfigHomeStatus(other.b)).toMatchObject({
+      state: 'conflict',
+      governingFolder: path.resolve(other.a),
+    });
+    expect(
+      other.service.getWorkspacePluginConfig(other.b).disabledSkillIds,
+    ).toEqual([]);
+  });
+
+  it('home present and empty, sibling holds a non-empty config: the home governs, state differs, sibling bytes unchanged', async () => {
+    const env = makeHomeEnv();
+    seedRecord(env, cfg());
+    const sibling = cfg({ disabledPluginIds: ['p'], lastUpdated: 't' });
+    env.open(env.a, sibling);
+
+    expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(cfg());
+    expect(env.service.getConfigHomeStatus(env.a)).toEqual({
+      harnessRoot: path.resolve(env.repo),
+      state: 'differs',
+      candidates: [
+        {
+          folder: path.resolve(env.a),
+          lastUpdated: 't',
+          enabledCount: 0,
+          disabledCount: 1,
+          differsFromHome: true,
+        },
+      ],
+    });
+    await flush();
+    expect(env.home.writes).toEqual([]);
+    expect(env.folderConfig(env.a)).toEqual(sibling);
+  });
+
+  describe('repo/a and repo/b open at once with conflicting lists', () => {
+    const configA = cfg({
+      enabledPluginIds: ['ptah-core'],
+      disabledSkillIds: ['x'],
+      lastUpdated: '2026-03-01T00:00:00.000Z',
+    });
+    const configB = cfg({
+      enabledPluginIds: ['ptah-angular'],
+      disabledPluginIds: ['ptah-harness-z'],
+      lastUpdated: '2026-04-01T00:00:00.000Z',
+    });
+
+    function conflictEnv(): HomeEnv {
+      const env = makeHomeEnv();
+      env.open(env.a, configA);
+      env.open(env.b, configB);
+      return env;
+    }
+
+    it('reports a conflict, reads the later lastUpdated everywhere and writes nothing', async () => {
+      const env = conflictEnv();
+
+      for (const target of [env.a, env.b, env.repo, undefined]) {
+        expect(env.service.getWorkspacePluginConfig(target)).toEqual(configB);
+      }
+      expect(env.service.getConfigHomeStatus(env.a)).toMatchObject({
+        state: 'conflict',
+        governingFolder: path.resolve(env.b),
+        candidates: [
+          { folder: path.resolve(env.a), differsFromHome: true },
+          { folder: path.resolve(env.b), differsFromHome: false },
+        ],
+      });
+      await flush();
+      expect(env.home.writes).toEqual([]);
+      expect(env.folderConfig(env.a)).toEqual(configA);
+      expect(env.folderConfig(env.b)).toEqual(configB);
+    });
+
+    it('a tie on lastUpdated goes to the lowest folder key', () => {
+      const env = makeHomeEnv();
+      env.open(env.a, { ...configA, lastUpdated: 'same' });
+      env.open(env.b, { ...configB, lastUpdated: 'same' });
+
+      expect(env.service.getConfigHomeStatus(env.b)?.governingFolder).toBe(
+        path.resolve(env.a),
+      );
+      expect(
+        env.service.getWorkspacePluginConfig(env.b).enabledPluginIds,
+      ).toEqual(['ptah-core']);
+    });
+
+    it('adopt(repo/b) makes the home equal b exactly (no union) and a then shows as differs', async () => {
+      const env = conflictEnv();
+
+      await env.service.adoptFolderConfig(env.repo, env.b);
+
+      expect(env.record()).toMatchObject({
+        origin: 'adopted',
+        sourceFolders: [path.resolve(env.b)],
+        config: configB,
+      });
+      expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(configB);
+      expect(env.service.getConfigHomeStatus(env.a)).toMatchObject({
+        state: 'differs',
+        candidates: [
+          { folder: path.resolve(env.a), differsFromHome: true },
+          { folder: path.resolve(env.b), differsFromHome: false },
+        ],
+      });
+    });
+
+    it('dismiss(repo/a) hides its notice until the lastUpdated of a changes', async () => {
+      const env = conflictEnv();
+      await env.service.adoptFolderConfig(env.repo, env.b);
+
+      await env.service.dismissFolderConfig(env.repo, env.a);
+      expect(env.service.getConfigHomeStatus(env.a)).toBeNull();
+
+      env.open(env.a, { ...configA, lastUpdated: '2026-05-01T00:00:00.000Z' });
+      expect(env.service.getConfigHomeStatus(env.a)?.state).toBe('differs');
+    });
+
+    it('dismiss is refused while the folders conflict; a conflict is resolved by adopting', async () => {
+      const env = conflictEnv();
+      await expect(
+        env.service.dismissFolderConfig(env.repo, env.a),
+      ).rejects.toBeInstanceOf(SdkError);
+      expect(env.home.writes).toEqual([]);
+    });
+
+    it('adopt rejects a folder that holds no config under the root', async () => {
+      const env = conflictEnv();
+      env.open(env.nested, configA);
+      await expect(
+        env.service.adoptFolderConfig(env.repo, env.nested),
+      ).rejects.toBeInstanceOf(SdkError);
+      await expect(
+        env.service.adoptFolderConfig(env.repo, path.join(env.repo, 'c')),
+      ).rejects.toBeInstanceOf(SdkError);
+      expect(env.home.writes).toEqual([]);
+    });
+
+    it('a save during the conflict creates the record from the payload; the other folders show as differs', async () => {
+      const env = conflictEnv();
+
+      await env.service.saveWorkspacePluginConfig(
+        { enabledPluginIds: ['ptah-react'], disabledSkillIds: [] },
+        env.a,
+      );
+
+      expect(env.record()).toMatchObject({
+        origin: 'saved',
+        config: { enabledPluginIds: ['ptah-react'], disabledSkillIds: [] },
+      });
+      expect(env.service.getConfigHomeStatus(env.b)).toMatchObject({
+        state: 'differs',
+        candidates: [
+          { folder: path.resolve(env.a), differsFromHome: true },
+          { folder: path.resolve(env.b), differsFromHome: true },
+        ],
+      });
+      expect(env.folderConfig(env.a)).toEqual(configA);
+      expect(env.folderConfig(env.b)).toEqual(configB);
+    });
+  });
+
+  it('transitions keep the home: active folder change, an earlier sibling, closing the imported folder, opening the root', async () => {
+    const env = makeHomeEnv();
+    const governing = cfg({ disabledSkillIds: ['kept'], lastUpdated: 't-b' });
+    env.open(env.b, governing);
+    env.setActive(env.b);
+    expect(env.service.getWorkspacePluginConfig()).toEqual(governing);
+    await flush();
+    expect(env.record()).toMatchObject({ origin: 'imported' });
+
+    // A lexically earlier sibling with its own saved settings opens.
+    env.open(env.a, cfg({ disabledSkillIds: ['other'], lastUpdated: 't-a' }));
+    expect(
+      env.service.getWorkspacePluginConfig(env.a).disabledSkillIds,
+    ).toEqual(['kept']);
+    // The active folder changes.
+    env.setActive(env.a);
+    expect(env.service.getWorkspacePluginConfig().disabledSkillIds).toEqual([
+      'kept',
+    ]);
+    // The imported folder closes.
+    env.close(env.b);
+    expect(
+      env.service.getWorkspacePluginConfig(env.a).disabledSkillIds,
+    ).toEqual(['kept']);
+    // The repository root itself opens.
+    env.open(env.repo);
+    env.setActive(env.repo);
+    expect(env.service.getWorkspacePluginConfig().disabledSkillIds).toEqual([
+      'kept',
+    ]);
+
+    await flush();
+    expect(env.home.writes).toHaveLength(1);
+  });
+
+  it('an import write that fails leaves reads on the folder config and is retried on the next read', async () => {
+    const env = makeHomeEnv();
+    const legacy = cfg({ disabledSkillIds: ['s1'], lastUpdated: 't' });
+    env.open(env.a, legacy);
+    env.home.failNextWrites(1);
+
+    expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(legacy);
+    await flush();
+    expect(env.record()).toBeUndefined();
+    expect(env.service.getConfigHomeStatus(env.a)).toBeNull();
+    expect(env.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('import failed'),
+      expect.objectContaining({ harnessRoot: path.resolve(env.repo) }),
+    );
+
+    expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(legacy);
+    await flush();
+    expect(env.home.writes).toHaveLength(2);
+    expect(env.record()).toMatchObject({ origin: 'imported' });
+  });
+
+  it('a save write that fails throws SdkError and leaves the record unchanged', async () => {
+    const env = makeHomeEnv();
+    env.open(env.a);
+    seedRecord(env, cfg({ disabledSkillIds: ['before'] }));
+    const before = env.record();
+    env.home.failNextWrites(1);
+
+    await expect(
+      env.service.saveWorkspacePluginConfig(
+        { enabledPluginIds: ['ptah-core'], disabledSkillIds: [] },
+        env.a,
+      ),
+    ).rejects.toBeInstanceOf(SdkError);
+    expect(env.record()).toBe(before);
+  });
+
+  it('a concurrent save during a pending import is serialized after it and wins without losing a list', async () => {
+    const env = makeHomeEnv();
+    env.open(
+      env.a,
+      cfg({
+        disabledSkillIds: ['s1'],
+        disabledAgentIds: ['agent-1'],
+        lastUpdated: 't',
+      }),
+    );
+    const release = env.home.hold();
+
+    env.service.getWorkspacePluginConfig(env.a);
+    const save = env.service.saveWorkspacePluginConfig(
+      { enabledPluginIds: ['ptah-core'], disabledSkillIds: ['s1', 's2'] },
+      env.a,
+    );
+    await flush();
+    expect(env.home.writes).toHaveLength(1);
+
+    release();
+    await save;
+    await flush();
+    expect(
+      env.home.writes.map(
+        (write) => (write.value as { origin: string }).origin,
+      ),
+    ).toEqual(['imported', 'saved']);
+    expect(env.record()).toMatchObject({
+      origin: 'saved',
+      config: {
+        enabledPluginIds: ['ptah-core'],
+        disabledSkillIds: ['s1', 's2'],
+        disabledAgentIds: ['agent-1'],
+      },
+    });
+  });
+
+  it('a nested repository (another harness root) is never a candidate', async () => {
+    const env = makeHomeEnv();
+    env.open(env.a, cfg({ disabledSkillIds: ['outer'], lastUpdated: 't' }));
+    env.open(
+      env.nested,
+      cfg({ disabledSkillIds: ['inner'], lastUpdated: 't' }),
+    );
+
+    expect(
+      env.service.getWorkspacePluginConfig(env.a).disabledSkillIds,
+    ).toEqual(['outer']);
+    expect(
+      env.service.getWorkspacePluginConfig(env.nested).disabledSkillIds,
+    ).toEqual(['inner']);
+    await flush();
+    expect(env.record()).toMatchObject({
+      sourceFolders: [path.resolve(env.a)],
+    });
+    expect(env.record(env.nested)).toMatchObject({
+      sourceFolders: [path.resolve(env.nested)],
+    });
+    expect(
+      env.service
+        .getConfigHomeStatus(env.a)
+        ?.candidates.map((candidate) => candidate.folder),
+    ).toEqual([path.resolve(env.a)]);
+  });
+
+  it('hasWorkspaceState is true for a sub-folder and for the harness root when the home is active', () => {
+    const env = makeHomeEnv();
+    env.open(env.a);
+
+    expect(env.service.hasWorkspaceState(env.a)).toBe(true);
+    expect(env.service.hasWorkspaceState(env.repo)).toBe(true);
+    expect(env.service.hasWorkspaceState(env.b)).toBe(true);
+  });
+
+  it('a malformed home record makes the strict read an error and the lenient read the empty default', async () => {
+    const env = makeHomeEnv();
+    env.open(env.a, cfg({ disabledSkillIds: ['s1'], lastUpdated: 't' }));
+    seedRecord(env, 'garbage');
+
+    expect(env.service.getWorkspacePluginConfig(env.a)).toEqual(
+      cfg({ lastUpdated: undefined }),
+    );
+    await expect(
+      env.service.getEffectivePluginConfig(env.a),
+    ).rejects.toBeInstanceOf(SdkError);
+    expect(env.service.getConfigHomeStatus(env.a)).toBeNull();
+    await flush();
+    expect(env.home.writes).toEqual([]);
+  });
+});
+
+describe('PluginLoaderService — plugin source descriptors and contents', () => {
+  it('describes all four families, keeping two externals with one basename apart', async () => {
+    const h = track(
+      makeHarness({
+        bundledDirs: ['ptah-core'],
+        harnessDirs: [
+          'ptah-harness-release-notes',
+          'ptah-skillssh-acme-tailwind-v4',
+        ],
+        workspaceHarnessDirs: ['ptah-harness-local'],
+      }),
+    );
+    for (const [pluginId, source, displayName] of [
+      ['external:acme/toolkit/toolkit', 'acme/toolkit', 'Acme Toolkit'],
+      ['external:beta/plugins/toolkit', 'beta/plugins', 'Beta Toolkit'],
+    ]) {
+      await h.externalStore.recordInstall({
+        ...externalRecord(pluginId, 'toolkit'),
+        source,
+        displayName,
+      });
+    }
+
+    const descriptors = h.service.getPluginSourceDescriptors();
+    const names = new Map(
+      h.service.getAvailablePlugins().map((plugin) => [plugin.id, plugin.name]),
+    );
+    const base = h.pluginsBasePath;
+
+    expect(descriptors[path.join(base, 'ptah-core')]).toEqual({
+      sourceRef: 'ptah:ptah-core',
+      label: names.get('ptah-core'),
+    });
+    expect(descriptors[path.join(base, 'ptah-harness-release-notes')]).toEqual({
+      sourceRef: 'harness:ptah-harness-release-notes',
+      label: 'Release Notes',
+    });
+    expect(descriptors[wsPlugin(h, 'ptah-harness-local')]).toEqual({
+      sourceRef: 'harness:ptah-harness-local',
+      label: 'Local',
+    });
+    expect(
+      descriptors[path.join(base, 'ptah-skillssh-acme-tailwind-v4')],
+    ).toEqual({
+      sourceRef: 'skills-sh:ptah-skillssh-acme-tailwind-v4',
+      label: names.get('ptah-skillssh-acme-tailwind-v4'),
+    });
+    expect(
+      descriptors[path.join(base, 'external', 'acme', 'toolkit', 'toolkit')],
+    ).toEqual({
+      sourceRef: 'external:acme/toolkit/toolkit',
+      label: 'Acme Toolkit',
+    });
+    expect(
+      descriptors[path.join(base, 'external', 'beta', 'plugins', 'toolkit')],
+    ).toEqual({
+      sourceRef: 'external:beta/plugins/toolkit',
+      label: 'Beta Toolkit',
+    });
+  });
+
+  it('carries agent, skill and command names and counts listed from disk', () => {
+    const h = track(
+      makeHarness({
+        bundledDirs: ['ptah-core'],
+        skills: {
+          'ptah-harness-kit': [{ dir: 'b-skill' }, { dir: 'a-skill' }],
+        },
+      }),
+    );
+    const kit = path.join(h.pluginsBasePath, 'ptah-harness-kit');
+    fs.mkdirSync(path.join(kit, 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(kit, 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(kit, 'agents', 'reviewer.md'), 'r', 'utf-8');
+    fs.writeFileSync(path.join(kit, 'agents', 'architect.md'), 'a', 'utf-8');
+    fs.writeFileSync(path.join(kit, 'agents', 'notes.txt'), 'n', 'utf-8');
+    fs.writeFileSync(path.join(kit, 'commands', 'ship.md'), 's', 'utf-8');
+
+    const plugins = h.service.getAvailablePlugins();
+
+    expect(
+      plugins.find((plugin) => plugin.id === 'ptah-harness-kit'),
+    ).toMatchObject({
+      skillCount: 2,
+      skillNames: ['a-skill', 'b-skill'],
+      agentCount: 2,
+      agentNames: ['architect', 'reviewer'],
+      commandCount: 1,
+      commandNames: ['ship'],
+    });
+    // A bundled plugin that has not downloaded claims no contents.
+    expect(
+      plugins.find((plugin) => plugin.id === 'ptah-core'),
+    ).not.toHaveProperty('agentNames');
+  });
+});
+
+describe('PluginLoaderService — skills.sh roots: retired global, local workspace (TASK_2026_853 D-2/D-3)', () => {
+  function writeRetired(h: Harness, contents: unknown): void {
+    fs.writeFileSync(
+      path.join(h.pluginsBasePath, SKILLS_SH_RETIRED_FILE),
+      typeof contents === 'string' ? contents : JSON.stringify(contents),
+      'utf-8',
+    );
+  }
+
+  const retiredRegistry = (...ids: string[]) => ({
+    version: 1,
+    roots: Object.fromEntries(
+      ids.map((id) => [id, { retiredAt: '2026-10-31T00:00:00.000Z' }]),
+    ),
+  });
+
+  /** Every relative path under `root`, so a read-only claim is checkable. */
+  function listTree(root: string): string[] {
+    const out: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        out.push(path.relative(root, full));
+        if (entry.isDirectory()) walk(full);
+      }
+    };
+    walk(root);
+    return out.sort();
+  }
+
+  it('skips a retired user-global root on every discovery path', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: ['ptah-skillssh-legacy-kit', 'ptah-skillssh-fresh-kit'],
+        skills: {
+          'ptah-skillssh-legacy-kit': [{ dir: 'legacy' }],
+          'ptah-skillssh-fresh-kit': [{ dir: 'fresh' }],
+        },
+      }),
+    );
+    writeRetired(h, retiredRegistry('ptah-skillssh-legacy-kit'));
+    const legacy = path.join(h.pluginsBasePath, 'ptah-skillssh-legacy-kit');
+    const fresh = path.join(h.pluginsBasePath, 'ptah-skillssh-fresh-kit');
+
+    // Mirror sources in every host read this method.
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([fresh]);
+    // Harness overlay (reconciler desired state).
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([fresh]);
+    // Plugins panel.
+    const ids = h.service.getAvailablePlugins().map((plugin) => plugin.id);
+    expect(ids).toContain('ptah-skillssh-fresh-kit');
+    expect(ids).not.toContain('ptah-skillssh-legacy-kit');
+    // Source descriptors (clone identity).
+    const descriptors = h.service.getPluginSourceDescriptors();
+    expect(descriptors[fresh]).toBeDefined();
+    expect(descriptors[legacy]).toBeUndefined();
+    // The retired root stays on disk: retired, not deleted.
+    expect(fs.existsSync(path.join(legacy, 'skills', 'legacy'))).toBe(true);
+  });
+
+  it('lists a root again once its id is cleared from the registry (Make global)', () => {
+    const h = track(makeHarness({ harnessDirs: ['ptah-skillssh-acme-kit'] }));
+    const root = path.join(h.pluginsBasePath, 'ptah-skillssh-acme-kit');
+    writeRetired(h, retiredRegistry('ptah-skillssh-acme-kit'));
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([]);
+
+    writeRetired(h, retiredRegistry());
+
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([root]);
+  });
+
+  it('retires nothing, and warns, when the registry is malformed or not JSON', () => {
+    const h = track(makeHarness({ harnessDirs: ['ptah-skillssh-acme-kit'] }));
+    const root = path.join(h.pluginsBasePath, 'ptah-skillssh-acme-kit');
+
+    writeRetired(h, { version: 2, roots: { 'ptah-skillssh-acme-kit': {} } });
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([root]);
+    writeRetired(h, '{not json');
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([root]);
+
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Retired skills.sh registry malformed'),
+      expect.objectContaining({
+        path: path.join(h.pluginsBasePath, SKILLS_SH_RETIRED_FILE),
+      }),
+    );
+  });
+
+  it('does not warn when no registry file exists', () => {
+    const h = track(makeHarness({ harnessDirs: ['ptah-skillssh-acme-kit'] }));
+
+    expect(h.service.discoverSkillsShPluginPaths()).toHaveLength(1);
+    expect(h.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('never skips a workspace root by the global retired registry', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: ['ptah-skillssh-acme-kit'],
+        workspaceHarnessDirs: ['ptah-skillssh-acme-kit'],
+      }),
+    );
+    writeRetired(h, retiredRegistry('ptah-skillssh-acme-kit'));
+    const local = wsPlugin(h, 'ptah-skillssh-acme-kit');
+
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([]);
+    expect(h.service.discoverWorkspaceSkillsShPluginPaths()).toEqual([local]);
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([local]);
+  });
+
+  it('logs a skills.sh root shadow once until its paths change', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: ['ptah-skillssh-dup'],
+        workspaceHarnessDirs: ['ptah-skillssh-dup'],
+      }),
+    );
+    h.service.resolveCurrentPluginPaths();
+    h.service.resolveCurrentPluginPaths();
+    expect(
+      h.logger.debug.mock.calls.filter(([message]) =>
+        String(message).includes('Workspace skills.sh root shadows'),
+      ),
+    ).toHaveLength(1);
+    expect(
+      h.service['shouldLogShadow'](
+        'skills-sh',
+        'ptah-skillssh-dup',
+        '/new/workspace',
+        '/global',
+      ),
+    ).toBe(true);
+    expect(
+      h.service['shouldLogShadow'](
+        'skills-sh',
+        'ptah-skillssh-dup',
+        '/new/workspace',
+        '/global',
+      ),
+    ).toBe(false);
+  });
+
+  it('excludes Make global staging dirs in both roots', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: [
+          'ptah-skillssh-acme-kit',
+          '.staging-ptah-skillssh-acme-kit-1a2b3c',
+        ],
+        workspaceHarnessDirs: ['.staging-ptah-skillssh-other-kit-4d5e6f'],
+      }),
+    );
+
+    expect(h.service.discoverSkillsShPluginPaths()).toEqual([
+      path.join(h.pluginsBasePath, 'ptah-skillssh-acme-kit'),
+    ]);
+    expect(h.service.discoverWorkspaceSkillsShPluginPaths()).toEqual([]);
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([
+      path.join(h.pluginsBasePath, 'ptah-skillssh-acme-kit'),
+    ]);
+  });
+
+  it('builds workspace roots on workspacePluginsDir(ws), equal to the builder exemption parent', () => {
+    const h = track(
+      makeHarness({ workspaceHarnessDirs: ['ptah-skillssh-acme-kit'] }),
+    );
+    const [root] = h.service.discoverWorkspaceSkillsShPluginPaths();
+
+    expect(path.dirname(path.resolve(root))).toBe(
+      path.resolve(workspacePluginsDir(h.workspaceRoot) as string),
+    );
+  });
+
+  it('includes the workspace root in the overlay but never in the user-global (mirror) discovery', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: ['ptah-harness-alpha', 'ptah-skillssh-global-kit'],
+        workspaceHarnessDirs: ['ptah-skillssh-local-kit'],
+        workspaceSkills: {
+          'ptah-skillssh-local-kit': [
+            { dir: 'local', description: 'this repo only' },
+          ],
+        },
+      }),
+    );
+    const local = wsPlugin(h, 'ptah-skillssh-local-kit');
+
+    expect(h.service.resolveCurrentPluginPaths()).toContain(local);
+    // Each host's buildMirrorSources reads only these two.
+    expect(h.service.discoverSkillsShPluginPaths()).not.toContain(local);
+    expect(h.service.discoverHarnessPluginPaths()).not.toContain(local);
+
+    const plugins = h.service.getAvailablePlugins();
+    const localInfo = plugins.find((p) => p.id === 'ptah-skillssh-local-kit');
+    const globalInfo = plugins.find((p) => p.id === 'ptah-skillssh-global-kit');
+    expect(localInfo).toMatchObject({
+      source: 'skillssh',
+      description: 'this repo only',
+      skillCount: 1,
+    });
+    expect(localInfo?.keywords).toContain('workspace');
+    expect(globalInfo?.keywords).toContain('global');
+    // Never labelled as a harness plugin.
+    expect(
+      plugins.filter((p) => p.id === 'ptah-skillssh-local-kit'),
+    ).toHaveLength(1);
+    expect(h.service.getPluginSourceDescriptors()[local]).toEqual({
+      sourceRef: 'skills-sh:ptah-skillssh-local-kit',
+      label: 'Local Kit',
+    });
+  });
+
+  it('honours disabledPluginIds for a workspace skills.sh root', () => {
+    const h = track(
+      makeHarness({
+        workspaceHarnessDirs: ['ptah-skillssh-local-kit'],
+        disabledPluginIds: ['ptah-skillssh-local-kit'],
+      }),
+    );
+
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([]);
+  });
+
+  it('lists one path per id for an equal global/workspace Make global remnant, the workspace one', () => {
+    const h = track(
+      makeHarness({
+        harnessDirs: ['ptah-skillssh-acme-kit'],
+        skills: { 'ptah-skillssh-acme-kit': [{ dir: 'acme' }] },
+        workspaceHarnessDirs: ['ptah-skillssh-acme-kit'],
+        workspaceSkills: { 'ptah-skillssh-acme-kit': [{ dir: 'acme' }] },
+      }),
+    );
+    const local = wsPlugin(h, 'ptah-skillssh-acme-kit');
+
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([local]);
+    expect(
+      h.service
+        .getAvailablePlugins()
+        .filter((p) => p.id === 'ptah-skillssh-acme-kit'),
+    ).toHaveLength(1);
+    expect(
+      h.service
+        .discoverSkillsForPlugins(h.service.resolveCurrentPluginPaths())
+        .filter((skill) => skill.skillId === 'acme'),
+    ).toHaveLength(1);
+    // Expected and self-healing, so it is not a warning.
+    expect(h.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('lists only the active workspace root, never another open folder', () => {
+    const pluginsBasePath = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'ptah-skillssh-plugins-'),
+    );
+    const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-skillssh-wsA-'));
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-skillssh-wsB-'));
+    created.push(pluginsBasePath, rootA, rootB);
+    for (const [root, id] of [
+      [rootA, 'ptah-skillssh-only-a'],
+      [rootB, 'ptah-skillssh-only-b'],
+    ] as const) {
+      fs.mkdirSync(path.join(root, '.ptah', 'plugins', id), {
+        recursive: true,
+      });
+    }
+    const externalStore = new ExternalPluginStateStore();
+    externalStore.initialize(pluginsBasePath);
+    const service = new PluginLoaderService(
+      createMockLogger() as unknown as Logger,
+      externalStore,
+      // A is the active folder throughout.
+      createWorkspaceProvider(rootA) as never,
+    );
+    service.initialize(pluginsBasePath, createStateStorage());
+    const pathA = path.join(rootA, '.ptah', 'plugins', 'ptah-skillssh-only-a');
+    const pathB = path.join(rootB, '.ptah', 'plugins', 'ptah-skillssh-only-b');
+
+    expect(service.discoverWorkspaceSkillsShPluginPaths()).toEqual([pathA]);
+    expect(service.resolveCurrentPluginPaths()).toEqual([pathA]);
+    const ids = service.getAvailablePlugins().map((plugin) => plugin.id);
+    expect(ids).toContain('ptah-skillssh-only-a');
+    expect(ids).not.toContain('ptah-skillssh-only-b');
+    expect(Object.keys(service.getPluginSourceDescriptors())).not.toContain(
+      pathB,
+    );
+
+    // A reconcile pass for B sees B's root and not A's.
+    expect(service.discoverWorkspaceSkillsShPluginPaths(rootB)).toEqual([
+      pathB,
+    ]);
+    expect(service.resolveCurrentPluginPaths(rootB)).toEqual([pathB]);
+
+    // Neither workspace root reaches the user-global (mirror) discovery.
+    expect(service.discoverSkillsShPluginPaths()).toEqual([]);
+    expect(service.discoverHarnessPluginPaths()).toEqual([]);
+  });
+
+  it('reports no workspace skills.sh roots when no folder is open', () => {
+    const h = track(makeHarness({ harnessDirs: ['ptah-skillssh-acme-kit'] }));
+
+    expect(h.service.discoverWorkspaceSkillsShPluginPaths()).toEqual([]);
+  });
+
+  it('only reads {ws}/.ptah: discovery writes no file, .gitignore included', () => {
+    const h = track(
+      makeHarness({
+        workspaceHarnessDirs: ['ptah-skillssh-local-kit'],
+        workspaceSkills: { 'ptah-skillssh-local-kit': [{ dir: 'local' }] },
+      }),
+    );
+    const workspaceRoot = h.workspaceRoot as string;
+    const before = listTree(workspaceRoot);
+
+    h.service.discoverWorkspaceSkillsShPluginPaths();
+    h.service.resolveCurrentPluginPaths();
+    h.service.getAvailablePlugins();
+    h.service.getPluginSourceDescriptors();
+    h.service.getDisabledSkillIds();
+
+    expect(listTree(workspaceRoot)).toEqual(before);
+    expect(fs.existsSync(path.join(workspaceRoot, '.gitignore'))).toBe(false);
+  });
+
+  it('keeps bundled plugins and their agents alongside both skills.sh scopes', () => {
+    const h = track(
+      makeHarness({
+        bundledDirs: ['ptah-core'],
+        enabledPluginIds: ['ptah-core'],
+        skills: { 'ptah-core': [{ dir: 'core-skill' }] },
+        harnessDirs: ['ptah-skillssh-global-kit'],
+        workspaceHarnessDirs: ['ptah-skillssh-local-kit'],
+      }),
+    );
+    const core = path.join(h.pluginsBasePath, 'ptah-core');
+    fs.mkdirSync(path.join(core, 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(core, 'agents', 'architect.md'), 'a', 'utf-8');
+
+    expect(h.service.resolveCurrentPluginPaths()).toEqual([
+      core,
+      path.join(h.pluginsBasePath, 'ptah-skillssh-global-kit'),
+      wsPlugin(h, 'ptah-skillssh-local-kit'),
+    ]);
+    expect(h.service.resolvePluginPaths(['ptah-core'])).toEqual([core]);
+    expect(
+      h.service.getAvailablePlugins().find((p) => p.id === 'ptah-core'),
+    ).toMatchObject({
+      source: 'bundled',
+      skillCount: 1,
+      agentNames: ['architect'],
+    });
+    expect(h.service.getPluginSourceDescriptors()[core]).toMatchObject({
+      sourceRef: 'ptah:ptah-core',
+    });
   });
 });

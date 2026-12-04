@@ -12,10 +12,12 @@ import type {
 } from '@ptah-extension/shared';
 
 import { GatewayStateService } from '../services/gateway-state.service';
+import { PtahButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-platform-bindings-panel',
   standalone: true,
+  imports: [PtahButtonDirective, PtahInputDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (approvalToast(); as msg) {
@@ -23,7 +25,7 @@ import { GatewayStateService } from '../services/gateway-state.service';
         <span class="text-sm">{{ msg }}</span>
         <button
           type="button"
-          class="btn btn-ghost btn-xs"
+          ptahButton variant="ghost" size="xs"
           (click)="onDismissApprovalToast()"
         >
           Dismiss
@@ -59,7 +61,10 @@ import { GatewayStateService } from '../services/gateway-state.service';
                   type="text"
                   autocomplete="off"
                   data-testid="gateway-approve-code"
-                  class="input input-xs input-bordered w-24 font-mono"
+                  ptahInput
+                  size="xs"
+                  tone="mono"
+                  class="w-24"
                   placeholder="code"
                   [value]="bindingCodeFor(b.id)"
                   (input)="onBindingCodeInput(b.id, $event)"
@@ -78,7 +83,7 @@ import { GatewayStateService } from '../services/gateway-state.service';
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost hover:text-error"
+                  ptahButton variant="ghost" size="xs" tone="muted-danger"
                   (click)="onReject(b)"
                 >
                   Reject
@@ -86,7 +91,9 @@ import { GatewayStateService } from '../services/gateway-state.service';
                 @if (canAllowSender(b)) {
                   <button
                     type="button"
-                    class="btn btn-xs btn-ghost"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
                     [attr.data-testid]="'gateway-allow-sender-' + b.id"
                     (click)="onAllowSender(b)"
                   >
@@ -120,7 +127,9 @@ import { GatewayStateService } from '../services/gateway-state.service';
                 @if (canAllowSender(b)) {
                   <button
                     type="button"
-                    class="btn btn-xs btn-ghost"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
                     [attr.data-testid]="'gateway-allow-sender-' + b.id"
                     (click)="onAllowSender(b)"
                   >
@@ -129,7 +138,7 @@ import { GatewayStateService } from '../services/gateway-state.service';
                 }
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost hover:text-error"
+                  ptahButton variant="ghost" size="xs" tone="muted-danger"
                   (click)="onRevoke(b)"
                 >
                   Revoke

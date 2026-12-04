@@ -38,6 +38,7 @@ import {
   isSafePathToken,
   type ExternalInstallPlan,
   type ExternalInstallResult,
+  type ExternalLocalItem,
   type ExternalPluginMcpServer,
 } from '@ptah-extension/shared';
 import { GitHubContentClient } from '../github/github-content.client';
@@ -72,8 +73,25 @@ const MAX_FILE_COUNT = 1_000;
 /** Parallel raw.githubusercontent.com downloads, matching ContentDownloadService. */
 const MAX_CONCURRENCY = 10;
 
-/** How long a pending plan (and its downloaded bytes) stays valid. */
-const PLAN_TTL_MS = 10 * 60 * 1000;
+/**
+ * Overall wall-clock budget for building one install plan: the manifest, the
+ * trees API call(s) and every download batch together.
+ *
+ * Per-request timeouts in `GitHubContentClient` bound socket silence only, so a
+ * slow but steady transfer is never cut by them. This bound is what guarantees
+ * `plugins:install-external` answers before the webview gives up
+ * (`MARKETPLACE_RPC_TIMEOUTS.PLUGIN_INSTALL_MS`, 210 s) — keep it below that,
+ * with room for the IPC round trip.
+ */
+export const PLUGIN_INSTALL_PLAN_DEADLINE_MS = 180_000;
+
+/**
+ * How long a pending plan (and its downloaded bytes) stays valid. Exported so
+ * the RPC layer can give the plan's local-item approvals the same lifetime as
+ * the consent token they ride on.
+ */
+export const PLUGIN_INSTALL_PLAN_TTL_MS = 10 * 60 * 1000;
+const PLAN_TTL_MS = PLUGIN_INSTALL_PLAN_TTL_MS;
 
 /** How many plans may be pending at once before the oldest is evicted. */
 const MAX_PENDING_PLANS = 4;
@@ -95,6 +113,28 @@ interface PendingInstall {
   coordinate: ExternalPluginCoordinate;
   files: StagedFile[];
   createdAt: number;
+  /**
+   * Local items the RPC layer found in the way of this plan (A-plan). Held
+   * beside the token, never hashed into it: they describe local state, like
+   * collisions, and a local edit must not invalidate the user's consent.
+   */
+  localItems?: ExternalLocalItem[];
+}
+
+/** The skill, command and agent slugs a pending plan would install. */
+export interface ExternalPluginItemSlugs {
+  skills: string[];
+  commands: string[];
+  agents: string[];
+}
+
+/**
+ * The confirmed install, plus the local items its plan carried. The RPC layer
+ * reads `planLocalItems` to decide which approval ids the confirm may apply
+ * and strips it before answering the client.
+ */
+export interface ConfirmedExternalInstall extends ExternalInstallResult {
+  planLocalItems: ExternalLocalItem[];
 }
 
 @injectable()
@@ -124,14 +164,58 @@ export class ExternalPluginInstallerService {
    * Build a plan for installing `plugin` from `source`.
    *
    * Downloads the subtree into memory; writes nothing.
+   *
+   * Bounded by {@link PLUGIN_INSTALL_PLAN_DEADLINE_MS}. On expiry every
+   * in-flight request is aborted, no further download batch starts, the bytes
+   * staged so far are dropped with no plan remembered, and the caller receives
+   * a `timeout` error. The plan stages in memory only, so there is nothing on
+   * disk to clean up.
    */
   async planInstall(
     source: string,
     plugin: string,
   ): Promise<ExternalInstallPlan> {
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      PLUGIN_INSTALL_PLAN_DEADLINE_MS,
+    );
+
+    try {
+      // `untilAborted` guarantees the answer even if some collaborator ignores
+      // the signal; the signal is what actually stops the work.
+      return await untilAborted(
+        this.buildPlan(source, plugin, controller.signal),
+        controller.signal,
+      );
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) throw error;
+
+      this.logger.warn('[ExternalPluginInstallerService] Install plan timed out', {
+        source,
+        plugin,
+        elapsedMs: Date.now() - startedAt,
+        deadlineMs: PLUGIN_INSTALL_PLAN_DEADLINE_MS,
+      });
+      throw new PluginMarketplaceError(
+        'timeout',
+        `The plugin download took longer than ${Math.round(PLUGIN_INSTALL_PLAN_DEADLINE_MS / 60_000)} minutes and was stopped. Try again, or install a smaller plugin.`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async buildPlan(
+    source: string,
+    plugin: string,
+    signal: AbortSignal,
+  ): Promise<ExternalInstallPlan> {
     const { resolved, entry } = await this.registry.resolvePlugin(
       source,
       plugin,
+      signal,
     );
     const coordinate: ExternalPluginCoordinate = {
       owner: resolved.owner,
@@ -140,7 +224,7 @@ export class ExternalPluginInstallerService {
     };
     const pluginId = buildExternalPluginId(coordinate);
 
-    const staged = await this.downloadSubtree(resolved, entry);
+    const staged = await this.downloadSubtree(resolved, entry, signal);
     const version = this.resolveVersion(entry, staged.files);
     const displayName = this.resolveDisplayName(entry, staged.files);
     const mcpServers = describeMcpServers(entry);
@@ -174,6 +258,10 @@ export class ExternalPluginInstallerService {
       consentToken,
     };
 
+    // A plan that finished after its deadline was already reported as a
+    // timeout; remembering it would leave a consent token nobody was shown.
+    throwIfAborted(signal);
+
     this.rememberPlan({
       plan,
       coordinate,
@@ -190,7 +278,9 @@ export class ExternalPluginInstallerService {
    * @throws PluginMarketplaceError `consent-required` when the token is
    *   unknown or expired — the caller must obtain and show a fresh plan.
    */
-  async confirmInstall(consentToken: string): Promise<ExternalInstallResult> {
+  async confirmInstall(
+    consentToken: string,
+  ): Promise<ConfirmedExternalInstall> {
     const pluginsBasePath = this.requireInitialized();
     const pendingInstall = this.takePlan(consentToken);
 
@@ -232,7 +322,21 @@ export class ExternalPluginInstallerService {
     } catch (error: unknown) {
       await fsPromises
         .rm(targetDir, { recursive: true, force: true })
-        .catch(() => undefined);
+        .catch((cleanupError: unknown) => {
+          // The original write failure is rethrown below; a failed cleanup
+          // leaves a partial plugin tree behind, so it is logged here.
+          this.logger.warn(
+            '[ExternalPluginInstallerService] Partial plugin tree not removed',
+            {
+              pluginId: plan.pluginId,
+              code: (cleanupError as NodeJS.ErrnoException | null)?.code,
+              error:
+                cleanupError instanceof Error
+                  ? cleanupError.message
+                  : String(cleanupError),
+            },
+          );
+        });
       throw error;
     }
 
@@ -267,7 +371,40 @@ export class ExternalPluginInstallerService {
       skippedBinaryFiles: plan.skippedBinaryFiles,
       // Filled in by the RPC layer, same reason as on the plan.
       collisions: [],
+      planLocalItems: pendingInstall.localItems ?? [],
     };
+  }
+
+  /**
+   * The skill, command and agent slugs the pending plan `consentToken` would
+   * install, read from its staged file list. `null` when the plan is unknown
+   * or expired. Reads only; the plan stays pending.
+   */
+  planItemSlugs(consentToken: string): ExternalPluginItemSlugs | null {
+    const pendingInstall = this.peekPlan(consentToken);
+    if (!pendingInstall) return null;
+    return {
+      skills: collectSkillNames(pendingInstall.files),
+      commands: collectMarkdownNames(pendingInstall.files, 'commands'),
+      agents: collectMarkdownNames(pendingInstall.files, 'agents'),
+    };
+  }
+
+  /**
+   * Attach the local items the RPC layer found for the pending plan
+   * `consentToken` (A-plan). `confirmInstall` returns them, so a confirm can
+   * act only on approval ids its own plan issued. Replaces any earlier list.
+   *
+   * @returns false when the plan is unknown or expired; nothing is attached.
+   */
+  attachLocalItems(
+    consentToken: string,
+    items: readonly ExternalLocalItem[],
+  ): boolean {
+    const pendingInstall = this.peekPlan(consentToken);
+    if (!pendingInstall) return false;
+    pendingInstall.localItems = [...items];
+    return true;
   }
 
   /**
@@ -311,8 +448,13 @@ export class ExternalPluginInstallerService {
   private async downloadSubtree(
     resolved: ResolvedManifest,
     entry: MarketplaceManifestPlugin,
+    signal: AbortSignal,
   ): Promise<{ files: StagedFile[]; skippedBinaryFiles: string[] }> {
-    const tree = await this.github.fetchRepoTree(resolved.owner, resolved.repo);
+    const tree = await this.github.fetchRepoTree(
+      resolved.owner,
+      resolved.repo,
+      signal,
+    );
     const prefix = `${entry.source}/`;
 
     const blobs = tree.filter(
@@ -349,6 +491,8 @@ export class ExternalPluginInstallerService {
     let totalBytes = 0;
 
     for (let i = 0; i < blobs.length; i += MAX_CONCURRENCY) {
+      // Past the deadline no new batch is scheduled.
+      throwIfAborted(signal);
       const chunk = blobs.slice(i, i + MAX_CONCURRENCY);
       const downloaded = await Promise.all(
         chunk.map(async (node) => {
@@ -368,6 +512,7 @@ export class ExternalPluginInstallerService {
             resolved.owner,
             resolved.repo,
             node.path,
+            signal,
           );
           return { relativePath, blob };
         }),
@@ -459,6 +604,14 @@ export class ExternalPluginInstallerService {
     }
   }
 
+  /** Read a live plan by token without consuming it, or null. */
+  private peekPlan(consentToken: string): PendingInstall | null {
+    const pendingInstall = this.pending.get(consentToken);
+    if (!pendingInstall) return null;
+    if (Date.now() - pendingInstall.createdAt > PLAN_TTL_MS) return null;
+    return pendingInstall;
+  }
+
   /** Consume a plan by token, or null when unknown/expired. */
   private takePlan(consentToken: string): PendingInstall | null {
     const pendingInstall = this.pending.get(consentToken);
@@ -507,6 +660,42 @@ function mintConsentToken(
     hash.update(crypto.createHash('sha256').update(file.bytes).digest('hex'));
   }
   return hash.digest('hex');
+}
+
+/**
+ * Stop here once the plan's deadline has passed. What is thrown does not
+ * matter: `planInstall` sees the aborted signal and reports the timeout.
+ */
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new PluginMarketplaceError('timeout', 'Install plan aborted.');
+  }
+}
+
+/**
+ * Settle with `work`, or reject as soon as `signal` aborts — whichever comes
+ * first. The abort listener is released on either outcome.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void =>
+      reject(new PluginMarketplaceError('timeout', 'Install plan aborted.'));
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -587,6 +776,29 @@ function collectSkillNames(files: StagedFile[]): string[] {
   return [...names].sort();
 }
 
+/**
+ * Names (without `.md`) of the markdown files directly under `dir/` in the
+ * plugin root — the command or agent slugs a plugin ships. Sorted.
+ */
+function collectMarkdownNames(
+  files: StagedFile[],
+  dir: 'commands' | 'agents',
+): string[] {
+  const names = new Set<string>();
+  for (const file of files) {
+    const segments = file.relativePath.split('/');
+    if (
+      segments.length === 2 &&
+      segments[0] === dir &&
+      segments[1].toLowerCase().endsWith('.md') &&
+      segments[1].length > 3
+    ) {
+      names.add(segments[1].slice(0, -3));
+    }
+  }
+  return [...names].sort();
+}
+
 /** True when any path segment is a `scripts` directory. */
 function isScriptPath(relativePath: string): boolean {
   const segments = relativePath.split('/');
@@ -632,6 +844,10 @@ function readJsonFile<T>(
   try {
     json = JSON.parse(file.bytes.toString('utf8'));
   } catch {
+    // degradation-audit: optional-capability - pure helper over third-party
+    // plugin files; a malformed metadata file counts as absent (null), the
+    // same as one that fails the schema, and the caller falls back to the
+    // next source (the marketplace entry).
     return null;
   }
 

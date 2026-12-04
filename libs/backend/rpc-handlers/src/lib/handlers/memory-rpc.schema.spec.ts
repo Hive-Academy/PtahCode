@@ -6,7 +6,13 @@
  * `workspaceRoot: z.string().min(1)` guard introduced to fix Issue 1 (HIGH).
  */
 
-import { MemoryPurgeBySubjectPatternParamsSchema } from './memory-rpc.schema';
+import {
+  MemoryGraphParamsSchema,
+  MemoryListQuarantinedParamsSchema,
+  MemoryPurgeBySubjectPatternParamsSchema,
+  MemoryRestoreQuarantinedParamsSchema,
+  MemorySetTriggersParamsSchema,
+} from './memory-rpc.schema';
 
 describe('MemoryPurgeBySubjectPatternParamsSchema', () => {
   describe('valid inputs', () => {
@@ -115,5 +121,240 @@ describe('MemoryPurgeBySubjectPatternParamsSchema', () => {
       });
       expect(result.success).toBe(false);
     });
+  });
+});
+
+describe('MemoryRestoreQuarantinedParamsSchema', () => {
+  describe('valid inputs', () => {
+    it('accepts a named workspace with an ids selector', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/home/user/project',
+        ids: ['m-1', 'm-2'],
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it('accepts an explicit null workspaceRoot (the unscoped rows)', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: null,
+        all: true,
+      });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.workspaceRoot).toBeNull();
+    });
+
+    it('accepts a rule reason selector', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: 'C:/projects/my-app',
+        reason: 'rule:commitlint-scope-facts',
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it('accepts exactly 500 ids', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+        ids: Array.from({ length: 500 }, (_, i) => `m-${i}`),
+      });
+      expect(result.success).toBe(true);
+    });
+  });
+
+  describe('invalid inputs', () => {
+    it('rejects an omitted workspaceRoot key (never "current", never "all")', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        all: true,
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues[0].path).toContain('workspaceRoot');
+      }
+    });
+
+    it('rejects an empty-string workspaceRoot', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '',
+        all: true,
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects zero selectors', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects two selectors', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+        ids: ['m-1'],
+        reason: 'rule:commitlint-scope-facts',
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects all: false (not a selector)', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+        all: false,
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects an empty ids array', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+        ids: [],
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('rejects more than 500 ids', () => {
+      const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+        workspaceRoot: '/ws',
+        ids: Array.from({ length: 501 }, (_, i) => `m-${i}`),
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it.each(['commitlint-scope-facts', 'rule:', 'rule:Upper', 'rule:a b'])(
+      'rejects the reason %p',
+      (reason) => {
+        const result = MemoryRestoreQuarantinedParamsSchema.safeParse({
+          workspaceRoot: '/ws',
+          reason,
+        });
+        expect(result.success).toBe(false);
+      },
+    );
+  });
+});
+
+describe('MemoryListQuarantinedParamsSchema', () => {
+  it('defaults scope to workspace when omitted', () => {
+    const result = MemoryListQuarantinedParamsSchema.safeParse({});
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.scope).toBe('workspace');
+  });
+
+  it('accepts null, a string, or an omitted workspaceRoot', () => {
+    for (const params of [
+      { workspaceRoot: null },
+      { workspaceRoot: '/ws' },
+      { scope: 'all' },
+    ]) {
+      expect(MemoryListQuarantinedParamsSchema.safeParse(params).success).toBe(
+        true,
+      );
+    }
+  });
+
+  it.each([
+    ['an unknown scope', { scope: 'everything' }],
+    ['a non-rule reason', { reason: 'anything' }],
+    ['a limit of 0', { limit: 0 }],
+    ['a limit above 500', { limit: 501 }],
+    ['a negative offset', { offset: -1 }],
+    ['an empty-string workspaceRoot', { workspaceRoot: '' }],
+  ])('rejects %s', (_label, params) => {
+    expect(MemoryListQuarantinedParamsSchema.safeParse(params).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('MemorySetTriggersParamsSchema — enabled (TASK_2026_620 B-P)', () => {
+  it('accepts the pause payload { triggers: {}, enabled }', () => {
+    const result = MemorySetTriggersParamsSchema.safeParse({
+      triggers: {},
+      enabled: false,
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data).toEqual({ triggers: {}, enabled: false });
+    }
+  });
+
+  it('accepts a payload without enabled and leaves it undefined', () => {
+    const result = MemorySetTriggersParamsSchema.safeParse({
+      triggers: { bootScan: true },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.enabled).toBeUndefined();
+    }
+  });
+
+  it.each(['false', 0, 1, null])('rejects a non-boolean enabled (%p)', (v) => {
+    const result = MemorySetTriggersParamsSchema.safeParse({
+      triggers: {},
+      enabled: v,
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('MemoryGraphParamsSchema', () => {
+  it('accepts an empty object and defaults the scope to the workspace', () => {
+    const result = MemoryGraphParamsSchema.parse({});
+    expect(result.scope).toBe('workspace');
+    expect(result.maxNodes).toBeUndefined();
+  });
+
+  it.each([
+    [{ maxNodes: 0.4 }, { maxNodes: 1 }],
+    [{ maxNodes: 1500.9 }, { maxNodes: 1500 }],
+    [{ maxNodes: 99999 }, { maxNodes: 1500 }],
+    [{ k: 0 }, { k: 1 }],
+    [{ k: 8.7 }, { k: 8 }],
+    [{ k: 100 }, { k: 32 }],
+    [{ minSimilarity: 0.1 }, { minSimilarity: 0.5 }],
+    [{ minSimilarity: 1 }, { minSimilarity: 0.99 }],
+    [{ minSimilarity: 0.8 }, { minSimilarity: 0.8 }],
+  ])('clamps %j to %j', (input, expected) => {
+    expect(MemoryGraphParamsSchema.parse(input)).toMatchObject(expected);
+  });
+
+  it('keeps empty filter arrays (they mean "all")', () => {
+    const result = MemoryGraphParamsSchema.parse({
+      tiers: [],
+      kinds: [],
+      edgeKinds: [],
+    });
+    expect(result.tiers).toEqual([]);
+    expect(result.kinds).toEqual([]);
+    expect(result.edgeKinds).toEqual([]);
+  });
+
+  it('keeps a null workspaceRoot distinct from an omitted one', () => {
+    expect(
+      MemoryGraphParamsSchema.parse({ workspaceRoot: null }).workspaceRoot,
+    ).toBeNull();
+    expect(MemoryGraphParamsSchema.parse({}).workspaceRoot).toBeUndefined();
+  });
+
+  it.each([
+    [{ tiers: ['hot'] }],
+    [{ kinds: ['note'] }],
+    [{ edgeKinds: ['temporal'] }],
+    [{ maxNodes: Number.NaN }],
+    [{ k: Number.POSITIVE_INFINITY }],
+    [{ createdFrom: -1 }],
+    [{ createdFrom: 20, createdTo: 10 }],
+    [{ sessionId: '' }],
+    [{ workspaceRoot: '' }],
+    [{ scope: 'global' }],
+    [{ unknownKey: true }],
+  ])('rejects %j', (input) => {
+    expect(MemoryGraphParamsSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('accepts an equal createdFrom and createdTo', () => {
+    expect(
+      MemoryGraphParamsSchema.safeParse({ createdFrom: 10, createdTo: 10 })
+        .success,
+    ).toBe(true);
   });
 });

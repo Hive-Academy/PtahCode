@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 /**
  * OutputStyleEditorComponent specs.
  *
@@ -8,6 +9,9 @@
  *
  * What is asserted here, and why each one is a requirement rather than taste:
  *
+ *   - Drawer D-OS presentation with title and subtitle in NativeDrawerComponent (A25).
+ *   - Tab group with Edit | Preview via NativeTabGroupComponent (Gap G6).
+ *   - Fixed error copy: 'Could not save the output style.' (D15).
  *   - Req 3.5 — a blank or whitespace-only name blocks the submit with an
  *     inline error and never reaches the RPC surface.
  *   - Req 6.4 — the keep-coding-instructions toggle defaults ON.
@@ -62,12 +66,19 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { OutputStyleDetail } from '@ptah-extension/shared';
+import { By } from '@angular/platform-browser';
 import { OutputStyleEditorComponent } from './output-style-editor.component';
+import { OutputStyleInstructionsFieldComponent } from './output-style-instructions-field.component';
 import { OutputStyleStore } from './output-style.store';
+import { isDisabledControl } from '../feedback/busy-disabled.testing';
+import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 
 const COMPONENT_FILES = [
   'output-style-editor.component.ts',
+  'output-style-instructions-field.component.ts',
   'output-style-list.component.ts',
+  'output-style-notices.component.ts',
+  'output-style-parity-section.component.ts',
   'output-style-config.component.ts',
 ] as const;
 
@@ -87,16 +98,26 @@ const EXISTING_STYLE: OutputStyleDetail = {
 
 describe('OutputStyleEditorComponent', () => {
   let save: jest.Mock;
+  let load: jest.Mock;
+  /** A failed save shows as the page toast, not inside the drawer. */
+  let announce: jest.Mock;
   let fixture: ComponentFixture<OutputStyleEditorComponent>;
   let component: OutputStyleEditorComponent;
+  /** Batch 55b CS-2: the toggle and the Instructions body (Edit | Preview) live in this child of the editor. */
+  const instructionsField = (): OutputStyleInstructionsFieldComponent =>
+    fixture.debugElement.query(By.directive(OutputStyleInstructionsFieldComponent)).componentInstance;
+
+  function overlay(): HTMLElement {
+    return TestBed.inject(OverlayContainer).getContainerElement();
+  }
 
   function text(): string {
-    return fixture.nativeElement.textContent ?? '';
+    return overlay().textContent ?? '';
   }
 
   function setInputValue(selector: string, value: string): void {
     const element: HTMLInputElement =
-      fixture.nativeElement.querySelector(selector);
+      overlay().querySelector(selector);
     element.value = value;
     element.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -104,14 +125,17 @@ describe('OutputStyleEditorComponent', () => {
 
   beforeEach(() => {
     save = jest.fn().mockResolvedValue(null);
+    load = jest.fn().mockResolvedValue(null);
+    announce = jest.fn();
 
     TestBed.configureTestingModule({
       imports: [OutputStyleEditorComponent],
       providers: [
         {
           provide: OutputStyleStore,
-          useValue: { saving: signal(false), save },
+          useValue: { saving: signal(false), save, load },
         },
+        { provide: SettingsSaveFeedbackService, useValue: { announce } },
       ],
     });
 
@@ -124,6 +148,109 @@ describe('OutputStyleEditorComponent', () => {
     TestBed.resetTestingModule();
   });
 
+  describe('Drawer D-OS structure and controls (A25, Gap G6)', () => {
+    it('renders drawer header with title and subtitle', () => {
+      const header = overlay().querySelector('[drawer-header]');
+      expect(header).not.toBeNull();
+      expect(text()).toContain('New style');
+      expect(text()).toContain('Create a new output style');
+    });
+
+    it('renders footer buttons for Save and Cancel', () => {
+      const saveBtn = overlay().querySelector(
+        '[data-testid="output-style-save-button"]',
+      );
+      const cancelBtn = overlay().querySelector(
+        '[data-testid="output-style-cancel-button"]',
+      );
+      expect(saveBtn).not.toBeNull();
+      expect(cancelBtn).not.toBeNull();
+    });
+
+    it('switches between Edit and Preview tabs (Gap G6)', () => {
+      const field = instructionsField();
+      const tabGroup = overlay().querySelector(
+        'ptah-native-tab-group',
+      );
+      expect(tabGroup).not.toBeNull();
+      const stage = overlay().querySelector('#output-style-body')?.closest('.ptah-motion-stage') as HTMLElement | null;
+      expect(stage).not.toBeNull();
+
+      field.onTabChange('preview');
+      fixture.detectChanges();
+
+      expect(field.showPreview()).toBe(true);
+      expect(stage?.getAttribute('data-motion-dir')).toBe('forward');
+      expect(
+        overlay().querySelector('[data-test="body-preview"]'),
+      ).not.toBeNull();
+      expect(overlay().querySelector('[data-test="body-preview"]')?.classList.contains('ptah-motion-panel')).toBe(true);
+      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+
+      field.onTabChange('edit');
+      fixture.detectChanges();
+
+      expect(field.showPreview()).toBe(false);
+      expect(stage?.getAttribute('data-motion-dir')).toBe('back');
+      expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+      expect(
+        overlay().querySelector('#output-style-body'),
+      ).not.toBeNull();
+    });
+
+    it('hides the leaving editor panel while its animation completes', () => {
+      const panel = document.createElement('div');
+      const animationComplete = jest.fn();
+      instructionsField().leaveEditorPanel({ target: panel, animationComplete });
+      expect(panel.hasAttribute('inert')).toBe(true);
+      expect(panel.getAttribute('aria-hidden')).toBe('true');
+      expect(panel.classList.contains('ptah-motion-leave')).toBe(true);
+      expect(animationComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for every editor leave animation, including a cancelled one', async () => {
+      const panel = document.createElement('div');
+      let finishFirst = (): void => undefined;
+      let cancelSecond = (_reason: Error): void => undefined;
+      const first = new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+      const second = new Promise<void>((_resolve, reject) => {
+        cancelSecond = reject;
+      });
+      Object.defineProperty(panel, 'getAnimations', {
+        value: () => [{ finished: first }, { finished: second }],
+      });
+      const animationComplete = jest.fn();
+      instructionsField().leaveEditorPanel({ target: panel, animationComplete });
+      expect(animationComplete).not.toHaveBeenCalled();
+      finishFirst();
+      await Promise.resolve();
+      expect(animationComplete).not.toHaveBeenCalled();
+      cancelSecond(new Error('animation cancelled'));
+      await Promise.allSettled([first, second]);
+      await Promise.resolve();
+      expect(animationComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows fixed error sentence on save failure without raw host text (D15)', async () => {
+      save.mockResolvedValueOnce({
+        code: 'FS_ERROR',
+        message: 'Raw host error: disk full / ENOSPC',
+      });
+
+      setInputValue('#output-style-name', 'Brief');
+      setInputValue('#output-style-description', 'Fewer words.');
+
+      await component.submit();
+      fixture.detectChanges();
+
+      expect(announce).toHaveBeenCalledWith('Could not save the output style.', 'alert');
+      expect(overlay().querySelector('[role="alert"]')).toBeNull();
+      expect(text()).not.toContain('ENOSPC');
+    });
+  });
+
   describe('name validation (Req 3.5)', () => {
     it('blocks submit with an inline error when the name is blank', async () => {
       setInputValue('#output-style-description', 'Fewer words.');
@@ -134,7 +261,7 @@ describe('OutputStyleEditorComponent', () => {
       expect(save).not.toHaveBeenCalled();
       expect(component.showNameError()).toBe(true);
       expect(
-        fixture.nativeElement.querySelector('#output-style-name-error'),
+        overlay().querySelector('#output-style-name-error'),
       ).not.toBeNull();
       expect(text()).toContain('Give the style a name');
     });
@@ -154,7 +281,7 @@ describe('OutputStyleEditorComponent', () => {
       await component.submit();
       fixture.detectChanges();
 
-      const input = fixture.nativeElement.querySelector('#output-style-name');
+      const input = overlay().querySelector('#output-style-name');
       expect(input.getAttribute('aria-invalid')).toBe('true');
     });
 
@@ -178,14 +305,14 @@ describe('OutputStyleEditorComponent', () => {
     it('defaults ON for a new style (Req 6.4)', () => {
       expect(component.keepCodingInstructions()).toBe(true);
 
-      const toggle = fixture.nativeElement.querySelector(
+      const toggle = overlay().querySelector(
         'input[type="checkbox"]',
       );
       expect(toggle.checked).toBe(true);
     });
 
     it('states that the style is ADDED TO normal behaviour while ON (Req 6.2)', () => {
-      const hint = fixture.nativeElement.querySelector(
+      const hint = overlay().querySelector(
         '[data-test="keep-instructions-on-hint"]',
       );
 
@@ -194,7 +321,7 @@ describe('OutputStyleEditorComponent', () => {
         "added to the agent's normal coding behaviour",
       );
       expect(
-        fixture.nativeElement.querySelector(
+        overlay().querySelector(
           '[data-test="keep-instructions-off-warning"]',
         ),
       ).toBeNull();
@@ -204,7 +331,7 @@ describe('OutputStyleEditorComponent', () => {
       component.keepCodingInstructions.set(false);
       fixture.detectChanges();
 
-      const warning = fixture.nativeElement.querySelector(
+      const warning = overlay().querySelector(
         '[data-test="keep-instructions-off-warning"]',
       );
       expect(warning).not.toBeNull();
@@ -225,10 +352,10 @@ describe('OutputStyleEditorComponent', () => {
       expect(copy).not.toMatch(/replaces .*default coding instructions/i);
 
       // Non-blocking: the submit button stays enabled.
-      const submit = fixture.nativeElement.querySelector(
+      const submit = overlay().querySelector(
         'button[type="submit"]',
       );
-      expect(submit.disabled).toBe(false);
+      expect(isDisabledControl(submit)).toBe(false);
     });
 
     it('seeds the toggle from an existing style rather than forcing ON', () => {
@@ -248,6 +375,7 @@ describe('OutputStyleEditorComponent', () => {
     it('seeds every field and carries the E8 guard stamp into the save', async () => {
       expect(component.name()).toBe('Simplified Technical English');
       expect(component.body()).toBe('# Style\n\nWrite short sentences.');
+      expect(component.tier()).toBe('user');
       expect(component.tierLocked()).toBe(true);
 
       await component.submit();
@@ -292,15 +420,369 @@ describe('OutputStyleEditorComponent', () => {
 
       expect(save.mock.calls[1][0].overwrite).toBe(true);
     });
+
+    it('emits the saved name so the parent can return focus to that row', async () => {
+      const saved = jest.fn();
+      component.saved.subscribe(saved);
+
+      await component.submit();
+
+      expect(saved).toHaveBeenCalledWith('Simplified Technical English');
+    });
+  });
+
+  describe('stale file conflict (Serious 1)', () => {
+    const FRESH: OutputStyleDetail = {
+      ...EXISTING_STYLE,
+      body: '# Style\n\nChanged by a teammate.',
+      mtime: 1_700_000_999_000,
+      byteLength: 57,
+    };
+
+    const dialog = (): HTMLElement | null =>
+      overlay().querySelector('[data-testid="output-style-stale-dialog"]');
+    const button = (testId: string): HTMLButtonElement =>
+      overlay().querySelector(`[data-testid="${testId}"]`);
+
+    beforeEach(async () => {
+      fixture.componentRef.setInput('draft', EXISTING_STYLE);
+      fixture.detectChanges();
+      component.body.set('# Style\n\nMy edit.');
+      save.mockResolvedValueOnce({
+        code: 'STALE_FILE',
+        message: '"simplified-technical-english.md" changed on disk after it was opened. Nothing was written — reload the style and apply your edit again.',
+      });
+    });
+
+    it('re-reads the file and offers Reload or Overwrite, with copy that matches the buttons', async () => {
+      load.mockResolvedValueOnce(FRESH);
+
+      await component.submit();
+      fixture.detectChanges();
+
+      expect(load).toHaveBeenCalledWith('Simplified Technical English', 'user');
+      const copy = dialog()?.textContent?.replace(/\s+/g, ' ') ?? '';
+      expect(copy).toContain('Reload shows the current file');
+      expect(copy).toContain('Overwrite replaces the current file');
+      expect(copy).not.toContain('Replace it');
+      expect(copy).not.toContain('Keep both');
+      expect(copy).not.toContain('reload the style and apply your edit again');
+    });
+
+    it('Overwrite sends the file\'s current stamp with overwrite, so the host stale check passes', async () => {
+      load.mockResolvedValueOnce(FRESH);
+      await component.submit();
+      fixture.detectChanges();
+
+      save.mockResolvedValueOnce(null);
+      button('output-style-stale-overwrite').click();
+      await fixture.whenStable();
+
+      expect(save.mock.calls[1][0]).toEqual(
+        expect.objectContaining({
+          body: '# Style\n\nMy edit.',
+          expectedMtime: 1_700_000_999_000,
+          expectedByteLength: 57,
+          overwrite: true,
+        }),
+      );
+    });
+
+    it('Reload asks before discarding, then shows the current file and saves against its stamp', async () => {
+      load.mockResolvedValueOnce(FRESH);
+      await component.submit();
+      fixture.detectChanges();
+
+      button('output-style-stale-reload').click();
+      fixture.detectChanges();
+      expect(component.body()).toBe('# Style\n\nMy edit.');
+      expect(dialog()?.textContent).toContain('Discard your edits and load the current file?');
+
+      button('output-style-stale-discard-reload').click();
+      fixture.detectChanges();
+      expect(dialog()).toBeNull();
+      expect(component.body()).toBe('# Style\n\nChanged by a teammate.');
+
+      await component.submit();
+      expect(save.mock.calls[1][0]).toEqual(
+        expect.objectContaining({ expectedMtime: 1_700_000_999_000, expectedByteLength: 57 }),
+      );
+      expect(save.mock.calls[1][0].overwrite).toBeUndefined();
+    });
+
+    it('keeps Save disabled from the start of the save until the stale dialog is shown; a second submit is ignored (N2)', async () => {
+      let finishLoad: (detail: OutputStyleDetail) => void = () => undefined;
+      load.mockReturnValueOnce(new Promise<OutputStyleDetail>((resolve) => (finishLoad = resolve)));
+      const saveButton = (): HTMLButtonElement => button('output-style-save-button');
+
+      const first = component.submit();
+      for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+      fixture.detectChanges();
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(dialog()).toBeNull();
+      expect(isDisabledControl(saveButton())).toBe(true);
+
+      await component.submit();
+      expect(save).toHaveBeenCalledTimes(1);
+
+      finishLoad(FRESH);
+      await first;
+      fixture.detectChanges();
+      expect(dialog()).not.toBeNull();
+      // 2.6: the open stale prompt keeps Save off; Save comes back when the user closes the prompt.
+      expect(isDisabledControl(saveButton())).toBe(true);
+      component.dismissConflict();
+      fixture.detectChanges();
+      expect(isDisabledControl(saveButton())).toBe(false);
+    });
+
+    it('Back on the reload confirm returns to the Overwrite / Reload / Cancel variant', async () => {
+      load.mockResolvedValueOnce(FRESH);
+      await component.submit();
+      fixture.detectChanges();
+
+      button('output-style-stale-reload').click();
+      fixture.detectChanges();
+      expect(button('output-style-stale-discard-reload')).not.toBeNull();
+      expect(button('output-style-stale-overwrite')).toBeNull();
+
+      const back = Array.from(dialog()?.querySelectorAll('button') ?? []).find(
+        (candidate) => candidate.textContent?.trim() === 'Back',
+      );
+      back?.click();
+      fixture.detectChanges();
+
+      expect(button('output-style-stale-overwrite')).not.toBeNull();
+      expect(button('output-style-stale-reload')).not.toBeNull();
+      expect(button('output-style-stale-discard-reload')).toBeNull();
+      expect(component.body()).toBe('# Style\n\nMy edit.');
+    });
+
+    it('offers no Overwrite when the current file cannot be read', async () => {
+      load.mockResolvedValueOnce(null);
+
+      await component.submit();
+      fixture.detectChanges();
+
+      expect(dialog()?.textContent).toContain('Ptah could not read the current file');
+      expect(overlay().querySelector('[data-testid="output-style-stale-overwrite"]')).toBeNull();
+    });
+  });
+
+  describe('inline dialogs: focus and local Esc (Moderate 7)', () => {
+    beforeEach(() => document.body.appendChild(fixture.nativeElement));
+    afterEach(() => fixture.nativeElement.remove());
+
+    it('the replace prompt takes focus on its safe choice and Esc closes only the prompt', async () => {
+      const cancelled = jest.fn();
+      component.cancelled.subscribe(cancelled);
+      fixture.componentRef.setInput('draft', EXISTING_STYLE);
+      fixture.detectChanges();
+      save.mockResolvedValueOnce({ code: 'FILE_EXISTS', message: '"x.md" already exists in this tier.' });
+
+      await component.submit();
+      fixture.detectChanges();
+      expect(document.activeElement?.textContent?.trim()).toBe("Keep both — I'll rename");
+
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+
+      expect(component.conflict()).toBeNull();
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(overlay().querySelector('[data-testid="output-style-drawer"]')).not.toBeNull();
+    });
+  });
+
+  describe('confirm-state guards (2.6)', () => {
+    const FRESH: OutputStyleDetail = { ...EXISTING_STYLE, body: '# Style\n\nChanged.', mtime: 1_700_000_999_000, byteLength: 57 };
+    const by = <T extends HTMLElement = HTMLElement>(testId: string): T | null =>
+      overlay().querySelector(`[data-testid="${testId}"]`);
+    const panel = (): HTMLElement => by('native-drawer-panel') as HTMLElement;
+
+    async function openConfirm(kind: 'discard' | 'conflict' | 'stale'): Promise<string> {
+      fixture.componentRef.setInput('draft', EXISTING_STYLE);
+      fixture.detectChanges();
+      component.body.set('# Style\n\nMy edit.');
+      if (kind === 'discard') {
+        component.requestClose();
+        fixture.detectChanges();
+        return 'output-style-discard-confirm';
+      }
+      if (kind === 'conflict') {
+        save.mockResolvedValueOnce({ code: 'FILE_EXISTS', message: '"x.md" already exists in this tier.' });
+      } else {
+        save.mockResolvedValueOnce({ code: 'STALE_FILE', message: 'changed on disk' });
+        load.mockResolvedValueOnce(FRESH);
+      }
+      await component.submit();
+      fixture.detectChanges();
+      return kind === 'conflict' ? 'output-style-conflict-dialog' : 'output-style-stale-dialog';
+    }
+
+    beforeEach(() => document.body.appendChild(fixture.nativeElement));
+    afterEach(() => fixture.nativeElement.remove());
+
+    it.each(['discard', 'conflict', 'stale'] as const)(
+      'the %s confirm renders after the form, is not modal, and turns Save and Cancel off',
+      async (kind) => {
+        const confirm = by(await openConfirm(kind)) as HTMLElement;
+        const form = overlay().querySelector('#output-style-editor-form') as HTMLElement;
+
+        expect(confirm.getAttribute('role')).toBe('alertdialog');
+        expect(confirm.getAttribute('aria-modal')).toBe('false');
+        expect(confirm.classList).toContain('sticky');
+        expect(form.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(form.contains(confirm)).toBe(false);
+        expect(by<HTMLButtonElement>('output-style-save-button')?.disabled).toBe(true);
+        expect(by<HTMLButtonElement>('output-style-cancel-button')?.disabled).toBe(true);
+      },
+    );
+
+    it.each(['discard', 'conflict', 'stale'] as const)(
+      'submit() writes nothing while the %s confirm is open',
+      async (kind) => {
+        await openConfirm(kind);
+        save.mockClear();
+
+        await component.submit();
+        (overlay().querySelector('#output-style-editor-form') as HTMLFormElement).dispatchEvent(
+          new Event('submit', { cancelable: true }),
+        );
+        await fixture.whenStable();
+
+        expect(save).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['conflict', 'stale'] as const)(
+      'Esc on the drawer and the backdrop keep an open %s prompt and focus its safe choice',
+      async (kind) => {
+        const cancelled = jest.fn();
+        component.cancelled.subscribe(cancelled);
+        const testId = await openConfirm(kind);
+        const safeChoice = document.activeElement;
+        expect(by(testId)?.contains(safeChoice)).toBe(true);
+
+        panel().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+        expect(by(testId)).not.toBeNull();
+        expect(by('output-style-discard-confirm')).toBeNull();
+
+        (overlay().querySelector('.cdk-overlay-backdrop.ptah-drawer-backdrop') as HTMLElement).click();
+        fixture.detectChanges();
+        expect(by(testId)).not.toBeNull();
+        expect(by('output-style-discard-confirm')).toBeNull();
+        expect(document.activeElement).toBe(safeChoice);
+        expect(cancelled).not.toHaveBeenCalled();
+      },
+    );
+
+    it('the confirm actions still save: "Replace it" writes with overwrite', async () => {
+      await openConfirm('conflict');
+      save.mockClear();
+      save.mockResolvedValueOnce(null);
+
+      const replace = Array.from(by('output-style-conflict-dialog')?.querySelectorAll('button') ?? []).find(
+        (candidate) => candidate.textContent?.trim() === 'Replace it',
+      );
+      replace?.click();
+      await fixture.whenStable();
+
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls[0][0]).toEqual(expect.objectContaining({ overwrite: true }));
+    });
+  });
+
+  describe('dirty draft guard (Moderate 7)', () => {
+    beforeEach(() => document.body.appendChild(fixture.nativeElement));
+    afterEach(() => fixture.nativeElement.remove());
+
+    it('closes at once when nothing was changed', () => {
+      const cancelled = jest.fn();
+      component.cancelled.subscribe(cancelled);
+
+      component.requestClose();
+
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    });
+
+    it('Esc on a dirty form asks first; Keep editing keeps the draft, Discard closes', () => {
+      const cancelled = jest.fn();
+      component.cancelled.subscribe(cancelled);
+      setInputValue('#output-style-name', 'Half-written');
+
+      const panel = overlay().querySelector('[data-testid="native-drawer-panel"]') as HTMLElement;
+      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+
+      expect(cancelled).not.toHaveBeenCalled();
+      const confirm = overlay().querySelector('[data-testid="output-style-discard-confirm"]');
+      expect(confirm).not.toBeNull();
+      expect(document.activeElement?.textContent?.trim()).toBe('Keep editing');
+
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(overlay().querySelector('[data-testid="output-style-discard-confirm"]')).toBeNull();
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(component.name()).toBe('Half-written');
+
+      (overlay().querySelector('.cdk-overlay-backdrop.ptah-drawer-backdrop') as HTMLElement).click();
+      fixture.detectChanges();
+      (overlay().querySelector('[data-testid="output-style-discard-button"]') as HTMLButtonElement).click();
+
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('deviation 6 text colour (D1)', () => {
+    it('validation messages are base-content text at 12 px, with the colour on the icon', async () => {
+      await component.submit();
+      fixture.detectChanges();
+
+      for (const id of ['#output-style-name-error', '#output-style-description-error']) {
+        const message = overlay().querySelector(id) as HTMLElement;
+        expect(message.classList).toContain('text-base-content');
+        expect(message.classList).toContain('text-xs');
+        expect(message.classList).not.toContain('text-error');
+        expect(message.querySelector('lucide-angular')?.classList).toContain('text-error');
+      }
+    });
+
+    it('the coding-instructions OFF warning is 12 px base-content text with a warning icon', () => {
+      component.keepCodingInstructions.set(false);
+      fixture.detectChanges();
+
+      const warning = overlay().querySelector('[data-test="keep-instructions-off-warning"]') as HTMLElement;
+      expect(warning.classList).toContain('text-base-content');
+      expect(warning.classList).toContain('text-xs');
+      expect(warning.className).not.toMatch(/text-warning|text-\[10px\]/);
+      expect(warning.querySelector('lucide-angular')?.classList).toContain('text-warning');
+    });
+  });
+
+  describe('instructions field (Batch 55b CS-2 split)', () => {
+    it('edits the body and toggle values the editor owns, both ways', () => {
+      const textarea = overlay().querySelector('#output-style-body') as HTMLTextAreaElement;
+      textarea.value = '# Typed';
+      textarea.dispatchEvent(new Event('input'));
+      expect(component.body()).toBe('# Typed');
+      const toggle = overlay().querySelector('input[aria-label="Keep the default coding instructions"]') as HTMLInputElement;
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change'));
+      expect(component.keepCodingInstructions()).toBe(false);
+      component.body.set('# From the editor');
+      fixture.detectChanges();
+      expect(instructionsField().body()).toBe('# From the editor');
+    });
   });
 
   describe('markdown preview', () => {
     it('renders the body through ptah-markdown-block, never raw HTML', () => {
       component.body.set('# Heading');
-      component.showPreview.set(true);
+      instructionsField().showPreview.set(true);
       fixture.detectChanges();
 
-      const preview = fixture.nativeElement.querySelector(
+      const preview = overlay().querySelector(
         '[data-test="body-preview"]',
       );
       expect(preview.querySelector('ptah-markdown-block')).not.toBeNull();
@@ -310,7 +792,7 @@ describe('OutputStyleEditorComponent', () => {
     });
 
     it('shows a placeholder instead of an empty renderer', () => {
-      component.showPreview.set(true);
+      instructionsField().showPreview.set(true);
       fixture.detectChanges();
 
       expect(text()).toContain('Nothing to preview yet');

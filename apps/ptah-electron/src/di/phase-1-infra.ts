@@ -3,8 +3,8 @@
  *
  * Registers (in order):
  *   - Platform-agnostic vscode-core services via registerVsCodeCorePlatformAgnostic
- *     (Phase 1.0b: SENTRY_SERVICE, Phase 1.1: LICENSE_SERVICE, Phase 1.1b:
- *     AUTH_SECRETS_SERVICE, Phase 1.2: RPC_HANDLER, MESSAGE_VALIDATOR,
+ *     (Phase 1.0b: SENTRY_SERVICE, Phase 1.1b: AUTH_SECRETS_SERVICE,
+ *     Phase 1.2: RPC_HANDLER, MESSAGE_VALIDATOR,
  *     AGENT_SESSION_WATCHER_SERVICE, SUBAGENT_REGISTRY_SERVICE)
  *   - Phase 1.3: TOKENS.FILE_SYSTEM_MANAGER shim (delegates to IFileSystemProvider)
  *   - Phase 1.4: TOKENS.CONFIG_MANAGER shim (file-based settings routing)
@@ -19,13 +19,13 @@ import {
   PLATFORM_TOKENS,
   FILE_BASED_SETTINGS_KEYS,
   isFileBasedSettingKey,
-  type IStateStorage,
-  type ISecretStorage,
+  type StateStorageMigrationReceipt,
 } from '@ptah-extension/platform-core';
 import type { ElectronPlatformOptions } from '@ptah-extension/platform-electron';
 import {
   TOKENS,
   registerVsCodeCorePlatformAgnostic,
+  registerExtensionContextShim,
   ConfigManager,
   WorkspaceContextManager,
   WorkspaceAwareStateStorage,
@@ -35,6 +35,49 @@ import {
   ElectronStateStorage,
   ElectronWorkspaceProvider,
 } from '@ptah-extension/platform-electron';
+import {
+  SESSION_METADATA_MIGRATION,
+  SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
+} from '@ptah-extension/agent-sdk';
+import { TURN_CHANGE_SETS_KEY_PREFIX } from '@ptah-extension/rpc-handlers';
+import { registerSessionStoreServices } from '@ptah-extension/persistence-sqlite';
+
+/**
+ * Keys the worker storage reads on demand instead of loading into its startup
+ * cache: per-session values that can each reach several MB.
+ */
+const WORKER_CACHE_EXCLUDE_KEY_PREFIXES: readonly string[] = [
+  ...SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
+  TURN_CHANGE_SETS_KEY_PREFIX,
+];
+
+function logMigrationReceipt(
+  logger: Logger,
+  receipt: StateStorageMigrationReceipt,
+): void {
+  const counters = {
+    sourceKey: receipt.sourceKey,
+    committedGeneration: receipt.committedGeneration,
+    itemCount: receipt.itemCount,
+    extractedValueCount: receipt.extractedValueCount,
+    droppedStdoutCount: receipt.droppedStdoutCount,
+    stdoutFallbackCount: receipt.stdoutFallbackCount,
+    droppedBulkWithoutIdCount: receipt.droppedBulkWithoutIdCount,
+    skippedItemCount: receipt.skippedItemCount,
+  };
+  const lostCount =
+    receipt.droppedStdoutCount +
+    receipt.droppedBulkWithoutIdCount +
+    receipt.skippedItemCount;
+  if (lostCount > 0) {
+    logger.warn(
+      '[Electron DI] Workspace state split dropped or skipped values',
+      counters,
+    );
+    return;
+  }
+  logger.info('[Electron DI] Workspace state split completed', counters);
+}
 
 /**
  * Phase 1: Register logger-adjacent infrastructure services and environment shims.
@@ -47,6 +90,7 @@ export function registerPhase1Infra(
   logger: Logger,
 ): void {
   logger.info('[Electron DI] Starting service registration...');
+  container.register(PLATFORM_TOKENS.HOST_KIND, { useValue: 'electron' });
   registerVsCodeCorePlatformAgnostic(container, logger);
   try {
     const fileSystemProvider = container.resolve(
@@ -85,57 +129,13 @@ export function registerPhase1Infra(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  try {
-    const globalState = container.resolve<IStateStorage>(
-      PLATFORM_TOKENS.STATE_STORAGE,
-    );
-    const secretStorage = container.resolve<ISecretStorage>(
-      PLATFORM_TOKENS.SECRET_STORAGE,
-    );
-    const extensionContextShim = {
-      globalState: {
-        get: <T>(key: string): T | undefined => globalState.get<T>(key),
-        update: async (key: string, value: unknown): Promise<void> => {
-          await globalState.update(key, value);
-        },
-        keys: () => [] as readonly string[],
-        setKeysForSync: () => {
-          /* no-op in Electron */
-        },
-      },
-      secrets: {
-        get: async (key: string): Promise<string | undefined> =>
-          secretStorage.get(key),
-        store: async (key: string, value: string): Promise<void> =>
-          secretStorage.store(key, value),
-        delete: async (key: string): Promise<void> => secretStorage.delete(key),
-        onDidChange: (_listener: unknown) => ({
-          dispose: () => {
-            /* no-op: Electron has no secret change events */
-          },
-        }),
-      },
-      subscriptions: [] as { dispose: () => void }[],
-      extensionUri: { fsPath: options.appPath, scheme: 'file' },
-      globalStorageUri: {
-        fsPath: options.userDataPath,
-        scheme: 'file',
-      },
-      extensionPath: options.appPath,
-      extensionMode: process.env['NODE_ENV'] === 'development' ? 2 : 1,
-    };
-    container.register(TOKENS.EXTENSION_CONTEXT, {
-      useValue: extensionContextShim,
-    });
-    logger.info(
-      '[Electron DI] EXTENSION_CONTEXT shim registered (delegates to platform storage)',
-    );
-  } catch (error) {
-    logger.error(
-      '[Electron DI] Failed to register EXTENSION_CONTEXT shim — agent-sdk/llm services may fail',
-      { error: error instanceof Error ? error.message : String(error) },
-    );
-  }
+  // The shim itself — and its own try/catch — belongs to `vscode-core`, which
+  // owns the token and the shape `AuthSecretsService` reads off it. Only the two
+  // paths are this host's.
+  registerExtensionContextShim(container, logger, {
+    appPath: options.appPath,
+    userDataPath: options.userDataPath,
+  });
   const defaultWorkspaceStoragePath = path.join(
     options.userDataPath,
     'workspace-storage',
@@ -144,11 +144,27 @@ export function registerPhase1Infra(
   const workspaceAwareStorage = new WorkspaceAwareStateStorage(
     defaultWorkspaceStoragePath,
     (storageDirPath) =>
-      new ElectronStateStorage(storageDirPath, 'workspace-state.json'),
+      new ElectronStateStorage(
+        storageDirPath,
+        'workspace-state.json',
+        options.stateStorageWorkerPath
+          ? {
+              workerPath: options.stateStorageWorkerPath,
+              migrations: [SESSION_METADATA_MIGRATION],
+              cacheExcludeKeyPrefixes: WORKER_CACHE_EXCLUDE_KEY_PREFIXES,
+              onMigrationReceipt: (receipt) =>
+                logMigrationReceipt(logger, receipt),
+            }
+          : undefined,
+      ),
   );
   container.register(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {
     useValue: workspaceAwareStorage,
   });
+  // One session store for every project (PTAH-35). Bound here, before any
+  // service resolves the session metadata store; the legacy copy-forward runs
+  // after workspace restore and opens the store's read gate when done.
+  registerSessionStoreServices(container, logger, { host: 'electron' });
 
   const workspaceContextManager = new WorkspaceContextManager(
     options.userDataPath,
@@ -157,47 +173,6 @@ export function registerPhase1Infra(
   container.register(TOKENS.WORKSPACE_CONTEXT_MANAGER, {
     useValue: workspaceContextManager,
   });
-  if (options.initialFolders && options.initialFolders.length > 0) {
-    const initialPath = options.initialFolders[0];
-    workspaceContextManager.createWorkspace(initialPath).then(
-      (result) => {
-        if (result.success) {
-          workspaceContextManager.switchWorkspace(initialPath).then(
-            () => {
-              logger.info(
-                '[Electron DI] Initial workspace created and activated',
-                { path: initialPath },
-              );
-            },
-            (err: unknown) => {
-              logger.warn(
-                '[Electron DI] Failed to switch to initial workspace',
-                {
-                  path: initialPath,
-                  error: err instanceof Error ? err.message : String(err),
-                },
-              );
-            },
-          );
-        } else {
-          logger.warn(
-            '[Electron DI] Failed to create initial workspace — using default storage',
-            { path: initialPath, error: result.error },
-          );
-        }
-      },
-      (err: unknown) => {
-        logger.warn(
-          '[Electron DI] Failed to create initial workspace — using default storage',
-          {
-            path: initialPath,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
-      },
-    );
-  }
-
   logger.info(
     '[Electron DI] WorkspaceAwareStateStorage and WorkspaceContextManager registered (TASK_2025_208)',
   );

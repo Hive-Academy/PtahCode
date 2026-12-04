@@ -48,6 +48,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 }));
 
 import { EnhancedPromptsService } from './enhanced-prompts.service';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import type {
   PromptDesignerInput,
   PromptDesignerOutput,
@@ -71,8 +72,7 @@ interface Mocks {
     onInvalidation: jest.Mock;
     invalidate: jest.Mock;
     invalidationCallback:
-      | ((event: { reason: string; workspacePath: string }) => void)
-      | null;
+      ((event: { reason: string; workspacePath: string }) => void) | null;
   };
   context: { globalState: { get: jest.Mock; update: jest.Mock } };
   workspaceIntelligence: {
@@ -80,8 +80,12 @@ interface Mocks {
     getCurrentWorkspaceInfo: jest.Mock;
   };
   internalQueryService: { execute: jest.Mock };
-  modelSettings: { selectedModel: { get: jest.Mock } };
-  analysisStorage: { writeEnhancedPromptTrace: jest.Mock };
+  workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
+  analysisStorage: {
+    writeEnhancedPromptTrace: jest.Mock;
+    resolveAuthorizedAnalysisDir: jest.Mock;
+  };
+  freshness: { getStatus: jest.Mock };
 }
 
 const testWorkspacePath = '/test/workspace';
@@ -93,8 +97,7 @@ function createMocks(): Mocks {
     onInvalidation: jest.fn(),
     invalidate: jest.fn().mockResolvedValue(undefined),
     invalidationCallback: null as
-      | ((event: { reason: string; workspacePath: string }) => void)
-      | null,
+      ((event: { reason: string; workspacePath: string }) => void) | null,
   };
   cacheService.onInvalidation.mockImplementation(
     (cb: (event: { reason: string; workspacePath: string }) => void) => {
@@ -128,14 +131,35 @@ function createMocks(): Mocks {
     internalQueryService: {
       execute: jest.fn(),
     },
-    modelSettings: {
-      selectedModel: { get: jest.fn().mockReturnValue(undefined) },
+    workspaceLlm: {
+      resolveSetup: jest.fn().mockResolvedValue({
+        kind: 'set',
+        snapshot: {
+          providerId: 'anthropic',
+          model: 'setup-model',
+          auth: { env: { ANTHROPIC_API_KEY: 'setup-key' } },
+        },
+      }),
+      resolveForPath: jest.fn(
+        async (_root: string, opts?: { requestedModel?: string }) => ({
+          providerId: 'anthropic',
+          model: opts?.requestedModel || 'default',
+        }),
+      ),
     },
     analysisStorage: {
+      resolveAuthorizedAnalysisDir: jest.fn((_root: string, dir: string) =>
+        dir.startsWith('.ptah/') ? `${testWorkspacePath}/${dir}` : dir,
+      ),
       writeEnhancedPromptTrace: jest.fn().mockResolvedValue({
         markdownPath: '/test/workspace/.ptah/analysis/enhanced-prompt.md',
         metadataPath: '/test/workspace/.ptah/analysis/enhanced-prompt.json',
       }),
+    },
+    freshness: {
+      getStatus: jest
+        .fn()
+        .mockResolvedValue({ state: 'missing', analysisDir: null }),
     },
   };
 }
@@ -149,8 +173,9 @@ function createService(mocks: Mocks): EnhancedPromptsService {
       mocks.context,
       mocks.workspaceIntelligence,
       mocks.internalQueryService,
-      mocks.modelSettings,
+      mocks.workspaceLlm,
       mocks.analysisStorage,
+      mocks.freshness,
     ] as unknown as ConstructorParameters<typeof EnhancedPromptsService>),
   );
 }
@@ -305,6 +330,15 @@ describe('EnhancedPromptsService', () => {
   });
 
   describe('isEnabled / setEnabled', () => {
+    it('keeps committed state after a failed write and recovers the queue', async () => {
+      mocks.context.globalState.update.mockRejectedValueOnce(new Error('write failed'));
+      const failedWrite = expect(service.setEnabled(testWorkspacePath, true)).rejects.toThrow('write failed');
+      await failedWrite;
+      expect(await service.isEnabled(testWorkspacePath)).toBe(false);
+      await service.setEnabled(testWorkspacePath, true);
+      expect(await service.isEnabled(testWorkspacePath)).toBe(true);
+    });
+
     it('returns false initially', async () => {
       expect(await service.isEnabled(testWorkspacePath)).toBe(false);
     });
@@ -461,10 +495,50 @@ describe('EnhancedPromptsService', () => {
       ).toBeNull();
     });
 
-    it('returns null when marker is missing', async () => {
+    // A legacy or hand-edited prompt without the marker used to reach lanes
+    // whole; it must never drop to no guidance (TASK_2026_597, R3.4).
+    it('returns the whole prompt, trimmed, when the marker is missing', async () => {
       mocks.context.globalState.get.mockReturnValue({
         enabled: true,
-        generatedPrompt: 'no marker here',
+        generatedPrompt: '  no marker here\n',
+        generatedAt: null,
+        detectedStack: null,
+        configHash: null,
+        workspacePath: testWorkspacePath,
+      });
+      expect(await service.getProjectGuidanceContent(testWorkspacePath)).toBe(
+        'no marker here',
+      );
+    });
+
+    it('caps a marker-less prompt at 64 KiB and keeps it non-empty', async () => {
+      const generatedPrompt = Array.from(
+        { length: 160 },
+        (_, n) => `### Legacy ${n}\n\n${'y'.repeat(500)}\n\n`,
+      ).join('');
+      mocks.context.globalState.get.mockReturnValue({
+        enabled: true,
+        generatedPrompt,
+        generatedAt: null,
+        detectedStack: null,
+        configHash: null,
+        workspacePath: testWorkspacePath,
+      });
+
+      const r = await service.getProjectGuidanceContent(testWorkspacePath);
+
+      expect(r).not.toBeNull();
+      expect(Buffer.byteLength(r as string, 'utf8')).toBeLessThanOrEqual(
+        64 * 1024,
+      );
+      expect(r).toContain('### Legacy 0');
+      expect(r).toContain('[Project guidance truncated at 64 KiB');
+    });
+
+    it('returns null for a whitespace-only prompt', async () => {
+      mocks.context.globalState.get.mockReturnValue({
+        enabled: true,
+        generatedPrompt: '   \n ',
         generatedAt: null,
         detectedStack: null,
         configHash: null,
@@ -486,6 +560,36 @@ describe('EnhancedPromptsService', () => {
       });
       const r = await service.getProjectGuidanceContent(testWorkspacePath);
       expect(r).toBe('## Project-Specific Guidance\n\nbody');
+    });
+
+    // This string is prepended to every CLI spawn and resent on every tool
+    // call of that lane, so an unbounded workspace analysis must not reach it.
+    it('caps oversized guidance at 64 KiB, cutting on a section boundary', async () => {
+      const section = (n: number): string =>
+        `### Section ${n}\n\n${'x'.repeat(500)}\n\n`;
+      const generatedPrompt =
+        'preamble\n## Project-Specific Guidance\n\n' +
+        Array.from({ length: 160 }, (_, i) => section(i)).join('');
+
+      mocks.context.globalState.get.mockReturnValue({
+        enabled: true,
+        generatedPrompt,
+        generatedAt: null,
+        detectedStack: null,
+        configHash: null,
+        workspacePath: testWorkspacePath,
+      });
+
+      const r = await service.getProjectGuidanceContent(testWorkspacePath);
+
+      expect(r).not.toBeNull();
+      expect(Buffer.byteLength(r as string, 'utf8')).toBeLessThanOrEqual(
+        64 * 1024,
+      );
+      expect(r).toContain('## Project-Specific Guidance');
+      expect(r).toContain('[Project guidance truncated at 64 KiB.]');
+      // Cut on a heading, so the retained tail is a whole section.
+      expect(r).toMatch(/x{500}\n\n\[Project guidance truncated/);
     });
   });
 
@@ -510,6 +614,153 @@ describe('EnhancedPromptsService', () => {
         fullOutput(),
       );
     }
+
+    it('keeps the bound reservation after execution until its caller releases it', async () => {
+      primeSuccessfulSdk();
+      const reservation = service.acquireBoundGeneration();
+      expect(reservation).not.toBeNull();
+      expect(service.acquireBoundGeneration()).toBeNull();
+      expect(await service.runWizard(testWorkspacePath)).toEqual({
+        success: false,
+        error: 'Generation already in progress',
+      });
+      const controller = new AbortController();
+      const route = await service.resolveGuidanceRoute(testWorkspacePath);
+      const result = await service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        },
+        undefined,
+        undefined,
+        { reservation: reservation!, signal: controller.signal, route },
+      );
+      expect(result.success).toBe(true);
+      expect(service.generationInProgress).toBe(true);
+      expect(service.acquireBoundGeneration()).toBeNull();
+      service.releaseBoundGeneration(reservation!);
+      expect(service.generationInProgress).toBe(false);
+      expect(mocks.freshness.getStatus).not.toHaveBeenCalled();
+      expect(mocks.workspaceLlm.resolveSetup).toHaveBeenCalledWith(
+        testWorkspacePath,
+      );
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'setup-model',
+          auth: { env: { ANTHROPIC_API_KEY: 'setup-key' } },
+        }),
+      );
+    });
+
+    it.each([
+      ['invalid', 'model-stale'],
+      ['unavailable', 'provider-unavailable'],
+    ])(
+      'rejects %s Setup routes without a workspace fallback',
+      async (kind, cause) => {
+        mocks.workspaceLlm.resolveSetup.mockResolvedValue({
+          kind,
+          cause,
+          source: 'setup',
+          provider: 'anthropic',
+          model: 'setup-model',
+        });
+        await expect(
+          service.resolveGuidanceRoute(testWorkspacePath),
+        ).rejects.toThrow(
+          `Setup model for guidance could not be resolved (${cause})`,
+        );
+        expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+        expect(mocks.internalQueryService.execute).not.toHaveBeenCalled();
+      },
+    );
+
+    it('stops before trace and state commit when cancelled during preparation', async () => {
+      primeSuccessfulSdk();
+      const reservation = service.acquireBoundGeneration();
+      const controller = new AbortController();
+      let releaseHash: (value: string) => void = () => undefined;
+      mocks.cacheService.computeDependencyHash.mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          releaseHash = resolve;
+        }),
+      );
+      const route = await service.resolveGuidanceRoute(testWorkspacePath);
+      const pending = service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        },
+        undefined,
+        undefined,
+        { reservation: reservation!, signal: controller.signal, route },
+      );
+      for (
+        let i = 0;
+        i < 10 &&
+        mocks.cacheService.computeDependencyHash.mock.calls.length === 0;
+        i++
+      )
+        await Promise.resolve();
+      controller.abort();
+      releaseHash('hash');
+      expect((await pending).success).toBe(false);
+      service.releaseBoundGeneration(reservation!);
+      expect(
+        mocks.analysisStorage.writeEnhancedPromptTrace,
+      ).not.toHaveBeenCalled();
+      expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+    });
+
+    it('stops after an in-flight stream abort without writing a trace', async () => {
+      primeSuccessfulSdk();
+      let releaseStream: (value: unknown) => void = () => undefined;
+      mockProcess.mockReturnValue(
+        new Promise((resolve) => {
+          releaseStream = resolve;
+        }),
+      );
+      const reservation = service.acquireBoundGeneration();
+      const controller = new AbortController();
+      const route = await service.resolveGuidanceRoute(testWorkspacePath);
+      const pending = service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        },
+        undefined,
+        undefined,
+        { reservation: reservation!, signal: controller.signal, route },
+      );
+      for (let i = 0; i < 10 && mockProcess.mock.calls.length === 0; i++)
+        await Promise.resolve();
+      controller.abort();
+      releaseStream({ structuredOutput: { ok: true } });
+      expect((await pending).success).toBe(false);
+      service.releaseBoundGeneration(reservation!);
+      expect(
+        mocks.analysisStorage.writeEnhancedPromptTrace,
+      ).not.toHaveBeenCalled();
+    });
 
     it('returns failure when generation lock is already held', async () => {
       primeSuccessfulSdk();
@@ -587,6 +838,75 @@ describe('EnhancedPromptsService', () => {
       expect(result.success).toBe(true);
       expect(result.state?.detectedStack?.projectType).toBe('monorepo');
       expect(mocks.cacheService.set).toHaveBeenCalled();
+    });
+
+    it('detects monorepo when nx is only in devDependencies', async () => {
+      mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+        name: 'p',
+        type: 'app',
+        path: '/p',
+        dependencies: ['react', 'onnx'],
+        devDependencies: ['nx', 'jest', 'typescript'],
+        fileStatistics: { '.ts': 5 },
+        totalFiles: 5,
+      });
+      mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockReturnValue({
+        name: 'p',
+        path: '/p',
+        projectType: 'app',
+        frameworks: ['react'],
+      });
+      primeSuccessfulSdk();
+
+      const result = await service.runWizard(testWorkspacePath);
+      expect(result.success).toBe(true);
+      expect(result.state?.detectedStack?.projectType).toBe('monorepo');
+    });
+
+    it('detects monorepo from a scoped @nx package', async () => {
+      mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+        name: 'p',
+        type: 'app',
+        path: '/p',
+        dependencies: ['react'],
+        devDependencies: ['@nx/devkit', 'jest'],
+        fileStatistics: { '.ts': 5 },
+        totalFiles: 5,
+      });
+      mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockReturnValue({
+        name: 'p',
+        path: '/p',
+        projectType: 'app',
+        frameworks: ['react'],
+      });
+      primeSuccessfulSdk();
+
+      const result = await service.runWizard(testWorkspacePath);
+      expect(result.success).toBe(true);
+      expect(result.state?.detectedStack?.projectType).toBe('monorepo');
+    });
+
+    it('does not report monorepo when no monorepo tool is present', async () => {
+      mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+        name: 'p',
+        type: 'app',
+        path: '/p',
+        dependencies: ['react', 'onnx', 'next'],
+        devDependencies: ['jest', 'typescript'],
+        fileStatistics: { '.ts': 5 },
+        totalFiles: 5,
+      });
+      mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockReturnValue({
+        name: 'p',
+        path: '/p',
+        projectType: 'app',
+        frameworks: ['react'],
+      });
+      primeSuccessfulSdk();
+
+      const result = await service.runWizard(testWorkspacePath);
+      expect(result.success).toBe(true);
+      expect(result.state?.detectedStack?.projectType).toBe('app');
     });
 
     it('returns failure when workspace analysis throws', async () => {
@@ -912,8 +1232,12 @@ describe('EnhancedPromptsService', () => {
       );
     });
 
-    it('uses configured model when sdkConfig model not supplied', async () => {
-      mocks.modelSettings.selectedModel.get.mockReturnValue('claude-pinned');
+    it('runs on the provider and model of the snapshot for its workspace', async () => {
+      mocks.workspaceLlm.resolveForPath.mockResolvedValue({
+        providerId: 'z-ai',
+        model: 'claude-pinned',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'ws-key' } },
+      });
       mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
         systemPrompt: 's',
         userPrompt: 'u',
@@ -938,9 +1262,166 @@ describe('EnhancedPromptsService', () => {
         devDependencies: [],
       };
       await service.runWizard(testWorkspacePath, undefined, undefined, input);
-      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
-        expect.objectContaining({ model: 'claude-pinned' }),
+      expect(mocks.workspaceLlm.resolveForPath).toHaveBeenCalledWith(
+        testWorkspacePath,
+        { requestedModel: undefined },
       );
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'claude-pinned',
+          auth: { env: { ANTHROPIC_AUTH_TOKEN: 'ws-key' } },
+        }),
+      );
+    });
+
+    it('Set row: dispatches the supplied Setup route without resolveForPath', async () => {
+      primeSuccessfulSdk();
+      const setupRoute: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/setup-model',
+        auth: {
+          env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      await service.runWizard(testWorkspacePath, undefined, undefined, input, {
+        mcpServerRunning: false,
+        model: 'conflicting-chat-picker-model',
+        route: setupRoute,
+      });
+
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: setupRoute.model,
+          auth: setupRoute.auth,
+        }),
+      );
+    });
+
+    it('Unset row: runWizard and regenerate use workspace auth and ignore picker and tab overrides', async () => {
+      primeSuccessfulSdk();
+      const workspaceRoute: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: 'workspace-selected-model',
+        auth: { env: { ANTHROPIC_API_KEY: 'workspace-auth' } },
+      };
+      const pickerModel = 'conflicting-picker-model';
+      const tabOverrideModel = 'conflicting-tab-override-model';
+      expect(pickerModel).not.toBe(workspaceRoute.model);
+      expect(tabOverrideModel).not.toBe(workspaceRoute.model);
+      expect(tabOverrideModel).not.toBe(pickerModel);
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      const wizardResult = await service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        input,
+        {
+          mcpServerRunning: false,
+          model: pickerModel,
+          route: workspaceRoute,
+        },
+      );
+      mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+        name: 'p',
+        type: 'app',
+        path: testWorkspacePath,
+        dependencies: ['react'],
+        devDependencies: ['jest'],
+        fileStatistics: { '.ts': 5 },
+        totalFiles: 5,
+      });
+      mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockReturnValue({
+        name: 'p',
+        path: testWorkspacePath,
+        projectType: 'app',
+        frameworks: ['react'],
+      });
+      const regenerateResult = await service.regenerate(
+        testWorkspacePath,
+        { force: false },
+        undefined,
+        {
+          mcpServerRunning: false,
+          model: tabOverrideModel,
+          route: workspaceRoute,
+        },
+      );
+
+      expect(wizardResult.success).toBe(true);
+      expect(
+        regenerateResult.success ? undefined : regenerateResult.error,
+      ).toBeUndefined();
+      expect(regenerateResult).toMatchObject({ success: true });
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledTimes(2);
+      for (const [query] of mocks.internalQueryService.execute.mock.calls) {
+        expect(query).toMatchObject({
+          model: workspaceRoute.model,
+          auth: workspaceRoute.auth,
+        });
+        expect(query.model).not.toBe(pickerModel);
+        expect(query.model).not.toBe(tabOverrideModel);
+      }
+    });
+
+    it('uses a bound Setup route without a second workspace resolution', async () => {
+      primeSuccessfulSdk();
+      const reservation = service.acquireBoundGeneration();
+      if (!reservation) throw new Error('Expected a bound reservation');
+      const controller = new AbortController();
+      const setupRoute: ResolvedSetupSnapshot = {
+        providerId: 'vertex',
+        model: 'setup-bound-model',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'bound-setup-auth' } },
+      };
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      const result = await service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        input,
+        { mcpServerRunning: false, model: 'legacy-client-model' },
+        undefined,
+        {
+          reservation,
+          signal: controller.signal,
+          route: setupRoute,
+        },
+      );
+
+      expect(result.success).toBe(true);
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: setupRoute.model,
+          auth: setupRoute.auth,
+        }),
+      );
+      service.releaseBoundGeneration(reservation);
     });
 
     it('forwards onStreamEvent through to the stream processor', async () => {
@@ -978,8 +1459,20 @@ describe('EnhancedPromptsService', () => {
 
   describe('multi-phase analysis enrichment', () => {
     it('reads manifest from explicit analysis dir and appends sections', async () => {
+      mocks.freshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: '/analysis/dir',
+      });
       const reader = {
-        findLatestMultiPhaseAnalysis: jest.fn(),
+        findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue({
+          slugDir: '/analysis/dir',
+          manifest: {
+            phases: {
+              'project-profile': { status: 'completed', file: 'pp.md' },
+              'quality-audit': { status: 'completed', file: 'qa.md' },
+            },
+          },
+        }),
         readPhaseFile: jest.fn(async (slug: string, file: string) => {
           if (file === 'manifest.json') {
             return JSON.stringify({
@@ -1032,6 +1525,10 @@ describe('EnhancedPromptsService', () => {
         '/analysis/dir',
       );
       expect(r.success).toBe(true);
+      expect(reader.readPhaseFile).not.toHaveBeenCalledWith(
+        '/analysis/dir',
+        'manifest.json',
+      );
     });
 
     it('warns when manifest cannot be read from explicit dir', async () => {
@@ -1074,12 +1571,15 @@ describe('EnhancedPromptsService', () => {
       );
       expect(r.success).toBe(true);
       expect(mocks.logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('No manifest found in explicit analysis dir'),
-        expect.any(Object),
+        expect.stringContaining('Analysis unavailable or stale'),
       );
     });
 
     it('falls back to findLatestMultiPhaseAnalysis when no explicit dir', async () => {
+      mocks.freshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: '/slug',
+      });
       const reader = {
         findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue({
           slugDir: '/slug',
@@ -1169,6 +1669,10 @@ describe('EnhancedPromptsService', () => {
     });
 
     it('logs warning if reader throws but wizard still completes', async () => {
+      mocks.freshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: '/slug',
+      });
       const reader = {
         findLatestMultiPhaseAnalysis: jest
           .fn()
@@ -1209,29 +1713,52 @@ describe('EnhancedPromptsService', () => {
       expect(r.success).toBe(true);
       expect(mocks.logger.warn).toHaveBeenCalledWith(
         expect.stringContaining('Failed to read multi-phase analysis'),
-        expect.any(Object),
+        { errorName: 'Error', errorMessage: 'reader broken' },
       );
     });
   });
 
   describe('regenerate', () => {
-    it('returns error when analysisReader not set', async () => {
+    it('returns discovery error when analysisReader not set', async () => {
       const r = await service.regenerate(testWorkspacePath);
       expect(r.success).toBe(false);
-      expect(r.error).toContain('No existing workspace analysis');
+      expect(r.error).toContain('Unable to analyze workspace');
     });
 
-    it('returns error when reader returns null', async () => {
+    it('returns discovery error when reader returns null', async () => {
       service.setAnalysisReader({
         findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue(null),
         readPhaseFile: jest.fn(),
       });
       const r = await service.regenerate(testWorkspacePath);
       expect(r.success).toBe(false);
-      expect(r.error).toContain('No existing workspace analysis');
+      expect(r.error).toContain('Unable to analyze workspace');
     });
 
-    it('invalidates cache when force=true and forwards analysisDir', async () => {
+    it.each([
+      { preference: undefined, legacyPrompt: undefined, enabled: true },
+      { preference: false, legacyPrompt: undefined, enabled: false },
+      { preference: undefined, legacyPrompt: 'previous guidance', enabled: false },
+      { preference: undefined, legacyPrompt: '  ', enabled: true },
+      { preference: false, legacyPrompt: undefined, enabled: false, concurrent: true },
+    ])('generates with the expected enabled state for %j', async ({ preference, legacyPrompt, enabled, concurrent }) => {
+      if (legacyPrompt !== undefined) {
+        mocks.context.globalState.get.mockReturnValue({
+          enabled: false,
+          generatedPrompt: legacyPrompt,
+          generatedAt: null,
+          detectedStack: null,
+          configHash: null,
+          workspacePath: testWorkspacePath,
+        });
+      }
+      if (preference !== undefined && !concurrent) {
+        await service.setEnabled(testWorkspacePath, preference);
+      }
+      mocks.freshness.getStatus.mockResolvedValue({
+        state: 'fresh',
+        analysisDir: '/slug',
+      });
       service.setAnalysisReader({
         findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue({
           slugDir: '/slug',
@@ -1267,9 +1794,29 @@ describe('EnhancedPromptsService', () => {
         fullOutput(),
       );
 
-      const r = await service.regenerate(testWorkspacePath, { force: true });
+      let toggle: Promise<void> | undefined;
+      let releaseToggle: (() => void) | undefined;
+      if (concurrent) {
+        const pendingWrite = new Promise<void>((resolve) => { releaseToggle = resolve; });
+        mocks.context.globalState.update.mockReturnValueOnce(pendingWrite);
+        toggle = service.setEnabled(testWorkspacePath, false);
+      }
+      const generation = service.regenerate(testWorkspacePath, { force: true });
+      if (concurrent) {
+        try {
+          // Drain wizard preparation while the earlier preference write is pending.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mocks.analysisStorage.writeEnhancedPromptTrace).toHaveBeenCalled();
+          expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+        } finally {
+          releaseToggle?.();
+          await toggle;
+          await generation;
+        }
+      }
+      const r = await generation;
       expect(r.success).toBe(true);
-      expect(r.status).toBeDefined();
+      expect(r.status).toMatchObject({ enabled, hasGeneratedPrompt: true });
       expect(mocks.cacheService.invalidate).toHaveBeenCalledWith(
         testWorkspacePath,
         'manual',
@@ -1277,6 +1824,14 @@ describe('EnhancedPromptsService', () => {
     });
 
     it('propagates runWizard failure', async () => {
+      mocks.context.globalState.get.mockReturnValue({
+        enabled: true,
+        generatedPrompt: 'prior prompt',
+        generatedAt: null,
+        detectedStack: null,
+        configHash: null,
+        workspacePath: testWorkspacePath,
+      });
       service.setAnalysisReader({
         findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue({
           slugDir: '/slug',
@@ -1291,11 +1846,280 @@ describe('EnhancedPromptsService', () => {
       const r = await service.regenerate(testWorkspacePath);
       expect(r.success).toBe(false);
       expect(r.error).toContain('Unable to analyze workspace');
+      expect(await service.getEnhancedPromptContent(testWorkspacePath)).toBe(
+        'prior prompt',
+      );
+      expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+      expect(mocks.cacheService.set).not.toHaveBeenCalled();
     });
+
+    it.each(['stale', 'missing'])(
+      'discovers workspace with %s analysis and no phase enrichment',
+      async (state) => {
+        mocks.freshness.getStatus.mockResolvedValue({
+          state,
+          analysisDir: '.ptah/analysis/old',
+        });
+        const reader = {
+          findLatestMultiPhaseAnalysis: jest.fn(),
+          readPhaseFile: jest.fn(),
+        };
+        service.setAnalysisReader(reader);
+        mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+          name: 'p',
+          type: 'app',
+          path: '/p',
+          dependencies: [],
+          devDependencies: [],
+          fileStatistics: {},
+          totalFiles: 0,
+        });
+        mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockResolvedValue(
+          undefined,
+        );
+        mocks.promptDesignerAgent.buildPrompts.mockImplementation(
+          async (input: PromptDesignerInput) => {
+            expect(input.workspacePath).toBe(testWorkspacePath);
+            expect(input.additionalContext).toBeUndefined();
+            return { systemPrompt: 's', userPrompt: 'u', outputSchema: {} };
+          },
+        );
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {})(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(
+          fullOutput(),
+        );
+        const result = await service.regenerate(testWorkspacePath);
+        expect(result.success).toBe(true);
+        expect(reader.findLatestMultiPhaseAnalysis).not.toHaveBeenCalled();
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).toHaveBeenCalledWith(
+          testWorkspacePath,
+          null,
+          expect.any(String),
+          expect.objectContaining({ analysisDirectory: null }),
+        );
+      },
+    );
   });
 
   describe('generation lock timeout', () => {
-    it('releases lock when timeout fires', async () => {
+    it('does not save an unbound wizard prompt after timing out in the state queue', async () => {
+      jest.useFakeTimers();
+      try {
+        mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
+          systemPrompt: 's',
+          userPrompt: 'u',
+          outputSchema: {},
+        });
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {
+            /* No stream events are needed for the mocked parser. */
+          })(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(fullOutput());
+
+        let releaseToggle: () => void = () => undefined;
+        mocks.context.globalState.update.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            releaseToggle = resolve;
+          }),
+        );
+        const toggle = service.setEnabled(testWorkspacePath, false);
+        const generation = service.runWizard(testWorkspacePath, undefined, undefined, {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        });
+
+        try {
+          await jest.advanceTimersByTimeAsync(0);
+          expect(mocks.analysisStorage.writeEnhancedPromptTrace).toHaveBeenCalledTimes(1);
+          expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+          await jest.advanceTimersByTimeAsync(12 * 60 * 1000);
+        } finally {
+          releaseToggle();
+          await toggle;
+        }
+
+        expect(await generation).toMatchObject({
+          success: false,
+          error: 'Guidance generation timed out',
+        });
+        expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+        expect(mocks.cacheService.set).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('checks a force-released stale run abort while a new run is committing', async () => {
+      jest.useFakeTimers();
+      try {
+        mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
+          systemPrompt: 's',
+          userPrompt: 'u',
+          outputSchema: {},
+        });
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {})(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(
+          fullOutput(),
+        );
+        let releaseOld: () => void = () => undefined;
+        let releaseNew: () => void = () => undefined;
+        mocks.analysisStorage.writeEnhancedPromptTrace
+          .mockReturnValueOnce(
+            new Promise<void>((resolve) => {
+              releaseOld = resolve;
+            }),
+          )
+          .mockReturnValueOnce(
+            new Promise<void>((resolve) => {
+              releaseNew = resolve;
+            }),
+          );
+        const input: PromptDesignerInput = {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        };
+        const stale = service.runWizard(
+          testWorkspacePath,
+          undefined,
+          undefined,
+          input,
+        );
+        for (
+          let i = 0;
+          i < 100 &&
+          mocks.analysisStorage.writeEnhancedPromptTrace.mock.calls.length < 1;
+          i++
+        )
+          await Promise.resolve();
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(12 * 60 * 1000 + 30 * 1000 + 1);
+        const reservation = service.acquireBoundGeneration();
+        expect(reservation).not.toBeNull();
+        const route = await service.resolveGuidanceRoute(testWorkspacePath);
+        const current = service.runWizard(
+          testWorkspacePath,
+          undefined,
+          undefined,
+          input,
+          undefined,
+          undefined,
+          {
+            reservation: reservation!,
+            signal: new AbortController().signal,
+            route,
+            beforeCommit: () => true,
+          },
+        );
+        for (
+          let i = 0;
+          i < 100 &&
+          mocks.analysisStorage.writeEnhancedPromptTrace.mock.calls.length < 2;
+          i++
+        )
+          await Promise.resolve();
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).toHaveBeenCalledTimes(2);
+        releaseOld();
+        expect((await stale).success).toBe(false);
+        releaseNew();
+        expect((await current).success).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+    it('allows a committing run through the timer and past the designer timeout', async () => {
+      jest.useFakeTimers();
+      try {
+        mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
+          systemPrompt: 's',
+          userPrompt: 'u',
+          outputSchema: {},
+        });
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {
+            /* empty */
+          })(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(
+          fullOutput(),
+        );
+        let releaseTrace: () => void = () => undefined;
+        mocks.analysisStorage.writeEnhancedPromptTrace.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            releaseTrace = resolve;
+          }),
+        );
+        const reservation = service.acquireBoundGeneration();
+        const route = await service.resolveGuidanceRoute(testWorkspacePath);
+        const onTimeout = jest.fn();
+        const pending = service.runWizard(
+          testWorkspacePath,
+          undefined,
+          undefined,
+          {
+            workspacePath: testWorkspacePath,
+            projectType: 'app',
+            isMonorepo: false,
+            dependencies: [],
+            devDependencies: [],
+          },
+          undefined,
+          undefined,
+          {
+            reservation: reservation!,
+            signal: new AbortController().signal,
+            route,
+            beforeCommit: () => true,
+            onTimeout,
+          },
+        );
+        for (
+          let i = 0;
+          i < 100 &&
+          !mocks.analysisStorage.writeEnhancedPromptTrace.mock.calls.length;
+          i++
+        )
+          await Promise.resolve();
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).toHaveBeenCalled();
+        jest.advanceTimersByTime(10 * 60 * 1000 + 1);
+        expect(onTimeout).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(2 * 60 * 1000);
+        expect(onTimeout).not.toHaveBeenCalled();
+        releaseTrace();
+        expect((await pending).success).toBe(true);
+        expect(mocks.context.globalState.update).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('aborts a timed-out tabless run, releases in finally, and never commits', async () => {
       jest.useFakeTimers();
       try {
         mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
@@ -1332,20 +2156,161 @@ describe('EnhancedPromptsService', () => {
           undefined,
           input,
         );
-        await Promise.resolve();
-        await Promise.resolve();
+        for (let i = 0; i < 100 && mockProcess.mock.calls.length === 0; i++)
+          await Promise.resolve();
+        expect(mockProcess).toHaveBeenCalled();
         expect(service.isGeneratingPrompt()).toBe(true);
 
-        jest.advanceTimersByTime(5 * 60 * 1000 + 1);
-        expect(service.isGeneratingPrompt()).toBe(false);
+        jest.advanceTimersByTime(12 * 60 * 1000 + 1);
+        expect(service.isGeneratingPrompt()).toBe(true);
+        expect(
+          mocks.internalQueryService.execute.mock.calls[0][0].abortController
+            .signal.aborted,
+        ).toBe(true);
         expect(mocks.logger.warn).toHaveBeenCalledWith(
           expect.stringContaining('Generation lock timed out'),
           expect.any(Object),
         );
 
         resolveProcess({ structuredOutput: { ok: true } });
+        const result = await wizardPromise;
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/timed out/i);
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).not.toHaveBeenCalled();
+        expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+        expect(service.isGeneratingPrompt()).toBe(false);
+      } finally {
         jest.useRealTimers();
-        await wizardPromise;
+      }
+    });
+
+    it('aborts a bound run before commit and reports its timeout callback', async () => {
+      jest.useFakeTimers();
+      try {
+        mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
+          systemPrompt: 's',
+          userPrompt: 'u',
+          outputSchema: {},
+        });
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {
+            /* empty */
+          })(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(
+          fullOutput(),
+        );
+        let releaseHash: (value: string) => void = () => undefined;
+        mocks.cacheService.computeDependencyHash.mockReturnValueOnce(
+          new Promise<string>((resolve) => {
+            releaseHash = resolve;
+          }),
+        );
+        const reservation = service.acquireBoundGeneration();
+        const controller = new AbortController();
+        const onTimeout = jest.fn();
+        const onForceRelease = jest.fn();
+        const route = await service.resolveGuidanceRoute(testWorkspacePath);
+        const pending = service.runWizard(
+          testWorkspacePath,
+          undefined,
+          undefined,
+          {
+            workspacePath: testWorkspacePath,
+            projectType: 'app',
+            isMonorepo: false,
+            dependencies: [],
+            devDependencies: [],
+          },
+          undefined,
+          undefined,
+          {
+            reservation: reservation!,
+            signal: controller.signal,
+            route,
+            onTimeout,
+            onForceRelease,
+          },
+        );
+        for (
+          let i = 0;
+          i < 100 &&
+          mocks.cacheService.computeDependencyHash.mock.calls.length === 0;
+          i++
+        )
+          await Promise.resolve();
+        expect(mocks.cacheService.computeDependencyHash).toHaveBeenCalled();
+        jest.advanceTimersByTime(12 * 60 * 1000 + 1);
+        expect(onTimeout).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(30 * 1000 + 1);
+        expect(onForceRelease).toHaveBeenCalledTimes(1);
+        releaseHash('hash');
+        expect((await pending).error).toMatch(/timed out/i);
+        expect(service.isGeneratingPrompt()).toBe(false);
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).not.toHaveBeenCalled();
+        expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('force releases after grace and a stale tabless finally cannot release a new owner', async () => {
+      jest.useFakeTimers();
+      try {
+        const input: PromptDesignerInput = {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        };
+        let resolveFirst: (value: unknown) => void = () => undefined;
+        mocks.promptDesignerAgent.buildPrompts.mockReturnValueOnce(
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+        );
+        const first = service.runWizard(
+          testWorkspacePath,
+          undefined,
+          undefined,
+          input,
+        );
+        await Promise.resolve();
+        jest.advanceTimersByTime(12 * 60 * 1000 + 30 * 1000 + 1);
+        expect(service.isGeneratingPrompt()).toBe(false);
+        const reservation = service.acquireBoundGeneration();
+        expect(reservation).not.toBeNull();
+        resolveFirst({ systemPrompt: 's', userPrompt: 'u', outputSchema: {} });
+        expect((await first).success).toBe(false);
+        expect(service.isGeneratingPrompt()).toBe(true);
+        expect(
+          mocks.analysisStorage.writeEnhancedPromptTrace,
+        ).not.toHaveBeenCalled();
+        expect(mocks.context.globalState.update).not.toHaveBeenCalled();
+        if (reservation) service.releaseBoundGeneration(reservation);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('a stale bound release cannot release a new owner after timeout grace', () => {
+      jest.useFakeTimers();
+      try {
+        const old = service.acquireBoundGeneration();
+        expect(old).not.toBeNull();
+        jest.advanceTimersByTime(12 * 60 * 1000 + 30 * 1000 + 1);
+        const next = service.acquireBoundGeneration();
+        expect(next).not.toBeNull();
+        if (old) service.releaseBoundGeneration(old);
+        expect(service.isGeneratingPrompt()).toBe(true);
+        if (next) service.releaseBoundGeneration(next);
       } finally {
         jest.useRealTimers();
       }
@@ -1392,7 +2357,9 @@ describe('EnhancedPromptsService — enhanced prompt trace', () => {
     contents: Record<string, string | null>,
   ) {
     return {
-      findLatestMultiPhaseAnalysis: jest.fn(),
+      findLatestMultiPhaseAnalysis: jest
+        .fn()
+        .mockResolvedValue({ slugDir, manifest: { phases } }),
       readPhaseFile: jest.fn(async (_dir: string, file: string) => {
         if (file === 'manifest.json') return JSON.stringify({ phases });
         return contents[file] ?? null;
@@ -1412,6 +2379,10 @@ describe('EnhancedPromptsService — enhanced prompt trace', () => {
   });
 
   it('writes the trace into the slug directory with only the completed phases it used, before saving state', async () => {
+    mocks.freshness.getStatus.mockResolvedValue({
+      state: 'fresh',
+      analysisDir: '.ptah/analysis/demo',
+    });
     service.setAnalysisReader(
       readerFor(
         {
@@ -1505,6 +2476,10 @@ describe('EnhancedPromptsService — enhanced prompt trace', () => {
 
   it('regenerate traces into the latest slug directory', async () => {
     const latestDir = '/test/workspace/.ptah/analysis/latest';
+    mocks.freshness.getStatus.mockResolvedValue({
+      state: 'fresh',
+      analysisDir: '.ptah/analysis/latest',
+    });
     service.setAnalysisReader({
       findLatestMultiPhaseAnalysis: jest.fn().mockResolvedValue({
         slugDir: latestDir,

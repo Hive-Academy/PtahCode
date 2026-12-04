@@ -1,4 +1,21 @@
+import {
+  disposeElectronCodexBindings,
+  hasElectronCodexBindings,
+} from '../di/codex-binding-registry';
+import {
+  disposeElectronProviderSessionBindings,
+  flushElectronProviderSessionPidLedgers,
+  hasElectronProviderSessionBindings,
+  hasElectronProviderSessionPidLedgers,
+} from '../di/provider-session-binding-registry';
+import {
+  killRunningChecks,
+  runningCheckPids,
+} from '@ptah-extension/vscode-lm-tools';
 import type { BootRefs } from './boot-coordinator';
+import { disposeBootProgress } from './boot-progress-publisher';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { ElectronDIContainer } from '../di/container';
 
 /**
  * The `will-quit` sequence, extracted from `main.ts` (TASK_2026_331 B1.T6).
@@ -22,14 +39,17 @@ import type { BootRefs } from './boot-coordinator';
  * coordinator's STABLE refs object, so anything the boot managed to create in
  * the meantime is still disposed.
  *
- * A quit is ALSO deferred when the chain has something to await — today that is
- * exactly one thing, `GatewayService.stop()`, whose outbound drain persists to
- * the same database `SQLite close` is about to shut (TASK_2026_347). Electron
- * stops waiting the moment a synchronous listener returns, so an unawaited stop
- * is a lost write; the deferral is what buys the chain the microtasks that drain
- * needs, and {@link GATEWAY_STOP_BUDGET_MS} is what stops it becoming a hang.
+ * A quit is ALSO deferred when the chain has something to await
+ * ({@link requiresDeferredDisposal}): `GatewayService.stop()` and the
+ * lane-outcomes drain persist to the same database `SQLite close` is about to
+ * shut (TASK_2026_347), and the agent reap stages writes that both the drain
+ * and the final metadata flush depend on. Electron stops waiting the moment a
+ * synchronous listener returns, so an unawaited stop is a lost write; the
+ * deferral is what buys the chain the microtasks that drain needs, and a
+ * budget on each await ({@link GATEWAY_STOP_BUDGET_MS} and its siblings; the
+ * lane-outcomes drain bounds itself) is what stops it becoming a hang.
  *
- * With no boot in flight and no gateway to stop the whole sequence is still
+ * With no boot in flight and nothing to await the whole sequence is still
  * synchronous and identical to the pre-change code.
  */
 
@@ -62,6 +82,16 @@ export const BOOT_DRAIN_BUDGET_MS = 2000;
 export const GATEWAY_STOP_BUDGET_MS = 2000;
 
 /**
+ * How long the disposal chain may wait for the MCP gateway to stop its stdio
+ * MCP servers (TASK_2026_979 S3). The kills start synchronously when the
+ * dispose is called (`killProcessTree` is pre-loaded at the first spawn), so
+ * this buys the kills their completion, not their start. Three seconds is the
+ * `taskkill` timeout in `killProcessTree`. It is the last await of the chain,
+ * so no other disposal queues behind it.
+ */
+export const MCP_GATEWAY_DISPOSE_BUDGET_MS = 3000;
+
+/**
  * How long the disposal chain may wait for the agents to exit before it gives
  * up and flushes whatever they managed to stage.
  *
@@ -80,6 +110,22 @@ export const GATEWAY_STOP_BUDGET_MS = 2000;
  */
 export const AGENT_REAP_BUDGET_MS = 2000;
 
+/** Bound native session close before SQLite and the final metadata flush. */
+export const CODEX_DISPOSE_BUDGET_MS = 2000;
+/**
+ * Maximum wait for the provider-session agents to close during quit. The
+ * pool bounds each close at 5 s, closes them in parallel and aborts opens in
+ * flight. Each agent's pid ledger row is removed only once its exit is
+ * observed, so an agent that outlives this budget (detached) keeps its row
+ * and is swept on the next start.
+ */
+export const PROVIDER_SESSION_DISPOSE_BUDGET_MS = 2000;
+/**
+ * Maximum wait for the provider-session pid ledger's queued writes after the
+ * agents closed, so the rows on disk match what is still running.
+ */
+export const PROVIDER_SESSION_LEDGER_FLUSH_BUDGET_MS = 1000;
+
 /**
  * How long the chain may wait for the FINAL metadata flush.
  *
@@ -93,13 +139,62 @@ export const AGENT_REAP_BUDGET_MS = 2000;
  * leave that promise pending forever. An unbounded await there sits ahead of
  * the `finally` that re-issues `app.quit()`, so the one failure it could
  * produce is an app the user cannot close. A lost final write is the lesser
- * failure, and it is the same trade the two budgets above already make.
+ * failure, and it is the same trade the budgets above already make.
  */
 export const METADATA_FLUSH_BUDGET_MS = 2000;
+
+/**
+ * How long the chain may wait for the run-check tree kills.
+ *
+ * A live `ptah_run_check` owns an Nx process group (POSIX) or tree (Windows)
+ * that outlives the app unless killed, and the kill is not instant: on win32
+ * `taskkill` is spawned only after a dynamic import, and on POSIX the SIGKILL
+ * escalation comes after the tree-kill grace period. Five seconds matches that
+ * grace period (`PROCESS_TREE_KILL_GRACE_MS`). It runs beside the gateway stop,
+ * so it adds to the quit only when the kill is the slower of the two.
+ */
+export const RUN_CHECK_KILL_BUDGET_MS = 5000;
+
+/** Maximum wait for the Codex sign-in child to stop during quit. */
+export const CODEX_SIGN_IN_STOP_BUDGET_MS = 2000;
+
+/**
+ * How long the chain waits for the search utility process to exit before
+ * `SQLite close`. The client bounds its own wait at the same 2 s; this budget
+ * is the chain's guarantee that a hung dispose cannot block the quit.
+ */
+export const SEARCH_WORKER_EXIT_BUDGET_MS = 2000;
+
+/**
+ * How long the chain waits for the task-end hook's running flush, step and
+ * hook censuses to settle after their abort, before `SQLite close`. The same
+ * 5 s as the review worker's lease release: both are report-only background
+ * work whose unfinished entries are resumed by the next start.
+ */
+export const TASK_END_HOOK_STOP_BUDGET_MS = 5_000;
+
+/**
+ * How long the chain may wait for the main-chat SDK sessions to end before it
+ * moves on to the agent reap and `SQLite close`.
+ *
+ * The wait exists because a session on a named Claude account holds a run
+ * lease in SQLite, and its release is a write that only happens after the
+ * session's child has exited. Closing the connection first leaves the lease
+ * held in the database, and every later status, sign-in or sign-out of that
+ * account then waits for the stale-lease reclaim.
+ *
+ * Two seconds for the same reason as the budgets above: a session whose child
+ * will not exit must cost a bounded pause, not an unquittable app. An expired
+ * budget leaves that lease to the next launch's reclaim.
+ */
+export const CHAT_SESSION_DISPOSE_BUDGET_MS = 2000;
+export const PLAN_USAGE_DISPOSE_BUDGET_MS = 2000;
 
 export interface QuitSequenceDeps {
   /** The coordinator's stable refs object — read, never copied. */
   refs: BootRefs;
+  /** Existing Codex sign-in instance, without resolving it during quit. */
+  codexSignIn: { isActive(): boolean; stop(): Promise<void> };
   /** `coordinator.abort()`. */
   abortBoot: () => void;
   /** `coordinator.isRunning` at the moment the quit arrives. */
@@ -116,10 +211,18 @@ export interface QuitSequenceDeps {
    * the final one.
    */
   flushSessionMetadataStores: () => Promise<void>;
-  /** Clears the licence-revalidation and update-check intervals. */
+  /** Clears the update-check interval. */
   clearTimers: () => void;
   /** Terminates the voice `utilityProcess` worker, if one was registered. */
   disposeVoiceWorker: () => void;
+  /**
+   * Disposes the MCP gateway (`PLATFORM_TOKENS.MCP_GATEWAY`), which stops the
+   * process tree of every stdio server it runs. A no-op when none is bound.
+   * On Windows a child is not reaped when its parent exits, so without this a
+   * stdio MCP server outlives the app. The kills start before it returns; the
+   * promise settles once they finished. Never rejects.
+   */
+  disposeMcpGateway: () => Promise<void>;
   /** `event.preventDefault()` — only called when the quit must be deferred. */
   deferQuit: () => void;
   /** `app.quit()` — only called after a deferred quit has finished draining. */
@@ -128,10 +231,20 @@ export interface QuitSequenceDeps {
   drainBudgetMs?: number;
   /** Override for tests. Defaults to {@link GATEWAY_STOP_BUDGET_MS}. */
   gatewayStopBudgetMs?: number;
+  /** Override for tests. Defaults to {@link MCP_GATEWAY_DISPOSE_BUDGET_MS}. */
+  mcpGatewayDisposeBudgetMs?: number;
   /** Override for tests. Defaults to {@link AGENT_REAP_BUDGET_MS}. */
   agentReapBudgetMs?: number;
   /** Override for tests. Defaults to {@link METADATA_FLUSH_BUDGET_MS}. */
   metadataFlushBudgetMs?: number;
+  /** Override for tests. Defaults to {@link RUN_CHECK_KILL_BUDGET_MS}. */
+  runCheckKillBudgetMs?: number;
+  /** Override for tests. Defaults to {@link CODEX_SIGN_IN_STOP_BUDGET_MS}. */
+  codexSignInStopBudgetMs?: number;
+  /** Override for tests. Defaults to {@link CHAT_SESSION_DISPOSE_BUDGET_MS}. */
+  chatSessionDisposeBudgetMs?: number;
+  /** Override for tests. Defaults to {@link SEARCH_WORKER_EXIT_BUDGET_MS}. */
+  searchWorkerExitBudgetMs?: number;
 }
 
 /** The subset of {@link QuitSequenceDeps} the disposal chain reads. */
@@ -140,10 +253,17 @@ export type DisposalDeps = Pick<
   | 'refs'
   | 'clearTimers'
   | 'disposeVoiceWorker'
+  | 'disposeMcpGateway'
   | 'flushSessionMetadataStores'
   | 'gatewayStopBudgetMs'
+  | 'mcpGatewayDisposeBudgetMs'
   | 'agentReapBudgetMs'
   | 'metadataFlushBudgetMs'
+  | 'runCheckKillBudgetMs'
+  | 'codexSignIn'
+  | 'codexSignInStopBudgetMs'
+  | 'chatSessionDisposeBudgetMs'
+  | 'searchWorkerExitBudgetMs'
 >;
 
 /** Run `fn`, log and continue on failure. Every disposal is non-fatal. */
@@ -155,6 +275,22 @@ function nonFatal(label: string, fn: () => void): void {
       `[Ptah Electron] ${label} failed (non-fatal):`,
       error instanceof Error ? error.message : String(error),
     );
+  }
+}
+
+/**
+ * {@link nonFatal} for a disposal that returns a promise: the call (and every
+ * kill it starts synchronously) happens now; the promise is awaited later.
+ */
+function startNonFatal(label: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    return Promise.resolve(fn());
+  } catch (error: unknown) {
+    console.warn(
+      `[Ptah Electron] ${label} failed (non-fatal):`,
+      error instanceof Error ? error.message : String(error),
+    );
+    return Promise.resolve();
   }
 }
 
@@ -175,8 +311,18 @@ function nonFatal(label: string, fn: () => void): void {
  * The chat bridge is the last entry, immediately before the gateway it feeds:
  * `GatewayChatBridge.stop()` is synchronous (it unsubscribes), so it needs no
  * wait of its own.
+ *
+ * Returns the run-check kill, started at its LIFO position. The deferred path
+ * awaits it (bounded) in {@link disposeBootRefs}; the synchronous path only
+ * runs when {@link requiresDeferredDisposal} saw no running check, so there is
+ * nothing for it to wait on.
  */
-function disposeBeforePersistence(deps: DisposalDeps): void {
+function disposeBeforePersistence(deps: DisposalDeps): {
+  checksKilled: Promise<void>;
+  codexSignInStopped: Promise<void>;
+  /** `null` when there is no search worker: nothing to wait for. */
+  searchWorkerExited: Promise<void> | null;
+} {
   const { refs } = deps;
 
   nonFatal('ProviderProxyPool disposeAll', () => {
@@ -184,25 +330,64 @@ function disposeBeforePersistence(deps: DisposalDeps): void {
   });
   nonFatal('Interval teardown', deps.clearTimers);
   nonFatal('UpdateManager dispose', () => refs.updateManager?.dispose());
+  nonFatal('MachinesService dispose', () => refs.remoteMachines?.dispose());
+  nonFatal('Review worker dispose', () => refs.reviewWorker?.dispose());
+  nonFatal('Task-end hook dispose', () => refs.taskEndHook?.dispose());
+  // LIFO puts it here: it is captured at the very END of the heavy boot, right
+  // after the cron start that arms its boot dispatch, so it is disposed early.
+  // It belongs in THIS half — a check that completes writes its verdict through
+  // the connection `disposeAfterPersistence` is about to close. The abort is
+  // synchronous (it kills the worker), so nothing here has to be awaited.
+  nonFatal('Integrity check abort', () => refs.integrityService?.dispose());
+  // Kills the read-write checkpoint worker, so the TRUNCATE checkpoint in
+  // `SQLite close` never waits on its lock, and gives commits made during
+  // teardown their auto-checkpoint back. Synchronous; writes nothing.
+  nonFatal('WAL checkpoint scheduler dispose', () =>
+    refs.walCheckpointScheduler?.dispose(),
+  );
+  // The search worker holds a second, read-only connection to the database.
+  // Killing it before `SQLite close` lets the close checkpoint the WAL without
+  // a reader pinning it, and stops a respawn during teardown. Writes nothing.
+  // The kill is synchronous; the deferred path also awaits the exit (bounded)
+  // before `SQLite close`, so the reader is really gone when the close runs.
+  let searchWorkerExited: Promise<void> | null = null;
+  nonFatal('Search worker dispose', () => {
+    searchWorkerExited = refs.searchWorker?.dispose() ?? null;
+  });
+  // A live run_check owns an Nx process group that outlives the app unless
+  // killed. `killRunningChecks` never rejects; the kill is started here and
+  // awaited by the caller.
+  const checksKilled = killRunningChecks();
+  let codexSignInStopped: Promise<void> = Promise.resolve();
+  nonFatal('Codex sign-in stop', () => {
+    codexSignInStopped = deps.codexSignIn.stop();
+  });
+  nonFatal('Git root watchers stop', () => refs.gitRootWatchers?.dispose());
   nonFatal('Git watcher stop', () => refs.gitWatcher?.stop());
   nonFatal('Symbol watcher close', () => refs.symbolWatcher?.close());
   nonFatal('Status bridge dispose', () =>
     refs.statusBridgeDisposables?.forEach((d) => d.dispose()),
   );
   nonFatal('Skill trigger stop', () => refs.skillTrigger?.stop());
-  nonFatal('Skill synthesis stop', () => refs.skillSynthesis?.stop());
   nonFatal('Cron scheduler stop', () => refs.cronScheduler?.stop());
   nonFatal('Memory trigger stop', () => refs.memoryTrigger?.stop());
   nonFatal('Memory curator stop', () => refs.memoryCurator?.stop());
   nonFatal('Gateway chat bridge stop', () => refs.chatBridge?.stop());
+  // Releases routing subscriptions while their producers (the SDK adapter and
+  // the session-id registry) are still alive. Synchronous, touches no SQLite.
+  nonFatal('Host routing dispose', () => refs.hostRouting?.dispose());
+  return { checksKilled, codexSignInStopped, searchWorkerExited };
 }
 
 /**
- * The tail of the LIFO chain: `SQLite close` and everything after it.
+ * The tail of the LIFO chain: the chat-session dispose, the agent reap, the
+ * lane-outcomes drain, `SQLite close`, and everything after it.
  *
- * Nothing in here may run before {@link stopMessagingGateway} has SETTLED —
- * `SQLite close` is the first statement and the gateway's drain writes to the
- * database it closes.
+ * Nothing in here may run before {@link stopMessagingGateway} has SETTLED: its
+ * drain writes through the connection `SQLite close` shuts (TASK_2026_347
+ * invariant). The same holds inside this function: an agent exit stages a
+ * lane-outcome write, so the reap settles before the drain, and the drain
+ * settles before `SQLite close`.
  *
  * **Diagnostics is LAST**, mirroring its position as the FIRST thing armed in
  * the pre-window phase. Beyond LIFO correctness this keeps lag warnings coming
@@ -218,21 +403,160 @@ function disposeBeforePersistence(deps: DisposalDeps): void {
 async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
   const { refs } = deps;
 
-  nonFatal('SQLite close', () => refs.sqliteConnection?.close());
-  nonFatal('Voice worker dispose', deps.disposeVoiceWorker);
+  // Child sessions BEFORE the agents (TASK_2026_584): synchronous, so it holds
+  // its place on a path Electron does not wait for. It ends every live child
+  // (`host-shutdown`) and clears its timers, so nothing is pushed into a parent
+  // that is going away.
+  nonFatal('Session spawner dispose', () => refs.sessionSpawner?.dispose());
 
+  // Main-chat sessions after their children and BEFORE `SQLite close`: a
+  // session on a named Claude account releases its run lease through that
+  // connection once its child exits. The guard is inline for the reason given
+  // just below.
+  const chatSessions = refs.chatSessions;
+  const endingUsageIds = refs.sdkAdapter?.getLiveSessionUsageIds?.() ?? [];
+  // Queue the snapshot before an interrupt can exhaust the chat-dispose budget.
+  // The sink serializes these requests behind already accepted usage writes.
+  if (endingUsageIds.length > 0) {
+    await withBudget(
+      'Session finalization requests',
+      async () => {
+        await Promise.allSettled(
+          endingUsageIds.map((id) =>
+            Promise.resolve(refs.sessionUsageSink?.requestFinalization?.(id)),
+          ),
+        );
+      },
+      2000,
+      'usage finalization remains pending.',
+    );
+  }
+  if (chatSessions !== null) {
+    await disposeChatSessions(
+      chatSessions,
+      deps.chatSessionDisposeBudgetMs ?? CHAT_SESSION_DISPOSE_BUDGET_MS,
+    );
+  }
   // The guard is HERE rather than inside `reapAgents`, and that placement is
   // the whole reason the undeferred path still works. `await f()` suspends even
   // when `f` returns immediately, so hiding the null check inside an async
-  // helper would push `cliRegistry` and `diagnostics` into a microtask — and on
-  // a path Electron does not wait for, a microtask is never.
+  // helper would push `SQLite close`, `cliRegistry` and `diagnostics` into a
+  // microtask — and on a path Electron does not wait for, a microtask is never.
   const manager = refs.agentProcessManager;
   if (manager !== null) {
     await reapAgents(manager, deps.agentReapBudgetMs ?? AGENT_REAP_BUDGET_MS);
   }
 
+  // After the reap, whose agent exits stage outcome writes, and before
+  // `SQLite close`, which the outcome store writes through. The guard stays
+  // inline for the reason above. No `withBudget`: the drain is bounded by
+  // `startAndRegisterLaneOutcomes` and never rejects.
+  const laneOutcomes = refs.laneOutcomesDisposer;
+  if (laneOutcomes !== null) {
+    await laneOutcomes.dispose();
+  }
+
+  const reviewWorker = refs.reviewWorker;
+  if (reviewWorker !== null) {
+    await withBudget(
+      'Review worker lease release',
+      () => reviewWorker.awaitStopped(),
+      5_000,
+      'the lease will expire and reconcile on next start.',
+    );
+  }
+
+  // Before `SQLite close`: a step that settles after its abort, or a hook
+  // census recording its result, writes through that connection. Disposed
+  // above; an entry left unfinished is resumed by the next start.
+  const taskEndHook = refs.taskEndHook;
+  if (taskEndHook !== null) {
+    await withBudget(
+      'Task-end hook stop',
+      () => taskEndHook.awaitStopped(),
+      TASK_END_HOOK_STOP_BUDGET_MS,
+      'unfinished task-end steps resume on next start.',
+    );
+  }
+
+  if (refs.sdkAdapter !== null) {
+    await withBudget(
+      'SDK adapter dispose',
+      () => refs.sdkAdapter?.dispose() ?? Promise.resolve(),
+      deps.chatSessionDisposeBudgetMs ?? CHAT_SESSION_DISPOSE_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
+
+  if (hasElectronCodexBindings()) {
+    // Binding disposal stages every inactive write before waiting on scopes.
+    // Late runtime closes reuse that write, even after this budget expires.
+    await withBudget(
+      'Codex bindings dispose',
+      disposeElectronCodexBindings,
+      CODEX_DISPOSE_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
+
+  if (hasElectronProviderSessionBindings()) {
+    // Closes every agent the pool owns and aborts opens in flight; a row
+    // leaves the pid ledger only once its agent's exit is observed.
+    await withBudget(
+      'Provider-session bindings dispose',
+      disposeElectronProviderSessionBindings,
+      PROVIDER_SESSION_DISPOSE_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
+
+  if (hasElectronProviderSessionPidLedgers()) {
+    // After the closes: the removals they produced, and the rows kept for an
+    // unconfirmed exit, reach storage before quit.
+    await withBudget(
+      'Provider-session pid ledger flush',
+      flushElectronProviderSessionPidLedgers,
+      PROVIDER_SESSION_LEDGER_FLUSH_BUDGET_MS,
+      'the next start re-checks the rows left.',
+    );
+  }
+
+  if (refs.sessionUsageSink !== null) {
+    await withBudget(
+      'Session usage drain',
+      () => refs.sessionUsageSink?.flush() ?? Promise.resolve(),
+      2000,
+      'usage coverage will remain partial.',
+    );
+  }
+
+  nonFatal('SQLite close', () => refs.sqliteConnection?.close());
+  nonFatal('Voice worker dispose', deps.disposeVoiceWorker);
+  nonFatal('Tree-sitter worker dispose', () => refs.treeSitterParser?.dispose());
   nonFatal('CLI registry dispose', () => refs.cliRegistry?.disposeAll());
+  // After the agent reap: a CLI lane reaches stdio MCP servers through the
+  // gateway, so its processes stop only once no agent can call them. Started
+  // here, in this tick, so the kills begin on a path Electron does not wait
+  // for; awaited at the end of this function under its own budget.
+  const mcpGatewayStopped = startNonFatal(
+    'MCP gateway dispose',
+    deps.disposeMcpGateway,
+  );
+  // Captured pre-window beside `cliRegistry`, so disposed beside it. Nothing
+  // consumes it yet (Batch 11 moves the git watcher onto it, and that consumer
+  // will stop in `disposeBeforePersistence`). This kills the watch host process
+  // if one was forked, and writes nothing.
+  nonFatal('Workspace watcher dispose', () => refs.workspaceWatcher?.dispose());
   nonFatal('Diagnostics dispose', () => refs.diagnostics?.dispose());
+
+  // LAST, so no disposal above queues behind it. On the deferred path the
+  // re-issued quit waits for the stdio kills to finish (TASK_2026_979 S3).
+  await withBudget(
+    'MCP gateway dispose',
+    () => mcpGatewayStopped,
+    deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
+    'quitting with stdio MCP servers possibly still alive.',
+  );
 }
 
 /**
@@ -248,8 +572,9 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
  *    `ptah.agentOutput:<agentId>` — so the relaunched session shows no CLI
  *    agent and cannot continue it.
  *  - **"Agents before proxies."** `disposeBeforePersistence` documents that an
- *    agent must stop before the translation proxy serving it. The CLI registry
- *    on the next line is that proxy, and it used to be disposed while the
+ *    agent must stop before the translation proxy serving it. The CLI registry,
+ *    disposed after the reap in `disposeAfterPersistence`, is that proxy, and
+ *    it used to be disposed while the
  *    agents were still exiting, so an agent mid-request hit a closed socket and
  *    logged a transport error before its SIGTERM landed. The CLI host has
  *    always awaited both (`shutdown-host-runtime.ts:131-132`); Electron was the
@@ -267,6 +592,22 @@ async function reapAgents(
     () => manager.disposeAll(),
     budgetMs,
     'flushing whatever the agents staged.',
+  );
+}
+
+/**
+ * End the main-chat sessions and WAIT for their lease releases, bounded by
+ * {@link CHAT_SESSION_DISPOSE_BUDGET_MS}. Never rejects.
+ */
+async function disposeChatSessions(
+  chatSessions: NonNullable<BootRefs['chatSessions']>,
+  budgetMs: number,
+): Promise<void> {
+  await withBudget(
+    'Chat session disposal',
+    () => chatSessions.disposeAllSessionsForShutdown(),
+    budgetMs,
+    'closing SQLite with named account leases possibly still held.',
   );
 }
 
@@ -296,9 +637,10 @@ async function stopMessagingGateway(
 /**
  * Await one teardown step, give up after `budgetMs`, and never reject.
  *
- * The shape is shared by every await in this chain, and each one is bounded for
- * the same reason: a quit that hangs is a worse failure than the write the step
- * was going to make. `onExpiry` names what happens next, so the warning tells
+ * The shape is shared by every await in this chain except the lane-outcomes
+ * drain, which applies the same bound itself (`startAndRegisterLaneOutcomes`).
+ * Each one is bounded for the same reason: a quit that hangs is a worse
+ * failure than the write the step was going to make. `onExpiry` names what happens next, so the warning tells
  * the reader the consequence rather than only the timeout.
  *
  * A step that overruns is NOT cancelled — there is nothing to cancel, and
@@ -329,7 +671,7 @@ async function withBudget(
   } catch (error: unknown) {
     console.warn(
       `[Ptah Electron] ${label} failed (non-fatal):`,
-      error instanceof Error ? error.message : String(error),
+      error instanceof Error ? error : new Error('Shutdown step failed'),
     );
   } finally {
     if (timer !== null) clearTimeout(timer);
@@ -340,27 +682,51 @@ async function withBudget(
  * `true` when the disposal chain has something it must AWAIT, and the quit
  * therefore has to be deferred even with no boot in flight.
  *
- * Two handles qualify, and both because a WRITE happens after an `await`:
+ * Four handles qualify, all because a WRITE happens after an `await`:
  *
  *  - The **messaging gateway**, whose stop drains buffered adapter sends into
  *    the SQLite database `SQLite close` is about to shut.
  *  - The **agent process manager**, whose `disposeAll()` makes each running
  *    agent exit and stage its session reference, which only the final
- *    {@link disposeBootRefs} flush writes.
+ *    {@link disposeBootRefs} flush writes, and its lane-outcome write.
+ *  - The **lane-outcomes drain**, which writes pending outcomes through the
+ *    same SQLite connection before it closes.
+ *  - The **main-chat sessions**, whose named Claude account run leases are
+ *    released through that connection once each session's child has exited.
  *
  * The agent reaper used to be listed here as the counter-example — "deliberately
  * fire-and-forget, whose settle nothing downstream depends on". That stopped
  * being true the moment a flush was placed after it (TASK_2026_334). An
  * undeferred quit gives that flush no window, and Electron tears the process
  * down with the reference still staged.
+ *
+ * A **running check** qualifies too, for a different reason: no write, but a
+ * kill that is not done when its call returns. On win32 `taskkill` is spawned
+ * only after an `await import`, and on POSIX the SIGKILL escalation is a timer;
+ * an undeferred quit gives neither a chance to run, and the Nx tree outlives
+ * the app.
  */
 export function requiresDeferredDisposal(refs: BootRefs): boolean {
-  return refs.messagingGateway !== null || refs.agentProcessManager !== null;
+  return (
+    ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE) ||
+    hasElectronCodexBindings() ||
+    hasElectronProviderSessionBindings() ||
+    refs.laneOutcomesDisposer !== null ||
+    refs.sessionUsageSink !== null ||
+    refs.sdkAdapter !== null ||
+    refs.messagingGateway !== null ||
+    refs.agentProcessManager !== null ||
+    refs.reviewWorker !== null ||
+    refs.taskEndHook !== null ||
+    refs.searchWorker !== null ||
+    refs.chatSessions !== null ||
+    runningCheckPids().length > 0
+  );
 }
 
 /**
- * Dispose every handle in `refs`, LIFO, awaiting the gateway drain in the
- * middle.
+ * Dispose every handle in `refs`, LIFO, awaiting the gateway drain, the agent
+ * reap and the lane-outcomes drain in the middle.
  *
  * Used on the DEFERRED quit path only. When
  * {@link requiresDeferredDisposal} is `false` the two halves are run inline by
@@ -368,7 +734,47 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
  * listener.
  */
 export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
-  disposeBeforePersistence(deps);
+  const {
+    checksKilled: killStarted,
+    codexSignInStopped: stopStarted,
+    searchWorkerExited: exitStarted,
+  } = disposeBeforePersistence(deps);
+  if (ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)) {
+    await withBudget(
+      'Plan usage fallback dispose',
+      () => ElectronDIContainer.resolve<{ dispose(): Promise<void> }>(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE).dispose(),
+      PLAN_USAGE_DISPOSE_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
+  // The check kill gates nothing in the chain, only the re-issued quit, so its
+  // budget starts now and it is awaited after the rest of the teardown: the
+  // gateway drain, SQLite close and the agent reap do not queue behind it.
+  const checksKilled = withBudget(
+    'Run-check kill',
+    () => killStarted,
+    deps.runCheckKillBudgetMs ?? RUN_CHECK_KILL_BUDGET_MS,
+    'quitting with the check trees possibly still alive.',
+  );
+  const codexSignInStopped = withBudget(
+    'Codex sign-in stop',
+    () => stopStarted,
+    deps.codexSignInStopBudgetMs ?? CODEX_SIGN_IN_STOP_BUDGET_MS,
+    'quitting with the sign-in process possibly still alive.',
+  );
+
+  // Its budget starts now, beside the gateway drain; it is awaited before
+  // `disposeAfterPersistence`, whose `SQLite close` it must precede. With no
+  // search worker nothing is awaited, so no turn is added before the close.
+  const searchWorkerExited =
+    exitStarted === null
+      ? null
+      : withBudget(
+          'Search worker exit',
+          () => exitStarted,
+          deps.searchWorkerExitBudgetMs ?? SEARCH_WORKER_EXIT_BUDGET_MS,
+          'closing SQLite with the search reader possibly still alive.',
+        );
 
   const gateway = deps.refs.messagingGateway;
   if (gateway !== null) {
@@ -378,7 +784,10 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
     );
   }
 
+  if (searchWorkerExited !== null) await searchWorkerExited;
   await disposeAfterPersistence(deps);
+  await checksKilled;
+  await codexSignInStopped;
 
   // LAST, and AWAITED. The early flush in `handleWillQuit` drained what was
   // staged when the quit arrived; this one drains what the TEARDOWN ITSELF
@@ -445,8 +854,8 @@ async function runDeferredDisposal(
  *    tears the process down the moment a synchronous `will-quit` listener
  *    returns, so anything after an `await` would run — if at all — against a
  *    dying process. `GatewayService.stop()`'s drain writes to SQLite, and
- *    `SQLite close` is the next thing in the chain: without the deferral the
- *    close wins the race and the final delivery is lost.
+ *    `SQLite close` follows only the agent reap and the outcome drain: without
+ *    the deferral the close wins the race and the final delivery is lost.
  */
 export function handleWillQuit(deps: QuitSequenceDeps): boolean {
   nonFatal('Workspace persistence flush', deps.flushWorkspacePersistence);
@@ -470,21 +879,33 @@ export function handleWillQuit(deps: QuitSequenceDeps): boolean {
   // still running would otherwise keep writing to services the chain below is
   // about to stop.
   nonFatal('Boot abort', deps.abortBoot);
+  // Synchronous: clears pending progress ticks and the page-load listener.
+  nonFatal('Boot progress dispose', disposeBootProgress);
 
   const bootRunning = deps.isBootRunning();
 
-  if (!bootRunning && !requiresDeferredDisposal(deps.refs)) {
+  if (
+    !bootRunning &&
+    !requiresDeferredDisposal(deps.refs) &&
+    !deps.codexSignIn.isActive()
+  ) {
     // The common path: nothing in flight and nothing to await, so this is
     // byte-for-byte the pre-change synchronous teardown. The two halves are run
     // inline rather than through `disposeBootRefs` precisely so that no `await`
     // can slip in front of `SQLite close` on a path Electron will not wait for.
     //
     // `disposeAfterPersistence` is async but takes no `await` here: its only
-    // one is the agent reap, and `requiresDeferredDisposal` returning false is
-    // exactly the statement that there is no agent manager to reap. So the body
-    // runs to completion synchronously before the promise is returned, and the
-    // `void` discards a promise that is already settled.
-    disposeBeforePersistence(deps);
+    // three are the chat-session dispose, the agent reap and the lane-outcomes
+    // drain, and `requiresDeferredDisposal` returning false is exactly the
+    // statement that there are no chat sessions to end, no agent manager to
+    // reap and no outcome drain to await.
+    // So every disposal runs synchronously before the promise is returned. The
+    // one await left is the MCP gateway's, which is last: its kills already
+    // started, so the `void` only drops the wait for them to finish.
+    //
+    // The run-check kill is discarded for the same reason: false also means no
+    // check was running, so it has no tree to kill.
+    void disposeBeforePersistence(deps);
     void disposeAfterPersistence(deps);
     return true;
   }

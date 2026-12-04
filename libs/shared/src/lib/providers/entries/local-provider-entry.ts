@@ -27,9 +27,8 @@ export const OLLAMA_CLOUD_DIRECT_BASE_URL = 'https://ollama.com';
  * - `authType: 'none'` -- no authentication required
  * - `requiresProxy: false` -- Ollama v0.14.0+ speaks Anthropic Messages API natively
  * - `isLocal: true` -- runs on localhost, uses HTTP not HTTPS
- * - `staticModels` -- defensive fallback shown when Ollama is offline / discovery
- *   hasn't run yet. Dynamic discovery via OllamaModelDiscoveryService takes
- *   precedence when available and returns the user's actual installed models.
+ * - No built-in model list: OllamaModelDiscoveryService lists the installed models
+ *   live; an offline daemon reports the saved or unavailable list.
  */
 export const OLLAMA_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'ollama',
@@ -44,43 +43,6 @@ export const OLLAMA_PROVIDER_ENTRY: AnthropicProvider = {
   description: 'Run open-source models locally via Ollama',
   keyPlaceholder: 'No API key needed',
   maskedKeyDisplay: 'Local (no key)',
-  staticModels: [
-    {
-      id: 'llama3.1:8b',
-      name: 'Llama 3.1 8B',
-      description: '8B • 128K context • tools',
-      contextLength: 128000,
-      supportsToolUse: true,
-    },
-    {
-      id: 'qwen2.5-coder:7b',
-      name: 'Qwen2.5 Coder 7B',
-      description: '7B • 32K context • tools',
-      contextLength: 32768,
-      supportsToolUse: true,
-    },
-    {
-      id: 'deepseek-r1:14b',
-      name: 'DeepSeek R1 14B',
-      description: '14B • 128K context • thinking',
-      contextLength: 131072,
-      supportsToolUse: false,
-    },
-    {
-      id: 'qwen3:8b',
-      name: 'Qwen3 8B',
-      description: '8B • 128K context • tools',
-      contextLength: 128000,
-      supportsToolUse: true,
-    },
-    {
-      id: 'devstral',
-      name: 'Devstral',
-      description: '24B • 128K context • tools',
-      contextLength: 128000,
-      supportsToolUse: true,
-    },
-  ],
   defaultTiers: {
     haiku: 'qwen3:8b',
     sonnet: 'devstral',
@@ -109,7 +71,7 @@ export const OLLAMA_PROVIDER_ENTRY: AnthropicProvider = {
  *   ollama.com/api/tags + /api/usage.
  * - `requiresProxy: false` -- Anthropic-native API on both routes
  * - `isLocal: false` -- inference runs in the cloud (free tier ~30K req/mo)
- * - Cloud models use `:cloud` suffix (e.g., `kimi-k2.5:cloud`, `glm-5:cloud`)
+ * - Cloud models use `:cloud` suffix (e.g., `kimi-k2.6:cloud`, `glm-5.3:cloud`)
  */
 export const OLLAMA_CLOUD_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'ollama-cloud',
@@ -131,9 +93,9 @@ export const OLLAMA_CLOUD_PROVIDER_ENTRY: AnthropicProvider = {
     'Optional — paste ollama.com API key for direct cloud access, live models & pricing',
   maskedKeyDisplay: 'Cloud (direct API key or ollama signin)',
   defaultTiers: {
-    haiku: 'ministral-3:cloud',
-    sonnet: 'kimi-k2.5:cloud',
-    opus: 'deepseek-v3.2:cloud',
+    haiku: 'gpt-oss:20b-cloud',
+    sonnet: 'kimi-k2.6:cloud',
+    opus: 'glm-5.3:cloud',
   },
 };
 

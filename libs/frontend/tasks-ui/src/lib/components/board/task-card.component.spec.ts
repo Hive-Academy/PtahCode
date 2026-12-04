@@ -1,15 +1,19 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   buildTaskGraph,
+  type SessionPrLinkSummary,
   type TaskGraph,
+  type TaskLinkedSession,
   type TaskSpecSummary,
 } from '@ptah-extension/shared';
+import { TaskSessionLinksService } from '../../services/task-session-links.service';
 import { LABEL_CHIP_CLASSES, labelChipClass } from '../../task-presentation';
 import {
   TaskCardComponent,
-  type TaskStartRequest,
   type TaskStatusChange,
 } from './task-card.component';
+import type { TaskStartRequest } from '../../types/task-agent.types';
 
 function makeTask(overrides: Partial<TaskSpecSummary> = {}): TaskSpecSummary {
   return {
@@ -64,6 +68,18 @@ describe('TaskCardComponent', () => {
     expect(text).toContain('FEATURE');
   });
 
+  // Light themes set --rounded-btn to a 2rem pill; an overflow-clipping clamp
+  // on the rounded button cut the first glyph of each title line.
+  it('clamps the title on an inner span, never on the rounded button', () => {
+    const host = render(makeTask()).nativeElement as HTMLElement;
+    const button = host.querySelector('[data-testid="task-card-open"]');
+    const title = host.querySelector('[data-testid="task-card-title"]');
+    expect(button?.classList.contains('line-clamp-2')).toBe(false);
+    expect(button?.classList.contains('rounded-btn')).toBe(false);
+    expect(title?.classList.contains('line-clamp-2')).toBe(true);
+    expect(title?.textContent?.trim()).toBe('Implement the board');
+  });
+
   it('shows a validation-warning affordance when frontmatter is invalid', () => {
     const fixture = render(
       makeTask({
@@ -99,6 +115,33 @@ describe('TaskCardComponent', () => {
     startBtn.click();
 
     expect(emitted).toEqual({ taskId: 'TASK_2026_200', isolate: true });
+  });
+
+  it('emits the selected specialist from the assignment menu', () => {
+    const fixture = render(makeTask());
+    fixture.componentRef.setInput('agentTargets', [
+      {
+        id: 'specialist:frontend-developer',
+        name: 'Frontend Developer',
+        category: 'specialist',
+        description: 'Implements frontend work.',
+        role: 'frontend-developer',
+      },
+    ]);
+    fixture.detectChanges();
+    let emitted: TaskStartRequest | undefined;
+    fixture.componentInstance.startTask.subscribe((event) => (emitted = event));
+
+    fixture.nativeElement
+      .querySelector<HTMLButtonElement>('[title="Implements frontend work."]')
+      ?.click();
+
+    expect(emitted?.targetAgent).toEqual(
+      expect.objectContaining({
+        category: 'specialist',
+        role: 'frontend-developer',
+      }),
+    );
   });
 
   /**
@@ -184,8 +227,8 @@ describe('TaskCardComponent', () => {
 
     it('carries exactly one badge — the type badge — and no metadata text', () => {
       const host = render(makeTask()).nativeElement as HTMLElement;
-      const badges = Array.from(host.querySelectorAll('.badge')).filter(
-        (el) => !el.classList.contains('badge-square'),
+      const badges = Array.from(
+        host.querySelectorAll('[data-ptah-badge], .badge'),
       );
       expect(badges).toHaveLength(1);
       expect(badges[0].textContent?.trim()).toBe('FEATURE');
@@ -202,7 +245,7 @@ describe('TaskCardComponent', () => {
       // header row, title, meta row, actions footer. A sixth block appearing
       // here is the exact regression the pixel-identity gate is about.
       const host = render(makeTask()).nativeElement as HTMLElement;
-      const body = host.querySelector('.card-body');
+      const body = host.querySelector('[data-testid="task-card-body"]');
       expect(body?.children).toHaveLength(4);
     });
   });
@@ -335,7 +378,7 @@ describe('TaskCardComponent', () => {
         selector,
       ) as HTMLElement;
 
-    it('carries an explicit focus ring, because the card root is a div (NFR-12)', () => {
+    it('carries the shared focus ring on the title open target (NFR-12)', () => {
       // The webview's global focus rule (`styles.css:439`) covers
       // `button/input/select/textarea/a`. The card root is a
       // `<div role="button">`, so it is outside that rule and would otherwise
@@ -348,18 +391,18 @@ describe('TaskCardComponent', () => {
       // ratio belongs to the visual pass.
       const classes =
         (render(makeTask()).nativeElement as HTMLElement).querySelector(
-          '[role="button"]',
+          '[data-task-id]',
         )?.className ?? '';
 
       expect(classes).toContain('focus-visible:outline');
       expect(classes).toContain('focus-visible:outline-2');
       expect(classes).toContain('focus-visible:outline-offset-2');
-      expect(classes).toContain('focus-visible:outline-[oklch(var(--s))]');
+      expect(classes).toContain('focus-visible:outline-base-content');
     });
 
     it('opens the card when Enter lands on the card itself', () => {
       const { fixture, opened } = withRollup();
-      const event = keydown(at(fixture, '[role="button"]'), 'Enter');
+      const event = keydown(at(fixture, '[data-task-id]'), 'Enter');
 
       expect(opened).toEqual(['TASK_2026_200']);
       expect(event.defaultPrevented).toBe(true);
@@ -367,7 +410,7 @@ describe('TaskCardComponent', () => {
 
     it('toggles the card when Space lands on the card itself', () => {
       const { fixture, opened, toggled } = withRollup();
-      const event = keydown(at(fixture, '[role="button"]'), ' ');
+      const event = keydown(at(fixture, '[data-task-id]'), ' ');
 
       expect(toggled).toEqual(['TASK_2026_200']);
       expect(opened).toEqual([]);
@@ -506,7 +549,7 @@ describe('TaskCardComponent', () => {
       const host = render(makeTask({ labels: many }))
         .nativeElement as HTMLElement;
       const chips = host.querySelectorAll(
-        '[data-testid="task-card-labels"] .badge:not([data-testid])',
+        '[data-testid="task-card-labels"] [data-ptah-badge]:not([data-testid])',
       );
       expect(chips).toHaveLength(3);
 
@@ -531,7 +574,7 @@ describe('TaskCardComponent', () => {
       const host = render(makeTask({ labels: ['a'.repeat(200)] }))
         .nativeElement as HTMLElement;
       const chip = host.querySelector(
-        '[data-testid="task-card-labels"] .badge',
+        '[data-testid="task-card-labels"] [data-ptah-badge]',
       );
       expect(chip?.className).toContain('truncate');
       expect(chip?.className).toContain('max-w-');
@@ -768,6 +811,405 @@ describe('TaskCardComponent', () => {
       expect(
         host.querySelector('[data-testid^="task-card-outcome"]'),
       ).toBeNull();
+    });
+  });
+});
+
+describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
+  let links: ReturnType<typeof signal<Map<string, TaskLinkedSession[]>>>;
+  let release: jest.Mock;
+  let retain: jest.Mock;
+
+  function linked(
+    overrides: Partial<TaskLinkedSession> = {},
+  ): TaskLinkedSession {
+    return {
+      sessionId: 'sess-1',
+      name: 'Board start',
+      role: 'primary',
+      source: 'board-start',
+      livePhase: 'generating',
+      prLinks: [],
+      todos: null,
+      ...overrides,
+    };
+  }
+
+  function pr(
+    overrides: Partial<SessionPrLinkSummary> = {},
+  ): SessionPrLinkSummary {
+    return {
+      url: 'https://github.com/acme/app/pull/42',
+      number: 42,
+      repo: 'acme/app',
+      state: 'open',
+      source: 'agent',
+      createdAt: 1,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    links = signal(new Map<string, TaskLinkedSession[]>());
+    release = jest.fn();
+    retain = jest.fn(() => release);
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [
+        {
+          provide: TaskSessionLinksService,
+          useValue: {
+            retain,
+            linksFor: (taskId: string) => links().get(taskId) ?? [],
+          },
+        },
+      ],
+    });
+  });
+
+  function render(focused = true) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', makeTask());
+    fixture.componentRef.setInput('focused', focused);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const q = (host: HTMLElement, id: string) =>
+    host.querySelector(`[data-testid="${id}"]`);
+
+  /** The written phase line as read: its parts joined by one space. */
+  const phaseText = (host: HTMLElement) =>
+    Array.from(
+      host.querySelectorAll('[data-testid="task-card-session-phase"] > span'),
+    )
+      .map((part) => part.textContent?.trim())
+      .join(' ');
+
+  it('renders no sessions row when the task has no linked session (or the host is unavailable)', () => {
+    const fixture = render();
+    expect(q(fixture.nativeElement, 'task-card-sessions')).toBeNull();
+  });
+
+  it('retains the links service while mounted and releases it on destroy', () => {
+    const fixture = render();
+    expect(retain).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the count, one dot per session and the first phase in words', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked(),
+            linked({
+              sessionId: 'sess-2',
+              name: 'Review',
+              role: 'related',
+              livePhase: 'idle',
+            }),
+            linked({
+              sessionId: 'sess-3',
+              name: '',
+              role: 'related',
+              livePhase: null,
+            }),
+          ],
+        ],
+      ]),
+    );
+    const fixture = render();
+    const host: HTMLElement = fixture.nativeElement;
+
+    expect(q(host, 'task-card-session-count')?.textContent?.trim()).toBe(
+      '3 sessions',
+    );
+    expect(phaseText(host)).toBe('1 running · 1 idle · 1 not open');
+    expect(q(host, 'task-card-session-overflow')).toBeNull();
+    const dots = Array.from(
+      host.querySelectorAll('[data-testid="task-card-session-dot"]'),
+    ).map((dot) => dot.getAttribute('data-phase'));
+    expect(dots).toEqual(['generating', 'idle', 'none']);
+
+    const note = host.querySelector(
+      '[data-testid="task-card-sessions"] [role="note"]',
+    );
+    expect(note?.getAttribute('aria-label')).toBe(
+      '3 linked sessions: Board start, running; Review, idle; Untitled session, not open',
+    );
+  });
+
+  it('shows no todo line when no session reported todos', () => {
+    links.set(new Map([['TASK_2026_200', [linked()]]]));
+    const host: HTMLElement = render().nativeElement;
+    expect(q(host, 'task-card-session-todos')).toBeNull();
+  });
+
+  it('shows the first reported todo progress and names the progress of every session (TASK_2026_854)', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked({
+              todos: { done: 0, total: 0, inProgress: null, updatedAt: 1 },
+            }),
+            linked({
+              sessionId: 'sess-2',
+              name: 'Review',
+              role: 'related',
+              todos: {
+                done: 2,
+                total: 5,
+                inProgress: 'Writing tests',
+                updatedAt: 2,
+              },
+            }),
+          ],
+        ],
+      ]),
+    );
+    const host: HTMLElement = render().nativeElement;
+
+    expect(q(host, 'task-card-session-todos')?.textContent?.trim()).toBe(
+      'Todos 2/5 · Writing tests',
+    );
+    expect(
+      host
+        .querySelector('[data-testid="task-card-sessions"] [role="note"]')
+        ?.getAttribute('aria-label'),
+    ).toBe(
+      '2 linked sessions: Board start, running; Review, running, 2 of 5 todos done',
+    );
+  });
+
+  it('updates live when the shared map changes, with no per-card fetch', () => {
+    const fixture = render();
+    links.set(new Map([['TASK_2026_200', [linked({ livePhase: 'failed' })]]]));
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(q(host, 'task-card-session-count')?.textContent?.trim()).toBe(
+      '1 session',
+    );
+    expect(q(host, 'task-card-session-phase')?.textContent?.trim()).toBe(
+      'failed',
+    );
+  });
+
+  it('links the first http(s) PR in session order, without opening the card', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked({
+              prLinks: [pr({ url: 'javascript:alert(1)', number: 1 })],
+            }),
+            linked({ sessionId: 'sess-2', prLinks: [pr()] }),
+          ],
+        ],
+      ]),
+    );
+    const fixture = render();
+    const selected = jest.fn();
+    fixture.componentInstance.selectTask.subscribe(selected);
+    const host: HTMLElement = fixture.nativeElement;
+    const link = q(host, 'task-card-session-pr') as HTMLAnchorElement;
+
+    expect(link.getAttribute('href')).toBe(
+      'https://github.com/acme/app/pull/42',
+    );
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.textContent?.trim()).toBe('#42');
+    expect(link.getAttribute('aria-label')).toBe(
+      'Open pull request #42 in acme/app, open in the browser',
+    );
+    expect(link.getAttribute('tabindex')).toBe('0');
+
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    expect(selected).not.toHaveBeenCalled();
+  });
+
+  it('labels a PR without a parsed number as "PR"', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked({
+              prLinks: [
+                pr({
+                  url: 'https://example.com/x',
+                  number: null,
+                  repo: null,
+                  state: null,
+                }),
+              ],
+            }),
+          ],
+        ],
+      ]),
+    );
+    const link = q(render().nativeElement, 'task-card-session-pr');
+    expect(link?.textContent?.trim()).toBe('PR');
+    expect(link?.getAttribute('aria-label')).toBe(
+      'Open pull request PR in the browser',
+    );
+  });
+
+  it('renders no PR link when no session has one', () => {
+    links.set(new Map([['TASK_2026_200', [linked()]]]));
+    const host: HTMLElement = render().nativeElement;
+    expect(q(host, 'task-card-sessions')).not.toBeNull();
+    expect(q(host, 'task-card-session-pr')).toBeNull();
+  });
+
+  it('keeps the PR link out of the tab order on a non-roving card', () => {
+    links.set(new Map([['TASK_2026_200', [linked({ prLinks: [pr()] })]]]));
+    const link = q(render(false).nativeElement, 'task-card-session-pr');
+    expect(link?.getAttribute('tabindex')).toBe('-1');
+  });
+  it('marks sessions past the dot cap with an accessible "+N"', () => {
+    const phases = [
+      'idle',
+      'generating',
+      'awaiting-background',
+      'idle',
+      'failed',
+      'idle',
+      'sleeping',
+    ] as const;
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          phases.map((livePhase, index) =>
+            linked({
+              sessionId: `sess-${index}`,
+              livePhase,
+              prLinks: [pr({ number: 1234 })],
+            }),
+          ),
+        ],
+      ]),
+    );
+    const host: HTMLElement = render().nativeElement;
+
+    expect(
+      host.querySelectorAll('[data-testid="task-card-session-dot"]'),
+    ).toHaveLength(5);
+    const overflow = q(host, 'task-card-session-overflow');
+    expect(overflow?.textContent?.trim()).toBe('+2');
+    expect(overflow?.getAttribute('aria-label')).toBe(
+      '2 more sessions not shown as dots',
+    );
+    expect(q(host, 'task-card-session-count')?.textContent?.trim()).toBe(
+      '7 sessions',
+    );
+    // Every phase is written out, failures first; nothing is truncated away.
+    expect(phaseText(host)).toBe(
+      '1 failed · 1 running · 1 background work · 1 sleeping · 3 idle',
+    );
+    expect(q(host, 'task-card-session-phase')?.className).not.toContain(
+      'truncate',
+    );
+  });
+
+  it('gives every dot a high-contrast ring and a hollow fill for "not open"', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [linked(), linked({ sessionId: 'sess-2', livePhase: null })],
+        ],
+      ]),
+    );
+    const dots = Array.from(
+      render().nativeElement.querySelectorAll(
+        '[data-testid="task-card-session-dot"]',
+      ),
+    ) as HTMLElement[];
+    for (const dot of dots) {
+      expect(dot.classList).toContain('border-base-content/70');
+    }
+    expect(dots[1].classList).toContain('bg-transparent');
+  });
+
+  // -------------------------------------------------------------------------
+  // TASK_2026_871 B4 — sibling controls and the approved card tokens
+  // -------------------------------------------------------------------------
+  describe('approved card structure', () => {
+    function renderCard(selected: boolean, checked = false) {
+      const fixture = TestBed.createComponent(TaskCardComponent);
+      fixture.componentRef.setInput('task', makeTask());
+      fixture.componentRef.setInput('selected', selected);
+      fixture.componentRef.setInput('checked', checked);
+      fixture.componentRef.setInput('focused', true);
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    it('keeps the checkbox and the title button as siblings, never nested', () => {
+      const host = renderCard(false);
+      const title = host.querySelector('[data-testid="task-card-open"]');
+      const checkbox = host.querySelector('[data-testid="task-card-select"]');
+
+      expect(title?.tagName).toBe('BUTTON');
+      expect(title?.querySelector('button, input, a')).toBeNull();
+      expect(checkbox?.closest('button')).toBeNull();
+      expect(host.querySelector('[role="button"]')).toBeNull();
+      // The title is the roving focus root the board moves between.
+      expect(title?.getAttribute('data-task-id')).toBe('TASK_2026_200');
+      expect(title?.getAttribute('tabindex')).toBe('0');
+    });
+
+    it('shows the mono folder id under the title', () => {
+      const host = renderCard(false);
+      const id = host
+        .querySelector('[data-testid="task-card-open"]')
+        ?.parentElement?.querySelector('.font-mono');
+      expect(id?.textContent?.trim()).toBe('TASK_2026_200/');
+    });
+
+    it('uses the card surface tokens at rest', () => {
+      const card = renderCard(false).querySelector('[data-testid="task-card"]');
+      for (const token of [
+        'bg-surface-2',
+        'border-surface-border',
+        'rounded-box',
+        'p-3',
+        'shadow-[var(--elev-shadow)]',
+        'hover:bg-surface-3',
+      ]) {
+        expect(card?.className).toContain(token);
+      }
+      expect(card?.classList.contains('ring-2')).toBe(false);
+    });
+
+    it('marks the open task with a primary ring AND a base-content outline', () => {
+      const card = renderCard(true).querySelector('[data-testid="task-card"]');
+      for (const token of [
+        'ring-2',
+        'ring-primary',
+        'outline',
+        'outline-2',
+        'outline-offset-2',
+        'outline-base-content',
+      ]) {
+        expect(card?.classList.contains(token)).toBe(true);
+      }
+    });
+
+    it('marks a checked card with the selected surface', () => {
+      const card = renderCard(false, true).querySelector(
+        '[data-testid="task-card"]',
+      );
+      expect(card?.classList.contains('bg-surface-3')).toBe(true);
     });
   });
 });

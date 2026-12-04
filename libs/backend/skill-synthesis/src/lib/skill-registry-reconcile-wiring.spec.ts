@@ -8,14 +8,13 @@ import type {
 } from '@ptah-extension/agent-generation';
 import { SkillRegistryStore } from './skill-registry.store';
 import { SkillRegistryCatalogService } from './skill-registry-catalog.service';
-import type { SkillCandidateStore } from './skill-candidate.store';
 
 const sql0022 = MIGRATIONS.find((m) => m.version === 22)?.sql ?? '';
 const sql0023 = MIGRATIONS.find((m) => m.version === 23)?.sql ?? '';
 
 interface BetterSqliteDb {
   exec(sql: string): void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   prepare(sql: string): {
     run(...args: any[]): any;
     get(...args: any[]): any;
@@ -26,7 +25,6 @@ interface BetterSqliteDb {
 
 let nativeAvailable = false;
 try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const DB = require('better-sqlite3') as new (path: string) => {
     close(): void;
   };
@@ -39,7 +37,6 @@ try {
 
 const maybe = nativeAvailable ? describe : describe.skip;
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const DatabaseCtor = nativeAvailable
   ? (require('better-sqlite3') as new (path: string) => BetterSqliteDb)
   : null;
@@ -114,13 +111,9 @@ maybe('P2 reconcile → catalog wiring (Electron path)', () => {
   });
 
   function makeCatalog(clones: CloneEntry[]): SkillRegistryCatalogService {
-    const candidates = {
-      findByName: () => null,
-    } as unknown as SkillCandidateStore;
     return new SkillRegistryCatalogService(
       noopLogger as never,
       store,
-      candidates,
       makeMirror(clones),
     );
   }

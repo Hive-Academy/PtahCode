@@ -1,6 +1,7 @@
 import {
   DestroyRef,
   Injectable,
+  NgZone,
   signal,
   computed,
   inject,
@@ -9,13 +10,16 @@ import {
   TabState,
   SessionStatus,
   TabViewMode,
+  isCompactViewMode,
   StreamingState,
   SendMessageOptions,
+  type TitleOrigin,
+  type WorkflowKind,
+  isWorkflowKind,
 } from '@ptah-extension/chat-types';
 import {
   ExecutionChatMessage,
   EffortLevel,
-  getModelContextWindow,
   SessionId,
   SdkBackgroundTaskSummary,
   SdkSessionCronSummary,
@@ -24,28 +28,135 @@ import {
   SessionTurnPhase,
   isTerminalTurnPhase,
   GatewayPlatformId,
+  createExecutionChatMessage,
+  MessageId,
+  type AgentSessionOpenedPayload,
+  type SessionHandoffOpenedPayload,
+  type SessionStatsEntry,
+  type SessionStatsLiveContext,
+  type SessionBudgetState,
 } from '@ptah-extension/shared';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
+import { isActiveWorkspaceTabSet } from './active-workspace-tab-set';
+import { CommandCenterRecordsService } from './command-center-records';
+import { CommandCenterSendLockService } from './command-center-send-lock.service';
 import { MODEL_REFRESH_CONTROL } from './model-refresh-control';
 import {
   TabWorkspacePartitionService,
   TabLookupResult,
+  insertTabAfter,
 } from './tab-workspace-partition.service';
+import { closeBackgroundTab } from './tab-cross-partition-close';
+import { LiveModelStatsPayload } from './tab-state.types';
+import { contextFillStats, liveContextStats } from './live-context-stats';
 import {
-  LiveModelStatsPayload,
-  PreloadedStatsPayload,
-} from './tab-state.types';
+  SessionStatsRevisionFloor,
+  isValidSessionStatsSnapshot,
+} from './session-stats-snapshot';
 import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
-import { ClaudeSessionId, TabId } from './identity/ids';
+import { TabId } from './identity/ids';
+import { withTerminalFailureSeq } from './terminal-failure-seq';
+import { WorkflowSessionIndexService } from './workflow-session-index.service';
+import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
   buildPersistedTabState,
+  nextPersistFailure,
+  persistBackedOff,
+  persistBackoffMs,
   persistNeeded,
   sanitizeRestoredTabs,
+  validCommandCenterOrigin,
+  type PersistFailure,
   type PersistedSnapshot,
 } from './tab-persistence';
+import {
+  DEFAULT_SESSION_NAME_PATTERN,
+  deriveSessionTitle,
+  isGenuinelyNewFirstMessage,
+} from './session-identity';
 
-export type { LiveModelStatsPayload, PreloadedStatsPayload };
+export type { LiveModelStatsPayload };
+
+type CommandCenterRecordKind = 'activeTabId' | 'lastSession' | 'runManifest';
+export interface CommandCenterRecordWriteFailure {
+  workspacePath: string;
+  record: CommandCenterRecordKind;
+}
+
+export type TerminalTurnClassification = 'success' | 'error';
+
+/**
+ * `AbortSignal.reason` set when a controller is aborted only because a newer
+ * send for the same tab replaced it. The replaced turn's backend process must
+ * NOT be ended by the abort listener: the newer turn registers under the same
+ * tab id / session id, so a `chat:abort` would end the new turn instead.
+ */
+export const ABORT_REASON_SUPERSEDED = 'superseded-by-new-send';
+export const ABORT_REASON_TAB_RESET = 'tab-reset';
+
+/**
+ * How an agent-started child tab arrived (TASK_2026_584).
+ * - `live`: the backend's `agentSession:opened` push, sent before the child's
+ *   first chunk.
+ * - `late`: `chat:agent-sessions` on bootstrap or workspace switch, for a
+ *   child this webview missed the push for.
+ */
+export type AgentSessionAdoptionMode = 'live' | 'late';
+
+/**
+ * Outcome of {@link TabManagerService.adoptAgentSessionTab}.
+ * - `adopted`: the tab was created.
+ * - `exists`: a tab with the child's id is already in this panel (no-op).
+ * - `parent-absent`: this panel does not hold the parent tab (no-op; another
+ *   panel, or none, owns the child).
+ * - `invalid`: the child tab id is not a tab id (no-op).
+ */
+export type AgentSessionAdoptionResult =
+  'adopted' | 'exists' | 'parent-absent' | 'invalid';
+
+/**
+ * Outcome of {@link TabManagerService.adoptHandoffTab} (TASK_2026_655).
+ * - `adopted`: the tab was created.
+ * - `exists`: a tab with the new session's id is already in this panel (no-op).
+ * - `source-absent`: this panel does not hold the tab that handed off (no-op;
+ *   another panel, or none, owns it — the session is still in the sidebar).
+ * - `invalid`: the new tab id is not a tab id (no-op).
+ */
+export type SessionHandoffAdoptionResult =
+  'adopted' | 'exists' | 'source-absent' | 'invalid';
+
+/**
+ * The first user turn of a tab a backend-started session opens (an agent
+ * child or a handoff). Client-only id in the optimistic `msg_` shape, so the
+ * native transcript uuid can replace it like any sent first message.
+ */
+function firstUserTurn(
+  tabId: TabId,
+  prompt: string,
+  startedAt: number,
+): ExecutionChatMessage {
+  return createExecutionChatMessage({
+    id: `msg_${startedAt}_${tabId.slice(0, 8)}`,
+    role: 'user',
+    rawContent: prompt,
+    timestamp: startedAt,
+  });
+}
+
+export interface TerminalTurnPulse {
+  readonly seq: number;
+  readonly tabId: string;
+  readonly sessionId: string;
+  readonly workspacePath: string;
+  readonly revision: number;
+  readonly phase: 'idle' | 'failed';
+  readonly terminalReason: SdkTerminalReason | null;
+  readonly lastAssistantMessage: string | null;
+  readonly classification: TerminalTurnClassification;
+  readonly title: string;
+  readonly occurredAt: number;
+}
 
 /**
  * Payload emitted on the `closedTab` signal whenever a tab is closed.
@@ -70,6 +181,27 @@ export interface ClosedTabEvent {
    * tab survives (re-emptied to a fresh conversation) instead of being removed.
    */
   readonly kind: 'close' | 'forceClose' | 'reset';
+  /**
+   * True when closing aborted an in-flight stream whose abort listener (in
+   * MessageSender) already sent `chat:abort` for this session. Only `closeTab`
+   * sets it; absent or false means no stream abort was dispatched by the close.
+   */
+  readonly streamAbortDispatched?: boolean;
+}
+
+/**
+ * The `sessionBudget` part of an accepted snapshot's tab update. An omitted
+ * budget is a degraded/no-update result and keeps the last card; `null` is the
+ * explicit no-state marker used to clear a card restored after a host reload.
+ */
+function budgetPatch(
+  snapshot: SessionStatsEntry,
+  budget: SessionBudgetState | null | undefined,
+): Partial<Pick<TabState, 'sessionBudget'>> {
+  if (budget === undefined) return {};
+  return budget?.sessionId === snapshot.sessionId
+    ? { sessionBudget: budget }
+    : { sessionBudget: null };
 }
 
 /**
@@ -110,7 +242,12 @@ export class TabManagerService {
   // ============================================================================
 
   private readonly confirmationDialog = inject(ConfirmationDialogService);
+  private readonly commandCenterRecords = inject(CommandCenterRecordsService);
+  private readonly commandCenterSendLock = inject(CommandCenterSendLockService);
   private readonly workspacePartition = inject(TabWorkspacePartitionService);
+  readonly backgroundTabsRevision = this.workspacePartition.backgroundRevision$;
+  private readonly workflowIndex = inject(WorkflowSessionIndexService);
+  private readonly turnActivity = inject(SessionTurnActivityStore);
   /**
    * Multi-tab fan-out support.
    *
@@ -132,6 +269,18 @@ export class TabManagerService {
    */
   private readonly modelRefresh = inject(MODEL_REFRESH_CONTROL);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
+  private get configuredWorkspaceRoot(): string | undefined {
+    return (window as Window & { ptahConfig?: { workspaceRoot?: string } })
+      .ptahConfig?.workspaceRoot;
+  }
+
+  private get isVSCode(): boolean {
+    return (
+      (window as Window & { ptahConfig?: { isVSCode?: boolean } }).ptahConfig
+        ?.isVSCode === true
+    );
+  }
 
   // ============================================================================
   // PRIVATE STATE SIGNALS
@@ -139,11 +288,31 @@ export class TabManagerService {
 
   private readonly _tabs = signal<TabState[]>([]);
   private readonly _activeTabId = signal<string | null>(null);
+  private readonly _commandCenterRecordWriteFailure =
+    signal<CommandCenterRecordWriteFailure | null>(null);
+  readonly commandCenterRecordWriteFailure =
+    this._commandCenterRecordWriteFailure.asReadonly();
+  private readonly _terminalTurnPulses = signal<readonly TerminalTurnPulse[]>(
+    [],
+  );
+  private readonly _lastTerminalPulseByTab = signal<
+    ReadonlyMap<string, TerminalTurnPulse>
+  >(new Map());
+  private _terminalTurnPulseSeq = 0;
 
   /**
-   * Streaming indicator signal - tracks which tabs are currently streaming.
-   * This is a VISUAL-ONLY indicator, completely isolated from tab.status state machine.
-   * Does not affect session management, message sending, or any backend communication.
+   * Spinner set — the tabs the backend `turn_state` stream says are generating.
+   * Written only by `applyTurnState` and by the optimistic `markTabStreaming`
+   * on send (which the next `generating` event confirms); isolated from the
+   * `tab.status` state machine, which it deliberately outlives.
+   *
+   * It is NOT visual-only. `MessageDispatchService.sendOrQueueMessage` reads it
+   * through `isTabStreaming` to decide send-vs-queue, because the SDK can
+   * pause/resume a turn and revert `status` to `loaded` while the stream is
+   * still in flight — sending in that window would install a fresh
+   * AbortController and kill it. That usage is deliberate and load-bearing; the
+   * older "VISUAL-ONLY … does not affect message sending" note it replaces was
+   * simply wrong (corrected TASK_2026_382).
    */
   private readonly _streamingTabIds = signal<Set<string>>(new Set());
 
@@ -154,6 +323,7 @@ export class TabManagerService {
    * for all visible tiles, not just the active one.
    */
   private readonly _visibleTabIds = signal<ReadonlySet<string>>(new Set());
+  private readonly visibleTabOwners = new Map<string, number>();
 
   /**
    * Signal emitted when a pop-out panel needs to load a specific session.
@@ -168,17 +338,45 @@ export class TabManagerService {
    *
    * Emits a `ClosedTabEvent` whenever a tab is closed (via `closeTab` or
    * `forceCloseTab`). The StreamRouter (in `@ptah-extension/chat-routing`)
-   * subscribes via `effect()` and performs the per-session cleanup. This
+   * subscribes synchronously and performs the per-session cleanup. This
    * arrangement avoids the
    * `TabManager → StreamingHandler/AgentMonitor → TabManager` NG0200 cycle
-   * that a direct push API would re-introduce.
+   * that a direct dependency would re-introduce.
    *
-   * Held as `null` between events. Each new emission overwrites the previous
-   * one — consumers must read it inside an `effect()` or computed reactor;
-   * polling is not supported.
+   * Backward-compatible last-event view. New consumers must use
+   * `onTabClosed`, whose synchronous delivery cannot coalesce consecutive
+   * closes before an Angular effect runs.
    */
   private readonly _closedTab = signal<ClosedTabEvent | null>(null);
   readonly closedTab = this._closedTab.asReadonly();
+  private readonly closedTabListeners = new Set<
+    (event: ClosedTabEvent) => void
+  >();
+
+  /** Subscribe to every close event. Returns a teardown for the consumer. */
+  onTabClosed(listener: (event: ClosedTabEvent) => void): () => void {
+    this.closedTabListeners.add(listener);
+    return () => this.closedTabListeners.delete(listener);
+  }
+
+  private emitTabClosed(event: ClosedTabEvent): void {
+    this._lastTerminalPulseByTab.update((current) => {
+      const next = new Map(current);
+      next.delete(event.tabId);
+      return next;
+    });
+    this._closedTab.set(event);
+    // Snapshotting keeps a nested close and listener teardown from changing
+    // this event's recipient list. Each recipient is isolated so a view-level
+    // failure cannot leave tab state half-closed.
+    for (const listener of Array.from(this.closedTabListeners)) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.warn('[TabManager] Closed-tab listener failed:', error);
+      }
+    }
+  }
 
   // Debounce timer for localStorage saves (reduces spam during streaming)
   private _saveTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -212,6 +410,23 @@ export class TabManagerService {
   private _lastPersisted: PersistedSnapshot | null = null;
 
   /**
+   * The last failed write, while storage is behind memory (INV-10). A quota
+   * failure repeats on every save, and each attempt re-serializes every tab's
+   * transcript on the main thread first, so the next attempts wait out a
+   * doubling window — see `persistBackedOff` in `tab-persistence.ts`.
+   * Cleared by the next successful write.
+   */
+  private _persistFailure: PersistFailure | null = null;
+
+  /**
+   * A save the back-off skipped since the last attempt. Keeps
+   * `flushPendingSave` from treating skipped work as nothing pending once the
+   * timers have fired, and from retrying twice when several teardown signals
+   * fire in one unload.
+   */
+  private _saveSkippedByBackoff = false;
+
+  /**
    * Per-tab AbortControllers for in-flight streaming RPCs.
    * Keyed by tabId so closing a tab while its stream is still being generated
    * can fire `abort()` and trigger backend stop via the `chat:abort` RPC
@@ -224,6 +439,12 @@ export class TabManagerService {
    * - aborted+cleared on `closeTab(tabId)` while a stream is in-flight
    */
   private readonly abortControllers = new Map<string, AbortController>();
+
+  /**
+   * Revision floor per session for installed backend snapshots. Page-lifetime
+   * state on purpose — see `acceptSessionStats`.
+   */
+  private readonly sessionStatsFloor = new SessionStatsRevisionFloor();
 
   /**
    * Panel-aware localStorage key prefix for tab state persistence.
@@ -248,6 +469,9 @@ export class TabManagerService {
 
   readonly tabs = this._tabs.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
+  readonly terminalTurnPulses = this._terminalTurnPulses.asReadonly();
+  public readonly lastTerminalPulseByTab =
+    this._lastTerminalPulseByTab.asReadonly();
 
   /** Read-only signal of tab IDs that are currently streaming (visual indicator only) */
   readonly streamingTabIds = this._streamingTabIds.asReadonly();
@@ -308,10 +532,10 @@ export class TabManagerService {
       null,
   );
 
-  /** Preloaded stats. Only changes on session load. */
-  readonly activeTabPreloadedStats = computed(
+  /** Backend session snapshot. Changes when a new snapshot is installed. */
+  readonly activeTabSessionStats = computed(
     () =>
-      this._tabs().find((t) => t.id === this._activeTabId())?.preloadedStats ??
+      this._tabs().find((t) => t.id === this._activeTabId())?.sessionStats ??
       null,
     { equal: (a, b) => a === b },
   );
@@ -321,22 +545,6 @@ export class TabManagerService {
     () =>
       this._tabs().find((t) => t.id === this._activeTabId())?.liveModelStats ??
       null,
-    { equal: (a, b) => a === b },
-  );
-
-  /** Model usage list. Changes only at end of turn. */
-  readonly activeTabModelUsageList = computed(
-    () =>
-      this._tabs().find((t) => t.id === this._activeTabId())?.modelUsageList ??
-      null,
-    { equal: (a, b) => a === b },
-  );
-
-  /** Whether compaction is in progress for the active tab. */
-  readonly activeTabIsCompacting = computed(
-    () =>
-      this._tabs().find((t) => t.id === this._activeTabId())?.isCompacting ??
-      false,
     { equal: (a, b) => a === b },
   );
 
@@ -478,6 +686,17 @@ export class TabManagerService {
       sessionId,
       this._tabs(),
     );
+  }
+
+  /**
+   * Every tab bound to `sessionId` in a background workspace — the plural of
+   * `findTabBySessionIdAcrossWorkspaces` (which stops at the first match), for
+   * session-wide fan-out; pair it with `findTabsBySessionId`. Pure lookup.
+   */
+  findBackgroundTabsBySessionId(sessionId: string): readonly TabState[] {
+    return this.workspacePartition
+      .findBackgroundTabIds((t) => t.claudeSessionId === sessionId)
+      .flatMap((id) => this.findTabByIdAcrossWorkspaces(id)?.tab ?? []);
   }
 
   /**
@@ -643,6 +862,9 @@ export class TabManagerService {
     // Update signals with target workspace's tab state
     this._tabs.set(result.tabs);
     this._activeTabId.set(result.activeTabId);
+    for (const tab of result.tabs) {
+      this.workflowIndex.rememberTab(tab, workspacePath);
+    }
   }
 
   /**
@@ -668,6 +890,15 @@ export class TabManagerService {
    * Returns the tab array for the given workspace, or empty array if not found.
    */
   getWorkspaceTabs(workspacePath: string): TabState[] {
+    if (
+      isActiveWorkspaceTabSet(
+        workspacePath,
+        this.activeWorkspacePath,
+        this.configuredWorkspaceRoot,
+        this.isVSCode,
+      )
+    )
+      return this._tabs();
     return this.workspacePartition.getWorkspaceTabs(
       workspacePath,
       this._tabs(),
@@ -717,6 +948,12 @@ export class TabManagerService {
     );
 
     if (existingTab) {
+      const workflow = this.workflowForSession(
+        claudeSessionId,
+        this.workspacePartition.activeWorkspacePath ?? '',
+      );
+      if (workflow && !existingTab.workflow)
+        this.setWorkflow(existingTab.id, workflow);
       // Switch to existing tab instead of creating duplicate
       this.switchTab(existingTab.id);
       return existingTab.id;
@@ -727,8 +964,14 @@ export class TabManagerService {
     const newTab: TabState = {
       id,
       claudeSessionId,
+      workflow:
+        this.workflowForSession(
+          claudeSessionId,
+          this.workspacePartition.activeWorkspacePath ?? '',
+        ) ?? undefined,
       name: title || claudeSessionId.substring(0, 50),
       title: title || claudeSessionId.substring(0, 50),
+      titleOrigin: 'history',
       order: this._tabs().length,
       status: 'loaded',
       isDirty: false,
@@ -753,20 +996,127 @@ export class TabManagerService {
     return id;
   }
 
+  /** Mark a normal tab as a workflow without changing its session transport. */
+  setWorkflow(tabId: string, workflow: WorkflowKind): void {
+    if (!isWorkflowKind(workflow)) return;
+    const located = this.findTabByIdAcrossWorkspaces(tabId);
+    if (!located) return;
+    if (this._tabs().some((tab) => tab.id === tabId)) {
+      this.updateTabInternal(tabId, { workflow });
+    } else {
+      this.workspacePartition.updateBackgroundTab(tabId, { workflow });
+    }
+    const updated = this.findTabByIdAcrossWorkspaces(tabId);
+    if (updated)
+      this.workflowIndex.rememberTab(updated.tab, updated.workspacePath);
+  }
+
+  /** Find an existing owner only in the requested workspace partition. */
+  findWorkflowTab(
+    workspacePath: string,
+    workflow: WorkflowKind,
+  ): TabState | null {
+    if (!workspacePath || !isWorkflowKind(workflow)) return null;
+    return (
+      this.getWorkspaceTabs(workspacePath).find(
+        (tab) => tab.workflow === workflow,
+      ) ?? null
+    );
+  }
+
+  /** Create a tagged tab without switching the active workspace. */
+  createWorkflowTabForWorkspace(
+    workspacePath: string,
+    workflow: WorkflowKind,
+    title: string,
+    afterTabId?: string,
+  ): string | null {
+    if (!workspacePath || !isWorkflowKind(workflow) || !title.trim())
+      return null;
+    if (this.findWorkflowTab(workspacePath, workflow)) return null;
+    if (
+      isActiveWorkspaceTabSet(
+        workspacePath,
+        this.activeWorkspacePath,
+        this.configuredWorkspaceRoot,
+        this.isVSCode,
+      )
+    ) {
+      const id = this.createTab(
+        title,
+        'default',
+        this.activeWorkspacePath === null,
+      );
+      this.setWorkflow(id, workflow);
+      return id;
+    }
+    if (!afterTabId) return null;
+    const tabs = this.getWorkspaceTabs(workspacePath);
+    if (!tabs.some((tab) => tab.id === afterTabId)) return null;
+    const id = this.generateTabId();
+    const tab: TabState = {
+      id,
+      claudeSessionId: null,
+      workflow,
+      name: title,
+      title,
+      titleOrigin: 'default',
+      order: tabs.length,
+      status: 'fresh',
+      isDirty: false,
+      lastActivityAt: Date.now(),
+      messages: [],
+      streamingState: null,
+    };
+    return this.workspacePartition.addTabToWorkspace(
+      workspacePath,
+      tab,
+      afterTabId,
+    )
+      ? id
+      : null;
+  }
+
+  workflowForSession(
+    sessionId: string,
+    workspacePath: string,
+  ): WorkflowKind | null {
+    return this.workflowIndex.get(sessionId, workspacePath);
+  }
+
+  forgetWorkflowSession(sessionId: string, workspacePath: string): void {
+    this.workflowIndex.forget(sessionId, workspacePath);
+  }
+
   /**
    * Create a new tab
    * @param name - Optional session name
    * @returns Tab ID
    */
-  createTab(name?: string): string {
+  createTab(
+    name?: string,
+    titleOrigin?: Extract<TitleOrigin, 'default' | 'user'>,
+    activate = true,
+  ): string {
     const id = this.generateTabId();
     const sessionName = name || 'New Chat';
+    // Existing callers historically passed only a string, including the
+    // timestamp fallback produced by defaultSessionName(). Keep those callers
+    // compatible by recognizing its exact shape. A UI entry point that knows
+    // the user typed the value passes `user` explicitly, so even a deliberately
+    // typed timestamp-shaped name remains user-owned.
+    const initialTitleOrigin =
+      titleOrigin ??
+      (!name || name === 'New Chat' || DEFAULT_SESSION_NAME_PATTERN.test(name)
+        ? 'default'
+        : 'user');
 
     const newTab: TabState = {
       id,
       claudeSessionId: null, // Set by StreamingHandler on first streaming event
       name: sessionName,
       title: sessionName,
+      titleOrigin: initialTitleOrigin,
       order: this._tabs().length,
       status: 'fresh',
       isDirty: false,
@@ -776,7 +1126,7 @@ export class TabManagerService {
     };
 
     this._tabs.update((tabs) => [...tabs, newTab]);
-    this._activeTabId.set(id);
+    if (activate) this._activeTabId.set(id);
     this.saveTabState();
 
     this.modelRefresh.refreshModels().catch((err) => {
@@ -787,6 +1137,309 @@ export class TabManagerService {
     });
 
     return id;
+  }
+
+  /** Create an ordinary chat tab with a durable Command Center origin. */
+  createCommandCenterTab(name?: string): string {
+    const workspacePath = this.workspacePartition.activeWorkspacePath;
+    if (!workspacePath) throw new Error('An active workspace is required');
+    const tabId = this.createTab(name);
+    this.updateTabInternal(tabId, {
+      commandCenterOrigin: {
+        workspaceId: workspacePath,
+        createdAt: Date.now(),
+        version: 1,
+      },
+    });
+    this.recordCommandCenterWrite(
+      workspacePath,
+      'activeTabId',
+      this.commandCenterRecords.setActiveTabId(workspacePath, tabId),
+    );
+    return tabId;
+  }
+
+  private recordCommandCenterWrite(
+    workspacePath: string,
+    record: CommandCenterRecordKind,
+    succeeded: boolean,
+  ): void {
+    if (succeeded) {
+      this._commandCenterRecordWriteFailure.set(null);
+      return;
+    }
+    console.warn(
+      `[TabManagerService] Command Center ${record} record write failed for workspace ${workspacePath}`,
+    );
+    this._commandCenterRecordWriteFailure.set({ workspacePath, record });
+  }
+
+  /**
+   * Open the tab of a child session another session started with
+   * `ptah_session_start` (TASK_2026_584).
+   *
+   * - Idempotent: a tab with `payload.tabId` already in this panel (any
+   *   partition) is left exactly as it is.
+   * - Adopts ONLY when this panel holds `payload.parentTabId`, in any
+   *   workspace partition. That keeps a second panel from opening a duplicate
+   *   of a child it does not own.
+   * - The child goes into the parent's partition, directly after the parent,
+   *   under the backend's tab id (the stream key its events are routed by).
+   * - Never changes the active tab: a child opening must not steal focus.
+   *
+   * `live`: status `streaming` with the task text as the first user turn.
+   * `late`: status `loaded` bound to the child's SDK session, with no
+   * messages; history arrives through the normal session loader when the user
+   * opens the session from the sidebar. A `late` payload whose session id is
+   * not resolved yet is adopted like `live`.
+   */
+  adoptAgentSessionTab(
+    payload: AgentSessionOpenedPayload,
+    mode: AgentSessionAdoptionMode,
+  ): AgentSessionAdoptionResult {
+    const tabId = TabId.safeParse(payload.tabId);
+    if (!tabId) return 'invalid';
+    if (this.locateTabInPanel(tabId)) return 'exists';
+
+    const parent = this.locateSessionTab(
+      payload.parentTabId,
+      payload.parentSessionId,
+    );
+    if (!parent) return 'parent-absent';
+
+    const sessionId =
+      mode === 'late'
+        ? SessionId.safeParse(payload.sessionId ?? undefined)
+        : null;
+    const tab = this.buildAgentSessionTab(tabId, payload, sessionId);
+
+    if (parent.workspacePath === null) {
+      this._tabs.update((tabs) => insertTabAfter(tabs, tab, parent.tabId));
+      const activePath = this.workspacePartition.activeWorkspacePath;
+      if (sessionId && activePath) {
+        this.workspacePartition.registerSessionForWorkspace(
+          sessionId,
+          activePath,
+        );
+      }
+      this.saveTabState();
+      return 'adopted';
+    }
+
+    return this.workspacePartition.addTabToWorkspace(
+      parent.workspacePath,
+      tab,
+      parent.tabId,
+    )
+      ? 'adopted'
+      : 'parent-absent';
+  }
+
+  /**
+   * Open the tab of a top-level session another session started with
+   * `ptah_session_handoff` to continue its work (TASK_2026_655).
+   *
+   * - Idempotent: a tab with `payload.tabId` already in this panel (any
+   *   partition) is left exactly as it is.
+   * - Adopts ONLY when this panel holds the tab that handed off, in any
+   *   workspace partition, so a second panel does not open a duplicate.
+   * - The tab goes into the source's partition, directly after the source,
+   *   under the backend's tab id (the stream key its events are routed by).
+   * - An ordinary chat tab: no `agentOrigin`, streaming, with the
+   *   continuation prompt as its first user turn.
+   * - Takes focus only when the source is the active tab, i.e. the user was
+   *   looking at the session that handed off. A handoff from a background
+   *   tab or partition never steals focus.
+   *
+   * Autopilot is not per-tab state in this webview: the composer reads the
+   * global `AutopilotStateService`, and the backend starts the new session at
+   * the source session's own permission level. Nothing here writes or resets
+   * it, so the new tab shows the level the source tab showed.
+   */
+  adoptHandoffTab(
+    payload: SessionHandoffOpenedPayload,
+  ): SessionHandoffAdoptionResult {
+    const tabId = TabId.safeParse(payload.tabId);
+    if (!tabId) return 'invalid';
+    if (this.locateTabInPanel(tabId)) return 'exists';
+
+    const source = this.locateSessionTab(
+      payload.fromTabId,
+      payload.fromSessionId,
+    );
+    if (!source) return 'source-absent';
+
+    const tab = this.buildHandoffTab(tabId, payload);
+
+    if (source.workspacePath === null) {
+      this._tabs.update((tabs) => insertTabAfter(tabs, tab, source.tabId));
+      if (this._activeTabId() === source.tabId) {
+        this._activeTabId.set(tabId);
+      }
+      this.saveTabState();
+      return 'adopted';
+    }
+
+    return this.workspacePartition.addTabToWorkspace(
+      source.workspacePath,
+      tab,
+      source.tabId,
+    )
+      ? 'adopted'
+      : 'source-absent';
+  }
+
+  /**
+   * Settle a tab whose announced session never started (TASK_2026_655).
+   *
+   * The host announces a handoff (or agent child) tab before it launches the
+   * SDK session, so the tab is adopted streaming and live. A failed launch is
+   * reported as `chat:error` for that tab id. This turns such a tab into an
+   * idle, non-live tab and appends `reason` as a transcript notice, so it no
+   * longer looks like a running session.
+   *
+   * Only a tab that never bound an SDK session and has not streamed anything
+   * qualifies. Any other tab is left unchanged and `false` is returned: its
+   * errors belong to the ordered `turn_state` path.
+   */
+  markSessionStartFailed(tabId: string, reason: string): boolean {
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (
+      !tab ||
+      tab.claudeSessionId ||
+      tab.status !== 'streaming' ||
+      tab.streamingState
+    ) {
+      return false;
+    }
+    this.updateTabInternal(tabId, {
+      status: 'loaded',
+      hasLiveSession: false,
+      currentMessageId: null,
+      messages: [
+        ...tab.messages,
+        createExecutionChatMessage({
+          id: MessageId.create(),
+          role: 'assistant',
+          rawContent: reason,
+        }),
+      ],
+    });
+    this.markTabIdle(tabId);
+    return true;
+  }
+
+  /**
+   * Find the tab of a session that started another one (an agent child's
+   * parent, or a handoff's source). The backend identifies that session by its
+   * MCP caller id, which is the tab id for a new chat but the SDK session id
+   * for a resumed one — so a miss by id falls back to a tab bound to `tabId`
+   * or `sessionId` as its session.
+   */
+  private locateSessionTab(
+    tabId: string,
+    sessionId: string | null,
+  ): { tabId: string; workspacePath: string | null } | null {
+    const byId = this.locateTabInPanel(tabId);
+    if (byId) return { tabId, ...byId };
+
+    for (const candidate of [tabId, sessionId]) {
+      if (!candidate) continue;
+      const tab = this.findTabBySessionId(candidate);
+      const located = tab ? this.locateTabInPanel(tab.id) : null;
+      if (tab && located) return { tabId: tab.id, ...located };
+    }
+    return null;
+  }
+
+  /**
+   * Find a tab anywhere in this panel. `workspacePath` is `null` when the tab
+   * is in the active tab set (the `_tabs` signal — which is also the only set
+   * when no workspace is active), otherwise the background partition's path.
+   */
+  private locateTabInPanel(
+    tabId: string,
+  ): { workspacePath: string | null } | null {
+    if (this._tabs().some((t) => t.id === tabId))
+      return { workspacePath: null };
+    const found = this.workspacePartition.findTabByIdAcrossWorkspaces(
+      tabId,
+      this._tabs(),
+    );
+    if (!found) return null;
+    return {
+      workspacePath:
+        found.workspacePath === this.workspacePartition.activeWorkspacePath
+          ? null
+          : found.workspacePath,
+    };
+  }
+
+  private buildAgentSessionTab(
+    tabId: TabId,
+    payload: AgentSessionOpenedPayload,
+    sessionId: SessionId | null,
+  ): TabState {
+    const running = sessionId === null;
+    return {
+      id: tabId,
+      claudeSessionId: sessionId,
+      name: payload.label,
+      title: payload.label,
+      // The parent named it; auto-titling must not overwrite that.
+      titleOrigin: 'user',
+      order: 0, // renumbered by insertTabAfter
+      status: running ? 'streaming' : 'loaded',
+      isDirty: false,
+      lastActivityAt: Date.now(),
+      messages: running
+        ? [firstUserTurn(tabId, payload.displayPrompt, payload.startedAt)]
+        : [],
+      streamingState: null,
+      // Left unset for a `late` tab on purpose: `SessionLoaderService.
+      // switchSession` only switches to a tab flagged live and skips the
+      // history load, so the sidebar click could never fill this tab.
+      ...(running ? { hasLiveSession: true } : {}),
+      agentOrigin: {
+        parentTabId: payload.parentTabId,
+        parentSessionId: payload.parentSessionId,
+        label: payload.label,
+        branch: payload.branch,
+        worktreePath: payload.worktreePath,
+        ...(payload.taskId ? { taskId: payload.taskId } : {}),
+        startedAt: payload.startedAt,
+        ...(payload.model ? { model: payload.model } : {}),
+        ...(payload.effort ? { effort: payload.effort } : {}),
+        ...(payload.modelSource ? { modelSource: payload.modelSource } : {}),
+        ...(payload.effortSource ? { effortSource: payload.effortSource } : {}),
+      },
+    };
+  }
+
+  private buildHandoffTab(
+    tabId: TabId,
+    payload: SessionHandoffOpenedPayload,
+  ): TabState {
+    return {
+      id: tabId,
+      // Bound when the backend resolves the new session's SDK id.
+      claudeSessionId: null,
+      name: payload.label,
+      title: payload.label,
+      // The handing-off session named it; auto-titling must not overwrite it.
+      titleOrigin: 'user',
+      order: 0, // renumbered by insertTabAfter
+      status: 'streaming',
+      isDirty: false,
+      lastActivityAt: Date.now(),
+      messages: [
+        firstUserTurn(tabId, payload.displayPrompt, payload.startedAt),
+      ],
+      streamingState: null,
+      hasLiveSession: true,
+      // Successor runs on the model of the handing-off session.
+      ...(payload.model ? { sessionModel: payload.model } : {}),
+    };
   }
 
   /**
@@ -816,13 +1469,13 @@ export class TabManagerService {
       this.workspacePartition.unregisterSession(tab.claudeSessionId);
     }
 
-    this._closedTab.set({
+    this._tabs.update((tabs) => tabs.filter((t) => t.id !== tabId));
+
+    this.emitTabClosed({
       tabId,
       sessionId: tab.claudeSessionId ?? null,
       kind: 'forceClose',
     });
-
-    this._tabs.update((tabs) => tabs.filter((t) => t.id !== tabId));
 
     if (this._activeTabId() === tabId) {
       const remaining = this._tabs();
@@ -838,25 +1491,32 @@ export class TabManagerService {
   }
 
   /**
-   * Close a tab (with optional confirmation for streaming/dirty tabs)
+   * Close a tab, ending its session. Asks for confirmation first when the tab
+   * is dirty, streaming, resuming, or has background work running
+   * (`awaiting-background` / `sleeping`).
    * Uses custom confirmation dialog since window.confirm doesn't work in VS Code webviews.
    * @param tabId - Tab ID to close
    */
-  async closeTab(tabId: string): Promise<void> {
-    const tabs = this._tabs();
-    const tab = tabs.find((t) => t.id === tabId);
+  async closeTab(tabId: string, skipConfirmation = false): Promise<void> {
+    const initialTab = this._tabs().find((t) => t.id === tabId);
 
-    if (!tab) return;
+    if (!initialTab) return;
 
     // Check if tab needs confirmation
     const needsConfirmation =
-      tab.isDirty || tab.status === 'streaming' || tab.status === 'resuming';
+      validCommandCenterOrigin(initialTab.commandCenterOrigin) ||
+      initialTab.isDirty ||
+      initialTab.status === 'streaming' ||
+      initialTab.status === 'resuming' ||
+      initialTab.status === 'awaiting-background' ||
+      initialTab.status === 'sleeping';
 
-    if (needsConfirmation) {
+    if (needsConfirmation && !skipConfirmation) {
       const confirmed = await this.confirmationDialog.confirm({
         title: 'Close Tab?',
-        message:
-          'This session has unsaved changes or is actively streaming. Are you sure you want to close it?',
+        message: validCommandCenterOrigin(initialTab.commandCenterOrigin)
+          ? 'Closing this Command Center tab ends its active session. You can resume the last session later. Close anyway?'
+          : 'This session has unsaved changes, is streaming, or has background work running. Closing it ends the session. Close anyway?',
         confirmLabel: 'Close',
         cancelLabel: 'Keep Open',
         confirmStyle: 'error',
@@ -867,12 +1527,33 @@ export class TabManagerService {
       }
     }
 
+    // Re-read after the (possibly long) confirm: a session id may have been
+    // bound, or the tab removed / parked by a workspace switch, while the
+    // dialog was open. A tab that is gone from the active list is not closed.
+    const tabs = this._tabs();
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    if (
+      validCommandCenterOrigin(tab.commandCenterOrigin) &&
+      this.commandCenterRecords.readActiveTabId(
+        tab.commandCenterOrigin.workspaceId,
+      ) === tabId
+    ) {
+      const workspacePath = tab.commandCenterOrigin.workspaceId;
+      this.recordCommandCenterWrite(
+        workspacePath,
+        'activeTabId',
+        this.commandCenterRecords.setActiveTabId(workspacePath, null),
+      );
+    }
+
     // Abort any in-flight streaming RPC BEFORE tab state cleanup so the
     // registered abort listener (in MessageSender) can still read
     // tab.claudeSessionId and dispatch chat:abort to the backend. Otherwise
     // the backend keeps generating tokens after the user closes the tab —
-    // burning LLM cost.
-    this.abortStreamingForTab(tabId);
+    // burning LLM cost. The result is carried on the close event so a
+    // session ender does not send a second chat:abort for the same session.
+    const streamAbortDispatched = this.abortStreamingForTab(tabId);
 
     // Emit a `close` event so the StreamRouter (which owns the routing
     // graph) performs per-session cleanup: cleanupSessionDeduplication +
@@ -883,16 +1564,28 @@ export class TabManagerService {
       this.workspacePartition.unregisterSession(tab.claudeSessionId);
     }
 
-    this._closedTab.set({
-      tabId,
-      sessionId: tab.claudeSessionId ?? null,
-      kind: 'close',
-    });
-
     const tabIndex = tabs.findIndex((t) => t.id === tabId);
 
     // Remove tab
     this._tabs.update((tabs) => tabs.filter((t) => t.id !== tabId));
+    if (validCommandCenterOrigin(tab.commandCenterOrigin)) {
+      this.commandCenterSendLock.clearForRoot(tabId);
+      this.recordCommandCenterWrite(
+        tab.commandCenterOrigin.workspaceId,
+        'runManifest',
+        this.commandCenterRecords.removeRunManifests(
+          tab.commandCenterOrigin.workspaceId,
+          tabId,
+        ),
+      );
+    }
+
+    this.emitTabClosed({
+      tabId,
+      sessionId: tab.claudeSessionId ?? null,
+      kind: 'close',
+      streamAbortDispatched,
+    });
 
     // Switch to adjacent tab if closing active
     if (this._activeTabId() === tabId) {
@@ -907,6 +1600,79 @@ export class TabManagerService {
     }
 
     this.saveTabState();
+  }
+
+  /**
+   * Close a tab wherever it is mounted — the active workspace's set or a
+   * background workspace partition — without switching workspaces
+   * (TASK_2026_863).
+   *
+   * `closeTab` searches only the active `_tabs` signal, so a tab parked in a
+   * non-active workspace cannot be closed programmatically. This resolves the
+   * tab across workspaces and routes it: the active set through the normal
+   * `closeTab` path (which asks for confirmation when needed), a background
+   * partition through `closeBackgroundTab` (which refuses busy or dirty tabs
+   * instead of asking, and carries the same close event the session ender
+   * reacts to, so the SDK session ends).
+   *
+   * The caller names the session it expects the tab to hold: when the tab was
+   * rebound meanwhile (session resumed elsewhere), nothing happens and the
+   * method returns false, so a stale close order cannot end a stranger session.
+   * History is never touched by this path — closing a tab only ends the live
+   * SDK process.
+   */
+  closeTabAcrossWorkspaces(tabId: string, expectedSessionId: string): boolean {
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    if (!lookup) return false;
+    const { tab, workspacePath } = lookup;
+    if (tab.claudeSessionId !== expectedSessionId) return false;
+    if (workspacePath === this.activeWorkspacePath) {
+      void this.closeTab(tabId);
+      return true;
+    }
+    // Only the unpartitioned active set reports a null path, and that case is
+    // handled above (no active workspace): a background partition always has
+    // a path, so a null here means the lookup is not a closable partition.
+    if (workspacePath === null) return false;
+    return closeBackgroundTab({
+      tab,
+      workspacePath,
+      partition: this.workspacePartition,
+      abortStreaming: (id) => this.abortStreamingForTab(id),
+      emitClosed: (event) => this.emitTabClosed(event),
+    });
+  }
+
+  /**
+   * Await the same close path used by the UI, without a programmatic confirmation.
+   * Only AutoHandoffSourceCloserService may call this after checking all close blockers.
+   */
+  async closeHandoffPredecessor(
+    tabId: string,
+    expectedSessionId: string | null,
+    predecessorStopped = false,
+  ): Promise<boolean> {
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    if (
+      !lookup ||
+      (expectedSessionId === null
+        ? lookup.tab.claudeSessionId != null
+        : lookup.tab.claudeSessionId !== expectedSessionId)
+    )
+      return false;
+    if (lookup.workspacePath === this.activeWorkspacePath) {
+      await this.closeTab(tabId, true);
+      return this.findTabByIdAcrossWorkspaces(tabId) === null;
+    }
+    if (lookup.workspacePath === null) return false;
+    return closeBackgroundTab({
+      tab: lookup.tab,
+      workspacePath: lookup.workspacePath,
+      predecessorStopped,
+      partition: this.workspacePartition,
+      abortStreaming: (id) => this.abortStreamingForTab(id),
+      emitClosed: (event) => this.emitTabClosed(event),
+    });
   }
 
   /**
@@ -925,7 +1691,7 @@ export class TabManagerService {
     const tab = this._tabs().find((t) => t.id === tabId);
     if (!tab) return;
 
-    this.abortStreamingForTab(tabId);
+    this.abortStreamingForTab(tabId, ABORT_REASON_TAB_RESET);
     this._streamingTabIds.update((set) => {
       if (!set.has(tabId)) return set;
       const next = new Set(set);
@@ -940,20 +1706,23 @@ export class TabManagerService {
 
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      providerId: undefined,
       name: 'New Chat',
       title: 'New Chat',
+      titleOrigin: 'default',
       status: 'fresh',
       isDirty: false,
       messages: [],
+      olderHistoryCursor: undefined,
       streamingState: null,
       currentMessageId: null,
       queuedContent: null,
       queuedOptions: null,
-      preloadedStats: null,
+      sessionStats: null,
+      sessionBudget: null,
+      liveBudgetStage: null,
       liveModelStats: null,
-      modelUsageList: undefined,
       hasLiveSession: false,
-      isCompacting: false,
       compactionCount: 0,
       lastCompactionAt: null,
       lastTerminalReason: undefined,
@@ -968,7 +1737,7 @@ export class TabManagerService {
       lastTurnStateSessionId: undefined,
     });
 
-    this._closedTab.set({
+    this.emitTabClosed({
       tabId,
       sessionId: previousSessionId ?? null,
       kind: 'reset',
@@ -1003,62 +1772,95 @@ export class TabManagerService {
    * to a background workspace, it delegates to
    * `TabWorkspacePartitionService.updateBackgroundTab()`.
    *
-   * PERFORMANCE: shallow equality check skips signal updates when only
-   * streamingState reference is set to itself (single-key fast path) —
-   * critical during 100+/sec streaming events.
+   * PERFORMANCE: an update whose every value is `Object.is`-equal to the
+   * tab's current value is a no-op — no tab copy, no tabs-array copy, no
+   * `lastActivityAt` bump and no save — critical during 100+/sec streaming
+   * events. Any changed value (a new `streamingState`, any `status` change)
+   * still publishes a new tab and a new array.
    *
    * @param tabId - Tab ID to update
    * @param updates - Partial tab state updates
    */
   private updateTabInternal(tabId: string, updates: Partial<TabState>): void {
-    // Fast path: check active workspace's tabs first
-    const activeTabs = this._tabs();
-    const activeTabIndex = activeTabs.findIndex((t) => t.id === tabId);
+    if (
+      updates.status === 'streaming' ||
+      updates.claudeSessionId !== undefined
+    ) {
+      const tab =
+        this._tabs().find((item) => item.id === tabId) ??
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+      const sessionId =
+        updates.claudeSessionId === undefined
+          ? tab?.claudeSessionId
+          : updates.claudeSessionId;
+      if (tab && (updates.status ?? tab.status) === 'streaming' && sessionId) {
+        this.turnActivity.recordTurnActivity(sessionId);
+      }
+    }
+    let found = false;
+    let changed = false;
 
-    if (activeTabIndex !== -1) {
-      // Tab is in the active workspace -- update via signal for UI reactivity
-      this._tabs.update((tabs) => {
-        const tabIndex = tabs.findIndex((t) => t.id === tabId);
-        if (tabIndex === -1) return tabs;
+    // Tab in the active workspace -- update via signal for UI reactivity.
+    // One scan: the lookup happens inside the updater only.
+    this._tabs.update((tabs) => {
+      const tabIndex = tabs.findIndex((t) => t.id === tabId);
+      if (tabIndex === -1) return tabs;
+      found = true;
 
-        const existingTab = tabs[tabIndex];
+      const existingTab = tabs[tabIndex];
 
-        // PERFORMANCE: Skip update if streamingState reference is identical
-        if (
-          updates.streamingState !== undefined &&
-          updates.streamingState === existingTab.streamingState &&
-          Object.keys(updates).length === 1
-        ) {
-          return tabs;
+      // Populate reverse index when claudeSessionId is assigned.
+      if (
+        updates.claudeSessionId &&
+        this.workspacePartition.activeWorkspacePath
+      ) {
+        this.workspacePartition.registerSessionForWorkspace(
+          updates.claudeSessionId,
+          this.workspacePartition.activeWorkspacePath,
+        );
+      }
+
+      updates = withTerminalFailureSeq(existingTab, updates);
+      let differs = false;
+      for (const key in updates) {
+        const field = key as keyof TabState;
+        if (!Object.is(updates[field], existingTab[field])) {
+          differs = true;
+          break;
         }
+      }
+      if (!differs) return tabs;
 
-        const updatedTab = {
-          ...existingTab,
-          ...updates,
-          lastActivityAt: Date.now(),
-        };
+      changed = true;
+      const newTabs = [...tabs];
+      newTabs[tabIndex] = {
+        ...existingTab,
+        ...updates,
+        lastActivityAt: Date.now(),
+      };
+      return newTabs;
+    });
 
-        // Populate reverse index when claudeSessionId is assigned.
-        if (
-          updates.claudeSessionId &&
-          this.workspacePartition.activeWorkspacePath
-        ) {
-          this.workspacePartition.registerSessionForWorkspace(
-            updates.claudeSessionId,
+    if (found) {
+      if (changed && (updates.claudeSessionId || updates.workflow)) {
+        const tab = this._tabs().find((item) => item.id === tabId);
+        if (tab)
+          this.workflowIndex.rememberTab(
+            tab,
             this.workspacePartition.activeWorkspacePath,
           );
-        }
-
-        const newTabs = [...tabs];
-        newTabs[tabIndex] = updatedTab;
-        return newTabs;
-      });
-      this.saveTabState();
+      }
+      if (changed) this.saveTabState();
       return;
     }
 
     // Tab not in active workspace -- delegate to partition service.
     this.workspacePartition.updateBackgroundTab(tabId, updates);
+    if (updates.claudeSessionId || updates.workflow) {
+      const located = this.findTabByIdAcrossWorkspaces(tabId);
+      if (located)
+        this.workflowIndex.rememberTab(located.tab, located.workspacePath);
+    }
   }
 
   // ============================================================================
@@ -1150,11 +1952,27 @@ export class TabManagerService {
     state: SessionTurnState,
     sessionId?: string,
   ): void {
-    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab) return;
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    const tab = lookup?.tab;
+    if (!tab || !lookup) return;
     if (!this.acceptsTurnState(tab, sessionId, state.revision, state.phase)) {
       return;
     }
+
+    const resolvedSessionId = sessionId ?? tab.claudeSessionId ?? null;
+    const previousRevisionForSession =
+      resolvedSessionId !== null &&
+      tab.lastTurnStateSessionId === resolvedSessionId
+        ? tab.lastTurnStateRevision
+        : undefined;
+    const shouldEmitTerminalPulse =
+      resolvedSessionId !== null &&
+      (tab.status === 'streaming' ||
+        tab.status === 'awaiting-background' ||
+        tab.status === 'sleeping') &&
+      (state.phase === 'idle' || state.phase === 'failed') &&
+      (previousRevisionForSession === undefined ||
+        state.revision > previousRevisionForSession);
 
     const updates: Partial<TabState> = {
       lastTurnStateRevision: state.revision,
@@ -1198,6 +2016,77 @@ export class TabManagerService {
       this.clearAbortController(tabId);
     }
     this.updateTabInternal(tabId, updates);
+    // The pulse feeds workspace-keyed completion cards; a tab in no workspace
+    // (the active set while none is active) has no card target.
+    if (
+      shouldEmitTerminalPulse &&
+      resolvedSessionId !== null &&
+      lookup.workspacePath !== null
+    ) {
+      const classification: TerminalTurnClassification =
+        state.phase === 'idle' && state.terminalReason === 'completed'
+          ? 'success'
+          : 'error';
+      this._terminalTurnPulseSeq += 1;
+      const pulse: TerminalTurnPulse = {
+        seq: this._terminalTurnPulseSeq,
+        tabId,
+        sessionId: resolvedSessionId,
+        workspacePath: lookup.workspacePath,
+        revision: state.revision,
+        phase: state.phase,
+        terminalReason: state.terminalReason ?? null,
+        lastAssistantMessage: state.lastAssistantMessage ?? null,
+        classification,
+        title: tab.title,
+        occurredAt: Date.now(),
+      };
+      this._terminalTurnPulses.update((pulses) => [...pulses, pulse]);
+      this._lastTerminalPulseByTab.update((current) =>
+        new Map(current).set(tabId, pulse),
+      );
+    }
+  }
+
+  /** Update rail status for a hidden terminal while content awaits reveal.
+   * Leave the revision untouched so the retained turn_state can finalize the
+   * message in order after the hidden text deltas are replayed.
+   */
+  applyHiddenTurnStateStatus(
+    tabId: string,
+    state: SessionTurnState,
+    sessionId?: string,
+    options?: { readonly turnRan?: boolean },
+  ): void {
+    if (
+      (state.phase !== 'idle' && state.phase !== 'failed') ||
+      !this.canApplyTurnState(
+        tabId,
+        sessionId,
+        state.revision,
+        state.phase,
+        false,
+      )
+    )
+      return;
+    const boundSessionId =
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId;
+    if (
+      options?.turnRan === true &&
+      boundSessionId &&
+      (sessionId ?? boundSessionId) === boundSessionId
+    )
+      this.turnActivity.recordTurnActivity(boundSessionId);
+    this.updateTabInternal(tabId, {
+      status: 'loaded',
+      lastTerminalReason: state.terminalReason,
+    });
+  }
+
+  takeTerminalTurnPulses(): readonly TerminalTurnPulse[] {
+    const pulses = this._terminalTurnPulses();
+    if (pulses.length > 0) this._terminalTurnPulses.set([]);
+    return pulses;
   }
 
   /**
@@ -1334,12 +2223,23 @@ export class TabManagerService {
    * claudeSessionId so the SDK can assign a real UUID.
    */
   applyNewConversationDraft(tabId: string, name: string): void {
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const derivedTitle =
+      tab?.titleOrigin === 'default' ? deriveSessionTitle(name) : '';
+    const namingUpdates =
+      derivedTitle.length > 0
+        ? {
+            name: derivedTitle,
+            title: derivedTitle,
+            titleOrigin: 'auto' as const,
+          }
+        : {};
     this.updateTabInternal(tabId, {
-      name,
-      title: name,
+      ...namingUpdates,
       status: 'draft',
       isDirty: false,
       claudeSessionId: null,
+      olderHistoryCursor: undefined,
       // No session is bound yet, so there is nothing to compare a revision
       // against; a tab with no recorded revision accepts anything, which is
       // exactly right for a conversation whose id does not exist yet.
@@ -1349,13 +2249,11 @@ export class TabManagerService {
   }
 
   /**
-   * Apply auto-derived name/title and switch to `streaming`, clearing dirty.
+   * Switch a new conversation to `streaming`, clearing dirty.
    * Used by the synchronous send path that skips the `draft` intermediate.
    */
-  applyNewConversationStreaming(tabId: string, name: string): void {
+  applyNewConversationStreaming(tabId: string): void {
     this.updateTabInternal(tabId, {
-      name,
-      title: name,
       status: 'streaming',
       isDirty: false,
       hasLiveSession: true,
@@ -1375,6 +2273,20 @@ export class TabManagerService {
     this.updateTabInternal(tabId, {
       claudeSessionId: SessionId.from(sessionId),
     });
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (tab && validCommandCenterOrigin(tab.commandCenterOrigin)) {
+      this.commandCenterSendLock.rekey(tabId, sessionId);
+      const workspacePath = tab.commandCenterOrigin.workspaceId;
+      this.recordCommandCenterWrite(
+        workspacePath,
+        'lastSession',
+        this.commandCenterRecords.writeLastSession(workspacePath, {
+          sdkSessionId: sessionId,
+          tabId,
+          updatedAt: Date.now(),
+        }),
+      );
+    }
   }
 
   /**
@@ -1434,6 +2346,41 @@ export class TabManagerService {
     this.updateTabInternal(tabId, { messages });
   }
 
+  /** Record the opaque cursor for the page immediately before this tab. */
+  setOlderHistoryCursor(tabId: string, cursor: string | null): void {
+    this.updateTabInternal(tabId, { olderHistoryCursor: cursor });
+  }
+
+  /**
+   * Prepend an older history page against the messages that exist NOW.
+   *
+   * Live events may append while a page request is in flight, so the current
+   * array is read only when the page is ready to commit. Messages already in
+   * the tab (or repeated within the page) are discarded by id. The messages
+   * and next cursor land in one write so observers cannot see a mismatched
+   * window.
+   */
+  prependHistoryMessages(
+    tabId: string,
+    older: readonly ExecutionChatMessage[],
+    nextCursor: string | null,
+  ): void {
+    const current = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!current) return;
+
+    const seenIds = new Set(current.messages.map((message) => message.id));
+    const uniqueOlder = older.filter((message) => {
+      if (seenIds.has(message.id)) return false;
+      seenIds.add(message.id);
+      return true;
+    });
+
+    this.updateTabInternal(tabId, {
+      messages: [...uniqueOlder, ...current.messages],
+      olderHistoryCursor: nextCursor,
+    });
+  }
+
   /**
    * Append a single user message and reset currentMessageId for a new turn.
    * Used by conversation/message-sender flows on send.
@@ -1457,10 +2404,33 @@ export class TabManagerService {
     tabId: string,
     nextMessages: ExecutionChatMessage[],
   ): void {
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    const firstUserMessage = nextMessages.find(
+      (message) => message.role === 'user',
+    );
+    const shouldDeriveTitle =
+      tab != null &&
+      isGenuinelyNewFirstMessage(tab.titleOrigin, tab.messages, nextMessages);
+    const derivedTitle =
+      shouldDeriveTitle && firstUserMessage
+        ? deriveSessionTitle(firstUserMessage.rawContent ?? '')
+        : '';
+
+    // A persisted origin is deliberate: name/title alone cannot distinguish a
+    // timestamp fallback from a user typing the same text. We stamp `auto` only
+    // with a real title; if derivation is empty, the appended user message makes
+    // replay safe because the pure first-message predicate then stays false.
     this.updateTabInternal(tabId, {
       messages: nextMessages,
       currentMessageId: null,
       streamingState: null,
+      ...(derivedTitle
+        ? {
+            name: derivedTitle,
+            title: derivedTitle,
+            titleOrigin: 'auto' as const,
+          }
+        : {}),
     });
   }
 
@@ -1469,22 +2439,25 @@ export class TabManagerService {
    * `message_start` event) onto the current optimistic user bubble, so
    * fork/rewind can anchor on the SDK's own id instead of reconstructing it.
    *
-   * Targets the first user message that has a client-only optimistic id (not a
-   * UUID) and no `nativeUuid` yet — for a live turn that is the bubble just
-   * sent. `id` is left unchanged (no `@for` remount / no flicker); the uuid
-   * lives in the sidecar `nativeUuid` field. Idempotent: no-op if already
-   * stamped, if the uuid is already a message id, or if there is no optimistic
-   * candidate (e.g. a history-loaded session whose ids are already uuids).
+   * Fallback for an echo without a client id (notably `chat:start`). Pending
+   * continue prompts are excluded so an unrelated echo cannot stamp one.
+   * The optimistic `id` stays unchanged; `nativeUuid` is its SDK sidecar.
    */
-  reconcileUserMessageNativeUuid(tabId: string, uuid: string): void {
+  reconcileUserMessageNativeUuid(
+    tabId: string,
+    uuid: string,
+    excludeIds: ReadonlySet<string> = new Set(),
+  ): void {
     if (!TabManagerService.LINE_UUID_PATTERN.test(uuid)) return;
-    const tab = this._tabs().find((t) => t.id === tabId);
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (!tab) return;
     const messages = tab.messages;
     if (messages.some((m) => m.nativeUuid === uuid || m.id === uuid)) return;
     const index = messages.findIndex(
       (m) =>
         m.role === 'user' &&
+        !m.inboundPeer &&
+        !excludeIds.has(m.id) &&
         !m.nativeUuid &&
         !TabManagerService.LINE_UUID_PATTERN.test(m.id),
     );
@@ -1493,6 +2466,38 @@ export class TabManagerService {
       i === index ? { ...m, nativeUuid: uuid } : m,
     );
     this.updateTabInternal(tabId, { messages: updated });
+  }
+
+  /** Stamp only the optimistic prompt named by the backend's client id. */
+  acknowledgeUserPrompt(
+    tabId: string,
+    clientMessageId: string,
+    nativeUuid: string,
+  ): void {
+    if (!TabManagerService.LINE_UUID_PATTERN.test(nativeUuid)) return;
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab) return;
+    const messages = tab.messages;
+    const index = messages.findIndex(
+      (message) =>
+        message.role === 'user' &&
+        !message.inboundPeer &&
+        message.id === clientMessageId &&
+        !message.nativeUuid,
+    );
+    if (index === -1) return;
+    if (
+      messages.some(
+        (message) =>
+          message.id === nativeUuid || message.nativeUuid === nativeUuid,
+      )
+    )
+      return;
+    this.updateTabInternal(tabId, {
+      messages: messages.map((message, i) =>
+        i === index ? { ...message, nativeUuid } : message,
+      ),
+    });
   }
 
   /**
@@ -1529,9 +2534,7 @@ export class TabManagerService {
   applyFinalizedTurn(tabId: string, messages: ExecutionChatMessage[]): void {
     // Write 1: install finalized messages and clear currentMessageId, but
     // KEEP status='streaming' and streamingState in place. This prevents
-    // `resolvedIsStreaming()` and `[autoAnimateDisabled]` from flipping
-    // mid-DOM-swap, which would re-enable FLIP transforms during the swap
-    // and cause a scroll-vs-FLIP race flicker.
+    // `resolvedIsStreaming()` from flipping mid-DOM-swap.
     this.updateTabInternal(tabId, {
       messages,
       currentMessageId: null,
@@ -1609,6 +2612,20 @@ export class TabManagerService {
   /**
    * Lighter error reset: only status + currentMessageId. Used by handlers
    * that don't own the queue (e.g. completion-handler legacy path).
+   *
+   * It deliberately does NOT clear `streamingState` — that tree holds the text
+   * the agent already produced, and dropping it here would be data loss (the
+   * sibling `applyCompactionTimeoutReset` clears it only because a stuck
+   * compaction has no partial output worth keeping). The caller therefore owes
+   * this a finalize FIRST: a tab left with `status: 'loaded'` and a live
+   * `streamingState` renders a streaming bubble that every busy-predicate
+   * reader calls idle. `CompletionHandlerService.handleChatError` calls
+   * `MessageFinalizationService.finalizeCurrentMessage(tabId, true)` ahead of
+   * this for exactly that reason (TASK_2026_382).
+   *
+   * Note the field this nulls is the TAB's `currentMessageId`, not
+   * `streamingState.currentMessageId` — finalization reads the latter
+   * (`message-finalization.service.ts:64`), so this call never blocks it.
    */
   applyStatusErrorReset(tabId: string): void {
     this.updateTabInternal(tabId, {
@@ -1624,6 +2641,7 @@ export class TabManagerService {
   detachSessionAndMarkLoaded(tabId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      olderHistoryCursor: undefined,
       status: 'loaded',
     });
   }
@@ -1674,24 +2692,13 @@ export class TabManagerService {
 
   // ----- Compaction -----
 
-  /** Mark compaction in progress for the tab. */
-  markCompactionStart(tabId: string): void {
-    this.updateTabInternal(tabId, { isCompacting: true });
-  }
-
-  /** Clear the per-tab `isCompacting` flag (no other state touched). */
-  clearCompactingFlag(tabId: string): void {
-    this.updateTabInternal(tabId, { isCompacting: false });
-  }
-
   /**
-   * Apply the compaction-safety-timeout reset: clear isCompacting and reset
-   * the streaming state machine so a stuck compaction banner doesn't leave
-   * the tab in a non-recoverable state.
+   * Apply the compaction-safety-timeout reset: reset the streaming state
+   * machine so a stuck compaction doesn't leave the tab in a non-recoverable
+   * state. Compaction in-flight state itself lives in `ConversationRegistry`.
    */
   applyCompactionTimeoutReset(tabId: string): void {
     this.updateTabInternal(tabId, {
-      isCompacting: false,
       status: 'loaded',
       streamingState: null,
       currentMessageId: null,
@@ -1699,21 +2706,42 @@ export class TabManagerService {
   }
 
   /**
-   * Apply the post-compaction reload state: clear messages, install the
-   * snapshot preloadedStats, increment compactionCount, reset streaming
-   * state machine, and drop any queued message so the next user input is
-   * sent fresh against the new compacted session.
+   * Seed a verified post-compaction context usage value without touching
+   * transcript, reload, compaction count, or any other tab state.
+   */
+  seedPostCompactionContext(
+    tabId: string,
+    postTokens: number | undefined,
+  ): void {
+    const tab = this.tabs().find((candidate) => candidate.id === tabId);
+    this.updateTabInternal(tabId, {
+      liveModelStats: contextFillStats(tab?.liveModelStats, postTokens),
+    });
+  }
+
+  /**
+   * Apply the post-compaction reload state: clear messages, increment
+   * compactionCount, reset streaming state machine, and drop any queued
+   * message so the next user input is sent fresh against the new compacted
+   * session. The backend session snapshot (`sessionStats`) is lifetime
+   * accounting and is deliberately left untouched.
    */
   applyCompactionComplete(
     tabId: string,
     payload: {
-      preloadedStats: PreloadedStatsPayload | null | undefined;
       compactionCount: number;
+      postCompactionContextTokens?: number;
     },
   ): void {
+    const tab = this.tabs().find((candidate) => candidate.id === tabId);
+    const liveModelStats = contextFillStats(
+      tab?.liveModelStats,
+      payload.postCompactionContextTokens,
+    );
+
     this.updateTabInternal(tabId, {
       messages: [],
-      preloadedStats: payload.preloadedStats,
+      olderHistoryCursor: undefined,
       compactionCount: payload.compactionCount,
       // Stamp completion time so late SESSION_STATS events produced for the
       // last pre-compaction turn can be filtered by the
@@ -1724,8 +2752,7 @@ export class TabManagerService {
       currentMessageId: null,
       queuedContent: null,
       queuedOptions: null,
-      liveModelStats: null,
-      modelUsageList: [],
+      liveModelStats,
     });
   }
 
@@ -1769,69 +2796,162 @@ export class TabManagerService {
   }
 
   /**
-   * Set both liveModelStats and modelUsageList in one write. Used by the
-   * SESSION_STATS aggregator when a turn finishes with a modelUsage payload.
+   * Install the backend's session snapshot on the tab (TASK_2026_533).
+   *
+   * Assignment only: the snapshot is the whole session's accounting, so it
+   * REPLACES whatever the tab showed and is never added to. It is dropped when
+   * it is malformed, names a different session than the tab is bound to, is
+   * older (lower `revision`) than one this page already accepted for the same
+   * session, or carries no revision after a revisioned one was accepted while
+   * this tab already shows a snapshot for the session — a late broadcast or a
+   * delayed history read must not regress the panel.
+   *
+   * `budget` is the session budget computed from this snapshot. It installs in
+   * the same update and is dropped with it; `undefined` preserves the last
+   * budget while `null` explicitly clears it.
+   *
+   * `context` is a `session:stats-live` estimate's context-window reading
+   * (TASK_2026_626). It is applied in the same update, so a rejected snapshot
+   * carries no fill with it, and only when the snapshot is provisional and
+   * the tab already shows a reading for the same model (see
+   * {@link liveContextStats}). An authoritative snapshot never writes the
+   * fill; otherwise the fill is left as it is.
+   *
+   * @returns whether the snapshot was admitted.
    */
-  setLiveModelStatsAndUsageList(
+  installSessionStats(
     tabId: string,
-    stats: LiveModelStatsPayload,
-    usageList: TabState['modelUsageList'],
-  ): void {
+    snapshot: SessionStatsEntry,
+    budget?: SessionBudgetState | null,
+    context?: SessionStatsLiveContext,
+  ): boolean {
+    if (!this.acceptSessionStats(tabId, snapshot)) return false;
+    const liveModelStats =
+      snapshot.provisional === true && context
+        ? liveContextStats(
+            this.findTabByIdAcrossWorkspaces(tabId)?.tab.liveModelStats,
+            context,
+          )
+        : null;
     this.updateTabInternal(tabId, {
-      liveModelStats: stats,
-      modelUsageList: usageList,
+      sessionStats: snapshot,
+      ...budgetPatch(snapshot, budget),
+      ...(liveModelStats && { liveModelStats }),
     });
-  }
-
-  /** Replace the modelUsageList for the tab. */
-  setModelUsageList(
-    tabId: string,
-    usageList: TabState['modelUsageList'],
-  ): void {
-    this.updateTabInternal(tabId, { modelUsageList: usageList });
-  }
-
-  /** Replace the preloadedStats snapshot for the tab. */
-  setPreloadedStats(
-    tabId: string,
-    stats: PreloadedStatsPayload | null | undefined,
-  ): void {
-    this.updateTabInternal(tabId, { preloadedStats: stats });
+    return true;
   }
 
   /**
-   * Apply the loaded-session preloaded-stats payload: install both the
-   * stats snapshot and the originating sessionModel together so future
-   * `chat:continue` calls use the original session model.
+   * Set or clear the display-only live budget stage a `session:stats-live`
+   * payload carried. Dropped when it names another session than the tab is
+   * bound to, and skipped when the stage is unchanged so a stream of live
+   * payloads does not rewrite the tab. Never touches `sessionBudget`.
+   */
+  setLiveBudgetStage(
+    tabId: string,
+    sessionId: string,
+    stage: 'handoff' | 'limit' | null,
+  ): void {
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab || tab.claudeSessionId !== sessionId) return;
+    if ((tab.liveBudgetStage ?? null) === stage) return;
+    this.updateTabInternal(tabId, { liveBudgetStage: stage });
+  }
+
+  /**
+   * Drop the budget state from every open tab in every workspace. Called when
+   * the user saves `sessionBudget.enabled = false`: sends already go through,
+   * so a limit banner must not wait for the next stats snapshot to go away.
+   * A rotation advisory, if any, comes back with that snapshot. The live
+   * stage is cleared with it (D25): it is display-only and means nothing
+   * without a budget.
+   */
+  clearSessionBudgets(): void {
+    const tabIds = [
+      ...this._tabs()
+        .filter((tab) => tab.sessionBudget)
+        .map((tab) => tab.id),
+      ...this.workspacePartition.findBackgroundTabIds(
+        (tab) => !!tab.sessionBudget,
+      ),
+    ];
+    for (const tabId of tabIds) {
+      this.updateTabInternal(tabId, {
+        sessionBudget: null,
+        liveBudgetStage: null,
+      });
+    }
+  }
+
+  /**
+   * Apply a loaded session's resume payload: install the backend snapshot and
+   * the originating sessionModel together so future `chat:continue` calls use
+   * the original session model. `budget` follows the snapshot exactly as in
+   * {@link installSessionStats}.
    */
   applyLoadedSessionStats(
     tabId: string,
-    stats: PreloadedStatsPayload,
+    stats: SessionStatsEntry,
     sessionModel: string | null,
+    budget?: SessionBudgetState | null,
   ): void {
-    // Synthesize a best-effort `liveModelStats` snapshot from the loaded
-    // session metadata. Without this the header's model + context badge
-    // stays empty until the next live SESSION_STATS arrives — which on a
-    // paused-and-resumed session might never happen until the user sends a
-    // new message. Populating contextWindow from the shared
-    // `getModelContextWindow` lookup gives the header a non-null shape
-    // immediately so the model name renders. `contextUsed` and
-    // `contextPercent` start at 0 because the on-disk stats payload has no
-    // per-turn breakdown; the next live SESSION_STATS replaces this stub
-    // with real per-turn values.
+    // Keep the model visible until the loader applies the independent history frame.
+    // A legacy model-only record establishes neither numerator nor capacity.
     const liveModelStats: LiveModelStatsPayload | null = sessionModel
       ? {
           model: sessionModel,
+          contextKnown: false,
           contextUsed: 0,
-          contextWindow: getModelContextWindow(sessionModel),
+          contextWindow: 0,
           contextPercent: 0,
         }
       : null;
     this.updateTabInternal(tabId, {
-      preloadedStats: stats,
+      ...(this.acceptSessionStats(tabId, stats) && {
+        sessionStats: stats,
+        ...budgetPatch(stats, budget),
+      }),
       sessionModel,
       liveModelStats,
     });
+  }
+
+  /**
+   * Whether `snapshot` may replace the tab's current one.
+   *
+   * A malformed snapshot is rejected whole. A snapshot for another session
+   * than the tab is bound to is rejected. Ordering is decided by the
+   * per-session {@link sessionStatsFloor} (see `SessionStatsRevisionFloor`),
+   * except that an unrevisioned snapshot always installs on a tab that shows
+   * no snapshot for its session yet. The floor is page-lifetime state and
+   * never read from the persisted tab: a
+   * restored tab therefore accepts the restarted backend's first snapshot even
+   * though its stored snapshot carries a higher revision from the old process.
+   */
+  private acceptSessionStats(
+    tabId: string,
+    snapshot: SessionStatsEntry,
+  ): boolean {
+    if (!isValidSessionStatsSnapshot(snapshot)) return false;
+    const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab) return false;
+    if (
+      tab.claudeSessionId !== null &&
+      tab.claudeSessionId !== snapshot.sessionId
+    ) {
+      return false;
+    }
+    // The floor is per session but the display is per tab. A tab that shows
+    // nothing for this session yet (for example one opened after another tab
+    // on the same session accepted a live snapshot) has nothing a transcript
+    // aggregate could regress, so it installs without touching the floor.
+    if (
+      snapshot.revision === undefined &&
+      tab.sessionStats?.sessionId !== snapshot.sessionId
+    ) {
+      return true;
+    }
+    return this.sessionStatsFloor.admit(snapshot);
   }
 
   // ----- Per-session config overrides (canvas tile context) -----
@@ -1853,7 +2973,7 @@ export class TabManagerService {
    * success). Sets both name and title atomically.
    */
   setNameAndTitle(tabId: string, name: string, title: string): void {
-    this.updateTabInternal(tabId, { name, title });
+    this.updateTabInternal(tabId, { name, title, titleOrigin: 'user' });
   }
 
   /**
@@ -1880,19 +3000,25 @@ export class TabManagerService {
 
     this.updateTabInternal(tabId, {
       claudeSessionId: newSessionId,
+      providerId:
+        previousSessionId === newSessionId
+          ? this._tabs().find((t) => t.id === tabId)?.providerId
+          : undefined,
       name: title,
       title,
+      titleOrigin: 'history',
       status: 'loaded',
       isDirty: false,
       hasLiveSession: false,
       messages: [],
+      olderHistoryCursor: undefined,
       streamingState: null,
       currentMessageId: null,
       queuedContent: null,
-      preloadedStats: null,
+      sessionStats: null,
+      sessionBudget: null,
+      liveBudgetStage: null,
       liveModelStats: null,
-      modelUsageList: [],
-      isCompacting: false,
       compactionCount: 0,
     });
 
@@ -1977,15 +3103,28 @@ export class TabManagerService {
       name: string;
       title: string;
       streamingState: StreamingState;
+      providerId?: string;
     },
   ): void {
+    const previousSessionId =
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId;
     this.updateTabInternal(tabId, {
       messages: [],
+      olderHistoryCursor: undefined,
       streamingState: payload.streamingState,
       status: 'resuming',
       title: payload.title,
       name: payload.name,
+      titleOrigin: 'history',
       claudeSessionId: payload.sessionId,
+      providerId:
+        payload.providerId ??
+        (previousSessionId === payload.sessionId
+          ? this.findTabByIdAcrossWorkspaces(tabId)?.tab.providerId
+          : undefined),
+      ...(previousSessionId !== payload.sessionId
+        ? { sessionBudget: null, liveBudgetStage: null }
+        : {}),
       // A resume installs a fresh SDK query. Its revisions do NOT restart —
       // the backend floor is per session id (TASK_2026_371) — but this tab may
       // be adopting a session it never streamed, so it starts with no recorded
@@ -1995,20 +3134,19 @@ export class TabManagerService {
     });
   }
 
-  /**
-   * Resume-fallback path: install the simple-message replay, drop streaming
-   * state, mark `loaded`. Used when the backend has only legacy messages
-   * (no events array).
-   */
-  applyResumedHistory(tabId: string, messages: ExecutionChatMessage[]): void {
-    this.updateTabInternal(tabId, {
-      messages,
-      status: 'loaded',
-      streamingState: null,
-    });
+  /** Resume-failure path: drop streamingState, mark `loaded`. */
+  setSessionProvider(
+    tabId: string,
+    sessionId: SessionId,
+    providerId?: string,
+  ): void {
+    if (
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId !== sessionId
+    )
+      return;
+    this.updateTabInternal(tabId, { providerId });
   }
 
-  /** Resume-failure path: drop streamingState, mark `loaded`. */
   applyResumeFailure(tabId: string): void {
     this.updateTabInternal(tabId, {
       status: 'loaded',
@@ -2068,97 +3206,10 @@ export class TabManagerService {
     // Truncate to 100 chars max
     const sanitizedTitle = newTitle.trim().substring(0, 100);
 
-    this.updateTabInternal(tabId, { title: sanitizedTitle });
-  }
-
-  /**
-   * Duplicate a tab
-   * @param tabId - Tab ID to duplicate
-   */
-  duplicateTab(tabId: string): void {
-    const tab = this._tabs().find((t) => t.id === tabId);
-    if (!tab) return;
-
-    const newTabId = this.generateTabId();
-    const duplicatedTab: TabState = {
-      ...tab,
-      id: newTabId,
-      name: `${tab.name} (Copy)`,
-      title: `${tab.title} (Copy)`,
-      order: this._tabs().length,
-      status: 'loaded', // Duplicated tab is loaded (not streaming)
-      isDirty: false,
-      lastActivityAt: Date.now(),
-    };
-
-    this._tabs.update((tabs) => [...tabs, duplicatedTab]);
-    this._activeTabId.set(newTabId);
-    this.saveTabState();
-  }
-
-  /**
-   * Close all tabs except the specified one
-   * Uses custom confirmation dialog since window.confirm doesn't work in VS Code webviews.
-   * @param tabId - Tab ID to keep
-   */
-  async closeOtherTabs(tabId: string): Promise<void> {
-    const tab = this._tabs().find((t) => t.id === tabId);
-    if (!tab) return;
-
-    const otherTabsCount = this._tabs().length - 1;
-    if (otherTabsCount === 0) return;
-
-    const confirmed = await this.confirmationDialog.confirm({
-      title: 'Close Other Tabs?',
-      message: `This will close ${otherTabsCount} other tab${
-        otherTabsCount > 1 ? 's' : ''
-      }.`,
-      confirmLabel: 'Close Others',
-      cancelLabel: 'Cancel',
-      confirmStyle: 'warning',
+    this.updateTabInternal(tabId, {
+      title: sanitizedTitle,
+      titleOrigin: 'user',
     });
-
-    if (!confirmed) return;
-
-    this._tabs.set([tab]);
-    this._activeTabId.set(tabId);
-    this.saveTabState();
-  }
-
-  /**
-   * Close all tabs to the right of the specified tab
-   * Uses custom confirmation dialog since window.confirm doesn't work in VS Code webviews.
-   * @param tabId - Tab ID (tabs to the right will be closed)
-   */
-  async closeTabsToRight(tabId: string): Promise<void> {
-    const tabs = this._tabs();
-    const tabIndex = tabs.findIndex((t) => t.id === tabId);
-
-    if (tabIndex === -1 || tabIndex === tabs.length - 1) return;
-
-    const tabsToCloseCount = tabs.length - tabIndex - 1;
-
-    const confirmed = await this.confirmationDialog.confirm({
-      title: 'Close Tabs to Right?',
-      message: `This will close ${tabsToCloseCount} tab${
-        tabsToCloseCount > 1 ? 's' : ''
-      } to the right.`,
-      confirmLabel: 'Close',
-      cancelLabel: 'Cancel',
-      confirmStyle: 'warning',
-    });
-
-    if (!confirmed) return;
-
-    const remaining = tabs.slice(0, tabIndex + 1);
-    this._tabs.set(remaining);
-
-    // If active tab was closed, switch to the kept tab
-    if (!remaining.find((t) => t.id === this._activeTabId())) {
-      this._activeTabId.set(tabId);
-    }
-
-    this.saveTabState();
   }
 
   // ============================================================================
@@ -2176,23 +3227,27 @@ export class TabManagerService {
     }
 
     // Schedule debounced save (reduces 220+ writes to just a few during streaming)
-    this._saveTimeout = setTimeout(() => {
-      this._saveTimeout = null;
-      this._clearSaveMaxWait();
-      this._doSaveTabState();
-    }, this.SAVE_DEBOUNCE_MS);
+    this.ngZone.runOutsideAngular(() => {
+      this._saveTimeout = setTimeout(() => {
+        this._saveTimeout = null;
+        this._clearSaveMaxWait();
+        this._doSaveTabState();
+      }, this.SAVE_DEBOUNCE_MS);
+    });
 
     // Started on the first pending save and deliberately NOT reset by later
     // calls, so continuous streaming cannot starve persistence.
     if (this._saveMaxWaitTimeout === null) {
-      this._saveMaxWaitTimeout = setTimeout(() => {
-        this._saveMaxWaitTimeout = null;
-        if (this._saveTimeout) {
-          clearTimeout(this._saveTimeout);
-          this._saveTimeout = null;
-        }
-        this._doSaveTabState();
-      }, this.SAVE_MAX_WAIT_MS);
+      this.ngZone.runOutsideAngular(() => {
+        this._saveMaxWaitTimeout = setTimeout(() => {
+          this._saveMaxWaitTimeout = null;
+          if (this._saveTimeout) {
+            clearTimeout(this._saveTimeout);
+            this._saveTimeout = null;
+          }
+          this._doSaveTabState();
+        }, this.SAVE_MAX_WAIT_MS);
+      });
     }
   }
 
@@ -2210,7 +3265,9 @@ export class TabManagerService {
    */
   flushPendingSave(): void {
     const pending =
-      this._saveTimeout !== null || this._saveMaxWaitTimeout !== null;
+      this._saveTimeout !== null ||
+      this._saveMaxWaitTimeout !== null ||
+      this._saveSkippedByBackoff;
     if (!pending) return;
 
     if (this._saveTimeout) {
@@ -2218,7 +3275,8 @@ export class TabManagerService {
       this._saveTimeout = null;
     }
     this._clearSaveMaxWait();
-    this._doSaveTabState();
+    // Teardown is the last chance to write, so it ignores a quota back-off.
+    this._doSaveTabState({ ignoreBackoff: true });
   }
 
   private _clearSaveMaxWait(): void {
@@ -2240,8 +3298,15 @@ export class TabManagerService {
    * The in-memory partition mirror is synced either way — it is a `Map.set`,
    * and letting it drift would hand a stale tab set to the next workspace
    * switch.
+   *
+   * After a failed write (typically `QuotaExceededError`) the next attempts
+   * are skipped until the back-off window passes, the tab set shrinks, or the
+   * teardown flush passes `ignoreBackoff` (INV-10). No timer is added: a
+   * skipped save is retried by the next ordinary save trigger.
    */
-  private _doSaveTabState(): void {
+  private _doSaveTabState(options: { ignoreBackoff?: boolean } = {}): void {
+    let attemptedKey: string | null = null;
+    let attemptedTabCount = 0;
     try {
       const tabs = this._tabs();
       const activeTabId = this._activeTabId();
@@ -2253,17 +3318,46 @@ export class TabManagerService {
 
       this.workspacePartition.syncActiveWorkspaceState(tabs, activeTabId);
 
+      if (
+        !options.ignoreBackoff &&
+        persistBackedOff(this._persistFailure, key, tabs.length, Date.now())
+      ) {
+        this._saveSkippedByBackoff = true;
+        return;
+      }
+      this._saveSkippedByBackoff = false;
+
       if (!persistNeeded(this._lastPersisted, key, tabs, activeTabId)) {
         return;
       }
 
+      attemptedKey = key;
+      attemptedTabCount = tabs.length;
       localStorage.setItem(
         key,
         JSON.stringify(buildPersistedTabState(tabs, activeTabId)),
       );
       this._lastPersisted = { key, tabs, activeTabId };
-    } catch (error) {
-      console.warn('[TabManager] Failed to save tab state:', error);
+      this._persistFailure = null;
+    } catch (error: unknown) {
+      if (attemptedKey === null) {
+        console.warn('[TabManager] Failed to save tab state:', error);
+      } else {
+        // One warn per back-off step: inside the window nothing is attempted,
+        // so nothing fails and nothing is logged.
+        this._persistFailure = nextPersistFailure(
+          this._persistFailure,
+          attemptedKey,
+          attemptedTabCount,
+          Date.now(),
+        );
+        console.warn(
+          `[TabManager] Failed to save tab state; retrying in ${
+            persistBackoffMs(this._persistFailure.attempt) / 1000
+          } s unless a tab closes (attempt ${this._persistFailure.attempt + 1}):`,
+          error,
+        );
+      }
     }
   }
 
@@ -2285,8 +3379,12 @@ export class TabManagerService {
       }
 
       if (state.tabs && Array.isArray(state.tabs)) {
-        this._tabs.set(sanitizeRestoredTabs(state.tabs as TabState[]));
-        this._activeTabId.set(state.activeTabId ?? null);
+        const tabs = sanitizeRestoredTabs(state.tabs as TabState[]);
+        const activeTabId: string | null = state.activeTabId ?? null;
+        this._tabs.set(tabs);
+        this._activeTabId.set(
+          tabs.some((tab) => tab.id === activeTabId) ? activeTabId : null,
+        );
       }
     } catch (error) {
       console.warn('[TabManager] Failed to load tab state:', error);
@@ -2333,14 +3431,23 @@ export class TabManagerService {
    * active one.
    */
   registerVisibleTab(tabId: string): void {
+    const owners = this.visibleTabOwners.get(tabId) ?? 0;
+    this.visibleTabOwners.set(tabId, owners + 1);
+    if (owners > 0) return;
     this._visibleTabIds.update((set) => {
-      if (set.has(tabId)) return set;
       return new Set([...set, tabId]);
     });
   }
 
   /** Drop a tab from the visible set when its surface unmounts. */
   unregisterVisibleTab(tabId: string): void {
+    const owners = this.visibleTabOwners.get(tabId);
+    if (owners === undefined) return;
+    if (owners > 1) {
+      this.visibleTabOwners.set(tabId, owners - 1);
+      return;
+    }
+    this.visibleTabOwners.delete(tabId);
     this._visibleTabIds.update((set) => {
       if (!set.has(tabId)) return set;
       const next = new Set(set);
@@ -2377,7 +3484,7 @@ export class TabManagerService {
   createAbortController(tabId: string): AbortSignal {
     const existing = this.abortControllers.get(tabId);
     if (existing && !existing.signal.aborted) {
-      existing.abort();
+      existing.abort(ABORT_REASON_SUPERSEDED);
     }
     const controller = new AbortController();
     this.abortControllers.set(tabId, controller);
@@ -2404,14 +3511,19 @@ export class TabManagerService {
   /**
    * Abort the in-flight streaming RPC for a tab and drop the controller.
    * Safe to call when no stream is active (no-op).
+   *
+   * @returns true only when this call aborted a live controller, i.e. the
+   *   abort listener (in MessageSender) fired and sent `chat:abort`. False
+   *   when no controller is registered or it was already aborted — in the
+   *   latter case no new abort is dispatched here.
    */
-  abortStreamingForTab(tabId: string): void {
+  abortStreamingForTab(tabId: string, reason?: string): boolean {
     const controller = this.abortControllers.get(tabId);
-    if (!controller) return;
+    if (!controller) return false;
     this.abortControllers.delete(tabId);
-    if (!controller.signal.aborted) {
-      controller.abort();
-    }
+    if (controller.signal.aborted) return false;
+    controller.abort(reason);
+    return true;
   }
 
   /**
@@ -2422,15 +3534,26 @@ export class TabManagerService {
   }
 
   /**
-   * Toggle a tab's view mode between 'full' and 'compact'.
-   * Each tab independently controls its view mode.
+   * Toggle a tab between full and compact. Each tab controls its own mode.
+   *
+   * Deliberately BINARY. This is the tile header's one-click affordance, and
+   * its round-trip is load-bearing: two clicks must return the tile to where
+   * it started (`canvas.spec.ts`, TASK_2026_512).
    */
   toggleTabViewMode(tabId: string): void {
     const tab = this._tabs().find((t) => t.id === tabId);
     if (!tab) return;
-    const newMode: TabViewMode =
-      (tab.viewMode ?? 'full') === 'full' ? 'compact' : 'full';
-    this.updateTabInternal(tabId, { viewMode: newMode });
+    this.setViewMode(
+      tabId,
+      isCompactViewMode(tab.viewMode) ? 'full' : 'compact',
+    );
+  }
+
+  /** Select a tab's view mode. */
+  setViewMode(tabId: string, mode: TabViewMode): void {
+    const tab = this._tabs().find((t) => t.id === tabId);
+    if (!tab || (tab.viewMode ?? 'full') === mode) return;
+    this.updateTabInternal(tabId, { viewMode: mode });
   }
 
   /**

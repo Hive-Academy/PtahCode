@@ -14,19 +14,63 @@ import {
   isInterruptSentinelText,
 } from '../types/sdk-types/claude-sdk.types';
 import { generateEventId } from './message-transform-helpers';
-import { buildBackgroundAgentStartedEvent } from './background-started-event';
+import { takeBackgroundAgentStartedEvent } from './background-started-event';
+import { bindTaskResultToHeldStart } from './task-result-agent-binding';
 import type {
   TransformerState,
   TransformerSessionId,
 } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
 
+const SDK_STOCK_CANCELLATION =
+  "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+
+interface ProviderToolStop {
+  toolUseIds: ReadonlySet<string>;
+  text: string;
+}
+
+// Associate the exact live SDK frame with tool IDs captured before Ptah
+// closed the owned query. Replayed transcript entries carry no attribution.
+const providerToolStops = new WeakMap<SDKUserMessage, ProviderToolStop>();
+
+export function attributeProviderToolResults(
+  message: SDKUserMessage,
+  toolUseIds: ReadonlySet<string>,
+  text: string,
+): void {
+  if (message.parent_tool_use_id === null && toolUseIds.size) {
+    providerToolStops.set(message, { toolUseIds, text });
+  }
+}
+
+function renderToolResult(
+  result: ToolResultBlock,
+  stop: ProviderToolStop | undefined,
+): ToolResultBlock['content'] {
+  if (!result.is_error || !stop?.toolUseIds.has(result.tool_use_id)) return result.content;
+  if (result.content === SDK_STOCK_CANCELLATION) return stop.text;
+  if (!Array.isArray(result.content)) return result.content;
+  return result.content.map((block) =>
+    block.type === 'text' && block.text === SDK_STOCK_CANCELLATION
+      ? { ...block, text: stop.text }
+      : block,
+  );
+}
+
 export class UserMessageTransformer {
+  /**
+   * @param inboundPeer - Set only when the turn arrived from another session.
+   *   Stamped onto `message_start` so the UI can render it as a message from a
+   *   named sender instead of as the user's own words.
+   */
   transform(
     sdkMessage: SDKUserMessage,
     state: TransformerState,
     helpers: TransformerHelpers,
     sessionId?: TransformerSessionId,
+    inboundPeer?: { readonly label: string; readonly beforeClientMessageId?: string },
+    clientMessageId?: string,
   ): FlatStreamEventUnion[] {
     const { uuid, message, parent_tool_use_id } = sdkMessage;
     const events: FlatStreamEventUnion[] = [];
@@ -42,6 +86,27 @@ export class UserMessageTransformer {
           'tool_use_id' in block
         ) {
           const toolResultBlock = block as ToolResultBlock;
+          bindTaskResultToHeldStart(
+            toolResultBlock.tool_use_id,
+            toolResultBlock.content,
+            helpers,
+          );
+          // background_agent_started goes BEFORE the tool_result, the same
+          // load-bearing order as the assistant path (TASK_2026_376 F2): the
+          // webview's tool_result guard reads BackgroundAgentStore, which only
+          // this event populates. Do not reorder these two pushes.
+          const bgEvent = takeBackgroundAgentStartedEvent({
+            toolCallId: toolResultBlock.tool_use_id,
+            content: toolResultBlock.content,
+            messageId,
+            sessionId,
+            parentToolUseId: parent_tool_use_id ?? undefined,
+            state,
+            helpers,
+          });
+          if (bgEvent) {
+            events.push(bgEvent);
+          }
           const toolResultEvent: ToolResultEvent = {
             id: generateEventId(),
             eventType: 'tool_result',
@@ -50,25 +115,11 @@ export class UserMessageTransformer {
             source: 'complete' as EventSource,
             messageId,
             toolCallId: toolResultBlock.tool_use_id,
-            output: toolResultBlock.content,
+            output: renderToolResult(toolResultBlock, providerToolStops.get(sdkMessage)),
             isError: toolResultBlock.is_error ?? false,
             parentToolUseId: parent_tool_use_id ?? undefined,
           };
           events.push(toolResultEvent);
-
-          if (state.hasBackgroundTaskToolUseId(toolResultBlock.tool_use_id)) {
-            const bgEvent = buildBackgroundAgentStartedEvent({
-              toolCallId: toolResultBlock.tool_use_id,
-              content: toolResultBlock.content,
-              messageId,
-              sessionId,
-              parentToolUseId: parent_tool_use_id ?? undefined,
-              state,
-              helpers,
-            });
-            state.removeBackgroundTaskToolUseId(toolResultBlock.tool_use_id);
-            events.push(bgEvent);
-          }
         }
       }
 
@@ -123,6 +174,10 @@ export class UserMessageTransformer {
       messageId: uuid || `user-${Date.now()}`,
       role: 'user',
       parentToolUseId,
+      // Absent for an ordinary turn — the key is only present when the turn
+      // came from outside this session.
+      ...(inboundPeer ? { inboundPeer } : {}),
+      ...(clientMessageId !== undefined ? { clientMessageId } : {}),
     };
     events.push(messageStartEvent);
 

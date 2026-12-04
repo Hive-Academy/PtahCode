@@ -25,18 +25,46 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/apps/**/*.ts",
+        "{workspaceRoot}/apps/**/*.tsx",
+        "{workspaceRoot}/libs/**/*.ts",
+        "{workspaceRoot}/libs/**/*.tsx",
+        "{workspaceRoot}/libs/backend/agent-generation/templates/agents/**/*.md",
+        "{workspaceRoot}/plugins/ptah-core/skills/orchestration/**/*.md"
+      ],
       "options": {
-        "jestConfig": "libs/backend/task-specs/jest.config.ts",
         "passWithNoTests": true
       }
     },
-    "lint": { "executor": "@nx/eslint:lint" },
     "typecheck": {
       "executor": "nx:run-commands",
       "options": {
         "command": "tsc --noEmit --project libs/backend/task-specs/tsconfig.lib.json"
+      }
+    },
+    "lint": {
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "libs/backend/task-specs",
+        "command": "eslint ."
       }
     }
   }

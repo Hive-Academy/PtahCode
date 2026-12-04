@@ -4,7 +4,12 @@ import {
   computed,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import type { MessageTokenUsage } from '@ptah-extension/shared';
+import {
+  isValidTokenCount,
+  messageTokenTotal,
+  type MessageTokenUsage,
+} from '@ptah-extension/shared';
+import { PtahBadgeDirective } from '@ptah-extension/ui';
 
 /**
  * TokenBadgeComponent - Displays token count with formatting and detailed tooltip
@@ -26,9 +31,12 @@ import type { MessageTokenUsage } from '@ptah-extension/shared';
 @Component({
   selector: 'ptah-token-badge',
   standalone: true,
+  imports: [PtahBadgeDirective],
   template: `
     <span
-      class="badge badge-outline badge-sm cursor-help"
+      ptahBadge
+      appearance="outline"
+      class="cursor-help"
       [title]="tooltipText()"
     >
       {{ formatTokens() }}
@@ -57,7 +65,7 @@ export class TokenBadgeComponent {
       return legacyCount;
     }
     if (tokens) {
-      return tokens.input + tokens.output;
+      return messageTokenTotal(tokens);
     }
 
     return 0;
@@ -67,6 +75,10 @@ export class TokenBadgeComponent {
   readonly tooltipText = computed(() => {
     const tokens = this.tokens();
     const legacyCount = this.count();
+    const total = this.totalCount();
+    if (!isValidTokenCount(total)) {
+      return 'Token usage unavailable';
+    }
     if (typeof tokens === 'number' || legacyCount !== undefined) {
       const count = typeof tokens === 'number' ? tokens : (legacyCount ?? 0);
       return `${count.toLocaleString()} tokens`;
@@ -85,7 +97,7 @@ export class TokenBadgeComponent {
         lines.push(`Cache Creation: ${tokens.cacheCreation.toLocaleString()}`);
       }
 
-      lines.push(`Total: ${this.totalCount().toLocaleString()}`);
+      lines.push(`Total: ${total.toLocaleString()}`);
       return lines.join('\n');
     }
 
@@ -93,16 +105,24 @@ export class TokenBadgeComponent {
   });
 
   protected formatTokens(): string {
-    const count = this.totalCount();
-
-    if (count >= 1_000_000) {
-      return `${(count / 1_000_000).toFixed(1)}M tokens`;
-    }
-
-    if (count >= 1_000) {
-      return `${(count / 1_000).toFixed(1)}k tokens`;
-    }
-
-    return `${count} tokens`;
+    const total = this.totalCount();
+    return isValidTokenCount(total) ? `${formatTokenCount(total)} tokens` : '—';
   }
+}
+
+/**
+ * A token count in the badge's compact form, without a unit: `950`, `1.2k`,
+ * `1.2M`. The badge appends ` tokens`; plain-text surfaces (the turn activity
+ * panel's `18.2k in · 3.1k out`) compose their own unit.
+ */
+export function formatTokenCount(count: number): string {
+  if (count >= 1_000_000) {
+    return `${(count / 1_000_000).toFixed(1)}M`;
+  }
+
+  if (count >= 1_000) {
+    return `${(count / 1_000).toFixed(1)}k`;
+  }
+
+  return `${count}`;
 }

@@ -21,22 +21,42 @@ import 'reflect-metadata';
 
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { AnthropicProvider } from '@ptah-extension/agent-sdk';
-import type { ProviderModelsService } from '@ptah-extension/auth-providers';
-import type { PtahCliConfig } from '@ptah-extension/shared';
+import {
+  OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+  type ProviderModelsService,
+} from '@ptah-extension/auth-providers';
+import {
+  getPtahCliLaneProvider,
+  type PtahCliConfig,
+} from '@ptah-extension/shared';
 import { PtahCliRegistry } from './ptah-cli-registry';
 import { createFakeSdkProcessSpawner } from './testing/fake-sdk-process-spawner';
 
 // ---------------------------------------------------------------------------
-// Narrow mock — only the method resolveEffectiveTiers() touches
+// Narrow mock — only the methods resolveEffectiveTiers() touches
 // ---------------------------------------------------------------------------
 
 type MockProviderModels = jest.Mocked<
-  Pick<ProviderModelsService, 'getModelTiers'>
+  Pick<ProviderModelsService, 'getModelTiers' | 'resolveEffectiveTiers'>
 >;
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the registry preference.
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const preferred = getPtahCliLaneProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
+}
 
 function createMockProviderModels(): MockProviderModels {
   return {
+    resolveEffectiveTiers: jest.fn(specTierPreferences),
     getModelTiers: jest.fn().mockReturnValue({
       sonnet: null,
       opus: null,
@@ -73,42 +93,12 @@ function makeRegistry(providerModels: MockProviderModels): PtahCliRegistry {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Minimal provider stub (only fields resolveEffectiveTiers reads)
-// ---------------------------------------------------------------------------
-
-const MOCK_PROVIDER: AnthropicProvider = {
-  id: 'moonshot',
-  name: 'Moonshot (Kimi)',
-  baseUrl: 'https://api.moonshot.ai/anthropic/',
-  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
-  keyPrefix: '',
-  helpUrl: 'https://platform.moonshot.ai/console/api-keys',
-  description: 'Kimi models via Anthropic-compatible API',
-  keyPlaceholder: 'Enter Moonshot API key...',
-  maskedKeyDisplay: '••••••••••••',
-  staticModels: [
-    {
-      id: 'kimi-k2',
-      name: 'Kimi K2',
-      description: 'Flagship model',
-      contextLength: 128_000,
-      supportsToolUse: true,
-    },
-  ],
-  defaultTiers: {
-    sonnet: 'kimi-k2.5',
-    opus: 'kimi-k2.5',
-    haiku: 'kimi-k2.5',
-  },
-};
-
 // A minimal config — agentTiers undefined so the cascade falls through to
 // the providerModels service call.
 const BASE_AGENT_CONFIG: PtahCliConfig = {
   id: 'pc-test-001',
   name: 'Test CLI Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
@@ -127,10 +117,7 @@ type ResolvedTiers =
   | undefined;
 
 type RegistryInternals = {
-  resolveEffectiveTiers: (
-    config: PtahCliConfig,
-    provider: AnthropicProvider,
-  ) => ResolvedTiers;
+  resolveEffectiveTiers: (config: PtahCliConfig) => ResolvedTiers;
 };
 
 describe('PtahCliRegistry.resolveEffectiveTiers', () => {
@@ -140,17 +127,16 @@ describe('PtahCliRegistry.resolveEffectiveTiers', () => {
 
     (registry as unknown as RegistryInternals).resolveEffectiveTiers(
       BASE_AGENT_CONFIG,
-      MOCK_PROVIDER,
     );
 
     expect(providerModels.getModelTiers).toHaveBeenCalledWith(
-      'moonshot',
+      'z-ai',
       'cliAgent',
     );
     // Crucially, it must NOT have been called with 'mainAgent' — that would be
     // the pre-fix behaviour that caused the scope leak.
     expect(providerModels.getModelTiers).not.toHaveBeenCalledWith(
-      'moonshot',
+      'z-ai',
       'mainAgent',
     );
   });
@@ -172,7 +158,7 @@ describe('PtahCliRegistry.resolveEffectiveTiers', () => {
     const registry = makeRegistry(providerModels);
     const resolved = (
       registry as unknown as RegistryInternals
-    ).resolveEffectiveTiers(BASE_AGENT_CONFIG, MOCK_PROVIDER);
+    ).resolveEffectiveTiers(BASE_AGENT_CONFIG);
 
     // Must reflect cliAgent values, not mainAgent values.
     expect(resolved?.sonnet).toBe('cli-sonnet');
@@ -198,7 +184,7 @@ describe('PtahCliRegistry.resolveEffectiveTiers', () => {
     const registry = makeRegistry(providerModels);
     const resolved = (
       registry as unknown as RegistryInternals
-    ).resolveEffectiveTiers(configWithTiers, MOCK_PROVIDER);
+    ).resolveEffectiveTiers(configWithTiers);
 
     // Per-agent config must win over the cliAgent scope from providerModels.
     expect(resolved?.sonnet).toBe('agent-specific-sonnet');
@@ -217,10 +203,43 @@ describe('PtahCliRegistry.resolveEffectiveTiers', () => {
     const registry = makeRegistry(providerModels);
     const resolved = (
       registry as unknown as RegistryInternals
-    ).resolveEffectiveTiers(BASE_AGENT_CONFIG, MOCK_PROVIDER);
+    ).resolveEffectiveTiers(BASE_AGENT_CONFIG);
 
-    // Should fall through to MOCK_PROVIDER.defaultTiers.
-    expect(resolved?.sonnet).toBe('kimi-k2.5');
-    expect(resolved?.haiku).toBe('kimi-k2.5');
+    // Should fall through to the Z.AI defaults, via the service.
+    expect(providerModels.resolveEffectiveTiers).toHaveBeenCalledWith(
+      'z-ai',
+      { sonnet: null, opus: null, haiku: null },
+    );
+    expect(resolved?.sonnet).toBe('glm-5.2');
+    expect(resolved?.haiku).toBe('glm-5.3-flash');
   });
+
+  it.each([
+    ['its own key', { kind: 'instance-key', key: 'agent-key' }, 'agent-key'],
+    [
+      'no key (local placeholder)',
+      { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER },
+      null,
+    ],
+  ])(
+    'scopes the catalogue to the run credential: %s',
+    (_label, credential, apiKey) => {
+      const providerModels = createMockProviderModels();
+      const registry = makeRegistry(providerModels);
+      (
+        registry as unknown as {
+          resolveEffectiveTiers: (
+            config: PtahCliConfig,
+            credential: unknown,
+          ) => ResolvedTiers;
+        }
+      ).resolveEffectiveTiers(BASE_AGENT_CONFIG, credential);
+
+      expect(providerModels.resolveEffectiveTiers).toHaveBeenCalledWith(
+        'z-ai',
+        { sonnet: null, opus: null, haiku: null },
+        { apiKey },
+      );
+    },
+  );
 });

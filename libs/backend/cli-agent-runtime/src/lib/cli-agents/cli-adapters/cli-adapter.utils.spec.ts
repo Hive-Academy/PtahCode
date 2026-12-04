@@ -12,6 +12,7 @@
  * touches a real binary.
  */
 
+import 'reflect-metadata';
 import { EventEmitter } from 'events';
 
 const mockCrossSpawn = jest.fn();
@@ -19,6 +20,18 @@ const mockCrossSpawn = jest.fn();
 jest.mock('cross-spawn', () => ({
   __esModule: true,
   default: (...args: unknown[]) => mockCrossSpawn(...args),
+}));
+
+const mockExecFile = jest.fn((...args: unknown[]) =>
+  (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(
+    null,
+    '',
+    '',
+  ),
+);
+jest.mock('child_process', () => ({
+  ...jest.requireActual('child_process'),
+  execFile: (...args: unknown[]) => mockExecFile(...args),
 }));
 
 const mockReadFile = jest.fn();
@@ -38,19 +51,40 @@ import type {
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 
+import type { AgentRoleDefinition } from '@ptah-extension/shared';
+import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { transformAgentBody } from '@ptah-extension/harness-sync';
+
 import {
+  defaultOrphanCleanupDependencies,
+  killProcessTree,
+  ProcessTerminationError,
+  PROCESS_TREE_KILL_GRACE_MS as KILL_GRACE_PERIOD,
+} from '@ptah-extension/platform-core';
+import {
+  assertCommandLineWithinLimit,
   buildTaskPrompt,
+  buildArgvTaskPrompt,
+  CliCommandLineTooLongError,
+  fullPromptPreambles,
   probeCliVersion,
+  probeCliVersionDetailed,
+  renderRoleBlock,
+  PTAH_LANE_POLICY,
   resolveDirectSpawn,
   spawnCli,
   withAsarUnpackedTwin,
 } from './cli-adapter.utils';
+import { renderLaneCompletionContract } from '../lane-reporting-contract';
 
 interface FakeChild {
   stdout: EventEmitter & { setEncoding: jest.Mock };
   emit: (event: string, ...args: unknown[]) => boolean;
   on: (event: string, listener: (...args: unknown[]) => void) => unknown;
   kill: jest.Mock;
+  pid: number;
+  killed: boolean;
+  whenSpawned: Promise<number | null>;
 }
 
 function createFakeChild(): FakeChild & EventEmitter {
@@ -60,12 +94,85 @@ function createFakeChild(): FakeChild & EventEmitter {
   });
   child.stdout = stdout;
   child.kill = jest.fn();
+  child.pid = 8675;
+  child.killed = false;
+  child.whenSpawned = Promise.resolve(child.pid);
   return child;
 }
 
 describe('buildTaskPrompt', () => {
-  const toolPolicy =
-    'Tool policy: prefer direct `ptah_*` tools over `execute_code`. `ptah.files` is read-only; use native CLI write/edit tools for file creation or edits, never `execute_code`.';
+  it('bounds argv preambles while preserving the complete lane policy and role priority', () => {
+    const prompt = buildArgvTaskPrompt({
+      task: 'Do the work',
+      workingDirectory: '/ws',
+      projectGuidance: 'guidance '.repeat(9_000),
+      role: { name: 'reviewer', body: 'rôle '.repeat(9_000), sourcePath: '/ws/reviewer.md', bytes: 45_000 },
+    }, 'opencode');
+    expect(prompt.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
+    expect(prompt).toContain('## Role: reviewer');
+    expect(prompt).toContain('/ws/reviewer.md');
+    expect(prompt).not.toContain('guidance guidance');
+    const preamble = prompt.slice(0, prompt.indexOf('Do the work'));
+    expect(Buffer.byteLength(preamble, 'utf8')).toBeLessThanOrEqual(4_000);
+  });
+  const toolPolicy = PTAH_LANE_POLICY;
+
+  it('has one stable canary and the required tool table', () => {
+    expect(PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
+    expect(PTAH_LANE_POLICY).toContain('Use only tools your list shows');
+    expect(PTAH_LANE_POLICY).toContain('search your tool list for "ptah_"');
+    expect(PTAH_LANE_POLICY).toContain('ui-ux-designer');
+    expect(PTAH_LANE_POLICY).toContain('angular-frontend-patterns');
+    expect(PTAH_LANE_POLICY).not.toContain('impeccable');
+    for (const key of ['ptah_code_search_symbols', 'ptah_ast_analyze', 'ptah_lsp_references', 'ptah_get_diagnostics', 'ptah_memory_search', 'ptah_search_files', 'ptah_context_enrich_file', 'ptah_get_dependents', 'ptah_web_search', 'ptah_browser_navigate', 'ptah_browser_screenshot']) {
+      expect(PTAH_LANE_POLICY).toContain(key);
+    }
+    expect(PTAH_LANE_POLICY).toContain('workspaceRoot: <absolute root>');
+    for (const tool of ['ptah_inspect', 'ptah_grep', 'ptah_read_symbol', 'ptah_ast_analyze']) expect(PTAH_LANE_POLICY).toContain(tool);
+    expect(PTAH_LANE_POLICY).not.toContain('Ptah read/search tools');
+    expect(PTAH_LANE_POLICY).toContain('ptah_inspect for read-only git status, diff --stat and log');
+    expect(PTAH_LANE_POLICY).toContain('native git for state-changing commands');
+    expect(PTAH_LANE_POLICY).toContain('includeIgnored + scoped path for node_modules');
+    expect(PTAH_LANE_POLICY).toContain('tsc --noEmit');
+  });
+
+  it('gives headless lanes focused verification and defers to workspace lane rules', () => {
+    for (const instruction of [
+      'You run headless. Decide from evidence without asking the user. Escalate only genuinely reserved decisions under the reporting rules.',
+      'Use focused test, type-check and lint commands for changed files only.',
+      'Read and follow lane verification rules in the workspace CLAUDE.md or AGENTS.md when present.',
+      'Run one heavy check at a time.',
+      'Unless the task asks, never run workspace-wide checks, project-wide verify wrappers, nx run-many (including ptah_run_check), or build, serve, dev, e2e or package targets.',
+    ]) {
+      expect(toolPolicy).toContain(instruction);
+    }
+  });
+
+  it('does not name a CLI or model vendor', () => {
+    const policy = PTAH_LANE_POLICY.replace('CLAUDE.md', '');
+    const roster = ['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'gemini', 'claude', 'openai', 'anthropic', 'xai', 'ollama', 'openrouter', 'glm', 'kimi', 'moonshot'];
+    for (const name of roster) {
+      expect(policy).not.toMatch(new RegExp(`\\b${name}\\b`, 'i'));
+    }
+  });
+
+  it('requires Ptah before native workspace file tools and limits fallback to a failed attempt', () => {
+    expect(PTAH_LANE_POLICY).toContain('call the matching Ptah tool first');
+    expect(PTAH_LANE_POLICY).toContain('read/view-file, search/grep and list/glob');
+    expect(PTAH_LANE_POLICY).toContain('only after that Ptah tool errors or returns zero hits');
+    expect(PTAH_LANE_POLICY).toContain('name the Ptah tool that failed');
+  });
+
+  it('omits task-text policy for a stronger channel', () => {
+    expect(buildTaskPrompt({ task: 'Ship it.', workingDirectory: '/ws', lanePolicyDelivery: 'developer-instructions' })).not.toContain(PTAH_LANE_POLICY);
+    expect(fullPromptPreambles({ task: 'Ship it.', workingDirectory: '/ws', lanePolicyDelivery: 'system-prompt' }).lanePolicy).toBe(false);
+  });
+
+  it('stays within the argv budget it shares with the task text', () => {
+    // argv on the task-prompt adapters; the Windows `.cmd` fallback limit is
+    // 8,191 bytes for the WHOLE command line.
+    expect(Buffer.byteLength(toolPolicy, 'utf8')).toBeLessThanOrEqual(3_400);
+  });
 
   it('includes the shared native-agent policy without enhanced guidance', () => {
     const prompt = buildTaskPrompt({
@@ -73,20 +180,799 @@ describe('buildTaskPrompt', () => {
       workingDirectory: 'D:\\workspace',
     });
 
-    expect(prompt).toBe(`${toolPolicy}\n\nImplement the requested change.`);
+    expect(prompt).toBe(
+      `${toolPolicy}\n\nImplement the requested change.\n\n` +
+        renderLaneCompletionContract({ canUsePtahMcp: false }),
+    );
   });
 
   it('includes the policy exactly once independently of system guidance', () => {
     const prompt = buildTaskPrompt({
       task: 'Implement the requested change.',
       workingDirectory: 'D:\\workspace',
-      systemPrompt: 'Existing system guidance.',
-      projectGuidance: 'Ignored fallback guidance.',
+      projectGuidance: 'Existing system guidance.',
     });
 
     expect(prompt).toContain('Existing system guidance.\n\n---\n\n');
-    expect(prompt).not.toContain('Ignored fallback guidance.');
     expect(prompt.split(toolPolicy)).toHaveLength(2);
+  });
+
+  describe('resume context (Batch 14)', () => {
+    const role: AgentRoleDefinition = {
+      name: 'backend-developer',
+      description: 'Writes server code',
+      body: 'Follow the repository patterns.',
+      sourcePath: '/ws/.claude/agents/backend-developer.md',
+      bytes: 30,
+    };
+    const base = {
+      task: 'Continue the implementation.',
+      workingDirectory: '/ws',
+      projectGuidance: 'S'.repeat(1000),
+      role,
+      files: ['src/a.ts'],
+      taskFolder: '/tf',
+      deliverables: ['/tf/report.md'],
+    };
+
+    it('keeps the fresh spawn snapshot and removes only the restored prefix', () => {
+      const fresh = { ...base, resumeRestoresContext: true };
+      const freshPrompt = buildTaskPrompt(fresh, 'cursor');
+      expect(freshPrompt).toContain(PTAH_LANE_POLICY);
+      expect(freshPrompt).toContain('Ptah MCP reporting is unavailable.');
+      const resumed = { ...fresh, resumeSessionId: 'session-1' };
+      const prompt = buildTaskPrompt(resumed, 'cursor');
+      expect(prompt).not.toContain(base.projectGuidance);
+      expect(prompt).not.toContain('## Role:');
+      expect(prompt).not.toContain(role.body);
+      // Without `resumeDeliveredPreambles` the tool policy is still sent.
+      expect(prompt).toBe(
+        buildTaskPrompt(
+          {
+            ...base,
+            projectGuidance: undefined,
+            role: undefined,
+          },
+          'cursor',
+        ),
+      );
+      expect(prompt).toContain(toolPolicy);
+      expect(prompt).toContain(base.task);
+      expect(prompt).toContain(
+        renderLaneCompletionContract({ ...base, canUsePtahMcp: false }),
+      );
+    });
+
+    describe('preambles (TASK_2026_597, F6)', () => {
+      const messaging = { agentId: 'agent-42', mcpPort: 41739, mcpToken: 'fixture-token' };
+
+      const resumed = {
+        ...base,
+        ...messaging,
+        resumeRestoresContext: true,
+        resumeSessionId: 'session-1',
+      };
+
+      it('keeps both blocks and the contract on a restored-context resume when delivery is not stated', () => {
+        const prompt = buildTaskPrompt(resumed, 'opencode');
+
+        expect(prompt.split(toolPolicy)).toHaveLength(2);
+        expect(prompt).toContain('Two-way messaging:');
+        expect(
+          prompt.endsWith(`\n\n${renderLaneCompletionContract(base)}`),
+        ).toBe(true);
+      });
+
+      it('keeps both blocks when neither was delivered', () => {
+        const prompt = buildTaskPrompt(
+          {
+            ...resumed,
+            resumeDeliveredPreambles: { lanePolicy: false, messaging: false },
+          },
+          'opencode',
+        );
+
+        expect(prompt.split(toolPolicy)).toHaveLength(2);
+        expect(prompt).toContain('Two-way messaging:');
+        expect(
+          prompt.endsWith(`\n\n${renderLaneCompletionContract(base)}`),
+        ).toBe(true);
+      });
+
+      it('omits both blocks when both were delivered, and keeps the contract', () => {
+        const prompt = buildTaskPrompt(
+          {
+            ...resumed,
+            resumeDeliveredPreambles: { lanePolicy: true, messaging: true },
+          },
+          'opencode',
+        );
+
+        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v2');
+        expect(prompt).not.toContain('Cost policy');
+        expect(prompt).not.toContain('Two-way messaging:');
+        expect(prompt.startsWith(base.task)).toBe(true);
+        expect(
+          prompt.endsWith(`\n\n${renderLaneCompletionContract(base)}`),
+        ).toBe(true);
+      });
+
+      it('omits only the tool policy when the earlier turn carried it but not the messaging block', () => {
+        const prompt = buildTaskPrompt(
+          {
+            ...resumed,
+            resumeDeliveredPreambles: { lanePolicy: true, messaging: false },
+          },
+          'opencode',
+        );
+
+        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v2');
+        expect(prompt.startsWith(base.task)).toBe(true);
+        expect(prompt).toContain('Two-way messaging:');
+        expect(
+          prompt.endsWith(`\n\n${renderLaneCompletionContract(base)}`),
+        ).toBe(true);
+      });
+
+      it('keeps all three on the first turn, even if delivery is stated', () => {
+        const prompt = buildTaskPrompt(
+          {
+            ...base,
+            ...messaging,
+            resumeRestoresContext: true,
+            resumeDeliveredPreambles: { lanePolicy: true, messaging: true },
+          },
+          'opencode',
+        );
+
+        expect(prompt.split(toolPolicy)).toHaveLength(2);
+        expect(prompt).toContain('Two-way messaging:');
+        expect(
+          prompt.endsWith(`\n\n${renderLaneCompletionContract(base)}`),
+        ).toBe(true);
+      });
+
+      it('keeps all three on a resume whose adapter does not restore context, even if delivery is stated', () => {
+        const prompt = buildTaskPrompt(
+          {
+            ...base,
+            ...messaging,
+            resumeSessionId: 'session-1',
+            resumeDeliveredPreambles: { lanePolicy: true, messaging: true },
+          },
+          'opencode',
+        );
+
+        expect(prompt.split(toolPolicy)).toHaveLength(2);
+        expect(prompt).toContain('Two-way messaging:');
+      });
+
+      it('reports what a prompt built without delivery flags carries', () => {
+        expect(fullPromptPreambles({ ...base, ...messaging })).toEqual({
+          lanePolicy: true,
+          messaging: true,
+        });
+        expect(fullPromptPreambles({ ...base, agentId: 'agent-42' })).toEqual({
+          lanePolicy: true,
+          messaging: false,
+        });
+        expect(fullPromptPreambles({ ...base, mcpPort: 41739 })).toEqual({
+          lanePolicy: true,
+          messaging: false,
+        });
+        // The flag matches the prompt: messaging present exactly when reported.
+        const withBoth = buildTaskPrompt({ ...base, ...messaging }, 'opencode');
+        const withoutId = buildTaskPrompt(
+          { ...base, mcpPort: 41739 },
+          'opencode',
+        );
+        expect(withBoth).toContain('Two-way messaging:');
+        expect(withoutId).not.toContain('Two-way messaging:');
+      });
+    });
+
+    it('omits project guidance when it is the restored system context', () => {
+      const resumed = {
+        ...base,
+        resumeRestoresContext: true,
+        resumeSessionId: 'session-1',
+      };
+      expect(buildTaskPrompt(resumed, 'cursor')).not.toContain(
+        base.projectGuidance,
+      );
+    });
+
+    it('keeps the prefix for non-restoring and unspecified adapters on resume', () => {
+      const resumed = { ...base, resumeSessionId: 'session-1' };
+      const restoring = { ...resumed, resumeRestoresContext: true };
+      const nonRestoring = { ...resumed, resumeRestoresContext: false };
+      const fullPrompt = buildTaskPrompt(base, 'cursor');
+      expect(buildTaskPrompt(nonRestoring, 'cursor')).toBe(fullPrompt);
+      expect(buildTaskPrompt(resumed, 'cursor')).toBe(fullPrompt);
+      expect(buildTaskPrompt(restoring, 'cursor')).not.toBe(fullPrompt);
+    });
+
+    it('keeps the prefix for a restoring adapter without a resume session id', () => {
+      const fresh = { ...base, resumeRestoresContext: true };
+      const resumed = { ...fresh, resumeSessionId: 'session-1' };
+      expect(buildTaskPrompt(fresh, 'cursor')).toBe(
+        buildTaskPrompt(base, 'cursor'),
+      );
+      expect(buildTaskPrompt(resumed, 'cursor')).not.toBe(
+        buildTaskPrompt(fresh, 'cursor'),
+      );
+    });
+  });
+
+  describe('guidance once (TASK_2026_597, R3.4)', () => {
+    const guidance = 'GUIDANCE_ONCE_MARKER: follow the repository rules.';
+    const role: AgentRoleDefinition = {
+      name: 'backend-developer',
+      body: 'Follow the repository patterns.',
+      sourcePath: '/ws/.claude/agents/backend-developer.md',
+      bytes: 30,
+    };
+    const occurrences = (text: string): number =>
+      text.split(guidance).length - 1;
+
+    it('the opencode prompt carries the guidance once', () => {
+      const prompt = buildTaskPrompt(
+        {
+          task: 'Ship it.',
+          workingDirectory: '/ws',
+          projectGuidance: guidance,
+          role,
+          agentId: 'agent-42',
+          mcpPort: 41739,
+      mcpToken: 'fixture-token',
+        },
+        'opencode',
+      );
+
+      expect(occurrences(prompt)).toBe(1);
+    });
+
+    it('Codex developer_instructions plus its task prompt carry the guidance once', () => {
+      // The Codex adapter sends the role as `developer_instructions` and the
+      // rest through `buildTaskPrompt` with the role stripped.
+      const developerInstructions = renderRoleBlock(role, 'codex');
+      const taskPrompt = buildTaskPrompt(
+        {
+          task: 'Ship it.',
+          workingDirectory: '/ws',
+          projectGuidance: guidance,
+          role: undefined,
+          resumeRestoresContext: true,
+        },
+        'codex',
+      );
+
+      expect(occurrences(developerInstructions + taskPrompt)).toBe(1);
+    });
+
+    it('a restored-context resume carries no guidance', () => {
+      const prompt = buildTaskPrompt(
+        {
+          task: 'Ship it.',
+          workingDirectory: '/ws',
+          projectGuidance: guidance,
+          resumeRestoresContext: true,
+          resumeSessionId: 'session-1',
+        },
+        'opencode',
+      );
+
+      expect(occurrences(prompt)).toBe(0);
+    });
+  });
+
+  describe('role section order', () => {
+    const role: AgentRoleDefinition = {
+      name: 'backend-developer',
+      description: 'Writes server code',
+      body: 'Follow the repository patterns.',
+      sourcePath: '/ws/.claude/agents/backend-developer.md',
+      bytes: 30,
+    };
+    const roleBlock =
+      '## Role: backend-developer\n\n' +
+      'You are running as the `backend-developer` role; the definition below governs this task and outranks any generic persona above.\n\n' +
+      'Follow the repository patterns.';
+    const tail =
+      `${toolPolicy}\n\nShip it.` +
+      '\n\nFocus on these files:\n- src/a.ts' +
+      '\n\nWrite deliverable files to: /tf' +
+      `\n\n${renderLaneCompletionContract({ taskFolder: '/tf', canUsePtahMcp: false })}`;
+    const base = {
+      task: 'Ship it.',
+      workingDirectory: '/ws',
+      files: ['src/a.ts'],
+      taskFolder: '/tf',
+    };
+
+    it('no system context, no role', () => {
+      expect(buildTaskPrompt(base, 'pi')).toBe(tail);
+    });
+
+    it('system context, no role', () => {
+      expect(
+        buildTaskPrompt({ ...base, projectGuidance: 'SYSTEM' }, 'pi'),
+      ).toBe(`SYSTEM\n\n---\n\n${tail}`);
+    });
+
+    it('no system context, with role', () => {
+      expect(buildTaskPrompt({ ...base, role }, 'pi')).toBe(
+        `${roleBlock}\n\n---\n\n${tail}`,
+      );
+    });
+
+    it('system context, with role', () => {
+      expect(
+        buildTaskPrompt(
+          { ...base, projectGuidance: 'GUIDANCE', role },
+          'opencode',
+        ),
+      ).toBe(`GUIDANCE\n\n---\n\n${roleBlock}\n\n---\n\n${tail}`);
+    });
+
+    it('is byte-identical without a role whether or not a CLI is passed', () => {
+      expect(buildTaskPrompt({ ...base, projectGuidance: 'SYSTEM' })).toBe(
+        buildTaskPrompt({ ...base, projectGuidance: 'SYSTEM' }, 'codex'),
+      );
+    });
+
+    it('omits the role when an adapter strips it for another channel', () => {
+      expect(buildTaskPrompt({ ...base, role: undefined })).toBe(tail);
+    });
+
+    it('names every declared deliverable in the completion contract', () => {
+      const prompt = buildTaskPrompt(
+        { ...base, deliverables: ['/tf/report.md', '/tf/notes.md'] },
+        'pi',
+      );
+
+      expect(prompt).toContain('- /tf/report.md');
+      expect(prompt).toContain('- /tf/notes.md');
+      expect(prompt).toContain('Ptah MCP reporting is unavailable');
+    });
+
+    it('refuses to render a role without knowing the CLI', () => {
+      expect(() => buildTaskPrompt({ ...base, role })).toThrow(
+        'without the CLI',
+      );
+    });
+  });
+
+  describe('deliverable filename (TASK_2026_477)', () => {
+    const base = {
+      task: 'Ship it.',
+      workingDirectory: '/ws',
+      taskFolder: '/tf',
+    };
+
+    it('substitutes the real agent id', () => {
+      expect(buildTaskPrompt({ ...base, agentId: 'agent-42' })).toContain(
+        '/tf/agent-output-agent-42.md',
+      );
+    });
+
+    it('never emits an unsubstituted placeholder', () => {
+      const withId = buildTaskPrompt({ ...base, agentId: 'agent-42' });
+      const withoutId = buildTaskPrompt(base);
+
+      expect(withId).not.toContain('{agentId}');
+      expect(withoutId).not.toContain('{agentId}');
+    });
+
+    it('omits the convention line when no agent id is known', () => {
+      expect(buildTaskPrompt(base)).not.toContain('agent-output-');
+    });
+
+    it('subordinates the convention to a filename named in the task', () => {
+      expect(buildTaskPrompt({ ...base, agentId: 'agent-42' })).toContain(
+        'If the task above names no deliverable file',
+      );
+    });
+  });
+
+  describe('two-way messaging guidance (TASK_2026_477)', () => {
+    const base = {
+      task: 'Ship it.',
+      workingDirectory: '/ws',
+      agentId: 'agent-42',
+      mcpPort: 41739,
+      mcpToken: 'fixture-token',
+    };
+
+    it.each([
+      ['codex', undefined, 'ptah'],
+      ['antigravity', 'ptah_lane', 'ptah_lane'],
+    ] as const)('renders the %s alias and one reporting block on fresh and restored turns', (cli, ptahMcpDisplayName, displayName) => {
+      const options = { ...base, ptahMcpDisplayName, deliverables: ['/ws/report.md'] };
+      const resume = { resumeRestoresContext: true, resumeSessionId: 'session-1' };
+      const server = `The host attaches the Ptah MCP server as \`${displayName}\`.`;
+      const reportingRule = 'Call `ptah_agent_report` only for blockers';
+      const fresh = buildTaskPrompt(options, cli);
+      const restored = buildTaskPrompt({ ...options, ...resume }, cli);
+
+      for (const prompt of [fresh, restored]) {
+        expect(prompt.split('Two-way messaging:')).toHaveLength(2);
+        expect(prompt.split(server)).toHaveLength(2);
+        expect(prompt.split(reportingRule)).toHaveLength(2);
+        expect(prompt).toContain('regardless of prefix');
+        expect(prompt).toContain('If no tool ending in `ptah_agent_report` is listed, put your report in your final message');
+        const [messaging, completion] = prompt.split('## Before you exit');
+        expect(messaging).toContain(server);
+        expect(completion).toContain('- /ws/report.md');
+        expect(completion).toContain('Never end a turn claiming success for a file you did not write.');
+        expect(completion).not.toContain('ptah_agent_report');
+      }
+
+      const continued = buildTaskPrompt({
+        ...options,
+        ...resume,
+        resumeDeliveredPreambles: fullPromptPreambles(options),
+      }, cli);
+      expect(continued).not.toContain('Two-way messaging:');
+      expect(continued).not.toContain(server);
+      expect(continued).not.toContain(reportingRule);
+      expect(continued.split('## Before you exit')).toHaveLength(2);
+      expect(continued).toContain('- /ws/report.md');
+    });
+
+    it('describes conditional closing reports', () => {
+      const prompt = buildTaskPrompt(base);
+
+      expect(prompt).toContain('`ptah_agent_report`');
+      expect(prompt).toContain('only for blockers, partial work');
+      expect(prompt).toContain('`final: true`');
+    });
+
+    it('distinguishes queue acceptance from settlement', () => {
+      const prompt = buildTaskPrompt(base);
+      expect(prompt).toContain('`delivery: now`');
+      expect(prompt).toContain('receipt id; accepted is not settled');
+      expect(prompt).toContain('`ptah_agent_message_status`');
+    });
+
+    it('does not guarantee a delivery mode', () => {
+      const prompt = buildTaskPrompt(base);
+
+      expect(prompt).toContain('if supported');
+      expect(prompt).not.toContain('queue-next-turn');
+    });
+
+    it('names no vendor', () => {
+      const prompt = buildTaskPrompt(base).replace('CLAUDE.md', '').toLowerCase();
+
+      for (const vendor of SYSTEM_CLI_TYPES) {
+        expect(prompt).not.toMatch(new RegExp(`\\b${vendor}\\b`));
+      }
+    });
+
+    it('is omitted without an MCP port, because the tools do not exist', () => {
+      expect(buildTaskPrompt({ ...base, mcpPort: undefined })).not.toContain(
+        'Two-way messaging:',
+      );
+    });
+
+    it('is omitted without an agent id, because a report cannot be attributed', () => {
+      expect(buildTaskPrompt({ ...base, agentId: undefined })).not.toContain(
+        'Two-way messaging:',
+      );
+    });
+
+    it('costs the measured number of bytes on the command line', () => {
+      const withGuidance = buildTaskPrompt(base);
+      const withoutGuidance = buildTaskPrompt({ ...base, mcpPort: undefined });
+      const added =
+        Buffer.byteLength(withGuidance, 'utf8') -
+        Buffer.byteLength(withoutGuidance, 'utf8');
+
+      // Recorded, not a ceiling to grow into. The child prompt is argv on the
+      // task-prompt adapters and the Windows `.cmd` fallback limit is 8,191.
+      expect(added).toBeLessThanOrEqual(1_100);
+    });
+  });
+});
+
+describe('renderRoleBlock', () => {
+  const header = (name: string): string =>
+    `## Role: ${name}\n\n` +
+    `You are running as the \`${name}\` role; the definition below governs this task and outranks any generic persona above.\n\n`;
+
+  function role(body: string): AgentRoleDefinition {
+    return {
+      name: 'reviewer',
+      body,
+      sourcePath: '/ws/.claude/agents/reviewer.md',
+      bytes: Buffer.byteLength(body, 'utf8'),
+    };
+  }
+
+  const claudeFlavouredBody =
+    'Use the AskUserQuestion tool when blocked, then run /review-code.';
+
+  it.each(['codex', 'copilot', 'cursor', 'antigravity', 'opencode'] as const)(
+    'applies the harness transform for the %s lane',
+    (cli) => {
+      const rendered = renderRoleBlock(role(claudeFlavouredBody), cli);
+      const transformed = transformAgentBody(claudeFlavouredBody, cli);
+
+      expect(transformed).not.toBe(claudeFlavouredBody);
+      expect(rendered).toBe(header('reviewer') + transformed);
+    },
+  );
+
+  it.each(['pi', 'ptah-cli'] as const)(
+    'leaves the body unchanged for the %s lane',
+    (cli) => {
+      expect(renderRoleBlock(role(claudeFlavouredBody), cli)).toBe(
+        header('reviewer') + claudeFlavouredBody,
+      );
+    },
+  );
+
+  describe('a body that itself begins with a --- pair', () => {
+    const body = '---\nkeep: this block\n---\nThe real instructions.';
+
+    it.each([
+      'codex',
+      'copilot',
+      'cursor',
+      'antigravity',
+      'pi',
+      'opencode',
+      'ptah-cli',
+    ] as const)('preserves the leading block on the %s lane', (cli) => {
+      expect(renderRoleBlock(role(body), cli)).toBe(
+        header('reviewer') +
+          '---\nkeep: this block\n---\nThe real instructions.',
+      );
+    });
+
+    it('keeps the block and still rewrites the text after it on a transform lane', () => {
+      const rewritable = '---\nkeep: this block\n---\n' + claudeFlavouredBody;
+      const rendered = renderRoleBlock(role(rewritable), 'codex');
+      const transformedTail = transformAgentBody(claudeFlavouredBody, 'codex');
+
+      expect(transformedTail).not.toBe(claudeFlavouredBody);
+      expect(rendered).toBe(
+        header('reviewer') + '---\nkeep: this block\n---\n' + transformedTail,
+      );
+    });
+  });
+});
+
+describe('renderRoleBlock — lane cap (TASK_2026_597, R3.6)', () => {
+  const SOURCE = '/ws/.claude/agents/big.md';
+
+  function sectionedBody(totalChars: number): string {
+    const intro = 'You are the big role. Your contract is below.\n\n';
+    const sections: string[] = [];
+    let length = intro.length;
+    for (let index = 1; length < totalChars; index++) {
+      const section =
+        `## Section ${index}\n\n` +
+        `${'Paragraph text. '.repeat(30)}\n\n` +
+        `${'More paragraph text. '.repeat(20)}\n\n`;
+      sections.push(section);
+      length += section.length;
+    }
+    return (intro + sections.join('')).slice(0, totalChars);
+  }
+
+  function bigRole(body: string): AgentRoleDefinition {
+    return {
+      name: 'big',
+      body,
+      sourcePath: SOURCE,
+      bytes: Buffer.byteLength(body, 'utf8'),
+    };
+  }
+
+  it.each(['codex', 'opencode', 'pi', 'ptah-cli'] as const)(
+    'renders a 5k body unchanged on the %s lane',
+    (cli) => {
+      const body = sectionedBody(5_000);
+      const rendered = renderRoleBlock(bigRole(body), cli);
+
+      expect(rendered).not.toContain('This role was condensed');
+      expect(rendered.length).toBeLessThan(6_000);
+    },
+  );
+
+  it.each([
+    [12_000, 'codex'],
+    [12_000, 'opencode'],
+    [25_000, 'codex'],
+    [25_000, 'ptah-cli'],
+  ] as const)(
+    'caps a %i-char body at 10,000 on the %s lane and points at the source',
+    (size, cli) => {
+      const rendered = renderRoleBlock(bigRole(sectionedBody(size)), cli);
+
+      expect(rendered.length).toBeLessThanOrEqual(10_000);
+      expect(rendered.startsWith('## Role: big\n\n')).toBe(true);
+      expect(rendered).toContain('You are the big role.');
+      expect(rendered).toContain(`\`${SOURCE}\``);
+      expect(
+        rendered.endsWith('read a section only when the task needs it.'),
+      ).toBe(true);
+    },
+  );
+});
+
+describe('assertCommandLineWithinLimit', () => {
+  function measure(
+    command: string,
+    args: readonly string[],
+    platform: NodeJS.Platform,
+  ): CliCommandLineTooLongError | undefined {
+    try {
+      assertCommandLineWithinLimit(command, args, platform);
+      return undefined;
+    } catch (error: unknown) {
+      if (error instanceof CliCommandLineTooLongError) {
+        return error;
+      }
+      throw error;
+    }
+  }
+
+  describe('win32 CreateProcess (32,767 including the terminating NUL)', () => {
+    const overhead = 'node'.length + 1 + 1;
+
+    it.each([
+      [32_766, false],
+      [32_767, false],
+      [32_768, true],
+    ])('measured %i throws=%s', (measured, throws) => {
+      const arg = 'x'.repeat(measured - overhead);
+      const error = measure('node', [arg], 'win32');
+
+      expect(error !== undefined).toBe(throws);
+      if (error) {
+        expect(error.measured).toBe(measured);
+        expect(error.limit).toBe(32_767);
+        expect(error.largestArgIndex).toBe(0);
+      }
+    });
+
+    it('counts the wrapping quotes and the backslash escape a " costs', () => {
+      const plain = 'x'.repeat(32_767 - overhead);
+      expect(measure('node', [plain], 'win32')).toBeUndefined();
+
+      const withQuote = 'x'.repeat(32_767 - overhead - 4) + '"';
+      expect(measure('node', [withQuote], 'win32')).toBeUndefined();
+      expect(measure('node', [withQuote + 'x'], 'win32')?.measured).toBe(
+        32_768,
+      );
+    });
+
+    it('doubles a trailing backslash inside a quoted argument', () => {
+      const quotedWithTrailingSlash = 'x'.repeat(32_767 - overhead - 5) + ' \\';
+      expect(
+        measure('node', [quotedWithTrailingSlash], 'win32'),
+      ).toBeUndefined();
+
+      const error = measure('node', ['y' + quotedWithTrailingSlash], 'win32');
+      expect(error?.measured).toBe(32_768);
+    });
+
+    it('does not charge a trailing backslash in an unquoted argument', () => {
+      const arg = 'x'.repeat(32_767 - overhead - 1) + '\\';
+      expect(measure('node', [arg], 'win32')).toBeUndefined();
+    });
+
+    it('counts separators, the command and empty args', () => {
+      const error = measure('node', ['', 'x'.repeat(32_767)], 'win32');
+      expect(error?.measured).toBe(4 + 1 + 2 + 1 + 32_767 + 1);
+      expect(error?.largestArgIndex).toBe(1);
+    });
+  });
+
+  describe('win32 .cmd/.bat shim through cmd.exe (8,191)', () => {
+    it.each(['C:\\npm\\tool.cmd', 'C:\\npm\\tool.CMD', 'C:\\npm\\tool.Bat'])(
+      'applies the cmd.exe cap to %s',
+      (command) => {
+        const overhead = command.length + 1 + 1;
+        expect(
+          measure(command, ['x'.repeat(8_190 - overhead)], 'win32'),
+        ).toBeUndefined();
+        expect(
+          measure(command, ['x'.repeat(8_191 - overhead)], 'win32'),
+        ).toBeUndefined();
+        const error = measure(command, ['x'.repeat(8_192 - overhead)], 'win32');
+        expect(error?.measured).toBe(8_192);
+        expect(error?.limit).toBe(8_191);
+      },
+    );
+
+    it('keeps the CreateProcess cap for a resolved node entrypoint', () => {
+      const arg = 'x'.repeat(20_000);
+      expect(
+        measure(
+          'C:\\node\\node.exe',
+          ['C:\\npm\\tool\\index.js', arg],
+          'win32',
+        ),
+      ).toBeUndefined();
+    });
+  });
+
+  describe('linux (each arg 131,071 bytes)', () => {
+    it.each([
+      [131_070, false],
+      [131_071, false],
+      [131_072, true],
+    ])('arg of %i bytes throws=%s', (bytes, throws) => {
+      const error = measure('opencode', ['run', 'x'.repeat(bytes)], 'linux');
+      expect(error !== undefined).toBe(throws);
+      if (error) {
+        expect(error.measured).toBe(131_072);
+        expect(error.limit).toBe(131_071);
+        expect(error.largestArgIndex).toBe(1);
+      }
+    });
+
+    it('measures UTF-8 bytes, not UTF-16 units', () => {
+      const error = measure('opencode', ['é'.repeat(65_536)], 'linux');
+      expect(error?.measured).toBe(131_072);
+    });
+
+    it('does not sum args', () => {
+      expect(
+        measure(
+          'opencode',
+          ['x'.repeat(131_071), 'x'.repeat(131_071)],
+          'linux',
+        ),
+      ).toBeUndefined();
+    });
+  });
+
+  describe('darwin (sum of arg bytes 1,048,576 - 4,096)', () => {
+    const limit = 1_048_576 - 4_096;
+
+    it.each([
+      [limit - 1, false],
+      [limit, false],
+      [limit + 1, true],
+    ])('args summing %i bytes throw=%s', (total, throws) => {
+      const half = Math.floor(total / 2);
+      const error = measure(
+        'opencode',
+        ['x'.repeat(half), 'x'.repeat(total - half)],
+        'darwin',
+      );
+      expect(error !== undefined).toBe(throws);
+      if (error) {
+        expect(error.measured).toBe(limit + 1);
+        expect(error.limit).toBe(limit);
+        expect(error.largestArgIndex).toBe(1);
+      }
+    });
+  });
+
+  it('explains that nothing was truncated and names both remedies without a vendor', () => {
+    const error = measure(
+      'C:\\bin\\copilot.cmd',
+      ['-p', 'x'.repeat(9_000)],
+      'win32',
+    );
+
+    expect(error).toBeInstanceOf(CliCommandLineTooLongError);
+    expect(error?.name).toBe('CliCommandLineTooLongError');
+    expect(error?.message).toContain('argument 1 is 9000 UTF-16 units');
+    expect(error?.message).toContain('Nothing was truncated');
+    expect(error?.message).toContain('shorten the task');
+    expect(error?.message).toContain(
+      'use a lane whose role channel does not pass the prompt on the command line',
+    );
+    expect(error?.message).not.toMatch(
+      /copilot|codex|cursor|antigravity|opencode|claude|\bpi\b/i,
+    );
   });
 });
 
@@ -130,6 +1016,106 @@ describe('spawnCli', () => {
     setPlatform(realPlatform);
   });
 
+  it('forwards job policy and defaults to no-job on the spawner path', () => {
+    const { spawner, requests } = createFakeSpawner();
+    spawnCli('node', [], { spawner, windowsJobPolicy: 'job' });
+    spawnCli('node', [], { spawner });
+    expect(requests.map((request) => request.windowsJobPolicy)).toEqual(['job', 'no-job']);
+    expect(mockCrossSpawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['omitted', 'no-job', 'switch-off'] as const)('does not assign for %s', (mode) => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    const assignToNewJob = jest.fn();
+    const settingEnabled = jest.fn(() => mode !== 'switch-off');
+    const previous = process.env['PTAH_WINDOWS_JOBS'];
+    delete process.env['PTAH_WINDOWS_JOBS'];
+    try {
+      spawnCli('node', [], {
+        windowsJobPolicy: mode === 'omitted' ? undefined : mode === 'no-job' ? 'no-job' : 'job',
+        windowsJob: { assigner: { assignToNewJob }, settingEnabled, logger: { debug: jest.fn(), error: jest.fn() } },
+      });
+      expect(assignToNewJob).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env['PTAH_WINDOWS_JOBS'];
+      else process.env['PTAH_WINDOWS_JOBS'] = previous;
+    }
+  });
+
+  it.each(['exit', 'stop'] as const)('assigns once and closes once on %s', (mode) => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    const close = jest.fn();
+    const assignToNewJob = jest.fn(() => ({ close }));
+    const logger = { debug: jest.fn(), error: jest.fn() };
+    const handle = spawnCli('node', [], { windowsJobPolicy: 'job',
+      windowsJob: { assigner: { assignToNewJob }, settingEnabled: () => true, logger } });
+    expect(assignToNewJob).toHaveBeenCalledWith(child.pid);
+    expect(assignToNewJob).toHaveBeenCalledTimes(1);
+    expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+    expect(logger.debug).toHaveBeenCalledWith(`[WindowsJob] assigned pid=${child.pid} root=process`);
+    expect(close).not.toHaveBeenCalled();
+    if (mode === 'stop') handle.kill();
+    child.emit('exit', 0);
+    handle.kill();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one usable child when the setting reader throws', () => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    const failure = new Error('setting failed');
+    const assignToNewJob = jest.fn();
+    const logger = { debug: jest.fn(), error: jest.fn() };
+    const handle = spawnCli('node', [], { windowsJobPolicy: 'job', windowsJob: {
+      assigner: { assignToNewJob }, settingEnabled: () => { throw failure; }, logger,
+    } });
+    expect(handle.pid).toBe(child.pid);
+    expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+    expect(assignToNewJob).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('snapshot cleanup active'), failure);
+  });
+
+  it('logs a close failure once with root context', () => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    const failure = new Error('close failed');
+    const close = jest.fn(() => { throw failure; });
+    const logger = { debug: jest.fn(), error: jest.fn() };
+    const handle = spawnCli('node', [], { windowsJobPolicy: 'job', windowsJob: {
+      assigner: { assignToNewJob: () => ({ close }) }, settingEnabled: () => true, logger,
+    } });
+    child.emit('exit', 0);
+    handle.kill();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(`[WindowsJob] close failed pid=${child.pid} root=process`, failure);
+  });
+
+  it.each([false, true])('keeps snapshot cleanup after assignment (failure=%s)', async (fails) => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    const error = new Error('native failure');
+    const assignToNewJob = jest.fn(() => { if (fails) throw error; return { close: jest.fn() }; });
+    const logger = { debug: jest.fn(), error: jest.fn() };
+    const query = jest.spyOn(defaultOrphanCleanupDependencies, 'query').mockResolvedValue([]);
+    try {
+      spawnCli('node', [], { windowsJobPolicy: 'job', cleanupOrphanDescendants: true,
+        windowsJob: { assigner: { assignToNewJob }, settingEnabled: () => true, logger } });
+      child.emit('exit', 0);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(query).toHaveBeenCalled();
+      expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+      if (fails) expect(logger.error).toHaveBeenCalledWith(
+        `[WindowsJob] assignment failed pid=${child.pid} root=process; snapshot cleanup active`, error);
+    } finally { query.mockRestore(); }
+  });
+
   it('spawns inline through cross-spawn when no spawner is supplied', () => {
     // The no-regression assertion. Without an injected spawner nothing about
     // the launch changed: same `cross-spawn` call, same options.
@@ -153,6 +1139,34 @@ describe('spawnCli', () => {
     expect(handle.stdout).toBe(child.stdout);
   });
 
+  it('cleans only descendants created before an inline Windows child exits', async () => {
+    setPlatform('win32');
+    const child = createFakeChild();
+    mockCrossSpawn.mockReturnValueOnce(child);
+    let now = 10_000;
+    const nowSpy = jest.spyOn(defaultOrphanCleanupDependencies, 'now').mockImplementation(() => now);
+    const query = jest.spyOn(defaultOrphanCleanupDependencies, 'query').mockImplementation(async () => [
+      { ProcessId: 43, ParentProcessId: child.pid, CreationDate: new Date(10_050).toISOString() },
+      { ProcessId: 44, ParentProcessId: child.pid, CreationDate: new Date(10_150).toISOString() },
+    ]);
+    const kill = jest.spyOn(defaultOrphanCleanupDependencies, 'kill').mockImplementation(async () => undefined);
+    try {
+      spawnCli('opencode.cmd', ['run'], { cleanupOrphanDescendants: true });
+      now = 10_100;
+      child.emit('exit', 0);
+      now = 10_200;
+      child.emit('close', 0);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith(43);
+    } finally {
+      nowSpy.mockRestore();
+      query.mockRestore();
+      kill.mockRestore();
+    }
+  });
+
   it('delegates to the injected spawner instead of cross-spawn', () => {
     const { spawner, requests } = createFakeSpawner();
 
@@ -170,6 +1184,7 @@ describe('spawnCli', () => {
     // The clean-env defaults still apply, and the caller's env wins over them.
     expect(requests[0].env['NO_COLOR']).toBe('1');
     expect(requests[0].env['OPENCODE_CONFIG_CONTENT']).toBe('{}');
+    expect(requests[0].cleanupOrphanDescendants).toBe(false);
   });
 
   it('forwards needsConsole and detached to the spawner on POSIX', () => {
@@ -190,11 +1205,29 @@ describe('spawnCli', () => {
 
     expect(requests[0].detached).toBe(false);
   });
+
+  it('forwards the explicit runtime orphan cleanup opt-in on Windows', () => {
+    setPlatform('win32');
+    const { spawner, requests } = createFakeSpawner();
+    spawnCli('opencode.cmd', ['run'], {
+      detached: true, cleanupOrphanDescendants: true, spawner,
+    });
+    expect(requests[0].detached).toBe(false);
+    expect(requests[0].cleanupOrphanDescendants).toBe(true);
+  });
 });
 
 describe('probeCliVersion', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('returns the exit code alongside the first output line', async () => {
+    const { spawner, handles } = createFakeSpawner();
+    const probe = probeCliVersionDetailed('copilot', ['--version'], 5000, spawner);
+    handles[0].stdout.emit('data', 'GitHub Copilot CLI was not found\n');
+    handles[0].emit('close', 127);
+    await expect(probe).resolves.toEqual({ version: 'GitHub Copilot CLI was not found', exitCode: 127 });
   });
 
   it('reads the first stdout line through an injected spawner', async () => {
@@ -210,17 +1243,70 @@ describe('probeCliVersion', () => {
     expect(requests[0].args).toEqual(['--version']);
   });
 
+  it('releases a strict version probe with a typed failure while keeping the child exit observable', async () => {
+    jest.useFakeTimers();
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const denial = new Error('tree kill denied');
+      mockExecFile.mockImplementationOnce((...args: unknown[]) => {
+        const callback = args.at(-1) as (error: Error, stdout: string, stderr: string) => void;
+        callback(denial, '', '');
+      });
+      const { spawner, handles } = createFakeSpawner();
+      const log = jest.fn();
+      const probe = probeCliVersionDetailed('copilot', ['--version'], 50, spawner, true, log);
+      const failure = probe.catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(4050);
+      const error = await failure;
+      expect(error).toBeInstanceOf(ProcessTerminationError);
+      if (!(error instanceof ProcessTerminationError)) throw new Error('Expected termination failure');
+      expect(handles[0].kill).toHaveBeenCalledWith('SIGKILL');
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ cause: denial }));
+      const exited = jest.fn();
+      void error.exited.then(exited);
+      await Promise.resolve();
+      expect(exited).not.toHaveBeenCalled();
+      handles[0].emit('exit', 0);
+      handles[0].emit('close', 0);
+      await error.exited;
+      expect(exited).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      jest.useRealTimers();
+    }
+  });
+
   it('kills the child and resolves undefined when a spawner probe times out', async () => {
     jest.useFakeTimers();
-    const { spawner, handles } = createFakeSpawner();
+    const realPlatform = process.platform;
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
+    try {
+      const { spawner, handles, requests } = createFakeSpawner();
 
-    const probe = probeCliVersion('agy', ['--version'], 50, spawner);
-    jest.advanceTimersByTime(51);
-    handles[0].emit('close', null);
+      const probe = probeCliVersion('agy', ['--version'], 50, spawner);
+      jest.advanceTimersByTime(51);
 
-    await expect(probe).resolves.toBeUndefined();
-    expect(handles[0].kill).toHaveBeenCalled();
-    jest.useRealTimers();
+      await expect(probe).resolves.toBeUndefined();
+      await Promise.resolve();
+      expect(handles[0].kill).not.toHaveBeenCalled();
+      expect(requests[0].detached).toBe(false);
+      expect(mockExecFile).toHaveBeenCalledWith(
+        expect.stringContaining('taskkill'),
+        ['/pid', '8675', '/T', '/F'],
+        { windowsHide: true, timeout: 3_000 },
+        expect.any(Function),
+      );
+    } finally {
+      Object.defineProperty(process, 'platform', {
+        value: realPlatform,
+        configurable: true,
+      });
+      jest.useRealTimers();
+    }
   });
 
   it('routes the spawn through cross-spawn (not child_process.execFile)', async () => {
@@ -290,19 +1376,38 @@ describe('probeCliVersion', () => {
 
   it('kills the child and resolves undefined when the probe times out', async () => {
     jest.useFakeTimers();
-    const child = createFakeChild();
-    mockCrossSpawn.mockReturnValueOnce(child);
+    const realPlatform = process.platform;
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
+    try {
+      const child = createFakeChild();
+      mockCrossSpawn.mockReturnValueOnce(child);
 
-    const probe = probeCliVersion('/usr/local/bin/hung-cli', ['--version'], 50);
-    // Advance past the timeout without emitting stdout or close.
-    jest.advanceTimersByTime(51);
-    // The probe's timeout handler kills the child, which would normally cause
-    // a 'close' to fire. Simulate that to let the promise settle deterministically.
-    child.emit('close', null);
-
-    await expect(probe).resolves.toBeUndefined();
-    expect(child.kill).toHaveBeenCalled();
-    jest.useRealTimers();
+      const probe = probeCliVersion(
+        '/usr/local/bin/hung-cli',
+        ['--version'],
+        50,
+      );
+      // Advance past the timeout without emitting stdout or close.
+      jest.advanceTimersByTime(51);
+      await expect(probe).resolves.toBeUndefined();
+      await Promise.resolve();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(mockExecFile).toHaveBeenCalledWith(
+        expect.stringContaining('taskkill'),
+        ['/pid', '8675', '/T', '/F'],
+        { windowsHide: true, timeout: 3_000 },
+        expect.any(Function),
+      );
+    } finally {
+      Object.defineProperty(process, 'platform', {
+        value: realPlatform,
+        configurable: true,
+      });
+      jest.useRealTimers();
+    }
   });
 
   it('forwards a custom args array to cross-spawn', async () => {
@@ -441,5 +1546,50 @@ describe('withAsarUnpackedTwin', () => {
 
     expect(result).toEqual([unpacked]);
     expect(result[0]).not.toContain('app.asar.unpacked.unpacked');
+  });
+});
+
+describe('killProcessTree POSIX escalation', () => {
+  const realPlatform = process.platform;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    Object.defineProperty(process, 'platform', {
+      value: 'linux',
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    Object.defineProperty(process, 'platform', {
+      value: realPlatform,
+      configurable: true,
+    });
+    jest.useRealTimers();
+  });
+
+  it('escalates to SIGKILL if the leader has exited but descendants in the process group remain alive', async () => {
+    const kill = jest
+      .spyOn(process, 'kill')
+      .mockImplementation((pid, signal) => {
+        if (signal === 0) {
+          if (pid === 9090) {
+            throw new Error('ESRCH');
+          }
+          if (pid === -9090) {
+            return true;
+          }
+        }
+        return true;
+      });
+
+    const reaped = killProcessTree(9090);
+    await jest.advanceTimersByTimeAsync(KILL_GRACE_PERIOD);
+    await reaped;
+
+    expect(kill).toHaveBeenCalledWith(-9090, 'SIGTERM');
+    expect(kill).toHaveBeenCalledWith(-9090, 0);
+    expect(kill).toHaveBeenCalledWith(-9090, 'SIGKILL');
   });
 });

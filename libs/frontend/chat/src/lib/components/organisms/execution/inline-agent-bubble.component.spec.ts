@@ -60,9 +60,13 @@ import { InlineAgentBubbleComponent } from './inline-agent-bubble.component';
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
+  SubagentExecutionStore,
+  SessionManager,
+  type SubagentExecutionEntry,
   type SubagentRecord,
 } from '@ptah-extension/chat-streaming';
 import type { ExecutionNode } from '@ptah-extension/shared';
+import { WallClockService } from '@ptah-extension/core';
 
 function makeNode(overrides: Partial<ExecutionNode> = {}): ExecutionNode {
   return {
@@ -82,6 +86,24 @@ function makeNode(overrides: Partial<ExecutionNode> = {}): ExecutionNode {
 
 describe('InlineAgentBubbleComponent — Phase 3', () => {
   const subagentMap = signal<ReadonlyMap<string, SubagentRecord>>(new Map());
+  const executionEntries = signal<ReadonlyMap<string, SubagentExecutionEntry>>(
+    new Map(),
+  );
+  const executionTree = signal<ExecutionNode[]>([]);
+  const clockNow = signal(100_000);
+  const clock = {
+    now: () => clockNow.asReadonly(),
+    acquire: jest.fn(() => jest.fn()),
+  };
+  const executionMock = {
+    entries: executionEntries,
+    entryFor: (key: string) => executionEntries().get(key),
+    revisionFor: () => executionEntries(),
+    treeFor: jest.fn(() => executionTree()),
+    retain: jest.fn(),
+    release: jest.fn(),
+    ensureHistory: jest.fn(async () => undefined),
+  };
 
   const storeMock = {
     subagents: subagentMap.asReadonly(),
@@ -89,7 +111,6 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
     isAgentResumed: jest.fn(() => false),
     sendMessageToAgent: jest.fn(async () => undefined),
     stopAgent: jest.fn(async () => undefined),
-    interruptSession: jest.fn(async () => undefined),
     backgroundAgent: jest.fn(async () => true),
   } as unknown as AgentMonitorStore;
 
@@ -117,12 +138,137 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
   }
 
   beforeEach(() => {
+    executionTree.set([]);
+    clockNow.set(100_000);
+    executionEntries.set(new Map());
     subagentMap.set(new Map());
     (storeMock.sendMessageToAgent as jest.Mock).mockClear();
     (storeMock.stopAgent as jest.Mock).mockClear();
     (bgStoreMock.isBackgroundAgent as jest.Mock).mockReset();
     (bgStoreMock.isBackgroundAgent as jest.Mock).mockReturnValue(false);
     TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: SubagentExecutionStore, useValue: executionMock },
+        { provide: SessionManager, useValue: { sessionId: () => null } },
+        { provide: WallClockService, useValue: clock },
+      ],
+    });
+  });
+
+  it('renders live store children once, counts them and releases its reference', () => {
+    const child = makeNode({
+      id: 'stored-tool',
+      type: 'tool',
+      toolName: 'Read',
+      children: [],
+    });
+    executionTree.set([child]);
+    const fixture = TestBed.configureTestingModule({
+      providers: [
+        { provide: AgentMonitorStore, useValue: storeMock },
+        { provide: BackgroundAgentStore, useValue: bgStoreMock },
+      ],
+    }).createComponent(InlineAgentBubbleComponent);
+    fixture.componentRef.setInput(
+      'node',
+      makeNode({
+        children: [
+          makeNode({ id: 'summary', type: 'text', content: 'old summary' }),
+        ],
+      }),
+    );
+    fixture.detectChanges();
+    expect(fixture.componentInstance.displayChildren()).toEqual([child]);
+    expect(fixture.componentInstance.childStats()).toBe('1 tool');
+    expect(fixture.nativeElement.textContent).not.toContain('old summary');
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="subagent-transcript-button"]',
+      ),
+    ).toBeNull();
+    expect(executionMock.retain).toHaveBeenCalledWith(
+      'toolu_parent_abc',
+      undefined,
+    );
+    fixture.destroy();
+    expect(executionMock.release).toHaveBeenCalledWith('toolu_parent_abc');
+  });
+
+  it('labels the visible tool count as the current known count', () => {
+    const fixture = TestBed.configureTestingModule({
+      providers: [
+        { provide: AgentMonitorStore, useValue: storeMock },
+        { provide: BackgroundAgentStore, useValue: bgStoreMock },
+      ],
+    }).createComponent(InlineAgentBubbleComponent);
+    fixture.componentRef.setInput(
+      'node',
+      makeNode({
+        status: 'complete',
+        children: [makeNode({ type: 'tool', children: [] })],
+      }),
+    );
+    fixture.detectChanges();
+    const count = (fixture.nativeElement as HTMLElement).querySelector(
+      '[title="Current known count"]',
+    );
+    expect(count?.textContent).toContain('1 tool');
+  });
+
+  it('advances the running agent duration on clock ticks', () => {
+    const cmp = build(makeNode());
+    setRecord({
+      parentToolUseId: 'toolu_parent_abc',
+      status: 'running',
+      startedAt: 97_000,
+    });
+    expect(cmp.agentDuration()).toBe(3_000);
+    clockNow.set(102_000);
+    expect(cmp.agentDuration()).toBe(5_000);
+  });
+
+  it('loads restored output only when requested', () => {
+    const fixture = TestBed.configureTestingModule({
+      providers: [
+        { provide: AgentMonitorStore, useValue: storeMock },
+        { provide: BackgroundAgentStore, useValue: bgStoreMock },
+      ],
+    }).createComponent(InlineAgentBubbleComponent);
+    fixture.componentRef.setInput('node', makeNode({ status: 'complete' }));
+    fixture.detectChanges();
+    const button: HTMLButtonElement = fixture.nativeElement.querySelector(
+      '[data-testid="load-agent-output"]',
+    );
+    expect(button).toBeTruthy();
+    button.click();
+    expect(executionMock.ensureHistory).toHaveBeenCalledWith(
+      'toolu_parent_abc',
+    );
+  });
+
+  it('uses the inline scroll limit by default and fills the lane when requested', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: AgentMonitorStore, useValue: storeMock },
+        { provide: BackgroundAgentStore, useValue: bgStoreMock },
+      ],
+    });
+    const fixture = TestBed.createComponent(InlineAgentBubbleComponent);
+    fixture.componentRef.setInput('node', makeNode());
+    fixture.detectChanges();
+    const content = fixture.nativeElement.querySelector('.agent-collapse-inner > div') as HTMLElement;
+    expect(content.classList.contains('max-h-80')).toBe(true);
+    fixture.componentRef.setInput('fillHeight', true);
+    fixture.detectChanges();
+    expect(content.classList.contains('max-h-80')).toBe(false);
+    expect(content.classList.contains('flex-1')).toBe(true);
+    const root = fixture.nativeElement.querySelector('.surface-1') as HTMLElement;
+    fixture.componentInstance.isCollapsed.set(true);
+    fixture.detectChanges();
+    expect(root.classList.contains('flex-1')).toBe(false);
+    expect((fixture.nativeElement as HTMLElement).classList.contains('fill-height-expanded')).toBe(false);
+    fixture.destroy();
   });
 
   it('exposes the subagent record matching node().toolCallId', () => {
@@ -238,6 +384,35 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
       expect(cmp.canSendMessage()).toBe(true);
     });
 
+    it('uses CSS field sizing and leaves textarea height untouched on input', () => {
+      build(makeNode());
+      const fixture = TestBed.createComponent(InlineAgentBubbleComponent);
+      fixture.componentRef.setInput('node', makeNode());
+      setRecord({ parentToolUseId: 'toolu_parent_abc', status: 'running' });
+      fixture.componentInstance.sendInputExpanded.set(true);
+      fixture.detectChanges();
+      const textarea = (
+        fixture.nativeElement as HTMLElement
+      ).querySelector<HTMLTextAreaElement>(
+        '[data-testid="subagent-send-textarea"]',
+      );
+      expect(textarea).not.toBeNull();
+      expect(textarea?.getAttribute('style')).toBe('field-sizing: content;');
+
+      const target = {
+        value: 'draft',
+        style: { height: '37px' },
+      } as HTMLTextAreaElement;
+      (
+        fixture.componentInstance as unknown as {
+          onSendDraftInput(event: Event): void;
+        }
+      ).onSendDraftInput({ target } as unknown as Event);
+
+      expect(fixture.componentInstance.sendDraft()).toBe('draft');
+      expect(target.style.height).toBe('37px');
+    });
+
     it('onSendSubmit dispatches sendMessageToAgent and clears draft', async () => {
       const cmp = build(makeNode());
       setRecord({
@@ -250,7 +425,6 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
       // Component preserves the draft on send failure (so the user can retry);
       // the success path requires the store to acknowledge with `true`.
       (storeMock.sendMessageToAgent as jest.Mock).mockResolvedValueOnce(true);
-      // eslint-disable-next-line @typescript-eslint/dot-notation
       await (cmp as unknown as { onSendSubmit(): Promise<void> })[
         'onSendSubmit'
       ]();
@@ -345,6 +519,63 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
   });
 
   describe('template click wiring', () => {
+    it('keeps v1 Codex send available without a native control reason', () => {
+      const fixture = TestBed.configureTestingModule({
+        providers: [
+          { provide: AgentMonitorStore, useValue: storeMock },
+          { provide: BackgroundAgentStore, useValue: bgStoreMock },
+        ],
+      }).createComponent(InlineAgentBubbleComponent);
+      fixture.componentRef.setInput('node', makeNode());
+      setRecord({
+        parentToolUseId: 'toolu_parent_abc', agentType: 'codex',
+        status: 'running', parentSessionId: 'sess-owner',
+      });
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(fixture.componentInstance.canSendMessage()).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="subagent-send-toggle"]')?.disabled).toBe(false);
+      expect(root.querySelector('[data-testid="subagent-stop-button"]')).toBeNull();
+      expect(root.querySelector('[data-testid="native-codex-control-reason"]')).toBeNull();
+      expect(root.textContent).not.toContain('Native Codex subagents do not support send or stop from Ptah yet.');
+    });
+
+    it('shows native path, status and disabled SDK controls without dispatching', () => {
+      const fixture = TestBed.configureTestingModule({
+        providers: [
+          { provide: AgentMonitorStore, useValue: storeMock },
+          { provide: BackgroundAgentStore, useValue: bgStoreMock },
+        ],
+      }).createComponent(InlineAgentBubbleComponent);
+      fixture.componentRef.setInput('node', makeNode());
+      setRecord({
+        parentToolUseId: 'toolu_parent_abc', agentType: 'codex',
+        description: 'native_vortex', status: 'running',
+        parentSessionId: 'sess-owner', nativeCycleId: 'thread-1:1', nativeCycleOrdinal: 1,
+      });
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.textContent).toContain('native_vortex');
+      expect(root.querySelector('[data-status="running"]')).not.toBeNull();
+      const send = root.querySelector<HTMLButtonElement>('[data-testid="subagent-send-toggle"]');
+      const stop = root.querySelector<HTMLButtonElement>('[data-testid="subagent-stop-button"]');
+      expect(send?.disabled).toBe(true);
+      expect(stop?.disabled).toBe(true);
+      expect(root.textContent).toContain('Native Codex subagents do not support send or stop from Ptah yet.');
+      send?.click();
+      stop?.click();
+      expect(storeMock.sendMessageToAgent).not.toHaveBeenCalled();
+      expect(storeMock.stopAgent).not.toHaveBeenCalled();
+      setRecord({
+        parentToolUseId: 'toolu_parent_abc', agentType: 'codex',
+        description: 'native_vortex', status: 'failed',
+        errorMessage: 'child thread failed', parentSessionId: 'sess-owner',
+        nativeCycleId: 'thread-1:1', nativeCycleOrdinal: 1,
+      });
+      fixture.detectChanges();
+      expect(root.querySelector('[data-status="failed"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="native-agent-error"]')?.textContent).toContain('child thread failed');
+    });
     it('clicking the rendered stop button dispatches stopAgent', async () => {
       const fixture = TestBed.configureTestingModule({
         providers: [
@@ -401,5 +632,30 @@ describe('InlineAgentBubbleComponent — Phase 3', () => {
         'toolu_parent_abc',
       );
     });
+  });
+
+  it('handles one rendered scroll event once through the native listener', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: AgentMonitorStore, useValue: storeMock },
+        { provide: BackgroundAgentStore, useValue: bgStoreMock },
+      ],
+    });
+    const fixture = TestBed.createComponent(InlineAgentBubbleComponent);
+    fixture.componentRef.setInput('node', makeNode());
+    fixture.detectChanges();
+    const component = fixture.componentInstance as unknown as {
+      onAgentScroll(): void;
+    };
+    const onAgentScroll = jest.spyOn(component, 'onAgentScroll');
+    const container = (
+      fixture.nativeElement as HTMLElement
+    ).querySelector<HTMLElement>('.agent-collapse-inner > div');
+
+    expect(container).not.toBeNull();
+    container?.dispatchEvent(new Event('scroll'));
+
+    expect(onAgentScroll).toHaveBeenCalledTimes(1);
+    fixture.destroy();
   });
 });

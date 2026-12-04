@@ -9,9 +9,11 @@
 
 import * as path from 'path';
 import type { DependencyContainer } from 'tsyringe';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
   ContentDownloadService,
+  createSessionDriverLock,
 } from '@ptah-extension/platform-core';
 import type { IPlatformInfo } from '@ptah-extension/platform-core';
 import { PlatformType } from '@ptah-extension/platform-core';
@@ -36,6 +38,23 @@ import { ElectronEditorProvider } from './implementations/electron-editor-provid
 import { ElectronTokenCounter } from './implementations/electron-token-counter';
 import { ElectronDiagnosticsProvider } from './implementations/electron-diagnostics-provider';
 import { ElectronHttpServerProvider } from './implementations/electron-http-server-provider';
+import { ElectronArtifactStore } from './artifacts/electron-artifact-store';
+import {
+  ElectronWorkspaceWatcher,
+  type ElectronWorkspaceWatcherOptions,
+} from './workspace-watch/electron-workspace-watcher';
+import { ElectronHostAttentionNotifications, type ElectronAttentionCapabilities } from './implementations/electron-host-attention-notifications';
+import { TaskCleanupAdapter } from './git/task-cleanup.adapter';
+import { ElectronWindowsJobAssigner } from './implementations/electron-windows-job-assigner';
+
+/**
+ * The shared `TOKENS.LOGGER` registry key. Spelled out here because a value
+ * import of `@ptah-extension/vscode-core` would load its whole public surface
+ * (including `vscode`) into this host-neutral platform lib.
+ */
+const LOGGER_TOKEN = Symbol.for('Logger');
+/** Mirrors TASK_END_TOKENS.GIT_CLEANUP_PORT without importing task-end-hook. */
+const TASK_END_GIT_CLEANUP_PORT = Symbol.for('PtahTaskEndGitCleanupPort');
 
 /**
  * Options for Electron platform registration.
@@ -43,6 +62,8 @@ import { ElectronHttpServerProvider } from './implementations/electron-http-serv
  * import of 'electron' (enables testing without Electron runtime).
  */
 export interface ElectronPlatformOptions {
+  /** Native notification and window capabilities supplied by the Electron app. */
+  attention?: ElectronAttentionCapabilities;
   /** app.getAppPath() */
   appPath: string;
   /** app.getPath('userData') */
@@ -66,6 +87,14 @@ export interface ElectronPlatformOptions {
   shell?: ElectronShellApi | null;
   /** Initial workspace folders (from command line or recent) */
   initialFolders?: string[];
+  /** Bundled worker_threads entry used by workspace state storage. */
+  stateStorageWorkerPath?: string;
+  /**
+   * Watch host wiring for `PLATFORM_TOKENS.WORKSPACE_WATCHER` (TASK_2026_437
+   * C8): the host forker plus the log and degradation sinks. The token is left
+   * unregistered when omitted — a host that never watches forks nothing.
+   */
+  workspaceWatchHost?: ElectronWorkspaceWatcherOptions;
 }
 
 /**
@@ -78,6 +107,12 @@ export function registerPlatformElectronServices(
   container: DependencyContainer,
   options: ElectronPlatformOptions,
 ): void {
+  container.register(PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER, {
+    useValue: new ElectronWindowsJobAssigner({ appPath: options.appPath }),
+  });
+  container.register(TASK_END_GIT_CLEANUP_PORT, {
+    useFactory: child => new TaskCleanupAdapter(child.resolve<Logger>(LOGGER_TOKEN)),
+  });
   const workspaceStoragePath = options.initialFolders?.[0]
     ? path.join(
         options.userDataPath,
@@ -94,8 +129,16 @@ export function registerPlatformElectronServices(
   container.register(PLATFORM_TOKENS.PLATFORM_INFO, {
     useValue: platformInfo,
   });
+  container.register(PLATFORM_TOKENS.SESSION_DRIVER_LOCK, {
+    useValue: createSessionDriverLock(),
+  });
   container.register(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, {
-    useValue: new ElectronFileSystemProvider(),
+    useValue: new ElectronFileSystemProvider({
+      getLogger: () =>
+        container.isRegistered(LOGGER_TOKEN)
+          ? container.resolve<Logger>(LOGGER_TOKEN)
+          : undefined,
+    }),
   });
   container.register(PLATFORM_TOKENS.FILE_DIALOG, {
     useValue: new ElectronFileDialog(),
@@ -104,13 +147,34 @@ export function registerPlatformElectronServices(
     useValue: new ElectronStateStorage(
       options.userDataPath,
       'global-state.json',
+      undefined,
+      container.isRegistered(LOGGER_TOKEN)
+        ? container.resolve<Logger>(LOGGER_TOKEN)
+        : undefined,
     ),
   });
+  // LAZY, and memoized to keep the single-instance semantics the previous
+  // `useValue` had. A worker-backed store spawns a thread and takes ownership
+  // of a v2 commit root the moment it is CONSTRUCTED, so eager construction
+  // here started a worker on `<userData>/workspace-storage/default` that the
+  // Electron host then immediately orphaned: `phase-1-infra.ts` overrides this
+  // very token with its own `ElectronStateStorage` over the identical
+  // directory — the authoritative one, the only one carrying `migrations` and
+  // `cacheExcludeKeyPrefixes`. Two live workers then raced on one commit root
+  // and the boot's readiness gate hung behind the loser.
+  //
+  // A host that does NOT override the token still resolves a working store,
+  // built on first resolve; a host that does override pays for nothing.
+  let workspaceStateStorage: ElectronStateStorage | null = null;
   container.register(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {
-    useValue: new ElectronStateStorage(
-      workspaceStoragePath,
-      'workspace-state.json',
-    ),
+    useFactory: () =>
+      (workspaceStateStorage ??= new ElectronStateStorage(
+        workspaceStoragePath,
+        'workspace-state.json',
+        options.stateStorageWorkerPath
+          ? { workerPath: options.stateStorageWorkerPath }
+          : undefined,
+      )),
   });
   container.register(PLATFORM_TOKENS.SECRET_STORAGE, {
     useValue: new ElectronSecretStorage(
@@ -136,6 +200,9 @@ export function registerPlatformElectronServices(
       options.shell,
     ),
   });
+  container.register(PLATFORM_TOKENS.HOST_ATTENTION_NOTIFICATIONS, {
+    useValue: new ElectronHostAttentionNotifications(options.attention ?? {}),
+  });
   container.register(PLATFORM_TOKENS.OUTPUT_CHANNEL, {
     useValue: new ElectronOutputChannel('Ptah Electron', options.logsPath),
   });
@@ -157,6 +224,15 @@ export function registerPlatformElectronServices(
   container.register(PLATFORM_TOKENS.HTTP_SERVER_PROVIDER, {
     useValue: new ElectronHttpServerProvider(),
   });
+  container.register(PLATFORM_TOKENS.ARTIFACT_STORE, {
+    useValue: new ElectronArtifactStore(options.userDataPath),
+  });
+  if (options.workspaceWatchHost) {
+    // Construction forks nothing: the host starts on the first `watch`.
+    container.register(PLATFORM_TOKENS.WORKSPACE_WATCHER, {
+      useValue: new ElectronWorkspaceWatcher(options.workspaceWatchHost),
+    });
+  }
 }
 
 /**

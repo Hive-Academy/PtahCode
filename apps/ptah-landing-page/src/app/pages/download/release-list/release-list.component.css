@@ -1,0 +1,60 @@
+.dl-section {
+  scroll-margin-top: 4rem;
+}
+
+.dl-shell {
+  width: min(100%, 60rem);
+}
+
+.rl-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 4rem 0;
+  color: #a9adb5;
+  font-size: 0.875rem;
+}
+
+.rl-state p { margin: 0; }
+
+.rl-spinner {
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 2px solid rgb(245 165 36 / 25%);
+  border-top-color: #f5a524;
+  border-radius: 50%;
+  animation: rl-spin 0.9s linear infinite;
+}
+
+@keyframes rl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rl-error {
+  padding: 2rem;
+  text-align: center;
+}
+
+.rl-error p {
+  margin: 0 0 1.25rem;
+  color: #ff8a8a;
+}
+
+.rl-empty {
+  margin: 0;
+  padding: 3rem 0;
+  color: #a9adb5;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No spin; the ring and the "Loading releases..." status stay visible. */
+  .rl-spinner {
+    animation: none;
+    border-color: rgb(245 165 36 / 55%);
+    border-top-color: #f5a524;
+  }
+}

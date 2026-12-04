@@ -13,8 +13,9 @@
     "tsyringe": "*",
     "@ptah-extension/vscode-core": "*",
     "gray-matter": "*",
-    "web-tree-sitter": "^0.26.8",
+    "web-tree-sitter": "*",
     "@ptah-extension/memory-contracts": "*",
-    "typescript": "^5.9.0"
+    "typescript": "*",
+    "zod": "*"
   }
 }

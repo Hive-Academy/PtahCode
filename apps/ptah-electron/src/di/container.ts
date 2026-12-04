@@ -18,12 +18,15 @@ import { container, DependencyContainer } from 'tsyringe';
 
 import type { ElectronPlatformOptions } from '@ptah-extension/platform-electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { startAndRegisterLaneOutcomes } from '@ptah-extension/lane-outcomes';
+import { UsageReconciliationService, RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
 
 import { registerPhase0Platform } from './phase-0-platform';
 import { registerPhase1Infra } from './phase-1-infra';
 import { registerPhase2Libraries } from './phase-2-libraries';
 import { registerPhase3Storage } from './phase-3-storage';
 import { registerPhase4Handlers } from './phase-4-handlers';
+import { repositoryBackfillAvailable } from './repository-backfill-availability';
 
 export class ElectronDIContainer {
   private static _root: DependencyContainer | undefined;
@@ -43,12 +46,28 @@ export class ElectronDIContainer {
     registerPhase2Libraries(root, logger);
     registerPhase3Storage(root, logger);
     registerPhase4Handlers(root, logger);
+    // Start after every phase so eager recorder resolution sees the complete graph.
+    startAndRegisterLaneOutcomes(root, logger, { observeSubagentEnded: true });
+    // TASK_2026_2254_b94b: transcript scans caused a main-process hang.
+    // A later transcript import must run off the main thread.
+    if (repositoryBackfillAvailable(root)) {
+      root.resolve(RepositoryIdentityBackfillService).start();
+    }
     logger.info('[Electron DI] All services registered successfully');
     return root;
   }
 
   static getContainer(): DependencyContainer {
     return ElectronDIContainer.ensureRoot();
+  }
+
+  static stopUsageReconciliation(): void {
+    if (ElectronDIContainer._root?.isRegistered(RepositoryIdentityBackfillService)) {
+      ElectronDIContainer._root.resolve(RepositoryIdentityBackfillService).stop();
+    }
+    if (ElectronDIContainer._root?.isRegistered(UsageReconciliationService)) {
+      ElectronDIContainer._root.resolve(UsageReconciliationService).stop();
+    }
   }
 
   static resolve<T>(token: symbol): T {

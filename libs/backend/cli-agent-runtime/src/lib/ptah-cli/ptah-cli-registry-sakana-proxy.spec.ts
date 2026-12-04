@@ -79,17 +79,16 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'fugu', name: 'Fugu' }],
       defaultTiers: { sonnet: 'fugu', opus: 'fugu-ultra', haiku: 'fugu' },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
 
 // Imported AFTER the mocks so the registry binds to the mocked module.
 import { PtahCliRegistry } from './ptah-cli-registry';
+import { PtahCliStreamLoop } from './helpers/ptah-cli-stream-loop.service';
 import { createFakeSdkProcessSpawner } from './testing/fake-sdk-process-spawner';
 
 async function* emptyStream(): AsyncGenerator<never, void, unknown> {
@@ -98,6 +97,7 @@ async function* emptyStream(): AsyncGenerator<never, void, unknown> {
 
 interface SpawnHarness {
   registry: PtahCliRegistry;
+  logger: ReturnType<typeof createMockLogger>;
   getCapturedEnv: () => AuthEnv | undefined;
 }
 
@@ -131,6 +131,8 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
   } as unknown as IAuthSecretsService;
 
   const providerModels = {
+    resolveEffectiveTiers: jest.fn(specTierPreferences),
+    getCachedModelIds: jest.fn(() => null),
     getModelTiers: jest.fn().mockReturnValue({
       sonnet: null,
       opus: null,
@@ -144,9 +146,10 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
 
   const spawnOptionsService = {
     assembleSpawnOptions: jest.fn().mockResolvedValue({
+      builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
       mcpServers: {},
       hooks: undefined,
-      compactionControl: undefined,
+      autoCompact: {},
       systemPromptMode: 'append',
       systemPromptContent: undefined,
     }),
@@ -173,7 +176,7 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
     createFakeSdkProcessSpawner(),
   );
 
-  return { registry, getCapturedEnv: () => capturedEnv };
+  return { registry, logger, getCapturedEnv: () => capturedEnv };
 }
 
 const SAKANA_CONFIG: PtahCliConfig = {
@@ -185,7 +188,29 @@ const SAKANA_CONFIG: PtahCliConfig = {
   updatedAt: 0,
 };
 
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
+}
+
 describe('PtahCliRegistry.spawnAgent — Sakana proxy lifecycle', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   beforeEach(() => {
     proxyStart.mockClear();
     proxyStop.mockClear();
@@ -218,6 +243,19 @@ describe('PtahCliRegistry.spawnAgent — Sakana proxy lifecycle', () => {
     expect(env?.ANTHROPIC_AUTH_TOKEN).toBe('sakana-proxy-token');
   });
 
+  it('checks the original resume owner before the SDK query and cleans up on refusal', async () => {
+    const harness = buildHarness(SAKANA_CONFIG);
+    const checkResumeOwner = jest.fn(() => { throw new Error('Ptah watchdog paused new work.'); });
+
+    await expect(harness.registry.spawnAgent(SAKANA_CONFIG.id, 'fresh handoff', {
+      checkResumeOwner,
+    })).rejects.toThrow('Ptah watchdog paused new work.');
+
+    expect(checkResumeOwner).toHaveBeenCalledTimes(1);
+    expect(harness.getCapturedEnv()).toBeUndefined();
+    expect(proxyStop).toHaveBeenCalledTimes(1);
+  });
+
   it('stops the proxy when the spawn stream loop resolves', async () => {
     const harness = buildHarness(SAKANA_CONFIG);
 
@@ -232,4 +270,30 @@ describe('PtahCliRegistry.spawnAgent — Sakana proxy lifecycle', () => {
 
     expect(proxyStop).toHaveBeenCalledTimes(1);
   });
+
+  it.each([new Error('stream failed'), 'stream failed'])(
+    'logs a rejected stream loop, fails pending turns and stops the proxy (%p)',
+    async (error: unknown) => {
+      let rejectStream!: (reason: unknown) => void;
+      jest.spyOn(PtahCliStreamLoop.prototype, 'run').mockReturnValueOnce(
+        new Promise<number>((_resolve, reject) => {
+          rejectStream = reject;
+        }),
+      );
+      const harness = buildHarness(SAKANA_CONFIG);
+      const result = await harness.registry.spawnAgent(SAKANA_CONFIG.id, 'do work');
+      if ('status' in result) throw new Error(result.message);
+      const continuation = await result.handle.continue?.('follow-up');
+      if (!continuation) throw new Error('Expected a continuation handle');
+
+      rejectStream(error);
+
+      await expect(result.handle.done).resolves.toBe(1);
+      await expect(continuation.done).resolves.toBe(1);
+      expect(harness.logger.error).toHaveBeenCalledWith(
+        '[PtahCliRegistry] spawnAgent stream loop error: stream failed',
+      );
+      expect(proxyStop).toHaveBeenCalledTimes(1);
+    },
+  );
 });

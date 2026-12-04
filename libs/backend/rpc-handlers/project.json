@@ -29,16 +29,14 @@
           "discord.js",
           "@slack/bolt",
           "ffmpeg-static",
-          "nodejs-whisper",
           "node:worker_threads"
         ]
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": ["default", "^production", "jestRuntime"],
       "options": {
-        "jestConfig": "libs/backend/rpc-handlers/jest.config.ts"
+        "passWithNoTests": true
       }
     },
     "typecheck": {
@@ -46,9 +44,6 @@
       "options": {
         "command": "tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json"
       }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
     }
   }
 }

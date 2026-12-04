@@ -2,9 +2,26 @@ import type {
   SessionId,
   HarnessStreamId,
   WizardPhaseId,
+  BackgroundTasksSnapshotEvent,
 } from '@ptah-extension/shared';
 
 export type TransformerSessionId = SessionId | HarnessStreamId | WizardPhaseId;
+
+/**
+ * Which message announced a task as background. Only `task_started`
+ * announcements of a task with no Task tool_use (the SendMessage-resume
+ * path) earn a transformer-produced terminal event. Every other origin has a
+ * registry record under the same tool_use id, so the `SubagentStop` hook
+ * path already ends its tray entry — a second terminal event would insert
+ * a duplicate entry:
+ *  - `task_updated`: backgrounded mid-run (Ctrl+B / subagent:background).
+ *  - `task_tool`: a Task tool spawn that starts in the background — either
+ *    `run_in_background: true` (announced from the placeholder tool_result)
+ *    or the SDK's default backgrounding, which omits that input (announced
+ *    from `task_started.is_backgrounded`).
+ */
+export type BackgroundAnnounceOrigin =
+  'task_started' | 'task_updated' | 'task_tool';
 
 /**
  * Correlation record for a single `Workflow` tool run.
@@ -51,15 +68,75 @@ export interface TransformerState {
   hasBackgroundTaskToolUseId(toolUseId: string): boolean;
   /** What the spawning tool_use block knew; undefined when not a tracked spawn. */
   getBackgroundTaskInfo(toolUseId: string): BackgroundTaskInfo | undefined;
-  getTaskParentToolUseId(taskId: string): string | undefined;
+  getTaskParentToolUseId(
+    taskId: string,
+    sessionId?: string,
+  ): string | undefined;
+  /**
+   * True when a terminal was emitted for this task and, when supplied, the
+   * notification parent matches the parent recorded at that terminal.
+   */
+  isTaskTerminalEmitted(
+    taskId: string,
+    sessionId?: string,
+    parentToolUseId?: string,
+  ): boolean;
   isTaskStartedEmitted(toolUseId: string): boolean;
+  /**
+   * True when this transformer already emitted `background_agent_started`
+   * for `toolUseId`. The transformer-level dedup for a task the SDK reports
+   * as backgrounded whose subagent registry record does not exist — a
+   * subagent resumed via SendMessage: the registry record is keyed by the
+   * `SubagentStart` hook's tool_use id, not the SendMessage tool_use id the
+   * task lifecycle carries, so the registry cannot dedup and its `update()`
+   * is a no-op. NOT cleared by `clearStreamingState` — a compact boundary
+   * can land mid-run, and clearing the mark there would lose the terminal
+   * event and leave the tray entry `running` forever. Cleared per id, when
+   * the terminal event is emitted.
+   */
+  isBackgroundAnnounced(toolUseId: string): boolean;
+  /**
+   * The system message that announced `toolUseId` as background; undefined
+   * when it was never announced. Only `task_started` announcements get a
+   * transformer-produced terminal event (see {@link BackgroundAnnounceOrigin}).
+   */
+  getBackgroundAnnounceOrigin(
+    toolUseId: string,
+  ): BackgroundAnnounceOrigin | undefined;
   /**
    * True for a task whose `task_started` was rejected as non-agent (see
    * `isAgentTaskType`). Keyed by task id because the later lifecycle messages
    * (`task_progress` / `task_updated` / `task_notification`) carry the task id
-   * and would otherwise upsert a phantom agent into the monitor store.
+   * and would otherwise upsert a phantom agent into the monitor store. The
+   * mark is scoped to `sessionId`, like the task-parent and terminal keys, so
+   * a shell and an agent that share a task id in different sessions never
+   * resolve each other.
    */
-  isNonAgentTask(taskId: string): boolean;
+  isNonAgentTask(taskId: string, sessionId?: string): boolean;
+  /**
+   * The tool_use id that launched the background shell task `taskId` in
+   * `sessionId`, recorded at `task_started`. Survives a compact boundary until
+   * the task completes, so a `task_notification` without `tool_use_id` can
+   * still settle the Bash or PowerShell node.
+   */
+  getShellTaskToolUseId(
+    taskId: string,
+    sessionId?: string,
+  ): string | undefined;
+  /**
+   * True when `toolUseId` launched a background shell command (Bash or
+   * PowerShell with `run_in_background`) in `sessionId`. Survives a compact
+   * boundary and is shared with isolated streams, so a shell's late
+   * `task_notification` (which has no `task_type`) is still recognised.
+   */
+  isBackgroundShellToolUse(
+    toolUseId: string | undefined,
+    sessionId: string | undefined,
+  ): boolean;
+  getBackgroundTaskCommand(
+    sessionId: string,
+    taskId: string,
+  ): string | undefined;
   hasActiveSkillToolUseId(toolUseId: string): boolean;
   activeSkillToolUseIdsCount(): number;
   snapshotActiveSkillToolUseIds(): string[];
@@ -83,11 +160,52 @@ export interface TransformerState {
     info?: BackgroundTaskInfo,
   ): void;
   removeBackgroundTaskToolUseId(toolUseId: string): void;
-  setTaskParent(taskId: string, parentToolUseId: string): void;
-  /** Clears the task→tool_use link AND any non-agent mark for `taskId`. */
-  clearTaskParent(taskId: string): void;
-  markNonAgentTask(taskId: string): void;
+  /**
+   * Records a task parent and opens a new lifecycle by clearing any terminal
+   * dedup mark left by an earlier use of the same task id.
+   */
+  setTaskParent(
+    taskId: string,
+    parentToolUseId: string,
+    sessionId?: string,
+  ): void;
+  /**
+   * Clears the session-scoped task→tool_use link, any non-agent mark and the
+   * background shell launch link of the task.
+   */
+  clearTaskParent(taskId: string, sessionId?: string): void;
+  markTaskTerminalEmitted(
+    taskId: string,
+    sessionId?: string,
+    parentToolUseId?: string,
+  ): void;
+  markNonAgentTask(
+    taskId: string,
+    toolUseId?: string,
+    sessionId?: string,
+  ): void;
+  recordBackgroundBashCommand(
+    sessionId: string,
+    toolUseId: string,
+    command: string,
+  ): void;
+  retainBackgroundTaskCommands(
+    sessionId: string,
+    taskIds: readonly string[],
+  ): void;
+  cacheBackgroundTasksSnapshot(event: BackgroundTasksSnapshotEvent): void;
   markTaskStartedEmitted(toolUseId: string): void;
+  /**
+   * Records that `background_agent_started` was emitted for `toolUseId`,
+   * and from which system message, so `getBackgroundAnnounceOrigin` can
+   * later decide whether the transformer owns the terminal event.
+   */
+  markBackgroundAnnounced(
+    toolUseId: string,
+    origin: BackgroundAnnounceOrigin,
+  ): void;
+  /** Removes the announcement mark for `toolUseId` (task settled). */
+  clearBackgroundAnnounced(toolUseId: string): void;
   addActiveSkillToolUseId(toolUseId: string): void;
   clearActiveSkillToolUseIds(): void;
   /**

@@ -24,8 +24,9 @@
  * across the streaming layer.
  */
 
-import { Injectable, signal, computed, OnDestroy } from '@angular/core';
+import { Injectable, signal, computed } from '@angular/core';
 import type {
+  AgentCompletedEvent,
   BackgroundAgentStartedEvent,
   BackgroundAgentCompletedEvent,
   BackgroundAgentStoppedEvent,
@@ -64,21 +65,22 @@ export interface BackgroundAgentEntry {
   result?: string;
   cost?: number;
   duration?: number;
+  /**
+   * Set when Ptah's subagent budget monitor, not the user, stopped the agent.
+   * Only a `stopped` entry carries it.
+   */
+  stoppedBy?: 'budget-monitor';
+  /** Ptah's notice explaining a budget-monitor stop. */
+  stopReason?: string;
 }
 
 const MAX_COMPLETED_AGENTS = 50;
 
 @Injectable({ providedIn: 'root' })
-export class BackgroundAgentStore implements OnDestroy {
+export class BackgroundAgentStore {
   private readonly _agents = signal<
     Map<BackgroundAgentId, BackgroundAgentEntry>
   >(new Map());
-
-  /**
-   * One-time-per-id warn dedup for the SDK-omits-agentId fallback path.
-   * Bounded by MAX_COMPLETED_AGENTS + running set, so no leak risk.
-   */
-  private readonly warnedFallbackIds = new Set<string>();
 
   private readonly _revision = signal(0);
 
@@ -103,9 +105,6 @@ export class BackgroundAgentStore implements OnDestroy {
    */
   readonly revision = this._revision.asReadonly();
 
-  /** Shared tick signal incremented every 1s while agents are running. */
-  readonly tick = signal(0);
-  private _tickInterval: ReturnType<typeof setInterval> | null = null;
   readonly agents = computed(() => {
     const map = this._agents();
     return Array.from(map.values()).sort((a, b) => b.startedAt - a.startedAt);
@@ -156,35 +155,9 @@ export class BackgroundAgentStore implements OnDestroy {
     },
   );
 
-  ngOnDestroy(): void {
-    this.stopTick();
-  }
-
-  private startTick(): void {
-    if (this._tickInterval) return;
-    this._tickInterval = setInterval(() => {
-      this.tick.update((t) => t + 1);
-    }, 1000);
-  }
-
-  private stopTick(): void {
-    if (this._tickInterval) {
-      clearInterval(this._tickInterval);
-      this._tickInterval = null;
-    }
-  }
-
-  private syncTick(): void {
-    if (this.hasRunningAgents()) {
-      this.startTick();
-    } else {
-      this.stopTick();
-    }
-  }
-
   /**
    * Single write path: apply `reducer`, bump {@link revision} when it produced
-   * a genuinely new map, then resync the tick.
+   * a genuinely new map.
    *
    * The identity check is what keeps the counter honest — a reducer that
    * declines the write (a duplicate `background_agent_started` for an agent
@@ -202,12 +175,13 @@ export class BackgroundAgentStore implements OnDestroy {
     if (this._agents() !== before) {
       this._revision.update((r) => r + 1);
     }
-    this.syncTick();
   }
 
   /**
    * Resolve the storage key for an event. Prefers the SDK-issued `agentId`;
-   * falls back to `toolCallId` if absent (and warns once per offending id).
+   * falls back to `toolCallId` if absent. The fallback is an expected path,
+   * not an error: a SendMessage-resumed subagent is announced before any
+   * agentId is known, and the backend encodes that as an empty string.
    *
    * The cast bypasses `BackgroundAgentId.from()` validation: the brand is a
    * UUID-v4 smart constructor, but actual SDK agent ids are short hex strings
@@ -218,18 +192,9 @@ export class BackgroundAgentStore implements OnDestroy {
     agentId: string | undefined,
     toolCallId: string,
   ): BackgroundAgentId {
-    if (agentId && agentId.length > 0) {
-      return agentId as BackgroundAgentId;
-    }
-    if (!this.warnedFallbackIds.has(toolCallId)) {
-      this.warnedFallbackIds.add(toolCallId);
-      console.warn(
-        '[BackgroundAgentStore] background_agent event missing agentId; ' +
-          'falling back to toolCallId as storage key:',
-        toolCallId,
-      );
-    }
-    return toolCallId as BackgroundAgentId;
+    return (
+      agentId && agentId.length > 0 ? agentId : toolCallId
+    ) as BackgroundAgentId;
   }
 
   /**
@@ -370,8 +335,7 @@ export class BackgroundAgentStore implements OnDestroy {
         teammateName: event.teammateName,
         agentDescription: event.agentDescription,
         sessionId: knownSessionId(event.sessionId) as
-          | ClaudeSessionId
-          | undefined,
+          ClaudeSessionId | undefined,
         status: 'running',
         startedAt: event.timestamp,
       });
@@ -379,16 +343,44 @@ export class BackgroundAgentStore implements OnDestroy {
     });
   }
 
+  /**
+   * Resolve the entry a terminal event addresses. A terminal event with no
+   * Resolve by the exact Task tool id first. An agent id can be reused after
+   * a prior execution has ended, while that earlier entry remains in the tray.
+   */
+  private locateEntry(
+    map: ReadonlyMap<BackgroundAgentId, BackgroundAgentEntry>,
+    key: BackgroundAgentId,
+    toolCallId: string,
+  ): [BackgroundAgentId, BackgroundAgentEntry | undefined] {
+    for (const [k, a] of map) {
+      if (a.toolCallId === toolCallId) return [k, a];
+    }
+    return [key, map.get(key)];
+  }
+
   onCompleted(event: BackgroundAgentCompletedEvent): void {
-    const key = this.resolveKey(event.agentId, event.toolCallId);
+    const resolved = this.resolveKey(event.agentId, event.toolCallId);
     this.applyMutation((map) => {
-      const agent = map.get(key);
+      const [key, agent] = this.locateEntry(map, resolved, event.toolCallId);
+
+      // A terminal entry is never reopened: the SubagentStop `stopped` can
+      // land before this notification, and a late completion must not
+      // overwrite it. Decline the write — same map, no revision bump.
+      if (agent && agent.status !== 'running') {
+        return map;
+      }
+
+      // 'failed' is the entry's `error` status; absent or 'completed' both
+      // mean an ordinary completion.
+      const status: BackgroundAgentEntry['status'] =
+        event.status === 'failed' ? 'error' : 'completed';
 
       const next = new Map(map);
       if (agent) {
         next.set(key, {
           ...agent,
-          status: 'completed',
+          status,
           completedAt: event.timestamp,
           result: event.result,
           cost: event.cost,
@@ -401,9 +393,8 @@ export class BackgroundAgentStore implements OnDestroy {
           hasRealAgentId: !!(event.agentId && event.agentId.length > 0),
           agentType: event.agentType || 'unknown',
           sessionId: knownSessionId(event.sessionId) as
-            | ClaudeSessionId
-            | undefined,
-          status: 'completed',
+            ClaudeSessionId | undefined,
+          status,
           startedAt: event.timestamp,
           completedAt: event.timestamp,
           result: event.result,
@@ -416,17 +407,102 @@ export class BackgroundAgentStore implements OnDestroy {
     });
   }
 
-  onStopped(event: BackgroundAgentStoppedEvent): void {
-    const key = this.resolveKey(event.agentId, event.toolCallId);
-    this.applyMutation((map) => {
-      const agent = map.get(key);
+  /**
+   * Settle a known entry from the stream's `agent_completed`
+   * (`task_notification`). For most background spawns the transformer emits
+   * no `background_agent_completed`, so without this the tray entry stayed
+   * `running` while the monitor record had finished. Only an existing entry
+   * is touched: a foreground agent's completion never creates one.
+   */
+  onAgentCompleted(event: AgentCompletedEvent): void {
+    const exact = this.findByToolCallId(event.parentToolUseId);
+    const candidates =
+      exact || !event.agentId
+        ? []
+        : this.agents().filter(
+            (agent) =>
+              agent.hasRealAgentId &&
+              agent.agentId === event.agentId &&
+              agentVisibleInSession(agent.sessionId, event.sessionId),
+          );
+    const running = candidates.filter((agent) => agent.status === 'running');
+    const entry =
+      exact ??
+      (running.length === 1
+        ? running[0]
+        : candidates.length === 1
+          ? candidates[0]
+          : null);
+    if (!entry) return;
+    // The entry's own key and toolCallId, so both handlers land on it even
+    // when it is still filed under its toolCallId.
+    const target = {
+      id: event.id,
+      timestamp: event.timestamp,
+      sessionId: event.sessionId,
+      messageId: event.messageId,
+      toolCallId: entry.toolCallId,
+      agentId: entry.agentId,
+      agentType: entry.agentType,
+    };
+    if (event.status === 'stopped') {
+      this.onStopped({
+        ...target,
+        eventType: 'background_agent_stopped',
+        ...(event.stoppedBy !== undefined && {
+          stoppedBy: event.stoppedBy,
+          reason: event.summary || undefined,
+        }),
+      });
+      return;
+    }
+    this.onCompleted({
+      ...target,
+      eventType: 'background_agent_completed',
+      status: event.status,
+      result: event.summary || undefined,
+      duration: event.durationMs,
+    });
+  }
 
+  onStopped(event: BackgroundAgentStoppedEvent): void {
+    const resolved = this.resolveKey(event.agentId, event.toolCallId);
+    this.applyMutation((map) => {
+      const [key, agent] = this.locateEntry(map, resolved, event.toolCallId);
+
+      // A `stopped` comes from a user stop or from Ptah's budget monitor, and
+      // the SubagentStop hook can complete the entry first, so `completed` may
+      // still become `stopped`. A `stopped` entry with no author learns it
+      // from a later event that names the budget monitor. A budget entry with
+      // no reason (`skip_transcript` empties the first summary) learns it
+      // from the later stop event. Every other terminal status is kept.
+      const enrichesStop =
+        agent?.status === 'stopped' &&
+        event.stoppedBy !== undefined &&
+        (agent.stoppedBy === undefined ||
+          (agent.stoppedBy === event.stoppedBy &&
+            !agent.stopReason &&
+            !!event.reason));
+      if (
+        agent &&
+        agent.status !== 'running' &&
+        agent.status !== 'completed' &&
+        !enrichesStop
+      ) {
+        return map;
+      }
+
+      const stopAuthor =
+        event.stoppedBy !== undefined
+          ? { stoppedBy: event.stoppedBy, stopReason: event.reason }
+          : {};
       const next = new Map(map);
       if (agent) {
         next.set(key, {
           ...agent,
           status: 'stopped',
-          completedAt: event.timestamp,
+          completedAt: enrichesStop ? agent.completedAt : event.timestamp,
+          ...stopAuthor,
         });
       } else {
         next.set(key, {
@@ -435,11 +511,11 @@ export class BackgroundAgentStore implements OnDestroy {
           hasRealAgentId: !!(event.agentId && event.agentId.length > 0),
           agentType: event.agentType || 'unknown',
           sessionId: knownSessionId(event.sessionId) as
-            | ClaudeSessionId
-            | undefined,
+            ClaudeSessionId | undefined,
           status: 'stopped',
           startedAt: event.timestamp,
           completedAt: event.timestamp,
+          ...stopAuthor,
         });
       }
 

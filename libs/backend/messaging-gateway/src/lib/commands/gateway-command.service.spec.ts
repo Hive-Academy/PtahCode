@@ -222,9 +222,7 @@ function expectNoMutations(f: Fixture): void {
   expect(f.conversations.setPtahSessionId).not.toHaveBeenCalled();
   expect(f.conversations.clearPtahSessionId).not.toHaveBeenCalled();
   expect(f.conversations.setWorkspaceRoot).not.toHaveBeenCalled();
-  expect(
-    f.conversations.setWorkspaceRootAndClearSession,
-  ).not.toHaveBeenCalled();
+  expect(f.conversations.setWorkspaceRootAndClearSession).not.toHaveBeenCalled();
   expect(f.bindings.setWorkspaceRoot).not.toHaveBeenCalled();
   expect(f.bindings.upsertPending).not.toHaveBeenCalled();
 }
@@ -403,7 +401,10 @@ describe('GatewayCommandService', () => {
   });
 
   describe('/session use (US-3)', () => {
-    const listed = [session(UUID_1, 'fix build'), session(UUID_2, 'add tests')];
+    const listed = [
+      session(UUID_1, 'fix build'),
+      session(UUID_2, 'add tests'),
+    ];
 
     it('refuses in a parent channel (AC-3.8)', async () => {
       const f = createFixture({ sessions: listed });
@@ -691,10 +692,7 @@ describe('GatewayCommandService', () => {
     it('refuses in a parent channel — no binding-default mutation from chat (AC-6.8)', async () => {
       const f = switchFixture();
       const outcome = await f.service.handleCommand(
-        inv(
-          { kind: 'workspace-use', pick: existingB },
-          { threadId: undefined },
-        ),
+        inv({ kind: 'workspace-use', pick: existingB }, { threadId: undefined }),
       );
       expect(outcome).toEqual({ ephemeralText: COMMAND_REPLIES.threadOnly });
       expectNoMutations(f);

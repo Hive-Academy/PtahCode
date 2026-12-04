@@ -15,9 +15,160 @@
  */
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import type { MemoryWire } from '@ptah-extension/shared';
 import { AppStateManager } from '@ptah-extension/core';
 import { MemoryRpcService } from './memory-rpc.service';
-import { MemoryStateService } from './memory-state.service';
+import {
+  MEMORY_REBUILD_FAILED_MESSAGE,
+  MemoryStateService,
+  memoryFailureMessage,
+} from './memory-state.service';
+
+describe('MemoryStateService pagination', () => {
+  const memory = (id: string): MemoryWire => ({
+    id,
+    sessionId: null,
+    workspaceRoot: null,
+    tier: 'core',
+    kind: 'fact',
+    subject: id,
+    content: id,
+    sourceMessageIds: [],
+    salience: 0.5,
+    decayRate: 0,
+    hits: 0,
+    pinned: false,
+    createdAt: 0,
+    updatedAt: 0,
+    lastUsedAt: 0,
+    expiresAt: null,
+  });
+  let service: MemoryStateService;
+  let list: jest.Mock;
+  let pin: jest.Mock;
+  let unpin: jest.Mock;
+  let forget: jest.Mock;
+
+  beforeEach(() => {
+    list = jest.fn();
+    pin = jest.fn();
+    unpin = jest.fn();
+    forget = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        MemoryStateService,
+        { provide: MemoryRpcService, useValue: { list, pin, unpin, forget } },
+        {
+          provide: AppStateManager,
+          useValue: { workspaceInfo: signal({ path: '/ws' }) },
+        },
+      ],
+    });
+    service = TestBed.inject(MemoryStateService);
+  });
+
+  it('loads beyond row 200, deduplicates ids, and clears hasMore at the total', async () => {
+    list.mockResolvedValueOnce({
+      memories: Array.from({ length: 200 }, (_, i) => memory(String(i))),
+      total: 201,
+    });
+    list.mockResolvedValueOnce({
+      memories: [memory('199'), memory('200')],
+      total: 201,
+    });
+    await service.refresh();
+    expect(service.hasMore()).toBe(true);
+    await service.loadMore();
+    expect(list.mock.calls[1][0]).toMatchObject({
+      workspaceRoot: '/ws',
+      offset: 200,
+      limit: 200,
+    });
+    expect(service.entries()).toHaveLength(201);
+    expect(service.hasMore()).toBe(false);
+    expect(service.loadingMore()).toBe(false);
+  });
+
+  it('drops a stale page when refresh completes first', async () => {
+    let resolvePage: (value: {
+      memories: MemoryWire[];
+      total: number;
+    }) => void = () => undefined;
+    list.mockResolvedValueOnce({ memories: [memory('old')], total: 2 });
+    list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    list.mockResolvedValueOnce({ memories: [memory('new')], total: 1 });
+    await service.refresh();
+    const page = service.loadMore();
+    expect(service.loadingMore()).toBe(true);
+    await service.refresh();
+    resolvePage({ memories: [memory('stale')], total: 2 });
+    await page;
+    expect(service.entries().map((entry) => entry.id)).toEqual(['new']);
+    expect(service.loadingMore()).toBe(false);
+    expect(service.hasMore()).toBe(false);
+  });
+  it('returns action failures and decrements total only after a successful forget', async () => {
+    pin.mockResolvedValue({ success: false });
+    unpin.mockResolvedValue({ success: false });
+    forget
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
+    list.mockResolvedValue({ memories: [memory('a')], total: 1 });
+    await service.refresh();
+    expect(await service.pin('a')).toBe(false);
+    expect(service.error()).toBeTruthy();
+    expect(await service.unpin('a')).toBe(false);
+    expect(service.error()).toBeTruthy();
+    expect(await service.forget('a')).toBe(false);
+    expect(service.total()).toBe(1);
+    expect(await service.forget('a')).toBe(true);
+    expect(service.total()).toBe(0);
+    expect(service.entries()).toEqual([]);
+  });
+
+  it('keeps the total when the forgotten memory is not in the rows', async () => {
+    forget.mockResolvedValue({ success: true });
+    list.mockResolvedValue({ memories: [memory('a')], total: 2 });
+    await service.refresh();
+    expect(await service.forget('other')).toBe(true);
+    expect(service.total()).toBe(2);
+    expect(service.hasMore()).toBe(true);
+  });
+
+  it('does not page the list after a failed search', async () => {
+    const search = jest.fn().mockRejectedValue(new Error('secret'));
+    (
+      TestBed.inject(MemoryRpcService) as unknown as { search: jest.Mock }
+    ).search = search;
+    list.mockResolvedValue({ memories: [memory('a')], total: 5 });
+    await service.refresh();
+    expect(service.hasMore()).toBe(true);
+    await service.search('query');
+    expect(service.hasMore()).toBe(false);
+    await service.loadMore();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the rows when a refresh for another tier fails', async () => {
+    list
+      .mockResolvedValueOnce({ memories: [memory('a')], total: 5 })
+      .mockRejectedValueOnce(new Error('secret'))
+      .mockRejectedValueOnce(new Error('secret'));
+    await service.refresh();
+    await service.refresh();
+    expect(service.entries()).toHaveLength(1);
+    service.setTierFilter('recall');
+    await service.refresh();
+    expect(service.entries()).toEqual([]);
+    expect(service.hasMore()).toBe(false);
+    expect(service.error()).toBeTruthy();
+  });
+});
 
 describe('MemoryStateService — scopeFilter', () => {
   let service: MemoryStateService;
@@ -476,5 +627,124 @@ describe('MemoryStateService — loadSymbols', () => {
     expect(searchSymbolsMock).toHaveBeenCalledTimes(1);
     expect(searchSymbolsMock.mock.calls[0][0].scope).toBe('all');
     expect(service.symbolError()).toBeNull();
+  });
+});
+
+describe('MemoryStateService — rebuildIndex', () => {
+  let service: MemoryStateService;
+  let rebuildMock: jest.Mock;
+  let listMock: jest.Mock;
+  let statsMock: jest.Mock;
+
+  beforeEach(() => {
+    rebuildMock = jest.fn();
+    listMock = jest.fn().mockResolvedValue({ memories: [] });
+    statsMock = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        MemoryStateService,
+        {
+          provide: MemoryRpcService,
+          useValue: {
+            rebuildIndex: rebuildMock,
+            list: listMock,
+            stats: statsMock,
+          },
+        },
+        {
+          provide: AppStateManager,
+          useValue: {
+            workspaceInfo: signal({
+              path: 'D:/ws',
+              name: 'ws',
+              type: 'workspace',
+            }),
+          },
+        },
+      ],
+    });
+    service = TestBed.inject(MemoryStateService);
+  });
+
+  it('tracks rebuilding separately from loading and stores the result', async () => {
+    let release: (value: unknown) => void = () => undefined;
+    rebuildMock.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const pending = service.rebuildIndex();
+    expect(service.rebuilding()).toBe(true);
+    expect(service.loading()).toBe(false);
+    release({ rebuiltFts: true, rebuiltVec: false });
+    await pending;
+    expect(rebuildMock).toHaveBeenCalledWith('both');
+    expect(service.rebuilding()).toBe(false);
+    expect(service.rebuildResult()).toEqual({
+      at: expect.any(Number),
+      rebuiltFts: true,
+      rebuiltVec: false,
+    });
+    expect(service.rebuildError()).toBeNull();
+  });
+
+  it('ignores a second rebuild while one is in flight', async () => {
+    let release: (value: unknown) => void = () => undefined;
+    rebuildMock.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const first = service.rebuildIndex();
+    await service.rebuildIndex();
+    expect(rebuildMock).toHaveBeenCalledTimes(1);
+    release({ rebuiltFts: true, rebuiltVec: true });
+    await first;
+  });
+
+  it('surfaces a failure through error() with the fixed sentence only', async () => {
+    rebuildMock.mockRejectedValue(
+      new Error('SQLITE_CORRUPT: /home/secret/ptah.sqlite'),
+    );
+    await service.rebuildIndex();
+    expect(service.rebuildError()).toBe(MEMORY_REBUILD_FAILED_MESSAGE);
+    expect(service.error()).toBeNull();
+    expect(service.rebuildError()).toBe(
+      'Could not rebuild the memory search index. See the logs for details.',
+    );
+    expect(service.rebuildResult()).toBeNull();
+    expect(service.rebuilding()).toBe(false);
+    expect(service.loading()).toBe(false);
+  });
+
+  it('keeps the rebuild error when a stats load starts or fails meanwhile', async () => {
+    rebuildMock.mockRejectedValue(new Error('x'));
+    statsMock.mockRejectedValue(new Error('SQLITE_IOERR /home/secret'));
+    await service.rebuildIndex();
+    await service.loadStats();
+    expect(service.rebuildError()).toBe(MEMORY_REBUILD_FAILED_MESSAGE);
+    expect(service.error()).toBe(memoryFailureMessage('stats'));
+    expect(service.error()).not.toContain('SQLITE');
+  });
+
+  it('shows a fixed sentence for a list failure and logs the detail', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      listMock.mockRejectedValue(new Error('ECONNRESET raw'));
+      await service.refresh();
+      expect(service.error()).toBe('Could not load memories. Try again.');
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps the rebuild result across a refresh', async () => {
+    rebuildMock.mockResolvedValue({ rebuiltFts: true, rebuiltVec: true });
+    await service.rebuildIndex();
+    await service.refresh();
+    expect(service.rebuildResult()?.rebuiltVec).toBe(true);
   });
 });

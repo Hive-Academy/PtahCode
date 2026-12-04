@@ -9,7 +9,7 @@
  * - Resolve plugin IDs to absolute directory paths for SDK consumption
  *
  * Two activation models live side by side (see `PluginSource` in shared):
- * - Bundled plugins are OPT-IN: active only while listed in `enabledPluginIds`.
+ * - Bundled plugins are opt-in, except ptah-core in an unsaved workspace.
  * - Harness plugins are OPT-OUT: the user authored them by clicking Apply, so
  *   they are active the moment they appear on disk and stay active until their
  *   id lands in `disabledPluginIds`.
@@ -20,7 +20,10 @@
  *   committed with the project.
  * Only the user-global root feeds each host's `buildMirrorSources`; see
  * {@link PluginLoaderService.discoverWorkspaceHarnessPluginPaths} for why that
- * asymmetry is what makes the scope real.
+ * asymmetry is what makes the scope real. skills.sh roots (`ptah-skillssh-*`)
+ * follow the same two-root split, and a user-global one whose id is in the
+ * retired registry (`~/.ptah/plugins/.ptah-skillssh-retired.json`) is not
+ * discovered at all (TASK_2026_853 D-2/D-3).
  *
  * Design:
  * - Initialized from main.ts with pluginsBasePath and workspaceState (late initialization)
@@ -37,15 +40,28 @@ import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   buildSkillDescriptorId,
+  CAPABILITY_POLICY_UNKNOWN_ERROR_NAME,
   HARNESS_PLUGIN_ID_PREFIX,
+  harnessPolicyFingerprint,
+  isRetiredSkillsShRoot,
+  parseSkillsShRetiredRegistry,
+  pluginConfigLayer,
   SKILLS_SH_PLUGIN_ID_PREFIX,
+  SKILLS_SH_RETIRED_FILE,
   workspacePluginsDir,
+  type CapabilityExplicitItem,
+  type CapabilityPolicyReason,
+  type ICapabilityGlobalLayer,
   type PluginInfo,
   type PluginConfigState,
+  type PluginConfigHomeStatus,
+  type PluginSessionNotice,
+  type PluginSessionOverride,
   type PluginHealthIssue,
   type PluginHealthStatus,
   type PluginSkillEntry,
   type PluginSource,
+  type SkillsShRetiredRegistry,
 } from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
@@ -63,9 +79,93 @@ import {
   parseExternalPluginId,
 } from '@ptah-extension/plugin-marketplace';
 import { SdkError } from '../errors';
+import { SDK_TOKENS } from '../di/tokens';
+import {
+  PLUGIN_CONFIG_KEY,
+  PluginConfigHome,
+  canonicalRootKey,
+  emptyPluginConfig,
+  normalizePluginConfig,
+  parsePluginConfig,
+} from './plugin-config-home';
 
-/** VS Code workspaceState key for plugin configuration */
-const PLUGIN_CONFIG_KEY = 'ptah.plugins.config';
+/**
+ * The harness-root configuration home a multi-root host gives the loader, so
+ * it keeps one plugin configuration per harness root (D14). Both halves are
+ * required: the options are passed whole or not at all, and a host that
+ * passes none keeps the per-folder configuration. The home is active only over
+ * workspace-scoped state storage.
+ */
+export interface PluginLoaderInitOptions {
+  /** The harness root a folder belongs to; injected so agent-sdk has no harness-sync edge. */
+  harnessRootOf: (folder: string) => string;
+  /** Global state storage that holds one home record per harness root. */
+  homeStorage: IStateStorage;
+}
+
+/** Identity and display label of one plugin source directory. */
+export interface PluginSourceDescriptor {
+  /** `ptah:<id>`, `harness:<dir>`, `skills-sh:<dir>` or `external:<owner>/<repo>/<plugin>`. */
+  sourceRef: string;
+  label: string;
+}
+
+/**
+ * The capability policy for skills and plugins could not be read, so no one
+ * can say which of them are off (TASK_2026_560, fail-closed policy).
+ *
+ * Thrown by {@link PluginLoaderService.getEffectivePluginConfig}. harness-sync
+ * may not import agent-sdk, so it recognises this error by its `name`
+ * (`isCapabilityPolicyUnknownError` in `@ptah-extension/shared`), never by
+ * `instanceof`.
+ */
+export class CapabilityPolicyUnknownError extends SdkError {
+  /** Each unreadable input, named for the user. */
+  readonly reasons: readonly CapabilityPolicyReason[];
+
+  constructor(reasons: readonly CapabilityPolicyReason[]) {
+    super(
+      `Ptah couldn't read the capability policy: ${reasons
+        .map((reason) => `${reason.path} (${reason.error})`)
+        .join(', ')}`,
+    );
+    this.name = CAPABILITY_POLICY_UNKNOWN_ERROR_NAME;
+    this.reasons = reasons;
+  }
+}
+
+/**
+ * The skill/plugin policy a harness pass plans against, read from ONE
+ * snapshot of the global layer and the workspace `PluginConfigState`.
+ */
+export interface EffectivePluginConfig {
+  /**
+   * The workspace config with the global layer beneath it: a global `on`/`off`
+   * item applies only to an id the workspace records nothing about. With no
+   * global item this is exactly the stored config (AC-3.2).
+   */
+  config: PluginConfigState;
+  /**
+   * `harnessPolicyFingerprint` over the global skill/plugin items and the
+   * stored workspace config (N4). A reconciler stamps it on its health so a
+   * caller can tell which policy a pass applied.
+   */
+  fingerprint: string;
+  /** {@link PluginLoaderService.resolveCurrentPluginPaths}, computed from `config`. */
+  overlayPluginPaths: string[];
+}
+
+/** One read of the workspace `PluginConfigState` layer. */
+type WorkspaceLayerRead =
+  | { status: 'ok'; config: PluginConfigState; saved: boolean }
+  | { status: 'error'; reason: CapabilityPolicyReason };
+
+/** Apply the core default only where no saved workspace choice exists. */
+function withCoreDefault(config: PluginConfigState, saved: boolean): PluginConfigState {
+  if (saved || config.enabledPluginIds.includes('ptah-core') ||
+      config.disabledPluginIds?.includes('ptah-core')) return config;
+  return { ...config, enabledPluginIds: [...config.enabledPluginIds, 'ptah-core'] };
+}
 
 /**
  * What a scan of one or more plugin directories found: the skills it could
@@ -86,6 +186,98 @@ function errnoOf(error: unknown): string {
     typeof (error as NodeJS.ErrnoException).code === 'string'
     ? ((error as NodeJS.ErrnoException).code as string)
     : '';
+}
+
+/**
+ * Put the global skill/plugin layer beneath a workspace config.
+ *
+ * `workspace ?? global ?? default`: a global `on`/`off` item is added only for
+ * an id the workspace records nothing about (in either of its lists), and a
+ * global `inherit` means "use the default", which adds nothing. The stored
+ * lists are kept verbatim, including a legacy id listed as both enabled and
+ * disabled (the deny still wins downstream), so with no global item the result
+ * equals `workspace` (AC-3.2).
+ */
+function layerGlobalItems(
+  workspace: PluginConfigState,
+  items: readonly CapabilityExplicitItem[],
+): PluginConfigState {
+  const recorded = pluginConfigLayer(workspace);
+  const enabledPluginIds = [...workspace.enabledPluginIds];
+  const disabledPluginIds = [...(workspace.disabledPluginIds ?? [])];
+  const disabledSkillIds = [...workspace.disabledSkillIds];
+  const enabledSkillIds = [...(workspace.enabledSkillIds ?? [])];
+  let addedEnabledSkill = false;
+
+  for (const item of items) {
+    if (item.value === 'inherit') continue;
+    if (item.kind === 'plugin' && !recorded.plugins.has(item.id)) {
+      (item.value === 'on' ? enabledPluginIds : disabledPluginIds).push(
+        item.id,
+      );
+    } else if (item.kind === 'skill' && !recorded.skills.has(item.id)) {
+      if (item.value === 'on') {
+        enabledSkillIds.push(item.id);
+        addedEnabledSkill = true;
+      } else {
+        disabledSkillIds.push(item.id);
+      }
+    }
+  }
+
+  return {
+    ...workspace,
+    enabledPluginIds,
+    disabledPluginIds,
+    disabledSkillIds,
+    ...(workspace.enabledSkillIds !== undefined || addedEnabledSkill
+      ? { enabledSkillIds }
+      : {}),
+  };
+}
+
+/** Add only IDs that no nearer layer has chosen. Agent disables belong to the child. */
+function layerAncestorConfigs(
+  local: PluginConfigState,
+  ancestors: readonly PluginConfigState[],
+): PluginConfigState {
+  const enabledPluginIds = [...local.enabledPluginIds];
+  const disabledPluginIds = [...(local.disabledPluginIds ?? [])];
+  const enabledSkillIds = [...(local.enabledSkillIds ?? [])];
+  const disabledSkillIds = [...local.disabledSkillIds];
+  const chosen = pluginConfigLayer(local);
+  const plugins = new Set(chosen.plugins.keys());
+  const skills = new Set(chosen.skills.keys());
+  let addedEnabledSkill = false;
+
+  for (const ancestor of ancestors) {
+    const layer = pluginConfigLayer(ancestor);
+    for (const [id, value] of layer.plugins) {
+      if (plugins.has(id)) continue;
+      (value === 'on' ? enabledPluginIds : disabledPluginIds).push(id);
+      plugins.add(id);
+    }
+    for (const [id, value] of layer.skills) {
+      if (skills.has(id)) continue;
+      if (value === 'on') {
+        enabledSkillIds.push(id);
+        addedEnabledSkill = true;
+      } else {
+        disabledSkillIds.push(id);
+      }
+      skills.add(id);
+    }
+  }
+
+  return {
+    ...local,
+    enabledPluginIds,
+    disabledPluginIds,
+    disabledSkillIds,
+    ...(local.enabledSkillIds !== undefined || addedEnabledSkill
+      ? { enabledSkillIds }
+      : {}),
+  };
 }
 
 /** Turn a failed `SKILL.md` read into something the Plugins panel can render. */
@@ -133,7 +325,7 @@ const AVAILABLE_PLUGINS: ReadonlyArray<Omit<PluginInfo, 'source'>> = [
     description:
       'Core development tools including orchestration, behavior-preserving refactoring, code review, testing, and documentation agents',
     category: 'core-tools',
-    skillCount: 8,
+    skillCount: 11,
     commandCount: 5,
     isDefault: true,
     keywords: [
@@ -147,6 +339,7 @@ const AVAILABLE_PLUGINS: ReadonlyArray<Omit<PluginInfo, 'source'>> = [
       'cleanup',
       'solid',
       'duplication',
+      'handoff',
     ],
   },
   {
@@ -213,27 +406,6 @@ const AVAILABLE_PLUGINS: ReadonlyArray<Omit<PluginInfo, 'source'>> = [
     commandCount: 0,
     isDefault: false,
     keywords: ['react', 'frontend', 'hooks', 'components'],
-  },
-  {
-    id: 'ptah-video',
-    name: 'Ptah Video',
-    description:
-      'Marketing-video toolkit — narrated, captioned, camera-animated product demos from automated UI walkthroughs (Playwright capture, Remotion render)',
-    category: 'creative-tools',
-    skillCount: 1,
-    commandCount: 0,
-    isDefault: false,
-    keywords: [
-      'video',
-      'showcase',
-      'demo',
-      'tour',
-      'marketing',
-      'remotion',
-      'playwright',
-      'capture',
-      'render',
-    ],
   },
 ];
 
@@ -345,11 +517,36 @@ function humanizeSlug(slug: string): string {
  */
 @injectable()
 export class PluginLoaderService {
+  private readonly shadowWarnings = new Map<string, string>();
+
+  private shouldLogShadow(
+    kind: string,
+    id: string,
+    using: string,
+    shadowed: string,
+  ): boolean {
+    const key = `${kind}:${id}`;
+    const signature = JSON.stringify([using, shadowed]);
+    if (this.shadowWarnings.get(key) === signature) return false;
+    this.shadowWarnings.delete(key);
+    this.shadowWarnings.set(key, signature);
+    if (this.shadowWarnings.size > 256) {
+      const oldest = this.shadowWarnings.keys().next().value;
+      if (oldest !== undefined) this.shadowWarnings.delete(oldest);
+    }
+    return true;
+  }
   /** Absolute path to the plugins base directory (~/.ptah/plugins/) */
   private pluginsBasePath: string | null = null;
 
   /** VS Code Memento for per-workspace persistent state */
   private workspaceState: IStateStorage | null = null;
+
+  /**
+   * The harness-root configuration home (D14), or null when this host did not
+   * ask for one. Null keeps every workspace method on today's per-folder path.
+   */
+  private configHome: PluginConfigHome | null = null;
 
   /**
    * `SKILL.md` paths already reported unreadable, mapped to the errno that was
@@ -379,6 +576,9 @@ export class PluginLoaderService {
    *   user changes folder. A host that has not registered a workspace provider
    *   simply has no workspace scope — every workspace method returns empty and
    *   the user-global half is unaffected.
+   * @param globalLayer The global skill/plugin toggles layered under the
+   *   workspace config (TASK_2026_560). Optional: a host without the capability
+   *   store has no global layer, and every config reads as it always did.
    */
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -386,6 +586,8 @@ export class PluginLoaderService {
     private readonly externalPlugins: ExternalPluginStateStore,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     private readonly workspace?: IWorkspaceProvider,
+    @inject(SDK_TOKENS.SDK_CAPABILITY_GLOBAL_LAYER, { isOptional: true })
+    private readonly globalLayer?: ICapabilityGlobalLayer,
   ) {}
 
   /**
@@ -397,14 +599,38 @@ export class PluginLoaderService {
    *
    * @param pluginsBasePath - Absolute path to the plugins directory (~/.ptah/plugins/ from ContentDownloadService)
    * @param workspaceState - VS Code Memento for per-workspace state (from context.workspaceState)
+   * @param options - The harness-root configuration home (D14). Omitted, every
+   *   method uses the per-folder configuration. Given, it is active only when
+   *   `workspaceState` is workspace-scoped; over any other storage it is
+   *   ignored with a warning, since one storage already answers every root.
    */
-  initialize(pluginsBasePath: string, workspaceState: IStateStorage): void {
+  initialize(
+    pluginsBasePath: string,
+    workspaceState: IStateStorage,
+    options?: PluginLoaderInitOptions,
+  ): void {
     this.pluginsBasePath = pluginsBasePath;
     this.workspaceState = workspaceState;
+    this.configHome = null;
+    if (options !== undefined) {
+      if (isWorkspaceScopedStateStorage(workspaceState)) {
+        this.configHome = new PluginConfigHome({
+          folderStorage: workspaceState,
+          homeStorage: options.homeStorage,
+          harnessRootOf: options.harnessRootOf,
+          logger: this.logger,
+        });
+      } else {
+        this.logger.warn(
+          '[PluginLoaderService] Configuration home ignored: workspace state is not workspace-scoped',
+        );
+      }
+    }
 
     this.logger.debug('[PluginLoaderService] Initialized', {
       pluginsBasePath,
       hasWorkspaceState: true,
+      configHome: this.configHome !== null,
     });
   }
 
@@ -425,9 +651,19 @@ export class PluginLoaderService {
   getAvailablePlugins(): PluginInfo[] {
     const bundled: PluginInfo[] = AVAILABLE_PLUGINS.map((plugin) => {
       const scan = this.scanBundledPlugin(plugin.id);
+      // Contents come from disk once the plugin has downloaded. Before that
+      // the catalogue placeholders stand and no name lists are claimed.
+      const contents =
+        scan && this.pluginsBasePath
+          ? this.pluginContents(
+              path.join(this.pluginsBasePath, plugin.id),
+              scan.skills,
+            )
+          : {};
       return {
         ...plugin,
         skillCount: scan ? scan.skills.length : plugin.skillCount,
+        ...contents,
         source: 'bundled' as const,
         // A bundled plugin that has not downloaded yet has no `skills/` tree to
         // scan and no failure to report, so it is `ok` rather than unknown.
@@ -444,6 +680,62 @@ export class PluginLoaderService {
   }
 
   /**
+   * The durable identity and display label of every plugin source directory
+   * this loader knows, keyed by absolute plugin path: bundled (`ptah:<id>`),
+   * harness in both scopes (`harness:<dir>`), skills.sh (`skills-sh:<dir>`)
+   * and consented externals (`external:<owner>/<repo>/<plugin>`). Two
+   * external plugins that share a directory basename keep distinct refs.
+   *
+   * A path whose source cannot be described is absent; a consumer then falls
+   * back to the plugin id as its label.
+   */
+  getPluginSourceDescriptors(): Record<string, PluginSourceDescriptor> {
+    const descriptors: Record<string, PluginSourceDescriptor> = {};
+    const pluginsBasePath = this.pluginsBasePath;
+
+    if (pluginsBasePath !== null) {
+      for (const plugin of AVAILABLE_PLUGINS) {
+        descriptors[path.join(pluginsBasePath, plugin.id)] = {
+          sourceRef: `ptah:${plugin.id}`,
+          label: plugin.name,
+        };
+      }
+    }
+    for (const pluginPath of [
+      ...this.discoverHarnessPluginPaths(),
+      ...this.discoverWorkspaceHarnessPluginPaths(),
+    ]) {
+      const dir = path.basename(pluginPath);
+      descriptors[pluginPath] = {
+        sourceRef: `harness:${dir}`,
+        label: humanizeSlug(dir.slice(HARNESS_PLUGIN_PREFIX.length)),
+      };
+    }
+    for (const pluginPath of [
+      ...this.discoverSkillsShPluginPaths(),
+      ...this.discoverWorkspaceSkillsShPluginPaths(),
+    ]) {
+      const dir = path.basename(pluginPath);
+      descriptors[pluginPath] = {
+        sourceRef: `skills-sh:${dir}`,
+        label: humanizeSlug(dir.slice(SKILLS_SH_PLUGIN_PREFIX.length)),
+      };
+    }
+    if (pluginsBasePath !== null) {
+      for (const record of this.externalPlugins.listInstalled()) {
+        const coordinate = parseExternalPluginId(record.pluginId);
+        if (!coordinate) continue;
+        // The plugin id already is `external:<owner>/<repo>/<plugin>`.
+        descriptors[externalPluginDir(pluginsBasePath, coordinate)] = {
+          sourceRef: record.pluginId,
+          label: record.displayName,
+        };
+      }
+    }
+    return descriptors;
+  }
+
+  /**
    * Build a `PluginInfo` for every skills.sh source root on disk.
    *
    * Directory-driven like {@link describeHarnessPlugins} rather than
@@ -456,9 +748,13 @@ export class PluginLoaderService {
    * Listing them here is what makes them toggleable at all: the Plugins panel
    * is where `disabledPluginIds` is set, and that is now the per-workspace
    * control that replaced the old `scope` parameter.
+   *
+   * The merged view (active workspace root plus non-retired user-global
+   * roots), so a workspace-scoped install is toggleable too; the scope rides
+   * in `keywords`, as it does for harness plugins.
    */
   private describeSkillsShPlugins(): PluginInfo[] {
-    return this.discoverSkillsShPluginPaths().map((pluginPath) => {
+    return this.resolveSkillsShOverlayPaths().map((pluginPath) => {
       const id = path.basename(pluginPath);
       const slug = id.slice(SKILLS_SH_PLUGIN_PREFIX.length);
       const { skills, issues } = this.scanPluginSkills([pluginPath]);
@@ -469,12 +765,15 @@ export class PluginLoaderService {
         description: skills[0]?.description ?? SKILLS_SH_FALLBACK_DESCRIPTION,
         category: 'external-tools' as const,
         skillCount: skills.length,
-        commandCount: this.countPluginCommands(pluginPath),
+        ...this.pluginContents(pluginPath, skills),
         // "Recommended" is a Ptah endorsement. Third-party skills never get it.
         isDefault: false,
         keywords: [
           ...slug.split('-').filter((word) => word.length > 0),
           'skills.sh',
+          ...(this.isWorkspaceScopedPluginPath(pluginPath)
+            ? ['workspace']
+            : ['global']),
         ],
         source: 'skillssh' as const,
         // `ptah-skillssh-oso95-scroll-world` is the case this exists for: one
@@ -516,7 +815,15 @@ export class PluginLoaderService {
           `Installed from ${record.source} (version ${record.version}).`,
         category: 'external-tools' as const,
         skillCount: skills.length,
-        commandCount: pluginPath ? this.countPluginCommands(pluginPath) : 0,
+        ...(pluginPath
+          ? this.pluginContents(pluginPath, skills)
+          : {
+              commandCount: 0,
+              agentCount: 0,
+              skillNames: [],
+              agentNames: [],
+              commandNames: [],
+            }),
         // "Recommended" is a Ptah endorsement. Third-party plugins never get it.
         isDefault: false,
         keywords: [
@@ -583,7 +890,7 @@ export class PluginLoaderService {
         description: primarySkill?.description ?? HARNESS_FALLBACK_DESCRIPTION,
         category: 'harness-tools' as const,
         skillCount: skills.length,
-        commandCount: this.countPluginCommands(pluginPath),
+        ...this.pluginContents(pluginPath, skills),
         // Harness plugins are opt-out, not "recommended" — `isDefault` drives a
         // Recommended badge in the browser modal and would misread here.
         isDefault: false,
@@ -619,19 +926,48 @@ export class PluginLoaderService {
   }
 
   /**
-   * Count the markdown command files directly under `{pluginPath}/commands/`.
-   *
-   * Returns 0 when the directory is absent — which is the normal case for
-   * harness plugins, since the wizard only writes skills.
+   * What a plugin directory ships, for the Marketplace inspector: its skill
+   * names (from the scan), and the agents and commands listed as the markdown
+   * files directly under `agents/` and `commands/`.
    */
-  private countPluginCommands(pluginPath: string): number {
+  private pluginContents(
+    pluginPath: string,
+    skills: readonly PluginSkillEntry[],
+  ): Pick<
+    PluginInfo,
+    'commandCount' | 'agentCount' | 'skillNames' | 'agentNames' | 'commandNames'
+  > {
+    const agentNames = this.listMarkdownNames(pluginPath, 'agents');
+    const commandNames = this.listMarkdownNames(pluginPath, 'commands');
+    return {
+      commandCount: commandNames.length,
+      agentCount: agentNames.length,
+      skillNames: skills
+        .map((skill) => skill.skillId)
+        .sort((a, b) => Number(a > b) - Number(a < b)),
+      agentNames,
+      commandNames,
+    };
+  }
+
+  /**
+   * The names (without `.md`) of the markdown files directly under
+   * `{pluginPath}/{dir}/`, sorted. An absent directory lists nothing — the
+   * normal case for harness plugins, since the wizard only writes skills.
+   */
+  private listMarkdownNames(pluginPath: string, dir: string): string[] {
+    let entries: string[];
     try {
-      return fs
-        .readdirSync(path.join(pluginPath, 'commands'))
-        .filter((entry) => entry.toLowerCase().endsWith('.md')).length;
+      entries = fs.readdirSync(path.join(pluginPath, dir));
     } catch {
-      return 0;
+      // `agents/` and `commands/` are optional parts of a plugin; a directory
+      // that cannot be listed ships nothing.
+      entries = [];
     }
+    return entries
+      .filter((entry) => entry.toLowerCase().endsWith('.md'))
+      .map((entry) => entry.slice(0, -'.md'.length))
+      .sort((a, b) => Number(a > b) - Number(a < b));
   }
 
   /**
@@ -653,14 +989,33 @@ export class PluginLoaderService {
    *   defect (TASK_2026_346).
    *
    * Keys are `path.resolve`d by the host that registered them, so this resolves
-   * too. On win32 a second pass compares case-insensitively, because a root
-   * that arrived from a workspace provider and one that arrived from a
-   * `.ptah/specs` walk routinely disagree about the drive letter's case and
-   * name the same directory.
+   * too. A second pass compares canonical roots: the capability resolver asks
+   * with a `realpath`, so a workspace opened through a symlink (or macOS's
+   * `/var` → `/private/var`) must still find its own storage — a miss here
+   * reads as "nothing switched off". On win32 that pass is also
+   * case-insensitive, because a root from a workspace provider and one from a
+   * `.ptah/specs` walk routinely disagree about the drive letter's case.
+   *
+   * With the configuration home active (D14) the answer is instead the home
+   * view of the request's harness root, `harnessRootOf(root ?? active root)`:
+   * every folder of one repository reads and writes the same configuration.
+   * With no root asked for and no active folder, the injected storage answers
+   * as before.
    */
-  private storageFor(workspaceRoot?: string): IStateStorage | null {
+  private storageFor(
+    workspaceRoot?: string,
+    readOnly = false,
+  ): IStateStorage | null {
     const storage = this.workspaceState;
     if (storage === null) return null;
+    if (this.configHome !== null) {
+      const target = workspaceRoot ?? this.workspace?.getWorkspaceRoot();
+      if (target === undefined) return storage;
+      return this.configHome.viewFor(
+        this.configHome.harnessRootFor(target),
+        readOnly,
+      );
+    }
     if (workspaceRoot === undefined) return storage;
     if (!isWorkspaceScopedStateStorage(storage)) return storage;
 
@@ -668,26 +1023,141 @@ export class PluginLoaderService {
     const exact = storage.getStorageForWorkspace(wanted);
     if (exact !== undefined) return exact;
 
-    if (process.platform === 'win32') {
-      const folded = wanted.toLowerCase();
-      for (const registered of storage.getAllWorkspacePaths()) {
-        if (path.resolve(registered).toLowerCase() === folded) {
-          return storage.getStorageForWorkspace(registered) ?? null;
-        }
+    const wantedKey = canonicalRootKey(wanted);
+    for (const registered of storage.getAllWorkspacePaths()) {
+      if (canonicalRootKey(registered) === wantedKey) {
+        return storage.getStorageForWorkspace(registered) ?? null;
       }
     }
     return null;
   }
 
-  /** The shape every "no config to read" path returns. */
-  private static emptyPluginConfig(): PluginConfigState {
+  /**
+   * Whether this host keeps workspace state for `workspaceRoot` — the
+   * {@link storageFor} answer as a yes/no, so a caller whose own root differs
+   * from the folder the host registered (a policy root above an opened
+   * sub-folder) can find the folder that actually holds the config.
+   */
+  hasWorkspaceState(workspaceRoot: string): boolean {
+    return this.storageFor(workspaceRoot) !== null;
+  }
+
+  /**
+   * Where the plugin configuration of `workspaceRoot`'s harness root lives,
+   * and whether the user needs to choose (D14). Null when the configuration
+   * home is inactive on this host, when no folder is open, or when the home
+   * governs with nothing differing. Never carries a config body.
+   */
+  getConfigHomeStatus(workspaceRoot?: string): PluginConfigHomeStatus | null {
+    if (this.configHome === null) return null;
+    const target = workspaceRoot ?? this.workspace?.getWorkspaceRoot();
+    if (target === undefined) return null;
+    return this.configHome.status(this.configHome.harnessRootFor(target));
+  }
+
+  /** Choices recorded at the session's root or an ancestor nearer than the project. */
+  getSessionPluginNotice(
+    sessionFolder: string,
+    ancestorRoots: readonly string[],
+    projectRoot: string,
+  ): PluginSessionNotice | null {
+    const home = this.configHome;
+    if (home === null) return null;
+
+    const sessionRoot = home.harnessRootFor(sessionFolder);
+    const projectKey = canonicalRootKey(home.harnessRootFor(projectRoot));
+    const keyOf = (root: string): string =>
+      canonicalRootKey(home.harnessRootFor(root));
+    if (canonicalRootKey(sessionRoot) === projectKey) return null;
+
+    const seenRoots = new Set<string>();
+    const seenPlugins = new Set<string>();
+    const seenSkills = new Set<string>();
+    const overrides: PluginSessionOverride[] = [];
+    let inheritsProjectSettings = false;
+    let incomplete = false;
+
+    for (const layer of [sessionFolder, ...ancestorRoots]) {
+      const key = keyOf(layer);
+      if (seenRoots.has(key)) continue;
+      seenRoots.add(key);
+      if (key === projectKey) {
+        inheritsProjectSettings = true;
+        break;
+      }
+
+      const read = this.readWorkspaceLayer(layer, true, true);
+      if (read.status === 'error') {
+        incomplete = true;
+        this.logger.warn(
+          '[PluginLoaderService] Session plugin layer unreadable',
+          { root: home.harnessRootFor(layer), reason: read.reason },
+        );
+        continue;
+      }
+
+      const root = home.harnessRootFor(layer);
+      const config = pluginConfigLayer(read.config);
+      for (const [id, value] of config.plugins) {
+        if (seenPlugins.has(id)) continue;
+        seenPlugins.add(id);
+        overrides.push({ kind: 'plugin', id, value, root });
+      }
+      for (const [id, value] of config.skills) {
+        if (seenSkills.has(id)) continue;
+        seenSkills.add(id);
+        overrides.push({ kind: 'skill', id, value, root });
+      }
+    }
+
     return {
-      enabledPluginIds: [],
-      disabledSkillIds: [],
-      disabledPluginIds: [],
-      disabledAgentIds: [],
-      lastUpdated: undefined,
+      sessionRoot,
+      inheritsProjectSettings,
+      overrides: inheritsProjectSettings
+        ? overrides.sort((a, b) =>
+            a.kind === b.kind
+              ? a.id.localeCompare(b.id)
+              : a.kind.localeCompare(b.kind),
+          )
+        : [],
+      incomplete,
     };
+  }
+
+  /**
+   * Make `folder`'s own saved configuration the configuration of the harness
+   * root, exactly as saved (lists are never merged).
+   *
+   * @throws SdkError when the home is inactive, when `folder` holds no
+   *   readable configuration under that root, or when the write fails.
+   */
+  async adoptFolderConfig(harnessRoot: string, folder: string): Promise<void> {
+    const home = this.requireConfigHome();
+    await home.adopt(home.harnessRootFor(harnessRoot), folder);
+  }
+
+  /**
+   * Hide `folder`'s notice until its saved configuration changes again.
+   *
+   * @throws SdkError when the home is inactive, when `folder` holds no
+   *   configuration under that root, when the root has no configuration of
+   *   its own yet, or when the write fails.
+   */
+  async dismissFolderConfig(
+    harnessRoot: string,
+    folder: string,
+  ): Promise<void> {
+    const home = this.requireConfigHome();
+    await home.dismiss(home.harnessRootFor(harnessRoot), folder);
+  }
+
+  private requireConfigHome(): PluginConfigHome {
+    if (this.configHome === null) {
+      throw new SdkError(
+        'This host keeps plugin settings per folder; there is no harness-root configuration to change',
+      );
+    }
+    return this.configHome;
   }
 
   /**
@@ -704,41 +1174,205 @@ export class PluginLoaderService {
    *   folder's name.
    * @returns Current PluginConfigState with enabled plugin IDs and timestamp
    */
-  getWorkspacePluginConfig(workspaceRoot?: string): PluginConfigState {
+  getWorkspacePluginConfig(workspaceRoot?: string, options: { applyDefault?: boolean } = {}): PluginConfigState {
     const storage = this.storageFor(workspaceRoot);
     if (storage === null) {
       this.logger.debug(
         '[PluginLoaderService] No workspace state for this scope, returning default config',
         { workspaceRoot, initialized: this.workspaceState !== null },
       );
-      return PluginLoaderService.emptyPluginConfig();
+      return emptyPluginConfig();
     }
 
-    const stored = storage.get<PluginConfigState>(PLUGIN_CONFIG_KEY);
+    const stored = storage.get<unknown>(PLUGIN_CONFIG_KEY);
+    const config = normalizePluginConfig(stored);
+    return options.applyDefault === false ? config : withCoreDefault(config, stored != null);
+  }
 
-    if (!stored || !Array.isArray(stored.enabledPluginIds)) {
-      return PluginLoaderService.emptyPluginConfig();
+  /** Preserve the effective core choice when an unrelated action first saves a workspace. */
+  async getWorkspacePluginConfigForWrite(
+    workspaceRoot?: string,
+    effectiveConfig?: PluginConfigState,
+  ): Promise<PluginConfigState> {
+    const layer = this.readWorkspaceLayer(workspaceRoot);
+    if (layer.status === 'error') {
+      throw new CapabilityPolicyUnknownError([layer.reason]);
+    }
+    const config = layer.config;
+    if (layer.saved) return config;
+    const effective = effectiveConfig ?? (await this.getEffectivePluginConfig(workspaceRoot)).config;
+    if (!effective.enabledPluginIds.includes('ptah-core') ||
+        effective.disabledPluginIds?.includes('ptah-core')) return config;
+    return { ...config, enabledPluginIds: [...config.enabledPluginIds, 'ptah-core'] };
+  }
+
+  /**
+   * The workspace layer for `workspaceRoot`, or why it cannot be read.
+   *
+   * Stricter than {@link getWorkspacePluginConfig}, which reads anything it
+   * cannot use as the empty default. That default is right for display and
+   * wrong for policy: a denylist that failed to read would turn every plugin
+   * the user switched off back on. So a storage read that throws, a stored
+   * value that is not an object, or an id list that is present but not a list
+   * of strings is an error here (TASK_2026_560, N3). Absent storage and absent
+   * values keep their legacy meaning (nothing recorded).
+   * `readOnly` prevents the configuration home from importing a legacy layer;
+   * plain workspace storage still uses its usual get method.
+   */
+  private readWorkspaceLayer(
+    workspaceRoot?: string,
+    requireStorage = false,
+    readOnly = false,
+  ): WorkspaceLayerRead {
+    const storage = this.storageFor(workspaceRoot, readOnly);
+    if (storage === null) {
+      if (requireStorage) {
+        return {
+          status: 'error',
+          reason: {
+            path: `${workspaceRoot} (${PLUGIN_CONFIG_KEY})`,
+            error: 'missing workspace storage',
+          },
+        };
+      }
+      return { status: 'ok', config: emptyPluginConfig(), saved: false };
     }
 
+    // Workspace state has no file path of its own to name, so the reason names
+    // the workspace and the key.
+    const where =
+      workspaceRoot ?? this.workspace?.getWorkspaceRoot() ?? 'active workspace';
+    const reasonPath = `${where} (${PLUGIN_CONFIG_KEY})`;
+
+    let stored: unknown;
+    try {
+      stored = storage.get<unknown>(PLUGIN_CONFIG_KEY);
+    } catch (error: unknown) {
+      const code = errnoOf(error);
+      return {
+        status: 'error',
+        reason: {
+          path: reasonPath,
+          error: code === '' ? 'unreadable' : code,
+        },
+      };
+    }
+
+    if (stored === undefined || stored === null) {
+      return { status: 'ok', config: emptyPluginConfig(), saved: false };
+    }
+    const config = parsePluginConfig(stored);
+    if (config === null) {
+      return {
+        status: 'error',
+        reason: { path: reasonPath, error: 'invalid plugin config' },
+      };
+    }
+
+    return { status: 'ok', config, saved: true };
+  }
+
+  /**
+   * The skill/plugin policy for `workspaceRoot`: the workspace config with the
+   * global layer beneath it, its fingerprint, and the overlay it implies — all
+   * from ONE read of each layer.
+   *
+   * The global layer is awaited first and the workspace storage is read after
+   * it, synchronously, with no await between that read and the result. So a
+   * save landing mid-call is either wholly in this answer or wholly absent,
+   * never half of it.
+   *
+   * @param options.stateRoot Read the workspace config from THIS root's
+   *   storage while plugin files are still found under `workspaceRoot` — for
+   *   a caller whose host registered a sub-folder of the policy root.
+   * @throws CapabilityPolicyUnknownError when the global layer or the workspace
+   *   config cannot be read. Unknown is never answered as "nothing is off".
+   */
+  async getEffectivePluginConfig(
+    workspaceRoot?: string,
+    options: { stateRoot?: string; ancestorRoots?: readonly string[] } = {},
+  ): Promise<EffectivePluginConfig> {
+    const globalRead = this.globalLayer
+      ? await this.globalLayer.readGlobalLayer()
+      : { status: 'ok' as const, items: [], fingerprintEntries: [] };
+    const localRoot = options.stateRoot ?? workspaceRoot;
+    const contextRoot = localRoot ?? this.workspace?.getWorkspaceRoot();
+    const roots = options.ancestorRoots;
+    const reasons: CapabilityPolicyReason[] = [];
+    const ancestors: Array<{ root: string; pluginConfig: PluginConfigState }> =
+      [];
+    const seen = new Set<string>();
+    if (roots !== undefined) {
+      if (contextRoot === undefined) {
+        reasons.push({
+          path: 'active workspace',
+          error: 'missing policy root',
+        });
+      } else {
+        seen.add(canonicalRootKey(contextRoot));
+        for (const root of [contextRoot, ...roots]) {
+          try {
+            if (!fs.statSync(root).isDirectory()) {
+              reasons.push({ path: root, error: 'not a directory' });
+            }
+          } catch (error: unknown) {
+            reasons.push({ path: root, error: errnoOf(error) || 'unreadable' });
+          }
+        }
+      }
+    }
+    const workspace = this.readWorkspaceLayer(localRoot);
+    if (roots !== undefined) {
+      for (const root of roots) {
+        const key = canonicalRootKey(root);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const read = this.readWorkspaceLayer(root, true);
+        if (read.status === 'error') reasons.push(read.reason);
+        else ancestors.push({ root: key, pluginConfig: read.config });
+      }
+    }
+
+    if (globalRead.status === 'error') reasons.push(...globalRead.reasons);
+    if (workspace.status === 'error') reasons.push(workspace.reason);
+    const localConfig =
+      workspace.status === 'ok' ? workspace.config : undefined;
+    const globalSnapshot = globalRead.status === 'ok' ? globalRead : undefined;
+    if (
+      reasons.length > 0 ||
+      localConfig === undefined ||
+      globalSnapshot === undefined
+    ) {
+      this.logger.warn(
+        '[PluginLoaderService] Capability policy unreadable; skills and plugins are treated as unknown',
+        { workspaceRoot, reasons },
+      );
+      throw new CapabilityPolicyUnknownError(reasons);
+    }
+
+    const layered = layerGlobalItems(
+      layerAncestorConfigs(
+        localConfig,
+        ancestors.map(({ pluginConfig }) => pluginConfig),
+      ),
+      globalSnapshot.items,
+    );
+    const config = withCoreDefault(layered, workspace.status === 'ok' && workspace.saved);
     return {
-      enabledPluginIds: stored.enabledPluginIds,
-      disabledSkillIds: Array.isArray(stored.disabledSkillIds)
-        ? stored.disabledSkillIds
-        : [],
-      // Absent on every config persisted before harness plugins became
-      // toggleable — read as "nothing explicitly disabled", which is exactly
-      // the default-enabled behaviour those configs already had. No migration.
-      disabledPluginIds: Array.isArray(stored.disabledPluginIds)
-        ? stored.disabledPluginIds
-        : [],
-      // Same idiom, same reason: absent on every config persisted before agents
-      // became individually toggleable, and read as "nothing explicitly
-      // disabled" — which is exactly the ungated behaviour those configs
-      // already had. No migration.
-      disabledAgentIds: Array.isArray(stored.disabledAgentIds)
-        ? stored.disabledAgentIds
-        : [],
-      lastUpdated: stored.lastUpdated,
+      config,
+      fingerprint: harnessPolicyFingerprint({
+        entries: globalSnapshot.fingerprintEntries,
+        pluginConfig: localConfig,
+        ...(roots === undefined
+          ? {}
+          : {
+              context: {
+                localRoot: canonicalRootKey(contextRoot as string),
+                ancestors,
+              },
+            }),
+      }),
+      overlayPluginPaths: this.overlayPathsFor(config, workspaceRoot),
     };
   }
 
@@ -752,10 +1386,17 @@ export class PluginLoaderService {
    * that predate harness plugin toggling (`harness:start-new-project`, the CLI)
    * pass only `enabledPluginIds`/`disabledSkillIds`, and must not silently
    * re-enable a plugin or an agent the user turned off. Pass an explicit `[]`
-   * to clear either denylist.
+   * to clear either denylist. `enabledSkillIds` (TASK_2026_560) follows the
+   * same rule: omitted keeps the stored list.
    *
    * @param config - Plugin configuration to save (enabledPluginIds will be persisted)
-   * @throws Error if workspaceState is not initialized
+   * @param workspaceRoot Save into THIS root's storage rather than the active
+   *   workspace's. The storage is chosen ONCE, before anything is read, and
+   *   the preserved lists are read from and written to that same storage — so
+   *   a folder switch while the save is in flight cannot write one folder's
+   *   toggles into the other (#8).
+   * @throws Error if workspaceState is not initialized, or if the host has no
+   *   storage for `workspaceRoot`
    */
   async saveWorkspacePluginConfig(
     config: Pick<
@@ -764,33 +1405,45 @@ export class PluginLoaderService {
       | 'disabledSkillIds'
       | 'disabledPluginIds'
       | 'disabledAgentIds'
+      | 'enabledSkillIds'
     >,
+    workspaceRoot?: string,
   ): Promise<void> {
     if (!this.workspaceState) {
       throw new SdkError(
         'PluginLoaderService not initialized: workspaceState is null',
       );
     }
+    const storage = this.storageFor(workspaceRoot);
+    if (storage === null) {
+      throw new SdkError(
+        `No workspace state is registered for ${workspaceRoot ?? 'the active workspace'}`,
+      );
+    }
 
-    // One read for both preserved denylists — two calls would re-read the
-    // stored config between them for no gain.
-    const persisted = this.getWorkspacePluginConfig();
+    // One read for every preserved list, from the storage captured above.
+    const persisted = normalizePluginConfig(
+      storage.get<unknown>(PLUGIN_CONFIG_KEY),
+    );
     const disabledPluginIds =
       config.disabledPluginIds ?? persisted.disabledPluginIds ?? [];
     const disabledAgentIds =
       config.disabledAgentIds ?? persisted.disabledAgentIds ?? [];
+    const enabledSkillIds = config.enabledSkillIds ?? persisted.enabledSkillIds;
 
     const configToSave: PluginConfigState = {
       enabledPluginIds: config.enabledPluginIds,
       disabledSkillIds: config.disabledSkillIds,
       disabledPluginIds,
       disabledAgentIds,
+      ...(enabledSkillIds === undefined ? {} : { enabledSkillIds }),
       lastUpdated: new Date().toISOString(),
     };
 
-    await this.workspaceState.update(PLUGIN_CONFIG_KEY, configToSave);
+    await storage.update(PLUGIN_CONFIG_KEY, configToSave);
 
     this.logger.debug('[PluginLoaderService] Plugin config saved', {
+      workspaceRoot,
       enabledCount: configToSave.enabledPluginIds.length,
       enabledPluginIds: configToSave.enabledPluginIds,
       disabledSkillCount: configToSave.disabledSkillIds.length,
@@ -939,10 +1592,78 @@ export class PluginLoaderService {
    * Get the disabled skill IDs from workspace config.
    * Convenience method for the harness reconciler's source resolver.
    *
+   * When the workspace config cannot be read (see `readWorkspaceLayer`) the
+   * answer is EVERY known skill id — the restrictive one, because nobody can
+   * say which skills the user switched off (TASK_2026_560, N3).
+   *
+   * WORKSPACE LAYER ONLY. This method is synchronous and never reads the
+   * global capability layer, so a skill switched off globally (with no
+   * workspace entry) is NOT in this list, and "restrictive on unknown" covers
+   * a workspace-config read failure only. A caller whose answer affects a
+   * session must use {@link getEffectivePluginConfig} instead.
+   *
    * @param workspaceRoot See {@link getWorkspacePluginConfig}.
    */
   getDisabledSkillIds(workspaceRoot?: string): string[] {
-    return this.getWorkspacePluginConfig(workspaceRoot).disabledSkillIds;
+    const workspace = this.readWorkspaceLayer(workspaceRoot);
+    if (workspace.status === 'error') {
+      this.logger.warn(
+        '[PluginLoaderService] Plugin config unreadable; every known skill is treated as disabled',
+        { workspaceRoot, reason: workspace.reason },
+      );
+      return this.knownSkillIds(workspaceRoot);
+    }
+    return workspace.config.disabledSkillIds;
+  }
+
+  /**
+   * Every skill directory name under every plugin this loader knows about:
+   * bundled, harness (both scopes), skills.sh and consented externals.
+   *
+   * Lists `skills/*` directories only and reads no `SKILL.md`, so it never
+   * calls back into {@link getDisabledSkillIds}.
+   */
+  private knownSkillIds(workspaceRoot?: string): string[] {
+    const pluginPaths: string[] = [
+      ...this.resolveHarnessOverlayPaths(workspaceRoot),
+      ...this.resolveSkillsShOverlayPaths(workspaceRoot),
+    ];
+    const pluginsBasePath = this.pluginsBasePath;
+    if (pluginsBasePath !== null) {
+      for (const plugin of AVAILABLE_PLUGINS) {
+        pluginPaths.push(path.join(pluginsBasePath, plugin.id));
+      }
+      for (const record of this.externalPlugins.listInstalled()) {
+        const coordinate = parseExternalPluginId(record.pluginId);
+        if (coordinate) {
+          pluginPaths.push(externalPluginDir(pluginsBasePath, coordinate));
+        }
+      }
+    }
+
+    const ids = new Set<string>();
+    for (const pluginPath of pluginPaths) {
+      const skillsDir = path.join(pluginPath, 'skills');
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(skillsDir);
+      } catch {
+        // No `skills/` tree (not downloaded yet, or none shipped): no ids.
+        continue;
+      }
+      for (const entry of entries) {
+        try {
+          // `statSync` follows links, as `scanPluginSkills` does.
+          if (fs.statSync(path.join(skillsDir, entry)).isDirectory()) {
+            ids.add(entry);
+          }
+        } catch {
+          // A dangling entry names no skill.
+        }
+      }
+    }
+    // Code-unit order, as the default sort gave: stable across locales.
+    return [...ids].sort((a, b) => Number(a > b) - Number(a < b));
   }
 
   /**
@@ -971,19 +1692,83 @@ export class PluginLoaderService {
    * path.
    *
    * Separate from {@link discoverHarnessPluginPaths} even though the scan is
-   * identical, because the two feed different places on purpose. BOTH reach
-   * `resolveCurrentPluginPaths` (the harness desired state); only the harness
-   * one reaches `buildMirrorSources` in each host.
+   * identical, because the two are filtered differently. BOTH reach
+   * `resolveCurrentPluginPaths` (the harness desired state) and each host's
+   * `buildMirrorSources` (TASK_2026_701 A9), so community skills become Library
+   * clones. A host leaves a skills.sh root out of the mirror sources while the
+   * Plugins panel has it switched off (`disabledPluginIds`); harness roots are
+   * never filtered that way.
    *
-   * That asymmetry is the load-bearing part of uninstall. The user-layer mirror
-   * CLONES a plugin's skills into `~/.ptah/user/skills` create-if-absent, and
-   * the user layer is the desired state's base — so a cloned skills.sh skill
-   * would survive the deletion of its source root and keep propagating into
-   * every target forever. Overlay-only means `skillsSh:uninstall` deletes the
-   * one copy that exists and the reconciler's removal sweep clears the rest.
+   * Uninstall stays clean through the deleted-upstream sweep: a clone whose
+   * skills.sh root is gone from disk is reaped when it carries no local work
+   * (kept and flagged `orphaned` when it does), while a switched-off root is
+   * still on disk, so its clones are kept.
+   *
+   * USER-GLOBAL ONLY, and a root whose id is in the retired registry
+   * (`{pluginsBasePath}/.ptah-skillssh-retired.json`, TASK_2026_853 D-2) is
+   * skipped: a retired legacy root stays on disk, but nothing loads, mirrors
+   * or syncs it. Every caller (overlay, Plugins panel, source descriptors,
+   * each host's mirror sources) goes through here, so the skip has one home.
+   * Make global depends on the converse: once it clears an id from the
+   * registry, the root is listed here again. Workspace roots are never
+   * filtered by this registry — see
+   * {@link discoverWorkspaceSkillsShPluginPaths}. Make global's staging dirs
+   * (`.staging-ptah-skillssh-*`) never match the prefix, so they are never
+   * discovered half-written.
    */
   discoverSkillsShPluginPaths(): string[] {
-    return this.discoverPrefixedPluginPaths(SKILLS_SH_PLUGIN_PREFIX);
+    const roots = this.discoverPrefixedPluginPaths(SKILLS_SH_PLUGIN_PREFIX);
+    if (roots.length === 0 || this.pluginsBasePath === null) return roots;
+    const registry = this.readRetiredSkillsShRegistry(this.pluginsBasePath);
+    if (registry === null) return roots;
+    return roots.filter(
+      (root) => !isRetiredSkillsShRoot(path.basename(root), registry),
+    );
+  }
+
+  /**
+   * The retired-root registry under `pluginsBasePath`, or null when nothing
+   * is retired. Absent is the normal state; an unreadable or malformed file
+   * also retires nothing (decision #56) and is warned, so a root it would
+   * have named stays visible rather than every root vanishing.
+   */
+  private readRetiredSkillsShRegistry(
+    pluginsBasePath: string,
+  ): SkillsShRetiredRegistry | null {
+    const registryPath = path.join(pluginsBasePath, SKILLS_SH_RETIRED_FILE);
+    let raw: string;
+    try {
+      raw = fs.readFileSync(registryPath, 'utf-8');
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - no registry file means no
+      // root was ever retired; any other read failure is warned and likewise
+      // retires nothing (decision #56).
+      if (errnoOf(error) !== 'ENOENT') {
+        this.logger.warn(
+          '[PluginLoaderService] Retired skills.sh registry unreadable; no root is treated as retired',
+          {
+            path: registryPath,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+      return null;
+    }
+    let registry: SkillsShRetiredRegistry | null;
+    try {
+      registry = parseSkillsShRetiredRegistry(JSON.parse(raw));
+    } catch {
+      // degradation-audit: reported - invalid JSON is handled exactly like a
+      // malformed registry: warned below, nothing retired (decision #56).
+      registry = null;
+    }
+    if (registry === null) {
+      this.logger.warn(
+        '[PluginLoaderService] Retired skills.sh registry malformed; no root is treated as retired',
+        { path: registryPath },
+      );
+    }
+    return registry;
   }
 
   /**
@@ -1033,6 +1818,76 @@ export class PluginLoaderService {
   }
 
   /**
+   * Discover skills.sh roots (`ptah-skillssh-*`) under `{ws}/.ptah/plugins`
+   * for ONE workspace: `workspaceRoot`, or the active folder when absent.
+   * Another open folder's roots are never listed.
+   *
+   * Same overlay-only rule as {@link discoverWorkspaceHarnessPluginPaths}:
+   * these reach `resolveCurrentPluginPaths` and the Plugins panel, never a
+   * host's `buildMirrorSources`, because the user-layer mirror would carry a
+   * workspace install into every other project.
+   *
+   * The base is `workspacePluginsDir(ws)` itself (through
+   * {@link getWorkspacePluginsBasePath}), so each path resolves equal to the
+   * manifest builder's workspace skills.sh exemption parent (D-D4).
+   *
+   * NOT filtered by the retired registry: that registry names legacy
+   * user-global roots, and a workspace root carries its own v2 ownership
+   * proof (decision #61).
+   */
+  discoverWorkspaceSkillsShPluginPaths(workspaceRoot?: string): string[] {
+    const workspacePluginsPath =
+      this.getWorkspacePluginsBasePath(workspaceRoot);
+    if (workspacePluginsPath === null) return [];
+    return this.scanPrefixedPluginDirs(
+      workspacePluginsPath,
+      SKILLS_SH_PLUGIN_PREFIX,
+    );
+  }
+
+  /**
+   * Every skills.sh root backing the CURRENT desired state: the non-retired
+   * user-global roots plus the workspace ones, one path per plugin id.
+   *
+   * Deduped by id with the workspace root winning, the same more-specific-
+   * scope rule as {@link resolveHarnessOverlayPaths}. The expected clash is a
+   * Make global retry remnant: the global root is written and validated
+   * before the workspace root is removed, so an interrupted removal leaves
+   * both roots with equal files (D-3 failure step 8). Listing both would
+   * offer every skill twice; either copy is the same bytes. A clash with
+   * different content is still resolved to the workspace install, and logged.
+   *
+   * Kept apart from {@link resolveHarnessOverlayPaths} because that list is
+   * also what `describeHarnessPlugins` labels as harness plugins and what
+   * resolves an enabled `ptah-harness-*` id.
+   */
+  private resolveSkillsShOverlayPaths(workspaceRoot?: string): string[] {
+    const byId = new Map<string, string>();
+    for (const pluginPath of this.discoverSkillsShPluginPaths()) {
+      byId.set(path.basename(pluginPath), pluginPath);
+    }
+    for (const pluginPath of this.discoverWorkspaceSkillsShPluginPaths(
+      workspaceRoot,
+    )) {
+      const id = path.basename(pluginPath);
+      const shadowed = byId.get(id);
+      if (
+        shadowed !== undefined &&
+        this.shouldLogShadow('skills-sh', id, pluginPath, shadowed)
+      ) {
+        // DEBUG, not WARN: a Make global remnant is an expected, self-healing
+        // state, and this runs on every overlay resolution until it heals.
+        this.logger.debug(
+          '[PluginLoaderService] Workspace skills.sh root shadows a user-global one of the same id',
+          { pluginId: id, using: pluginPath, shadowed },
+        );
+      }
+      byId.set(id, pluginPath);
+    }
+    return [...byId.values()];
+  }
+
+  /**
    * Every harness plugin backing the CURRENT desired state: the user-global
    * roots plus the workspace ones, with the workspace winning a slug clash.
    *
@@ -1050,7 +1905,10 @@ export class PluginLoaderService {
     )) {
       const id = path.basename(pluginPath);
       const shadowed = byId.get(id);
-      if (shadowed !== undefined) {
+      if (
+        shadowed !== undefined &&
+        this.shouldLogShadow('harness', id, pluginPath, shadowed)
+      ) {
         this.logger.warn(
           '[PluginLoaderService] Workspace harness plugin shadows a user-global one of the same id',
           { pluginId: id, using: pluginPath, shadowed },
@@ -1073,6 +1931,9 @@ export class PluginLoaderService {
     try {
       entries = fs.readdirSync(baseDir);
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - a harness-plugin root is
+      // create-on-demand, so ENOENT is the ordinary empty case; [] means "no
+      // prefixed plugins here" and any other errno is warned before it.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.logger.warn(
           '[PluginLoaderService] Failed to read plugins directory',
@@ -1136,9 +1997,35 @@ export class PluginLoaderService {
    *   travel together on purpose: an enabled-id list from one folder resolved
    *   against another folder's plugin root is a desired state no workspace ever
    *   had.
+   *
+   * When the workspace config cannot be read (see `readWorkspaceLayer`) this
+   * returns `[]`: the restrictive answer, since no one can say which plugins
+   * are off (TASK_2026_560, N3).
+   *
+   * WORKSPACE LAYER ONLY. This method is synchronous and never reads the
+   * global capability layer, so a plugin switched off globally (with no
+   * workspace entry) is still in this overlay, and "restrictive on unknown"
+   * covers a workspace-config read failure only. A caller whose answer affects
+   * a session must use {@link getEffectivePluginConfig}, whose
+   * `overlayPluginPaths` has the global layer applied.
    */
   resolveCurrentPluginPaths(workspaceRoot?: string): string[] {
-    const config = this.getWorkspacePluginConfig(workspaceRoot);
+    const workspace = this.readWorkspaceLayer(workspaceRoot);
+    if (workspace.status === 'error') {
+      this.logger.warn(
+        '[PluginLoaderService] Plugin config unreadable; no plugin overlay is resolved',
+        { workspaceRoot, reason: workspace.reason },
+      );
+      return [];
+    }
+    return this.overlayPathsFor(withCoreDefault(workspace.config, workspace.saved), workspaceRoot);
+  }
+
+  /** The overlay `config` implies for `workspaceRoot`. */
+  private overlayPathsFor(
+    config: PluginConfigState,
+    workspaceRoot?: string,
+  ): string[] {
     const disabledIds = new Set(config.disabledPluginIds ?? []);
 
     const enabledPaths = this.resolvePluginPaths(
@@ -1147,7 +2034,7 @@ export class PluginLoaderService {
     );
     const optOutPaths = [
       ...this.resolveHarnessOverlayPaths(workspaceRoot),
-      ...this.discoverSkillsShPluginPaths(),
+      ...this.resolveSkillsShOverlayPaths(workspaceRoot),
     ].filter((pluginPath) => !disabledIds.has(path.basename(pluginPath)));
 
     return Array.from(new Set([...enabledPaths, ...optOutPaths]));

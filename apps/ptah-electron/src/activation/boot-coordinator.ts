@@ -44,22 +44,32 @@
  */
 
 import type { IStateStorage } from '@ptah-extension/platform-core';
+import type {
+  BackendReadiness,
+  BootPhase,
+  BootReadinessChangedPayload,
+} from '@ptah-extension/shared';
 import type { DiagnosticsHandle } from '@ptah-extension/vscode-core';
 import type { ThothRuntimeRefs } from '@ptah-extension/thoth-runtime';
 import type { GatewayService } from '@ptah-extension/messaging-gateway';
 import type { GatewayChatBridge } from '@ptah-extension/gateway-chat-bridge';
+import type { LaneOutcomesDisposer } from '@ptah-extension/lane-outcomes';
 import type { UpdateManager } from '../services/update/update-manager';
 
 /**
- * Coarse boot state for the renderer.
+ * Coarse boot state for the renderer — `BackendReadiness` from
+ * `@ptah-extension/shared`.
  *
  * `warming` is the initial state and holds until the post-window boot settles.
  * `failed` is set when that boot rejects. `degraded` is reserved for a boot
- * that completed with a subsystem missing; nothing sets it in Batch 1, and it
- * exists here because the renderer contract added in Batch 2 needs the full
- * vocabulary to be stable from the start.
+ * that completed with a subsystem missing; nothing sets it yet.
+ *
+ * This used to be a local copy of the same four literals. It was replaced
+ * rather than kept beside the shared type: the renderer narrows a pushed value
+ * with `isBackendReadiness`, and two independently-edited definitions of one
+ * wire vocabulary is exactly how a producer starts emitting a member the guard
+ * rejects.
  */
-export type BootReadiness = 'warming' | 'ready' | 'degraded' | 'failed';
 
 /**
  * The state of persistence at the moment the boot stopped being able to change
@@ -97,12 +107,31 @@ export interface BootRefs extends ThothRuntimeRefs {
     stop: () => void;
     switchWorkspace: (p: string) => void;
   } | null;
+  /**
+   * Secondary per-root git watchers (TASK_2026_855). Attached by the heavy
+   * boot after the primary watcher; disposed beside it.
+   */
+  gitRootWatchers: { dispose: () => void } | null;
   /** Telegram / Discord / Slack gateway. Created after the window. */
   messagingGateway: GatewayService | null;
   /** Gateway inbound -> agent session bridge. Created after the gateway. */
   chatBridge: GatewayChatBridge | null;
   /** GitHub-releases update checker. Created after the window. */
   updateManager: UpdateManager | null;
+  remoteMachines: { dispose: () => void } | null;
+  /** Detached review queue worker and its drain interval. */
+  reviewWorker: {
+    dispose: () => void;
+    awaitStopped: () => Promise<void>;
+  } | null;
+  /**
+   * Task-end hook detector and run worker (TASK_2026_886). Started once by
+   * the heavy boot after the review worker; null without SQLite.
+   */
+  taskEndHook: {
+    dispose: () => void;
+    awaitStopped: () => Promise<void>;
+  } | null;
   /**
    * Ptah CLI registry, resolved eagerly while the container is healthy so
    * `will-quit` disposes a captured instance instead of forcing a first-time
@@ -115,8 +144,85 @@ export interface BootRefs extends ThothRuntimeRefs {
    * {@link cliRegistry}.
    */
   agentProcessManager: { disposeAll: () => Promise<void> } | null;
+  /**
+   * Lane-outcomes write drain, captured from `LANE_OUTCOME_TOKENS.DISPOSER`.
+   * Awaited after the agent reap and before SQLite close; it bounds itself.
+   */
+  laneOutcomesDisposer: LaneOutcomesDisposer | null;
+  /** Captured usage write drain, awaited before the session database closes. */
+  sessionUsageSink: {
+    flush: () => Promise<void>;
+    requestFinalization?: (id: string) => Promise<void> | void;
+  } | null;
+  /** SDK teardown must settle before the usage sink is drained. */
+  sdkAdapter: {
+    dispose: () => Promise<void>;
+    getLiveSessionUsageIds?: () => string[];
+  } | null;
+  /**
+   * Child chat session spawner (TASK_2026_584). `dispose()` is synchronous and
+   * idempotent: it ends every live child (`host-shutdown`), clears its timers
+   * and releases its policy and MCP root. Disposed BEFORE
+   * {@link agentProcessManager}; captured eagerly for the same reason as
+   * {@link cliRegistry}.
+   */
+  sessionSpawner: { dispose: () => void } | null;
+  /**
+   * Main-chat SDK sessions (`SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER`).
+   * `disposeAllSessionsForShutdown()` ends every live session and waits for
+   * each named Claude account run lease to be released, a write that goes
+   * through the SQLite connection. Awaited (bounded) BEFORE `SQLite close`;
+   * captured eagerly for the same reason as {@link cliRegistry}.
+   */
+  chatSessions: { disposeAllSessionsForShutdown: () => Promise<void> } | null;
+  /**
+   * Host routing coordinator (`CHAT_TOKENS.HOST_ROUTING_COORDINATOR`).
+   * `dispose()` is synchronous and releases its adapter, session-id and
+   * setting subscriptions. Captured eagerly for the same reason as
+   * {@link cliRegistry}; `null` when it was never registered or resolved.
+   */
+  hostRouting: { dispose: () => void } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */
   providerProxyPool: { disposeAll: () => Promise<void> } | null;
+  /**
+   * Out-of-process database integrity check. `dispose()` kills a worker that is
+   * mid-`quick_check`, and it must run BEFORE `SQLite close` because a check
+   * that completes writes its verdict through the shared connection.
+   *
+   * Resolved eagerly by the heavy boot for the same reason as
+   * {@link cliRegistry}, and structural rather than the concrete
+   * `SqliteIntegrityService` so this file keeps importing nothing at runtime.
+   */
+  integrityService: { dispose: () => void } | null;
+  /**
+   * `PERSISTENCE_TOKENS.WAL_CHECKPOINT_SCHEDULER`, set only when it started
+   * (main-loop-sync-blocks fix 11). `dispose()` stops its timer, kills the
+   * checkpoint `utilityProcess` and restores SQLite's auto-checkpoint; it
+   * must run BEFORE `SQLite close` so the close's TRUNCATE checkpoint never
+   * waits on the worker's checkpointer lock.
+   */
+  walCheckpointScheduler: { dispose: () => void } | null;
+  /**
+   * `PLATFORM_TOKENS.WORKSPACE_WATCHER` — `ElectronWorkspaceWatcher`, which owns
+   * the watch host `utilityProcess` (TASK_2026_437 C8). `dispose()` kills the
+   * host synchronously and touches no SQLite. Captured pre-window with the
+   * other shutdown handles; resolving it forks nothing.
+   */
+  workspaceWatcher: { dispose: () => void } | null;
+  /**
+   * `MEMORY_TOKENS.SQLITE_SEARCH_WORKER` — `SearchWorkerClient`, which owns the
+   * read-only SQLite search `utilityProcess`. `dispose()` kills it, stops
+   * respawns and settles once the process has exited (bounded at 2 s); it
+   * writes nothing. Captured pre-window; resolving forks nothing.
+   */
+  searchWorker: { dispose: () => Promise<void> } | null;
+  /**
+   * `TOKENS.TREE_SITTER_PARSER_SERVICE`, the instance phase 2 already built
+   * (its registration resolves it). `dispose()` stops the tree-sitter
+   * `utilityProcess` and settles every waiting parse with an error; it
+   * writes nothing. Captured after DI so quit never builds a new parser.
+   */
+  treeSitterParser: { dispose: () => void } | null;
   /**
    * Window-bounds persistence storage. Not a disposable — `app.on('activate')`
    * needs it to recreate the window on macOS.
@@ -131,7 +237,6 @@ export function createEmptyBootRefs(): BootRefs {
     sqliteConnection: null,
     memoryCurator: null,
     memoryTrigger: null,
-    skillSynthesis: null,
     skillTrigger: null,
     cronScheduler: null,
     symbolWatcher: null,
@@ -139,12 +244,27 @@ export function createEmptyBootRefs(): BootRefs {
     // host-owned
     diagnostics: null,
     gitWatcher: null,
+    gitRootWatchers: null,
     messagingGateway: null,
     chatBridge: null,
     updateManager: null,
+    remoteMachines: null,
+    reviewWorker: null,
+    taskEndHook: null,
     cliRegistry: null,
     agentProcessManager: null,
+    laneOutcomesDisposer: null,
+    sessionUsageSink: null,
+    sdkAdapter: null,
+    sessionSpawner: null,
+    chatSessions: null,
+    hostRouting: null,
     providerProxyPool: null,
+    integrityService: null,
+    walCheckpointScheduler: null,
+    workspaceWatcher: null,
+    searchWorker: null,
+    treeSitterParser: null,
     resolvedStateStorage: null,
   };
 }
@@ -177,7 +297,27 @@ function unrefTimer(timer: unknown): void {
   }
 }
 
+export interface BootCoordinatorOptions {
+  /**
+   * Never arm the warmup barrier; {@link BootCoordinator.armWarmup} becomes a
+   * logged no-op.
+   *
+   * `main.ts` sets this from `PTAH_E2E=1`. A harness launch with no workspace
+   * never creates a memory curator, so the barrier would sit out its full
+   * {@link WARMUP_BARRIER_TIMEOUT_MS} on every test boot and then skip warmup
+   * anyway (TASK_2026_389). Read at the composition point rather than here to
+   * keep this module free of process-level lookups.
+   */
+  skipWarmup?: boolean;
+}
+
 export class BootCoordinator {
+  private readonly skipWarmup: boolean;
+
+  constructor(options: BootCoordinatorOptions = {}) {
+    this.skipWarmup = options.skipWarmup ?? false;
+  }
+
   /**
    * The stable refs object. `readonly` and never reassigned — `main.ts` holds
    * this exact reference for the whole process lifetime.
@@ -185,9 +325,54 @@ export class BootCoordinator {
   readonly refs: BootRefs = createEmptyBootRefs();
 
   private readonly abortController = new AbortController();
-  private readinessState: BootReadiness = 'warming';
+  private readinessState: BackendReadiness = 'warming';
   private postWindowPromise: Promise<void> | null = null;
   private pending = false;
+
+  /**
+   * Epoch ms of boot start. Read by every snapshot so the renderer can show
+   * elapsed time; captured at construction because `main.ts` builds the
+   * coordinator as the first thing it does inside `whenReady`.
+   */
+  readonly startedAt = Date.now();
+
+  /** The stage the boot has reached. Display-only; see {@link BootPhase}. */
+  private phase: BootPhase = 'starting';
+
+  /** Human-facing label for the current phase, if the emitter supplied one. */
+  private detail: string | undefined;
+
+  /**
+   * The single readiness emitter, registered by `main.ts`.
+   *
+   * A plain function, deliberately — NOT a container. Every import in this file
+   * is `import type`, which is what makes the module loadable under ts-jest
+   * without an Electron runtime, and resolving DI here would end that. The
+   * broadcaster that owns the container lives in
+   * `boot-readiness-broadcaster.ts`.
+   */
+  private emitReadiness:
+    ((payload: BootReadinessChangedPayload) => void) | null = null;
+
+  /**
+   * The once-per-boot degradation summary (TASK_2026_383, component 3).
+   *
+   * A plain function for the same reason {@link emitReadiness} is one: reading
+   * `TOKENS.DEGRADATION_REPORTER` here would put a runtime import in a module
+   * whose every import is `import type`, which is what lets it load under
+   * ts-jest with no Electron runtime. `wire-runtime.ts` owns the container and
+   * arms this beside the warmup barrier.
+   *
+   * Cleared as it fires, so "one line per boot" holds even if a future caller
+   * reaches the terminal transition twice.
+   *
+   * This is the THIRD field of this shape in the class (`emitReadiness`,
+   * `warmupRun`, `bootSummary`), each with its own arm/fire pair. Three copies
+   * of a two-method pattern is still cheaper than the data-only registry an
+   * abstraction would have to be here (see the no-runtime-import rule above),
+   * but a FOURTH should trigger a look rather than a fourth copy.
+   */
+  private bootSummary: (() => void) | null = null;
 
   /**
    * The persistence gate's resolver, captured out of the promise's executor.
@@ -218,8 +403,115 @@ export class BootCoordinator {
   }
 
   /** Current readiness. Starts `warming`. */
-  get readiness(): BootReadiness {
+  get readiness(): BackendReadiness {
     return this.readinessState;
+  }
+
+  /**
+   * Register the one readiness emitter. Later calls replace the earlier one;
+   * there is exactly one broadcaster and it is wired in `main.ts` immediately
+   * after this object is constructed.
+   */
+  onReadinessChange(
+    emit: (payload: BootReadinessChangedPayload) => void,
+  ): void {
+    this.emitReadiness = emit;
+  }
+
+  /**
+   * Register the one per-boot degradation summary emitter.
+   *
+   * Called once, from `wire-runtime.ts`, beside {@link armWarmup}. It fires at
+   * the boot's terminal transition and exactly once, whether that boot settled
+   * or failed — a boot that FAILED is the one whose degradations a reader most
+   * needs, so hanging the line off the success branch alone would hide it at
+   * the worst moment.
+   *
+   * ## What "per boot" means here, exactly
+   *
+   * - **Once per PROCESS, for the STARTUP workspace only.** This rides
+   *   {@link startPostWindow}'s promise, and `main.ts` calls that once. A later
+   *   workspace switch boots through `booter.startOrJoin(active)` in
+   *   `wire-runtime.ts` directly and never touches the coordinator, so its
+   *   degradations accumulate in the reporter's tally but are never narrated by
+   *   a second line. Summarising a switch would need its own terminal signal;
+   *   that is not this batch's scope, and this is the limitation, not an
+   *   oversight.
+   * - **Best-effort on a quit.** `abort()` does not settle the post-window
+   *   promise — it fires the signal and lets the in-flight boot return. A boot
+   *   that observes `abortSignal` still gets its one line; a boot that ignores
+   *   the signal and is still pending when `will-quit`'s bounded drain expires
+   *   takes its line with it. Emitting from the timeout instead would print a
+   *   summary of a boot that is still running. Both halves are pinned by spec.
+   */
+  armBootSummary(emit: () => void): void {
+    this.bootSummary = emit;
+  }
+
+  /**
+   * Fire the armed summary, at most once, swallowing anything it throws.
+   *
+   * Runs after the phase and readiness have already been written and emitted,
+   * so a failure here is structurally incapable of disturbing the terminal
+   * transition it is only narrating.
+   */
+  private emitBootSummary(): void {
+    const emit = this.bootSummary;
+    if (emit === null) return;
+    this.bootSummary = null;
+    try {
+      emit();
+    } catch (error: unknown) {
+      console.warn(
+        '[BootCoordinator] degradation summary failed (non-fatal):',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  /**
+   * The current boot state, in the shape both the `boot:getReadiness` pull and
+   * the `boot:readinessChanged` push use.
+   */
+  snapshot(): BootReadinessChangedPayload {
+    return {
+      readiness: this.readinessState,
+      phase: this.phase,
+      ...(this.detail === undefined ? {} : { detail: this.detail }),
+      startedAt: this.startedAt,
+    };
+  }
+
+  /**
+   * Advance the boot phase and emit.
+   *
+   * **Edge-triggered**: a repeat of the current phase is ignored, so a caller
+   * placed inside a retry loop cannot turn this into a progress tick. The
+   * renderer's contract is one message per transition.
+   *
+   * Never throws. The call sites are the boot's own critical path, and a
+   * broadcast failure — a closed window, a container mid-teardown — must not
+   * be able to abort the boot it was only narrating.
+   */
+  setPhase(phase: BootPhase, detail?: string): void {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.detail = detail;
+    this.emitCurrent();
+  }
+
+  /** Emit the current snapshot, swallowing anything the emitter throws. */
+  private emitCurrent(): void {
+    const emit = this.emitReadiness;
+    if (emit === null) return;
+    try {
+      emit(this.snapshot());
+    } catch (error: unknown) {
+      console.warn(
+        '[BootCoordinator] readiness emit failed (non-fatal):',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
   }
 
   /** `true` only while a post-window boot promise is still pending. */
@@ -262,9 +554,19 @@ export class BootCoordinator {
         if (this.readinessState === 'warming') {
           this.readinessState = 'ready';
         }
+        // `settled` is the terminal phase and pairs with a terminal readiness.
+        // Set both before emitting, so the renderer never sees a `ready`
+        // message still carrying `index`.
+        this.phase = 'settled';
+        this.detail = undefined;
+        this.emitCurrent();
       })
       .catch((error: unknown) => {
         this.readinessState = 'failed';
+        // The phase is deliberately KEPT: "failed during `harness`" is the only
+        // thing the renderer can say about where a boot died, and overwriting
+        // it with `settled` would throw that away.
+        this.emitCurrent();
         console.error(
           '[BootCoordinator] Post-window boot failed:',
           error instanceof Error ? error.message : String(error),
@@ -282,6 +584,11 @@ export class BootCoordinator {
         this.markPersistenceSettled({
           sqliteOpen: this.refs.sqliteConnection?.isOpen ?? false,
         });
+        // LAST, and in `finally` rather than beside `this.phase = 'settled'`
+        // above, for two reasons: a failed boot must still get its one line,
+        // and running after both terminal branches means the summary cannot be
+        // upstream of anything — not the phase, not the readiness, not the gate.
+        this.emitBootSummary();
       });
   }
 
@@ -374,6 +681,17 @@ export class BootCoordinator {
    * the QUESTION of when it may run.
    */
   armWarmup(run: () => void | Promise<void>): void {
+    if (this.skipWarmup) {
+      // Settled, not merely unarmed: `notifyWindowLoaded` must stay a no-op
+      // and no poll or deadline timer may ever be created.
+      if (!this.warmupSettled) {
+        this.warmupSettled = true;
+        console.log(
+          '[BootCoordinator] Embedder warmup skipped — e2e harness (PTAH_E2E=1)',
+        );
+      }
+      return;
+    }
     this.warmupRun = run;
     if (this.warmupArmed) return;
     this.warmupArmed = true;

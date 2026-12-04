@@ -22,7 +22,9 @@
  * revision) BEFORE any side effect. A stale broadcaster that captured a tab id
  * the tab has since re-used, or a delayed `session:status` probe carrying an
  * older revision, is dropped without finalizing, idling or re-lighting
- * anything (review F1). Sessions that resolve no tab (surface-owned) get the
+ * anything (review F1). Exact prompt retirement is the exception: a terminal
+ * event retires only its `consumedClientMessageId` for each resolved tab,
+ * regardless of revision acceptance. Sessions that resolve no tab get the
  * same revision guard from a small per-session map here.
  *
  * ONE exception, opt-in per call: the terminal heal (TASK_2026_371). A bound
@@ -51,10 +53,11 @@ import {
 import type { TabState } from '@ptah-extension/chat-types';
 import { MessageFinalizationService } from './message-finalization.service';
 import { PermissionHandlerService } from './permission-handler.service';
+import { QueuedPromptRecord } from './queued-prompt-record.service';
 
 interface ResolvedTab {
   readonly tab: TabState;
-  /** The workspace that owns the tab; `undefined` only when unknown. */
+  /** The workspace that owns the tab; `undefined` when unknown or none. */
   readonly workspacePath: string | undefined;
 }
 
@@ -67,6 +70,7 @@ export class TurnStateApplier {
   private readonly finalization = inject(MessageFinalizationService);
   private readonly liveness = inject(SessionLivenessRegistry);
   private readonly permissionHandler = inject(PermissionHandlerService);
+  private readonly queuedPrompts = inject(QueuedPromptRecord);
   /**
    * Last accepted revision per session for events that resolve no tab. Keyed
    * by session id; bounded by `SURFACE_REVISION_MAP_LIMIT`.
@@ -91,6 +95,14 @@ export class TurnStateApplier {
   ): void {
     const ordered = options?.ordered ?? true;
     const resolved = this.resolveTabs(event, tabId);
+    if (event.retirementOnly) {
+      if (event.consumedClientMessageId) {
+        for (const { tab } of resolved) {
+          this.queuedPrompts.remove(tab.id, event.consumedClientMessageId);
+        }
+      }
+      return;
+    }
     const targets = resolved.filter(({ tab }) => {
       const accepted = this.tabManager.canApplyTurnState(
         tab.id,
@@ -113,17 +125,31 @@ export class TurnStateApplier {
     });
 
     if (isTerminalTurnPhase(event.phase)) {
+      // Consumption is a backend fact even when a tab rejects this revision.
+      // Never clear other prompts still waiting behind this turn.
+      if (event.consumedClientMessageId) {
+        for (const { tab } of resolved) {
+          this.queuedPrompts.remove(tab.id, event.consumedClientMessageId);
+        }
+      }
       // Finalize FIRST: `applyFinalizedTurn` flips `loaded` only while the tab
       // is still `streaming`, so the backend phase written next is what the
       // tab keeps.
       const isAborted =
         event.phase === 'failed' ||
         (event.terminalReason !== null && event.terminalReason !== 'completed');
+      const isInterrupted =
+        event.terminalReason === 'aborted_streaming' ||
+        event.terminalReason === 'aborted_tools';
       // Hard-deny ids are bucketed per session; a bucket is drained once per
       // event even when the session fans out to several tabs.
       const consumed = new Map<string, ReadonlySet<string>>();
       for (const { tab } of targets) {
-        this.finalization.finalizeCurrentMessage(tab.id, isAborted);
+        if (isInterrupted) {
+          this.finalization.finalizeCurrentMessage(tab.id, true, true, event.stopCause);
+        } else {
+          this.finalization.finalizeCurrentMessage(tab.id, isAborted);
+        }
         const bucket = event.sessionId ?? tab.claudeSessionId ?? tab.id;
         let ids = consumed.get(bucket);
         if (!ids) {
@@ -155,7 +181,7 @@ export class TurnStateApplier {
     );
     if (rejectedOwnTab) return;
 
-    // Surface-owned sessions (harness builder, wizard, tribunal conductor)
+    // Surface-owned sessions (harness builder, wizard)
     // resolve no tab and are still live sessions — the sidebar dot must follow
     // them too. The same is true for a session whose tab now belongs to a
     // replacement session: the write is for the OLD session id only and never
@@ -195,7 +221,9 @@ export class TurnStateApplier {
     if (tabId) {
       const byId = this.tabManager.findTabByIdAcrossWorkspaces(tabId);
       if (byId) {
-        return [{ tab: byId.tab, workspacePath: byId.workspacePath }];
+        return [
+          { tab: byId.tab, workspacePath: byId.workspacePath ?? undefined },
+        ];
       }
     }
     // `SessionId.from` throws on a non-UUID and the event can carry no session
@@ -207,13 +235,14 @@ export class TurnStateApplier {
     if (bound.length > 0) {
       return bound.map((tab) => ({
         tab,
-        workspacePath: this.tabManager.findTabByIdAcrossWorkspaces(tab.id)
-          ?.workspacePath,
+        workspacePath:
+          this.tabManager.findTabByIdAcrossWorkspaces(tab.id)?.workspacePath ??
+          undefined,
       }));
     }
     const lookup = this.tabManager.findTabBySessionIdAcrossWorkspaces(session);
     return lookup
-      ? [{ tab: lookup.tab, workspacePath: lookup.workspacePath }]
+      ? [{ tab: lookup.tab, workspacePath: lookup.workspacePath ?? undefined }]
       : [];
   }
 

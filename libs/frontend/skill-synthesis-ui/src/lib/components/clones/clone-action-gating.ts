@@ -23,7 +23,41 @@
  * `authored` and `synth` entries can never be rebased and must never be offered
  * the action.
  */
-import type { CloneSummary, SkillCloneStatus } from '@ptah-extension/shared';
+import { formatDuration, formatRelative as formatRelativeAge } from '@ptah-extension/ui';
+import {
+  isRetiredRole,
+  type CloneSummary,
+  type SkillCloneKind,
+  type SkillCloneStatus,
+} from '@ptah-extension/shared';
+import { isRoleAgentClone } from '../../role-agent-clone';
+
+export { isRoleAgentClone };
+
+/**
+ * True for an agent clone whose role Phase 4 retired and whose file the setup
+ * wizard wrote and nobody changed (`setup-wizard` origin and
+ * `wizardOriginUnchanged === true`). Read-only history. A file with a retired
+ * slug and no wizard origin, or a wizard file that a hand edit changed, is
+ * user-owned and stays active (same rule as `AgentRoleResolver`). The
+ * `setup-wizard` provenance survives a hand edit, so the unchanged signal is
+ * required.
+ */
+export function isRetiredRoleClone(
+  clone: CloneSummary,
+  isRetired: (slug: string) => boolean = isRetiredRole,
+): boolean {
+  return (
+    clone.kind === 'agent' &&
+    isRetired(clone.slug) &&
+    clone.provenance?.kind === 'setup-wizard' &&
+    clone.wizardOriginUnchanged === true
+  );
+}
+
+/** Reason shown when an action is not available for a retired role. */
+export const RETIRED_ROLE_REASON =
+  'This role was replaced by a phase. It is read-only history now.';
 
 /** Availability of one card action plus the reason when it is unavailable. */
 export interface CloneActionState {
@@ -51,6 +85,8 @@ export interface CloneActionModel {
   readonly eligibility: CloneEnhanceEligibility;
   /** Compact eligibility tag: `3/5 runs`, `cooldown 2h`, or `ready`. */
   readonly eligibilityLabel: string;
+  /** Retired role: the card shows the badge and history only. */
+  readonly retired: boolean;
 }
 
 /**
@@ -70,6 +106,18 @@ export const REBASE_EXPLANATION =
   'Rebase replaces your local copy with the current upstream version. ' +
   'The pre-rebase body is snapshotted to history first, so it can be reverted.';
 
+/**
+ * What "Rebase all diverged" does, for the bulk confirmation surface.
+ *
+ * Composed from {@link REBASE_EXPLANATION} rather than restated: there is one
+ * canonical sentence for what a rebase costs, and the batch only adds the fact
+ * that it happens once per entry, sequentially.
+ */
+export const BULK_REBASE_EXPLANATION =
+  REBASE_EXPLANATION +
+  ' This runs once for every eligible entry in this kind, one at a time, and ' +
+  'keeps going if an individual entry fails.';
+
 const NO_UPSTREAM_NOTE: Partial<Record<SkillCloneStatus, string>> = {
   authored:
     'Authored here — this entry has no upstream source, so there is nothing ' +
@@ -87,31 +135,127 @@ export function hasUpstreamSource(clone: CloneSummary): boolean {
   return clone.cloneStatus === 'clone' || clone.cloneStatus === 'diverged';
 }
 
+/**
+ * The clones of ONE kind that a bulk rebase may act on.
+ *
+ * Deliberately derived here rather than spelled out in a template, so the bulk
+ * control and the per-card Rebase button can never disagree about what is
+ * eligible. Four conditions, all necessary:
+ *
+ * - `kind` matches the visible tab — the confirmation names a count the user
+ *   can see, and a control that acts on off-screen rows is a trap.
+ * - `diverged` — there is nothing to rebase onto otherwise.
+ * - `orphaned !== true` — an orphan HAS no upstream any more. Compared against
+ *   `true` explicitly: `CloneSummary.orphaned` is optional and `undefined`
+ *   means "this producer did not read the sidecars", which must be treated as
+ *   "not orphaned" (see the contract note on the field).
+ * - {@link hasUpstreamSource} — `authored` / `synth` entries have no
+ *   `originPluginId`, so `skillSynthesis:rebaseClone` answers
+ *   `Cannot resolve upstream source`. Firing those calls is the doomed-batch
+ *   bug.
+ */
+export function eligibleForBulkRebase(
+  clones: readonly CloneSummary[],
+  kind: SkillCloneKind,
+): CloneSummary[] {
+  return clones.filter(
+    (c) => bulkRebaseCandidate(c, kind) && !isRoleAgentClone(c),
+  );
+}
+
+function bulkRebaseCandidate(c: CloneSummary, kind: SkillCloneKind): boolean {
+  return (
+    c.kind === kind && c.diverged && c.orphaned !== true && hasUpstreamSource(c)
+  );
+}
+
+/**
+ * How many role agents a bulk rebase of this kind skips. A fifth condition of
+ * {@link eligibleForBulkRebase}: a role file is rebased from its own card.
+ */
+export function bulkSkippedRoleCount(
+  clones: readonly CloneSummary[],
+  kind: SkillCloneKind,
+): number {
+  return clones.filter((c) => bulkRebaseCandidate(c, kind) && isRoleAgentClone(c))
+    .length;
+}
+
+/**
+ * Whether the drawer may offer the body editor for this entry.
+ *
+ * Two conditions, and the whole rule lives here rather than half here and half
+ * in the view's `computed`:
+ *
+ * - An entry is selected. A `null` clone is a closed drawer, and whatever body
+ *   is still held belongs to whatever was open before it.
+ * - Its body has loaded. The editor seeds its draft from that body, so seeding
+ *   from `null` would let a Save overwrite the file with text the user never
+ *   saw.
+ *
+ * ORPHANED ENTRIES ARE DELIBERATELY EDITABLE. `orphaned` means the upstream
+ * source is gone, which makes Rebase meaningless — hence
+ * {@link eligibleForBulkRebase} excluding it — but the clone's OWN file is
+ * still on disk and still writable, and the field's contract says the entry is
+ * "now effectively user-owned" (`rpc-skill-clone.types.ts`, the `orphaned`
+ * note). An orphan is the entry a user is MOST likely to want to edit, since
+ * nothing upstream will ever reconcile it again. Withholding the editor there
+ * would refuse a write the backend accepts.
+ *
+ * Nothing in `CloneSummary` reports that the clone FILE is missing, so there is
+ * no client-side gate for an externally deleted entry. That case is refused by
+ * `skillSynthesis:saveCloneBody` (`written: false` → `INVALID_PARAMS`), which
+ * creates nothing.
+ */
+export function canEditCloneBody(
+  clone: CloneSummary | null,
+  body: string | null,
+): boolean {
+  return clone !== null && body !== null;
+}
+
+/**
+ * Why an empty body may not be submitted, in the user's terms.
+ *
+ * `SkillSaveCloneBodyParamsSchema` enforces `.min(1)` and must keep doing so —
+ * an emptied clone is reconciled outward as an empty entry into every harness
+ * directory. But its refusal reads `Invalid parameters for
+ * skillSynthesis:saveCloneBody`, which is written for whoever wrote the RPC.
+ * This sentence is the same rule, addressed to the person typing.
+ */
+export const EMPTY_BODY_REASON =
+  'A body cannot be emptied from here. This file is mirrored into every ' +
+  'harness directory, so saving nothing would publish an empty entry — delete ' +
+  'the entry instead, or press Cancel to keep the current body.';
+
+/**
+ * Whether an edited body may be SUBMITTED, and why not when it may not.
+ *
+ * Mirrors the backend floor client-side so the developer-facing refusal is
+ * never the thing the user meets. Whitespace-only counts as empty: the schema
+ * would accept `'   '`, but a clone whose whole body is three spaces is the
+ * same mistake with a worse outcome — it passes validation and publishes.
+ *
+ * Returns the reason rather than a boolean so the caller cannot disable a
+ * control without having the explanation to hand.
+ */
+export function cloneBodyDraftRefusal(draft: string): string | null {
+  return draft.trim().length === 0 ? EMPTY_BODY_REASON : null;
+}
+
 /** The status word shown on the card: divergence outranks the stored status. */
 export function cloneStatusLabel(clone: CloneSummary): SkillCloneStatus {
   return clone.diverged ? 'diverged' : clone.cloneStatus;
 }
 
-/** Coarse duration for eligibility copy: minutes, then hours, then days. */
-export function formatDuration(ms: number): string {
-  const minutes = Math.max(1, Math.floor(ms / 60_000));
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-/** Relative "x ago" for epoch-ms timestamps; `—` when never. */
-export function formatRelative(epochMs: number | null): string {
+/**
+ * Relative "x ago" for epoch-ms timestamps; `—` when never or not finite.
+ * The text comes from the shared `formatRelative` owner (imported as `formatRelativeAge`). This wrapper only
+ * keeps the null guard and the em dash.
+ */
+export function formatCloneAge(epochMs: number | null): string {
   if (epochMs === null || !Number.isFinite(epochMs)) return '—';
-  const deltaMs = Date.now() - epochMs;
-  if (deltaMs < 0) return 'just now';
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  return formatRelativeAge(epochMs, Date.now());
 }
 
 /**
@@ -126,12 +270,22 @@ export function formatHistoryTimestamp(ts: string): string {
   return `${y}-${mo}-${d} ${h}:${mi}`;
 }
 
-/** Success rate as a percentage, or `—` when nothing has been recorded. */
-export function formatSuccessRate(clone: CloneSummary): string | null {
-  if (clone.invocationCount <= 0 || !Number.isFinite(clone.successRate)) {
-    return null;
+/**
+ * Success rate as a percentage, or `No grade` when the clone is ungraded.
+ *
+ * `CloneSummary.successRate` is nullable (`number | null`). A null grade
+ * renders `No grade`, regardless of the invocation count. The `typeof` guard is the narrowing test:
+ * `Number.isFinite` accepts `unknown` and narrows nothing, so arithmetic
+ * after it would not compile against the nullable field. A null rate — and
+ * a non-finite number, defensively — renders `No grade` instead of a
+ * fabricated percentage.
+ */
+export function formatSuccessRate(clone: CloneSummary): string {
+  const rate: number | null = clone.successRate;
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    return 'No grade';
   }
-  return `${Math.round(clone.successRate * 100)}%`;
+  return `${Math.round(rate * 100)}%`;
 }
 
 function remainingCooldownMs(clone: CloneSummary, now: number): number {
@@ -148,7 +302,24 @@ function remainingCooldownMs(clone: CloneSummary, now: number): number {
 export function cloneActionModel(
   clone: CloneSummary,
   now: number = Date.now(),
+  isRetired: (slug: string) => boolean = isRetiredRole,
 ): CloneActionModel {
+  if (isRetiredRoleClone(clone, isRetired)) {
+    const blocked: CloneActionState = {
+      enabled: false,
+      reason: RETIRED_ROLE_REASON,
+    };
+    return {
+      enhance: blocked,
+      revert: blocked,
+      rebase: null,
+      keep: null,
+      upstreamNote: null,
+      eligibility: 'ready',
+      eligibilityLabel: 'retired',
+      retired: true,
+    };
+  }
   const belowThreshold = clone.invocationCount < clone.enhanceMinInvocations;
   const cooldownMs = remainingCooldownMs(clone, now);
 
@@ -204,6 +375,7 @@ export function cloneActionModel(
       upstreamNote: null,
       eligibility,
       eligibilityLabel,
+      retired: false,
     };
   }
 
@@ -217,5 +389,6 @@ export function cloneActionModel(
     upstreamNote,
     eligibility,
     eligibilityLabel,
+    retired: false,
   };
 }

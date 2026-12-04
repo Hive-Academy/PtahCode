@@ -2,15 +2,19 @@
  * Electron Shell Component
  *
  * Top-level layout for the Electron desktop application.
- * Uses a single workspace gate before showing the main app:
- *   1. Workspace gate — users without a folder open see the open-folder page
- *   2. Main app — users with a workspace get the 3-panel layout
+ * Shows a loading state until the first workspace sync settles, then the
+ * welcome page or a configuration surface before a workspace opens.
+ * With a workspace, the main app uses the 3-panel layout.
+ * Machines (remote workers, TASK_2026_858) needs no local folder: its tab
+ * stays in the navbar without one, and the welcome yields to it.
  *
  * 3-panel layout:
- *   - Global navbar: Logo, theme toggle, settings, editor toggle
+ *   - Global navbar: Logo, tabs (Chat, Voice, Tasks, Reviews, Apps,
+ *     Machines, Analytics), Thoth/Marketplace/Setup/Settings icon buttons,
+ *     theme toggle, notifications
  *   - Workspace sidebar (left) — folder list
  *   - Chat panel (center) — reuses AppShellComponent entirely
- *   - Editor panel (right, toggleable) — Monaco editor + file tree
+ *   - Git dock (right, toggleable) — git status, source control, diff view
  *
  * Resizable dividers between panels. macOS title bar drag region on navbar.
  */
@@ -20,52 +24,97 @@ import {
   ChangeDetectionStrategy,
   inject,
   signal,
+  computed,
   effect,
   untracked,
   Type,
+  ElementRef,
+  viewChild,
+  afterNextRender,
+  Injector,
 } from '@angular/core';
-import { NgComponentOutlet } from '@angular/common';
+import { DOCUMENT, NgComponentOutlet } from '@angular/common';
+import { Router, RouterOutlet } from '@angular/router';
 import {
   LucideAngularModule,
-  Settings,
   BarChart3,
-  Zap,
-  Bot,
-  GitBranch,
-  Sparkles,
+  ArrowLeft,
   LayoutGrid,
-  Wrench,
-  Store,
-  RadioTower,
-  Scale,
   ClipboardList,
+  Bot,
+  GitPullRequest,
+  AppWindow,
+  Mic,
+  RotateCw,
+  Server,
 } from 'lucide-angular';
 import {
   ElectronLayoutService,
   VSCodeService,
   AppStateManager,
+  SETUP_RUN_ENTRY,
+  SurfaceRouterService,
+  NOTIFICATION_FOCUS_ROUTER,
 } from '@ptah-extension/core';
+// Component-free entry: the Machines view loads through the route table's
+// `loadComponent`; the shell reads only the store for the tab badge.
+import { MachinesStore } from '@ptah-extension/machines-ui/services';
 import { AppShellComponent } from './app-shell.component';
+// Used only inside `@defer` in the template: the compiler turns this
+// declaration into a dynamic import (lazy chunk). Keep it a declaration of
+// its own and do not use the class anywhere else in this file.
 import { ElectronWelcomeComponent } from './electron-welcome.component';
+import { WorkspaceLoadingStateComponent } from './workspace-loading-state.component';
+import { GlobalConfigActionsComponent } from '../molecules/global-config-actions.component';
 import { WorkspaceSidebarComponent } from '../organisms/workspace-sidebar.component';
 import {
   SidebarTabComponent,
   ElectronResizeHandleComponent,
   ThemeToggleComponent,
 } from '@ptah-extension/chat-ui';
+import {
+  NotificationAnnouncerComponent,
+  NotificationCenterComponent,
+  NotificationSnackbarComponent,
+  NotificationSoundService,
+} from '@ptah-extension/notification-center';
+import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
+import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
+import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 @Component({
   selector: 'ptah-electron-shell',
   standalone: true,
   imports: [
     AppShellComponent,
     ElectronWelcomeComponent,
+    WorkspaceLoadingStateComponent,
     WorkspaceSidebarComponent,
     SidebarTabComponent,
     ElectronResizeHandleComponent,
     NgComponentOutlet,
+    RouterOutlet,
+    GlobalConfigActionsComponent,
     ThemeToggleComponent,
     LucideAngularModule,
+    NotificationCenterComponent,
+    NotificationSnackbarComponent,
+    NotificationAnnouncerComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahBadgeDirective,
+  ],
+  providers: [
+    {
+      provide: NOTIFICATION_FOCUS_ROUTER,
+      useExisting: NotificationFocusCoordinator,
+    },
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -75,6 +124,74 @@ import {
       width: 100%;
     }
 
+    :host-context([data-glass='on']) > .bg-surface-0 {
+      background-color: transparent;
+    }
+
+    :host-context([data-glass='on']) .electron-shell-root {
+      padding: 8px;
+      gap: 8px;
+    }
+
+    :host-context([data-glass='on']) .electron-shell-body {
+      gap: 0;
+    }
+
+    /* Glass panes take their depth from an outer shadow. overflow: hidden
+       would cut it at the body's top and bottom edges; clip with an 8px
+       margin lets it reach into the root's 8px padding and still never
+       scrolls or overflows the window. Glass on only (any theme). */
+    :host-context([data-theme][data-glass='on']) .electron-shell-body {
+      overflow: clip;
+      overflow-clip-margin: 8px;
+    }
+
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > :not(ptah-electron-resize-handle):not(:last-child) {
+      margin-inline-end: 8px;
+    }
+
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > [data-test='configuration-surface-host']:has(
+        + ptah-electron-resize-handle
+      ) {
+      margin-inline-end: 0;
+    }
+
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > ptah-electron-resize-handle {
+      margin-inline: 1px;
+    }
+
+    /* Glass frame yield: the 8px root padding is chrome around every pane
+       (the resize handle's 6px + 1px margins already keep the chat↔dock
+       gutter at 8px). The chat column's 400px floor drops by that 16px so
+       the hidden-sidebar 1200px row still fits a 700px dock without flex
+       taking those pixels out of the dock (git-rail-collapse e2e, 699–701).
+       The dock keeps flex-shrink so a row that still does not fit — sidebar
+       open — gives the leftover to the dock (down to its 300px min) instead
+       of clipping the trailing Git tab. */
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > [data-test='configuration-surface-host'] {
+      min-width: 384px;
+    }
+
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > ptah-workspace-sidebar,
+    :host-context([data-glass='on']) .electron-shell-body > ptah-sidebar-tab,
+    :host-context([data-glass='on'])
+      .electron-shell-body
+      > [data-test='configuration-surface-host'],
+    :host-context([data-glass='on']) .electron-shell-body > .electron-git-dock {
+      border-radius: var(--glass-radius);
+      overflow: hidden;
+    }
+
     .titlebar-drag {
       -webkit-app-region: drag;
     }
@@ -82,175 +199,343 @@ import {
     .no-drag {
       -webkit-app-region: no-drag;
     }
+    .electron-tabs {
+      scrollbar-width: none;
+    }
+    .electron-tabs::-webkit-scrollbar {
+      display: none;
+    }
+    .electron-tabs .tab-label {
+      white-space: nowrap;
+    }
+    @media (max-width: 1023px) {
+      .electron-tabs .tab-label {
+        display: none;
+      }
+      .electron-tabs .tab {
+        min-width: 2.5rem;
+        padding-inline: 0.65rem;
+      }
+    }
   `,
   template: `
-    <div class="flex flex-col h-screen w-screen bg-base-100">
-      <!-- Global Navbar (spans full width, draggable on macOS) -->
+    <div
+      class="electron-shell-root flex flex-col h-screen w-screen bg-surface-0"
+    >
+      <!-- Global Navbar (spans full width, draggable on macOS).
+           One surface-1 plane and a single bottom edge. The canvas behind
+           the panels is the surface-0 root above. -->
       <div
-        class="flex items-center h-10 px-3 bg-base-200 border-b border-base-content/10 gap-2 flex-shrink-0"
+        class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
+        data-glass-surface="bar"
         [class.titlebar-drag]="isMac"
       >
         <!-- Logo + App name -->
         <div class="flex items-center gap-2 no-drag">
           <img
             [src]="ptahIconUri"
-            alt="Ptah"
+            alt="PtahCode"
             class="w-5 h-5 flex-shrink-0"
             width="20"
             height="20"
           />
           <span
             class="text-sm font-semibold text-base-content-muted select-none"
-            >Ptah</span
+            >PtahCode</span
           >
         </div>
 
         <!-- Spacer (left) -->
         <div class="flex-1"></div>
 
-        <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation) -->
-        @if (layout.hasWorkspaceFolders()) {
-          <div role="tablist" class="tabs tabs-lifted electron-tabs no-drag">
+        <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation).
+             Without a local folder the strip shrinks to Bots and Machines
+             (design-spec D12): remote machines need no local folder. -->
+        @if (layout.hasWorkspaceFolders() || layout.workspaceResolved()) {
+          <div
+            #electronTabs
+            role="tablist"
+            class="tabs tabs-lifted electron-tabs no-drag min-w-0 overflow-x-auto"
+          >
+            @if (layout.hasWorkspaceFolders()) {
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'chat'"
+                [attr.aria-selected]="appState.currentView() === 'chat'"
+                title="Chat"
+                aria-label="Chat"
+                (click)="onCanvasTab()"
+              >
+                <lucide-angular [img]="LayoutGridIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Chat</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'command-center'"
+                [attr.aria-selected]="
+                  appState.currentView() === 'command-center'
+                "
+                title="Voice"
+                aria-label="Voice"
+                (click)="openCommandCenter()"
+              >
+                <lucide-angular [img]="MicIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Voice</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'tasks'"
+                [attr.aria-selected]="appState.currentView() === 'tasks'"
+                title="Tasks"
+                aria-label="Tasks"
+                (click)="openTasks()"
+              >
+                <lucide-angular [img]="ClipboardListIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Tasks</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'review-runs'"
+                [attr.aria-selected]="appState.currentView() === 'review-runs'"
+                title="Reviews"
+                aria-label="Reviews"
+                (click)="openReviews()"
+              >
+                <lucide-angular
+                  [img]="GitPullRequestIcon"
+                  class="w-3.5 h-3.5"
+                />
+                <span class="tab-label whitespace-nowrap">Reviews</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'apps'"
+                [attr.aria-selected]="appState.currentView() === 'apps'"
+                title="Apps"
+                aria-label="Apps"
+                (click)="openApps()"
+              >
+                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Apps</span>
+              </button>
+            }
             <button
               role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'chat'"
-              [attr.aria-selected]="appState.currentView() === 'chat'"
-              title="Orchestra Canvas"
-              (click)="onCanvasTab()"
+              class="tab gap-1.5 no-drag whitespace-nowrap"
+              [class.tab-active]="appState.currentView() === 'bots'"
+              [attr.aria-selected]="appState.currentView() === 'bots'"
+              title="Bots"
+              aria-label="Bots"
+              (click)="appState.setCurrentView('bots')"
             >
-              <lucide-angular [img]="LayoutGridIcon" class="w-3.5 h-3.5" />
-              Canvas
+              <lucide-angular [img]="BotIcon" class="w-3.5 h-3.5" />
+              <span class="tab-label whitespace-nowrap">Bots</span>
             </button>
             <button
               role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'analytics'"
-              [attr.aria-selected]="appState.currentView() === 'analytics'"
-              title="Session Analytics"
-              (click)="openDashboard()"
+              class="tab gap-1.5 no-drag whitespace-nowrap"
+              data-testid="machines-tab"
+              [class.tab-active]="appState.currentView() === 'machines'"
+              [attr.aria-selected]="appState.currentView() === 'machines'"
+              title="Machines"
+              [attr.aria-label]="machinesTabLabel()"
+              (click)="openMachines()"
             >
-              <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
-              Dashboard
+              <lucide-angular [img]="ServerIcon" class="w-3.5 h-3.5" />
+              <span class="tab-label whitespace-nowrap">Machines</span>
+              <!-- A hint, not a button (D11); the tab's label says it. -->
+              @if (pendingApprovals() > 0) {
+                <span
+                  ptahBadge
+                  tone="warn"
+                  size="xs"
+                  count
+                  data-testid="machines-tab-approvals"
+                  aria-hidden="true"
+                  >{{ pendingApprovals() }}</span
+                >
+              }
             </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'thoth'"
-              [attr.aria-selected]="appState.currentView() === 'thoth'"
-              title="Thoth — agentic platform"
-              (click)="openThoth()"
-            >
-              <lucide-angular [img]="RadioTowerIcon" class="w-3.5 h-3.5" />
-              Thoth
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'tribunal'"
-              [attr.aria-selected]="appState.currentView() === 'tribunal'"
-              title="Tribunal — multi-vendor panel"
-              (click)="openTribunal()"
-            >
-              <lucide-angular [img]="ScaleIcon" class="w-3.5 h-3.5" />
-              Tribunal
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'tasks'"
-              [attr.aria-selected]="appState.currentView() === 'tasks'"
-              title="Tasks — .ptah/specs board"
-              (click)="openTasks()"
-            >
-              <lucide-angular [img]="ClipboardListIcon" class="w-3.5 h-3.5" />
-              Tasks
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'setup-hub'"
-              [attr.aria-selected]="appState.currentView() === 'setup-hub'"
-              title="Setup Hub"
-              (click)="openSetupHub()"
-            >
-              <lucide-angular [img]="WrenchIcon" class="w-3.5 h-3.5" />
-              Setup
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'marketplace'"
-              [attr.aria-selected]="appState.currentView() === 'marketplace'"
-              title="Marketplace"
-              (click)="openMarketplace()"
-            >
-              <lucide-angular [img]="StoreIcon" class="w-3.5 h-3.5" />
-              Marketplace
-            </button>
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag"
-              [class.tab-active]="appState.currentView() === 'settings'"
-              [attr.aria-selected]="appState.currentView() === 'settings'"
-              title="Settings"
-              (click)="openSettings()"
-            >
-              <lucide-angular [img]="SettingsIcon" class="w-3.5 h-3.5" />
-              Settings
-            </button>
+            @if (layout.hasWorkspaceFolders()) {
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'analytics'"
+                [attr.aria-selected]="appState.currentView() === 'analytics'"
+                title="Analytics"
+                aria-label="Analytics"
+                (click)="openDashboard()"
+              >
+                <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Analytics</span>
+              </button>
+            }
           </div>
         }
 
         <!-- Spacer (right) -->
         <div class="flex-1"></div>
 
-        <!-- Global actions — theme only (navigation moved to pills) -->
-        <div class="flex items-center gap-0.5 no-drag">
-          <!-- Theme toggle (always available) -->
+        <!-- Global actions: configuration, theme and notifications.
+             The back-office activity ticker never sits in this row: an
+             arriving message would resize the cluster and shift the tab
+             strip (TASK_2026_405). It lives in the canvas dock row instead,
+             pinned to that row's free left edge.
+             The cluster keeps a fixed minimum width and an always-present
+             32px back slot, so the conditional back button (and an in-flow
+             badge up to that slack) cannot move the centered tabs. The slot
+             is the back button's place; it stays empty while folders — and
+             therefore the tab strip — are showing. -->
+        <div
+          class="flex min-w-[13rem] shrink-0 items-center justify-end gap-0.5 no-drag"
+          data-testid="titlebar-global-actions"
+        >
+          <span
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center"
+            data-testid="titlebar-back-slot"
+          >
+            @if (
+              !layout.hasWorkspaceFolders() &&
+              (appState.openConfigurationSurface() !== null ||
+                appState.currentView() === 'machines' ||
+                appState.currentView() === 'bots')
+            ) {
+              <button
+                type="button"
+                ptahIconButton
+                label="Back to welcome"
+                data-test="config-back-to-welcome"
+                (click)="backToWelcome()"
+              >
+                <lucide-angular
+                  [img]="ArrowLeftIcon"
+                  class="w-4 h-4"
+                  aria-hidden="true"
+                />
+              </button>
+            }
+          </span>
+          <ptah-global-config-actions
+            [delegateSetup]="true"
+            [setupAttentionCount]="setupAttentionCount()"
+            [setupRunningCount]="setupRunningCount()"
+            [setupLabel]="setupTabLabel()"
+            (setupOpen)="openSetupHub()"
+          />
           <ptah-theme-toggle />
+          <ptah-notification-center #notificationCenter />
+          <ptah-notification-announcer />
         </div>
+        <ptah-notification-snackbar
+          [panelOpen]="notificationPanelOpen()"
+          (openNotifications)="openNotifications()"
+        />
       </div>
 
-      <!-- Content: Workspace gate → 3-panel layout -->
-      <!-- Gate 1: Workspace check (need a folder open to use the app) -->
-      @if (!layout.hasWorkspaceFolders()) {
-        <ptah-electron-welcome class="flex-1" />
-      }
-      <!-- Gate 2: Workspace with folder — show main app -->
-      @else {
+      <!-- Content: L1 loading until the first workspace sync settles, then
+           welcome, pre-workspace configuration, or workspace layout. -->
+      @if (!layout.workspaceResolved()) {
+        <ptah-workspace-loading-state
+          class="flex-1 min-h-0"
+          data-shell-surface
+          [workspaceName]="layout.pendingWorkspaceName()"
+        />
+      } @else if (
+        !layout.hasWorkspaceFolders() &&
+        appState.openConfigurationSurface() === null &&
+        appState.currentView() !== 'machines' &&
+        appState.currentView() !== 'bots'
+      ) {
+        <!-- Deferred so the welcome, its vitals stores and the
+             @ptah-extension/chat-ui/vitals molecules load as a lazy chunk,
+             out of the initial bundle. The placeholder keeps the same
+             flex-1 surface box, so the layout does not move while the
+             chunk loads. The welcome must not be used outside this block
+             nor re-exported by the chat barrel, or the compiler and esbuild
+             keep it eager (electron-welcome.lazy-boundary.spec.ts). -->
+        @defer (on immediate) {
+          <ptah-electron-welcome class="flex-1" data-shell-surface />
+        } @placeholder {
+          <div
+            class="flex-1"
+            data-shell-surface
+            data-testid="electron-welcome-placeholder"
+            aria-hidden="true"
+          ></div>
+        } @error {
+          <!-- A failed chunk load is cached by Angular and the module
+               loader, so a remount would fail again: Reload restarts the
+               renderer instead. -->
+          <div
+            class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center"
+            data-shell-surface
+            data-testid="electron-welcome-error"
+            role="alert"
+          >
+            <p class="text-sm text-base-content">
+              The welcome screen could not load.
+            </p>
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              data-testid="electron-welcome-reload"
+              (click)="reloadWindow()"
+            >
+              <lucide-angular
+                [img]="RotateCwIcon"
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              />
+              Reload
+            </button>
+          </div>
+        }
+      } @else if (!layout.hasWorkspaceFolders()) {
+        <!-- A configuration surface or Machines (D12) without a folder. -->
+        <div class="flex-1 min-h-0 overflow-hidden" data-shell-surface>
+          <router-outlet />
+        </div>
+      } @else {
         <!-- 3-Panel Content Area -->
-        <div class="flex flex-1 overflow-hidden">
+        <div class="electron-shell-body flex flex-1 min-h-0 overflow-hidden">
           <!-- Workspace sidebar (toggleable) -->
           @if (layout.workspaceSidebarVisible()) {
-            <ptah-workspace-sidebar [width]="layout.workspaceSidebarWidth()" />
+            <ptah-workspace-sidebar
+              class="shrink-0"
+              data-glass-surface="chrome"
+              [width]="layout.workspaceSidebarWidth()"
+            />
           }
 
           <!-- Workspaces vertical tab (between sidebar and chat) -->
           <ptah-sidebar-tab
+            data-glass-surface="chrome"
             label="Workspaces"
             side="left"
             [isOpen]="layout.workspaceSidebarVisible()"
             (toggled)="layout.toggleWorkspaceSidebar()"
           />
 
-          @if (layout.workspaceSidebarVisible()) {
-            <!-- Resize handle: sidebar ↔ chat -->
-            <ptah-electron-resize-handle
-              [direction]="'left'"
-              (dragStarted)="layout.setSidebarDragging(true)"
-              (dragMoved)="layout.setWorkspaceSidebarWidth($event)"
-              (dragEnded)="layout.setSidebarDragging(false)"
-            />
-          }
-
           <!-- Chat panel (reuses entire AppShellComponent) -->
-          <div class="flex-1 min-w-[400px] overflow-hidden">
+          <div
+            #configurationSurfaceHost
+            data-test="configuration-surface-host"
+            data-glass-surface="chrome"
+            tabindex="-1"
+            class="flex-1 min-h-0 min-w-[400px] overflow-hidden outline-none"
+            data-shell-surface
+          >
             <ptah-app-shell class="h-full w-full" />
           </div>
 
-          <!-- Editor panel (lazy-loaded to keep xterm/monaco out of the VS Code extension bundle) -->
-          @if (layout.editorPanelVisible()) {
+          <!-- Git dock: git-ui's review shell, lazy-loaded to keep git-ui out of the initial Electron renderer bundle -->
+          @if (layout.editorPanelVisible() && !gitWindowSync.detached()) {
             <!-- Resize handle: chat ↔ editor -->
             <ptah-electron-resize-handle
               [direction]="'right'"
@@ -260,11 +545,38 @@ import {
             />
 
             <div
-              class="min-w-[300px] border-l border-base-content/10 overflow-hidden"
+              class="electron-git-dock min-w-[300px] border-l border-surface-border overflow-hidden"
+              data-glass-surface="chrome"
               [style.width.px]="layout.editorPanelWidth()"
             >
-              @if (editorComponent()) {
-                <ng-container *ngComponentOutlet="editorComponent()!" />
+              @if (gitWindowSync.error()) {
+                <div class="text-xs text-error p-2" role="status">
+                  {{ gitWindowSync.error() }}
+                </div>
+              }
+              @if (dockComponent()) {
+                <ng-container
+                  *ngComponentOutlet="
+                    dockComponent()!;
+                    injector: dockInjector()
+                  "
+                />
+              } @else if (dockLoadFailed()) {
+                <div
+                  class="flex flex-col items-center justify-center gap-2 h-full p-4 text-center"
+                >
+                  <span class="text-xs text-error"
+                    >Failed to load the git panel.</span
+                  >
+                  <button
+                    type="button"
+                    ptahButton
+                    size="xs"
+                    (click)="retryDockLoad()"
+                  >
+                    Retry
+                  </button>
+                </div>
               } @else {
                 <div class="flex items-center justify-center h-full">
                   <span class="loading loading-spinner loading-md"></span>
@@ -273,12 +585,46 @@ import {
             </div>
           }
 
-          <!-- Editor vertical tab (always visible when folders exist) -->
+          @if (gitWindowSync.detached()) {
+            <div
+              class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2"
+              data-glass-surface="chrome"
+              data-testid="detached-git-rail"
+            >
+              <span class="text-xs text-base-content-muted">Git window</span>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.focus()"
+              >
+                Focus
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.attach()"
+              >
+                Attach
+              </button>
+              @if (gitWindowSync.error()) {
+                <span class="text-xs text-error" role="status">{{
+                  gitWindowSync.error()
+                }}</span>
+              }
+            </div>
+          }
+
+          <!-- Git vertical tab (always visible when folders exist) -->
           <ptah-sidebar-tab
-            label="Editor"
+            data-glass-surface="chrome"
+            label="Git"
             side="right"
-            [isOpen]="layout.editorPanelVisible()"
-            (toggled)="layout.toggleEditorPanel()"
+            [isOpen]="layout.editorPanelVisible() || gitWindowSync.detached()"
+            (toggled)="toggleGitTab()"
           />
         </div>
       }
@@ -286,78 +632,320 @@ import {
   `,
 })
 export class ElectronShellComponent {
+  protected readonly notificationPanelOpen = signal(false);
+  private readonly _failedTurns = inject(ChatFailedTurnAttentionService);
+  private readonly _notificationSound = inject(NotificationSoundService);
+  private readonly pendingNotificationOpen = signal(false);
+  private readonly notificationCenter = viewChild(NotificationCenterComponent);
+
+  protected openNotifications(): void {
+    const bell = this.notificationCenter();
+    if (bell) {
+      bell.openPanel();
+      return;
+    }
+    // No panel yet: remember the request for the effect above. The fallback
+    // is a view switch, so it claims the navigation like every other shell
+    // entry point.
+    this.pendingNotificationOpen.set(true);
+    this.beginShellNavigation();
+    this.appState.setCurrentView('chat');
+  }
+
   protected readonly layout = inject(ElectronLayoutService);
+  protected readonly gitWindowSync = inject(GitWindowSync);
   private readonly vscodeService = inject(VSCodeService);
   protected readonly appState = inject(AppStateManager);
+  private readonly surfaceRouter = inject(SurfaceRouterService);
+  private readonly router = inject(Router);
+  private readonly injector = inject(Injector);
+  private readonly electronTabs =
+    viewChild<ElementRef<HTMLElement>>('electronTabs');
+  // Injected only to instantiate the root singleton eagerly: it ends the backend session of a closed tab.
+  private readonly _closedTabSessionEnder = inject(
+    ClosedTabSessionEnderService,
+  );
+  private readonly configurationSurfaceHost = viewChild<
+    ElementRef<HTMLElement>
+  >('configurationSurfaceHost');
 
-  /** Lazily loaded EditorPanelComponent — keeps xterm/monaco out of the initial bundle. */
-  readonly editorComponent = signal<Type<unknown> | null>(null);
+  /** Lazily loaded ReviewShellComponent — keeps git-ui out of the initial bundle. */
+  readonly dockComponent = signal<Type<unknown> | null>(null);
+  readonly dockInjector = signal<Injector | undefined>(undefined);
+
+  /**
+   * Set when the `@ptah-extension/git-ui` chunk fails to load (network blip,
+   * corrupted build output, CSP block). Read as a tracked dependency in the
+   * load effect below so flipping it back to `false` (via
+   * {@link retryDockLoad}) re-triggers the import — without this the user
+   * had no way to recover short of closing and reopening the whole panel,
+   * and even that gave no visible indication anything had failed
+   * (TASK_2026_385 Batch 3.1 fix pass, FIX 1).
+   */
+  readonly dockLoadFailed = signal(false);
 
   constructor() {
-    // Electron uses the canvas as its sole chat surface — the single-chat
-    // layout was removed. Force grid mode so a returning user with a persisted
-    // 'single' layoutMode still lands on the canvas.
-    this.appState.setLayoutMode('grid');
+    effect(() => {
+      const bell = this.notificationCenter();
+      if (!bell) return;
+      this.notificationPanelOpen.set(bell.panelOpen());
+      if (this.pendingNotificationOpen()) {
+        this.pendingNotificationOpen.set(false);
+        bell.openPanel();
+      }
+    });
+    effect(() => {
+      this.appState.currentView();
+      this.appState.openConfigurationSurface();
+      const strip = this.electronTabs()?.nativeElement;
+      if (!strip) return;
+      afterNextRender(
+        () => {
+          const active = strip.querySelector<HTMLElement>(
+            '[role="tab"][aria-selected="true"]',
+          );
+          active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        },
+        { injector: this.injector },
+      );
+    });
+
+    let lastHandledTick = this.appState.configurationSurfaceRemountTick();
+    effect(() => {
+      const tick = this.appState.configurationSurfaceRemountTick();
+      if (tick === lastHandledTick) return;
+      lastHandledTick = tick;
+      if (tick === 0) return;
+      untracked(() => {
+        if (this.surfaceRouter.pendingSurface() !== null) return;
+        const host = this.configurationSurfaceHost()?.nativeElement;
+        const active = document.activeElement;
+        const wasInside = !!host && !!active && host.contains(active);
+        this.surfaceRouter.remountActiveSurface();
+        afterNextRender(
+          () => {
+            const renderedHost = this.configurationSurfaceHost()?.nativeElement;
+            if (active === document.body || !active?.isConnected || wasInside) {
+              renderedHost?.focus();
+            }
+          },
+          { injector: this.injector },
+        );
+      });
+    });
 
     effect(() => {
       if (
         this.layout.editorPanelVisible() &&
-        !untracked(this.editorComponent)
+        !untracked(this.dockComponent) &&
+        !this.dockLoadFailed()
       ) {
-        import('@ptah-extension/editor').then((m) =>
-          this.editorComponent.set(m.EditorPanelComponent),
-        );
+        import('@ptah-extension/git-ui')
+          .then((m) => {
+            if (m.GIT_WINDOW_CONTEXT) {
+              this.dockInjector.set(
+                Injector.create({
+                  parent: this.injector,
+                  providers: [
+                    {
+                      provide: m.GIT_WINDOW_CONTEXT,
+                      useValue: {
+                        role: 'main',
+                        detach: () => void this.gitWindowSync.detach(),
+                      },
+                    },
+                  ],
+                }),
+              );
+            }
+            this.dockComponent.set(m.ReviewShellComponent);
+          })
+          .catch((error: unknown) => {
+            console.error(
+              '[ElectronShellComponent] failed to load the git dock chunk:',
+              error instanceof Error ? error.message : String(error),
+            );
+            this.dockLoadFailed.set(true);
+          });
       }
     });
   }
-  readonly SettingsIcon = Settings;
+
+  /** Manual retry for a failed git-dock chunk load (see {@link dockLoadFailed}). */
+  protected retryDockLoad(): void {
+    this.dockLoadFailed.set(false);
+  }
+  protected toggleGitTab(): void {
+    if (this.gitWindowSync.detached()) {
+      void this.gitWindowSync.focus();
+      return;
+    }
+    this.layout.toggleEditorPanel();
+  }
   readonly BarChart3Icon = BarChart3;
-  readonly ZapIcon = Zap;
-  readonly BotIcon = Bot;
-  readonly GitBranchIcon = GitBranch;
-  readonly SparklesIcon = Sparkles;
+  readonly ArrowLeftIcon = ArrowLeft;
   readonly LayoutGridIcon = LayoutGrid;
-  readonly WrenchIcon = Wrench;
-  readonly StoreIcon = Store;
-  readonly RadioTowerIcon = RadioTower;
-  readonly ScaleIcon = Scale;
   readonly ClipboardListIcon = ClipboardList;
+  readonly BotIcon = Bot;
+  readonly GitPullRequestIcon = GitPullRequest;
+  readonly AppWindowIcon = AppWindow;
+  readonly MicIcon = Mic;
+  readonly RotateCwIcon = RotateCw;
+  readonly ServerIcon = Server;
+
+  private readonly machines = inject(MachinesStore);
+  /** Pending remote tool approvals across opened remote sessions (D11). */
+  protected readonly pendingApprovals = this.machines.pendingApprovalCount;
+  protected readonly machinesTabLabel = computed(() => {
+    const pending = this.pendingApprovals();
+    if (pending === 0) return 'Machines';
+    return `Machines, ${pending} ${pending === 1 ? 'approval' : 'approvals'} waiting`;
+  });
+
+  /**
+   * The Setup entry port (TASK_2026_2330). Optional by design: a host that
+   * does not install it (a unit test, or a host without the provider) makes
+   * both counts read 0 and `openSetupHub` fall back to bare Home.
+   */
+  private readonly setupEntry = inject(SETUP_RUN_ENTRY, { optional: true });
+  /**
+   * Monotonic id of the newest shell navigation intent (a tab click, the back
+   * button, a Setup click). A Setup click whose port settles late compares its
+   * own token against this counter before the Home fallback, so a failure
+   * that arrives after a newer navigation started never replaces that
+   * destination. No timer and no polling: only shell entry points bump it.
+   */
+  private shellNavigationId = 0;
+
+  /** Claims the navigation: bumps {@link shellNavigationId} and returns it. */
+  private beginShellNavigation(): number {
+    return ++this.shellNavigationId;
+  }
+  /** Runs that need input plus terminal runs not opened yet; drives the badge. */
+  protected readonly setupAttentionCount = computed(
+    () => this.setupEntry?.attentionCount() ?? 0,
+  );
+  /** Setup runs still running; drives the Setup button's pulsing dot. */
+  protected readonly setupRunningCount = computed(
+    () => this.setupEntry?.runningCount() ?? 0,
+  );
+  protected readonly setupTabLabel = computed(() => {
+    const attention = this.setupAttentionCount();
+    if (attention === 0) return 'Setup';
+    return `Setup: ${attention} ${attention === 1 ? 'run needs' : 'runs need'} attention`;
+  });
+
+  private readonly document = inject(DOCUMENT);
+
+  /** Retry of the deferred welcome: restarts the renderer (see `@error`). */
+  protected reloadWindow(): void {
+    this.document.defaultView?.location.reload();
+  }
   readonly ptahIconUri = this.vscodeService.getPtahIconUri();
   readonly isMac = this.vscodeService.config().platform === 'darwin';
 
   onCanvasTab(): void {
-    this.appState.setLayoutMode('grid');
+    this.beginShellNavigation();
     this.appState.setCurrentView('chat');
   }
 
-  openSettings(): void {
-    this.appState.setCurrentView('settings');
-  }
-
   openDashboard(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('analytics');
   }
 
-  openThoth(): void {
-    if (!this.appState.thothFirstRunDismissed()) {
-      this.appState.dismissThothFirstRun();
-    }
-    this.appState.setCurrentView('thoth');
-  }
-
-  openSetupHub(): void {
-    this.appState.setCurrentView('setup-hub');
-  }
-
-  openMarketplace(): void {
-    this.appState.setCurrentView('marketplace');
-  }
-
-  openTribunal(): void {
-    this.appState.setCurrentView('tribunal');
-  }
-
   openTasks(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('tasks');
+  }
+
+  openReviews(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('review-runs');
+  }
+
+  openMachines(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('machines');
+  }
+  openApps(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('apps');
+  }
+
+  public openCommandCenter(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('command-center');
+  }
+
+  /** Back to the welcome view: a shell navigation like every tab click. */
+  backToWelcome(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('chat');
+  }
+
+  /**
+   * Opens Setup on the active run's current step through the entry port.
+   *
+   * Outcome contract (`surface-router.service.ts`): `cancelled` belongs to the
+   * newer navigation that superseded this click, so this request must not act
+   * on it; `navigated` and `already-there` need nothing. Only `failed` — or a
+   * port call that throws or rejects, which the port is not required to
+   * convert — falls back to bare Home. Without the port, a click from
+   * another surface uses the app-state switch. From a Setup child page,
+   * the surface router opens Home directly.
+   *
+   * The fallback also carries an ownership token from
+   * {@link beginShellNavigation}: the port may settle long after the click,
+   * and by then a newer shell navigation (another tab, a second Setup click,
+   * the back button) may own the screen. A stale failure must not replace
+   * that destination with Setup Home, so it returns without acting.
+   */
+  async openSetupHub(): Promise<void> {
+    const intent = this.beginShellNavigation();
+    const entry = this.setupEntry;
+    if (!entry) {
+      if (this.appState.currentView() === 'onboarding') {
+        this.fallBackToSetupHome();
+      } else {
+        this.appState.setCurrentView('onboarding');
+      }
+      return;
+    }
+    const navigationAtClick = this.router.lastSuccessfulNavigation()?.id;
+    const viewAtClick = this.appState.currentView();
+    try {
+      if ((await entry.openSetup()) !== 'failed') return;
+    } catch {
+      // Not an unhandled rejection: the same failure fallback owns it.
+    }
+    if (intent !== this.shellNavigationId) return;
+    // A navigation that did not pass through a shell handler (the global
+    // config actions, a host SWITCH_VIEW, a direct router call) also owns
+    // the screen once it starts or lands. The failed Setup attempt changed
+    // nothing, so any difference means a newer navigation won. The id of the
+    // last successful navigation (not the URL) also catches a round trip
+    // such as Settings -> Marketplace -> Settings.
+    if (
+      this.router.getCurrentNavigation() !== null ||
+      this.router.lastSuccessfulNavigation()?.id !== navigationAtClick ||
+      this.appState.currentView() !== viewAtClick
+    ) {
+      return;
+    }
+    this.fallBackToSetupHome();
+  }
+
+  /**
+   * The port could not open Setup. `setCurrentView('onboarding')` alone is a
+   * no-op while the workspace already owns the onboarding surface
+   * (`app-state.service.ts` stay branch), so a failed run-step navigation
+   * from a Setup child page would leave that child on screen. Ask the surface
+   * router for the bare onboarding root instead, behind the same
+   * `canSwitchViews` gate every app-state navigation entry point uses.
+   */
+  private fallBackToSetupHome(): void {
+    if (!this.appState.canSwitchViews()) return;
+    void this.surfaceRouter.navigateToSurface('onboarding');
   }
 }

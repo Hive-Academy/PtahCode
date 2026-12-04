@@ -21,39 +21,566 @@
  * session. Two rules keep that affordable, and both were bought the hard way
  * (TASK_2026_323 blocker B5):
  *
- *  1. Nothing unbounded goes in the blob. A `CliSessionReference` carries ids,
- *     status and a short segment tail; the bulk output lives under
+ *  1. Nothing unbounded goes in the blob. A `CliSessionReference` carries ids
+ *     and status only; the bulk output lives under
  *     `ptah.agentOutput:<agentId>`, written once when the agent exits and read
- *     back only when a session is restored.
+ *     back in bounded pages.
  *  2. A burst of writes serializes once. Mutations are staged in memory and
  *     flushed when the write queue drains, so ten CLI agents exiting together
  *     cost one `IStateStorage.update`, not ten.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { injectable, inject } from 'tsyringe';
 import EventEmitter from 'eventemitter3';
+import { z } from 'zod';
+import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
+import { SessionRuntimeIdentitySchema } from '@ptah-extension/shared/schemas';
+import type { PhaseDispatchV1, SessionId, SessionRuntimeIdentity } from '@ptah-extension/shared';
+
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { IStateStorage } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  StateStorageCursorStaleError,
+  StateStorageValueTooLargeError,
+  isAsyncStateStorage,
+  omitJsonPaths,
+  packJsonSequencePage,
+  type IAsyncStateStorage,
+  type IHostRunLeaseRepository,
+  type ISessionBlobStore,
+  type ISessionRecordRepository,
+  type ISessionStoreGate,
+  type IStateStorage,
+  type SessionRecordInput,
+  type StateStorageArraySplitPlan,
+  type StateStorageGetOptions,
+  type StateStorageTruncatedItem,
+  type StateStorageValueProjection,
+} from '@ptah-extension/platform-core';
 import { SdkError } from './errors';
+import { currentHostRunId } from './host-run-id';
+import { HostRunLease } from './host-run-lease';
+import {
+  repositoryLeaseStore,
+  stateStorageLeaseStore,
+} from './host-run-lease-stores';
+import {
+  CodexSessionUsageOwner,
+  codexTurnDurationSchema,
+  codexTurnDurationTotal,
+  codexUsageCheckpointSchema,
+  type CodexTurnDuration,
+  type CodexUsageCheckpoint,
+} from './codex-app-server/codex-session-usage-owner';
+import { parseQuotaOwnerRef } from './helpers/plan-limits/quota-owner-ref.schema';
+import {
+  parseSessionUsageContribution,
+  usdToMicroUsd,
+  SESSION_USAGE_SINK,
+  type SessionUsageContribution,
+  type SessionUsageModelDelta,
+  type SessionUsageSink,
+} from './session-stats/session-usage-sink';
 import type {
   CliOutputSegment,
   CliSessionReference,
+  CliType,
   FlatStreamEventUnion,
   SessionMetadataChangedNotification,
   SessionMetadataChangeKind,
+  SubagentRecord,
+  ToolCallSummary,
 } from '@ptah-extension/shared';
-import { blankToUndefined } from '@ptah-extension/shared';
+import {
+  EFFECTIVE_LANE_POLICY_SCHEMA,
+  REQUESTED_LANE_POLICY_SCHEMA,
+  blankToUndefined,
+  isProviderAccountOpaqueId,
+  isProviderAccountOwnerKey,
+  type ProviderAccountBinding,
+} from '@ptah-extension/shared';
+
+type CodexExecution = Extract<
+  SessionRuntimeIdentity,
+  { runtime: 'codex-app-server' }
+>;
+
+type ProviderSessionExecution = Extract<
+  SessionRuntimeIdentity,
+  { runtime: 'provider-session' }
+>;
+
+// Registry migration 58 uses zero-based epochs/revisions. Strict objects reject
+// accidental directory/identity fields instead of silently stripping them.
+const accountRevision = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER);
+const accountBindingSchema = z
+  .object({
+    version: z.literal(1),
+    provider: z.literal('claude'),
+    profileId: z.string().refine(isProviderAccountOpaqueId),
+    runId: z.string().refine(isProviderAccountOpaqueId),
+    routeFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    routeRevision: accountRevision,
+    authEpoch: accountRevision,
+    identity: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('unknown') }).strict(),
+      z
+        .object({
+          kind: z.literal('known'),
+          ownerKey: z.string().refine(isProviderAccountOwnerKey),
+        })
+        .strict(),
+    ]),
+  })
+  .strict();
+/**
+ * Native thread mapping stored beside `codexExecution` in the same session
+ * record (the session key is the thread id). History stays in the App Server
+ * thread; this only maps a Ptah context to its thread for `thread/resume`.
+ * `workspaceId` keeps the caller's path; `codexExecution.workspaceId` keeps
+ * its normalized key, and writes require the two to agree.
+ */
+const codexThreadRecordSchema = z
+  .object({
+    version: z.literal(1),
+    contextId: z.string().min(1),
+    processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    workspaceId: z.string().min(1),
+    profileFingerprint: z.string().min(1),
+    state: z.enum(['active', 'inactive']),
+    consumer: z.literal('lane').optional(),
+  })
+  .strict();
+
+export type CodexThreadRecord = z.infer<typeof codexThreadRecordSchema>;
+
+/** Returns the current thread record or the same reference to skip the write. */
+export type CodexThreadRecordUpdater = (
+  current: CodexThreadRecord | undefined,
+  execution: CodexExecution | undefined,
+) => CodexThreadRecord | undefined;
+
+/** Malformed or absent stored mappings read as absent; they never throw. */
+export function parseCodexThreadRecord(
+  value: unknown,
+): CodexThreadRecord | undefined {
+  const parsed = codexThreadRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Throws for a relative or malformed path, which refuses the write. */
+function sameCodexWorkspace(workspacePath: string, key: string): boolean {
+  return normalizeCodexWorkspaceKey(workspacePath, process.platform) === key;
+}
+
+/** Keep a user rename; use a supplied title only for an unnamed native row. */
+function codexSessionName(
+  current: string | undefined,
+  sessionId: string,
+  title: string | undefined,
+): string {
+  if (current?.trim() && current !== sessionId) return current;
+  return title?.trim() || current?.trim() || sessionId;
+}
+
+/**
+ * Native session mapping stored beside `providerSessionExecution`: the
+ * provider's own session id and the process generation that last held it.
+ */
+const providerSessionThreadRecordSchema = z
+  .object({
+    nativeSessionId: z.string().min(1),
+    processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+
+export type ProviderSessionThreadRecord = z.infer<
+  typeof providerSessionThreadRecordSchema
+>;
+
+/** Returns the current record or the same reference to skip the write. */
+export type ProviderSessionThreadRecordUpdater = (
+  current: ProviderSessionThreadRecord | undefined,
+  execution: ProviderSessionExecution | undefined,
+) => ProviderSessionThreadRecord | undefined;
+
+/** Malformed or absent stored mappings read as absent; they never throw. */
+export function parseProviderSessionThreadRecord(
+  value: unknown,
+): ProviderSessionThreadRecord | undefined {
+  const parsed = providerSessionThreadRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Keep a stored caller path only when it names the same workspace key;
+ * otherwise (absent, foreign or damaged) use the proposed caller path.
+ */
+function providerSessionCallerPath(
+  stored: string | undefined,
+  key: string,
+  proposed: string,
+): string {
+  if (!stored) return proposed;
+  try {
+    return normalizeCodexWorkspaceKey(stored, process.platform) === key
+      ? stored
+      : proposed;
+  } catch {
+    // degradation-audit: optional-capability -- a stored path that cannot be
+    // normalized is treated as foreign; the proposed caller path repairs it.
+    return proposed;
+  }
+}
+
+/**
+ * The session's native runtime binding (Codex or provider session), or
+ * `undefined` for a Claude SDK or legacy session.
+ */
+export function nativeExecutionOf(
+  metadata:
+    | {
+        readonly codexExecution?: CodexExecution;
+        readonly providerSessionExecution?: ProviderSessionExecution;
+      }
+    | null
+    | undefined,
+): CodexExecution | ProviderSessionExecution | undefined {
+  return metadata?.codexExecution ?? metadata?.providerSessionExecution;
+}
+
+const codexMessageCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
+
+function codexMessageCount(value: unknown): number {
+  const parsed = codexMessageCountSchema.safeParse(value);
+  return parsed.success ? parsed.data ?? 0 : 0;
+}
+
+function checkpointRegresses(next: CodexUsageCheckpoint, current: CodexUsageCheckpoint): boolean {
+  const classes = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens',
+    'cacheCreationTokens', 'reasoningOutputTokens', 'totalTokens'] as const;
+  if (next.rootThreadId !== current.rootThreadId || next.revision < current.revision ||
+    (current.childInclusion === 'disjoint' && next.childInclusion !== 'disjoint')) return true;
+  if (current.pricing && (!next.pricing ||
+    next.pricing.throughRevision < current.pricing.throughRevision ||
+    next.pricing.knownCost < current.pricing.knownCost ||
+    (next.revision === current.revision && current.pricing.complete &&
+      !next.pricing.complete))) return true;
+  if (next.revision === current.revision &&
+    (next.threads.length !== current.threads.length ||
+      classes.some((key) => next.total[key] !== current.total[key] ||
+        next.childTotal[key] !== current.childTotal[key]))) return true;
+  if (classes.some((key) => next.total[key] < current.total[key] ||
+    next.childTotal[key] < current.childTotal[key])) return true;
+  const byId = new Map(next.threads.map((thread) => [thread.threadId, thread]));
+  return current.threads.some((thread) => {
+    const updated = byId.get(thread.threadId);
+    return !updated || updated.epoch < thread.epoch ||
+      classes.some((key) => updated.accrued[key] < thread.accrued[key]);
+  });
+}
+
+/**
+ * The turn-time record to store: never lower than the stored one, so a stale
+ * or replayed write cannot shorten the session Time. An invalid record on
+ * either side counts as absent.
+ */
+function nextTurnDuration(
+  next: CodexTurnDuration | undefined,
+  stored: unknown,
+): CodexTurnDuration | undefined {
+  const current = codexTurnDurationSchema.safeParse(stored);
+  const incoming = next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
+  const kept = current.success ? current.data : undefined;
+  const offered = incoming?.success ? incoming.data : undefined;
+  if (!offered) return kept;
+  if (!kept) return offered;
+  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept) ? offered : kept;
+}
+
+function validCheckpoint(sessionId: string, raw: unknown): CodexUsageCheckpoint | undefined {
+  const parsed = codexUsageCheckpointSchema.safeParse(raw);
+  return parsed.success &&
+    CodexSessionUsageOwner.restore(
+      sessionId, parsed.data.rootThreadId, parsed.data,
+    ).isRestoredCheckpoint()
+    ? parsed.data : undefined;
+}
+
+function nativeCheckpointCost(checkpoint: CodexUsageCheckpoint): number | null {
+  const price = checkpoint.pricing;
+  const basis = price?.basis ?? (checkpoint.billingMode === 'subscription'
+    ? 'covered-by-subscription' : checkpoint.billingMode === 'api-key'
+      ? 'estimated' : 'unknown');
+  return checkpoint.revision > 0 && checkpoint.threads.length > 0 &&
+    checkpoint.coverage === 'complete' && price?.complete &&
+    basis !== 'unknown' &&
+    price.throughRevision === checkpoint.revision ? price.knownCost : null;
+}
+
+/**
+ * The accepted checkpoint revision as a sink contribution (TASK_2026_870
+ * Phase 1): per-thread accrued counters NOW minus the previously stored
+ * checkpoint's, grouped to one row per model. A thread that moved nothing
+ * emits no row; a replay of the stored checkpoint (same counters, same
+ * price) yields `null`.
+ *
+ * The checkpoint prices the SESSION as a whole, so every row is
+ * `'unpriced'` and the event total — the checkpoint cost delta through
+ * `nativeCheckpointCost`, the same authority the sidebar total uses — is
+ * what the adapter attributes to the session-level residual. A cost that
+ * arrives at an UNCHANGED revision is a price correction: counters cannot
+ * change there (that is a regression), so it gets its own
+ * content-derived event key and telescopes across corrections.
+ */
+function checkpointTurnContribution(
+  sessionId: string,
+  previous: CodexUsageCheckpoint | undefined,
+  accepted: CodexUsageCheckpoint,
+  providerId: string | null,
+): SessionUsageContribution | null {
+  const previousThreads = new Map(
+    (previous?.threads ?? []).map((thread) => [thread.threadId, thread]),
+  );
+  const rowsByModel = new Map<
+    string | null,
+    { input: number; output: number; cacheRead: number; cacheCreation: number }
+  >();
+  for (const thread of accepted.threads) {
+    const was = previousThreads.get(thread.threadId);
+    const input =
+      thread.accrued.uncachedInputTokens -
+      (was?.accrued.uncachedInputTokens ?? 0);
+    const output =
+      thread.accrued.outputTokens - (was?.accrued.outputTokens ?? 0);
+    const cacheRead =
+      thread.accrued.cacheReadTokens - (was?.accrued.cacheReadTokens ?? 0);
+    const cacheCreation =
+      thread.accrued.cacheCreationTokens -
+      (was?.accrued.cacheCreationTokens ?? 0);
+    if (input === 0 && output === 0 && cacheRead === 0 && cacheCreation === 0) {
+      continue;
+    }
+    const key = thread.modelId ?? null;
+    const row =
+      rowsByModel.get(key) ??
+      { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+    row.input += input;
+    row.output += output;
+    row.cacheRead += cacheRead;
+    row.cacheCreation += cacheCreation;
+    rowsByModel.set(key, row);
+  }
+  const models: SessionUsageModelDelta[] = [...rowsByModel.entries()].map(
+    ([modelId, row]) => ({
+      modelId,
+      inputTokens: row.input,
+      outputTokens: row.output,
+      cacheReadTokens: row.cacheRead,
+      cacheCreationTokens: row.cacheCreation,
+      // Per-model cost is honestly unknown — see the doc above.
+      knownCostMicroUsd: null,
+      costAuthority: 'unpriced' as const,
+    }),
+  );
+  const previousCost =
+    previous === undefined ? null : nativeCheckpointCost(previous);
+  const acceptedCost = nativeCheckpointCost(accepted);
+  const costDeltaUsd =
+    previous === undefined
+      ? acceptedCost
+      : previousCost !== null && acceptedCost !== null
+        ? acceptedCost - previousCost
+        : previousCost === null ? acceptedCost : null;
+  const totalCostMicroUsd =
+    costDeltaUsd === null ? null : usdToMicroUsd(costDeltaUsd);
+  if (models.length === 0 && (totalCostMicroUsd ?? 0) === 0) return null;
+  const priceCorrection =
+    previous !== undefined && previous.revision === accepted.revision;
+  return {
+    sessionId,
+    producer: 'codex-checkpoint',
+    executorType: 'session',
+    runId: accepted.rootThreadId,
+    // A revision may span several threads' turns, so no single turn id.
+    turnId: null,
+    eventKey: priceCorrection
+      ? `${accepted.revision}#price#${acceptedCost === null ? 'unknown' : usdToMicroUsd(acceptedCost)}`
+      : String(accepted.revision),
+    parentSessionId: null,
+    subagentId: null,
+    providerId,
+    occurredAtMs: Date.now(),
+    revision: accepted.revision,
+    models,
+    totalCostMicroUsd,
+    // `nativeCheckpointCost` is non-null only on a catalog-priced basis;
+    // the provider never reports dollars on a native checkpoint.
+    totalCostAuthority:
+      totalCostMicroUsd === null ? 'unpriced' : 'model-priced',
+    pricingVersion:
+      accepted.pricing?.provenance.at(-1)?.catalogVersion ??
+      accepted.catalogVersion ??
+      null,
+  };
+}
+
+export class SessionAccountBindingError extends Error {
+  constructor(
+    readonly code:
+      | 'invalid-bound'
+      | 'binding-conflict'
+      | 'linkage-incomplete'
+      | 'identity-unproved'
+      | 'unavailable-storage',
+  ) {
+    super(`Session account linkage refused: ${code}`);
+    this.name = 'SessionAccountBindingError';
+  }
+}
+
+export class CodexSessionMetadataError extends Error {
+  constructor(
+    readonly code:
+      | 'legacy-conversion'
+      | 'invalid-identity'
+      | 'usage-regression'
+      | 'binding-change'
+      | 'unavailable-storage'
+      | 'direct-runtime-write'
+      | 'account-linkage',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'CodexSessionMetadataError';
+  }
+}
+
+export class ProviderSessionMetadataError extends Error {
+  constructor(
+    readonly code:
+      | 'legacy-conversion'
+      | 'invalid-identity'
+      | 'binding-change'
+      | 'unavailable-storage'
+      | 'direct-runtime-write'
+      | 'account-linkage',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ProviderSessionMetadataError';
+  }
+}
+
+export type SessionAccountBindingLookup =
+  | { readonly status: 'absent' }
+  | { readonly status: 'bound'; readonly binding: ProviderAccountBinding }
+  | { readonly status: 'invalid-bound' | 'unavailable-storage' };
+
+function parseSessionAccountBinding(value: unknown): ProviderAccountBinding {
+  const parsed = accountBindingSchema.safeParse(value);
+  if (!parsed.success) throw new SessionAccountBindingError('invalid-bound');
+  return Object.freeze({
+    ...parsed.data,
+    identity: Object.freeze(parsed.data.identity),
+  });
+}
+
+function validateAccountLinkage(value: unknown): SessionMetadata {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new SessionAccountBindingError('invalid-bound');
+  }
+  const metadata = value as SessionMetadata;
+  if (!Object.prototype.hasOwnProperty.call(metadata, 'accountBinding'))
+    return metadata;
+  return {
+    ...metadata,
+    accountBinding: parseSessionAccountBinding(metadata.accountBinding),
+  };
+}
+
+/**
+ * List reads never fail as a whole for one bad row. A row whose binding does
+ * not parse keeps its stored `accountBinding`, so it never reads as ambient;
+ * single-session reads and every account gate still refuse it.
+ */
+function listAccountLinkage(value: unknown): SessionMetadata {
+  const metadata = value as SessionMetadata;
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    !Object.prototype.hasOwnProperty.call(metadata, 'accountBinding')
+  )
+    return metadata;
+  const parsed = accountBindingSchema.safeParse(metadata.accountBinding);
+  if (!parsed.success) return metadata;
+  return {
+    ...metadata,
+    accountBinding: Object.freeze({
+      ...parsed.data,
+      identity: Object.freeze(parsed.data.identity),
+    }),
+  };
+}
+
+function sameAccountBinding(
+  left: ProviderAccountBinding,
+  right: ProviderAccountBinding,
+): boolean {
+  return (
+    JSON.stringify(parseSessionAccountBinding(left)) ===
+    JSON.stringify(parseSessionAccountBinding(right))
+  );
+}
 
 /**
  * Session metadata - UI state only, NOT message storage
  */
 export interface SessionMetadata {
+  /** Governing phase restored for every resumed SDK run. */
+  readonly phase?: PhaseDispatchV1;
+  /** Distinguishes an intentional phase-free child from legacy metadata. */
+  readonly phaseState?: 'none' | 'present';
+  /** Versioned native usage checkpoint; absent on legacy and Claude sessions. */
+  readonly codexUsageCheckpoint?: CodexUsageCheckpoint;
+  /** Native thread binding; rollout history remains owned by Codex. */
+  readonly codexExecution?: CodexExecution;
+
+  /** Context-to-thread mapping for native resume; written with `codexExecution`. */
+  readonly codexThread?: CodexThreadRecord;
+
+  /** Two visible messages per completed native turn: user prompt and assistant reply. */
+  readonly codexMessageCount?: number;
+
+  /**
+   * Codex wall-clock turn time, beside `codexUsageCheckpoint` (not inside its
+   * strict shape, so older builds keep reading the checkpoint). Never lowered.
+   */
+  readonly codexTurnDuration?: CodexTurnDuration;
+
+  /** Provider-session binding; history remains owned by the provider. */
+  readonly providerSessionExecution?: ProviderSessionExecution;
+
+  /** Native session mapping; written with `providerSessionExecution`. */
+  readonly providerSessionThread?: ProviderSessionThreadRecord;
+
   /**
    * Real SDK session UUID (from system 'init' message)
    * This is the filename in ~/.claude/projects/
    */
   readonly sessionId: string;
+
+  /** Canonical provider of the latest launched root turn, when known. */
+  readonly providerId?: string;
+
+  /** Immutable opaque registry linkage. Absence alone is legacy ambient metadata. */
+  readonly accountBinding?: ProviderAccountBinding;
 
   /**
    * User-friendly session name
@@ -64,6 +591,9 @@ export interface SessionMetadata {
    * Workspace path for this session
    */
   readonly workspaceId: string;
+
+  /** Durable governing plugin-config root identities, nearest ancestor first. */
+  readonly pluginConfigAncestorRoots?: readonly string[];
 
   /**
    * Session creation timestamp
@@ -78,7 +608,7 @@ export interface SessionMetadata {
   /**
    * Accumulated cost from result messages (USD)
    */
-  readonly totalCost: number;
+  readonly totalCost: number | null;
 
   /**
    * Accumulated tokens from result messages
@@ -91,9 +621,56 @@ export interface SessionMetadata {
   /** CLI agent sessions linked to this parent session. Enables resume. */
   readonly cliSessions?: readonly CliSessionReference[];
 
+  /**
+   * Exact process working directory used by the SDK session. This can differ
+   * from workspaceId when the session runs in a git worktree.
+   */
+  readonly workingDirectory?: string;
+
+  /**
+   * Interrupted SDK subagents that can be resumed after host restart.
+   * Rival CLI/background/running/completed records never belong here.
+   */
+  readonly resumableSdkSubagents?: readonly SubagentRecord[];
+
+  /**
+   * Task tool_use ids of interrupted SDK subagents already described to the
+   * model once (or found to have no transcript). They are retired for good:
+   * never part of {@link resumableSdkSubagents} again, and chat:resume marks
+   * them injected before replaying history so the history registrar cannot
+   * re-register them after a restart.
+   */
+  readonly retiredSubagentToolCallIds?: readonly string[];
+
   /** When true, this session is a child/subagent session (e.g., Ptah CLI agent spawned
    *  by a parent orchestrator). Child sessions are hidden from the sidebar session list. */
   readonly isChildSession?: boolean;
+}
+
+export type SessionPluginConfigAncestorRootsRead =
+  | { readonly status: 'missing' | 'legacy' | 'malformed' }
+  | { readonly status: 'valid'; readonly roots: readonly string[] };
+
+export function isSessionPluginConfigAncestorRoots(
+  value: unknown,
+): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((root) => typeof root === 'string' && root.length > 0)
+  );
+}
+
+/** Keep absence distinct from an explicitly independent session and corrupt data. */
+export function readSessionPluginConfigAncestorRoots(
+  metadata: SessionMetadata | null,
+): SessionPluginConfigAncestorRootsRead {
+  if (!metadata) return { status: 'missing' };
+  const roots: unknown = metadata.pluginConfigAncestorRoots;
+  if (roots === undefined) return { status: 'legacy' };
+  if (!isSessionPluginConfigAncestorRoots(roots)) {
+    return { status: 'malformed' };
+  }
+  return { status: 'valid', roots };
 }
 
 /**
@@ -112,6 +689,16 @@ export interface PersistedAgentOutput {
   readonly agentId: string;
   /** When the snapshot was taken (ms epoch). */
   readonly savedAt: number;
+  /** CLI adapter that ran this lane (`codex`, `claude`, `ptah-cli`, etc.). */
+  readonly cli?: CliType;
+  /** Model selected or observed for this lane, when known. */
+  readonly model?: string;
+  /** ISO timestamp when the lane started. */
+  readonly startedAt?: string;
+  /** True when structured segments exceeded the persistence cap and were dropped. */
+  readonly segmentsTruncated?: boolean;
+  /** Metadata-only tool-call summary across the run, including past the cap. */
+  readonly toolCallSummary?: ToolCallSummary;
   /** Full structured segments (already capped upstream at 500). */
   readonly segments?: readonly CliOutputSegment[];
   /** Rich stream events for the execution-tree renderer (Ptah CLI only). */
@@ -119,53 +706,552 @@ export interface PersistedAgentOutput {
 }
 
 /**
+ * Metadata-only header persisted alongside (or inside) an agent output record.
+ * Excludes bulk `segments` and `streamEvents`.
+ */
+export type PersistedAgentOutputHeader = Pick<
+  PersistedAgentOutput,
+  | 'agentId'
+  | 'savedAt'
+  | 'cli'
+  | 'model'
+  | 'startedAt'
+  | 'segmentsTruncated'
+  | 'toolCallSummary'
+>;
+
+/**
  * Storage key for session metadata
  */
 const STORAGE_KEY = 'ptah.sessionMetadata';
 
+/**
+ * The part of Electron's WorkspaceAwareStateStorage this store reads. Duck-typed
+ * so VS Code's single workspace storage keeps the old behaviour.
+ */
+interface WorkspaceRoutedStorage {
+  getActiveWorkspacePath(): string | null;
+  getStorageForWorkspace(workspacePath: string): IStateStorage | undefined;
+}
+
+function isWorkspaceRouted(
+  storage: IStateStorage,
+): storage is IStateStorage & WorkspaceRoutedStorage {
+  const candidate = storage as Partial<WorkspaceRoutedStorage>;
+  return (
+    typeof candidate.getActiveWorkspacePath === 'function' &&
+    typeof candidate.getStorageForWorkspace === 'function'
+  );
+}
+
+const normalizeWorkspaceId = (workspaceId: string): string => {
+  const normalized = workspaceId.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+};
+const SESSION_DETAIL_KEY_PREFIX = 'ptah.session:';
+
 /** Key prefix for per-agent bulk output. One key per agent, written once. */
 const AGENT_OUTPUT_KEY_PREFIX = 'ptah.agentOutput:';
 
-/**
- * Segments retained INLINE on a `CliSessionReference`.
- *
- * The Codex / Copilot agent cards render `segments` directly, so a small tail
- * keeps a restored card useful even before {@link
- * SessionMetadataStore.getCliSessionsForRestore} rehydrates the full set from
- * the per-agent key.
- */
-const MAX_PERSISTED_REF_SEGMENTS = 200;
+/** Key prefix for per-agent output header metadata on async sequence storage. */
+const AGENT_OUTPUT_HEADER_KEY_PREFIX = 'ptah.agentOutputHeader:';
+
+const SESSION_INDEX_SCHEMA_VERSION = 1;
+
+interface SessionMetadataIndex {
+  readonly schemaVersion: typeof SESSION_INDEX_SCHEMA_VERSION;
+  readonly items: readonly SessionMetadata[];
+}
+
+export type TaggedAgentOutputItem =
+  | { readonly tag: 'segment'; readonly value: CliOutputSegment }
+  | { readonly tag: 'streamEvent'; readonly value: FlatStreamEventUnion };
+
+/** Declarative recipe executed by Electron's generic storage worker. */
+export const SESSION_METADATA_MIGRATION: StateStorageArraySplitPlan = {
+  kind: 'split-array-value',
+  planVersion: 1,
+  sourceKey: STORAGE_KEY,
+  itemIdPath: ['sessionId'],
+  detailKeyPrefix: SESSION_DETAIL_KEY_PREFIX,
+  indexKey: STORAGE_KEY,
+  indexSchemaVersion: SESSION_INDEX_SCHEMA_VERSION,
+  summaryFields: [
+    { sourcePath: ['sessionId'] },
+    { sourcePath: ['providerId'] },
+    { sourcePath: ['accountBinding'] },
+    { sourcePath: ['name'] },
+    { sourcePath: ['workspaceId'] },
+    { sourcePath: ['pluginConfigAncestorRoots'] },
+    { sourcePath: ['createdAt'] },
+    { sourcePath: ['lastActiveAt'] },
+    { sourcePath: ['totalCost'] },
+    { sourcePath: ['totalTokens'] },
+    { sourcePath: ['isChildSession'] },
+  ],
+  nestedExtractions: [
+    {
+      sourceArrayPath: ['cliSessions'],
+      itemIdPath: ['agentId'],
+      destinationKeyPrefix: AGENT_OUTPUT_KEY_PREFIX,
+      fields: [{ sourcePath: ['segments'] }, { sourcePath: ['streamEvents'] }],
+      destinationFormat: {
+        kind: 'tagged-sequence',
+        fields: [
+          { sourcePath: ['segments'], tag: 'segment' },
+          { sourcePath: ['streamEvents'], tag: 'streamEvent' },
+        ],
+      },
+      onMissingId: 'drop-bulk',
+      dropFields: [['stdout']],
+      textFallback: {
+        sourcePath: ['stdout'],
+        itemTemplate: { tag: 'segment', value: { type: 'text', content: '' } },
+        contentPath: ['value', 'content'],
+      },
+      conflictPolicy: {
+        kind: 'prefer-longer-arrays',
+        fields: ['segments', 'streamEvents'],
+      },
+    },
+  ],
+};
+
+export const SESSION_METADATA_WORKER_CACHE_EXCLUSIONS = [
+  SESSION_DETAIL_KEY_PREFIX,
+  AGENT_OUTPUT_KEY_PREFIX,
+  AGENT_OUTPUT_HEADER_KEY_PREFIX,
+] as const;
+
+function sessionDetailKey(sessionId: string): string {
+  return `${SESSION_DETAIL_KEY_PREFIX}${sessionId}`;
+}
+
+const DETAIL_PROJECTION: StateStorageValueProjection = {
+  omit: [
+    ['cliSessions', '*', 'stdout'],
+    ['cliSessions', '*', 'segments'],
+    ['cliSessions', '*', 'streamEvents'],
+  ],
+};
+const DETAIL_READ_OPTIONS: StateStorageGetOptions = {
+  projection: DETAIL_PROJECTION,
+};
+const REFERENCE_BULK_FIELDS = ['stdout', 'segments', 'streamEvents'] as const;
+const MAX_RPC_RESPONSE_BYTES = 256 * 1024;
+const RPC_CORRELATION_ID_BUDGET = '0'.repeat(64);
+const RPC_CURSOR_RESERVATION = '0'.repeat(32);
+const RECORD_OUTPUT_CURSOR_PATTERN = /^s(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+export class AgentOutputCursorStaleError extends SdkError {
+  constructor(readonly agentId: string) {
+    super('Agent output cursor is stale');
+    this.name = 'AgentOutputCursorStaleError';
+  }
+}
 
 function agentOutputKey(agentId: string): string {
   return `${AGENT_OUTPUT_KEY_PREFIX}${agentId}`;
 }
 
+function agentOutputHeaderKey(agentId: string): string {
+  return `${AGENT_OUTPUT_HEADER_KEY_PREFIX}${agentId}`;
+}
+
+function extractAgentOutputHeader(
+  record: PersistedAgentOutput | PersistedAgentOutputHeader | undefined,
+): PersistedAgentOutputHeader | undefined {
+  if (!record || typeof record.agentId !== 'string') return undefined;
+  return {
+    agentId: record.agentId,
+    savedAt: record.savedAt,
+    ...(record.cli !== undefined ? { cli: record.cli } : {}),
+    ...(record.model !== undefined ? { model: record.model } : {}),
+    ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
+    ...(record.segmentsTruncated !== undefined
+      ? { segmentsTruncated: record.segmentsTruncated }
+      : {}),
+    ...(record.toolCallSummary !== undefined
+      ? { toolCallSummary: record.toolCallSummary }
+      : {}),
+  };
+}
+
+/** Blob name of an agent's output inside its session's folder (PTAH-35). */
+export function agentOutputBlobName(agentId: string): string {
+  return `agent-output.${agentId}`;
+}
+
+/** Keys of the per-workspace store this module wrote before PTAH-35. */
+export const LEGACY_SESSION_STORAGE_KEYS = {
+  index: STORAGE_KEY,
+  detailPrefix: SESSION_DETAIL_KEY_PREFIX,
+  agentOutputPrefix: AGENT_OUTPUT_KEY_PREFIX,
+  agentOutputHeaderPrefix: AGENT_OUTPUT_HEADER_KEY_PREFIX,
+} as const;
+
+/** Lean listing entry: the record without its CLI references. */
+export function sessionIndexEntry(metadata: SessionMetadata): SessionMetadata {
+  const entry = { ...validateAccountLinkage(metadata) };
+  delete entry.cliSessions;
+  return entry;
+}
+
 /**
- * Strip the bulk fields from a CLI session reference before it enters the
- * all-sessions blob. `streamEvents` never belongs there; `segments` is trimmed
- * to a tail. Returns the SAME object when nothing needed removing so callers
- * can cheaply detect a no-op.
- *
- * Leaning is DESTRUCTIVE — the removed events exist nowhere else once the blob
- * is rewritten — so nothing calls this directly on a reference that may still
- * be the only copy. {@link SessionMetadataStore.leanCliSessions} migrates the
- * bulk to `ptah.agentOutput:<agentId>` first and only leans what it has
- * safely written.
+ * Index entry for a row this store did not just write. A stored row whose
+ * account binding no longer parses keeps its stored binding and stays in the
+ * index (one bad row must not fail every write); the row a write targets
+ * stays strict in `_saveInternal` before it is staged.
  */
-function leanCliSessionRef(ref: CliSessionReference): CliSessionReference {
-  const segmentCount = ref.segments?.length ?? 0;
+function preservedIndexEntry(metadata: SessionMetadata): SessionMetadata {
+  try {
+    return sessionIndexEntry(metadata);
+  } catch (error: unknown) {
+    // Only an unparseable stored binding is tolerated here; reads of that row
+    // through get() and every account gate still refuse it.
+    if (!(error instanceof SessionAccountBindingError)) throw error;
+    const entry = { ...metadata };
+    delete entry.cliSessions;
+    return entry;
+  }
+}
+
+/** A session as a global-store row. */
+/**
+ * Whether a record belongs in a session's durable resume snapshot: an
+ * interrupted foreground SDK subagent of this canonical session, with the ids
+ * resume needs, that has not been retired.
+ */
+function isDurableResumable(
+  record: SubagentRecord,
+  sessionId: string,
+  retired: ReadonlySet<string>,
+): boolean {
+  return (
+    record.status === 'interrupted' &&
+    record.parentSessionId === sessionId &&
+    !record.isBackground &&
+    !record.isCliAgent &&
+    blankToUndefined(record.toolCallId) !== undefined &&
+    blankToUndefined(record.agentId) !== undefined &&
+    !retired.has(record.toolCallId)
+  );
+}
+
+export function toSessionRecordInput(
+  detail: SessionMetadata,
+): SessionRecordInput {
+  return {
+    sessionId: detail.sessionId,
+    workspacePath: detail.workspaceId,
+    name: detail.name,
+    createdAt: detail.createdAt,
+    lastActiveAt: detail.lastActiveAt,
+    isChild: detail.isChildSession === true,
+    summary: { ...sessionIndexEntry(detail) },
+    detail: { ...validateAccountLinkage(detail) },
+  };
+}
+
+function parseRecordOutputCursor(
+  agentId: string,
+  cursor: string | undefined,
+  savedAt: number | null,
+  itemCount: number,
+): number {
+  if (cursor === undefined) return 0;
+  const match = RECORD_OUTPUT_CURSOR_PATTERN.exec(cursor);
+  const cursorSavedAt = match ? Number(match[1]) : Number.NaN;
+  const index = match ? Number(match[2]) : Number.NaN;
+  if (!Number.isSafeInteger(cursorSavedAt) || !Number.isSafeInteger(index)) {
+    throw new SdkError('Invalid agent output cursor');
+  }
+  if (savedAt !== cursorSavedAt || index > itemCount) {
+    throw new AgentOutputCursorStaleError(agentId);
+  }
+  return index;
+}
+
+interface AgentOutputPage {
+  items: readonly TaggedAgentOutputItem[];
+  nextCursor: string | null;
+  done: boolean;
+}
+
+interface AgentOutputPageBudget {
+  readonly rpcBytes: number;
+  readonly jsonEnvelopeBytes: number;
+  readonly itemBytes: number;
+}
+
+function rpcOutputPageBytes(
+  items: readonly TaggedAgentOutputItem[],
+  nextCursor: string | null,
+  done: boolean,
+): number {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      success: true,
+      data: { items, nextCursor, done },
+      correlationId: RPC_CORRELATION_ID_BUDGET,
+    }),
+  ).byteLength;
+}
+
+function isNonEmptyBulk(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string' || Array.isArray(value)) {
+    return value.length > 0;
+  }
+  return true;
+}
+
+function countReferencesWithBulk(metadata: SessionMetadata): number {
+  return (metadata.cliSessions ?? []).filter((ref) =>
+    REFERENCE_BULK_FIELDS.some((field) => isNonEmptyBulk(ref[field])),
+  ).length;
+}
+
+const laneCapabilitySupportSchema = z.object({
+  state: z.enum(['supported', 'unsupported']),
+  reason: z.string().optional(),
+}).strict();
+const lanePermissionCapabilitySchema = laneCapabilitySupportSchema.extend({
+  nativeMode: z.string().optional(),
+  networkModes: z.array(z.enum(['allow', 'deny'])),
+}).strict();
+/** `LaneTurnInputCapabilities` and its item types (shared `agent-process.types.ts`). */
+const laneTurnSettingSchema = laneCapabilitySupportSchema.extend({
+  appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
+}).strict();
+const laneTurnInputSchema = z.object({
+  model: laneTurnSettingSchema,
+  effort: laneTurnSettingSchema,
+  images: laneCapabilitySupportSchema.extend({
+    onSteer: z.boolean().optional(),
+    onResume: z.boolean().optional(),
+  }).strict(),
+  files: laneCapabilitySupportSchema.extend({
+    delivery: z.enum(['reference', 'path-text']).optional(),
+  }).strict(),
+  commands: laneCapabilitySupportSchema.extend({
+    blocked: z.array(z.string().max(200)).max(200).optional(),
+  }).strict(),
+  skills: laneCapabilitySupportSchema,
+}).strict();
+const cliAdapterManifestSchema = z.object({
+  messaging: z.object({
+    steer: laneCapabilitySupportSchema,
+    interrupt: laneCapabilitySupportSchema,
+    continuation: laneCapabilitySupportSchema,
+    resume: laneCapabilitySupportSchema,
+  }).strict(),
+  roleChannel: z.enum([
+    'task-prompt',
+    'developer-instructions',
+    'system-prompt',
+    'agent-selection',
+  ]),
+  permissionModes: z.object({
+    plan: lanePermissionCapabilitySchema.optional(),
+    ask: lanePermissionCapabilitySchema.optional(),
+    'auto-edit': lanePermissionCapabilitySchema.optional(),
+    yolo: lanePermissionCapabilitySchema.optional(),
+  }).strict(),
+  networkModes: z.object({
+    allow: laneCapabilitySupportSchema,
+    deny: laneCapabilitySupportSchema,
+  }).strict(),
+  limitReader: z.object({
+    state: z.enum(['available', 'no-reliable-source']),
+    source: z.string().optional(),
+    reason: z.string().optional(),
+  }).strict(),
+  mcp: laneCapabilitySupportSchema,
+  // Optional sections (`CliAdapterManifest` in shared): absent in manifests
+  // persisted before they existed, exact and strict when present.
+  turnInput: laneTurnInputSchema.optional(),
+  usage: z.object({
+    timing: z.enum(['live', 'turn-end']),
+    reason: z.string().optional(),
+  }).strict().optional(),
+  prompts: z.object({
+    approvals: laneCapabilitySupportSchema,
+    questions: laneCapabilitySupportSchema,
+  }).strict().optional(),
+}).strict();
+const restoredWorkspaceKeySchema = z.string().min(1).max(2_048);
+/** A persisted Ptah CLI agent name: a non-blank, bounded label (TASK_2026_905). */
+const restoredPtahCliNameSchema = z
+  .string()
+  .max(200)
+  .refine((name) => name.trim().length > 0);
+
+/**
+ * The policy a malformed persisted snapshot restores as. It matches the
+ * parent-plan cap in `resolveCliLanePolicy`: plan, and network deny for Codex.
+ */
+function failClosedLanePolicy(
+  cli: unknown,
+): NonNullable<CliSessionReference['effectivePolicy']> {
+  return cli === 'codex'
+    ? { permission: 'plan', network: 'deny' }
+    : { permission: 'plan' };
+}
+
+/**
+ * A restored reference carries its `quotaOwner` and `modelScope` only when
+ * they validate. A
+ * malformed or legacy value — including an older build's bare `quotaOwnerKey`,
+ * which is dropped too — restores with no owner, which renders as "Unknown
+ * owner". It is never replaced by the session's current owner.
+ *
+ * A non-object entry (persisted `null`, a string, a number) passes through
+ * unchanged, as the restore path returned it before this seam existed: the `in`
+ * checks below would throw on it, and restore must never throw.
+ */
+/** Told when a persisted manifest fails validation and is dropped from the restored reference. */
+type DroppedManifestReport = (agentId: unknown, issuePaths: readonly string[]) => void;
+
+function restoreQuotaOwner(
+  ref: CliSessionReference,
+  onDroppedManifest?: DroppedManifestReport,
+): CliSessionReference {
+  if (typeof ref !== 'object' || ref === null) return ref;
+  const stored = ref as CliSessionReference & { quotaOwnerKey?: unknown };
   if (
-    ref.streamEvents === undefined &&
-    segmentCount <= MAX_PERSISTED_REF_SEGMENTS
+    !('quotaOwner' in stored) &&
+    !('quotaOwnerKey' in stored) &&
+    !('modelScope' in stored) &&
+    !('potentialCapabilities' in stored) &&
+    !('workspaceKey' in stored) &&
+    !('ptahCliName' in stored) &&
+    !('effectivePolicy' in stored) &&
+    !('requestedPolicy' in stored)
   ) {
     return ref;
   }
-  const lean: Record<string, unknown> = { ...ref };
-  delete lean['streamEvents'];
-  if (ref.segments && segmentCount > MAX_PERSISTED_REF_SEGMENTS) {
-    lean['segments'] = ref.segments.slice(-MAX_PERSISTED_REF_SEGMENTS);
+  const {
+    quotaOwner,
+    quotaOwnerKey: _legacy,
+    modelScope,
+    potentialCapabilities,
+    workspaceKey,
+    ptahCliName,
+    effectivePolicy,
+    requestedPolicy,
+    ...rest
+  } = stored;
+  const owner = parseQuotaOwnerRef(quotaOwner);
+  const scope =
+    modelScope === null || typeof modelScope === 'string' ? { modelScope } : {};
+  const capabilities = cliAdapterManifestSchema.safeParse(potentialCapabilities);
+  if (!capabilities.success && potentialCapabilities !== undefined)
+    onDroppedManifest?.(
+      rest.agentId,
+      capabilities.error.issues.slice(0, 8).map((issue) => issue.path.join('.') || '(root)'),
+    );
+  const workspace = restoredWorkspaceKeySchema.safeParse(workspaceKey);
+  const agentName = restoredPtahCliNameSchema.safeParse(ptahCliName);
+  const effective = EFFECTIVE_LANE_POLICY_SCHEMA.safeParse(effectivePolicy);
+  const requested = REQUESTED_LANE_POLICY_SCHEMA.safeParse(requestedPolicy);
+  const identity = {
+    ...(capabilities.success
+      ? { potentialCapabilities: capabilities.data }
+      : {}),
+    ...(workspace.success ? { workspaceKey: workspace.data } : {}),
+    ...(agentName.success ? { ptahCliName: agentName.data } : {}),
+    // An unreadable snapshot must not resume under wider saved defaults:
+    // restore it as the parent-plan cap (plan, and network deny for Codex).
+    ...(effective.success
+      ? { effectivePolicy: effective.data }
+      : effectivePolicy !== undefined
+        ? { effectivePolicy: failClosedLanePolicy(rest.cli) }
+        : {}),
+    ...(requested.success ? { requestedPolicy: requested.data } : {}),
+  };
+  return owner
+    ? { ...rest, quotaOwner: owner, ...scope, ...identity }
+    : { ...rest, ...scope, ...identity };
+}
+
+const RESTORE_CLOCK_SKEW_MS = 60_000;
+const persistedActivitySchema = z.iso.datetime({ offset: true });
+
+/** A `running` reference another host run wrote, or a legacy unstamped one. */
+function isForeignRunningReference(ref: CliSessionReference): boolean {
+  return (
+    typeof ref === 'object' &&
+    ref !== null &&
+    (ref.status === 'running' || ref.status === 'starting') &&
+    ref.hostRunId !== currentHostRunId()
+  );
+}
+
+type HostRunLiveness = ReadonlyMap<string, boolean>;
+
+/**
+ * A foreign `running` reference whose writer is gone: unstamped (legacy), or
+ * its host run's own heartbeat key is missing, malformed or stale. A live
+ * other host sharing this store keeps its lanes `running`.
+ */
+function isStaleRunningReference(
+  ref: CliSessionReference,
+  liveness: HostRunLiveness,
+): boolean {
+  return (
+    isForeignRunningReference(ref) &&
+    (ref.hostRunId === undefined || liveness.get(ref.hostRunId) !== true)
+  );
+}
+
+/** The host-run stamp is restore bookkeeping and never leaves the store. */
+function withoutHostRunId(ref: CliSessionReference): CliSessionReference {
+  if (typeof ref !== 'object' || ref === null || !('hostRunId' in ref)) {
+    return ref;
   }
-  return lean as unknown as CliSessionReference;
+  const { hostRunId: _hostRunId, ...rest } = ref;
+  return rest;
+}
+
+/** Live (`starting` or `running`) references carry the stamp of the run that wrote them. */
+function stampHostRun(ref: CliSessionReference): CliSessionReference {
+  return ref.status === 'running' || ref.status === 'starting'
+    ? { ...ref, hostRunId: currentHostRunId() }
+    : withoutHostRunId(ref);
+}
+
+/** Restore projection: validated owner, no internal host-run stamp. */
+function projectForRestore(
+  ref: CliSessionReference,
+  onDroppedManifest?: DroppedManifestReport,
+): CliSessionReference {
+  return withoutHostRunId(restoreQuotaOwner(ref, onDroppedManifest));
+}
+
+/** Normalize a process left running by an earlier host run exactly once. */
+function restoreInterruptedReference(
+  ref: CliSessionReference,
+  restoredAt: string,
+  liveness: HostRunLiveness,
+): CliSessionReference {
+  if (!isStaleRunningReference(ref, liveness)) {
+    return ref;
+  }
+  const activity = persistedActivitySchema.safeParse(ref.lastActivityAt);
+  const interruptedAt =
+    activity.success &&
+    Date.parse(activity.data) <=
+      Date.parse(restoredAt) + RESTORE_CLOCK_SKEW_MS
+      ? activity.data
+      : restoredAt;
+  return {
+    ...withoutHostRunId(ref),
+    status: 'stopped',
+    completedAt: interruptedAt,
+    lastActivityAt: interruptedAt,
+    stopReason: 'host-restart',
+  };
 }
 
 /**
@@ -207,6 +1293,26 @@ export async function flushSessionMetadataStores(): Promise<void> {
  */
 @injectable()
 export class SessionMetadataStore {
+  private readonly codexStartLineage = new AsyncLocalStorage<readonly string[]>();
+
+  /** Carry validated start lineage to the native metadata write in this async launch. */
+  withCodexStartLineage<T>(
+    roots: readonly string[],
+    launch: () => Promise<T>,
+  ): Promise<T> {
+    if (!isSessionPluginConfigAncestorRoots(roots)) {
+      throw new SdkError('Cannot start native session with malformed lineage');
+    }
+    return this.codexStartLineage.run([...roots], launch);
+  }
+
+  /** Read a metadata row's lineage without treating legacy or malformed data as empty. */
+  static readPluginConfigAncestorRoots(
+    metadata: SessionMetadata | null,
+  ): SessionPluginConfigAncestorRootsRead {
+    return readSessionPluginConfigAncestorRoots(metadata);
+  }
+
   /**
    * WorkspaceAwareStateStorage which delegates to per-workspace storage based
    * on the active workspace. In VS Code, it resolves to the single workspace
@@ -237,25 +1343,160 @@ export class SessionMetadataStore {
   private pendingAll: SessionMetadata[] | null = null;
 
   /**
+   * Records of sessions whose workspace was not the active one when they were
+   * written (Plane PTAH-32). The storage follows the active workspace, so
+   * writing them would land them in another workspace's store, where neither
+   * list shows them. They wait here, appear in their own workspace's list, and
+   * move into storage on the first read made while that workspace is active.
+   * MP-1 (one session store keyed by project) replaces this.
+   */
+  private readonly strays = new Map<string, SessionMetadata>();
+  private strayRestoreQueued = false;
+
+  /**
+   * True when `workspaceId` is another registered workspace than the active
+   * one. An unregistered or unknown id keeps the old behaviour, so a path
+   * spelled differently can never strand a record in memory.
+   */
+  private isForeignWorkspace(workspaceId: string): boolean {
+    if (this.records) return false;
+    if (!isWorkspaceRouted(this.storage)) return false;
+    const active = this.storage.getActiveWorkspacePath();
+    if (active === null) return false;
+    if (normalizeWorkspaceId(active) === normalizeWorkspaceId(workspaceId)) {
+      return false;
+    }
+    return this.storage.getStorageForWorkspace(workspaceId) !== undefined;
+  }
+
+  /** Adds this workspace's strays to a listing and queues their persistence. */
+  private withStrays(items: SessionMetadata[]): SessionMetadata[] {
+    if (this.strays.size === 0) return items;
+    const local = [...this.strays.values()].filter(
+      (stray) => !this.isForeignWorkspace(stray.workspaceId),
+    );
+    if (local.length === 0) return items;
+    for (const stray of local) {
+      const index = items.findIndex((m) => m.sessionId === stray.sessionId);
+      if (index >= 0) items[index] = stray;
+      else items.push(stray);
+    }
+    this.queueStrayRestore();
+    return items;
+  }
+
+  private queueStrayRestore(): void {
+    if (this.strayRestoreQueued) return;
+    this.strayRestoreQueued = true;
+    void this.enqueueWrite(async () => {
+      this.strayRestoreQueued = false;
+      for (const stray of [...this.strays.values()]) {
+        if (this.isForeignWorkspace(stray.workspaceId)) continue;
+        this.strays.delete(stray.sessionId);
+        try {
+          await this._saveInternal(stray);
+        } catch (error: unknown) {
+          this.strays.set(stray.sessionId, stray);
+          throw error;
+        }
+      }
+    }).catch((error: unknown) => {
+      this.logger.warn(
+        '[SessionMetadataStore] Could not persist metadata kept in memory; will retry on the next read',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
+  }
+
+  private async readStorage<T>(key: string): Promise<T | undefined> {
+    return isAsyncStateStorage(this.storage)
+      ? await this.storage.getAsync<T>(key)
+      : this.storage.get<T>(key);
+  }
+
+  private indexEntry(metadata: SessionMetadata): SessionMetadata {
+    return sessionIndexEntry(metadata);
+  }
+
+  /**
    * Emits `session:metadataChanged` events after each successful mutation
    * (create / save / rename / delete). The wiring layer
    * ({@link wireSessionMetadataChangeBroadcast}) subscribes to this and
    * broadcasts the payload to all open webviews so sidebars refresh
    * without needing imperative `loadSessions()` calls everywhere.
-   *
-   * Stat-only updates from `addStats()` intentionally do NOT emit — they
-   * fire on every assistant turn and would flood the webview channel.
    */
   private readonly events = new EventEmitter<{
     metadataChanged: (payload: SessionMetadataChangedNotification) => void;
   }>();
 
+  /**
+   * One session store for every project (PTAH-35). Bound on Electron and the
+   * CLI; when present, metadata never touches the workspace-routed storage, so
+   * a write lands under the session's own project whatever the UI has open.
+   * Absent on VS Code, which keeps the storage path below.
+   */
   constructor(
     @inject(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE)
     private storage: IStateStorage,
     @inject(TOKENS.LOGGER) private logger: Logger,
+    @inject(PLATFORM_TOKENS.SESSION_RECORD_REPOSITORY, { isOptional: true })
+    private readonly records?: ISessionRecordRepository,
+    @inject(PLATFORM_TOKENS.SESSION_BLOB_STORE, { isOptional: true })
+    private readonly blobs?: ISessionBlobStore,
+    @inject(PLATFORM_TOKENS.SESSION_STORE_GATE, { isOptional: true })
+    private readonly gate?: ISessionStoreGate,
+    /**
+     * Durable usage capture port (TASK_2026_870 Phase 1). Optional: without
+     * the host binding, accepted native checkpoints are not mirrored to the
+     * usage ledger and the store behaves exactly as before.
+     */
+    @inject(SESSION_USAGE_SINK, { isOptional: true })
+    private readonly usageSink?: SessionUsageSink | null,
+    /**
+     * Host-run leases beside the session records (Electron, CLI), visible to
+     * every host that shares them. Absent on VS Code, which keeps one
+     * heartbeat key per run in workspace state.
+     */
+    @inject(PLATFORM_TOKENS.HOST_RUN_LEASE_REPOSITORY, { isOptional: true })
+    leaseRepository?: IHostRunLeaseRepository,
   ) {
     LIVE_STORES.add(new WeakRef(this));
+    this.hostLease = new HostRunLease(
+      leaseRepository
+        ? repositoryLeaseStore(leaseRepository)
+        : stateStorageLeaseStore({
+            read: (key) => this.readStorage<unknown>(key),
+            write: (key, value) => this.storage.update(key, value),
+            keys: () => this.storage.keys(),
+          }),
+      this.logger,
+    );
+  }
+
+  /** This host run's heartbeat; armed by the first `running` reference write. */
+  private readonly hostLease: HostRunLease;
+
+  /**
+   * With the global store, agent output lives in its session's folder, so the
+   * caller must say which session. Without it the output would fall back to
+   * the workspace-routed storage this store exists to leave.
+   */
+  private sessionBlobs(sessionId: string | undefined): {
+    blobs: ISessionBlobStore;
+    sessionId: string;
+  } | null {
+    if (!this.records) return null;
+    if (!this.blobs) {
+      throw new SdkError(
+        'Session blob store is not registered next to the session record repository',
+      );
+    }
+    if (blankToUndefined(sessionId) === undefined) {
+      throw new SdkError(
+        'Agent output needs a session id when the global session store is used',
+      );
+    }
+    return { blobs: this.blobs, sessionId: sessionId as string };
   }
 
   /**
@@ -297,135 +1538,760 @@ export class SessionMetadataStore {
     this.emitChange('updated', metadata.sessionId, metadata.workspaceId);
   }
 
+  /** Named import checkpoint. Same SDK id on another route is an explicit refusal.
+   * This writes metadata only; callers must commit/attach the registry binding
+   * first and must not admit a query until both checkpoints have succeeded.
+   */
+  async saveAccountBound(
+    metadata: SessionMetadata,
+    binding: ProviderAccountBinding,
+  ): Promise<void> {
+    const accountBinding = parseSessionAccountBinding(binding);
+    if (
+      Object.prototype.hasOwnProperty.call(metadata, 'accountBinding') &&
+      !sameAccountBinding(
+        parseSessionAccountBinding(metadata.accountBinding),
+        accountBinding,
+      )
+    ) {
+      throw new SessionAccountBindingError('binding-conflict');
+    }
+    await this.save({ ...metadata, accountBinding });
+  }
+
+  /** Use before import's existing-record shortcut, so a collision cannot be skipped. */
+  async getAccountBound(
+    sessionId: string,
+    binding: ProviderAccountBinding,
+  ): Promise<SessionMetadata | null> {
+    const expected = parseSessionAccountBinding(binding);
+    const existing = await this.get(sessionId);
+    if (
+      existing &&
+      (!existing.accountBinding ||
+        !sameAccountBinding(existing.accountBinding, expected))
+    ) {
+      throw new SessionAccountBindingError('binding-conflict');
+    }
+    return existing;
+  }
+
+  /** The callback MUST query the server by SDK session id, never a local index.
+   * Resolve it before reading/classifying legacy metadata. A missing local field
+   * cannot erase a server binding, including for a top-level lane.
+   */
+  async resolveAccountBinding(
+    sessionId: string,
+    lookup: (sdkSessionId: string) => Promise<SessionAccountBindingLookup>,
+  ): Promise<ProviderAccountBinding | null> {
+    const authoritative = await lookup(sessionId);
+    if (
+      authoritative.status === 'unavailable-storage' ||
+      authoritative.status === 'invalid-bound'
+    ) {
+      throw new SessionAccountBindingError(authoritative.status);
+    }
+    const metadata = await this.get(sessionId);
+    if (authoritative.status !== 'bound') {
+      if (metadata?.accountBinding)
+        throw new SessionAccountBindingError('invalid-bound');
+      return null;
+    }
+    const binding = parseSessionAccountBinding(authoritative.binding);
+    if (!metadata?.accountBinding)
+      throw new SessionAccountBindingError('linkage-incomplete');
+    if (!sameAccountBinding(metadata.accountBinding, binding)) {
+      throw new SessionAccountBindingError('binding-conflict');
+    }
+    if (binding.identity.kind === 'unknown')
+      throw new SessionAccountBindingError('identity-unproved');
+    return binding;
+  }
+
+  /**
+   * The only writer of native runtime identity. The session key is the thread id.
+   * A non-empty `title` (the caller's chat title, the way `create` receives the
+   * Claude name) fills a missing name and replaces a name that is still the
+   * session id; a stored name that differs from the session id always wins.
+   */
+  async updateCodexExecution(
+    sessionId: SessionId,
+    updater: (current: CodexExecution | undefined) => CodexExecution,
+    thread?: CodexThreadRecordUpdater,
+    title?: string,
+  ): Promise<void> {
+    const startLineage = this.codexStartLineage.getStore();
+    let kind: SessionMetadataChangeKind = 'created';
+    let workspaceId = '';
+    let skipped = false;
+    await this.enqueueWrite(async () => {
+      const existing = await this.readRuntimeWriteDetail(sessionId);
+      // The thread updater runs inside the queued write, so its compare and
+      // the write are atomic; returning the current record skips the write.
+      const currentThread = parseCodexThreadRecord(existing?.codexThread);
+      const nextThread = thread?.(
+        currentThread,
+        existing?.codexExecution
+          ? structuredClone(existing.codexExecution)
+          : undefined,
+      );
+      if (thread && nextThread === currentThread) {
+        skipped = true;
+        return;
+      }
+      if (existing && !existing.codexExecution) {
+        throw new CodexSessionMetadataError(
+          'legacy-conversion',
+          'Cannot convert a legacy session to Codex',
+        );
+      }
+      if (existing?.accountBinding) {
+        throw new CodexSessionMetadataError(
+          'account-linkage',
+          'Codex sessions cannot carry account linkage',
+        );
+      }
+      kind = existing ? 'updated' : 'created';
+      const proposed = updater(
+        existing?.codexExecution
+          ? structuredClone(existing.codexExecution)
+          : undefined,
+      );
+      const parsed = SessionRuntimeIdentitySchema.safeParse({
+        ...proposed,
+        workspaceId: normalizeCodexWorkspaceKey(
+          proposed.workspaceId,
+          process.platform,
+        ),
+      });
+      if (
+        !parsed.success ||
+        parsed.data.runtime !== 'codex-app-server' ||
+        parsed.data.sessionId !== sessionId
+      ) {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Invalid Codex session identity',
+        );
+      }
+      const execution = parsed.data;
+      if (
+        existing?.codexExecution &&
+        (existing.codexExecution.providerId !== execution.providerId ||
+          existing.codexExecution.workspaceId !== execution.workspaceId ||
+          existing.codexExecution.codex.normalizedHome !==
+            execution.codex.normalizedHome)
+      ) {
+        throw new CodexSessionMetadataError(
+          'binding-change',
+          'Cannot change a Codex session binding',
+        );
+      }
+      if (this.isForeignWorkspace(execution.workspaceId)) {
+        throw new CodexSessionMetadataError(
+          'unavailable-storage',
+          'Codex session storage is unavailable for this workspace',
+        );
+      }
+      const threadRecord = nextThread
+        ? codexThreadRecordSchema.safeParse(nextThread)
+        : undefined;
+      if (
+        threadRecord &&
+        (!threadRecord.success ||
+          !sameCodexWorkspace(
+            threadRecord.data.workspaceId,
+            execution.workspaceId,
+          ))
+      ) {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Invalid Codex thread mapping',
+        );
+      }
+      // Keep an existing caller path only when it belongs to this workspace.
+      // Repair old normalized keys and damaged or foreign stored paths.
+      const storedWorkspaceId = existing?.workspaceId;
+      let storedCallerPath: string | undefined;
+      if (storedWorkspaceId && storedWorkspaceId !== execution.workspaceId) {
+        try {
+          if (
+            normalizeCodexWorkspaceKey(storedWorkspaceId, process.platform) ===
+            execution.workspaceId
+          ) {
+            storedCallerPath = storedWorkspaceId;
+          }
+        } catch {
+          // degradation-audit: optional-capability - a stored path that cannot
+          // be normalized is treated as foreign; the proposed workspace path is
+          // used instead, which is the repair this branch exists for.
+          storedCallerPath = undefined;
+        }
+      }
+      workspaceId = storedCallerPath ?? proposed.workspaceId;
+      const now = Date.now();
+      const checkpoint = validCheckpoint(sessionId, existing?.codexUsageCheckpoint);
+      if (existing?.codexUsageCheckpoint !== undefined && !checkpoint) {
+        // Preserve legacy totals and report corrupt usage data.
+        this.logger.warn('[SessionMetadataStore] Invalid native usage checkpoint', { sessionId });
+      }
+      const detail: SessionMetadata = {
+        ...existing,
+        ...(existing?.pluginConfigAncestorRoots === undefined && startLineage !== undefined
+          ? { pluginConfigAncestorRoots: startLineage }
+          : {}),
+        sessionId,
+        name: codexSessionName(existing?.name, sessionId, title),
+        workspaceId,
+        providerId: execution.providerId,
+        codexExecution: execution,
+        ...(existing?.codexUsageCheckpoint
+          ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
+          : {}),
+        ...(threadRecord?.success ? { codexThread: threadRecord.data } : {}),
+        ...(threadRecord?.success && threadRecord.data.consumer === 'lane'
+          ? { isChildSession: true } : {}),
+        createdAt: existing?.createdAt ?? now,
+        lastActiveAt: now,
+        totalCost: checkpoint ? nativeCheckpointCost(checkpoint) :
+          existing?.codexExecution ? null : existing?.totalCost ?? null,
+        totalTokens: checkpoint
+          ? {
+              input: checkpoint.total.uncachedInputTokens +
+                checkpoint.total.cacheReadTokens +
+                checkpoint.total.cacheCreationTokens,
+              output: checkpoint.total.outputTokens,
+            }
+          : existing?.totalTokens ?? { input: 0, output: 0 },
+      };
+      await this.persistMetadata(detail);
+      // Identity is a launch checkpoint, durable even when other writes are queued.
+      await this.flush();
+    });
+    if (!skipped) this.emitChange(kind, sessionId, workspaceId);
+  }
+
+  /**
+   * Authoritative detail for a native identity write, read without invoking
+   * Claude account gates. Lean listings omit child references and must not
+   * replace an existing detail. Call only inside a queued write.
+   */
+  private async readRuntimeWriteDetail(
+    sessionId: SessionId,
+  ): Promise<SessionMetadata | undefined> {
+    let existing = this.strays.get(sessionId);
+    if (!existing && this.records) {
+      await this.gate?.whenReady();
+      const record = await this.records.get(sessionId);
+      existing = record ? validateAccountLinkage(record.detail) : undefined;
+    } else if (!existing && isAsyncStateStorage(this.storage)) {
+      existing = await this.storage.getAsync<SessionMetadata>(
+        sessionDetailKey(sessionId),
+        undefined,
+        DETAIL_READ_OPTIONS,
+      );
+    }
+    if (!existing && !this.records) {
+      existing = (await this.getAll()).find(
+        (row) => row.sessionId === sessionId,
+      );
+    }
+    return existing;
+  }
+
+  /**
+   * The only writer of provider-session identity (parallel to
+   * {@link updateCodexExecution}). The binding is immutable once written:
+   * provider, workspace key, profile and home never change. The workspace
+   * key is the same lexical workspace key Codex uses
+   * (`normalizeCodexWorkspaceKey`: case-folded on win32, roots kept,
+   * drive-less rooted paths refused); the
+   * detail row keeps the caller's spelling of the same folder.
+   */
+  async updateProviderSessionExecution(
+    sessionId: SessionId,
+    updater: (
+      current: ProviderSessionExecution | undefined,
+    ) => ProviderSessionExecution,
+    thread?: ProviderSessionThreadRecordUpdater,
+    title?: string,
+  ): Promise<void> {
+    let kind: SessionMetadataChangeKind = 'created';
+    let workspaceId = '';
+    let skipped = false;
+    await this.enqueueWrite(async () => {
+      const existing = await this.readRuntimeWriteDetail(sessionId);
+      const currentThread = parseProviderSessionThreadRecord(
+        existing?.providerSessionThread,
+      );
+      const nextThread = thread?.(
+        currentThread,
+        existing?.providerSessionExecution
+          ? structuredClone(existing.providerSessionExecution)
+          : undefined,
+      );
+      if (thread && nextThread === currentThread) {
+        skipped = true;
+        return;
+      }
+      if (existing && !existing.providerSessionExecution) {
+        throw new ProviderSessionMetadataError(
+          'legacy-conversion',
+          'Cannot convert another session to a provider session',
+        );
+      }
+      if (existing?.accountBinding) {
+        throw new ProviderSessionMetadataError(
+          'account-linkage',
+          'Provider sessions cannot carry account linkage',
+        );
+      }
+      kind = existing ? 'updated' : 'created';
+      const proposed = updater(
+        existing?.providerSessionExecution
+          ? structuredClone(existing.providerSessionExecution)
+          : undefined,
+      );
+      let workspaceKey: string;
+      try {
+        workspaceKey = normalizeCodexWorkspaceKey(
+          proposed.workspaceId,
+          process.platform,
+        );
+      } catch {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session workspace',
+        );
+      }
+      const parsed = SessionRuntimeIdentitySchema.safeParse({
+        ...proposed,
+        workspaceId: workspaceKey,
+      });
+      if (
+        !parsed.success ||
+        parsed.data.runtime !== 'provider-session' ||
+        parsed.data.sessionId !== sessionId
+      ) {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session identity',
+        );
+      }
+      const execution = parsed.data;
+      const stored = existing?.providerSessionExecution;
+      if (
+        stored &&
+        (stored.providerId !== execution.providerId ||
+          stored.workspaceId !== execution.workspaceId ||
+          stored.providerSession.profile !==
+            execution.providerSession.profile ||
+          stored.providerSession.normalizedHome !==
+            execution.providerSession.normalizedHome)
+      ) {
+        throw new ProviderSessionMetadataError(
+          'binding-change',
+          'Cannot change a provider-session binding',
+        );
+      }
+      if (this.isForeignWorkspace(execution.workspaceId)) {
+        throw new ProviderSessionMetadataError(
+          'unavailable-storage',
+          'Provider-session storage is unavailable for this workspace',
+        );
+      }
+      const threadRecord = nextThread
+        ? providerSessionThreadRecordSchema.safeParse(nextThread)
+        : undefined;
+      if (threadRecord && !threadRecord.success) {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session thread mapping',
+        );
+      }
+      workspaceId = providerSessionCallerPath(
+        existing?.workspaceId,
+        execution.workspaceId,
+        proposed.workspaceId,
+      );
+      const now = Date.now();
+      const detail: SessionMetadata = {
+        ...existing,
+        sessionId,
+        name: codexSessionName(existing?.name, sessionId, title),
+        workspaceId,
+        providerId: execution.providerId,
+        providerSessionExecution: execution,
+        ...(threadRecord?.success
+          ? { providerSessionThread: threadRecord.data }
+          : {}),
+        createdAt: existing?.createdAt ?? now,
+        lastActiveAt: now,
+        totalCost: existing?.totalCost ?? null,
+        totalTokens: existing?.totalTokens ?? { input: 0, output: 0 },
+      };
+      await this.persistMetadata(detail);
+      // Identity is a launch checkpoint, durable even when other writes are queued.
+      await this.flush();
+    });
+    if (!skipped) this.emitChange(kind, sessionId, workspaceId);
+  }
+
+  /** Atomically persist native identity, normalized usage, and sidebar totals. */
+  async updateCodexUsageCheckpoint(
+    sessionId: SessionId,
+    checkpoint: CodexUsageCheckpoint,
+    duration?: CodexTurnDuration,
+  ): Promise<void> {
+    const validated = codexUsageCheckpointSchema.parse(checkpoint);
+    if (validated.sessionId !== sessionId) {
+      throw new CodexSessionMetadataError('invalid-identity', 'Usage checkpoint session mismatch');
+    }
+    if (!CodexSessionUsageOwner.restore(
+      sessionId, validated.rootThreadId, validated,
+    ).isRestoredCheckpoint()) {
+      throw new CodexSessionMetadataError('invalid-identity', 'Invalid usage checkpoint aggregate');
+    }
+    let workspaceId: string | undefined;
+    await this.enqueueWrite(async () => {
+      const current = await this.get(sessionId);
+      if (current?.codexExecution?.runtime !== 'codex-app-server') {
+        throw new CodexSessionMetadataError('invalid-identity', 'Cannot store native usage for a non-native session');
+      }
+      const stored = validCheckpoint(sessionId, current.codexUsageCheckpoint);
+      if (current.codexUsageCheckpoint !== undefined && !stored) {
+        // A valid replacement can repair corrupt stored usage.
+        this.logger.warn('[SessionMetadataStore] Replacing invalid native usage checkpoint', { sessionId });
+      }
+      if (stored && checkpointRegresses(validated, stored)) {
+        this.logger.warn('[SessionMetadataStore] Rejected regressing native usage checkpoint', { sessionId });
+        throw new CodexSessionMetadataError(
+          'usage-regression', 'Native usage checkpoint regression',
+        );
+      }
+      workspaceId = current.workspaceId;
+      const turnDuration = nextTurnDuration(duration, current.codexTurnDuration);
+      await this.persistMetadata({
+        ...current,
+        codexUsageCheckpoint: validated,
+        ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
+        totalCost: nativeCheckpointCost(validated),
+        totalTokens: {
+          input: validated.total.uncachedInputTokens + validated.total.cacheReadTokens + validated.total.cacheCreationTokens,
+          output: validated.total.outputTokens,
+        },
+      });
+      await this.flush();
+      // After the write commits and still inside the queue, so the stored
+      // checkpoint is in scope: a failed write captures nothing, and the
+      // next delivery of the same checkpoint recomputes the same deltas
+      // against the old base. Capture never undoes the write above.
+      this.captureCheckpointUsage(sessionId, current, validated, stored);
+    });
+    if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
+  }
+
+  /**
+   * Store only the Codex turn-time record, for a turn that ended without a
+   * usage persist. Max wins against the stored record; the checkpoint, the
+   * sidebar totals and the usage sink are untouched.
+   */
+  async updateCodexTurnDuration(
+    sessionId: SessionId,
+    duration: CodexTurnDuration,
+  ): Promise<void> {
+    const offered = codexTurnDurationSchema.parse(duration);
+    await this.enqueueWrite(async () => {
+      const current = await this.get(sessionId);
+      if (current?.codexExecution?.runtime !== 'codex-app-server') {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Cannot store native turn time for a non-native session',
+        );
+      }
+      const next = nextTurnDuration(offered, current.codexTurnDuration);
+      // Nothing new: the stored record already wins (or equals the offer).
+      if (!next || JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)) return;
+      await this.persistMetadata({ ...current, codexTurnDuration: next });
+      await this.flush();
+    });
+  }
+
+  /**
+   * Mirror one accepted native usage revision to the durable usage sink
+   * (TASK_2026_870 Phase 1). Best effort by contract: the sink never throws
+   * and owns the logging of every real write failure, so this synchronous
+   * backstop only guarantees that capture can never undo the metadata write
+   * it follows. A contribution the boundary schema rejects is a bug in this
+   * module's normalization: it is logged and skipped, never thrown.
+   */
+  private captureCheckpointUsage(
+    sessionId: SessionId,
+    current: SessionMetadata,
+    accepted: CodexUsageCheckpoint,
+    stored: CodexUsageCheckpoint | undefined,
+  ): void {
+    if (!this.usageSink) return;
+    try {
+      const built = checkpointTurnContribution(
+        sessionId,
+        stored,
+        accepted,
+        current.codexExecution?.providerId ?? null,
+      );
+      if (built === null) return;
+      const contribution = parseSessionUsageContribution(built);
+      if (contribution === null) {
+        this.logger.warn(
+          '[SessionMetadataStore] Native usage contribution rejected at the capture boundary',
+          { sessionId },
+        );
+        return;
+      }
+      void Promise.resolve(this.usageSink.recordUsage(contribution)).catch((error: unknown) => {
+        this.logger.error('[SessionMetadataStore] Native usage capture failed', error instanceof Error ? error : new Error(String(error)));
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        '[SessionMetadataStore] Native usage capture failed; the checkpoint write is unaffected',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  }
+
+  /** Serialize native turn counts with all other metadata writes. Legacy rows start at zero. */
+  async incrementCodexMessageCount(sessionId: SessionId): Promise<void> {
+    let workspaceId: string | undefined;
+    await this.enqueueWrite(async () => {
+      const current = await this.get(sessionId);
+      if (current?.codexExecution?.runtime !== 'codex-app-server') {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Cannot count messages for a non-native Codex session',
+        );
+      }
+      const previous = codexMessageCount(current.codexMessageCount);
+      if (previous > Number.MAX_SAFE_INTEGER - 2) {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Native Codex message count overflow',
+        );
+      }
+      workspaceId = current.workspaceId;
+      await this.persistMetadata({
+        ...current,
+        codexMessageCount: previous + 2,
+      });
+    });
+    if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
+  }
+
   /**
    * Internal save implementation (NOT serialized).
-   * Called directly by addStats()/addCliSession() which already enqueue their own writes.
+   * Called directly by addCliSession() and other mutations that already enqueue their own writes.
    * Public callers must use save() which wraps this in enqueueWrite().
    */
-  private async _saveInternal(metadata: SessionMetadata): Promise<void> {
-    const all = await this.getAll();
-    const index = all.findIndex((m) => m.sessionId === metadata.sessionId);
+  private async _saveInternal(
+    metadata: SessionMetadata,
+    providerOverride?: string,
+    allowLineageUpgrade = false,
+  ): Promise<void> {
+    metadata = validateAccountLinkage(metadata);
+    const existing = await this.get(metadata.sessionId);
+    if (
+      (metadata.codexExecution !== undefined &&
+        JSON.stringify(metadata.codexExecution) !==
+          JSON.stringify(existing?.codexExecution)) ||
+      (metadata.codexThread !== undefined &&
+        JSON.stringify(metadata.codexThread) !==
+          JSON.stringify(existing?.codexThread)) ||
+      (metadata.codexMessageCount !== undefined &&
+        metadata.codexMessageCount !== existing?.codexMessageCount)
+    ) {
+      throw new CodexSessionMetadataError(
+        'direct-runtime-write',
+        'Use updateCodexExecution to write runtime metadata',
+      );
+    }
+    if (
+      existing?.codexExecution &&
+      providerOverride &&
+      providerOverride !== existing.providerId
+    ) {
+      throw new CodexSessionMetadataError(
+        'binding-change',
+        'Cannot change a Codex session binding',
+      );
+    }
+    if (existing?.codexExecution && metadata.accountBinding) {
+      throw new CodexSessionMetadataError(
+        'account-linkage',
+        'Codex sessions cannot carry account linkage',
+      );
+    }
+    if (
+      (metadata.providerSessionExecution !== undefined &&
+        JSON.stringify(metadata.providerSessionExecution) !==
+          JSON.stringify(existing?.providerSessionExecution)) ||
+      (metadata.providerSessionThread !== undefined &&
+        JSON.stringify(metadata.providerSessionThread) !==
+          JSON.stringify(existing?.providerSessionThread))
+    ) {
+      throw new ProviderSessionMetadataError(
+        'direct-runtime-write',
+        'Use updateProviderSessionExecution to write runtime metadata',
+      );
+    }
+    if (
+      existing?.providerSessionExecution &&
+      providerOverride &&
+      providerOverride !== existing.providerId
+    ) {
+      throw new ProviderSessionMetadataError(
+        'binding-change',
+        'Cannot change a provider-session binding',
+      );
+    }
+    if (existing?.providerSessionExecution && metadata.accountBinding) {
+      throw new ProviderSessionMetadataError(
+        'account-linkage',
+        'Provider sessions cannot carry account linkage',
+      );
+    }
+    if (
+      metadata.accountBinding &&
+      existing &&
+      (!existing.accountBinding ||
+        !sameAccountBinding(existing.accountBinding, metadata.accountBinding))
+    ) {
+      throw new SessionAccountBindingError('binding-conflict');
+    }
+    const checkpoint = validCheckpoint(metadata.sessionId, existing?.codexUsageCheckpoint);
+    if (existing?.codexUsageCheckpoint !== undefined && !checkpoint) {
+      // Keep existing sidebar totals when usage is corrupt.
+      this.logger.warn('[SessionMetadataStore] Invalid native usage checkpoint', { sessionId: metadata.sessionId });
+    }
+    const merged: SessionMetadata = {
+      ...metadata,
+      ...(existing?.codexExecution
+        ? {
+            codexExecution: existing.codexExecution,
+            workspaceId: existing.workspaceId,
+          }
+        : {}),
+      ...(existing?.codexThread ? { codexThread: existing.codexThread } : {}),
+      ...(existing?.providerSessionExecution
+        ? {
+            providerSessionExecution: existing.providerSessionExecution,
+            workspaceId: existing.workspaceId,
+          }
+        : {}),
+      ...(existing?.providerSessionThread
+        ? { providerSessionThread: existing.providerSessionThread }
+        : {}),
+      ...(existing?.codexUsageCheckpoint
+        ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
+        : {}),
+      ...(existing?.codexTurnDuration
+        ? { codexTurnDuration: existing.codexTurnDuration }
+        : {}),
+      ...(checkpoint ? { totalTokens: {
+        input: checkpoint.total.uncachedInputTokens + checkpoint.total.cacheReadTokens +
+          checkpoint.total.cacheCreationTokens,
+        output: checkpoint.total.outputTokens,
+      }, totalCost: nativeCheckpointCost(checkpoint) } : {}),
+      ...(existing?.codexExecution && existing.codexMessageCount !== undefined
+        ? { codexMessageCount: existing.codexMessageCount }
+        : {}),
+      ...(existing?.accountBinding
+        ? { accountBinding: existing.accountBinding }
+        : {}),
+      ...(existing?.isChildSession && !metadata.isChildSession
+        ? { isChildSession: true }
+        : {}),
+      ...(existing?.cliSessions && !metadata.cliSessions
+        ? { cliSessions: existing.cliSessions }
+        : {}),
+      ...(existing?.workingDirectory && !metadata.workingDirectory
+        ? { workingDirectory: existing.workingDirectory }
+        : {}),
+      ...(existing?.phase && metadata.phase === undefined
+        ? { phase: existing.phase }
+        : {}),
+      ...((metadata.phase ?? existing?.phase)
+        ? { phaseState: 'present' as const }
+        : existing?.phaseState && metadata.phaseState === undefined
+          ? { phaseState: existing.phaseState }
+          : {}),
+      ...(existing?.providerId ? { providerId: existing.providerId } : {}),
+      ...(existing && !allowLineageUpgrade
+        ? { pluginConfigAncestorRoots: existing.pluginConfigAncestorRoots }
+        : {}),
+      ...(providerOverride ? { providerId: providerOverride } : {}),
+      ...(existing?.resumableSdkSubagents &&
+      metadata.resumableSdkSubagents === undefined
+        ? { resumableSdkSubagents: existing.resumableSdkSubagents }
+        : {}),
+      ...(existing?.retiredSubagentToolCallIds &&
+      metadata.retiredSubagentToolCallIds === undefined
+        ? { retiredSubagentToolCallIds: existing.retiredSubagentToolCallIds }
+        : {}),
+    };
+    await this.persistMetadata(merged);
+  }
 
-    if (index >= 0) {
-      const existing = all[index];
-      all[index] = await this.leanCliSessions({
-        ...metadata,
-        ...(existing.isChildSession && !metadata.isChildSession
-          ? { isChildSession: true }
-          : {}),
-        ...(existing.cliSessions && !metadata.cliSessions
-          ? { cliSessions: existing.cliSessions }
-          : {}),
-      });
-    } else {
-      all.push(await this.leanCliSessions(metadata));
+  private async persistMetadata(metadata: SessionMetadata): Promise<void> {
+    if (this.isForeignWorkspace(metadata.workspaceId)) {
+      if (metadata.accountBinding)
+        throw new SessionAccountBindingError('unavailable-storage');
+      if (!this.strays.has(metadata.sessionId)) {
+        this.logger.info(
+          '[SessionMetadataStore] Session belongs to an inactive workspace; keeping its metadata in memory until that workspace is active',
+          { sessionId: metadata.sessionId, workspaceId: metadata.workspaceId },
+        );
+      }
+      this.strays.set(metadata.sessionId, metadata);
+      return;
+    }
+    this.strays.delete(metadata.sessionId);
+    const strippedBulkRefCount = countReferencesWithBulk(metadata);
+    const detail =
+      strippedBulkRefCount > 0
+        ? omitJsonPaths(metadata, DETAIL_PROJECTION.omit)
+        : metadata;
+    if (strippedBulkRefCount > 0) {
+      this.logger.info(
+        '[SessionMetadataStore] Stripped bulk output from CLI session references',
+        { sessionId: metadata.sessionId, strippedBulkRefCount },
+      );
     }
 
-    this.stage(all);
+    if (this.records) {
+      // One row per session: nothing to coalesce, so it is written at once.
+      await this.records.upsert(toSessionRecordInput(detail));
+    } else if (isAsyncStateStorage(this.storage)) {
+      // Detail first, lean index second. Readers never observe an index entry
+      // whose authoritative detail has not reached durable storage.
+      await this.storage.update(sessionDetailKey(metadata.sessionId), detail);
+      const all = await this.getAll();
+      const index = all.findIndex((m) => m.sessionId === metadata.sessionId);
+      const summary = this.indexEntry(detail);
+      if (index >= 0) all[index] = summary;
+      else all.push(summary);
+      this.stage(all);
+    } else {
+      const all = await this.getAll();
+      const index = all.findIndex((m) => m.sessionId === metadata.sessionId);
+      if (index >= 0) all[index] = detail;
+      else all.push(detail);
+      this.stage(all);
+    }
+    // A named checkpoint must flush even when another write is queued. The
+    // ordinary coalesced queue may otherwise resolve this caller before I/O.
+    if (metadata.accountBinding) await this.flush();
     this.logger.debug(
       `[SessionMetadataStore] Staged metadata for session ${metadata.sessionId}`,
     );
-  }
-
-  /**
-   * Lean a record's `cliSessions` for the blob, MIGRATING whatever leaning
-   * removes to `ptah.agentOutput:<agentId>` first.
-   *
-   * This is the one place a fat reference can be made lean, and the order is
-   * the whole point. `addCliSession` is not the only way a reference gets into
-   * a record: a blob written before the per-agent split still carries inline
-   * `streamEvents`, and `save` / `addStats` / `rename` /
-   * `propagateStatsToParent` all round-trip that record. Leaning first and
-   * writing the bulk never (the shape this replaces) meant the first
-   * incidental write — a cost update on an unrelated turn — silently deleted
-   * an agent's entire execution tree (TASK_2026_324 finding 1).
-   *
-   * Two refs are left fat on purpose:
-   *  - one with no `agentId`, because `ptah.agentOutput:<agentId>` IS the
-   *    destination and there is no id to key it by;
-   *  - one whose migration failed, so the only copy stays where readers can
-   *    still see it and the next write retries.
-   */
-  private async leanCliSessions(
-    metadata: SessionMetadata,
-  ): Promise<SessionMetadata> {
-    const refs = metadata.cliSessions;
-    if (!refs || refs.length === 0) return metadata;
-
-    const lean: CliSessionReference[] = [];
-    let changed = false;
-    for (const ref of refs) {
-      const leanRef = leanCliSessionRef(ref);
-      if (leanRef === ref) {
-        lean.push(ref);
-        continue;
-      }
-      if (blankToUndefined(ref.agentId) === undefined) {
-        this.logger.warn(
-          '[SessionMetadataStore] CLI session reference carries bulk output but no agentId — left inline',
-          { cliSessionId: ref.cliSessionId, cli: ref.cli },
-        );
-        lean.push(ref);
-        continue;
-      }
-      if (!(await this.migrateRefOutput(ref))) {
-        lean.push(ref);
-        continue;
-      }
-      lean.push(leanRef);
-      changed = true;
-    }
-    return changed ? { ...metadata, cliSessions: lean } : metadata;
-  }
-
-  /**
-   * Move one fat reference's bulk output onto its per-agent key.
-   *
-   * Returns true only when the bulk is durable there — either because this
-   * call wrote it, or because the stored snapshot already holds at least as
-   * much. Agent output is append-only, so "longer wins" per field can only
-   * ever ADD: a re-persist that arrives with a truncated tail cannot overwrite
-   * the complete snapshot an earlier `saveAgentOutput` stored.
-   *
-   * False means the caller must keep the reference fat. A failed migration is
-   * a warning, not a throw — the write it is part of carries other mutations
-   * (stats, a rename) that are still worth persisting.
-   */
-  private async migrateRefOutput(ref: CliSessionReference): Promise<boolean> {
-    const agentId = ref.agentId;
-    try {
-      const stored = await this.getAgentOutput(agentId);
-      const refSegments = ref.segments ?? [];
-      const refStreamEvents = ref.streamEvents ?? [];
-      const storedSegments = stored?.segments ?? [];
-      const storedStreamEvents = stored?.streamEvents ?? [];
-
-      const segmentsWin = refSegments.length > storedSegments.length;
-      const streamEventsWin =
-        refStreamEvents.length > storedStreamEvents.length;
-      if (!segmentsWin && !streamEventsWin) return true;
-
-      await this.saveAgentOutput(agentId, {
-        segments: segmentsWin ? refSegments : storedSegments,
-        streamEvents: streamEventsWin ? refStreamEvents : storedStreamEvents,
-      });
-      this.logger.info(
-        `[SessionMetadataStore] Migrated inline CLI output for agent ${agentId} to its own key`,
-        {
-          segments: segmentsWin ? refSegments.length : storedSegments.length,
-          streamEvents: streamEventsWin
-            ? refStreamEvents.length
-            : storedStreamEvents.length,
-        },
-      );
-      return true;
-    } catch (error: unknown) {
-      this.logger.warn(
-        `[SessionMetadataStore] Could not migrate inline CLI output for agent ${agentId} — reference kept fat`,
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      return false;
-    }
   }
 
   /**
@@ -455,7 +2321,15 @@ export class SessionMetadataStore {
   async flush(): Promise<void> {
     const snapshot = this.pendingAll;
     if (!snapshot) return;
-    await this.storage.update(STORAGE_KEY, snapshot);
+    await this.storage.update(
+      STORAGE_KEY,
+      isAsyncStateStorage(this.storage)
+        ? {
+            schemaVersion: SESSION_INDEX_SCHEMA_VERSION,
+            items: snapshot.map(preservedIndexEntry),
+          }
+        : snapshot,
+    );
     if (this.pendingAll === snapshot) {
       this.pendingAll = null;
     }
@@ -470,6 +2344,14 @@ export class SessionMetadataStore {
    * the rejection to.
    */
   async flushForShutdown(): Promise<void> {
+    // Never throws: lease write failures are logged inside the lease.
+    await this.hostLease.dispose();
+    if (this.strays.size > 0) {
+      this.logger.warn(
+        '[SessionMetadataStore] Shutdown with session metadata still in memory for inactive workspaces — not persisted',
+        { sessionIds: [...this.strays.keys()] },
+      );
+    }
     try {
       await this.flush();
     } catch (error: unknown) {
@@ -484,8 +2366,144 @@ export class SessionMetadataStore {
    * Get metadata by session ID
    */
   async get(sessionId: string): Promise<SessionMetadata | null> {
+    const stray = this.strays.get(sessionId);
+    if (stray) return validateAccountLinkage({ ...stray });
+    if (this.records) {
+      await this.gate?.whenReady();
+      const record = await this.records.get(sessionId);
+      return record
+        ? validateAccountLinkage(
+            omitJsonPaths(
+              validateAccountLinkage(record.detail),
+              DETAIL_PROJECTION.omit,
+            ),
+          )
+        : null;
+    }
+    if (isAsyncStateStorage(this.storage)) {
+      const detail = await this.storage.getAsync<SessionMetadata>(
+        sessionDetailKey(sessionId),
+        undefined,
+        DETAIL_READ_OPTIONS,
+      );
+      if (detail) return validateAccountLinkage(detail);
+    }
     const all = await this.getAll();
-    return all.find((m) => m.sessionId === sessionId) || null;
+    const summary = all.find((m) => m.sessionId === sessionId);
+    return summary
+      ? validateAccountLinkage(omitJsonPaths(summary, DETAIL_PROJECTION.omit))
+      : null;
+  }
+
+  /**
+   * Persist the process-resume state owned by chat orchestration.
+   *
+   * The filter is deliberately repeated at the storage boundary: callers may
+   * pass a registry snapshot, but only interrupted foreground SDK subagents
+   * belonging to this canonical session are durable.
+   */
+  async saveResumeState(
+    sessionId: string,
+    state: {
+      workingDirectory?: string;
+      resumableSdkSubagents: readonly SubagentRecord[];
+    },
+  ): Promise<void> {
+    await this.enqueueWrite(async () => {
+      const metadata = await this.get(sessionId);
+      if (!metadata) {
+        this.logger.warn(
+          `[SessionMetadataStore] Cannot save resume state for missing session ${sessionId}`,
+        );
+        return;
+      }
+
+      const retired = new Set(metadata.retiredSubagentToolCallIds ?? []);
+      const resumableSdkSubagents = state.resumableSdkSubagents
+        .filter((record) => isDurableResumable(record, sessionId, retired))
+        .map((record) => ({ ...record }));
+
+      await this._saveInternal({
+        ...metadata,
+        ...(blankToUndefined(state.workingDirectory)
+          ? { workingDirectory: state.workingDirectory }
+          : {}),
+        resumableSdkSubagents,
+      });
+    });
+  }
+
+  /**
+   * Record dismissed interrupted subagents in the durable resume snapshot.
+   *
+   * Upserts by toolCallId with `dismissed: true` instead of replacing the
+   * list, so a snapshot the registry never restored in this process is not
+   * wiped. A record that was only ever known from history lands in the
+   * snapshot here, which is what keeps it dismissed after a restart: the
+   * snapshot is restored before history is replayed, and replay skips ids the
+   * registry already holds.
+   */
+  async dismissResumableSubagents(
+    sessionId: string,
+    records: readonly SubagentRecord[],
+  ): Promise<void> {
+    await this.enqueueWrite(async () => {
+      const metadata = await this.get(sessionId);
+      if (!metadata) {
+        this.logger.warn(
+          `[SessionMetadataStore] Cannot save dismissed subagents for missing session ${sessionId}`,
+        );
+        return;
+      }
+      const retired = new Set(metadata.retiredSubagentToolCallIds ?? []);
+      const byId = new Map(
+        (metadata.resumableSdkSubagents ?? []).map((record) => [
+          record.toolCallId,
+          record,
+        ]),
+      );
+      for (const record of records) {
+        if (!isDurableResumable(record, sessionId, retired)) continue;
+        byId.set(record.toolCallId, { ...record, dismissed: true });
+      }
+      await this._saveInternal({
+        ...metadata,
+        resumableSdkSubagents: Array.from(byId.values()),
+      });
+    });
+  }
+
+  /**
+   * Retire interrupted subagents for good: drop them from the durable resume
+   * snapshot and remember their ids, so neither the snapshot nor history
+   * replay brings them back after a restart. Does not replace the rest of the
+   * snapshot.
+   */
+  async retireResumableSubagents(
+    sessionId: string,
+    toolCallIds: readonly string[],
+  ): Promise<void> {
+    if (toolCallIds.length === 0) return;
+    await this.enqueueWrite(async () => {
+      const metadata = await this.get(sessionId);
+      if (!metadata) {
+        this.logger.warn(
+          `[SessionMetadataStore] Cannot retire subagents for missing session ${sessionId}`,
+        );
+        return;
+      }
+      const retired = new Set([
+        ...(metadata.retiredSubagentToolCallIds ?? []),
+        ...toolCallIds.filter((id) => blankToUndefined(id) !== undefined),
+      ]);
+      await this._saveInternal({
+        ...metadata,
+        resumableSdkSubagents: (metadata.resumableSdkSubagents ?? []).filter(
+          (record) => !retired.has(record.toolCallId),
+        ),
+        retiredSubagentToolCallIds: Array.from(retired),
+      });
+    });
   }
 
   /**
@@ -497,12 +2515,21 @@ export class SessionMetadataStore {
     workspaceId: string,
     includeChildren = false,
   ): Promise<SessionMetadata[]> {
+    if (this.records) {
+      await this.gate?.whenReady();
+      const rows = await this.records.listForWorkspace(workspaceId, {
+        includeChildren,
+      });
+      return rows.map((r) => listAccountLinkage(r.summary))
+        .filter((row) => row.codexThread?.consumer !== 'lane');
+    }
     const all = await this.getAll();
-    const normalizedQuery = workspaceId.replace(/\\/g, '/');
+    const normalizedQuery = normalizeWorkspaceId(workspaceId);
     return all
       .filter(
         (m) =>
-          m.workspaceId.replace(/\\/g, '/') === normalizedQuery &&
+          normalizeWorkspaceId(m.workspaceId) === normalizedQuery &&
+          m.codexThread?.consumer !== 'lane' &&
           (includeChildren || !m.isChildSession),
       )
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
@@ -516,180 +2543,452 @@ export class SessionMetadataStore {
    * flushed. Always a fresh array — `_saveInternal` mutates what it gets back.
    */
   async getAll(): Promise<SessionMetadata[]> {
-    if (this.pendingAll) return [...this.pendingAll];
+    if (this.records) {
+      await this.gate?.whenReady();
+      // Every project of this host, not only the active one.
+      const rows = await this.records.listAll({ includeChildren: true });
+      return rows.map((r) => listAccountLinkage(r.summary));
+    }
+    if (this.pendingAll)
+      return this.withStrays([...this.pendingAll]).map(listAccountLinkage);
     // Copied, not handed through. `_saveInternal` replaces entries in what it
     // gets back, and `IStateStorage.get` returns the adapter's own cached
     // array (`vscode.Memento` included) — so returning it directly let a
     // staged-but-unflushed mutation appear as if it had been stored, and a
     // failed flush left the "unwritten" value already in place.
-    return [
-      ...((await this.storage.get<SessionMetadata[]>(STORAGE_KEY)) ?? []),
-    ];
+    const stored = await this.readStorage<
+      SessionMetadata[] | SessionMetadataIndex
+    >(STORAGE_KEY);
+    const items = Array.isArray(stored) ? stored : stored?.items;
+    return this.withStrays([...(items ?? [])]).map(listAccountLinkage);
   }
 
-  /**
-   * Persist one agent's bulk output under its OWN storage key.
-   *
-   * Called once, when the agent exits. Nothing here ever reaches the
-   * all-sessions blob — that is the entire point of the split. A snapshot with
-   * neither segments nor stream events writes nothing.
-   */
   async saveAgentOutput(
     agentId: string,
     output: {
+      stdout?: string;
       segments?: readonly CliOutputSegment[];
       streamEvents?: readonly FlatStreamEventUnion[];
+      cli?: CliType;
+      model?: string;
+      startedAt?: string;
+      segmentsTruncated?: boolean;
+      toolCallSummary?: ToolCallSummary;
     },
+    sessionId?: string,
   ): Promise<void> {
     if (blankToUndefined(agentId) === undefined) return;
-    const hasSegments = (output.segments?.length ?? 0) > 0;
-    const hasStreamEvents = (output.streamEvents?.length ?? 0) > 0;
-    if (!hasSegments && !hasStreamEvents) return;
+    const target = this.sessionBlobs(sessionId);
+    const stdout = output.stdout ?? '';
+    const streamEvents = output.streamEvents ?? [];
+    const hasOtherOutput =
+      (output.segments?.length ?? 0) > 0 || streamEvents.length > 0;
+    const stdoutFallback = stdout.length > 0 && !hasOtherOutput;
+    const stdoutDropped = stdout.length > 0 && hasOtherOutput;
+    const segments: readonly CliOutputSegment[] = stdoutFallback
+      ? [{ type: 'text', content: stdout }]
+      : (output.segments ?? []);
+    if (
+      segments.length === 0 &&
+      streamEvents.length === 0 &&
+      output.toolCallSummary === undefined
+    )
+      return;
 
-    const record: PersistedAgentOutput = {
-      agentId,
-      savedAt: Date.now(),
-      ...(hasSegments ? { segments: output.segments } : {}),
-      ...(hasStreamEvents ? { streamEvents: output.streamEvents } : {}),
+    const headerMeta: Pick<
+      PersistedAgentOutput,
+      'cli' | 'model' | 'startedAt' | 'segmentsTruncated' | 'toolCallSummary'
+    > = {
+      ...(output.cli !== undefined ? { cli: output.cli } : {}),
+      ...(output.model !== undefined ? { model: output.model } : {}),
+      ...(output.startedAt !== undefined ? { startedAt: output.startedAt } : {}),
+      ...(output.segmentsTruncated !== undefined
+        ? { segmentsTruncated: output.segmentsTruncated }
+        : {}),
+      ...(output.toolCallSummary !== undefined
+        ? { toolCallSummary: output.toolCallSummary }
+        : {}),
     };
-    await this.storage.update(agentOutputKey(agentId), record);
-    this.logger.debug(
-      `[SessionMetadataStore] Stored agent output for ${agentId}`,
+
+    const savedAt = Date.now();
+    if (target) {
+      const record: PersistedAgentOutput = {
+        agentId,
+        savedAt,
+        ...headerMeta,
+        ...(segments.length > 0 ? { segments } : {}),
+        ...(streamEvents.length > 0 ? { streamEvents } : {}),
+      };
+      await target.blobs.write(
+        target.sessionId,
+        agentOutputBlobName(agentId),
+        record,
+      );
+    } else if (isAsyncStateStorage(this.storage)) {
+      await this.storage.replaceJsonSequence(
+        agentOutputKey(agentId),
+        (async function* (): AsyncGenerator<{
+          items: readonly TaggedAgentOutputItem[];
+        }> {
+          for (const value of segments) {
+            yield { items: [{ tag: 'segment', value }] };
+          }
+          for (const value of streamEvents) {
+            yield { items: [{ tag: 'streamEvent', value }] };
+          }
+        })(),
+      );
+      const header: PersistedAgentOutputHeader = {
+        agentId,
+        savedAt,
+        ...headerMeta,
+      };
+      await this.storage.update(agentOutputHeaderKey(agentId), header);
+    } else {
+      const record: PersistedAgentOutput = {
+        agentId,
+        savedAt,
+        ...headerMeta,
+        ...(segments.length > 0 ? { segments } : {}),
+        ...(streamEvents.length > 0 ? { streamEvents } : {}),
+      };
+      await this.storage.update(agentOutputKey(agentId), record);
+    }
+    const summary = {
+      segments: segments.length,
+      streamEvents: streamEvents.length,
+      stdoutDropped,
+      stdoutFallback,
+    };
+    if (stdoutDropped || stdoutFallback) {
+      this.logger.info(
+        `[SessionMetadataStore] Stored agent output for ${agentId}`,
+        summary,
+      );
+    } else {
+      this.logger.debug(
+        `[SessionMetadataStore] Stored agent output for ${agentId}`,
+        summary,
+      );
+    }
+  }
+
+  async getAgentOutputPage(
+    agentId: string,
+    cursor?: string,
+    maxBytes = 128 * 1024,
+    sessionId?: string,
+  ): Promise<{
+    items: readonly TaggedAgentOutputItem[];
+    nextCursor: string | null;
+    done: boolean;
+  }> {
+    if (blankToUndefined(agentId) === undefined) {
+      return { items: [], nextCursor: null, done: true };
+    }
+    const rpcBytes = Math.min(maxBytes, MAX_RPC_RESPONSE_BYTES);
+    const jsonEnvelopeBytes = rpcOutputPageBytes(
+      [],
+      RPC_CURSOR_RESERVATION,
+      false,
+    );
+    const budget: AgentOutputPageBudget = {
+      rpcBytes,
+      jsonEnvelopeBytes,
+      itemBytes: rpcBytes - jsonEnvelopeBytes,
+    };
+    if (budget.itemBytes <= 0) {
+      throw new SdkError(
+        'Agent output page budget cannot fit the RPC envelope',
+      );
+    }
+    const target = this.sessionBlobs(sessionId);
+    const page = target
+      ? await this.readRecordOutputPage(agentId, cursor, budget, () =>
+          target.blobs.read<PersistedAgentOutput>(
+            target.sessionId,
+            agentOutputBlobName(agentId),
+          ),
+        )
+      : isAsyncStateStorage(this.storage)
+        ? await this.readSequenceOutputPage(
+            this.storage,
+            agentId,
+            cursor,
+            budget,
+          )
+        : await this.readRecordOutputPage(agentId, cursor, budget, () =>
+            this.readStorage<PersistedAgentOutput>(agentOutputKey(agentId)),
+          );
+    if (rpcOutputPageBytes(page.items, page.nextCursor, page.done) > rpcBytes) {
+      throw new SdkError('Agent output page exceeds RPC budget');
+    }
+    return page;
+  }
+
+  private async readSequenceOutputPage(
+    storage: IAsyncStateStorage,
+    agentId: string,
+    cursor: string | undefined,
+    budget: AgentOutputPageBudget,
+  ): Promise<AgentOutputPage> {
+    const sequence = storage.readJsonSequence<TaggedAgentOutputItem>(
+      agentOutputKey(agentId),
       {
-        segments: output.segments?.length ?? 0,
-        streamEvents: output.streamEvents?.length ?? 0,
+        cursor,
+        maxBytes: budget.rpcBytes,
+        maxJsonBytes: budget.rpcBytes,
+        jsonEnvelopeBytes: budget.jsonEnvelopeBytes,
+        maxItemBytes: budget.itemBytes,
+      },
+    );
+    const pages = sequence[Symbol.asyncIterator]();
+    try {
+      const first = await pages.next();
+      if (first.done) return { items: [], nextCursor: null, done: true };
+      const { items, nextCursor, done, truncatedItems } = first.value;
+      if (truncatedItems && truncatedItems.length > 0) {
+        this.logTruncatedItems(agentId, truncatedItems);
+      }
+      return { items, nextCursor, done };
+    } catch (error: unknown) {
+      if (error instanceof StateStorageCursorStaleError) {
+        throw new AgentOutputCursorStaleError(agentId);
+      }
+      throw error;
+    } finally {
+      await pages.return?.(undefined);
+    }
+  }
+
+  private logTruncatedItems(
+    agentId: string,
+    truncatedItems: readonly StateStorageTruncatedItem[],
+  ): void {
+    this.logger.info(
+      `[SessionMetadataStore] Truncated oversized agent output items for ${agentId}`,
+      {
+        truncatedItems: truncatedItems.map((item) => ({
+          pageIndex: item.index,
+          originalJsonBytes: item.originalJsonBytes,
+        })),
       },
     );
   }
 
-  /** Read one agent's bulk output, or null when nothing was stored. */
-  async getAgentOutput(agentId: string): Promise<PersistedAgentOutput | null> {
-    if (blankToUndefined(agentId) === undefined) return null;
-    return (
-      (await this.storage.get<PersistedAgentOutput>(agentOutputKey(agentId))) ??
-      null
+  private async readRecordOutputPage(
+    agentId: string,
+    cursor: string | undefined,
+    budget: AgentOutputPageBudget,
+    load: () => Promise<PersistedAgentOutput | undefined>,
+  ): Promise<AgentOutputPage> {
+    const key = agentOutputKey(agentId);
+    const output = await load();
+    const outputSegments = output?.segments ?? [];
+    const outputEvents = output?.streamEvents ?? [];
+    const itemCount = outputSegments.length + outputEvents.length;
+    const savedAt = output ? (output.savedAt ?? 0) : null;
+    const start = parseRecordOutputCursor(agentId, cursor, savedAt, itemCount);
+    const page = packJsonSequencePage<TaggedAgentOutputItem>(
+      {
+        length: itemCount,
+        itemAt: (index) =>
+          index < outputSegments.length
+            ? { tag: 'segment', value: outputSegments[index] }
+            : {
+                tag: 'streamEvent',
+                value: outputEvents[index - outputSegments.length],
+              },
+      },
+      start,
+      {
+        maxJsonBytes: budget.itemBytes,
+        jsonEnvelopeBytes: 0,
+        maxItemBytes: Number.POSITIVE_INFINITY,
+      },
     );
-  }
-
-  /** Drop one agent's bulk output. Silent when there is nothing stored. */
-  async deleteAgentOutput(agentId: string): Promise<void> {
-    if (blankToUndefined(agentId) === undefined) return;
-    await this.storage.update(agentOutputKey(agentId), undefined);
+    if (page.status === 'item-too-large') {
+      throw new StateStorageValueTooLargeError(key, page.originalJsonBytes);
+    }
+    if (page.truncatedItems.length > 0) {
+      this.logTruncatedItems(agentId, page.truncatedItems);
+    }
+    const done = page.nextIndex >= itemCount;
+    return {
+      items: page.items,
+      nextCursor: done ? null : `s${savedAt ?? 0}.${page.nextIndex}`,
+      done,
+    };
   }
 
   /**
-   * CLI session references for a session, rehydrated with the bulk output the
-   * blob no longer carries.
-   *
-   * This is the LAZY read half of the split: the restore path (RPC
-   * `session:cli-sessions`, and the `cliSessions` payload of `chat:resume`)
-   * calls this instead of spreading `metadata.cliSessions`, so the agent cards
-   * still get their `streamEvents` execution tree and full `segments` — but
-   * only when someone actually asks to restore a session, rather than on every
-   * agent spawn and exit.
+   * Read the metadata-only header for one agent's saved output across all
+   * storage backends (session blob store, async sequence storage, or sync storage).
    */
+  async getAgentOutputHeader(
+    agentId: string,
+    sessionId?: string,
+  ): Promise<PersistedAgentOutputHeader | undefined> {
+    if (blankToUndefined(agentId) === undefined) return undefined;
+    const target = this.sessionBlobs(sessionId);
+    if (target) {
+      const record = await target.blobs.read<PersistedAgentOutput>(
+        target.sessionId,
+        agentOutputBlobName(agentId),
+      );
+      return extractAgentOutputHeader(record);
+    }
+    if (isAsyncStateStorage(this.storage)) {
+      const header = await this.storage.getAsync<PersistedAgentOutputHeader>(
+        agentOutputHeaderKey(agentId),
+      );
+      return extractAgentOutputHeader(header);
+    }
+    const record = await this.readStorage<PersistedAgentOutput>(
+      agentOutputKey(agentId),
+    );
+    return extractAgentOutputHeader(record);
+  }
+
+  /** Drop one agent's bulk output. Silent when there is nothing stored. */
+  async deleteAgentOutput(agentId: string, sessionId?: string): Promise<void> {
+    if (blankToUndefined(agentId) === undefined) return;
+    const target = this.sessionBlobs(sessionId);
+    if (target) {
+      await target.blobs.remove(target.sessionId, agentOutputBlobName(agentId));
+      return;
+    }
+    await this.storage.update(agentOutputKey(agentId), undefined);
+    if (isAsyncStateStorage(this.storage)) {
+      await this.storage.update(agentOutputHeaderKey(agentId), undefined);
+    }
+  }
+
+  private async readHostRunLiveness(
+    refs: readonly CliSessionReference[],
+    now: number,
+  ): Promise<HostRunLiveness> {
+    const hostRunIds = new Set<string>();
+    for (const ref of refs) {
+      if (isForeignRunningReference(ref) && ref.hostRunId !== undefined) {
+        hostRunIds.add(ref.hostRunId);
+      }
+    }
+    const entries = await Promise.all(
+      [...hostRunIds].map(
+        async (hostRunId) =>
+          [hostRunId, await this.readOneHostRunLiveness(hostRunId, now)] as const,
+      ),
+    );
+    return new Map(entries);
+  }
+
+  /**
+   * An unreadable lease proves nothing about its owner. Treating it as live
+   * keeps the lane `running` with no durable rewrite, so the session's other
+   * references still restore and a later read decides again.
+   */
+  private async readOneHostRunLiveness(
+    hostRunId: string,
+    now: number,
+  ): Promise<boolean> {
+    try {
+      return await this.hostLease.isLive(hostRunId, now);
+    } catch (error: unknown) {
+      // degradation-audit: reported - warned with the Error; the lane is left
+      // running, never stopped on an unreadable lease.
+      this.logger.warn(
+        '[SessionMetadataStore] Could not read a host run lease; keeping its lanes running',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return true;
+    }
+  }
+
+  /**
+   * Lean CLI references for startup and resume. Historical output remains in
+   * per-agent sequences and is requested through bounded pages.
+   *
+   * The single restore seam for both resume paths, so each run's persisted
+   * `quotaOwner` is validated here (TASK_2026_596 G3).
+   */
+  /**
+   * The restore projection with a warning for a dropped manifest: the lane id
+   * and the failing schema paths only, never the persisted values.
+   */
+  private readonly projectRestored = (ref: CliSessionReference): CliSessionReference =>
+    projectForRestore(ref, (agentId, issuePaths) => {
+      this.logger.warn('[SessionMetadataStore] Dropped an invalid persisted lane manifest', {
+        agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
+        issuePaths,
+      });
+    });
+
   async getCliSessionsForRestore(
     sessionId: string,
   ): Promise<CliSessionReference[]> {
     const metadata = await this.get(sessionId);
-    const refs = metadata?.cliSessions;
-    if (!refs || refs.length === 0) return [];
-
-    const hydrated: CliSessionReference[] = [];
-    for (const ref of refs) {
-      const output = await this.getAgentOutput(ref.agentId);
-      if (!output) {
-        hydrated.push(ref);
-        continue;
-      }
-      hydrated.push({
-        ...ref,
-        ...(output.segments?.length ? { segments: output.segments } : {}),
-        ...(output.streamEvents?.length
-          ? { streamEvents: output.streamEvents }
-          : {}),
-      });
+    const stored = metadata?.cliSessions ?? [];
+    if (!stored.some(isForeignRunningReference)) {
+      return stored.map(this.projectRestored);
     }
-    return hydrated;
+    const liveness = await this.readHostRunLiveness(stored, Date.now());
+    if (!stored.some((ref) => isStaleRunningReference(ref, liveness))) {
+      return stored.map(this.projectRestored);
+    }
+
+    // A running reference whose host run is gone (no stamp, or no fresh
+    // heartbeat) gets one durable interruption instant, so later hosts cannot
+    // restart its resume grace period. References of this run, or of another
+    // live host sharing the store, are left alone: this read also runs when
+    // the UI opens a session.
+    let refs: readonly CliSessionReference[] = [];
+    await this.enqueueWrite(async () => {
+      const current = await this.get(sessionId);
+      if (!current) return;
+      const restoredAt = new Date().toISOString();
+      const existing = current.cliSessions ?? [];
+      const currentLiveness = await this.readHostRunLiveness(
+        existing,
+        Date.parse(restoredAt),
+      );
+      refs = existing.map((ref) =>
+        restoreInterruptedReference(ref, restoredAt, currentLiveness),
+      );
+      if (refs.some((ref, index) => ref !== existing[index])) {
+        await this._saveInternal({ ...current, cliSessions: refs });
+        this.emitChange('updated', sessionId, current.workspaceId);
+      }
+    });
+    return refs.map(this.projectRestored);
   }
 
   /**
    * Update session activity timestamp
    */
   async touch(sessionId: string): Promise<void> {
-    const metadata = await this.get(sessionId);
-    if (metadata) {
-      await this.save({
-        ...metadata,
-        lastActiveAt: Date.now(),
-      });
-    }
-  }
-
-  /**
-   * Update session stats (cost, tokens) from result message.
-   * Serialized through writeQueue to prevent lost updates from concurrent writes.
-   */
-  async addStats(
-    sessionId: string,
-    stats: { cost: number; tokens: { input: number; output: number } },
-  ): Promise<void> {
-    return this.enqueueWrite(async () => {
+    // Read inside the queue: a read taken before it would write back whatever
+    // a queued rename or CLI link changed meanwhile.
+    let workspaceId: string | undefined;
+    await this.enqueueWrite(async () => {
       const metadata = await this.get(sessionId);
-      if (metadata) {
-        await this._saveInternal({
-          ...metadata,
-          lastActiveAt: Date.now(),
-          totalCost: metadata.totalCost + stats.cost,
-          totalTokens: {
-            input: metadata.totalTokens.input + stats.tokens.input,
-            output: metadata.totalTokens.output + stats.tokens.output,
-          },
-        });
-        if (metadata.isChildSession) {
-          await this.propagateStatsToParent(sessionId, stats);
-        }
-      }
-    });
-  }
-
-  /**
-   * Propagate child session stats to the parent session.
-   * Finds the parent by scanning all sessions' cliSessions arrays for a reference
-   * whose sdkSessionId matches the child's sessionId.
-   *
-   * Called within enqueueWrite, so concurrent updates are safe.
-   * Silently skips if no parent is found (orphan child or timing issue).
-   */
-  private async propagateStatsToParent(
-    childSessionId: string,
-    stats: { cost: number; tokens: { input: number; output: number } },
-  ): Promise<void> {
-    const all = await this.getAll();
-    for (const session of all) {
-      if (
-        session.cliSessions?.some((ref) => ref.sdkSessionId === childSessionId)
-      ) {
-        await this._saveInternal({
-          ...session,
-          lastActiveAt: Date.now(),
-          totalCost: session.totalCost + stats.cost,
-          totalTokens: {
-            input: session.totalTokens.input + stats.tokens.input,
-            output: session.totalTokens.output + stats.tokens.output,
-          },
-        });
+      if (!metadata) {
         this.logger.debug(
-          `[SessionMetadataStore] Propagated subagent stats to parent ${session.sessionId}`,
+          `[SessionMetadataStore] touch skipped: no metadata for ${sessionId} in the active workspace`,
         );
-        break;
+        return;
       }
+      workspaceId = metadata.workspaceId;
+      await this._saveInternal({ ...metadata, lastActiveAt: Date.now() });
+    });
+    if (workspaceId !== undefined) {
+      this.emitChange('updated', sessionId, workspaceId);
     }
   }
 
   /**
    * Add a CLI session reference to a parent session's metadata.
-   * Called when a CLI agent exits with a captured cliSessionId.
+    * Called on CLI agent lifecycle updates with a captured cliSessionId.
    *
    * Serialized through writeQueue to prevent race conditions when
    * multiple CLI agents exit simultaneously and try to add their
@@ -700,6 +2999,11 @@ export class SessionMetadataStore {
     sessionId: string,
     cliSession: CliSessionReference,
   ): Promise<void> {
+    // The first heartbeat is durable before this run's first `running`
+    // reference. A failed first write rejects this call and leaves the lease
+    // unarmed, so the caller's retry attempts the heartbeat again.
+    if (cliSession.status === 'running' || cliSession.status === 'starting')
+      await this.hostLease.start();
     return this.enqueueWrite(async () => {
       const metadata = await this.get(sessionId);
       if (!metadata) {
@@ -707,41 +3011,58 @@ export class SessionMetadataStore {
       }
 
       const existing = metadata.cliSessions ?? [];
-      const existingIndex = existing.findIndex(
+      // A spawn write can arrive after the fallback has already replaced its
+      // thread. The newer reference is authoritative for that abandoned ID.
+      if (existing.some((s) => s.replacesCliSessionIds?.includes(cliSession.cliSessionId))) {
+        return;
+      }
+      const replacedIds = new Set(cliSession.replacesCliSessionIds ?? []);
+      const exactIndex = existing.findIndex(
         (s) => s.cliSessionId === cliSession.cliSessionId,
       );
+      const existingIndex = exactIndex >= 0 ? exactIndex : existing.findIndex(
+        (s) => replacedIds.has(s.cliSessionId),
+      );
+      const prior = existingIndex >= 0 ? existing[existingIndex] : undefined;
+      const allReplacedIds = new Set([
+        ...replacedIds,
+        ...(prior?.replacesCliSessionIds ?? []),
+      ]);
+      allReplacedIds.delete(cliSession.cliSessionId);
+      const replacement: CliSessionReference = stampHostRun(
+        allReplacedIds.size > 0
+          ? { ...cliSession, replacesCliSessionIds: [...allReplacedIds] }
+          : cliSession,
+      );
 
-      // The reference goes in as handed to us. Bulk output belongs on its own
-      // key, and `_saveInternal` is the single place that moves it there and
-      // leans what it has written — trimming here as well would delete the
-      // only copy before anything had a chance to migrate it.
       let updated: readonly CliSessionReference[];
-      // Re-association: the same `cliSessionId` resumed under a NEW agent. The
+      // Re-association: a session ID resumed under a new agent, or a new ID
+      // replacing an abandoned one. The
       // slot is the only route to `ptah.agentOutput:<agentId>`, so the
       // displaced agent's key becomes unreachable — a leak per resume, and
       // `_deleteInternal` can never collect it either (TASK_2026_324
       // finding 4). Collected here, deleted only once the replacement
       // reference is durable: see the note at the delete site below.
-      let displacedAgentId: string | undefined;
+      const displacedAgentIds: string[] = [];
       if (existingIndex >= 0) {
-        const previous = existing[existingIndex];
-        const mutable = [...existing];
-        mutable[existingIndex] = cliSession;
-        updated = mutable;
-        if (
-          blankToUndefined(previous.agentId) !== undefined &&
-          previous.agentId !== cliSession.agentId
-        ) {
-          displacedAgentId = previous.agentId;
-        }
+        updated = existing.flatMap((entry, index) =>
+          index === existingIndex ? [replacement] :
+            allReplacedIds.has(entry.cliSessionId) ? [] : [entry],
+        );
         this.logger.info(
           `[SessionMetadataStore] Updated CLI session ${cliSession.cliSessionId} (${cliSession.cli}) in session ${sessionId}`,
         );
       } else {
-        updated = [...existing, cliSession];
+        updated = [...existing.filter((entry) => !allReplacedIds.has(entry.cliSessionId)), replacement];
         this.logger.info(
           `[SessionMetadataStore] Linked CLI session ${cliSession.cliSessionId} (${cliSession.cli}) to session ${sessionId}`,
         );
+      }
+      for (const entry of existing) {
+        if (updated.includes(entry) || blankToUndefined(entry.agentId) === undefined ||
+          updated.some((retained) => retained.agentId === entry.agentId) ||
+          displacedAgentIds.includes(entry.agentId)) continue;
+        displacedAgentIds.push(entry.agentId);
       }
 
       await this._saveInternal({
@@ -762,13 +3083,15 @@ export class SessionMetadataStore {
       // callback returns, which is after the delete. Coalescing is untouched
       // on every other path — a re-association under a new agent id happens
       // once per resume, not once per event.
-      if (displacedAgentId !== undefined) {
+      if (displacedAgentIds.length > 0) {
         await this.flush();
-        await this.deleteAgentOutput(displacedAgentId);
-        this.logger.info(
-          `[SessionMetadataStore] Dropped orphaned output key for re-associated agent ${displacedAgentId}`,
-          { cliSessionId: cliSession.cliSessionId },
-        );
+        for (const displacedAgentId of displacedAgentIds) {
+          await this.deleteAgentOutput(displacedAgentId, sessionId);
+          this.logger.info(
+            `[SessionMetadataStore] Dropped orphaned output key for re-associated agent ${displacedAgentId}`,
+            { cliSessionId: cliSession.cliSessionId },
+          );
+        }
       }
       this.emitChange('updated', sessionId, metadata.workspaceId);
     });
@@ -791,8 +3114,26 @@ export class SessionMetadataStore {
    * Public callers must use delete() which wraps this in enqueueWrite().
    */
   private async _deleteInternal(sessionId: string): Promise<void> {
+    this.strays.delete(sessionId);
+    if (this.records) {
+      const removed = await this.get(sessionId);
+      if (!removed) return;
+      // Row first, output second: a failure can leak output, never leave a
+      // live reference to output that is gone.
+      await this.records.delete(sessionId);
+      // Agent output and any other per-session files go with the session.
+      await this.blobs?.removeAll(sessionId);
+      this.logger.info(
+        `[SessionMetadataStore] Deleted metadata for session ${sessionId}`,
+      );
+      return;
+    }
     const all = await this.getAll();
-    const removed = all.filter((m) => m.sessionId === sessionId);
+    const removedSummary = all.find((m) => m.sessionId === sessionId);
+    const removedDetail = isAsyncStateStorage(this.storage)
+      ? await this.get(sessionId)
+      : removedSummary;
+    const removed = removedDetail ? [removedDetail] : [];
     const filtered = all.filter((m) => m.sessionId !== sessionId);
 
     if (filtered.length !== all.length) {
@@ -809,6 +3150,13 @@ export class SessionMetadataStore {
       // for a rare, destructive operation. If the flush rejects, the rejection
       // propagates to the caller and no output keys are destroyed.
       await this.flush();
+
+      // The index must be absent before its detail is deleted, and the detail
+      // must be absent before output keys are collected. A failure can leak
+      // data for a later retry but cannot leave a live reference dangling.
+      if (isAsyncStateStorage(this.storage)) {
+        await this.storage.update(sessionDetailKey(sessionId), undefined);
+      }
 
       // The per-agent output keys are only reachable through this session's
       // references, so dropping the session without them would leak a key per
@@ -834,12 +3182,22 @@ export class SessionMetadataStore {
    * distinguish brand-new sessions from forked ones (e.g. for highlight UX).
    * When metadata already exists, the kind is downgraded to `'updated'` —
    * a duplicate `create()` is semantically just an activity touch.
+   *
+   * `workingDirectory` is the session's cwd when it differs from the workspace
+   * it is listed under — an agent child session runs in a worktree but belongs
+   * to its parent's workspace (TASK_2026_584). Omitted, it defaults to
+   * `workspaceId`, so every existing caller's record is unchanged. It applies
+   * to a NEW record only; an existing record keeps its own value.
    */
   async create(
     sessionId: string,
     workspaceId: string,
     name: string,
     kind: SessionMetadataChangeKind = 'created',
+    workingDirectory?: string,
+    providerId?: string,
+    pluginConfigAncestorRoots?: readonly string[],
+    phase?: PhaseDispatchV1,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -851,16 +3209,33 @@ export class SessionMetadataStore {
         'Cannot create session metadata with an empty sessionId — the SDK session UUID from the system init message is the only valid key.',
       );
     }
-
     const existing = await this.get(sessionId);
     if (existing) {
       this.logger.info(
         `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
       );
-      const updated = { ...existing, lastActiveAt: Date.now() };
-      await this.enqueueWrite(() => this._saveInternal(updated));
+      const knownProviderId = blankToUndefined(providerId);
+      const updated = {
+        ...existing,
+        ...(phase ? { phase } : {}),
+        phaseState: phase || existing.phase ? 'present' as const : existing.phaseState ?? 'none' as const,
+        lastActiveAt: Date.now(),
+        ...(knownProviderId ? { providerId: knownProviderId } : {}),
+      };
+      await this.enqueueWrite(() =>
+        this._saveInternal(updated, knownProviderId),
+      );
       this.emitChange('updated', updated.sessionId, updated.workspaceId);
       return updated;
+    }
+
+    if (
+      pluginConfigAncestorRoots !== undefined &&
+      !isSessionPluginConfigAncestorRoots(pluginConfigAncestorRoots)
+    ) {
+      throw new SdkError(
+        'Cannot create session metadata with malformed plugin configuration lineage',
+      );
     }
 
     const now = Date.now();
@@ -868,10 +3243,19 @@ export class SessionMetadataStore {
       sessionId,
       name,
       workspaceId,
+      workingDirectory: blankToUndefined(workingDirectory) ?? workspaceId,
       createdAt: now,
       lastActiveAt: now,
       totalCost: 0,
       totalTokens: { input: 0, output: 0 },
+      ...(pluginConfigAncestorRoots !== undefined
+        ? { pluginConfigAncestorRoots }
+        : {}),
+      ...(phase ? { phase } : {}),
+      phaseState: phase ? 'present' : 'none',
+      ...(blankToUndefined(providerId)
+        ? { providerId: blankToUndefined(providerId) }
+        : {}),
     };
 
     await this.enqueueWrite(() => this._saveInternal(metadata));
@@ -881,6 +3265,50 @@ export class SessionMetadataStore {
     this.emitChange(kind, sessionId, workspaceId);
 
     return metadata;
+  }
+
+  /** Upgrade only a legacy record; existing lineage, including corrupt data, is immutable. */
+  async upgradeLegacyPluginConfigAncestorRoots(
+    sessionId: string,
+    roots: readonly string[],
+  ): Promise<SessionPluginConfigAncestorRootsRead> {
+    if (!isSessionPluginConfigAncestorRoots(roots)) {
+      throw new SdkError('Cannot upgrade session lineage with malformed roots');
+    }
+    let result: SessionPluginConfigAncestorRootsRead = { status: 'missing' };
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      result = readSessionPluginConfigAncestorRoots(existing);
+      if (result.status !== 'legacy' || !existing) return;
+      await this._saveInternal(
+        { ...existing, pluginConfigAncestorRoots: roots },
+        undefined,
+        true,
+      );
+      result = { status: 'valid', roots };
+    });
+    return result;
+  }
+
+  /** Serialize a provider change with all other metadata mutations. */
+  async updateProvider(
+    sessionId: string,
+    providerId?: string | null,
+  ): Promise<void> {
+    const knownProviderId = blankToUndefined(providerId ?? undefined);
+    if (!knownProviderId || !blankToUndefined(sessionId)) return;
+    let workspaceId: string | undefined;
+    await this.enqueueWrite(async () => {
+      const existing = await this.get(sessionId);
+      if (!existing) return;
+      if (existing.providerId === knownProviderId) return;
+      workspaceId = existing.workspaceId;
+      await this._saveInternal(
+        { ...existing, providerId: knownProviderId },
+        knownProviderId,
+      );
+    });
+    if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }
 
   /**
@@ -899,6 +3327,7 @@ export class SessionMetadataStore {
       sessionId,
       name,
       workspaceId,
+      workingDirectory: workspaceId,
       createdAt: now,
       lastActiveAt: now,
       totalCost: 0,
@@ -1025,10 +3454,16 @@ export class SessionMetadataStore {
           // `addCliSession` callers branch on "Parent session not found". A
           // flush failure on top of it is logged inside settleWrite, not
           // substituted for the original.
+          // degradation-audit: optional-capability - the flush is a courtesy
+          // on the failure path and settleWrite logs its own error; undefined
+          // keeps the operation's original rejection as what the caller hears.
           await this.settleWrite().catch(() => undefined);
           throw error;
         },
       );
+    // degradation-audit: optional-capability - this branch is only the queue's
+    // ordering handle, and `next` carries the real rejection to the caller;
+    // swallowing keeps one failed write from wedging the writes behind it.
     this.writeQueue = next.catch(() => {
       /* swallow to keep chain alive */
     });

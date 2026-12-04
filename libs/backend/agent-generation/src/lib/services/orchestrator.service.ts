@@ -5,7 +5,7 @@
  * 1. Analysis - Workspace and project analysis
  * 2. Selection - Template selection based on relevance
  * 3. Rendering - Template rendering with LLM-driven content generation via InternalQueryService (Agent SDK)
- * 4. Writing - Atomic file writing with rollback
+ * 4. Writing - Guarded per-agent writes (keep / create-only / replace-allowed)
  *
  * Pattern: Service Orchestration with Transaction Management
  *
@@ -18,7 +18,13 @@ import * as path from 'path';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { Result } from '@ptah-extension/shared';
-import type { GenerationAgentOutcome } from '@ptah-extension/shared';
+import type {
+  AgentModelLayers,
+  GenerationAgentOutcome,
+} from '@ptah-extension/shared';
+import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
+import type { AgentModelSettings } from '@ptah-extension/settings-core';
+import { resolveHarnessWorkspaceRoot } from '@ptah-extension/harness-sync';
 import {
   ProjectType,
   WorkspaceAnalyzerService,
@@ -34,7 +40,11 @@ import {
   type ContentGenerationSdkConfig,
 } from '../interfaces/content-generation.interface';
 import { resolveProjectType } from './wizard/analysis-schema';
-import { IAgentFileWriterService } from '../interfaces/agent-file-writer.interface';
+import { formatDisallowedToolsFrontmatter } from './subagent-tool-allowlist';
+import type {
+  AgentWriteGuard,
+  IAgentFileWriterService,
+} from '../interfaces/agent-file-writer.interface';
 import { IOutputValidationService } from '../interfaces/output-validation.interface';
 import {
   AgentProjectContext,
@@ -42,9 +52,11 @@ import {
   GeneratedAgent,
   GenerationSummary,
   ValidationResult,
+  type AgentFileGuard,
   type OrchestratorGenerationOptions,
 } from '../types/core.types';
 import { AGENT_GENERATION_TOKENS } from '../di/tokens';
+import { resolveClaudeAgentModel } from './agent-model-resolution';
 
 /**
  * The options contract lives with the other public types in `core.types.ts`;
@@ -64,6 +76,80 @@ interface ResolvedAgentContent {
   content: string;
   rejectedSections: number;
   tailoredSections: number;
+}
+
+/** The write guard for an agent the run has no decision for. */
+const CREATE_ONLY: AgentWriteGuard = { mode: 'create-only' };
+
+const MAX_AGENT_DESCRIPTION_CHARS = 200;
+
+/** Count the characters the YAML double-quoted scalar emits for this value. */
+function serializedDescriptionLength(value: string): number {
+  return Array.from(value).reduce((length, point) => {
+    if (/^["\\\b\f\n\r\t]$/.test(point)) return length + 2;
+    return length + ((point.codePointAt(0) ?? 0) < 0x20 ? 6 : 1);
+  }, 0);
+}
+
+/** Keep emitted descriptions non-empty and within budget at safe boundaries. */
+function capAgentDescription(description: string, fallback: string): string {
+  const safeFallback = fallback.replace(/\s+/g, ' ').trim() || 'Agent';
+  const normalized = description.replace(/\s+/g, ' ').trim();
+  if (!normalized) return safeFallback;
+
+  const codePoints = Array.from(normalized);
+  let boundedLength = 0;
+  let serializedLength = 0;
+  for (const codePoint of codePoints) {
+    const width = serializedDescriptionLength(codePoint);
+    if (serializedLength + width > MAX_AGENT_DESCRIPTION_CHARS) break;
+    serializedLength += width;
+    boundedLength += 1;
+  }
+  if (boundedLength === codePoints.length) return normalized;
+
+  for (let index = boundedLength - 1; index >= 0; index -= 1) {
+    if (
+      /[.!?]/.test(codePoints[index] ?? '') &&
+      (index + 1 === codePoints.length || /\s/.test(codePoints[index + 1] ?? ''))
+    ) {
+      return codePoints.slice(0, index + 1).join('').trimEnd() || safeFallback;
+    }
+  }
+
+  if (codePoints[boundedLength] && /\s/.test(codePoints[boundedLength])) {
+    return codePoints.slice(0, boundedLength).join('').trimEnd() || safeFallback;
+  }
+  for (let index = boundedLength - 1; index >= 0; index -= 1) {
+    if (/\s/.test(codePoints[index] ?? '')) {
+      return codePoints.slice(0, index).join('').trimEnd() || safeFallback;
+    }
+  }
+
+  const hardCapped = codePoints.slice(0, boundedLength).join('');
+  return hardCapped || safeFallback;
+}
+
+/**
+ * The decision for one agent. Own-property lookup only, so an agent id such
+ * as `constructor` never picks up an inherited value; no entry is
+ * `create-only`.
+ */
+function guardFor(
+  fileGuards: OrchestratorGenerationOptions['fileGuards'],
+  agentId: string,
+): AgentFileGuard {
+  if (fileGuards && Object.prototype.hasOwnProperty.call(fileGuards, agentId)) {
+    return fileGuards[agentId];
+  }
+  return CREATE_ONLY;
+}
+
+/** Non-secret launch pair suffix for run-level errors when Setup snapshot is pinned. */
+function formatLaunchPairSuffix(
+  snapshot: OrchestratorGenerationOptions['setupSnapshot'],
+): string {
+  return snapshot ? ` (${snapshot.providerId}/${snapshot.model})` : '';
 }
 
 /** Render an `AbortSignal.reason` (string, Error, DOMException, ...) as text. */
@@ -255,6 +341,10 @@ export class AgentGenerationOrchestratorService {
     private readonly sentryService: SentryService,
     @inject(AGENT_GENERATION_TOKENS.OUTPUT_VALIDATION_SERVICE)
     private readonly outputValidation: IOutputValidationService,
+    // Optional: a host without the settings repository registered (tests, a
+    // stripped-down runtime) still generates, with every template's own model.
+    @inject(SETTINGS_TOKENS.AGENT_MODEL_SETTINGS, { isOptional: true })
+    private readonly agentModelSettings?: AgentModelSettings,
   ) {
     this.logger.debug('AgentGenerationOrchestratorService initialized');
   }
@@ -401,8 +491,10 @@ export class AgentGenerationOrchestratorService {
 
       const selections = selectionResult.value!;
       this.logger.info(`Selected ${selections.length} agents`);
+      // Files go under the chosen output root; analysis above always read
+      // `workspacePath`.
       const outputDirectory = path.join(
-        projectContext.rootPath,
+        options.outputRoot ?? projectContext.rootPath,
         '.claude',
         'agents',
       );
@@ -419,6 +511,8 @@ export class AgentGenerationOrchestratorService {
           writtenCount: 0,
           unchangedCount: 0,
           failedCount: 0,
+          keptCount: 0,
+          changedSincePreviewCount: 0,
           rejectedSections: 0,
           tailoredSections: 0,
           lifecycle: 'completed',
@@ -453,13 +547,26 @@ export class AgentGenerationOrchestratorService {
         (o) => o.status === 'unchanged',
       ).length;
       const failedCount = outcomes.filter((o) => o.status === 'failed').length;
+      const keptCount = outcomes.filter((o) => o.status === 'kept').length;
+      const changedSincePreviewCount = outcomes.filter(
+        (o) => o.status === 'changed-since-preview',
+      ).length;
       const successful = writtenCount + unchangedCount;
+      const leftAlone = keptCount + changedSincePreviewCount;
+      // A file left alone by its decision is a settled agent, not a failure:
+      // a run that kept every file completed.
+      const settled = successful + leftAlone;
 
-      if (!aborted && renderedAgents.length === 0) {
-        return Result.err(new Error('No agents were successfully rendered'));
+      const pairSuffix = formatLaunchPairSuffix(options.setupSnapshot);
+      if (!aborted && renderedAgents.length === 0 && leftAlone === 0) {
+        return Result.err(
+          new Error(`No agents were successfully rendered${pairSuffix}`),
+        );
       }
-      if (!aborted && successful === 0) {
-        return Result.err(new Error('All agent file writes failed'));
+      if (!aborted && settled === 0) {
+        return Result.err(
+          new Error(`All agent file writes failed${pairSuffix}`),
+        );
       }
       // There is no Phase 5. Distributing agents to rival CLIs used to happen
       // here, through `MultiCliAgentWriterService` and a caller-supplied list of
@@ -485,7 +592,7 @@ export class AgentGenerationOrchestratorService {
         ? abortReason === 'generation_timeout'
           ? 'timed-out'
           : 'paused'
-        : successful === 0
+        : settled === 0
           ? 'failed'
           : 'completed';
 
@@ -499,6 +606,8 @@ export class AgentGenerationOrchestratorService {
         writtenCount,
         unchangedCount,
         failedCount,
+        keptCount,
+        changedSincePreviewCount,
         rejectedSections: outcomes.reduce(
           (sum, o) => sum + o.rejectedSections,
           0,
@@ -517,6 +626,8 @@ export class AgentGenerationOrchestratorService {
         written: writtenCount,
         unchanged: unchangedCount,
         failed: failedCount,
+        kept: keptCount,
+        changedSincePreview: changedSincePreviewCount,
         durationSec: (durationMs / 1000).toFixed(1),
       });
 
@@ -530,8 +641,11 @@ export class AgentGenerationOrchestratorService {
         'Agent generation failed with unexpected error',
         error as Error,
       );
+      const pairSuffix = formatLaunchPairSuffix(options.setupSnapshot);
       return Result.err(
-        new Error(`Agent generation failed: ${(error as Error).message}`),
+        new Error(
+          `Agent generation failed${pairSuffix}: ${(error as Error).message}`,
+        ),
       );
     }
   }
@@ -720,8 +834,9 @@ export class AgentGenerationOrchestratorService {
   /**
    * Phases 3 and 4, one agent at a time: render with LLM-driven content, then
    * write. Every selected agent ends with exactly one terminal outcome
-   * (`written`, `unchanged` or `failed`) and `options.onAgentOutcome` fires
-   * once per outcome so a caller can checkpoint it.
+   * (`written`, `unchanged`, `kept`, `changed-since-preview` or `failed`) and
+   * `options.onAgentOutcome` fires once per outcome so a caller can
+   * checkpoint it.
    *
    * The abort signal is checked before each agent is rendered and again
    * before each write. Once it fires, every remaining selected agent becomes
@@ -748,10 +863,14 @@ export class AgentGenerationOrchestratorService {
       mcpPort: options.mcpPort,
       onStreamEvent: options.onStreamEvent,
       enhancedPromptContent: options.enhancedPromptContent,
-      model: options.model,
+      ...(options.setupSnapshot
+        ? { setupSnapshot: options.setupSnapshot }
+        : { model: options.model }),
       pluginPaths: options.pluginPaths,
       abortSignal: signal,
     };
+    // Read once per run, so every agent in it sees the same settings snapshot.
+    const agentModelLayers = this.readAgentModelLayers(options.workspacePath);
 
     const record = async (outcome: GenerationAgentOutcome): Promise<void> => {
       outcomes.push(outcome);
@@ -775,6 +894,20 @@ export class AgentGenerationOrchestratorService {
 
       if (signal?.aborted) {
         await record(notGenerated(agentId, filePath));
+        continue;
+      }
+
+      const guard = guardFor(options.fileGuards, agentId);
+      if (guard.mode === 'keep') {
+        // The user keeps this file: no template load, no LLM call, no write.
+        this.logger.debug(`Keeping agent file: ${agentId}`);
+        await record({
+          agentId,
+          filePath,
+          status: 'kept',
+          rejectedSections: 0,
+          tailoredSections: 0,
+        });
         continue;
       }
 
@@ -808,6 +941,7 @@ export class AgentGenerationOrchestratorService {
       }
 
       const template = templateResult.value!;
+      const model = this.resolveModel(agentModelLayers, template);
       // A template that parsed AND was selected must always yield a written
       // agent file. LLM content generation and output validation are quality
       // advisors here, not drop gates (see resolveAgentContent).
@@ -818,6 +952,7 @@ export class AgentGenerationOrchestratorService {
           context,
           sdkConfig,
           options,
+          model,
           warnings,
         );
       } catch (error: unknown) {
@@ -851,7 +986,7 @@ export class AgentGenerationOrchestratorService {
         agentsProcessed: i + 1,
         totalAgents: total,
       });
-      const writeResult = await this.fileWriter.writeAgent(rendered);
+      const writeResult = await this.fileWriter.writeAgent(rendered, guard);
       if (writeResult.isErr()) {
         const message = writeResult.error!.message;
         this.logger.error(
@@ -870,16 +1005,44 @@ export class AgentGenerationOrchestratorService {
         continue;
       }
 
+      const written = writeResult.value!;
+      if (written.status === 'written') {
+        await this.notifyWritten(options, agentId, written.filePath);
+      }
+      // A file left alone carries none of this render's sections.
+      const leftAlone =
+        written.status === 'kept' || written.status === 'changed-since-preview';
       await record({
         agentId,
-        filePath: writeResult.value!.filePath,
-        status: writeResult.value!.status,
-        rejectedSections: resolved.rejectedSections,
-        tailoredSections: resolved.tailoredSections,
+        filePath: written.filePath,
+        status: written.status,
+        rejectedSections: leftAlone ? 0 : resolved.rejectedSections,
+        tailoredSections: leftAlone ? 0 : resolved.tailoredSections,
       });
     }
 
     return { outcomes, renderedAgents };
+  }
+
+  /**
+   * Run the caller's `onAgentWritten` hook. The file is already on disk, so
+   * a failing hook (an origin record that could not be saved) is logged and
+   * never turns a written agent into a failure.
+   */
+  private async notifyWritten(
+    options: OrchestratorGenerationOptions,
+    agentId: string,
+    filePath: string,
+  ): Promise<void> {
+    if (!options.onAgentWritten) return;
+    try {
+      await options.onAgentWritten({ agentId, filePath });
+    } catch (error: unknown) {
+      this.logger.error(
+        `onAgentWritten failed for ${agentId}; the written file is kept`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
 
   /**
@@ -901,6 +1064,7 @@ export class AgentGenerationOrchestratorService {
    * @param context - Project analysis context
    * @param sdkConfig - SDK configuration for content generation
    * @param options - Generation options (for variable overrides)
+   * @param model - The `model:` value to emit (see resolveModel)
    * @param warnings - Aggregated warnings surfaced in the generation summary
    * @returns Final file content (never empty) with its section counts
    * @private
@@ -910,6 +1074,7 @@ export class AgentGenerationOrchestratorService {
     context: AgentProjectContext,
     sdkConfig: ContentGenerationSdkConfig,
     options: OrchestratorGenerationOptions,
+    model: string | undefined,
     warnings?: string[],
   ): Promise<ResolvedAgentContent> {
     const contentResult = await this.contentGenerator.generateContent(
@@ -918,7 +1083,12 @@ export class AgentGenerationOrchestratorService {
       sdkConfig,
     );
     const fallback = (): ResolvedAgentContent => ({
-      content: this.renderStaticFallbackContent(template, context, options),
+      content: this.renderStaticFallbackContent(
+        template,
+        context,
+        options,
+        model,
+      ),
       rejectedSections: 0,
       tailoredSections: 0,
     });
@@ -944,7 +1114,7 @@ export class AgentGenerationOrchestratorService {
       warnings?.push(warning);
     }
     const candidate: ResolvedAgentContent = {
-      content: this.buildAgentFileContent(rawContent, template),
+      content: this.buildAgentFileContent(rawContent, template, model),
       rejectedSections,
       tailoredSections,
     };
@@ -1031,6 +1201,7 @@ export class AgentGenerationOrchestratorService {
    * @param template - Source template
    * @param context - Project analysis context
    * @param options - Generation options (for variable overrides)
+   * @param model - The `model:` value to emit (see resolveModel)
    * @returns Final file content built from the authored template body
    * @private
    */
@@ -1038,6 +1209,7 @@ export class AgentGenerationOrchestratorService {
     template: AgentTemplate,
     context: AgentProjectContext,
     options: OrchestratorGenerationOptions,
+    model: string | undefined,
   ): string {
     // No marker stripping here. It used to blank the `LLM`/`VAR` markers with
     // an inline `replace(..., '')`, which emptied the line instead of removing
@@ -1050,7 +1222,61 @@ export class AgentGenerationOrchestratorService {
     for (const [key, value] of Object.entries(variables)) {
       body = body.replace(new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'g'), value);
     }
-    return this.buildAgentFileContent(body, template);
+    return this.buildAgentFileContent(body, template, model);
+  }
+
+  /**
+   * The `agentGeneration.models` layers for this run's workspace, or `null`
+   * when they cannot be read. A missing repository, an empty path (which
+   * `layersForPath` refuses) or a failing store must never cost an agent, so
+   * every such case degrades to the templates' own models.
+   *
+   * The path is resolved to the harness workspace root first, because that is
+   * the root `skillSynthesis:setAgentModel` saves the workspace layer under; a
+   * folder opened below a `.ptah`/`.git` root would otherwise miss it.
+   */
+  private readAgentModelLayers(workspacePath: string): AgentModelLayers | null {
+    if (!this.agentModelSettings) return null;
+    try {
+      return this.agentModelSettings.layersForPath(
+        resolveHarnessWorkspaceRoot(workspacePath),
+      );
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - model overrides are optional;
+      // the warn below records the read failure and every agent keeps its
+      // template model instead.
+      this.logger.warn(
+        'Could not read agentGeneration.models; using each template model',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The Claude `model:` value for one agent, by `resolveClaudeAgentModel`.
+   * An override Claude Code would reject is logged and the template model is
+   * used instead.
+   */
+  private resolveModel(
+    layers: AgentModelLayers | null,
+    template: AgentTemplate,
+  ): string | undefined {
+    const resolved = resolveClaudeAgentModel(
+      layers,
+      template.id,
+      template.model,
+    );
+    if (resolved.ignoredOverride !== undefined) {
+      this.logger.warn(
+        `Ignoring the Claude model override for ${template.id}: expected opus, sonnet, haiku or inherit; using the template model`,
+        {
+          value: JSON.stringify(resolved.ignoredOverride),
+          templateModel: template.model?.trim() || undefined,
+        },
+      );
+    }
+    return resolved.value ?? undefined;
   }
 
   /**
@@ -1065,11 +1291,13 @@ export class AgentGenerationOrchestratorService {
    *
    * @param rawContent - Content from ContentGenerationService
    * @param template - Source template with metadata
+   * @param model - The `model:` value to emit, already resolved; none when undefined
    * @returns Content with proper frontmatter prepended
    */
   private buildAgentFileContent(
     rawContent: string,
     template: AgentTemplate,
+    model: string | undefined,
   ): string {
     // Defensive only. This used to strip the template's SECOND frontmatter
     // block (`---name/description---`), which no longer exists — templates carry
@@ -1089,25 +1317,21 @@ export class AgentGenerationOrchestratorService {
     // from. Once the template won that contest the generated one had no
     // reachable success path, so it is gone rather than kept as a fallback.
     // What remains for a template that declares none is deterministic.
-    const description =
-      template.description || `${this.humanizeName(template.name)} agent`;
-    // 1,024 is the harness targets' own description ceiling. It was 120, which
-    // truncated all 15 shipped descriptions (417-647 chars) mid-sentence and
-    // always inside the WHEN clause — the half that makes an agent selectable.
-    const cappedDescription =
-      description.length > 1024
-        ? description.substring(0, 1021) + '...'
-        : description;
-    const safeDescription = cappedDescription
-      .replace(/\n/g, ' ')
-      .replace(/"/g, '\\"');
+    const fallbackDescription = `${this.humanizeName(template.name)} agent`;
+    const description = template.description ?? fallbackDescription;
+    // Keep the dispatch text compact while ending at a sentence or word boundary.
+    const safeDescription = capAgentDescription(description, fallbackDescription);
     const frontmatterLines = [
       '---',
       `name: ${template.name}`,
-      `description: "${safeDescription}"`,
+      `description: ${JSON.stringify(safeDescription)}`,
     ];
-    if (template.model && template.model.trim().length > 0) {
-      frontmatterLines.push(`model: ${template.model.trim()}`);
+    if (model) {
+      frontmatterLines.push(`model: ${model}`);
+    }
+    const disallowedToolsLine = formatDisallowedToolsFrontmatter(template.name);
+    if (disallowedToolsLine) {
+      frontmatterLines.push(disallowedToolsLine);
     }
     frontmatterLines.push('---', '');
     const frontmatter = frontmatterLines.join('\n');
@@ -1117,7 +1341,7 @@ export class AgentGenerationOrchestratorService {
 
   /**
    * Convert kebab-case template name to Title Case.
-   * e.g., "backend-developer" -> "Backend Developer"
+   * e.g., "reviewer" -> "Reviewer"
    */
   private humanizeName(name: string): string {
     return name

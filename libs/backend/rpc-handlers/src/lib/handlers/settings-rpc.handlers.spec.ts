@@ -1,8 +1,8 @@
 /**
  * SettingsRpcHandlers — integration specs.
  *
- * Surface under test: `settings:export` and `settings:import` RPC methods
- * wired through `SettingsRpcHandlers.register()`.
+ * Surface under test: the `settings:get`, `settings:set`, `settings:export` and
+ * `settings:import` RPC methods wired through `SettingsRpcHandlers.register()`.
  *
  * Design notes:
  *   - Direct constructor injection (no tsyringe container).
@@ -13,10 +13,18 @@
  *     no real FS I/O occurs.
  *   - `userInteraction.showOpenDialog` is stubbed to control the "open dialog"
  *     branch without touching the file system.
- *   - Fake timers are used where `setTimeout` appears (license-import path).
  *
  * Behavioral contracts locked in:
- *   - register() wires both methods.
+ *   - register() wires all four methods.
+ *   - settings:get: an unwritten file-based key answers with its registry
+ *     default; a missing key is refused without reaching the provider.
+ *   - settings:set: a file-based key is written through the provider; a key
+ *     outside FILE_BASED_SETTINGS_KEYS is refused and nothing is written.
+ *   - settings:set: `agentOrchestration.decisionModel` is refused (it is saved
+ *     through the validating `agent:setConfig`) and nothing is written.
+ *   - settings:set: a key with an ADVANCED_SETTINGS descriptor is written only
+ *     when its validator accepts the value; a wrong type or an out-of-range
+ *     value is refused with the validator's message and nothing is written.
  *   - settings:export: happy path returns exported:true with counts; cancelled
  *     dialog returns exported:false, cancelled:true.
  *   - settings:import: no showOpenDialog → cancelled:true.
@@ -29,10 +37,6 @@
  *     settings export version" message, no mutations.
  *   - settings:import: version === current → passes.
  *   - settings:import: version < current → passes (backward compat).
- *   - settings:import: license key imported, verify succeeds → reloadWindow
- *     scheduled.
- *   - settings:import: license key imported, verify fails → reloadWindow NOT
- *     called; result still reports import success.
  *   - settings:import: config values applied via workspaceProvider.setConfiguration.
  *
  * Source-under-test:
@@ -49,11 +53,7 @@ jest.mock('node:fs/promises', () => ({
   readFile: jest.fn(),
 }));
 
-import type {
-  Logger,
-  LicenseService,
-  LicenseStatus,
-} from '@ptah-extension/vscode-core';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -62,8 +62,8 @@ import type {
   ISaveDialogProvider,
   IUserInteraction,
   IWorkspaceProvider,
-  IPlatformCommands,
 } from '@ptah-extension/platform-core';
+import { FILE_BASED_SETTINGS_DEFAULTS } from '@ptah-extension/platform-core';
 import type {
   SettingsExportService,
   SettingsImportService,
@@ -106,21 +106,9 @@ type MockWorkspaceProvider = jest.Mocked<
   Pick<IWorkspaceProvider, 'setConfiguration' | 'getConfiguration'>
 >;
 
-type MockPlatformCommands = jest.Mocked<
-  Pick<IPlatformCommands, 'reloadWindow'>
->;
-
-type MockLicenseService = jest.Mocked<Pick<LicenseService, 'verifyLicense'>>;
-
 // ---------------------------------------------------------------------------
 // Factory helpers
 // ---------------------------------------------------------------------------
-
-function makeLicenseStatus(
-  overrides: Partial<LicenseStatus> = {},
-): LicenseStatus {
-  return { valid: true, tier: 'community', ...overrides } as LicenseStatus;
-}
 
 /** Minimal valid export payload for the current schema version. */
 function makeValidExport(
@@ -155,8 +143,6 @@ interface Harness {
   saveDialogProvider: MockSaveDialogProvider;
   userInteraction: MockUserInteraction;
   workspaceProvider: MockWorkspaceProvider;
-  platformCommands: MockPlatformCommands;
-  licenseService: MockLicenseService;
 }
 
 function makeHarness(): Harness {
@@ -184,14 +170,6 @@ function makeHarness(): Harness {
     getConfiguration: jest.fn().mockReturnValue(undefined),
   };
 
-  const platformCommands: MockPlatformCommands = {
-    reloadWindow: jest.fn().mockResolvedValue(undefined),
-  };
-
-  const licenseService: MockLicenseService = {
-    verifyLicense: jest.fn(),
-  };
-
   const handlers = new SettingsRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -200,8 +178,6 @@ function makeHarness(): Harness {
     saveDialogProvider as unknown as ISaveDialogProvider,
     userInteraction as unknown as IUserInteraction,
     workspaceProvider as unknown as IWorkspaceProvider,
-    platformCommands as unknown as IPlatformCommands,
-    licenseService as unknown as LicenseService,
   );
 
   return {
@@ -213,8 +189,6 @@ function makeHarness(): Harness {
     saveDialogProvider,
     userInteraction,
     workspaceProvider,
-    platformCommands,
-    licenseService,
   };
 }
 
@@ -246,12 +220,294 @@ function seedFile(content: string): void {
 
 describe('SettingsRpcHandlers', () => {
   describe('register()', () => {
-    it('wires both settings RPC methods', () => {
+    it('wires every settings RPC method', () => {
       const h = makeHarness();
       h.handlers.register();
       expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual(
-        ['settings:export', 'settings:import'].sort(),
+        [
+          'settings:get',
+          'settings:set',
+          'settings:getMotion',
+          'settings:setMotion',
+          'settings:export',
+          'settings:import',
+        ].sort(),
       );
+    });
+  });
+
+  describe('Motion preference', () => {
+    const originalElectron = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+    beforeEach(() => {
+      Object.defineProperty(process.versions, 'electron', { configurable: true, value: '44' });
+    });
+    afterEach(() => {
+      if (originalElectron) Object.defineProperty(process.versions, 'electron', originalElectron);
+      else Reflect.deleteProperty(process.versions, 'electron');
+    });
+
+    it('reads the default and validates writes', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(await call(h, 'settings:getMotion')).toEqual({ success: true, preference: 'always' });
+      expect(await call(h, 'settings:setMotion', { preference: 'invalid' })).toEqual({ success: false, error: 'Invalid Motion setting' });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+      expect(await call(h, 'settings:setMotion', { preference: 'reduce' })).toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', 'motionPreference', 'reduce');
+    });
+
+    it('reports unsupported outside Electron', async () => {
+      Reflect.deleteProperty(process.versions, 'electron');
+      const h = makeHarness();
+      h.handlers.register();
+      expect(await call(h, 'settings:getMotion')).toEqual({ success: false, error: 'unsupported' });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // settings:get / settings:set
+  // -------------------------------------------------------------------------
+
+  it('sets and clears the optional compaction threshold', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    for (const value of [800_000, null]) {
+      expect(await call(h, 'settings:set', { key: 'compaction.threshold', value })).toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenLastCalledWith('ptah', 'compaction.threshold', value ?? undefined);
+    }
+  });
+
+  describe('settings:get', () => {
+    it('returns the registry default for a key that was never written', async () => {
+      const h = makeHarness();
+      // Stand in for a real IWorkspaceProvider: an unwritten file-based key
+      // falls back to FILE_BASED_SETTINGS_DEFAULTS.
+      h.workspaceProvider.getConfiguration.mockImplementation(
+        (_section: string, key: string) =>
+          FILE_BASED_SETTINGS_DEFAULTS[
+            key as keyof typeof FILE_BASED_SETTINGS_DEFAULTS
+          ],
+      );
+      h.handlers.register();
+
+      const result = await call<{ success: boolean; value?: unknown }>(
+        h,
+        'settings:get',
+        { key: 'diff.renderSideBySide' },
+      );
+
+      expect(result).toEqual({ success: true, value: true });
+      expect(h.workspaceProvider.getConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'diff.renderSideBySide',
+      );
+    });
+
+    it('rejects a missing key without touching the provider', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean; error?: string }>(
+        h,
+        'settings:get',
+        {},
+      );
+
+      expect(result).toEqual({ success: false, error: 'key is required' });
+      expect(h.workspaceProvider.getConfiguration).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('settings:set', () => {
+    it.each(['setup.provider', 'setup.model'])(
+      'refuses a standalone write to %s',
+      async (key) => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        const result = await call(h, 'settings:set', { key, value: 'ptah-test' });
+
+        expect(result).toEqual({
+          success: false,
+          error: `Setting key '${key}' is not writable through settings:set; save it from its own settings row`,
+        });
+        expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+      },
+    );
+
+    it('writes a file-based key through the workspace provider', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'settings:set', {
+        key: 'diff.renderSideBySide',
+        value: false,
+      });
+
+      expect(result).toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'diff.renderSideBySide',
+        false,
+      );
+    });
+
+    it('refuses a key that is not file-based and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean; error?: string }>(
+        h,
+        'settings:set',
+        { key: 'not.a.real.setting', value: 'anything' },
+      );
+
+      expect(result).toEqual({
+        success: false,
+        error: "Setting key 'not.a.real.setting' is not writable",
+      });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an unusable selection', { kind: 'ollama', model: '' }],
+      ['a valid selection', { kind: 'ollama', model: 'tev1' }],
+    ])(
+      'refuses the decision model key with %s and writes nothing',
+      async (_case, value) => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        const result = await call<{ success: boolean; error?: string }>(
+          h,
+          'settings:set',
+          { key: 'agentOrchestration.decisionModel', value },
+        );
+
+        expect(result).toEqual({
+          success: false,
+          error:
+            "Setting key 'agentOrchestration.decisionModel' is not writable through settings:set; save it from its own settings row",
+        });
+        expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+
+        // The deny is exact: an unrelated file key on the same handler still saves.
+        const other = await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'diff.renderSideBySide',
+          value: true,
+        });
+        expect(other).toEqual({ success: true });
+        expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
+        expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+          'ptah',
+          'diff.renderSideBySide',
+          true,
+        );
+      },
+    );
+
+    describe('described (advanced) keys', () => {
+      it.each([
+        ['memory.retention.stuckDays', 30],
+        ['internalQuery.queueTimeoutMs', 1_500],
+        ['agentOrchestration.codexWebSearch', false],
+        ['cron.catchupWindowMs', 0],
+      ])('writes a valid value for %s', async (key, value) => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        const result = await call<{ success: boolean }>(h, 'settings:set', {
+          key,
+          value,
+        });
+
+        expect(result).toEqual({ success: true });
+        expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+          'ptah',
+          key,
+          value,
+        );
+      });
+
+      it.each([
+        [
+          'below min',
+          'cron.maxConcurrentJobs',
+          0,
+          'Use a whole number from 1 to 16 jobs.',
+        ],
+        [
+          'above max',
+          'memory.retention.stuckDays',
+          366,
+          'Use a whole number from 7 to 365 days.',
+        ],
+        [
+          'a fraction for an integer key',
+          'internalQuery.maxConcurrent',
+          2.5,
+          'Use a whole number from 1 to 16 queries.',
+        ],
+        [
+          'a numeric string',
+          'harness.preflightTimeoutMs',
+          '1500',
+          'Use a whole number from 100 to 60,000 ms.',
+        ],
+        [
+          'null',
+          'compaction.toolOutputBudgetTokens',
+          null,
+          'Use a whole number from 100 to 200,000 tokens.',
+        ],
+        [
+          'a missing value',
+          'internalQuery.maxConcurrentPerLane',
+          undefined,
+          'Use a whole number from 1 to 16 queries.',
+        ],
+        [
+          'a non-boolean for a boolean key',
+          'harness.manageGitignore',
+          'yes',
+          'Use on or off.',
+        ],
+      ])(
+        'refuses %s (%s) and writes nothing',
+        async (_case, key, value, error) => {
+          const h = makeHarness();
+          h.handlers.register();
+
+          const result = await call<{ success: boolean; error?: string }>(
+            h,
+            'settings:set',
+            { key, value },
+          );
+
+          expect(result).toEqual({ success: false, error });
+          expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+          expect(h.logger.error).not.toHaveBeenCalled();
+        },
+      );
+
+      it('leaves a file key without a descriptor unchecked', async () => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        // Far outside the session-budget card's own bounds: settings:set does
+        // not check keys the advanced table does not describe.
+        const result = await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'sessionBudget.tokens',
+          value: 5,
+        });
+
+        expect(result).toEqual({ success: true });
+        expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+          'ptah',
+          'sessionBudget.tokens',
+          5,
+        );
+      });
     });
   });
 
@@ -606,101 +862,6 @@ describe('SettingsRpcHandlers', () => {
       );
       expect(result.result.imported).toContain('config:model.selected');
       expect(result.result.skipped).not.toContain('config:model.selected');
-    });
-
-    // -----------------------------------------------------------------------
-    // License key import path
-    // -----------------------------------------------------------------------
-
-    it('schedules reloadWindow after successful license key import + verify', async () => {
-      jest.useFakeTimers();
-      try {
-        const h = makeHarness();
-        (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
-          '/tmp/with-license.json',
-        ]);
-        const exportPayload = makeValidExport({ licenseKey: 'ptah_lic_abc' });
-        seedFile(JSON.stringify(exportPayload));
-        h.importService.importSettings.mockResolvedValue(
-          makeImportResult({ imported: ['ptah.licenseKey'] }),
-        );
-        h.licenseService.verifyLicense.mockResolvedValue(
-          makeLicenseStatus({ valid: true, tier: 'builders' }),
-        );
-        h.handlers.register();
-
-        await call(h, 'settings:import');
-
-        // reloadWindow must be deferred — not called immediately
-        expect(h.platformCommands.reloadWindow).not.toHaveBeenCalled();
-        jest.advanceTimersByTime(1500);
-        expect(h.platformCommands.reloadWindow).toHaveBeenCalledTimes(1);
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it('does NOT schedule reloadWindow when license verify returns valid=false', async () => {
-      jest.useFakeTimers();
-      try {
-        const h = makeHarness();
-        (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
-          '/tmp/invalid-license.json',
-        ]);
-        const exportPayload = makeValidExport({ licenseKey: 'ptah_lic_bad' });
-        seedFile(JSON.stringify(exportPayload));
-        h.importService.importSettings.mockResolvedValue(
-          makeImportResult({ imported: ['ptah.licenseKey'] }),
-        );
-        h.licenseService.verifyLicense.mockResolvedValue(
-          makeLicenseStatus({ valid: false, tier: 'expired' }),
-        );
-        h.handlers.register();
-
-        const result = await call<{
-          cancelled: boolean;
-          result: SettingsImportResult;
-        }>(h, 'settings:import');
-
-        jest.advanceTimersByTime(1500);
-        // The import itself still reports success for the key that was written
-        expect(result.cancelled).toBe(false);
-        // reloadWindow must NOT fire — stale cache would lock user out
-        expect(h.platformCommands.reloadWindow).not.toHaveBeenCalled();
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it('does NOT schedule reloadWindow when license verify throws', async () => {
-      jest.useFakeTimers();
-      try {
-        const h = makeHarness();
-        (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
-          '/tmp/verify-throws.json',
-        ]);
-        seedFile(
-          JSON.stringify(makeValidExport({ licenseKey: 'ptah_lic_xyz' })),
-        );
-        h.importService.importSettings.mockResolvedValue(
-          makeImportResult({ imported: ['ptah.licenseKey'] }),
-        );
-        h.licenseService.verifyLicense.mockRejectedValue(
-          new Error('network error'),
-        );
-        h.handlers.register();
-
-        const result = await call<{
-          cancelled: boolean;
-          result: SettingsImportResult;
-        }>(h, 'settings:import');
-
-        jest.advanceTimersByTime(1500);
-        expect(result.cancelled).toBe(false);
-        expect(h.platformCommands.reloadWindow).not.toHaveBeenCalled();
-      } finally {
-        jest.useRealTimers();
-      }
     });
 
     // -----------------------------------------------------------------------

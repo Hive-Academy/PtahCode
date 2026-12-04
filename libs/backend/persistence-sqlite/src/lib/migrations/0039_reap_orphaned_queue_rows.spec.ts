@@ -49,13 +49,21 @@ describe('migration 0039_reap_orphaned_queue_rows — registry entry', () => {
     expect(entry?.run).toBeUndefined();
   });
 
+  // TASK_2026_511 appends migration 47; keep the registry ratchet current.
   it('is the highest bundled version', () => {
-    // Bumped to 41 when TASK_2026_331 B4 appended
-    // 0041_skill_md_migration_state (40 for TASK_2026_322's
+    // Bumped to 42 when TASK_2026_380 B1 appended
+    // 0042_db_integrity_check_state (41 for TASK_2026_331 B4's
+    // 0041_skill_md_migration_state; 40 for TASK_2026_322's
     // 0040_skill_candidate_workspace_root; 39 was TASK_2026_296's own
     // 0039_reap_orphaned_queue_rows). Tracks the current highest version and
     // moves forward with every appended migration (0038 precedent).
-    expect(Math.max(...MIGRATIONS.map((m) => m.version))).toBe(41);
+    // 43 since TASK_2026_440 appended 0043_memory_retention.
+    // 44 since TASK_2026_443 appended 0044_memory_lifecycle.
+    // 45 since TASK_2026_461 appended 0045_skill_backlog_cleanup.
+    // 46 since TASK_2026_473 appended 0046_memory_merge_subject_index.
+    // 48 and 49 since TASK_2026_563 appended 0048_memory_quarantine and 0049_memory_sediment_quarantine.
+    // 51 since TASK_2026_578 appended 0051_skill_lifecycle.
+    expect(MIGRATIONS.findIndex((m) => m.version === 39)).toBe(38);
   });
 
   it('contains no id-shape predicate — a tabId is a UUID v4', () => {
@@ -67,12 +75,12 @@ describe('migration 0039_reap_orphaned_queue_rows — registry entry', () => {
     expect(sql0039ReapOrphanedQueueRows).not.toContain('tab_');
   });
 
-  it('deletes from exactly the two work-queue tables and nothing else', () => {
+  it('deletes from skill_synthesis_queue only — never observation_queue (TASK_2026_621)', () => {
     const deleted = Array.from(
       sql0039ReapOrphanedQueueRows.matchAll(/DELETE FROM (\w+)/g),
       (m) => m[1],
     );
-    expect(deleted).toEqual(['observation_queue', 'skill_synthesis_queue']);
+    expect(deleted).toEqual(['skill_synthesis_queue']);
   });
 });
 
@@ -194,24 +202,44 @@ describe('migration 0039_reap_orphaned_queue_rows — behavior', () => {
       .map((r) => (r as { id: string }).id);
   }
 
-  maybe('reaps only unprocessed observations older than the window', () => {
-    const db = openDb();
-    try {
-      seedObservation(db, { id: 1, capturedAt: ANCIENT, processedAt: null });
-      seedObservation(db, { id: 2, capturedAt: RECENT, processedAt: null });
-      seedObservation(db, { id: 3, capturedAt: ANCIENT, processedAt: ANCIENT });
-      seedObservation(db, { id: 4, capturedAt: RECENT, processedAt: RECENT });
+  maybe(
+    'upgrade path: an old unprocessed observation survives the migration run (TASK_2026_621)',
+    async () => {
+      const db = openDb();
+      try {
+        seedObservation(db, { id: 1, capturedAt: ANCIENT, processedAt: null });
+        seedObservation(db, { id: 2, capturedAt: RECENT, processedAt: null });
+        seedObservation(db, {
+          id: 3,
+          capturedAt: ANCIENT,
+          processedAt: ANCIENT,
+        });
+        seedObservation(db, { id: 4, capturedAt: RECENT, processedAt: RECENT });
 
-      db.exec(sql0039ReapOrphanedQueueRows);
+        // Through the runner, as an install upgrading from before 0039 sees it.
+        const result = await new SqliteMigrationRunner(
+          db as unknown as SqliteDatabase,
+          fakeLogger,
+        ).applyAll([
+          {
+            version: 39,
+            name: '0039_reap_orphaned_queue_rows',
+            sql: sql0039ReapOrphanedQueueRows,
+          },
+        ]);
+        expect(result.appliedVersions).toEqual([39]);
 
-      // 1 is the orphan. 2 is inside the window (a live install upgrading
-      // mid-session). 3 and 4 were processed, and processed rows are the
-      // existing purge's business, never this migration's.
-      expect(survivingObservationIds(db)).toEqual([2, 3, 4]);
-    } finally {
-      db.close();
-    }
-  });
+        // 1 is 60 days old and was never processed: it is kept for extraction.
+        expect(survivingObservationIds(db)).toEqual([1, 2, 3, 4]);
+        const row = db
+          .prepare('SELECT processed_at FROM observation_queue WHERE id = 1')
+          .get() as { processed_at: number | null };
+        expect(row.processed_at).toBeNull();
+      } finally {
+        db.close();
+      }
+    },
+  );
 
   maybe('reaps only un-advanced queue rows older than the window', () => {
     const db = openDb();

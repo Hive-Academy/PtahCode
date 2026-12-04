@@ -1,14 +1,30 @@
-import type { CloneSummary } from '@ptah-extension/shared';
+import {
+  provenanceLabel,
+  ROLE_PHASE_ALIASES,
+  type CloneSummary,
+} from '@ptah-extension/shared';
+import { makeLibraryAgreementFixtures } from '@ptah-extension/shared/testing';
 
 import {
+  BULK_REBASE_EXPLANATION,
+  bulkSkippedRoleCount,
+  isRetiredRoleClone,
+  RETIRED_ROLE_REASON,
+  canEditCloneBody,
   cloneActionModel,
+  cloneBodyDraftRefusal,
+  EMPTY_BODY_REASON,
   cloneStatusLabel,
+  eligibleForBulkRebase,
   formatHistoryTimestamp,
   formatSuccessRate,
   hasUpstreamSource,
   KEEP_MINE_EXPLANATION,
+  REBASE_EXPLANATION,
 } from './clone-action-gating';
 
+const [RETIRED_SLUG = 'missing-role', ROLE_SLUG = 'missing-role'] =
+  Object.keys(ROLE_PHASE_ALIASES);
 const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
 
 function clone(overrides: Partial<CloneSummary> = {}): CloneSummary {
@@ -82,13 +98,13 @@ describe('cloneActionModel — Enhance gating', () => {
     expect(model.eligibilityLabel).toBe('1/5 runs');
   });
 
-  it('formats cooldown remainders in minutes, hours and days', () => {
+  it('formats cooldown remainders with the shared compact duration', () => {
     const label = (ms: number) =>
       cloneActionModel(clone({ enhanceCooldownUntil: NOW + ms }), NOW)
         .eligibilityLabel;
     expect(label(5 * 60_000)).toBe('cooldown 5m');
     expect(label(3 * 60 * 60_000)).toBe('cooldown 3h');
-    expect(label(50 * 60 * 60_000)).toBe('cooldown 2d');
+    expect(label(50 * 60 * 60_000)).toBe('cooldown 2d 2h');
   });
 });
 
@@ -159,6 +175,266 @@ describe('hasUpstreamSource', () => {
   });
 });
 
+describe('provenance does not change the gating (A-hint, TASK_2026_701_9e4b)', () => {
+  it.each(['clone', 'diverged', 'authored', 'synth'] as const)(
+    'hasUpstreamSource(%s) ignores a recorded origin',
+    (cloneStatus) => {
+      const without = clone({ cloneStatus });
+      const withOrigin = clone({
+        cloneStatus,
+        provenance: { kind: 'setup-wizard' },
+      });
+      expect(hasUpstreamSource(withOrigin)).toBe(hasUpstreamSource(without));
+      expect(cloneActionModel(withOrigin, NOW)).toEqual(
+        cloneActionModel(without, NOW),
+      );
+    },
+  );
+
+  it('keeps the former plugin label on an orphan and leaves it out of bulk rebase', () => {
+    const { uninstalledPluginEditedClone } = makeLibraryAgreementFixtures();
+    const orphan = {
+      ...uninstalledPluginEditedClone.listClones.clones[0],
+      cloneStatus: 'diverged' as const,
+      diverged: true,
+    };
+    expect(orphan.orphaned).toBe(true);
+    expect(provenanceLabel(orphan.provenance)).toBe(
+      uninstalledPluginEditedClone.expectedLabels['agent:legacy-linter'],
+    );
+    expect(provenanceLabel(orphan.provenance)).toBe('Plugin: Former Helper');
+    expect(eligibleForBulkRebase([orphan], 'agent')).toEqual([]);
+  });
+
+  it('gates every agreement fixture clone exactly as before provenance existed', () => {
+    for (const scenario of Object.values(makeLibraryAgreementFixtures())) {
+      for (const entry of scenario.listClones.clones) {
+        const bare: CloneSummary = {
+          ...entry,
+          provenance: undefined,
+          divergedReason: undefined,
+        };
+        expect(cloneActionModel(entry, NOW)).toEqual(
+          cloneActionModel(bare, NOW),
+        );
+      }
+    }
+  });
+});
+
+describe('eligibleForBulkRebase', () => {
+  const diverged = (overrides: Partial<CloneSummary> = {}): CloneSummary =>
+    clone({ diverged: true, cloneStatus: 'diverged', ...overrides });
+
+  it('keeps a diverged plugin clone of the requested kind', () => {
+    const entry = diverged({ slug: 'a' });
+    expect(eligibleForBulkRebase([entry], 'skill')).toEqual([entry]);
+  });
+
+  it('INCLUDES an entry whose `orphaned` flag is undefined', () => {
+    // The `=== true` trap. `orphaned` is optional; `undefined` means the
+    // producer never read the sidecars, not "this clone is orphaned".
+    const entry = diverged({ slug: 'no-flag' });
+    expect(entry.orphaned).toBeUndefined();
+    expect(eligibleForBulkRebase([entry], 'skill')).toEqual([entry]);
+  });
+
+  it('includes an entry whose `orphaned` flag is explicitly false', () => {
+    const entry = diverged({ slug: 'not-orphaned', orphaned: false });
+    expect(eligibleForBulkRebase([entry], 'skill')).toEqual([entry]);
+  });
+
+  it('excludes an orphaned entry — there is no upstream left to rebase onto', () => {
+    const entry = diverged({ slug: 'orphan', orphaned: true });
+    expect(eligibleForBulkRebase([entry], 'skill')).toEqual([]);
+  });
+
+  it('excludes authored and synth entries — the backend cannot resolve an upstream', () => {
+    const authored = diverged({ slug: 'mine', cloneStatus: 'authored' });
+    const synth = diverged({ slug: 'synthesised', cloneStatus: 'synth' });
+    expect(eligibleForBulkRebase([authored, synth], 'skill')).toEqual([]);
+  });
+
+  it('excludes a non-diverged entry', () => {
+    expect(eligibleForBulkRebase([clone({ diverged: false })], 'skill')).toEqual(
+      [],
+    );
+  });
+
+  it('excludes entries of another kind', () => {
+    const agent = diverged({ slug: 'planner', kind: 'agent' });
+    expect(eligibleForBulkRebase([agent], 'skill')).toEqual([]);
+    expect(eligibleForBulkRebase([agent], 'agent')).toEqual([agent]);
+  });
+
+  it('returns an empty array for an empty list rather than throwing', () => {
+    expect(eligibleForBulkRebase([], 'command')).toEqual([]);
+  });
+
+  it('filters a mixed list down to exactly the eligible members', () => {
+    const ok1 = diverged({ slug: 'ok-1' });
+    const ok2 = diverged({ slug: 'ok-2', orphaned: false });
+    const out = eligibleForBulkRebase(
+      [
+        ok1,
+        diverged({ slug: 'orphan', orphaned: true }),
+        diverged({ slug: 'authored', cloneStatus: 'authored' }),
+        clone({ slug: 'clean' }),
+        diverged({ slug: 'other-kind', kind: 'command' }),
+        ok2,
+      ],
+      'skill',
+    );
+    expect(out.map((c) => c.slug)).toEqual(['ok-1', 'ok-2']);
+  });
+});
+
+describe('role agents (Phase 4 U-D13)', () => {
+  const diverged = (overrides: Partial<CloneSummary> = {}): CloneSummary =>
+    clone({ diverged: true, cloneStatus: 'diverged', ...overrides });
+  const isBackendRetired = (slug: string): boolean => slug === RETIRED_SLUG;
+
+  it('excludes every role agent from the bulk rebase and counts them', () => {
+    const role = diverged({ slug: ROLE_SLUG, kind: 'agent' });
+    const own = diverged({ slug: 'my-agent', kind: 'agent' });
+    const skillWithRoleName = diverged({ slug: ROLE_SLUG, kind: 'skill' });
+    expect(eligibleForBulkRebase([role, own], 'agent')).toEqual([own]);
+    expect(bulkSkippedRoleCount([role, own], 'agent')).toBe(1);
+    expect(eligibleForBulkRebase([skillWithRoleName], 'skill')).toEqual([
+      skillWithRoleName,
+    ]);
+    expect(bulkSkippedRoleCount([skillWithRoleName], 'skill')).toBe(0);
+  });
+
+  it('keeps single rebase and keep for a role that has not retired', () => {
+    const model = cloneActionModel(
+      diverged({ slug: ROLE_SLUG, kind: 'agent' }),
+      NOW,
+      isBackendRetired,
+    );
+    expect(model.retired).toBe(false);
+    expect(model.rebase).toEqual({ enabled: true, reason: null });
+    expect(model.keep).toEqual({ enabled: true, reason: null });
+  });
+
+  it('shows history only for a retired role', () => {
+    const model = cloneActionModel(
+      diverged({
+        slug: RETIRED_SLUG,
+        kind: 'agent',
+        provenance: { kind: 'setup-wizard' },
+        wizardOriginUnchanged: true,
+      }),
+      NOW,
+      isBackendRetired,
+    );
+    expect(model.retired).toBe(true);
+    expect(model.rebase).toBeNull();
+    expect(model.keep).toBeNull();
+    expect(model.enhance.enabled).toBe(false);
+    expect(model.revert.enabled).toBe(false);
+    expect(model.enhance.reason).toBe(RETIRED_ROLE_REASON);
+  });
+
+  it('keeps a user-written agent with a retired slug active', () => {
+    const own = diverged({ slug: RETIRED_SLUG, kind: 'agent' });
+    expect(isRetiredRoleClone(own, isBackendRetired)).toBe(false);
+    expect(
+      isRetiredRoleClone(
+        { ...own, provenance: { kind: 'workspace' } },
+        isBackendRetired,
+      ),
+    ).toBe(false);
+    expect(cloneActionModel(own, NOW, isBackendRetired).retired).toBe(false);
+  });
+
+  it('keeps an edited wizard agent with a retired slug active', () => {
+    const edited = diverged({
+      slug: RETIRED_SLUG,
+      kind: 'agent',
+      provenance: { kind: 'setup-wizard' },
+      wizardOriginUnchanged: false,
+    });
+    const absent = diverged({
+      slug: RETIRED_SLUG,
+      kind: 'agent',
+      provenance: { kind: 'setup-wizard' },
+    });
+    expect(isRetiredRoleClone(edited, isBackendRetired)).toBe(false);
+    expect(isRetiredRoleClone(absent, isBackendRetired)).toBe(false);
+    const model = cloneActionModel(edited, NOW, isBackendRetired);
+    expect(model.retired).toBe(false);
+    expect(model.revert.enabled).toBe(true);
+    expect(model.enhance.reason).not.toBe(RETIRED_ROLE_REASON);
+  });
+
+  it('does not treat a skill with a retired role slug as retired', () => {
+    expect(
+      isRetiredRoleClone(
+        clone({ slug: RETIRED_SLUG, kind: 'skill' }),
+        isBackendRetired,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('canEditCloneBody', () => {
+  it('allows editing once a body has been loaded', () => {
+    expect(canEditCloneBody(clone(), '# body')).toBe(true);
+    expect(canEditCloneBody(clone(), '')).toBe(true);
+  });
+
+  it('refuses while the body is null — there is nothing to seed the draft from', () => {
+    expect(canEditCloneBody(clone(), null)).toBe(false);
+  });
+
+  it('refuses when no entry is selected, even with a body still held', () => {
+    // A null clone is a closed drawer; the held body belongs to whatever was
+    // open before it. The rule owns this condition so the view cannot re-spell
+    // it (or forget to).
+    expect(canEditCloneBody(null, '# body')).toBe(false);
+  });
+
+  it('STILL allows editing an orphaned entry — no upstream is not unwritable', () => {
+    // `orphaned` means the upstream source is gone, so Rebase is meaningless
+    // (`eligibleForBulkRebase` excludes it). The clone's own file is untouched
+    // and `orphaned` makes the entry user-owned per the CloneSummary contract,
+    // so this is the entry most likely to be edited by hand.
+    const orphan = clone({ orphaned: true, diverged: true });
+    expect(canEditCloneBody(orphan, '# body')).toBe(true);
+    expect(eligibleForBulkRebase([orphan], 'skill')).toEqual([]);
+  });
+});
+
+describe('cloneBodyDraftRefusal', () => {
+  it('refuses an empty draft and returns the reason to render', () => {
+    expect(cloneBodyDraftRefusal('')).toBe(EMPTY_BODY_REASON);
+    expect(cloneBodyDraftRefusal('')).toContain('cannot be emptied');
+  });
+
+  it('refuses a whitespace-only draft — the schema would accept it', () => {
+    // `.min(1)` passes on '   ', and a clone whose entire body is three spaces
+    // is published into every harness directory.
+    expect(cloneBodyDraftRefusal('   \n\t ')).toBe(EMPTY_BODY_REASON);
+  });
+
+  it('allows any draft with real content', () => {
+    expect(cloneBodyDraftRefusal('# body')).toBeNull();
+    expect(cloneBodyDraftRefusal('x')).toBeNull();
+  });
+});
+
+describe('BULK_REBASE_EXPLANATION', () => {
+  it('composes the canonical rebase sentence rather than restating it', () => {
+    expect(BULK_REBASE_EXPLANATION.startsWith(REBASE_EXPLANATION)).toBe(true);
+  });
+
+  it('states that the batch is per-entry and survives an individual failure', () => {
+    expect(BULK_REBASE_EXPLANATION).toContain('every eligible entry');
+    expect(BULK_REBASE_EXPLANATION).toContain('keeps going');
+  });
+});
+
 describe('KEEP_MINE_EXPLANATION', () => {
   it('states that no file content changes and the warning will not recur', () => {
     expect(KEEP_MINE_EXPLANATION).toContain('changes no file content');
@@ -176,11 +452,28 @@ describe('formatters', () => {
     ).toBe('authored');
   });
 
-  it('returns null for success rate when nothing has been recorded', () => {
-    expect(formatSuccessRate(clone({ invocationCount: 0 }))).toBeNull();
+  it('formats a graded rate independently of invocation count', () => {
+    expect(
+      formatSuccessRate(clone({ invocationCount: 0, successRate: 0.75 })),
+    ).toBe('75%');
+    expect(formatSuccessRate(clone({ invocationCount: 0, successRate: 0 }))).toBe(
+      '0%',
+    );
     expect(
       formatSuccessRate(clone({ invocationCount: 4, successRate: 0.5 })),
     ).toBe('50%');
+  });
+
+  it('renders No grade for a null or NaN rate instead of a percentage', () => {
+    expect(
+      formatSuccessRate(clone({ invocationCount: 0, successRate: null })),
+    ).toBe('No grade');
+    expect(
+      formatSuccessRate(clone({ invocationCount: 4, successRate: null })),
+    ).toBe('No grade');
+    expect(
+      formatSuccessRate(clone({ invocationCount: 4, successRate: Number.NaN })),
+    ).toBe('No grade');
   });
 
   it('renders a history stamp readably and passes unknown shapes through', () => {

@@ -29,10 +29,18 @@ import type {
   SdkMessageTransformer,
   SdkPermissionHandler,
   Options,
+  SDKUserMessage,
 } from '@ptah-extension/agent-sdk';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
-import type { PtahCliConfig } from '@ptah-extension/shared';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type {
+  EffectiveCapabilitySet,
+  PtahCliConfig,
+} from '@ptah-extension/shared';
+import { CODEX_PROXY_TOKEN_PLACEHOLDER } from '@ptah-extension/shared';
+import type { DependencyContainer } from 'tsyringe';
 import { PtahCliRegistry } from './ptah-cli-registry';
+import { ClaudeSdkLaneRunner } from '../claude/claude-sdk-lane-runner';
 import { createFakeSdkProcessSpawner } from './testing/fake-sdk-process-spawner';
 
 jest.mock('@ptah-extension/agent-sdk', () => {
@@ -40,16 +48,15 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     ...actual,
     getAnthropicProvider: jest.fn(() => ({
-      id: 'moonshot',
-      name: 'Moonshot (Kimi)',
-      baseUrl: 'https://api.moonshot.ai/anthropic/',
+      id: 'z-ai',
+      name: 'Z.AI (GLM)',
+      baseUrl: 'https://api.z.ai/api/anthropic',
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: {
         sonnet: 'kimi-tier-sonnet',
         opus: 'kimi-tier-opus',
@@ -57,7 +64,6 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
@@ -66,24 +72,58 @@ async function* emptyStream(): AsyncGenerator<never, void, unknown> {
   // No messages — streamLoop.run resolves with exit code 0.
 }
 
+/**
+ * A container holding a resolver that answers with a VERIFIED policy, so the
+ * spawn takes the normal path and the only log lines are the ones under test.
+ * (With no resolver the spawn fails closed, which logs a warning.)
+ */
+function verifiedPolicyContainer(): DependencyContainer {
+  const policy: EffectiveCapabilitySet = {
+    physicalRoot: '/test/dir',
+    policyKey: '/test/dir',
+    status: 'verified',
+    reasons: [],
+    ptahEnabled: true,
+    deniedMcpServers: [],
+    approvedProjectMcpServers: [],
+    deniedSkillNames: [],
+    disabledPluginIds: [],
+    harnessFingerprint: 'fp-test',
+  };
+  const resolver = { resolve: jest.fn().mockResolvedValue(policy) };
+  return {
+    isRegistered: (token: symbol) =>
+      token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+    resolve: () => resolver,
+  } as unknown as DependencyContainer;
+}
+
 interface SpawnHarness {
   registry: PtahCliRegistry;
   logger: ReturnType<typeof createMockLogger>;
+  getQueryFunction: jest.Mock;
   getCapturedModel: () => string | undefined;
   getCapturedOptions: () => Options | undefined;
+  getCapturedPrompt: () => AsyncGenerator<SDKUserMessage> | undefined;
 }
 
-function buildHarness(config: PtahCliConfig): SpawnHarness {
+function buildHarness(
+  config: PtahCliConfig,
+  providerKey = 'sk-test-key',
+): SpawnHarness {
   const logger = createMockLogger();
 
   let capturedOptions: Options | undefined;
-  const queryFn = jest.fn((args: { options?: Options }) => {
+  let capturedPrompt: AsyncGenerator<SDKUserMessage> | undefined;
+  const queryFn = jest.fn((args: { options?: Options; prompt?: unknown }) => {
     capturedOptions = args.options;
+    capturedPrompt = args.prompt as AsyncGenerator<SDKUserMessage> | undefined;
     return emptyStream();
   });
 
+  const getQueryFunction = jest.fn().mockResolvedValue(queryFn);
   const moduleLoader = {
-    getQueryFunction: jest.fn().mockResolvedValue(queryFn),
+    getQueryFunction,
     getCliJsPath: jest.fn().mockResolvedValue(undefined),
   } as unknown as SdkModuleLoader;
 
@@ -99,10 +139,12 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
   } as unknown as SdkPermissionHandler;
 
   const authSecrets = {
-    getProviderKey: jest.fn().mockResolvedValue('sk-test-key'),
+    getProviderKey: jest.fn().mockResolvedValue(providerKey),
   } as unknown as IAuthSecretsService;
 
   const providerModels = {
+    resolveEffectiveTiers: jest.fn(specTierPreferences),
+    getCachedModelIds: jest.fn(() => null),
     getModelTiers: jest.fn().mockReturnValue({
       sonnet: null,
       opus: null,
@@ -112,13 +154,15 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
 
   const configPersistence = {
     loadConfigs: jest.fn().mockReturnValue([config]),
+    ensureMigrated: jest.fn().mockResolvedValue(undefined),
   } as unknown as never;
 
   const spawnOptionsService = {
     assembleSpawnOptions: jest.fn().mockResolvedValue({
+      builtinPolicy: { disallowedTools: [], deniedSkillNames: [] },
       mcpServers: {},
       hooks: undefined,
-      compactionControl: undefined,
+      autoCompact: {},
       systemPromptMode: 'append',
       systemPromptContent: undefined,
     }),
@@ -139,26 +183,121 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
     null as never, // modelResolver
     { get: jest.fn(() => undefined) } as unknown as never, // configManager
     createFakeSdkProcessSpawner(), // processSpawner
+    null, // harnessPreflight
+    verifiedPolicyContainer(),
   );
 
   return {
     registry,
     logger,
+    getQueryFunction,
     getCapturedModel: () => capturedOptions?.model as string | undefined,
     getCapturedOptions: () => capturedOptions,
+    getCapturedPrompt: () => capturedPrompt,
   };
 }
 
 const BASE_CONFIG: PtahCliConfig = {
   id: 'pc-spawn-001',
   name: 'Spawn Test Agent',
-  providerId: 'moonshot',
+  providerId: 'z-ai',
   enabled: true,
   tierMappings: undefined,
   updatedAt: 0,
 };
 
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
+}
+
 describe('PtahCliRegistry.spawnAgent — model override resolution', () => {
+  it('refuses a stale Codex placeholder before loading the SDK query', async () => {
+    const harness = buildHarness(BASE_CONFIG, CODEX_PROXY_TOKEN_PLACEHOLDER);
+
+    await expect(harness.registry.spawnAgent(BASE_CONFIG.id, 'do work'))
+      .rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'openai-codex',
+      });
+    expect(harness.getQueryFunction).not.toHaveBeenCalled();
+  });
+
+  it('skips a connection probe with a stale Codex placeholder', async () => {
+    const harness = buildHarness(BASE_CONFIG, CODEX_PROXY_TOKEN_PLACEHOLDER);
+
+    await expect(
+      harness.registry.testConnection(BASE_CONFIG.id),
+    ).resolves.toEqual({
+      success: false,
+      error: 'Codex chat requires a host with the native Codex runtime.',
+    });
+    expect(harness.getQueryFunction).not.toHaveBeenCalled();
+  });
+
+  it('refuses an openai-codex agent in spawn before credential, proxy, or SDK work', async () => {
+    const harness = buildHarness({
+      ...BASE_CONFIG,
+      providerId: 'openai-codex',
+    });
+
+    await expect(harness.registry.spawnAgent(BASE_CONFIG.id, 'do work'))
+      .rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'openai-codex',
+      });
+    expect(harness.getQueryFunction).not.toHaveBeenCalled();
+  });
+
+  it('refuses an openai-codex agent in testConnection and getProfile', async () => {
+    const harness = buildHarness({
+      ...BASE_CONFIG,
+      providerId: 'openai-codex',
+    });
+
+    await expect(
+      harness.registry.testConnection(BASE_CONFIG.id),
+    ).resolves.toEqual({
+      success: false,
+      error: 'Codex chat requires a host with the native Codex runtime.',
+    });
+    await expect(
+      harness.registry.getProfile(BASE_CONFIG.id),
+    ).resolves.toBeUndefined();
+    expect(harness.getQueryFunction).not.toHaveBeenCalled();
+  });
+
+  it('refuses unsupported network policy before creating an SDK query', async () => {
+    const harness = buildHarness(BASE_CONFIG);
+    await expect(harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'plan', network: 'deny',
+    })).rejects.toMatchObject({
+      refusal: { code: 'UNSUPPORTED_LANE_POLICY', field: 'network', cli: 'ptah-cli' },
+    });
+    expect(harness.getQueryFunction).not.toHaveBeenCalled();
+  });
+
+  it('translates an explicit permission into the SDK spawn options', async () => {
+    const harness = buildHarness(BASE_CONFIG);
+    await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'plan', network: 'allow',
+    });
+    expect(harness.getCapturedOptions()).toMatchObject({ permissionMode: 'plan' });
+  });
+
   it('uses the raw model override over selectedModel AND tier', async () => {
     const harness = buildHarness({
       ...BASE_CONFIG,
@@ -229,7 +368,7 @@ describe('PtahCliRegistry.spawnAgent — model override resolution', () => {
 describe('PtahCliRegistry.spawnAgent — stderr classification (C1)', () => {
   it('routes benign lines to debug and error lines to warn, never calling logger.error', async () => {
     const harness = buildHarness(BASE_CONFIG);
-    await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work');
+    await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission: 'yolo' });
 
     const stderrCallback = harness.getCapturedOptions()?.stderr;
     expect(stderrCallback).toBeDefined();
@@ -283,5 +422,37 @@ describe('PtahCliRegistry.spawnAgent — headless agent spawn logging (C2)', () 
     expect(spawnedMsg).toContain('glm-5.2:cloud');
     expect(spawnedMsg).toContain('tier: opus');
     expect(spawnedMsg).not.toContain('kimi-k2.7-code:cloud');
+  });
+});
+
+describe('PtahCliRegistry.spawnAgent — resume prompt passes the caller task (TASK_2026_397)', () => {
+  it('hands the SDK the caller task, not the canned resume string, when resumeSessionId is set', async () => {
+    const harness = buildHarness(BASE_CONFIG);
+    const task = 'please review the auth module again';
+
+    await harness.registry.spawnAgent(BASE_CONFIG.id, task, {
+      resumeSessionId: 'prev-session-1',
+      permission: 'yolo',
+    });
+
+    const prompt = harness.getCapturedPrompt();
+    expect(prompt).toBeDefined();
+    const first = await prompt!.next();
+    expect(first.done).toBe(false);
+    expect(first.value.message.content).toBe(task);
+  });
+});
+
+describe('PtahCliRegistry.spawnAgent — steer manifest wiring (M6 d)', () => {
+  it("hands the runner the manifest's steer (supported since live L4)", async () => {
+    const run = jest.spyOn(ClaudeSdkLaneRunner.prototype, 'run');
+    try {
+      const harness = buildHarness(BASE_CONFIG);
+      await harness.registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission: 'yolo' });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0].manifestSteer).toEqual({ state: 'supported' });
+    } finally {
+      run.mockRestore();
+    }
   });
 });

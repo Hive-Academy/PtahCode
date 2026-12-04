@@ -21,13 +21,38 @@ import {
   RpcUserError,
   ALLOWED_METHOD_PREFIXES,
 } from '@ptah-extension/vscode-core';
-import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  MEMORY_TOKENS,
+  MemoryCuratorService,
+  MemoryStore,
+  curatorRunMessage,
+  type ICuratorLLM,
+} from '@ptah-extension/memory-curator';
+import type {
+  ICompactionCallbackRegistry,
+  ITranscriptReader,
+} from '@ptah-extension/memory-contracts';
+import {
+  MIGRATIONS,
+  type IEmbedder,
+  type SqliteConnectionService,
+  type VecStatusService,
+} from '@ptah-extension/persistence-sqlite';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
+// The workspace-intelligence barrel loads tree-sitter (ESM); only its DI token
+// is used here, so the same token is provided without loading the barrel.
+jest.mock('@ptah-extension/workspace-intelligence', () => ({
+  CODE_SYMBOL_INDEXER: Symbol.for('PtahCodeSymbolIndexer'),
+}));
+import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import { MemoryRpcHandlers } from './memory-rpc.handlers';
+import { MemRpcHandlers } from './mem-rpc.handlers';
+import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 
 // ---------------------------------------------------------------------------
 // Mock factories
@@ -62,9 +87,10 @@ function makeRpcHandler() {
 function makeMemoryStore() {
   return {
     list: jest.fn(),
-    getById: jest.fn(),
-    getChunks: jest.fn(),
-    setPinned: jest.fn(),
+    getActiveById: jest.fn(),
+    getChunksAsync: jest.fn().mockResolvedValue([]),
+    recordUse: jest.fn(),
+    setPinned: jest.fn().mockReturnValue(true),
     forget: jest.fn(),
     rebuildIndex: jest
       .fn()
@@ -76,6 +102,37 @@ function makeMemoryStore() {
       lastCuratedAt: null,
     }),
     purgeBySubjectPattern: jest.fn().mockReturnValue(0),
+    listQuarantined: jest.fn().mockReturnValue({ rows: [], total: 0 }),
+    restoreQuarantined: jest.fn().mockReturnValue({ restored: 0 }),
+    graphSnapshot: jest.fn().mockResolvedValue({
+      nodes: [],
+      edges: [],
+      totalMatching: 0,
+      capped: false,
+      semanticAvailable: true,
+      edgeCap: 900,
+    }),
+  };
+}
+
+function makeMemory(id = 'mem-1') {
+  return {
+    id,
+    sessionId: 'session-1',
+    workspaceRoot: '/workspace/project',
+    tier: 'recall',
+    kind: 'fact',
+    subject: 'subject',
+    content: 'content',
+    sourceMessageIds: [],
+    salience: 0.5,
+    decayRate: 0,
+    hits: 1,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+    lastUsedAt: 1,
+    expiresAt: null,
   };
 }
 
@@ -86,7 +143,7 @@ function makeCodeSymbolStore() {
     deleteByFile: jest.fn().mockReturnValue(0),
     insertBatch: jest.fn().mockResolvedValue(undefined),
     purgeWorkspace: jest.fn().mockReturnValue(0),
-    search: jest.fn().mockReturnValue({ items: [], total: 0 }),
+    searchAsync: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   };
 }
 
@@ -114,8 +171,6 @@ function makeMemoryDiagnostics() {
     getSnapshot: jest.fn().mockResolvedValue({
       lastRunAt: null,
       lastRunStats: null,
-      lastDecayAt: null,
-      lastDecayStats: null,
       recentEvents: [],
       dbHealth: {
         memories: 0,
@@ -127,8 +182,34 @@ function makeMemoryDiagnostics() {
         coherent: true,
         mismatches: [],
       },
+      storage: {
+        dbBytes: null,
+        reclaimableBytes: null,
+        autoVacuumIncremental: null,
+        observations: {
+          pendingRows: null,
+          pendingBytes: null,
+          oldestPendingAt: null,
+          stuckEligibleRows: null,
+          processedRows: null,
+          processedBytesEstimate: null,
+          measuredAt: null,
+          quarantineLedgerRows: null,
+          bootScanFailuresPending: null,
+          bootScanFailuresGivenUp: null,
+        },
+        retention: {
+          enabled: true,
+          processedDays: 30,
+          stuckDays: 7,
+          lastRun: null,
+          lastCompletedAt: null,
+          nextDueAt: null,
+          lastSkippedAt: null,
+          lastSkipReason: null,
+        },
+      },
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
@@ -151,10 +232,21 @@ function makeMemoryDiagnostics() {
 // Test setup helper
 // ---------------------------------------------------------------------------
 
-function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
+function buildHandlers(
+  workspaceFolders: string[] = ['/workspace/project'],
+  codeIndex?: { invalidateCoverage: jest.Mock },
+) {
+  return buildHandlersWithStore(workspaceFolders, makeMemoryStore(), codeIndex);
+}
+
+/** Same wiring as {@link buildHandlers}, over a caller-supplied store (mock or real). */
+function buildHandlersWithStore<TStore extends object>(
+  workspaceFolders: string[],
+  store: TStore,
+  codeIndex?: { invalidateCoverage: jest.Mock },
+) {
   const logger = makeLogger();
   const rpcHandler = makeRpcHandler();
-  const store = makeMemoryStore();
   const codeSymbols = makeCodeSymbolStore();
   const search = makeMemorySearch();
   const curator = makeMemoryCurator();
@@ -172,6 +264,9 @@ function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
   child.registerInstance(MEMORY_TOKENS.MEMORY_CURATOR, curator);
   child.registerInstance(MEMORY_TOKENS.MEMORY_DIAGNOSTICS_SERVICE, diagnostics);
   child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspaceProvider);
+  if (codeIndex !== undefined) {
+    child.registerInstance(CODE_SYMBOL_INDEXER, codeIndex);
+  }
   child.register(MemoryRpcHandlers, { useClass: MemoryRpcHandlers });
 
   const handlers = child.resolve(MemoryRpcHandlers);
@@ -199,6 +294,24 @@ function buildHandlers(workspaceFolders: string[] = ['/workspace/project']) {
 // ---------------------------------------------------------------------------
 
 describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
+  it('answers degraded when worker readiness consumes the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const { rpcHandler, search } = buildHandlers(['/workspace/project']);
+      search.searchRich.mockImplementation(() => new Promise(() => undefined));
+      const response = rpcHandler.call('memory:search', { query: 'needle' });
+      jest.advanceTimersByTime(4_700);
+      await expect(response).resolves.toEqual({ hits: [], bm25Only: true });
+      expect(search.searchRich).toHaveBeenCalledWith(
+        'needle',
+        10,
+        undefined,
+        expect.any(Number),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   it('forwards workspaceRoot to search.searchRich when provided', async () => {
     const { rpcHandler, search } = buildHandlers(['/workspace/project']);
     search.searchRich.mockResolvedValue({ hits: [], bm25Only: false });
@@ -213,6 +326,7 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
       'hello world',
       5,
       '/workspace/project',
+      expect.any(Number),
     );
   });
 
@@ -229,6 +343,7 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
       'hello world',
       10,
       undefined,
+      expect.any(Number),
     );
   });
 
@@ -302,7 +417,12 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
     });
 
     // workspaceRoot should be undefined (schema rejected the empty string)
-    expect(search.searchRich).toHaveBeenCalledWith('hello', 10, undefined);
+    expect(search.searchRich).toHaveBeenCalledWith(
+      'hello',
+      10,
+      undefined,
+      expect.any(Number),
+    );
   });
 
   it('preserves workspaceRoot when topK is invalid (topK: 0 fails positive() but must not drop scope)', async () => {
@@ -317,7 +437,12 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
       workspaceRoot: '/ws',
     });
 
-    expect(search.searchRich).toHaveBeenCalledWith('x', 0, '/ws');
+    expect(search.searchRich).toHaveBeenCalledWith(
+      'x',
+      0,
+      '/ws',
+      expect.any(Number),
+    );
   });
 
   it('preserves workspaceRoot when topK exceeds max (topK: 51 fails max(50) but must not drop scope)', async () => {
@@ -330,7 +455,75 @@ describe('MemoryRpcHandlers — memory:search workspaceRoot forwarding', () => {
       workspaceRoot: '/ws',
     });
 
-    expect(search.searchRich).toHaveBeenCalledWith('x', 51, '/ws');
+    expect(search.searchRich).toHaveBeenCalledWith(
+      'x',
+      51,
+      '/ws',
+      expect.any(Number),
+    );
+  });
+});
+
+describe('MemoryRpcHandlers — explicit use recording', () => {
+  it('records a found memory:get result', async () => {
+    const { rpcHandler, store } = buildHandlers();
+    store.getActiveById.mockReturnValue(makeMemory());
+    store.getChunksAsync.mockResolvedValue([]);
+
+    const result = await rpcHandler.call('memory:get', { id: 'mem-1' });
+
+    expect(store.recordUse).toHaveBeenCalledWith(['mem-1']);
+    expect(result).toMatchObject({ memory: { id: 'mem-1' }, chunks: [] });
+  });
+
+  it('does not record memory:get when the memory is not found', async () => {
+    const { rpcHandler, store } = buildHandlers();
+    store.getActiveById.mockReturnValue(null);
+
+    const result = await rpcHandler.call('memory:get', { id: 'missing' });
+
+    expect(store.recordUse).not.toHaveBeenCalled();
+    expect(result).toEqual({ memory: null, chunks: [] });
+  });
+
+  it('reads through the active-only lookup, so a quarantined id reads as missing', async () => {
+    const { rpcHandler, store } = buildHandlers();
+    store.getActiveById.mockReturnValue(null);
+
+    const result = await rpcHandler.call('memory:get', { id: 'quarantined' });
+
+    expect(store.getActiveById).toHaveBeenCalledWith('quarantined');
+    expect(store.getChunksAsync).not.toHaveBeenCalled();
+    expect(store.recordUse).not.toHaveBeenCalled();
+    expect(result).toEqual({ memory: null, chunks: [] });
+  });
+
+  it('does not record memory:list or memory:search results', async () => {
+    const { rpcHandler, store, search } = buildHandlers();
+    store.list.mockReturnValue({ memories: [makeMemory()], total: 1 });
+    search.searchRich.mockResolvedValue({ hits: [], bm25Only: false });
+
+    await rpcHandler.call('memory:list', {});
+    await rpcHandler.call('memory:search', { query: 'content' });
+
+    expect(store.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('returns a found memory unchanged when recording fails', async () => {
+    const { rpcHandler, store, logger } = buildHandlers();
+    store.getActiveById.mockReturnValue(makeMemory());
+    store.getChunksAsync.mockResolvedValue([]);
+    store.recordUse.mockImplementation(() => {
+      throw new Error('usage ledger unavailable');
+    });
+
+    const result = await rpcHandler.call('memory:get', { id: 'mem-1' });
+
+    expect(result).toMatchObject({ memory: { id: 'mem-1' }, chunks: [] });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[memory] failed to record memory use',
+      { error: 'usage ledger unavailable' },
+    );
   });
 });
 
@@ -577,11 +770,36 @@ describe('MemoryRpcHandlers — memory:purgeBySubjectPattern', () => {
 describe('MemoryRpcHandlers — memory:diagnostics', () => {
   it('returns wire-shaped snapshot from diagnostics service', async () => {
     const { rpcHandler, diagnostics } = buildHandlers(['/workspace/project']);
+    const storage = {
+      dbBytes: 8192,
+      reclaimableBytes: 2048,
+      autoVacuumIncremental: true,
+      observations: {
+        pendingRows: 4,
+        pendingBytes: 512,
+        oldestPendingAt: 1699000000000,
+        stuckEligibleRows: 1,
+        processedRows: 20,
+        processedBytesEstimate: 2560,
+        measuredAt: 1700000000000,
+        quarantineLedgerRows: 2,
+        bootScanFailuresPending: 0,
+        bootScanFailuresGivenUp: 0,
+      },
+      retention: {
+        enabled: true,
+        processedDays: 30,
+        stuckDays: 7,
+        lastRun: null,
+        lastCompletedAt: 1700000000000,
+        nextDueAt: 1700086400000,
+        lastSkippedAt: null,
+        lastSkipReason: null,
+      },
+    };
     diagnostics.getSnapshot.mockResolvedValue({
       lastRunAt: 1700000000000,
       lastRunStats: { extracted: 5, merged: 2, created: 3, skipped: 0 },
-      lastDecayAt: 1699000000000,
-      lastDecayStats: { scanned: 100, demoted: 4, archived: 1, expired: 0 },
       recentEvents: [
         {
           kind: 'curator-run',
@@ -600,8 +818,8 @@ describe('MemoryRpcHandlers — memory:diagnostics', () => {
         coherent: true,
         mismatches: [],
       },
+      storage,
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
@@ -629,9 +847,9 @@ describe('MemoryRpcHandlers — memory:diagnostics', () => {
     expect(result).toMatchObject({
       lastRunAt: 1700000000000,
       lastRunStats: { extracted: 5, merged: 2, created: 3, skipped: 0 },
-      lastDecayAt: 1699000000000,
       dbHealth: { coherent: true },
-      triggers: { preCompact: true, idleMs: 600000 },
+      storage,
+      triggers: { idleMs: 600000 },
     });
     expect((result as { recentEvents: unknown[] }).recentEvents).toHaveLength(
       1,
@@ -683,9 +901,12 @@ describe('MemoryRpcHandlers — memory:runNow', () => {
       workspaceRoot: '/workspace/project',
     });
 
+    // `userInitiated`: a user is waiting, so the pass skips the background-work
+    // governor (TASK_2026_437 C14, Batch 16b). Only this RPC sets it.
     expect(curator.curate).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       workspaceRoot: '/workspace/project',
+      userInitiated: true,
     });
     expect(result).toMatchObject({
       success: true,
@@ -791,7 +1012,7 @@ describe('MemoryRpcHandlers — memory:runNow', () => {
     expect(curator.curate).not.toHaveBeenCalled();
   });
 
-  it('returns error envelope (not throw) when curator throws — message preserved internally only', async () => {
+  it('returns error envelope (not throw) when curator throws — raw message in the log only', async () => {
     const { rpcHandler, curator, logger } = buildHandlers([
       '/workspace/project',
     ]);
@@ -805,12 +1026,14 @@ describe('MemoryRpcHandlers — memory:runNow', () => {
     expect(result).toMatchObject({
       success: false,
       stats: null,
+      outcome: 'failed',
+      reason: 'curator-error',
+      error: curatorRunMessage('curator-error'),
+    });
+    expect(JSON.stringify(result)).not.toContain('LLM rate limit');
+    expect(logger.error).toHaveBeenCalledWith('[memory] runNow failed', {
       error: 'LLM rate limit',
     });
-    expect(logger.error).toHaveBeenCalledWith(
-      '[memory] runNow failed',
-      expect.objectContaining({ error: expect.any(String) }),
-    );
   });
 
   it('rejects unauthorized workspace', async () => {
@@ -846,18 +1069,12 @@ describe('MemoryRpcHandlers — memory:setTriggers', () => {
 
     const result = await rpcHandler.call('memory:setTriggers', {
       triggers: {
-        preCompact: false,
         idleMs: 300000,
         turnThreshold: 10,
         bootScan: false,
       },
     });
 
-    expect(setSpy).toHaveBeenCalledWith(
-      'ptah',
-      'memory.triggers.preCompact',
-      false,
-    );
     expect(setSpy).toHaveBeenCalledWith(
       'ptah',
       'memory.triggers.idleMs',
@@ -875,7 +1092,6 @@ describe('MemoryRpcHandlers — memory:setTriggers', () => {
     );
     expect(result).toMatchObject({
       triggers: {
-        preCompact: false,
         idleMs: 300000,
         turnThreshold: 10,
         bootScan: false,
@@ -944,7 +1160,7 @@ describe('MemoryRpcHandlers — memory:setTriggers', () => {
     let thrown: unknown;
     try {
       await rpcHandler.call('memory:setTriggers', {
-        triggers: { preCompact: false },
+        triggers: { idleMs: 300000 },
       });
     } catch (err) {
       thrown = err;
@@ -962,7 +1178,6 @@ describe('MemoryRpcHandlers — memory:getTriggers', () => {
     const result = await rpcHandler.call('memory:getTriggers', {});
     expect(result).toMatchObject({
       triggers: {
-        preCompact: true,
         idleMs: 600000,
         turnThreshold: 20,
         bootScan: true,
@@ -1271,13 +1486,45 @@ describe('MemoryRpcHandlers — memory:stats workspace scoping', () => {
 });
 
 describe('MemoryRpcHandlers — memory:searchSymbols workspace scoping', () => {
+  it('answers an empty page when the worker response is too slow', async () => {
+    jest.useFakeTimers();
+    try {
+      const { rpcHandler, codeSymbols } = buildHandlers(['/workspace/project']);
+      codeSymbols.searchAsync.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const response = rpcHandler.call('memory:searchSymbols', {
+        query: 'needle',
+      });
+      jest.advanceTimersByTime(4_700);
+      await expect(response).resolves.toEqual({ items: [], total: 0 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it('arms the deadline before starting symbol work', async () => {
+    jest.useFakeTimers();
+    try {
+      const { rpcHandler, codeSymbols } = buildHandlers(['/workspace/project']);
+      codeSymbols.searchAsync.mockImplementation(() => {
+        expect(jest.getTimerCount()).toBeGreaterThan(0);
+        return Promise.resolve({ items: [], total: 0 });
+      });
+      await expect(
+        rpcHandler.call('memory:searchSymbols', { query: 'needle' }),
+      ).resolves.toEqual({ items: [], total: 0 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   it('scopes an omitted workspaceRoot to the current root instead of every workspace', async () => {
     const { rpcHandler, codeSymbols } = buildHandlers(['/workspace/project']);
 
     await rpcHandler.call('memory:searchSymbols', { query: 'login' });
 
-    expect(codeSymbols.search).toHaveBeenCalledWith(
+    expect(codeSymbols.searchAsync).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceRoot: '/workspace/project' }),
+      expect.any(Number),
     );
   });
 
@@ -1286,8 +1533,9 @@ describe('MemoryRpcHandlers — memory:searchSymbols workspace scoping', () => {
 
     await rpcHandler.call('memory:searchSymbols', { query: 'login' });
 
-    expect(codeSymbols.search).toHaveBeenCalledWith(
+    expect(codeSymbols.searchAsync).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceRoot: null }),
+      expect.any(Number),
     );
   });
 
@@ -1302,8 +1550,9 @@ describe('MemoryRpcHandlers — memory:searchSymbols workspace scoping', () => {
       scope: 'all',
     });
 
-    expect(codeSymbols.search).toHaveBeenCalledWith(
+    expect(codeSymbols.searchAsync).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceRoot: undefined }),
+      expect.any(Number),
     );
   });
 
@@ -1312,8 +1561,9 @@ describe('MemoryRpcHandlers — memory:searchSymbols workspace scoping', () => {
 
     await rpcHandler.call('memory:searchSymbols', { scope: 'all' });
 
-    expect(codeSymbols.search).toHaveBeenCalledWith(
+    expect(codeSymbols.searchAsync).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceRoot: undefined }),
+      expect.any(Number),
     );
   });
 
@@ -1323,7 +1573,7 @@ describe('MemoryRpcHandlers — memory:searchSymbols workspace scoping', () => {
     await expect(
       rpcHandler.call('memory:searchSymbols', { scope: 'everything' }),
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    expect(codeSymbols.search).not.toHaveBeenCalled();
+    expect(codeSymbols.searchAsync).not.toHaveBeenCalled();
   });
 });
 
@@ -1366,6 +1616,566 @@ describe('MemoryRpcHandlers — memory:purgeJunk workspace refusal', () => {
     expect(codeSymbols.purgeJunk).toHaveBeenCalledWith('/workspace/project');
     expect(result).toEqual({ deleted: 7 });
   });
+
+  // TASK_2026_559 Batch 24b r1 B2: the purge deletes indexed rows, so the
+  // code index's live coverage is invalidated first — before the delete, and
+  // also when the delete fails part-way.
+  it('invalidates the code index coverage before deleting', async () => {
+    const order: string[] = [];
+    const codeIndex = {
+      invalidateCoverage: jest.fn(() => order.push('invalidate')),
+    };
+    const { rpcHandler, codeSymbols } = buildHandlers(
+      ['/workspace/project'],
+      codeIndex,
+    );
+    codeSymbols.purgeJunk.mockImplementation(() => {
+      order.push('purge');
+      return 1;
+    });
+
+    await rpcHandler.call('memory:purgeJunk', {
+      workspaceRoot: '/workspace/project',
+    });
+
+    expect(codeIndex.invalidateCoverage).toHaveBeenCalledWith(
+      '/workspace/project',
+    );
+    expect(order).toEqual(['invalidate', 'purge']);
+  });
+
+  it('keeps the invalidation when the delete throws', async () => {
+    const codeIndex = { invalidateCoverage: jest.fn() };
+    const { rpcHandler, codeSymbols } = buildHandlers(
+      ['/workspace/project'],
+      codeIndex,
+    );
+    codeSymbols.purgeJunk.mockImplementation(() => {
+      throw new Error('disk I/O error');
+    });
+
+    await expect(
+      rpcHandler.call('memory:purgeJunk', {
+        workspaceRoot: '/workspace/project',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+    expect(codeIndex.invalidateCoverage).toHaveBeenCalledTimes(1);
+  });
+
+  it('never invalidates on a refused purge', async () => {
+    const codeIndex = { invalidateCoverage: jest.fn() };
+    const { rpcHandler } = buildHandlers(['/workspace/project'], codeIndex);
+
+    await expect(
+      rpcHandler.call('memory:purgeJunk', { workspaceRoot: '/somewhere/else' }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(codeIndex.invalidateCoverage).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Quarantine review and restore surface — TASK_2026_563 M5 (component 8)
+// ---------------------------------------------------------------------------
+
+describe('MemoryRpcHandlers — memory:restoreQuarantined validation and authorization', () => {
+  it.each([
+    ['an omitted workspaceRoot key', { all: true }],
+    ['no selector', { workspaceRoot: '/workspace/project' }],
+    [
+      'two selectors',
+      { workspaceRoot: '/workspace/project', all: true, reason: 'rule:x' },
+    ],
+    [
+      'a reason that is not rule:<id>',
+      { workspaceRoot: '/workspace/project', reason: 'commitlint' },
+    ],
+    [
+      'more than 500 ids',
+      {
+        workspaceRoot: '/workspace/project',
+        ids: Array.from({ length: 501 }, (_, i) => `m-${i}`),
+      },
+    ],
+    ['an empty-string workspaceRoot', { workspaceRoot: '', all: true }],
+    ['all: false', { workspaceRoot: '/workspace/project', all: false }],
+  ])('rejects %s with INVALID_PARAMS', async (_label, params) => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', params),
+    ).rejects.toMatchObject({
+      errorCode: 'INVALID_PARAMS',
+      message: 'Invalid parameters for memory:restoreQuarantined',
+    });
+    expect(store.restoreQuarantined).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unauthorized workspace with UNAUTHORIZED_WORKSPACE', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await expect(
+      rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: '/somewhere/else',
+        all: true,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(store.restoreQuarantined).not.toHaveBeenCalled();
+  });
+
+  it('passes an authorized workspace and the ids selector to the store', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+    store.restoreQuarantined.mockReturnValue({ restored: 2 });
+
+    const result = await rpcHandler.call('memory:restoreQuarantined', {
+      workspaceRoot: '/workspace/project',
+      ids: ['m-1', 'm-2'],
+    });
+
+    expect(store.restoreQuarantined).toHaveBeenCalledWith(
+      { ids: ['m-1', 'm-2'] },
+      '/workspace/project',
+    );
+    expect(result).toEqual({ restored: 2 });
+  });
+
+  it('accepts an explicit null as the unscoped rows and logs the scope', async () => {
+    const { rpcHandler, store, logger } = buildHandlers([]);
+
+    await rpcHandler.call('memory:restoreQuarantined', {
+      workspaceRoot: null,
+      reason: 'rule:commitlint-scope-facts',
+    });
+
+    expect(store.restoreQuarantined).toHaveBeenCalledWith(
+      { reason: 'rule:commitlint-scope-facts' },
+      null,
+    );
+    expect(logger.info).toHaveBeenCalledWith('[memory] restoreQuarantined', {
+      scope: 'unscoped',
+    });
+  });
+
+  it('wraps a store failure in PERSISTENCE_UNAVAILABLE without leaking it', async () => {
+    const { rpcHandler, store, logger } = buildHandlers(['/workspace/project']);
+    store.restoreQuarantined.mockImplementation(() => {
+      throw new Error('SQLITE_BUSY: database is locked');
+    });
+
+    let thrown: unknown;
+    try {
+      await rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: '/workspace/project',
+        all: true,
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(RpcUserError);
+    const rpcErr = thrown as RpcUserError;
+    expect(rpcErr.errorCode).toBe('PERSISTENCE_UNAVAILABLE');
+    expect(rpcErr.message).not.toContain('SQLITE_BUSY');
+    expect(logger.error).toHaveBeenCalledWith(
+      '[memory] restoreQuarantined failed',
+      { error: 'SQLITE_BUSY: database is locked' },
+    );
+  });
+});
+
+describe('MemoryRpcHandlers — memory:listQuarantined scope and mapping', () => {
+  it('scopes an omitted workspaceRoot to the current workspace', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:listQuarantined', {});
+
+    expect(store.listQuarantined).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceRoot: '/workspace/project' }),
+    );
+  });
+
+  it('preserves an explicit null as the unscoped rows', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:listQuarantined', { workspaceRoot: null });
+
+    expect(store.listQuarantined).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceRoot: null }),
+    );
+  });
+
+  it("scope:'all' lists every workspace", async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:listQuarantined', {
+      scope: 'all',
+      reason: 'rule:commitlint-scope-facts',
+      limit: 20,
+      offset: 40,
+    });
+
+    expect(store.listQuarantined).toHaveBeenCalledWith({
+      workspaceRoot: undefined,
+      reason: 'rule:commitlint-scope-facts',
+      limit: 20,
+      offset: 40,
+    });
+  });
+
+  it('maps every row to the wire shape, keeping its workspaceRoot', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+    store.listQuarantined.mockReturnValue({
+      rows: [
+        {
+          id: 'q-1',
+          workspaceRoot: null,
+          subject: 'commitlint scope',
+          kind: 'fact',
+          tier: 'recall',
+          reason: 'rule:commitlint-scope-facts',
+          quarantinedAt: 42,
+          excerpt: 'excerpt',
+        },
+      ],
+      total: 7,
+    });
+
+    const result = await rpcHandler.call('memory:listQuarantined', {
+      scope: 'all',
+    });
+
+    expect(result).toEqual({
+      items: [
+        {
+          id: 'q-1',
+          workspaceRoot: null,
+          subject: 'commitlint scope',
+          kind: 'fact',
+          tier: 'recall',
+          reason: 'rule:commitlint-scope-facts',
+          quarantinedAt: 42,
+          excerpt: 'excerpt',
+        },
+      ],
+      total: 7,
+    });
+  });
+
+  it.each([
+    ['an unknown scope', { scope: 'everything' }],
+    ['a reason that is not rule:<id>', { reason: 'anything' }],
+    ['a limit above 500', { limit: 501 }],
+  ])('rejects %s with INVALID_PARAMS', async (_label, params) => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await expect(
+      rpcHandler.call('memory:listQuarantined', params),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(store.listQuarantined).not.toHaveBeenCalled();
+  });
+
+  it('wraps a store failure in PERSISTENCE_UNAVAILABLE', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+    store.listQuarantined.mockImplementation(() => {
+      throw new Error('SQLITE_CORRUPT');
+    });
+
+    await expect(
+      rpcHandler.call('memory:listQuarantined', {}),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Real store on real SQLite. `better-sqlite3` is rebuilt for Electron's ABI, so
+// under plain Jest the opener falls back to `node:sqlite`. The opener is local
+// (the skills-synthesis digest spec precedent): this lib imports its siblings
+// through their barrels only. No binding at all fails the suite, never skips it.
+// ---------------------------------------------------------------------------
+
+interface RawTestDb {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    run(...params: unknown[]): { changes: number | bigint };
+    get(...params: unknown[]): unknown;
+    all(...params: unknown[]): unknown[];
+  };
+  close(): void;
+}
+
+function openRawTestDb(): RawTestDb {
+  try {
+    const Database = require('better-sqlite3') as new (
+      file: string,
+    ) => RawTestDb;
+    return new Database(':memory:');
+  } catch {
+    // Falls through to the built-in binding.
+  }
+  const { DatabaseSync } = require('node:sqlite') as {
+    DatabaseSync: new (file: string) => RawTestDb;
+  };
+  return new DatabaseSync(':memory:');
+}
+
+const WS = '/workspace/project';
+const REASON = 'rule:commitlint-scope-facts';
+
+interface RealStoreHarness {
+  readonly raw: RawTestDb;
+  readonly rpcHandler: ReturnType<typeof makeRpcHandler>;
+}
+
+const openRawDbs: RawTestDb[] = [];
+
+/**
+ * Every bundled migration's base SQL (0048 adds the quarantine columns), a
+ * real `MemoryStore` over it, and the handlers wired to that store. The
+ * connection stand-in supplies `transaction()` because `node:sqlite` has none.
+ */
+function buildRealStoreHandlers(workspaceFolders: string[]): RealStoreHarness {
+  const raw = openRawTestDb();
+  openRawDbs.push(raw);
+  raw.exec('PRAGMA foreign_keys = ON');
+  for (const migration of [...MIGRATIONS].sort(
+    (a, b) => a.version - b.version,
+  )) {
+    if (migration.sql) raw.exec(migration.sql);
+  }
+  const db = {
+    exec: (sql: string) => raw.exec(sql),
+    prepare: (sql: string) => raw.prepare(sql),
+    close: () => raw.close(),
+    transaction:
+      <T extends (...args: unknown[]) => unknown>(fn: T) =>
+      (...args: unknown[]) => {
+        raw.exec('BEGIN');
+        try {
+          const out = fn(...args);
+          raw.exec('COMMIT');
+          return out;
+        } catch (error: unknown) {
+          raw.exec('ROLLBACK');
+          throw error;
+        }
+      },
+  };
+  const connection = {
+    db,
+    isOpen: true,
+    vecExtensionLoaded: false,
+    handleFatalWriteError: () => undefined,
+  } as unknown as SqliteConnectionService;
+  const store = new MemoryStore(
+    makeLogger() as unknown as Logger,
+    connection,
+    { embed: jest.fn(), dim: 384 } as unknown as IEmbedder,
+    { available: false } as unknown as VecStatusService,
+  );
+  const { rpcHandler } = buildHandlersWithStore(workspaceFolders, store);
+  return { raw, rpcHandler };
+}
+
+function seedMemory(
+  raw: RawTestDb,
+  id: string,
+  workspaceRoot: string | null,
+  quarantined: boolean,
+): void {
+  raw
+    .prepare(
+      `INSERT INTO memories (
+         id, session_id, workspace_root, tier, kind, subject, content,
+         source_message_ids, salience, decay_rate, hits, pinned,
+         created_at, updated_at, last_used_at, expires_at,
+         type, concepts_json, files_json, quarantined_at, quarantine_reason
+       ) VALUES (?, NULL, ?, 'recall', 'fact', ?, ?, '[]', 0.5, 0.01, 0, 0,
+         1000, 1000, 1000, NULL, 'discovery', '[]', '[]', ?, ?)`,
+    )
+    .run(
+      id,
+      workspaceRoot,
+      `subject ${id}`,
+      `content of ${id}`,
+      quarantined ? 5000 : null,
+      quarantined ? REASON : null,
+    );
+  raw
+    .prepare(
+      `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at)
+       VALUES (?, ?, 0, ?, 3, 1000)`,
+    )
+    .run(`${id}-chunk-0`, id, `content of ${id}`);
+}
+
+function quarantineState(raw: RawTestDb, id: string) {
+  return raw
+    .prepare(
+      'SELECT quarantined_at, quarantine_reason, hits FROM memories WHERE id = ?',
+    )
+    .get(id) as {
+    quarantined_at: number | null;
+    quarantine_reason: string | null;
+    hits: number;
+  };
+}
+
+/** One NULL-scope and one named-scope quarantined row, plus an active control. */
+function seedScopes(raw: RawTestDb): void {
+  seedMemory(raw, 'q-null', null, true);
+  seedMemory(raw, 'q-named', WS, true);
+  seedMemory(raw, 'active-named', WS, false);
+}
+
+describe('MemoryRpcHandlers — memory:pin / memory:unpin report whether a row matched', () => {
+  it.each([
+    ['memory:pin', true],
+    ['memory:unpin', false],
+  ] as const)('%s succeeds for an active row', async (method, pinned) => {
+    const { rpcHandler, store } = buildHandlers();
+    store.setPinned.mockReturnValue(true);
+
+    const result = await rpcHandler.call(method, { id: 'mem-1' });
+
+    expect(store.setPinned).toHaveBeenCalledWith('mem-1', pinned);
+    expect(result).toEqual({ success: true, pinned });
+  });
+
+  it.each(['memory:pin', 'memory:unpin'])(
+    '%s reports no success when no active row matched (missing or quarantined)',
+    async (method) => {
+      const { rpcHandler, store } = buildHandlers();
+      store.setPinned.mockReturnValue(false);
+
+      const result = await rpcHandler.call(method, { id: 'quarantined' });
+
+      expect(result).toEqual({ success: false, pinned: false });
+    },
+  );
+});
+
+describe('MemoryRpcHandlers — quarantine surface against a real store', () => {
+  afterEach(() => {
+    for (const raw of openRawDbs.splice(0)) raw.close();
+  });
+
+  it('an explicit null restore lifts only the unscoped row', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+
+    const result = await rpcHandler.call('memory:restoreQuarantined', {
+      workspaceRoot: null,
+      all: true,
+    });
+
+    expect(result).toEqual({ restored: 1 });
+    expect(quarantineState(raw, 'q-null')).toMatchObject({
+      quarantined_at: null,
+      quarantine_reason: null,
+    });
+    expect(quarantineState(raw, 'q-named')).toMatchObject({
+      quarantined_at: 5000,
+      quarantine_reason: REASON,
+    });
+  });
+
+  it('a named restore lifts only that workspace, never the unscoped row', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+
+    const result = await rpcHandler.call('memory:restoreQuarantined', {
+      workspaceRoot: WS,
+      reason: REASON,
+    });
+
+    expect(result).toEqual({ restored: 1 });
+    expect(quarantineState(raw, 'q-named').quarantined_at).toBeNull();
+    expect(quarantineState(raw, 'q-null')).toMatchObject({
+      quarantined_at: 5000,
+      quarantine_reason: REASON,
+    });
+  });
+
+  it('lists by scope tri-state with workspaceRoot on every item', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+
+    type ListResult = {
+      items: Array<{ id: string; workspaceRoot: string | null }>;
+      total: number;
+    };
+    const all = (await rpcHandler.call('memory:listQuarantined', {
+      scope: 'all',
+    })) as ListResult;
+    const unscoped = (await rpcHandler.call('memory:listQuarantined', {
+      workspaceRoot: null,
+    })) as ListResult;
+    const current = (await rpcHandler.call(
+      'memory:listQuarantined',
+      {},
+    )) as ListResult;
+
+    expect(all.total).toBe(2);
+    expect(
+      all.items
+        .map((item) => [item.id, item.workspaceRoot])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['q-named', WS],
+      ['q-null', null],
+    ]);
+    expect(unscoped.items).toEqual([
+      expect.objectContaining({
+        id: 'q-null',
+        workspaceRoot: null,
+        reason: REASON,
+        excerpt: 'content of q-null',
+      }),
+    ]);
+    expect(current.items.map((item) => item.id)).toEqual(['q-named']);
+    expect(current.items[0].workspaceRoot).toBe(WS);
+  });
+
+  it('memory:get reads a quarantined id as missing, then the memory after restore', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+
+    const before = await rpcHandler.call('memory:get', { id: 'q-named' });
+    expect(before).toEqual({ memory: null, chunks: [] });
+    expect(quarantineState(raw, 'q-named').hits).toBe(0);
+
+    await rpcHandler.call('memory:restoreQuarantined', {
+      workspaceRoot: WS,
+      ids: ['q-named'],
+    });
+    const after = (await rpcHandler.call('memory:get', {
+      id: 'q-named',
+    })) as { memory: { id: string } | null; chunks: unknown[] };
+
+    expect(after.memory).toMatchObject({ id: 'q-named', workspaceRoot: WS });
+    expect(after.chunks).toHaveLength(1);
+    expect(quarantineState(raw, 'q-named').hits).toBe(1);
+  });
+
+  it('memory:pin on a quarantined id reports no success and pins nothing', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+
+    const quarantined = await rpcHandler.call('memory:pin', { id: 'q-named' });
+    const missing = await rpcHandler.call('memory:unpin', { id: 'no-such-id' });
+    const active = await rpcHandler.call('memory:pin', { id: 'active-named' });
+
+    expect(quarantined).toEqual({ success: false, pinned: false });
+    expect(missing).toEqual({ success: false, pinned: false });
+    expect(active).toEqual({ success: true, pinned: true });
+    const pinnedOf = (id: string) =>
+      (
+        raw.prepare('SELECT pinned FROM memories WHERE id = ?').get(id) as {
+          pinned: number;
+        }
+      ).pinned;
+    expect(pinnedOf('q-named')).toBe(0);
+    expect(pinnedOf('active-named')).toBe(1);
+  });
 });
 
 describe('MemoryRpcHandlers — dual-registration smoke', () => {
@@ -1374,5 +2184,540 @@ describe('MemoryRpcHandlers — dual-registration smoke', () => {
       const ok = ALLOWED_METHOD_PREFIXES.some((p) => method.startsWith(p));
       expect(ok).toBe(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TASK_2026_620 B-P — the memory pause switch (`memory.enabled`)
+// ---------------------------------------------------------------------------
+
+describe('MemoryRpcHandlers — memory pause switch', () => {
+  it('setTriggers { triggers: {}, enabled: false } writes only memory.enabled', async () => {
+    const { rpcHandler, workspaceProvider } = buildHandlers([
+      '/workspace/project',
+    ]);
+    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
+
+    const result = await rpcHandler.call('memory:setTriggers', {
+      triggers: {},
+      enabled: false,
+    });
+
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledWith('ptah', 'memory.enabled', false);
+    expect(result).toMatchObject({ enabled: false });
+  });
+
+  it('setTriggers without enabled leaves memory.enabled untouched', async () => {
+    const { rpcHandler, workspaceProvider } = buildHandlers([
+      '/workspace/project',
+    ]);
+    workspaceProvider.__state.config.set('ptah.memory.enabled', false);
+    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
+
+    const result = await rpcHandler.call('memory:setTriggers', {
+      triggers: { bootScan: false },
+    });
+
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledWith(
+      'ptah',
+      'memory.triggers.bootScan',
+      false,
+    );
+    expect(result).toMatchObject({ enabled: false });
+  });
+
+  it('getTriggers returns enabled: true by default and the stored value after a pause', async () => {
+    const { rpcHandler } = buildHandlers(['/workspace/project']);
+
+    expect(await rpcHandler.call('memory:getTriggers', {})).toMatchObject({
+      enabled: true,
+    });
+
+    await rpcHandler.call('memory:setTriggers', {
+      triggers: {},
+      enabled: false,
+    });
+
+    expect(await rpcHandler.call('memory:getTriggers', {})).toMatchObject({
+      enabled: false,
+    });
+  });
+
+  it('setTriggers rejects a non-boolean enabled with INVALID_PARAMS and writes nothing', async () => {
+    const { rpcHandler, workspaceProvider } = buildHandlers([
+      '/workspace/project',
+    ]);
+    const setSpy = jest.spyOn(workspaceProvider, 'setConfiguration');
+
+    await expect(
+      rpcHandler.call('memory:setTriggers', {
+        triggers: {},
+        enabled: 'false',
+      } as unknown),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it('runNow throws PAUSED and does not curate while memory is paused', async () => {
+    const { rpcHandler, curator, workspaceProvider } = buildHandlers([
+      '/workspace/project',
+    ]);
+    workspaceProvider.__state.config.set('ptah.memory.enabled', false);
+
+    await expect(
+      rpcHandler.call('memory:runNow', {
+        sessionId: 'sess-1',
+        workspaceRoot: '/workspace/project',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'PAUSED' });
+    expect(curator.curate).not.toHaveBeenCalled();
+    expect(curator.pushEvent).not.toHaveBeenCalled();
+  });
+
+  it('runNow curates once memory is resumed', async () => {
+    const { rpcHandler, curator, workspaceProvider } = buildHandlers([
+      '/workspace/project',
+    ]);
+    workspaceProvider.__state.config.set('ptah.memory.enabled', false);
+    await rpcHandler.call('memory:setTriggers', {
+      triggers: {},
+      enabled: true,
+    });
+    curator.curate.mockResolvedValue({
+      outcome: 'ran',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+
+    const result = await rpcHandler.call('memory:runNow', {
+      sessionId: 'sess-1',
+      workspaceRoot: '/workspace/project',
+    });
+
+    expect(curator.curate).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ success: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TASK_2026_878 — honest curator results: outcome, reason and fixed sentence
+// ---------------------------------------------------------------------------
+
+const SENTINEL = 'upstream 401 key=sk-SENTINEL-7f3a https://internal.example';
+
+describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () => {
+  const zero = { extracted: 0, merged: 0, created: 0, skipped: 0 };
+  const params = {
+    sessionId: 'sess-878',
+    workspaceRoot: '/workspace/project',
+  };
+
+  it('a failed pass reports success:false with outcome, reason and the sentence', async () => {
+    const { rpcHandler, curator } = buildHandlers(['/workspace/project']);
+    curator.curate.mockResolvedValue({
+      outcome: 'failed',
+      ...zero,
+      reason: 'auth-required',
+      error: curatorRunMessage('auth-required'),
+    });
+
+    const result = await rpcHandler.call('memory:runNow', params);
+
+    expect(result).toMatchObject({
+      success: false,
+      outcome: 'failed',
+      reason: 'auth-required',
+      error: curatorRunMessage('auth-required'),
+      stats: { outcome: 'failed', reason: 'auth-required' },
+    });
+  });
+
+  it('an unsupported provider reports success:false although the pass only stalled', async () => {
+    const { rpcHandler, curator } = buildHandlers(['/workspace/project']);
+    curator.curate.mockResolvedValue({
+      outcome: 'stalled',
+      ...zero,
+      reason: 'provider-unsupported',
+      error: curatorRunMessage('provider-unsupported'),
+    });
+
+    const result = await rpcHandler.call('memory:runNow', params);
+
+    expect(result).toMatchObject({
+      success: false,
+      outcome: 'stalled',
+      reason: 'provider-unsupported',
+      error: curatorRunMessage('provider-unsupported'),
+    });
+  });
+
+  it('a transient stall keeps success:true and carries its reason', async () => {
+    const { rpcHandler, curator } = buildHandlers(['/workspace/project']);
+    curator.curate.mockResolvedValue({
+      outcome: 'stalled',
+      ...zero,
+      reason: 'provider-cooling-down',
+      error: curatorRunMessage('provider-cooling-down'),
+    });
+
+    const result = await rpcHandler.call('memory:runNow', params);
+
+    expect(result).toMatchObject({
+      success: true,
+      outcome: 'stalled',
+      reason: 'provider-cooling-down',
+    });
+  });
+
+  it('a pass that ran reports success:true with no reason or error', async () => {
+    const { rpcHandler, curator } = buildHandlers(['/workspace/project']);
+    curator.curate.mockResolvedValue({ outcome: 'ran', ...zero, created: 2 });
+
+    const result = (await rpcHandler.call('memory:runNow', params)) as Record<
+      string,
+      unknown
+    >;
+
+    expect(result).toMatchObject({ success: true, outcome: 'ran' });
+    expect(result).not.toHaveProperty('reason');
+    expect(result).not.toHaveProperty('error');
+  });
+
+  it('a curator that throws the sentinel never returns it', async () => {
+    const { rpcHandler, curator, logger } = buildHandlers([
+      '/workspace/project',
+    ]);
+    curator.curate.mockRejectedValue(
+      new Error(SENTINEL, { cause: new Error(SENTINEL) }),
+    );
+
+    const result = await rpcHandler.call('memory:runNow', params);
+
+    expect(JSON.stringify(result)).not.toContain('sk-SENTINEL');
+    expect(result).toMatchObject({
+      success: false,
+      error: curatorRunMessage('curator-error'),
+    });
+    expect(JSON.stringify(logger.error.mock.calls)).toContain(SENTINEL);
+  });
+});
+
+describe('MemoryRpcHandlers — memory:diagnostics carries the run outcome', () => {
+  /** A real curator, so the activity log behind it records the failure. */
+  function realCuratorAfterSentinelFailure(): MemoryCuratorService {
+    const llm = {
+      extract: jest
+        .fn()
+        .mockRejectedValue(
+          Object.assign(
+            new Error('curator query failed', { cause: new Error(SENTINEL) }),
+            { name: 'CuratorLlmQueryError' },
+          ),
+        ),
+      resolve: jest.fn().mockResolvedValue([]),
+    } as unknown as ICuratorLLM;
+    const store = {
+      list: jest.fn(() => ({ memories: [], total: 0 })),
+      findMergeCandidates: jest.fn(() => []),
+      insertMemoryWithChunks: jest.fn().mockResolvedValue(undefined),
+      appendChunks: jest.fn().mockResolvedValue(undefined),
+      getById: jest.fn(),
+    } as unknown as MemoryStore;
+    return new MemoryCuratorService(
+      makeLogger() as unknown as Logger,
+      {
+        register: jest.fn(() => jest.fn()),
+      } as unknown as ICompactionCallbackRegistry,
+      store,
+      { read: jest.fn() } as unknown as ITranscriptReader,
+      llm,
+    );
+  }
+
+  it('forwards outcome, reason and the sentence, and never the sentinel', async () => {
+    const real = realCuratorAfterSentinelFailure();
+    const stats = await real.curate({
+      sessionId: 'sess-diag',
+      transcript: 'USER: hello\n\nASSISTANT: hi',
+    });
+    expect(stats.outcome).toBe('failed');
+    const lastRun = real.lastRunInfo();
+
+    const { rpcHandler, diagnostics } = buildHandlers(['/workspace/project']);
+    const base = await diagnostics.getSnapshot();
+    diagnostics.getSnapshot.mockResolvedValue({
+      ...base,
+      lastRunAt: lastRun.at,
+      lastRunStats: lastRun.stats,
+      recentEvents: real.recentEvents(50),
+    });
+
+    const result = await rpcHandler.call('memory:diagnostics', {});
+
+    expect(result).toMatchObject({
+      lastRunStats: {
+        outcome: 'failed',
+        reason: 'curator-error',
+        error: curatorRunMessage('curator-error'),
+      },
+    });
+    const text = JSON.stringify(result);
+    expect(text).not.toContain('sk-SENTINEL');
+    expect(text).not.toContain('internal.example');
+  });
+});
+
+describe('MemoryRpcHandlers — memory:rebuildIndex', () => {
+  it('returns the store result on success', async () => {
+    const { rpcHandler } = buildHandlers(['/workspace/project']);
+
+    await expect(rpcHandler.call('memory:rebuildIndex', {})).resolves.toEqual({
+      rebuiltFts: true,
+      rebuiltVec: true,
+    });
+  });
+
+  it('throws a user error with a fixed message when the store throws', async () => {
+    const { rpcHandler, store, logger } = buildHandlers(['/workspace/project']);
+    store.rebuildIndex.mockRejectedValue(new Error(SENTINEL));
+
+    let thrown: unknown;
+    try {
+      await rpcHandler.call('memory:rebuildIndex', {});
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(RpcUserError);
+    expect(thrown).toMatchObject({
+      errorCode: 'PERSISTENCE_UNAVAILABLE',
+      message:
+        'Could not rebuild the memory search index. See the logs for details.',
+    });
+    expect(logger.warn).toHaveBeenCalledWith('[memory] rebuildIndex failed', {
+      error: SENTINEL,
+    });
+  });
+});
+
+describe('MemoryRpcHandlers — memory:graph', () => {
+  it('lists memory:graph in METHODS', () => {
+    expect(MemoryRpcHandlers.METHODS).toContain('memory:graph');
+  });
+
+  it('rejects invalid params before the store is called', async () => {
+    const { rpcHandler, store } = buildHandlers();
+
+    await expect(
+      rpcHandler.call('memory:graph', { tiers: ['hot'] }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(store.graphSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('scopes an omitted workspaceRoot to the host workspace', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:graph', undefined);
+
+    const [params, deadline] = store.graphSnapshot.mock.calls[0];
+    expect(params.workspaceRoot).toBe('/workspace/project');
+    expect(params).not.toHaveProperty('scope');
+    expect(deadline).toBeGreaterThan(performance.now());
+    expect(deadline).toBeLessThanOrEqual(performance.now() + 4_000);
+  });
+
+  it('keeps an explicit null root (unscoped rows only)', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:graph', { workspaceRoot: null });
+
+    expect(store.graphSnapshot.mock.calls[0][0].workspaceRoot).toBeNull();
+  });
+
+  it('passes no workspace filter for scope "all"', async () => {
+    const { rpcHandler, store } = buildHandlers(['/workspace/project']);
+
+    await rpcHandler.call('memory:graph', {
+      scope: 'all',
+      workspaceRoot: '/ignored',
+    });
+
+    expect(store.graphSnapshot.mock.calls[0][0].workspaceRoot).toBeUndefined();
+  });
+
+  it('passes clamped sizes and filters to the store and returns its result', async () => {
+    const { rpcHandler, store } = buildHandlers();
+    const graph = {
+      nodes: [],
+      edges: [],
+      totalMatching: 3,
+      capped: false,
+      semanticAvailable: false,
+      edgeCap: 9000,
+    };
+    store.graphSnapshot.mockResolvedValueOnce(graph);
+
+    const result = await rpcHandler.call('memory:graph', {
+      maxNodes: 99999,
+      k: 0,
+      minSimilarity: 0.1,
+      tiers: ['core'],
+      pinnedOnly: true,
+    });
+
+    expect(result).toBe(graph);
+    expect(store.graphSnapshot.mock.calls[0][0]).toMatchObject({
+      maxNodes: 1500,
+      k: 1,
+      minSimilarity: 0.5,
+      tiers: ['core'],
+      pinnedOnly: true,
+    });
+  });
+
+  it('does not hide a store failure', async () => {
+    const { rpcHandler, store } = buildHandlers();
+    store.graphSnapshot.mockRejectedValueOnce(new Error('disk I/O error'));
+
+    await expect(rpcHandler.call('memory:graph', {})).rejects.toThrow(
+      'disk I/O error',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bot-partition isolation (TASK_2026_2391_c203): RPC is the ordinary path. The
+// service's trailing (partition?, principal?, queueScope?) parameters must
+// never be reachable from RPC arguments, and wire shapes stay unchanged.
+// ---------------------------------------------------------------------------
+
+const BOT_SELECTORS = {
+  ownerBotId: 'bot-1',
+  principalBotId: 'bot-1',
+  partition: { kind: 'bot', botId: 'bot-1' },
+  principal: { kind: 'bot', botId: 'bot-1' },
+  queueScope: { kind: 'bot', botId: 'bot-1' },
+} as const;
+
+function buildMemHandlers() {
+  const rpcHandler = makeRpcHandler();
+  const search = {
+    searchIndex: jest.fn().mockResolvedValue({ rows: [], bm25Only: true }),
+    timeline: jest.fn().mockReturnValue({ rows: [], anchorIndex: 0 }),
+    getObservations: jest
+      .fn()
+      .mockReturnValue({ memories: [], observationsBySession: {} }),
+  };
+  const usageRecorder = { recordUse: jest.fn() };
+  const child = container.createChildContainer();
+  child.registerInstance(TOKENS.LOGGER, makeLogger());
+  child.registerInstance(TOKENS.RPC_HANDLER, rpcHandler);
+  child.registerInstance(MEMORY_TOKENS.MEMORY_SEARCH, search);
+  child.registerInstance(
+    MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER,
+    usageRecorder,
+  );
+  child.register(MemRpcHandlers, { useClass: MemRpcHandlers });
+  child.resolve(MemRpcHandlers).register();
+  return { rpcHandler, search, usageRecorder };
+}
+
+describe('Memory RPC — bot partition is unreachable from RPC arguments', () => {
+  it('memory:search passes exactly (query, topK, workspaceRoot, deadline) and ignores selectors', async () => {
+    const { rpcHandler, search } = buildHandlers(['/workspace/project']);
+    search.searchRich.mockResolvedValue({ hits: [], bm25Only: false });
+
+    const result = await rpcHandler.call('memory:search', {
+      query: 'q',
+      topK: 3,
+      workspaceRoot: '/workspace/project',
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.searchRich).toHaveBeenCalledTimes(1);
+    expect(search.searchRich.mock.calls[0]).toEqual([
+      'q',
+      3,
+      '/workspace/project',
+      expect.any(Number),
+    ]);
+    expect(result).toEqual({ hits: [], bm25Only: false });
+  });
+
+  it('mem:searchIndex forwards only the documented filter keys', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:searchIndex', {
+      query: 'bug',
+      topK: 5,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.searchIndex).toHaveBeenCalledTimes(1);
+    const call = search.searchIndex.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      [
+        'concepts',
+        'dateRange',
+        'files',
+        'query',
+        'topK',
+        'type',
+        'workspaceRoot',
+      ].sort(),
+    );
+    expect(call[0]).toMatchObject({ query: 'bug', topK: 5 });
+    expect(result).toEqual({ rows: [], bm25Only: true });
+  });
+
+  it('mem:timeline forwards only anchorId/before/after/workspaceRoot', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:timeline', {
+      anchorId: 'mem-1',
+      before: 2,
+      after: 2,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.timeline).toHaveBeenCalledTimes(1);
+    const call = search.timeline.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      ['after', 'anchorId', 'before', 'workspaceRoot'].sort(),
+    );
+    expect(result).toEqual({ rows: [], anchorIndex: 0 });
+  });
+
+  it('mem:getObservations forwards only ids/includeQueueRows (no queueScope)', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+
+    const result = await rpcHandler.call('mem:getObservations', {
+      ids: ['mem-1'],
+      includeQueueRows: true,
+      ...BOT_SELECTORS,
+    });
+
+    expect(search.getObservations).toHaveBeenCalledTimes(1);
+    const call = search.getObservations.mock.calls[0];
+    expect(call).toHaveLength(1);
+    expect(Object.keys(call[0]).sort()).toEqual(
+      ['ids', 'includeQueueRows'].sort(),
+    );
+    expect(call[0]).toMatchObject({ ids: ['mem-1'], includeQueueRows: true });
+    expect(result).toEqual({ memories: [], observationsBySession: {} });
+  });
+
+  it('ordinary requests without selectors call the service identically', async () => {
+    const { rpcHandler, search } = buildMemHandlers();
+    await rpcHandler.call('mem:getObservations', { ids: ['mem-1'] });
+    await rpcHandler.call('mem:timeline', { anchorId: 'mem-1' });
+    expect(search.getObservations.mock.calls[0]).toHaveLength(1);
+    expect(search.timeline.mock.calls[0]).toHaveLength(1);
   });
 });

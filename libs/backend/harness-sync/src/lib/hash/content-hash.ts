@@ -51,8 +51,12 @@ import { join } from 'path';
 import { throwIfPassAborted, yieldToEventLoop } from '../abort/pass-abort';
 import { QUARANTINE_DIR_NAME } from '../quarantine/quarantine';
 
-/** Guards against symlink loops and pathological nesting, mirroring the copy engine. */
-const MAX_DEPTH = 20;
+/**
+ * Guards against symlink loops and pathological nesting, mirroring the copy
+ * engine. Exported so retirement can tell when a tree is deeper than the hash
+ * can see (`targets/artifact-retirement.ts`).
+ */
+export const MAX_DEPTH = 20;
 
 /**
  * Files read concurrently, and therefore also the interval between yields.
@@ -123,6 +127,9 @@ export async function hashFile(filePath: string): Promise<string | null> {
   try {
     return sha256(await readFile(filePath));
   } catch {
+    // degradation-audit: optional-capability - hashing is a
+    // presence/readability probe, and null means no comparable file content was
+    // available.
     return null;
   }
 }
@@ -219,6 +226,8 @@ async function classifyEntry(
     if (stat.isDirectory()) return 'directory';
     return stat.isFile() ? 'file' : 'skip';
   } catch {
+    // degradation-audit: optional-capability - an entry whose filesystem type
+    // cannot be probed is skipped so links or unusual nodes are never followed.
     return 'skip';
   }
 }
@@ -295,6 +304,9 @@ export async function hashDir(
   try {
     stat = await lstat(dir);
   } catch {
+    // degradation-audit: optional-capability - directory hashing is a presence
+    // probe, and null distinguishes an unavailable directory from a readable
+    // empty one.
     return null;
   }
   if (!stat.isDirectory()) return null;

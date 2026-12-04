@@ -18,7 +18,11 @@ import {
   type StreamingState,
   type TabState,
 } from '@ptah-extension/chat-types';
-import type { TextDeltaEvent, TurnStateEvent } from '@ptah-extension/shared';
+import type {
+  AgentProgressEvent,
+  TextDeltaEvent,
+  TurnStateEvent,
+} from '@ptah-extension/shared';
 import { SessionId } from '@ptah-extension/shared';
 import { StreamingHandlerService } from './streaming-handler.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
@@ -29,6 +33,7 @@ import { MessageFinalizationService } from './message-finalization.service';
 import { PermissionHandlerService } from './permission-handler.service';
 import { BackgroundAgentStore } from './background-agent.store';
 import { AgentMonitorStore } from './agent-monitor.store';
+import { SubagentExecutionStore } from './subagent-execution.store';
 import {
   StreamingAccumulatorCore,
   type AccumulatorResult,
@@ -66,8 +71,26 @@ function textDelta(overrides: Partial<TextDeltaEvent> = {}): TextDeltaEvent {
   } as TextDeltaEvent;
 }
 
+function agentProgress(): AgentProgressEvent {
+  return {
+    id: 'evt-progress-1',
+    eventType: 'agent_progress',
+    timestamp: 7,
+    sessionId: SESSION_ID,
+    messageId: 'msg-1',
+    parentToolUseId: 'toolu_agent_1',
+    taskId: 'task-1',
+    description: 'working',
+    totalTokens: 1,
+    toolUses: 1,
+    durationMs: 1,
+    source: 'stream',
+  } as AgentProgressEvent;
+}
+
 describe('StreamingHandlerService — background routing', () => {
   let service: StreamingHandlerService;
+  let claim: jest.Mock<boolean, [TextDeltaEvent | AgentProgressEvent | TurnStateEvent]>;
   let tabsSignal: ReturnType<typeof signal<TabState[]>>;
   let activeTabIdSignal: ReturnType<typeof signal<string | null>>;
   let updateBackgroundTab: jest.Mock<boolean, [string, Partial<TabState>]>;
@@ -75,13 +98,17 @@ describe('StreamingHandlerService — background routing', () => {
   let process: jest.Mock<AccumulatorResult, unknown[]>;
   let scheduleUpdate: jest.Mock;
   let flushSync: jest.Mock;
+  let clearPendingUpdates: jest.Mock;
+  let queuedState: jest.Mock;
   let markTabStreaming: jest.Mock;
   let isTabStreaming: jest.Mock<boolean, [string]>;
   let turnStateApply: jest.Mock;
+  let onAgentProgress: jest.Mock;
   let consoleWarn: jest.SpyInstance;
   let consoleError: jest.SpyInstance;
 
   beforeEach(() => {
+    claim = jest.fn().mockReturnValue(false);
     tabsSignal = signal<TabState[]>([]);
     activeTabIdSignal = signal<string | null>(null);
     updateBackgroundTab = jest.fn().mockReturnValue(true);
@@ -89,9 +116,11 @@ describe('StreamingHandlerService — background routing', () => {
     process = jest.fn().mockReturnValue({} as AccumulatorResult);
     scheduleUpdate = jest.fn();
     flushSync = jest.fn();
+    clearPendingUpdates = jest.fn();
     markTabStreaming = jest.fn();
     isTabStreaming = jest.fn<boolean, [string]>().mockReturnValue(false);
     turnStateApply = jest.fn();
+    onAgentProgress = jest.fn();
 
     const tabManager = {
       tabs: computed(() => tabsSignal()),
@@ -120,9 +149,12 @@ describe('StreamingHandlerService — background routing', () => {
       clearNodeMaps: jest.fn(),
     } as unknown as SessionManager;
 
+    queuedState = jest.fn().mockReturnValue(undefined);
     const batchedUpdate = {
       scheduleUpdate,
       flushSync,
+      clearPendingUpdates,
+      queuedState,
     } as unknown as BatchedUpdateService;
 
     const accumulatorCore = { process } as unknown as StreamingAccumulatorCore;
@@ -133,6 +165,7 @@ describe('StreamingHandlerService — background routing', () => {
     TestBed.configureTestingModule({
       providers: [
         StreamingHandlerService,
+        { provide: SubagentExecutionStore, useValue: { claim } },
         { provide: TabManagerService, useValue: tabManager },
         { provide: SessionManager, useValue: sessionManager },
         {
@@ -149,7 +182,7 @@ describe('StreamingHandlerService — background routing', () => {
           useValue: { consumeHardDenyToolUseIds: jest.fn(() => new Set()) },
         },
         { provide: BackgroundAgentStore, useValue: {} },
-        { provide: AgentMonitorStore, useValue: {} },
+        { provide: AgentMonitorStore, useValue: { onAgentProgress } },
         { provide: StreamingAccumulatorCore, useValue: accumulatorCore },
         { provide: TurnStateApplier, useValue: { apply: turnStateApply } },
       ],
@@ -164,6 +197,15 @@ describe('StreamingHandlerService — background routing', () => {
   });
 
   describe('cross-workspace hit (background tab present)', () => {
+    it('does not resolve or update a background tab for a claimed event', () => {
+      claim.mockReturnValue(true);
+      const event = textDelta();
+      expect(service.processStreamEvent(event)).toBeNull();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(findTabBySessionIdAcrossWorkspaces).not.toHaveBeenCalled();
+      expect(updateBackgroundTab).not.toHaveBeenCalled();
+      expect(process).not.toHaveBeenCalled();
+    });
     it('runs accumulatorCore.process and persists the streaming state via updateBackgroundTab — no status write', () => {
       const bgTab = makeTab();
       findTabBySessionIdAcrossWorkspaces.mockReturnValue({
@@ -195,6 +237,81 @@ describe('StreamingHandlerService — background routing', () => {
       expect(stateArg.events).toBeInstanceOf(Map);
     });
 
+    it('does not persist a StreamingState for a store-only event when the background tab has none', () => {
+      findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+        tab: makeTab({ streamingState: null }),
+        workspacePath: '/ws/bg',
+      });
+      process.mockImplementation((_state, event, ctx) => {
+        (
+          ctx as { agentMonitorStore: AgentMonitorStore }
+        ).agentMonitorStore.onAgentProgress(event as AgentProgressEvent);
+        return {
+          stateMutated: true,
+          eventType: event.eventType,
+        } as AccumulatorResult;
+      });
+
+      service.processStreamEvent(agentProgress());
+
+      expect(updateBackgroundTab).not.toHaveBeenCalled();
+    });
+
+    it('still routes a store-only background event through the accumulator to its store', () => {
+      findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+        tab: makeTab({ streamingState: null }),
+        workspacePath: '/ws/bg',
+      });
+      process.mockImplementation((_state, event, ctx) => {
+        (
+          ctx as { agentMonitorStore: AgentMonitorStore }
+        ).agentMonitorStore.onAgentProgress(event as AgentProgressEvent);
+        return {
+          stateMutated: true,
+          eventType: event.eventType,
+        } as AccumulatorResult;
+      });
+      const event = agentProgress();
+
+      service.processStreamEvent(event);
+
+      expect(process).toHaveBeenCalledTimes(1);
+      expect(onAgentProgress).toHaveBeenCalledWith(event);
+    });
+
+    it('creates and persists a StreamingState for a normal event when the background tab has none', () => {
+      findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+        tab: makeTab({ streamingState: null }),
+        workspacePath: '/ws/bg',
+      });
+
+      service.processStreamEvent(textDelta());
+
+      const stateArg = process.mock.calls[0][0] as StreamingState;
+      expect(updateBackgroundTab).toHaveBeenCalledWith(BG_TAB_ID, {
+        streamingState: stateArg,
+      });
+    });
+
+    it('processes and persists a store-only event against an existing StreamingState', () => {
+      const existingState = createEmptyStreamingState();
+      findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+        tab: makeTab({ streamingState: existingState }),
+        workspacePath: '/ws/bg',
+      });
+
+      service.processStreamEvent(agentProgress());
+
+      expect(process).toHaveBeenCalledWith(
+        existingState,
+        expect.objectContaining({ eventType: 'agent_progress' }),
+        expect.any(Object),
+      );
+      expect(updateBackgroundTab).toHaveBeenCalledWith(BG_TAB_ID, {
+        streamingState: existingState,
+      });
+    });
+
     it('swaps to replacementState on compaction_complete before persisting', () => {
       const replacement = createEmptyStreamingState();
       replacement.events.set('replaced', {} as never);
@@ -211,6 +328,32 @@ describe('StreamingHandlerService — background routing', () => {
 
       const updates = updateBackgroundTab.mock.calls[0][1];
       expect(updates.streamingState).toBe(replacement);
+      // A state queued before the tab went to the background is older.
+      expect(clearPendingUpdates).toHaveBeenCalledWith(BG_TAB_ID);
+    });
+
+    it('accumulates onto a state queued before the move and empties the queue before the write', () => {
+      const partitionCopy = createEmptyStreamingState();
+      // Queued pre-switch: shares the Maps, newer in scalars.
+      const queued = { ...partitionCopy, currentMessageId: 'msg-pre' };
+      queuedState.mockImplementation((id: string) =>
+        id === BG_TAB_ID ? queued : undefined,
+      );
+      findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+        tab: makeTab({ streamingState: partitionCopy }),
+        workspacePath: '/ws/bg',
+      });
+
+      service.processStreamEvent(textDelta());
+
+      expect(process.mock.calls[0][0]).toBe(queued);
+      expect(clearPendingUpdates).toHaveBeenCalledWith(BG_TAB_ID);
+      expect(clearPendingUpdates.mock.invocationCallOrder[0]).toBeLessThan(
+        updateBackgroundTab.mock.invocationCallOrder[0],
+      );
+      expect(updateBackgroundTab).toHaveBeenCalledWith(BG_TAB_ID, {
+        streamingState: queued,
+      });
     });
 
     it('does NOT emit the No-target-tab warn on the background path', () => {

@@ -21,6 +21,12 @@ import {
   type TaskRelationOrigin,
 } from '../../task-presentation';
 import type { TaskMetadataWrite } from './task-metadata-write';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahInputDirective,
+  PtahSelectDirective,
+} from '@ptah-extension/ui';
 
 /**
  * The frontmatter array each authored relation group replaces.
@@ -195,7 +201,13 @@ export interface TaskRelationGroupView {
 @Component({
   selector: 'ptah-task-relations',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahInputDirective,
+    PtahSelectDirective,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (groups().length > 0 || editable()) {
@@ -241,11 +253,12 @@ export interface TaskRelationGroupView {
                   @if (editable() && group.removableField) {
                     <button
                       type="button"
-                      class="btn btn-ghost btn-xs btn-square opacity-60 hover:opacity-100"
+                      ptahIconButton
+                      [label]="removeTitle(group, entry)"
+                      size="xs"
+                      class="opacity-60 hover:opacity-100"
                       data-testid="task-relation-remove"
                       [disabled]="busy()"
-                      [title]="removeTitle(group, entry)"
-                      [attr.aria-label]="removeTitle(group, entry)"
                       (click)="onRemove(group, entry.id)"
                     >
                       <lucide-angular [img]="XIcon" class="w-3 h-3" />
@@ -270,7 +283,8 @@ export interface TaskRelationGroupView {
             <div class="flex flex-wrap items-center gap-1">
               <span class="text-xs text-base-content-muted">This task</span>
               <select
-                class="select select-xs select-bordered"
+                ptahSelect
+                size="xs"
                 aria-label="Relation kind"
                 data-testid="task-relations-add-kind"
                 [disabled]="busy()"
@@ -284,7 +298,10 @@ export interface TaskRelationGroupView {
               </select>
               <input
                 type="text"
-                class="input input-xs input-bordered flex-1 min-w-0 font-mono"
+                ptahInput
+                size="xs"
+                tone="mono"
+                class="flex-1 min-w-0"
                 list="task-relation-completions"
                 placeholder="Task folder name"
                 aria-labelledby="task-relation-add-label"
@@ -301,7 +318,8 @@ export interface TaskRelationGroupView {
               </datalist>
               <button
                 type="button"
-                class="btn btn-xs"
+                ptahButton
+                size="xs"
                 data-testid="task-relations-add-submit"
                 [disabled]="busy() || !canAdd()"
                 (click)="onAdd()"

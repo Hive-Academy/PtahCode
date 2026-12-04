@@ -1,0 +1,755 @@
+/**
+ * `GitTaskFolderVisibility` — the cross-checkout union reader (TASK_2026_403).
+ *
+ * Two things make this suite worth reading before changing the service.
+ *
+ * **No test spawns a real git process.** The exec is a constructor-injected
+ * function reference, so every branch below is driven by a fake that returns
+ * the exit codes and stdout git would. A suite that shelled out would pass on
+ * the author's machine, be slow everywhere, and be untestable for the branch
+ * that matters most — "there is no git here".
+ *
+ * **The contract under test is mostly about what must NOT happen.** The port
+ * promises never to throw: an unreachable source contributes nothing. "Returned
+ * nothing" and "threw" are indistinguishable to a test that only checks the
+ * happy path, so each of the five failure branches is driven separately and
+ * each asserts a RESOLVED value.
+ */
+import 'reflect-metadata';
+import * as path from 'path';
+import { container as rootContainer } from 'tsyringe';
+import {
+  FileType,
+  PLATFORM_TOKENS,
+  type IProcessSpawner,
+} from '@ptah-extension/platform-core';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
+import { DEFAULT_GIT_TIMEOUT_MS, TOKENS } from '@ptah-extension/vscode-core';
+import type { DegradationReporter, Logger } from '@ptah-extension/vscode-core';
+import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { TASK_FOLDER_VISIBILITY_TOKEN } from './task-folder-visibility.port';
+import { registerTaskSpecsServices } from './di/register';
+import {
+  FETCH_TIMEOUT_MS,
+  GitTaskFolderVisibility,
+  SDK_PROCESS_SPAWNER_TOKEN,
+  VISIBILITY_EXEC_GIT_TOKEN,
+  VISIBILITY_CACHE_TTL_MS,
+  specDirsFromWorktreeList,
+  specFolderNamesFromLsTree,
+  type ExecGitFn,
+} from './git-task-folder-visibility.service';
+
+const ROOT = normalizeWorkspaceRoot('D:/repos/ptah');
+const SIBLING = 'D:/repos/ptah-worktrees/feature';
+
+function makeLogger(): Logger {
+  return {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  } as unknown as Logger;
+}
+
+/** `git worktree list --porcelain` as git actually prints it on Windows. */
+const WORKTREE_LIST = [
+  `worktree ${ROOT.split(path.sep).join('/')}`,
+  'HEAD 1111111111111111111111111111111111111111',
+  'branch refs/heads/main',
+  '',
+  `worktree ${SIBLING}`,
+  'HEAD 2222222222222222222222222222222222222222',
+  'branch refs/heads/feature',
+  '',
+].join('\n');
+
+/** `git ls-tree --name-only -z` output — NUL-separated, trailing NUL included. */
+const LS_TREE = [
+  '.ptah/specs/TASK_2026_401_11aa',
+  '.ptah/specs/TASK_2026_402_22bb',
+  '.ptah/specs/registry.md',
+  '',
+].join('\0');
+
+type Outcome = { stdout?: string; stderr?: string; exitCode?: number } | Error;
+
+interface ExecCall {
+  args: string[];
+  cwd: string;
+  timeoutMs: number | undefined;
+  queueDeadline: number | undefined;
+  spawner: IProcessSpawner | undefined;
+}
+
+/**
+ * A fake `execGit` keyed on the subcommand, plus the call log.
+ *
+ * Keying on `args[0]` rather than call order is deliberate: the fetch branch
+ * must be able to fail WITHOUT changing what `ls-tree` sees, and an
+ * order-keyed fake would silently shift the mapping when a step is skipped.
+ */
+function fakeExec(outcomes: Partial<Record<string, Outcome>>) {
+  const calls: ExecCall[] = [];
+  const exec: ExecGitFn = async (args, cwd, options) => {
+    calls.push({
+      args,
+      cwd,
+      timeoutMs: options?.timeoutMs,
+      queueDeadline: options?.queueDeadline,
+      spawner: options?.spawner,
+    });
+    const outcome = outcomes[args[0]] ?? { exitCode: 0 };
+    if (outcome instanceof Error) throw outcome;
+    return {
+      stdout: outcome.stdout ?? '',
+      stderr: outcome.stderr ?? '',
+      exitCode: outcome.exitCode ?? 0,
+    };
+  };
+  return { exec, calls, subcommands: () => calls.map((c) => c.args[0]) };
+}
+
+function makeService(
+  outcomes: Partial<Record<string, Outcome>>,
+  options: {
+    siblingEntries?: Array<{ name: string; type: FileType }>;
+    readDirectoryThrows?: boolean;
+    spawner?: IProcessSpawner | null;
+  } = {},
+) {
+  const fs = createMockFileSystemProvider();
+  const siblingSpecs = path.join(SIBLING, '.ptah', 'specs');
+  const entries = options.siblingEntries ?? [
+    { name: 'TASK_2026_310_c0de', type: FileType.Directory },
+    { name: 'registry.md', type: FileType.File },
+  ];
+
+  fs.exists.mockImplementation(async (target: string) =>
+    target === siblingSpecs ? true : false,
+  );
+  fs.readDirectory.mockImplementation(async (target: string) => {
+    if (options.readDirectoryThrows) throw new Error('ENOENT: worktree gone');
+    return target === siblingSpecs ? entries : [];
+  });
+
+  const { exec, calls, subcommands } = fakeExec(outcomes);
+  const degradation = { report: jest.fn() };
+  const logger = makeLogger();
+  const service = new GitTaskFolderVisibility(
+    fs,
+    logger,
+    options.spawner ?? null,
+    degradation as unknown as DegradationReporter,
+    exec,
+  );
+  return { service, fs, calls, subcommands, degradation, siblingSpecs, logger };
+}
+
+// ---------------------------------------------------------------------------
+// The two pure parsers
+// ---------------------------------------------------------------------------
+
+describe('specFolderNamesFromLsTree', () => {
+  it('splits on NUL and keeps only the TASK_ basenames', () => {
+    expect(specFolderNamesFromLsTree(LS_TREE)).toEqual([
+      'TASK_2026_401_11aa',
+      'TASK_2026_402_22bb',
+    ]);
+  });
+
+  it('is empty for empty output rather than yielding one empty name', () => {
+    expect(specFolderNamesFromLsTree('')).toEqual([]);
+    expect(specFolderNamesFromLsTree('\0\0')).toEqual([]);
+  });
+
+  it('does not split on newlines — a name may legally contain one', () => {
+    // `-z` exists precisely so a path is unambiguous. A newline-splitting
+    // parser would turn one folder into two bogus names.
+    expect(specFolderNamesFromLsTree('.ptah/specs/TASK_2026_1\nodd\0')).toEqual([
+      'TASK_2026_1\nodd',
+    ]);
+  });
+});
+
+describe('specDirsFromWorktreeList', () => {
+  it('maps every worktree path to its .ptah/specs directory', () => {
+    expect(specDirsFromWorktreeList(WORKTREE_LIST)).toEqual([
+      path.join(ROOT, '.ptah', 'specs'),
+      path.join(SIBLING, '.ptah', 'specs'),
+    ]);
+  });
+
+  it('handles bare and detached blocks without inventing or dropping entries', () => {
+    const output = [
+      'worktree D:/repos/ptah.git',
+      'bare',
+      '',
+      'worktree D:/repos/ptah-worktrees/detached',
+      'HEAD 3333333333333333333333333333333333333333',
+      'detached',
+      '',
+    ].join('\n');
+
+    expect(specDirsFromWorktreeList(output)).toEqual([
+      path.join('D:/repos/ptah.git', '.ptah', 'specs'),
+      path.join('D:/repos/ptah-worktrees/detached', '.ptah', 'specs'),
+    ]);
+  });
+
+  it('deduplicates, and is empty for empty output', () => {
+    const twice = `${WORKTREE_LIST}\nworktree ${SIBLING}\n`;
+    expect(specDirsFromWorktreeList(twice)).toHaveLength(2);
+    expect(specDirsFromWorktreeList('')).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The happy path
+// ---------------------------------------------------------------------------
+
+describe('GitTaskFolderVisibility — all three steps succeed', () => {
+  it('logs one timing line after fetch and ls-tree', async () => {
+    const { service, logger } = makeService({
+      worktree: { stdout: WORKTREE_LIST }, fetch: {}, 'ls-tree': { stdout: LS_TREE },
+    });
+    await service.listBeyondWorkspace(ROOT);
+    const calls = [
+      ...jest.mocked(logger.debug).mock.calls,
+      ...jest.mocked(logger.info).mock.calls,
+      ...jest.mocked(logger.warn).mock.calls,
+    ];
+    const timings = calls.filter(([message]) => message === '[task-specs] visibility timing');
+    expect(timings).toHaveLength(1);
+    expect(timings[0][1]).toEqual(expect.objectContaining({
+      gitDiscoveryMs: expect.any(Number), siblingScanMs: expect.any(Number),
+      fetchMs: expect.any(Number), lsTreeMs: expect.any(Number),
+      totalMs: expect.any(Number), siblings: 2, folders: 3, scanConcurrency: 8,
+    }));
+  });
+  it('still returns the folders when the timing log throws', async () => {
+    const { service, logger } = makeService({
+      worktree: { stdout: WORKTREE_LIST }, fetch: {}, 'ls-tree': { stdout: LS_TREE },
+    });
+    const fail = (): never => { throw new Error('output channel closed'); };
+    jest.mocked(logger.debug).mockImplementation(fail);
+    jest.mocked(logger.info).mockImplementation(fail);
+    jest.mocked(logger.warn).mockImplementation(fail);
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toHaveLength(3);
+  });
+  it('unions the sibling worktree and origin/main, and never returns its own specs dir twice', async () => {
+    const { service, subcommands } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      fetch: {},
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    const names = await service.listBeyondWorkspace(ROOT);
+
+    expect([...names].sort()).toEqual([
+      'TASK_2026_310_c0de',
+      'TASK_2026_401_11aa',
+      'TASK_2026_402_22bb',
+    ]);
+    // Exactly three spawns: list, fetch, ls-tree. No more.
+    expect(subcommands()).toEqual(['worktree', 'fetch', 'ls-tree']);
+  });
+
+  it('reads each worktree at most once and skips this checkout\u2019s own specs dir', async () => {
+    const { service, fs, siblingSpecs } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+
+    const scanned = fs.readDirectory.mock.calls.map(([target]) => target);
+    expect(scanned).toEqual([siblingSpecs]);
+    expect(scanned).not.toContain(path.join(ROOT, '.ptah', 'specs'));
+  });
+
+  it('gives the network step its own shorter budget', async () => {
+    const { service, calls } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+
+    const byName = new Map(calls.map((c) => [c.args[0], c]));
+    expect(byName.get('worktree')?.timeoutMs).toBe(DEFAULT_GIT_TIMEOUT_MS);
+    expect(byName.get('ls-tree')?.timeoutMs).toBe(DEFAULT_GIT_TIMEOUT_MS);
+    // The fetch is the only step that touches the network and the only one
+    // that can hang on a credential prompt.
+    expect(byName.get('fetch')?.timeoutMs).toBe(FETCH_TIMEOUT_MS);
+    expect(FETCH_TIMEOUT_MS).toBeLessThan(DEFAULT_GIT_TIMEOUT_MS);
+  });
+
+  it('forwards the off-thread spawner to every git call when one is bound', async () => {
+    const spawner = { spawnProcess: jest.fn() } as unknown as IProcessSpawner;
+    const { service, calls } = makeService(
+      { worktree: { stdout: WORKTREE_LIST }, 'ls-tree': { stdout: LS_TREE } },
+      { spawner },
+    );
+
+    await service.listBeyondWorkspace(ROOT);
+
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call.spawner).toBe(spawner);
+  });
+
+  it('passes no spawner when none is bound, leaving execGit\u2019s inline path', async () => {
+    const { service, calls } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+
+    for (const call of calls) expect(call.spawner).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The five failure branches — NONE of them throws
+// ---------------------------------------------------------------------------
+
+describe('GitTaskFolderVisibility — every failure degrades, none throws', () => {
+  it('no git at all: resolves empty AND skips the remote steps', async () => {
+    const { service, subcommands, degradation } = makeService({
+      worktree: new Error('spawn git ENOENT'),
+    });
+
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([]);
+    // A directory that is not a repository cannot have `origin/main` either,
+    // so the fetch and the ls-tree are pointless spawns, not fallbacks.
+    expect(subcommands()).toEqual(['worktree']);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'workspace',
+        code: 'task-visibility.worktree-list-failed',
+        severity: 'degraded',
+      }),
+    );
+  });
+
+  it('worktree list exits non-zero: same outcome as a throw', async () => {
+    const { service, subcommands, degradation } = makeService({
+      worktree: { exitCode: 128, stderr: 'not a git repository' },
+    });
+
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([]);
+    expect(subcommands()).toEqual(['worktree']);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'task-visibility.worktree-list-failed' }),
+    );
+  });
+
+  it('fetch fails: CONTINUES to ls-tree and still returns the remote folders', async () => {
+    const { service, subcommands, degradation } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      fetch: new Error('could not read Username: terminal prompts disabled'),
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    const names = await service.listBeyondWorkspace(ROOT);
+
+    // A stale remote view is strictly better than none — this is the whole
+    // reason the fetch is unchecked rather than a gate.
+    expect(names).toContain('TASK_2026_401_11aa');
+    expect(subcommands()).toEqual(['worktree', 'fetch', 'ls-tree']);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'task-visibility.fetch-failed' }),
+    );
+  });
+
+  it('ls-tree fails: the worktree half survives on its own', async () => {
+    const { service, degradation } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { exitCode: 128, stderr: 'Not a valid object name origin/main' },
+    });
+
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([
+      'TASK_2026_310_c0de',
+    ]);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'task-visibility.ls-tree-failed' }),
+    );
+  });
+
+  it('a worktree read that throws costs only that worktree', async () => {
+    const { service, degradation } = makeService(
+      {
+        worktree: { stdout: WORKTREE_LIST },
+        'ls-tree': { stdout: LS_TREE },
+      },
+      { readDirectoryThrows: true },
+    );
+
+    // The remote half is untouched by a filesystem failure in the local half.
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([
+      'TASK_2026_401_11aa',
+      'TASK_2026_402_22bb',
+    ]);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'task-visibility.worktree-scan-failed' }),
+    );
+  });
+
+  it('reports every code as a string literal, never an interpolated one', async () => {
+    const { service, degradation } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      fetch: new Error('offline'),
+      'ls-tree': new Error('no ref'),
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+
+    // An interpolated code mints a fresh bucket per failure and makes the
+    // per-boot tally meaningless. The closed set is the assertion.
+    const codes = degradation.report.mock.calls.map(
+      (call) => (call[0] as { code: string }).code,
+    );
+    for (const code of codes) {
+      expect([
+        'task-visibility.worktree-list-failed',
+        'task-visibility.fetch-failed',
+        'task-visibility.ls-tree-failed',
+        'task-visibility.worktree-scan-failed',
+      ]).toContain(code);
+    }
+  });
+
+  it('works with no degradation reporter bound at all', async () => {
+    const fs = createMockFileSystemProvider();
+    fs.exists.mockResolvedValue(false);
+    const { exec } = fakeExec({ worktree: new Error('spawn git ENOENT') });
+    const service = new GitTaskFolderVisibility(
+      fs,
+      makeLogger(),
+      null,
+      null,
+      exec,
+    );
+
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Caching
+// ---------------------------------------------------------------------------
+
+describe('GitTaskFolderVisibility — the 60 s cache', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('spawns nothing on a second call inside the TTL', async () => {
+    const { service, calls } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    const first = await service.listBeyondWorkspace(ROOT);
+    const second = await service.listBeyondWorkspace(ROOT);
+
+    expect(second).toEqual(first);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('re-reads once the TTL has passed', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-09T00:00:00.000Z'));
+    const { service, calls } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+    jest.setSystemTime(Date.now() + VISIBILITY_CACHE_TTL_MS + 1);
+    await service.listBeyondWorkspace(ROOT);
+
+    expect(calls).toHaveLength(6);
+  });
+
+  it('keys the cache per workspace root', async () => {
+    const { service, calls } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.listBeyondWorkspace(ROOT);
+    await service.listBeyondWorkspace('D:/repos/other');
+
+    expect(calls).toHaveLength(6);
+    expect(calls[3].cwd).toBe(normalizeWorkspaceRoot('D:/repos/other'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('concurrent visibility scans', () => {
+  const worktrees = (count: number): string => [
+    `worktree ${ROOT.split(path.sep).join('/')}`,
+    '',
+    ...Array.from({ length: count }, (_, i) => [`worktree D:/repos/sibling-${i}`, '']).flat(),
+  ].join('\n');
+
+  it('overlaps sibling reads without exceeding eight in flight', async () => {
+    const { service, fs } = makeService({ worktree: { stdout: worktrees(12) } });
+    fs.exists.mockResolvedValue(true);
+    let active = 0;
+    let peak = 0;
+    let serial = 0;
+    const release: Array<() => void> = [];
+    fs.readDirectory.mockImplementation(() => new Promise((resolve) => {
+      active++;
+      peak = Math.max(peak, active);
+      const name = `TASK_${serial++}`;
+      release.push(() => {
+        active--;
+        resolve([{ name, type: FileType.Directory }]);
+      });
+    }));
+    const scan = service.listBeyondWorkspace(ROOT);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(peak).toBe(8);
+    while (release.length > 0) {
+      release.splice(0).forEach((finish) => finish());
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    }
+    await expect(scan).resolves.toHaveLength(12);
+    expect(peak).toBe(8);
+  });
+
+  it('isolates a failed sibling while a slow sibling completes', async () => {
+    const { service, fs, degradation } = makeService({ worktree: { stdout: worktrees(3) } });
+    fs.exists.mockResolvedValue(true);
+    let releaseSlow: (() => void) | undefined;
+    fs.readDirectory.mockImplementation((target: string) => {
+      if (target.includes('sibling-0')) throw new Error('unreadable');
+      if (target.includes('sibling-1')) return new Promise((resolve) => {
+        releaseSlow = () => resolve([{ name: 'TASK_SLOW', type: FileType.Directory }]);
+      });
+      return Promise.resolve([{ name: 'TASK_FAST', type: FileType.Directory }]);
+    });
+    const scan = service.listBeyondWorkspace(ROOT);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(releaseSlow).toBeDefined();
+    expect(fs.readDirectory.mock.calls.some(([target]) => target.includes('sibling-2'))).toBe(true);
+    releaseSlow?.();
+    await expect(scan).resolves.toEqual(['TASK_SLOW', 'TASK_FAST']);
+    expect(degradation.report).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'task-visibility.worktree-scan-failed',
+    }));
+  });
+
+  it('shares an in-flight scan and then serves the TTL cache', async () => {
+    const { service, fs, subcommands } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    let release: (() => void) | undefined;
+    fs.readDirectory.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve([{ name: 'TASK_SHARED', type: FileType.Directory }]);
+    }));
+    const first = service.listBeyondWorkspace(ROOT);
+    const second = service.listBeyondWorkspace(ROOT);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(subcommands().filter((command) => command === 'worktree')).toHaveLength(1);
+    release?.();
+    expect(await second).toEqual(await first);
+    expect(await service.listBeyondWorkspace(ROOT)).toEqual(await first);
+    expect(subcommands().filter((command) => command === 'worktree')).toHaveLength(1);
+  });
+
+  it('includes remote names while a sibling is slow and orders ls-tree after fetch', async () => {
+    const fs = createMockFileSystemProvider();
+    fs.exists.mockResolvedValue(true);
+    let releaseSibling: (() => void) | undefined;
+    fs.readDirectory.mockImplementation(() => new Promise((resolve) => {
+      releaseSibling = () => resolve([{ name: 'TASK_SIBLING', type: FileType.Directory }]);
+    }));
+    const commands: string[] = [];
+    let releaseFetch: (() => void) | undefined;
+    const exec: ExecGitFn = async (args) => {
+      commands.push(args[0]);
+      if (args[0] === 'worktree') return { exitCode: 0, stdout: WORKTREE_LIST, stderr: '' };
+      if (args[0] === 'fetch') return new Promise((resolve) => {
+        releaseFetch = () => resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+      return { exitCode: 0, stdout: LS_TREE, stderr: '' };
+    };
+    const service = new GitTaskFolderVisibility(fs, makeLogger(), null, null, exec);
+    const scan = service.listBeyondWorkspace(ROOT);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(commands).toEqual(['worktree', 'fetch']);
+    expect(releaseSibling).toBeDefined();
+    releaseFetch?.();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(commands).toEqual(['worktree', 'fetch', 'ls-tree']);
+    releaseSibling?.();
+    expect(await scan).toEqual(expect.arrayContaining([
+      'TASK_SIBLING', 'TASK_2026_401_11aa', 'TASK_2026_402_22bb',
+    ]));
+  });
+
+  it('removes a rejected in-flight scan before retrying', async () => {
+    const { service, logger, subcommands } = makeService({
+      worktree: new Error('git unavailable'),
+    });
+    jest.mocked(logger.warn).mockImplementationOnce(() => { throw new Error('logger closed'); });
+    const first = service.listBeyondWorkspace(ROOT);
+    const second = service.listBeyondWorkspace(ROOT);
+    await expect(first).rejects.toThrow('logger closed');
+    await expect(second).rejects.toThrow('logger closed');
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([]);
+    expect(subcommands().filter((command) => command === 'worktree')).toHaveLength(2);
+  });
+});
+
+// The mirrored symbol and the DI binding (R-8)
+// ---------------------------------------------------------------------------
+
+describe('GitTaskFolderVisibility — DI wiring', () => {
+  /**
+   * The one assertion that catches a typo in the mirrored token.
+   *
+   * `SDK_TOKENS.SDK_PROCESS_SPAWNER` is `Symbol.for('SdkProcessSpawner')` in
+   * `agent-sdk`, which this lib must not import. A mismatched description does
+   * NOT fail loudly — the optional injection resolves `null` and every git call
+   * silently runs `CreateProcessW` on the Electron main thread again.
+   */
+  it('mirrors SdkProcessSpawner character for character', () => {
+    expect(SDK_PROCESS_SPAWNER_TOKEN.description).toBe('SdkProcessSpawner');
+    expect(SDK_PROCESS_SPAWNER_TOKEN).toBe(Symbol.for('SdkProcessSpawner'));
+  });
+
+  it('resolves from a container carrying only the logger and the file system', () => {
+    const container = rootContainer.createChildContainer();
+    container.register(TOKENS.LOGGER, { useValue: makeLogger() });
+    container.register(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, {
+      useValue: createMockFileSystemProvider(),
+    });
+
+    registerTaskSpecsServices(container, makeLogger());
+
+    // No spawner, no degradation reporter — both optional, and their absence
+    // is the VS Code and CLI configuration, not an error. The git execution
+    // seam itself is always registered by this composition root.
+    expect(container.isRegistered(VISIBILITY_EXEC_GIT_TOKEN)).toBe(true);
+    expect(container.resolve(VISIBILITY_EXEC_GIT_TOKEN)).toBeInstanceOf(
+      Function,
+    );
+    const resolved = container.resolve(TASK_FOLDER_VISIBILITY_TOKEN);
+    expect(resolved).toBeInstanceOf(GitTaskFolderVisibility);
+    // Singleton: the writer and any future consumer share one cache.
+    expect(container.resolve(TASK_FOLDER_VISIBILITY_TOKEN)).toBe(resolved);
+  });
+
+  it('takes the bound spawner when the host registers the mirrored token', () => {
+    const container = rootContainer.createChildContainer();
+    const spawner = { spawnProcess: jest.fn() };
+    container.register(TOKENS.LOGGER, { useValue: makeLogger() });
+    container.register(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, {
+      useValue: createMockFileSystemProvider(),
+    });
+    container.register(SDK_PROCESS_SPAWNER_TOKEN, { useValue: spawner });
+
+    registerTaskSpecsServices(container, makeLogger());
+
+    const resolved = container.resolve<GitTaskFolderVisibility>(
+      TASK_FOLDER_VISIBILITY_TOKEN,
+    );
+    expect(
+      (resolved as unknown as { spawner: unknown }).spawner,
+    ).toBe(spawner);
+  });
+});
+
+
+describe('GitTaskFolderVisibility create deadlines', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const options = () => ({
+    requestId: 'visibility-trace',
+    preClaimDeadlineMs: Date.now() + 100,
+  });
+
+  it('forwards queue and execution budgets, traces the refresh and reuses it while warm', async () => {
+    const { service, calls, logger } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+    const budget = options();
+    const names = await service.listBeyondWorkspace(ROOT, budget);
+    expect(names).toContain('TASK_2026_401_11aa');
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call).toMatchObject({ queueDeadline: budget.preClaimDeadlineMs, timeoutMs: 100 });
+    }
+    for (const event of ['start', 'end']) {
+      expect(logger.info).toHaveBeenCalledWith(
+        '[task-specs] task create phase',
+        expect.objectContaining({
+          requestId: budget.requestId,
+          phase: 'gitDiscovery',
+          event,
+          deadlineMs: budget.preClaimDeadlineMs,
+        }),
+      );
+    }
+    expect(await service.listBeyondWorkspace(ROOT, options())).toEqual(names);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('names a stalled Git discovery phase', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      () => new Promise(() => undefined),
+    );
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'gitDiscovery' });
+    await jest.runAllTimersAsync();
+    await pending;
+  });
+
+  it('reads the existing tracking ref when a cold-cache fetch exceeds its budget', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      ([command]) => command === 'fetch'
+        ? new Promise(() => undefined)
+        : Promise.resolve({
+            exitCode: 0, stderr: '',
+            stdout: command === 'worktree' ? WORKTREE_LIST : LS_TREE,
+          }),
+    );
+    const pending = service.listBeyondWorkspace(ROOT, {
+      ...options(),
+      preClaimDeadlineMs: Date.now() + FETCH_TIMEOUT_MS + 100,
+    });
+    await jest.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS);
+    await expect(pending).resolves.toContain('TASK_2026_401_11aa');
+  });
+
+  it('returns a typed failure when the fetch exhausts the overall deadline', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      ([command]) => command === 'fetch'
+        ? new Promise(() => undefined)
+        : Promise.resolve({ exitCode: 0, stderr: '', stdout: WORKTREE_LIST }),
+    );
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'gitFetch' });
+    await jest.runAllTimersAsync();
+    await pending;
+  });
+
+  it('names a stalled sibling read and does not cache a partial snapshot', async () => {
+    const { service, fs, calls } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    fs.readDirectory.mockImplementationOnce(() => new Promise(() => undefined));
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'siblingScan' });
+    await jest.runAllTimersAsync();
+    await pending;
+
+    await expect(service.listBeyondWorkspace(ROOT, options()))
+      .resolves.toContain('TASK_2026_310_c0de');
+    expect(calls.filter(({ args }) => args[0] === 'worktree')).toHaveLength(2);
+  });
+});

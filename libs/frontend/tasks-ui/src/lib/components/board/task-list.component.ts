@@ -36,25 +36,32 @@ import type {
 } from '../../services/tasks-store.service';
 import {
   TASK_ESTIMATE_LABELS,
-  TASK_STATUS_BADGE,
   TASK_STATUS_LABELS,
   isStartableStatus,
   labelChipClass,
-  taskEstimateBadge,
-  taskTypeBadge,
 } from '../../task-presentation';
 import { isTextEntryTarget } from '../keyboard-target';
 import type {
   TaskSelectionToggle,
-  TaskStartRequest,
   TaskStatusChange,
 } from './task-card.component';
+import type {
+  TaskAgentTarget,
+  TaskStartRequest,
+} from '../../types/task-agent.types';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahCheckboxDirective,
+  PtahIconButtonDirective,
+  PtahMeterComponent,
+} from '@ptah-extension/ui';
 
 /** One status group, resolved for rendering. */
 interface TaskListGroup {
   readonly status: TaskStatus;
   readonly label: string;
-  readonly badgeClass: string;
+  readonly badgeTone: 'neutral' | 'info' | 'warn' | 'err' | 'ok';
   /** The WINDOW — what actually renders. See {@link PAGE_SIZE}. */
   readonly tasks: readonly TaskSpecSummary[];
   /** How many this group holds after filtering, before windowing. */
@@ -149,7 +156,14 @@ const MAX_VISIBLE_LABELS = 3;
 @Component({
   selector: 'ptah-task-list',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahCheckboxDirective,
+    PtahIconButtonDirective,
+    PtahMeterComponent,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'block h-full min-h-0',
@@ -163,11 +177,11 @@ const MAX_VISIBLE_LABELS = 3;
                reading must not leave the screen because the group under it is
                long — that is the whole reason the list groups at all. -->
           <header
-            class="sticky top-0 z-30 flex h-9 items-center gap-2 border-b border-base-300 bg-base-100/95 px-3 backdrop-blur"
+            class="surface-1 sticky top-0 z-30 flex min-h-10 items-center gap-2 border-b border-surface-border px-4 py-1"
           >
             <button
               type="button"
-              class="flex items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+              class="flex items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
               [attr.aria-expanded]="!group.collapsed"
               [attr.data-testid]="'task-list-group-' + group.status"
               [title]="
@@ -180,7 +194,7 @@ const MAX_VISIBLE_LABELS = 3;
                 class="h-3 w-3"
                 aria-hidden="true"
               />
-              <span class="badge badge-sm" [class]="group.badgeClass">{{
+              <span ptahBadge size="sm" [tone]="group.badgeTone">{{
                 group.label
               }}</span>
             </button>
@@ -206,10 +220,10 @@ const MAX_VISIBLE_LABELS = 3;
                  affordance that lies about where it puts things. -->
             <button
               type="button"
-              class="btn btn-ghost btn-xs btn-square"
+              ptahIconButton
+              [label]="'New task in ' + group.label"
+              size="xs"
               [attr.data-testid]="'task-list-add-' + group.status"
-              [attr.aria-label]="'New task in ' + group.label"
-              [title]="'New task in ' + group.label"
               (click)="createInStatus.emit(group.status)"
             >
               <lucide-angular [img]="PlusIcon" class="h-3 w-3" />
@@ -231,7 +245,7 @@ const MAX_VISIBLE_LABELS = 3;
             } @else {
               <div
                 role="list"
-                class="divide-y divide-base-300/60"
+                class="divide-y divide-surface-border"
                 [attr.aria-label]="group.label + ' tasks'"
               >
                 @for (task of group.tasks; track task.id) {
@@ -245,12 +259,10 @@ const MAX_VISIBLE_LABELS = 3;
                   <div
                     role="listitem"
                     data-testid="task-row"
-                    class="flex items-start gap-3 border-l-2 border-l-transparent px-3 py-2.5 transition-colors hover:bg-base-200/60 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                    class="flex items-start gap-3 border-l-2 border-l-transparent bg-surface-1 px-4 py-3 transition-colors hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
                     [class.border-l-primary]="task.id === selectedTaskId()"
-                    [class.bg-primary]="task.id === selectedTaskId()"
-                    [class.bg-opacity-10]="task.id === selectedTaskId()"
-                    [class.bg-base-200]="
-                      selection().has(task.id) && task.id !== selectedTaskId()
+                    [class.bg-surface-3]="
+                      task.id === selectedTaskId() || selection().has(task.id)
                     "
                     [attr.tabindex]="rovingTabIndex(task.id)"
                     [attr.data-task-id]="task.id"
@@ -269,7 +281,8 @@ const MAX_VISIBLE_LABELS = 3;
                     >
                       <input
                         type="checkbox"
-                        class="checkbox checkbox-xs"
+                        ptahCheckbox
+                        size="xs"
                         data-testid="task-row-select"
                         [attr.tabindex]="rovingTabIndex(task.id)"
                         [checked]="selection().has(task.id)"
@@ -324,7 +337,11 @@ const MAX_VISIBLE_LABELS = 3;
                              the signal, never the colour. -->
                         @if (outcomes().get(task.id); as outcome) {
                           <span
-                            class="badge badge-xs badge-outline shrink-0 gap-0.5 text-base-content"
+                            ptahBadge
+                            tone="neutral"
+                            size="xs"
+                            appearance="outline"
+                            class="shrink-0 gap-0.5 text-base-content"
                             [attr.data-testid]="'task-row-outcome-' + outcome"
                             [title]="outcomeTitle(task, outcome)"
                             [attr.aria-label]="outcomeTitle(task, outcome)"
@@ -369,8 +386,10 @@ const MAX_VISIBLE_LABELS = 3;
                         data-testid="task-row-meta"
                       >
                         <span
-                          class="badge badge-xs"
-                          [class]="typeClass(task)"
+                          ptahBadge
+                          size="xs"
+                          appearance="outline"
+                          [tone]="task.type ? 'neutral' : 'warn'"
                           data-testid="task-row-type"
                         >
                           {{ task.type ?? 'no type' }}
@@ -379,8 +398,15 @@ const MAX_VISIBLE_LABELS = 3;
                         @if (!compact()) {
                           @if (task.estimate; as estimate) {
                             <span
-                              class="badge badge-xs"
-                              [class]="estimateClass(estimate)"
+                              ptahBadge
+                              tone="neutral"
+                              size="xs"
+                              [appearance]="
+                                estimate === 'L' || estimate === 'XL'
+                                  ? 'soft'
+                                  : 'outline'
+                              "
+                              class="font-mono"
                               [title]="estimateTitle(estimate)"
                               data-testid="task-row-estimate"
                               >{{ estimate }}</span
@@ -397,7 +423,10 @@ const MAX_VISIBLE_LABELS = 3;
                           }
                           @if (hiddenLabelCount(task) > 0) {
                             <span
-                              class="badge badge-xs badge-ghost font-normal tabular-nums"
+                              ptahBadge
+                              tone="neutral"
+                              size="xs"
+                              class="font-normal tabular-nums"
                               [title]="hiddenLabelsTitle(task)"
                               [attr.aria-label]="hiddenLabelsTitle(task)"
                               data-testid="task-row-labels-overflow"
@@ -461,7 +490,7 @@ const MAX_VISIBLE_LABELS = 3;
                           @if (rollup(task); as counts) {
                             <button
                               type="button"
-                              class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-base-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                              class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
                               [attr.tabindex]="rovingTabIndex(task.id)"
                               [title]="rollupActionTitle(task, counts)"
                               data-testid="task-row-rollup"
@@ -478,12 +507,18 @@ const MAX_VISIBLE_LABELS = 3;
                                 class="h-3 w-3 shrink-0"
                                 aria-hidden="true"
                               />
-                              <progress
-                                class="progress progress-primary h-1.5 w-16"
+                              <ptah-meter
+                                class="w-16"
                                 [value]="counts.done"
                                 [max]="counts.total"
+                                label="Child tasks completed"
+                                size="sm"
+                                tone="primary"
+                                [hideLabel]="true"
+                                [showValue]="false"
+                                barRole="progressbar"
                                 aria-hidden="true"
-                              ></progress>
+                              />
                               <span
                                 class="shrink-0 tabular-nums"
                                 aria-hidden="true"
@@ -509,7 +544,9 @@ const MAX_VISIBLE_LABELS = 3;
                              on the default theme. -->
                         <button
                           type="button"
-                          class="btn btn-ghost btn-xs gap-1 px-1.5 hover:bg-primary hover:text-primary-content"
+                          ptahButton
+                          variant="ghost"
+                          size="xs"
                           [attr.tabindex]="rovingTabIndex(task.id)"
                           [attr.aria-label]="'Start task ' + task.id"
                           [title]="'Start task ' + task.id"
@@ -531,10 +568,10 @@ const MAX_VISIBLE_LABELS = 3;
                       <div class="dropdown dropdown-end">
                         <button
                           type="button"
-                          class="btn btn-ghost btn-xs btn-square"
+                          ptahIconButton
+                          label="Task actions"
+                          size="xs"
                           [attr.tabindex]="rovingTabIndex(task.id)"
-                          aria-label="Task actions"
-                          title="Task actions"
                           (click)="$event.stopPropagation()"
                         >
                           <lucide-angular
@@ -544,7 +581,7 @@ const MAX_VISIBLE_LABELS = 3;
                         </button>
                         <ul
                           [attr.tabindex]="rovingTabIndex(task.id)"
-                          class="dropdown-content menu menu-xs z-40 w-52 rounded-box border border-base-content/10 bg-base-200 p-1 shadow"
+                          class="dropdown-content menu menu-xs z-40 w-52 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
                         >
                           @if (group.startable) {
                             <li>
@@ -560,6 +597,105 @@ const MAX_VISIBLE_LABELS = 3;
                               >
                                 Start isolated
                               </button>
+                            </li>
+                            <li>
+                              <details>
+                                <summary
+                                  [attr.tabindex]="rovingTabIndex(task.id)"
+                                  (click)="$event.stopPropagation()"
+                                >
+                                  Assign to agent…
+                                </summary>
+                                <ul class="w-60 bg-surface-2">
+                                  @if (orchestratorAgents().length > 0) {
+                                    <li
+                                      class="menu-title px-2 py-1 text-[10px]"
+                                    >
+                                      Orchestrator
+                                    </li>
+                                    @for (
+                                      target of orchestratorAgents();
+                                      track target.id
+                                    ) {
+                                      <li>
+                                        <button
+                                          type="button"
+                                          [attr.tabindex]="
+                                            rovingTabIndex(task.id)
+                                          "
+                                          [title]="
+                                            target.description ?? target.name
+                                          "
+                                          (click)="
+                                            $event.stopPropagation();
+                                            onStart(task.id, false, target)
+                                          "
+                                        >
+                                          {{ target.name }}
+                                        </button>
+                                      </li>
+                                    }
+                                  }
+                                  @if (specialistAgents().length > 0) {
+                                    <li
+                                      class="menu-title px-2 py-1 text-[10px]"
+                                    >
+                                      Specialists
+                                    </li>
+                                    @for (
+                                      target of specialistAgents();
+                                      track target.id
+                                    ) {
+                                      <li>
+                                        <button
+                                          type="button"
+                                          [attr.tabindex]="
+                                            rovingTabIndex(task.id)
+                                          "
+                                          [title]="
+                                            target.description ?? target.name
+                                          "
+                                          (click)="
+                                            $event.stopPropagation();
+                                            onStart(task.id, false, target)
+                                          "
+                                        >
+                                          {{ target.name }}
+                                        </button>
+                                      </li>
+                                    }
+                                  }
+                                  @if (laneAgents().length > 0) {
+                                    <li
+                                      class="menu-title px-2 py-1 text-[10px]"
+                                    >
+                                      CLI lanes
+                                    </li>
+                                    @for (
+                                      target of laneAgents();
+                                      track target.id
+                                    ) {
+                                      <li>
+                                        <button
+                                          type="button"
+                                          [attr.tabindex]="
+                                            rovingTabIndex(task.id)
+                                          "
+                                          [title]="
+                                            target.description ?? target.name
+                                          "
+                                          (click)="
+                                            $event.stopPropagation();
+                                            onStart(task.id, false, target)
+                                          "
+                                        >
+                                          {{ target.name }}
+                                        </button>
+                                      </li>
+                                    }
+                                  }
+                                </ul>
+                              </details>
                             </li>
                           }
                           <li class="menu-title px-2 py-1 text-[10px]">
@@ -596,7 +732,7 @@ const MAX_VISIBLE_LABELS = 3;
                    select-all — and only the second is worth the DOM. -->
               @if (group.windowed > 0) {
                 <div
-                  class="flex items-center gap-2 border-b border-base-300/60 px-3 py-1.5"
+                  class="flex items-center gap-2 border-b border-surface-border px-4 py-2"
                   [attr.data-testid]="'task-list-more-' + group.status"
                 >
                   <span class="text-[11px] text-base-content-muted">
@@ -604,7 +740,9 @@ const MAX_VISIBLE_LABELS = 3;
                   </span>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-xs"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
                     [attr.data-testid]="'task-list-more-btn-' + group.status"
                     [attr.aria-label]="
                       'Show ' +
@@ -619,7 +757,9 @@ const MAX_VISIBLE_LABELS = 3;
                   </button>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-xs"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
                     [attr.data-testid]="'task-list-all-btn-' + group.status"
                     [attr.aria-label]="
                       'Show all ' + group.matched + ' ' + group.label + ' tasks'
@@ -659,6 +799,7 @@ export class TaskListComponent {
    * finding the next task, not reading this one.
    */
   public readonly compact = input(false);
+  public readonly agentTargets = input<readonly TaskAgentTarget[]>([]);
 
   public readonly taskSelect = output<string>();
   /** Space on the focused row — toggles its selection. */
@@ -695,6 +836,15 @@ export class TaskListComponent {
   private readonly _focusedTaskId = signal<string | null>(null);
 
   protected readonly statusOptions = TASK_STATUSES;
+  protected readonly orchestratorAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'orchestrator'),
+  );
+  protected readonly specialistAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'specialist'),
+  );
+  protected readonly laneAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'lane'),
+  );
 
   protected readonly groups = computed<readonly TaskListGroup[]>(() => {
     const collapsed = this._collapsed();
@@ -712,7 +862,16 @@ export class TaskListComponent {
       return {
         status: column.status,
         label,
-        badgeClass: TASK_STATUS_BADGE[column.status],
+        badgeTone:
+          column.status === 'in_progress'
+            ? 'info'
+            : column.status === 'in_review'
+              ? 'warn'
+              : column.status === 'blocked'
+                ? 'err'
+                : column.status === 'done'
+                  ? 'ok'
+                  : 'neutral',
         tasks: windowed,
         matched,
         shown: windowed.length,
@@ -766,16 +925,6 @@ export class TaskListComponent {
 
   protected statusLabel(status: TaskStatus): string {
     return TASK_STATUS_LABELS[status];
-  }
-
-  protected typeClass(task: TaskSpecSummary): string {
-    return taskTypeBadge(task.type);
-  }
-
-  protected estimateClass(
-    estimate: NonNullable<TaskSpecSummary['estimate']>,
-  ): string {
-    return taskEstimateBadge(estimate);
   }
 
   protected estimateTitle(
@@ -950,8 +1099,12 @@ export class TaskListComponent {
     this.statusChange.emit({ taskId: task.id, status });
   }
 
-  protected onStart(taskId: string, isolate: boolean): void {
-    this.startTask.emit({ taskId, isolate });
+  protected onStart(
+    taskId: string,
+    isolate: boolean,
+    targetAgent?: TaskAgentTarget,
+  ): void {
+    this.startTask.emit({ taskId, isolate, targetAgent });
   }
 
   /**

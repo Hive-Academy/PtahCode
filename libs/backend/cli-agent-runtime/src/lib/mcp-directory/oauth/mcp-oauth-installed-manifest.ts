@@ -1,10 +1,9 @@
 /**
  * OAuth-connected MCP server manifest store.
  *
- * Mirrors `SmitheryInstalledManifestStore`: the plaintext manifest
- * (`~/.ptah/mcp-oauth-installed.json`) holds ONLY non-secret metadata
- * (serverKey, name, serverUrl, timestamp). The OAuth tokens live in the
- * encrypted token store (`McpOAuthTokenStore`) under a per-server slot and are
+ * The plaintext manifest (`~/.ptah/mcp-oauth-installed.json`) holds ONLY
+ * non-secret metadata (serverKey, name, serverUrl, timestamp). The OAuth tokens
+ * live in the encrypted token store (`McpOAuthTokenStore`) under a per-server slot and are
  * never written here.
  *
  * FRESHNESS (TASK_2026_375 B1.1): more than one store instance is alive at a
@@ -46,6 +45,14 @@ export class McpOAuthInstalledManifestStore {
   constructor(private readonly manifestPath: string = MANIFEST_PATH) {
     this.manifest = createEmpty();
     this.refresh();
+  }
+
+  /**
+   * Absolute path of the manifest this store reads. Exposed because a lister
+   * reporting where a record came from must not re-derive the path.
+   */
+  get filePath(): string {
+    return this.manifestPath;
   }
 
   /** Record (or update) a connection. Non-secret metadata only. */
@@ -137,6 +144,9 @@ function statSignature(manifestPath: string): string | null {
   try {
     const stat = fs.statSync(manifestPath);
     return `${stat.mtimeMs}:${stat.size}`;
+    // degradation-audit: optional-capability - per the doc comment on this
+    // function, a missing or unstat-able file just means "re-parse on next
+    // read", the documented null signature.
   } catch {
     return null;
   }

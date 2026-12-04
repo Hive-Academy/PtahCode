@@ -47,19 +47,24 @@ import {
   type ManagedEntries,
   type ManagedManifest,
 } from '../manifest-store/managed-manifest';
-import { isMcpFragmentKey } from '../targets/mcp/mcp-facet.port';
 import { resolveHarnessWorkspaceRoot } from '../workspace/workspace-root';
 import {
   acquireWorkspaceLock,
   serializePerWorkspace,
 } from '../lock/workspace-lock';
-import type { IHarnessSourceResolver } from '../sources/harness-source.port';
 import type {
+  HarnessSourceState,
+  IHarnessSourceResolver,
+} from '../sources/harness-source.port';
+import type {
+  HarnessApplyResult,
   HarnessPlan,
+  HarnessRetiredSources,
   IHarnessTarget,
 } from '../targets/harness-target.port';
 import {
   appliedTargetHealth,
+  TARGET_WIDE_FAILURE,
   undetectedTargetHealth,
 } from '../health/harness-health';
 import type { HarnessGitignoreWriter } from '../gitignore/gitignore-writer';
@@ -92,6 +97,18 @@ export interface HarnessReconcileOptions {
    */
   signal?: AbortSignal;
 }
+
+/** What a pass hands the targets when the resolver reported no retirement. */
+const NO_RETIRED_SOURCES: HarnessRetiredSources = {
+  skillSourceRoots: [],
+};
+
+/**
+ * Why a blocked path could not be written, in words a user can act on. Every
+ * blocked path is a file or directory: no target plans an MCP config entry
+ * (TASK_2026_979, decision row 10).
+ */
+const BLOCKED_REASON = 'occupied by a file or directory Ptah does not own';
 
 /** Emitted after every completed pass, including no-op preflights. */
 export interface HarnessReconcilerEvents {
@@ -196,14 +213,15 @@ export class HarnessReconcilerService {
     // Scoped to the root being VERIFIED, exactly as `runReconcile` scopes the
     // root being reconciled. A health badge polling one window must not report
     // the other window's overlay as this workspace's desired state.
-    const desired = await this.builder.build(
-      this.sourceResolver.resolve(workspaceRoot),
-      {
-        downloadPending: false,
-        agentSyncEnabled: this.agentSync.resolve(workspaceRoot).enabled,
-        skillSync,
-      },
-    );
+    const source = await this.sourceResolver.resolve(workspaceRoot);
+    const desired = await this.builder.build(source, {
+      downloadPending: false,
+      agentSyncEnabled: this.agentSync.resolve(workspaceRoot).enabled,
+      skillSync,
+      // Activates the workspace skills.sh exemption (D-D4) for THIS root, so
+      // a read-only verify and the reconcile after it agree on what is desired.
+      workspaceRoot,
+    });
 
     const targetHealth: HarnessTargetHealth[] = [];
     for (const target of this.targets) {
@@ -242,7 +260,7 @@ export class HarnessReconcilerService {
       // read-only end of the same spectrum, not a third mode nobody handles.
       mode: 'preflight',
       reason,
-      sources: desired.sources,
+      ...policyHealth(source, desired),
       targets: targetHealth,
       collisions: desired.collisions,
     };
@@ -286,9 +304,6 @@ export class HarnessReconcilerService {
             relPath,
             kind: entry.kind,
             isDirectory: entry.kind === 'skill',
-            ...(entry.kind === 'mcp'
-              ? { mcpServerKey: relPath.slice(relPath.indexOf('#') + 1) }
-              : {}),
           }),
         );
 
@@ -303,18 +318,36 @@ export class HarnessReconcilerService {
               collisions: [],
               migrations: [],
               adopted: [],
+              keptLocalEdit: [],
               baseEntries: manifest.entries,
               unchanged: 0,
               expected: 0,
             },
             workspaceRoot,
           );
-          // Only entries that actually went away leave the manifest; one that
-          // resisted deletion stays owned so a later pass retries it rather
-          // than reclassifying a Ptah file as the user's.
+          // Removed entries and released tracked commands leave the manifest.
+          // A failed deletion stays owned so a later pass can retry it.
           const remaining = { ...manifest.entries };
           for (const relPath of result.removed) delete remaining[relPath];
-          this.manifestStore.save(workspaceRoot, target.id, remaining);
+          for (const relPath of result.releasedTracked ?? []) {
+            delete remaining[relPath];
+          }
+          const saved = this.manifestStore.save(
+            workspaceRoot,
+            target.id,
+            remaining,
+          );
+          if (saved) {
+            for (const relPath of result.releasedTracked ?? []) {
+              this.logger.info(
+                '[harness-sync] Released tracked command from managed manifest',
+                {
+                  target: target.id,
+                  relPath,
+                },
+              );
+            }
+          }
 
           targetHealth.push({
             target: target.id,
@@ -325,8 +358,9 @@ export class HarnessReconcilerService {
             missing: [],
             foreign: [],
             writeFailed: result.writeFailed,
-            overwrittenLocalEdit: [],
+            keptLocalEdit: [],
             removed: result.removed,
+            removedLocalEdit: result.removedLocalEdit ?? [],
             durationMs: Date.now() - startedAt,
           });
         } catch (error: unknown) {
@@ -379,15 +413,27 @@ export class HarnessReconcilerService {
     // overlay and wrote 44 skill copies into qa3elhamor, recorded them in
     // qa3elhamor's manifests, and reaped all 44 again on the way back
     // (TASK_2026_346; `tmp/logs/log.log:1225`, `:1647`).
-    const desired = await this.builder.build(
-      this.sourceResolver.resolve(workspaceRoot),
-      {
-        downloadPending: options.downloadPending === true,
-        agentSyncEnabled: agentSync.enabled,
-        skillSync,
-        signal: options.signal,
-      },
-    );
+    const source = await this.sourceResolver.resolve(workspaceRoot);
+    const desired = await this.builder.build(source, {
+      downloadPending: options.downloadPending === true,
+      agentSyncEnabled: agentSync.enabled,
+      skillSync,
+      workspaceRoot,
+      signal: options.signal,
+    });
+    const frozen = source.policyUnknown === true;
+    // Rebuilt from the registries by the resolver on every pass (D-2), so a
+    // workspace opened long after a retirement still gets its copies proven.
+    // Absent means nothing is retired. Retired SKILLS are already out of
+    // `desired` (the builder skips them); this tells each target which of the
+    // resulting removals must run the proof policy instead of a plain delete.
+    const retired = source.retired ?? NO_RETIRED_SOURCES;
+    if (frozen) {
+      this.logger.warn(
+        '[harness-sync] Capability policy unknown; skills, commands and agents are frozen this pass',
+        { workspaceRoot, reason: options.reason },
+      );
+    }
 
     const selected = this.selectTargets(options.targets);
     const lock = await acquireWorkspaceLock(workspaceRoot);
@@ -420,10 +466,17 @@ export class HarnessReconcilerService {
       }
       for (const target of selected) {
         targetHealth.push(
-          await this.reconcileTarget(target, workspaceRoot, desired, options),
+          await this.reconcileTarget(
+            target,
+            workspaceRoot,
+            desired,
+            options,
+            frozen,
+            retired,
+          ),
         );
       }
-      this.maintainGitignore(workspaceRoot, selected, targetHealth, options);
+      await this.maintainGitignore(workspaceRoot, selected, targetHealth, options);
     } finally {
       lock.release();
     }
@@ -433,7 +486,7 @@ export class HarnessReconcilerService {
       generatedAt: new Date().toISOString(),
       mode: options.mode,
       reason: options.reason,
-      sources: desired.sources,
+      ...policyHealth(source, desired),
       targets: targetHealth,
       collisions: desired.collisions,
     };
@@ -517,24 +570,37 @@ export class HarnessReconcilerService {
    * Inside the lock, because it writes a workspace file; non-fatal, because a
    * `.gitignore` that could not be updated has not broken anybody's harness.
    */
-  private maintainGitignore(
+  private async maintainGitignore(
     workspaceRoot: string,
     selected: readonly IHarnessTarget[],
     targetHealth: readonly HarnessTargetHealth[],
     options: HarnessReconcileOptions,
-  ): void {
+  ): Promise<void> {
     if (this.gitignore === null || options.mode !== 'full') return;
 
     const detected = new Set(
       targetHealth.filter((health) => health.detected).map((h) => h.target),
     );
-    const dirs = selected
-      .filter((target) => detected.has(target.id))
-      .flatMap((target) => target.managedDirs?.() ?? []);
+    const detectedTargets = selected.filter((target) =>
+      detected.has(target.id),
+    );
+    const dirs = detectedTargets.flatMap(
+      (target) => target.managedDirs?.() ?? [],
+    );
     if (dirs.length === 0) return;
 
     try {
-      const result = this.gitignore.apply(workspaceRoot, dirs);
+      // Skills this workspace syncs (manifest-owned), read AFTER this pass
+      // saved its manifests. The writer gives each one an exact rule when the
+      // project re-includes the skills directory for its own skills.
+      const skillPaths = detectedTargets.flatMap((target) =>
+        Object.entries(
+          this.manifestStore.load(workspaceRoot, target.id).entries,
+        )
+          .filter(([, entry]) => entry.kind === 'skill')
+          .map(([relPath]) => relPath),
+      );
+      const result = await this.gitignore.apply(workspaceRoot, dirs, skillPaths);
       if (result.outcome === 'failed') {
         this.logger.warn('[harness-sync] Could not update .gitignore', {
           workspaceRoot,
@@ -560,6 +626,8 @@ export class HarnessReconcilerService {
     workspaceRoot: string,
     desired: HarnessDesiredState,
     options: HarnessReconcileOptions,
+    frozen: boolean,
+    retired: HarnessRetiredSources,
   ): Promise<HarnessTargetHealth> {
     const startedAt = Date.now();
     // ONE COMMIT POINT PER TARGET, not one per pass. Each target persists its
@@ -594,12 +662,14 @@ export class HarnessReconcilerService {
         return await target.verify(desired, workspaceRoot, pass.signal);
       }
 
-      const plan = await target.plan(
+      const planned = await target.plan(
         desired,
         workspaceRoot,
         manifest,
         pass.signal,
+        retired,
       );
+      const plan = frozen ? freezePlan(planned, manifest) : planned;
       if (this.isNoOp(plan, manifest)) {
         return appliedTargetHealth(
           plan,
@@ -608,9 +678,10 @@ export class HarnessReconcilerService {
             written: {},
             removed: [],
             writeFailed: [],
-            overwrittenLocalEdit: [],
+            keptLocalEdit: [],
           },
           Date.now() - startedAt,
+          workspaceRoot,
         );
       }
 
@@ -635,14 +706,26 @@ export class HarnessReconcilerService {
       const ownershipSaved = this.manifestStore.save(
         workspaceRoot,
         target.id,
-        this.mergeEntries(plan.baseEntries, result.written, result.removed),
+        this.mergeEntries(plan.baseEntries, result),
       );
+      if (ownershipSaved) {
+        for (const relPath of result.releasedTracked ?? []) {
+          this.logger.info(
+            '[harness-sync] Released tracked command from managed manifest',
+            {
+              target: target.id,
+              relPath,
+            },
+          );
+        }
+      }
 
       const health = appliedTargetHealth(
         plan,
         target.facets,
         result,
         Date.now() - startedAt,
+        workspaceRoot,
       );
       if (adoptionSaved && ownershipSaved) return health;
 
@@ -689,7 +772,7 @@ export class HarnessReconcilerService {
         detected: true,
         writeFailed: [
           {
-            relPath: '(target)',
+            relPath: TARGET_WIDE_FAILURE,
             reason: error instanceof Error ? error.message : String(error),
           },
         ],
@@ -741,22 +824,38 @@ export class HarnessReconcilerService {
       if (owned === undefined || entrySourceHash(owned) !== sourceHash) {
         return true;
       }
-      // An MCP key addresses an entry inside a shared config file; there is no
-      // path to stat. Its hash comparison above is the whole check.
-      if (isMcpFragmentKey(relPath)) continue;
       if (!existsSync(join(workspaceRoot, ...relPath.split('/')))) return true;
     }
     return false;
   }
 
+  /**
+   * The ownership map after an apply, built only from what the apply REPORTED.
+   *
+   * - `removed` (which includes every `removedRetired` path) leaves the map:
+   *   the file is gone.
+   * - `keptRetired` leaves the map too, but the file stays: a retired copy
+   *   that could not be proven safe to delete is DISOWNED (D-2), so no later
+   *   pass touches it again.
+   * - A `writeFailed` path — a retired removal with `itemId` included — is in
+   *   neither list and keeps its entry, so the next pass retries it.
+   *
+   * Never the reverse: a path is not treated as deleted because it is absent
+   * from some pruned map.
+   */
   private mergeEntries(
     base: ManagedEntries,
-    written: ManagedEntries,
-    removed: string[],
+    result: HarnessApplyResult,
   ): ManagedEntries {
-    const merged: ManagedEntries = { ...base, ...written };
-    for (const relPath of removed) {
+    const merged: ManagedEntries = { ...base, ...result.written };
+    for (const relPath of result.removed) {
       delete merged[relPath];
+    }
+    for (const relPath of result.releasedTracked ?? []) {
+      delete merged[relPath];
+    }
+    for (const kept of result.keptRetired ?? []) {
+      delete merged[kept.relPath];
     }
     return merged;
   }
@@ -889,7 +988,7 @@ export class HarnessReconcilerService {
       blockedTargetPaths(target).map((relPath) => ({
         target: target.target,
         relPath,
-        reason: blockedReason(relPath),
+        reason: BLOCKED_REASON,
       })),
     );
 
@@ -937,17 +1036,12 @@ export class HarnessReconcilerService {
         // may be their own, and `--fix` then writes Ptah's version over the
         // gap. Move is reversible; delete is not. The same framing — move
         // first, "may be your own work", never a destructive verb — is carried
-        // by the Marketplace popover and the Dashboard card word for word.
-        // Only the middle clause, the one naming WHERE to go, differs between
-        // the three, because the three are read in three different places.
+        // by the Skills & Plugins badge. Only the middle clause naming where
+        // to act differs between the log line and the badge.
         //
-        // The Dashboard card is named because a log line cannot be clicked and
-        // this one is otherwise a dead end for anyone not holding a terminal.
-        // It is named as a place to READ the same list, which is all that card
-        // does: it has no repair control, and it must not be described as one
-        // while the provenance of these paths is unknown.
+        // Point to the live Skills & Plugins disclosure and its repair action.
         action:
-          'Move the occupant aside — the file or directory at each path, or the conflicting key in each config file — then re-run `ptah harness doctor --fix`. The same list is on the Dashboard home, in the "Your harness is short" card. Nothing here proves Ptah wrote these, so they may be your own work: keep what you move, and read it before you discard anything.',
+          'Move the occupant aside — the file or directory at each path — then re-run `ptah harness doctor --fix`. The same list is on the Skills & Plugins page, in the harness health badge. Nothing here proves Ptah wrote these, so they may be your own work: keep what you move, and read it before you discard anything.',
         paths,
       },
     );
@@ -955,21 +1049,12 @@ export class HarnessReconcilerService {
 }
 
 /**
- * Why one blocked path could not be written, in words a user can act on.
- *
- * Two shapes, because a blocked MCP entry is not a file at all: it is a server
- * key inside a config file the user also writes, so telling them to move or
- * delete a path would name something that does not exist.
- */
-/**
  * A canonical, order-independent identity for one blocked set.
  *
  * Sorted because target iteration order is the registration order and a host
  * that registers its targets differently must not read as a changed set. The
- * `reason` is part of the key on purpose: the same path can move from
- * "occupied by a file or directory Ptah does not own" to the MCP-key wording
- * when a target's facet changes, and that is a different fact about the same
- * path rather than the same one repeated.
+ * `reason` stays part of the key so a later change of wording reads as a
+ * different fact about the same path rather than the same one repeated.
  */
 function blockedSetKey(
   paths: readonly { target: string; relPath: string; reason: string }[],
@@ -980,10 +1065,44 @@ function blockedSetKey(
     .join('\n');
 }
 
-function blockedReason(relPath: string): string {
-  return isMcpFragmentKey(relPath)
-    ? 'the config file already defines this server key, and Ptah did not write it'
-    : 'occupied by a file or directory Ptah does not own';
+/**
+ * The health fields that describe the policy a pass planned against: a frozen
+ * pass reads `policy-unknown` whatever the user layer held, and the
+ * fingerprint the source state carried is stamped as-is (absent stays absent,
+ * so a report from a reader with no layered policy is unchanged).
+ */
+function policyHealth(
+  source: HarnessSourceState,
+  desired: HarnessDesiredState,
+): Pick<HarnessHealth, 'sources' | 'policyFingerprint'> {
+  return {
+    sources: source.policyUnknown === true ? 'policy-unknown' : desired.sources,
+    ...(source.policyFingerprint === undefined
+      ? {}
+      : { policyFingerprint: source.policyFingerprint }),
+  };
+}
+
+/**
+ * A plan with every change taken out, for a pass whose capability policy
+ * could not be read (TASK_2026_560, fail-closed).
+ *
+ * The desired state of such a pass cannot say which skills and plugins are
+ * off, so any write could re-add one the user disabled and any removal could
+ * reap one they kept. Migrations wait too: each is a one-time repair a later,
+ * readable pass still finds. Ownership stays exactly what the manifest
+ * recorded (an adoption this pass planned is not taken), so a frozen pass
+ * applies nothing (TASK_2026_979: no MCP entry moves either).
+ */
+function freezePlan(plan: HarnessPlan, manifest: ManagedManifest): HarnessPlan {
+  return {
+    ...plan,
+    writes: [],
+    removals: [],
+    migrations: [],
+    adopted: [],
+    baseEntries: { ...manifest.entries },
+  };
 }
 
 function sortKeys(entries: ManagedEntries): ManagedEntries {

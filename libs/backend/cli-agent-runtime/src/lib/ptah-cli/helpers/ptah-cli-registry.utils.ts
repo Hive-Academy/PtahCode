@@ -7,17 +7,29 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES } from '@ptah-extension/platform-core';
+import type {
+  AgentRoleChannel,
+  AgentRoleDelivery,
+} from '@ptah-extension/shared';
 
 /**
  * Secret key prefix for Ptah CLI API keys.
- * Full key format: `ptahCli.{agentId}`
+ * Full key format: `ptahCli.{agentId}`. The `ptahCli.` slot family is declared
+ * non-auth so a saved agent key does not re-initialize the SDK adapter.
  */
-export const PTAH_CLI_KEY_PREFIX = 'ptahCli';
+export const PTAH_CLI_KEY_PREFIX =
+  NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES.ptahCliAgentKey.slice(0, -1);
 
 /**
  * Config key for Ptah CLI configurations in ConfigManager
  */
 export const PTAH_CLI_AGENTS_CONFIG_KEY = 'ptahCliAgents';
+
+export const PTAH_CLI_ROLE_DELIVERY: {
+  readonly roleDelivery: AgentRoleDelivery;
+  readonly roleChannel: AgentRoleChannel;
+} = { roleDelivery: 'preamble', roleChannel: 'system-prompt' };
 
 /**
  * Generate a cryptographically random ID for new Ptah CLI instances.
@@ -80,6 +92,9 @@ export function summarizeToolInput(
   try {
     const str = JSON.stringify(input);
     return str.length > 150 ? str.substring(0, 147) + '...' : str;
+    // degradation-audit: optional-capability - this is a display-only summary
+    // for structured segments; an unstringifiable input just means no summary
+    // is shown, per the doc comment's "or undefined if empty" contract.
   } catch {
     return undefined;
   }

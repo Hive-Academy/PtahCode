@@ -1,12 +1,18 @@
 export const MEMORY_CONTRACT_TOKENS = {
   MEMORY_READER: Symbol.for('PtahMemoryReader'),
   MEMORY_LISTER: Symbol.for('PtahMemoryLister'),
+  MEMORY_USAGE_RECORDER: Symbol.for('PtahMemoryUsageRecorder'),
   CODE_SYMBOL_READER: Symbol.for('PtahCodeSymbolReader'),
   CURATOR_LLM: Symbol.for('PtahCuratorLlm'),
   COMPACTION_CALLBACK_REGISTRY: Symbol.for('SdkCompactionCallbackRegistry'),
   SYMBOL_SINK: Symbol.for('PtahSymbolSink'),
   TRANSCRIPT_READER: Symbol.for('memory-contracts.TranscriptReader'),
   KNOWLEDGE_AGENT: Symbol.for('PtahKnowledgeAgentService'),
+  MEMORY_OWNER_LIVENESS: Symbol.for('PtahMemoryOwnerLiveness'),
+  BOT_SESSION_ASSOCIATION: Symbol.for('PtahBotSessionAssociation'),
+  MEMORY_OWNER_RESOLVER: Symbol.for('PtahMemoryOwnerResolver'),
+  BOT_MEMORY_ACCESS: Symbol.for('PtahBotMemoryAccess'),
+  BOT_MEMORY_ADMISSION: Symbol.for('PtahBotMemoryAdmission'),
 } as const;
 
 /**

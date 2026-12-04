@@ -36,6 +36,14 @@ import { resolveHookCwd, resolveHookSessionId } from './hook-session-resolver';
 import type { LiveUsageTracker } from './live-usage-tracker';
 import type { CompactionCallbackRegistry } from './compaction-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
+import type { CompactionBoundaryGenerationRegistry } from './compaction-boundary-generation-registry';
+import type { CompactionCoordinator } from './compaction/compaction-coordinator';
+import type { IContextUsagePort } from './compaction/context-usage.port';
+import type { SubagentBudgetMonitor } from './compaction/subagent-budget-monitor';
+import type { IdleCompactionSignals } from './compaction/idle/idle-compaction.types';
+
+/** The session-keyed per-session state PostCompact moves to the new id. */
+type PostCompactRekeyTarget = Pick<IContextUsagePort, 'rekey'>;
 
 /**
  * Callback type for notifying when compaction starts
@@ -103,8 +111,24 @@ export function isPostCompactHook(
  * const options = { ...otherOptions, hooks: { ...existingHooks, ...hooks } };
  * ```
  */
+/**
+ * Monotonic clock for attempt timing. `performance.now()` never jumps with the
+ * wall clock, so a duration is a duration even across an NTP correction.
+ */
+function monotonicNowMs(): number {
+  return performance.now();
+}
+
 @injectable()
 export class CompactionHookHandler {
+  /**
+   * Compaction attempts opened by PreCompact and not yet closed by PostCompact,
+   * across every query in this process. It is the only overlap signal we have:
+   * the hooks carry no request id, so pairing an attempt with a concurrent
+   * provider call is interval overlap, never an exact correlation.
+   */
+  private openCompactionAttempts = 0;
+
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_LIVE_USAGE_TRACKER)
@@ -113,7 +137,81 @@ export class CompactionHookHandler {
     private readonly callbackRegistry?: CompactionCallbackRegistry,
     @inject(SDK_TOKENS.SDK_ADAPTER_EVENTS)
     private readonly sdkAdapterEvents?: SdkAdapterEvents,
+    /**
+     * Receives the PreCompact expectation so a PostCompact-only reload is
+     * verified against the JSONL even when no live compact_boundary arrives.
+     */
+    @inject(SDK_TOKENS.SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY)
+    private readonly boundaryRegistry?: CompactionBoundaryGenerationRegistry,
+    /**
+     * A8 compaction state machine. PreCompact opens a compaction there and
+     * PostCompact rebinds it to the post-compaction `session_id`. Fail-open:
+     * a coordinator error is logged and never reaches the SDK hook path.
+     */
+    @inject(SDK_TOKENS.SDK_COMPACTION_COORDINATOR)
+    private readonly compactionCoordinator?: CompactionCoordinator,
+    /**
+     * The per-turn context reader and the subagent budget monitor key their
+     * state by session id; PostCompact moves it to the new id next to the
+     * coordinator rebind. Fail-open with one warn each. The monitor factory
+     * resolves the dispatcher lazily, so constructing it here adds no cycle.
+     */
+    @inject(SDK_TOKENS.SDK_CONTEXT_USAGE_PORT)
+    private readonly contextUsagePort?: IContextUsagePort,
+    @inject(SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR)
+    private readonly subagentBudgetMonitor?: SubagentBudgetMonitor,
+    @inject(SDK_TOKENS.SDK_IDLE_COMPACTION, { isOptional: true })
+    private readonly idleCompaction?: Pick<IdleCompactionSignals, 'rekey'>,
   ) {}
+
+  /**
+   * Move the port's and the monitor's session state from the id this
+   * compaction was opened under to the PostCompact id. Each target is
+   * independent: one that throws is logged once and never stops the other.
+   */
+  private rekeySessionState(fromSessionId: string, toSessionId: string): void {
+    const targets: ReadonlyArray<
+      readonly [string, PostCompactRekeyTarget | undefined]
+    > = [
+      ['context-usage-port', this.contextUsagePort],
+      ['subagent-budget-monitor', this.subagentBudgetMonitor],
+      ['idle-compaction', this.idleCompaction],
+    ];
+    for (const [name, target] of targets) {
+      if (!target) continue;
+      try {
+        target.rekey(fromSessionId, toSessionId);
+      } catch (error: unknown) {
+        this.logger.warn(
+          '[CompactionHookHandler] PostCompact rekey failed, keeping the old session id',
+          {
+            target: name,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+    }
+  }
+
+  /** Forward a hook event to the coordinator; one warn line on failure. */
+  private notifyCoordinator(
+    event: 'PreCompact' | 'PostCompact',
+    notify: (coordinator: CompactionCoordinator) => void,
+  ): void {
+    const coordinator = this.compactionCoordinator;
+    if (!coordinator) return;
+    try {
+      notify(coordinator);
+    } catch (error: unknown) {
+      this.logger.warn(
+        '[CompactionHookHandler] Compaction coordinator failed on hook event',
+        {
+          event,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
 
   /**
    * Create hooks configuration for SDK query options
@@ -143,6 +241,82 @@ export class CompactionHookHandler {
     });
 
     const sdkAdapterEvents = this.sdkAdapterEvents;
+
+    // PreCompact and PostCompact of ONE compaction share this closure. The id
+    // PreCompact resolved is a better fallback for a PostCompact payload that
+    // lacks `session_id` than the captured closure id, which for a new session
+    // is the tab id — no tab owns that as a session, so the renderer no-oped.
+    // Reset once PostCompact has been handled; a PreCompact that finds it still
+    // set is a retry of the same open compaction.
+    let preCompactSessionId: string | null = null;
+
+    // Metadata-only attempt timing (TASK_2026_411 B8). One query compacts one
+    // attempt at a time; a PreCompact that arrives while one is still open is
+    // a retry, and the open attempt is closed as superseded. Nothing here reads
+    // a prompt, summary, instruction, header or credential. Every step is
+    // wrapped: timing must never throw into the SDK's hook path.
+    let attemptOrdinal = 0;
+    let openAttempt: {
+      readonly ordinal: number;
+      readonly trigger: 'manual' | 'auto';
+      readonly startedAtMs: number;
+      readonly overlappingAtStart: number;
+    } | null = null;
+    const closeAttempt = (status: 'completed' | 'superseded'): void => {
+      if (!openAttempt) return;
+      this.openCompactionAttempts = Math.max(
+        0,
+        this.openCompactionAttempts - 1,
+      );
+      this.logger.info(
+        status === 'completed'
+          ? '[CompactionHookHandler] Compaction attempt completed'
+          : '[CompactionHookHandler] Compaction attempt superseded before PostCompact',
+        {
+          attempt: openAttempt.ordinal,
+          trigger: openAttempt.trigger,
+          status,
+          durationMs: Math.round(monotonicNowMs() - openAttempt.startedAtMs),
+          overlappingAttemptsAtStart: openAttempt.overlappingAtStart,
+          overlappingAttemptsAtEnd: this.openCompactionAttempts,
+          overlapCorrelation: { exact: false },
+        },
+      );
+      openAttempt = null;
+    };
+    const beginAttempt = (trigger: 'manual' | 'auto'): void => {
+      try {
+        closeAttempt('superseded');
+        attemptOrdinal += 1;
+        openAttempt = {
+          ordinal: attemptOrdinal,
+          trigger,
+          startedAtMs: monotonicNowMs(),
+          overlappingAtStart: this.openCompactionAttempts,
+        };
+        this.openCompactionAttempts += 1;
+        this.logger.info('[CompactionHookHandler] Compaction attempt started', {
+          attempt: attemptOrdinal,
+          trigger,
+          overlappingAttempts: openAttempt.overlappingAtStart,
+          overlapCorrelation: { exact: false },
+        });
+      } catch (error: unknown) {
+        this.logger.debug('[CompactionHookHandler] Attempt timing failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    const endAttempt = (): void => {
+      try {
+        closeAttempt('completed');
+      } catch (error: unknown) {
+        this.logger.debug('[CompactionHookHandler] Attempt timing failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+
     return {
       PreCompact: [
         {
@@ -182,6 +356,7 @@ export class CompactionHookHandler {
                   );
                   return { continue: true };
                 }
+                beginAttempt(trigger);
                 const resolvedSessionId = resolveHookSessionId(
                   input.session_id,
                   sessionId,
@@ -198,6 +373,46 @@ export class CompactionHookHandler {
                   );
                   return { continue: true };
                 }
+                // A retry needs BOTH halves: the hook-level marker for this
+                // same session still open (PostCompact has not closed it), AND
+                // an announcement the registry has not settled. The marker
+                // alone is not enough — a compaction whose PostCompact never
+                // fires leaves it set forever, and the NEXT genuine compaction
+                // was then mistaken for a retry and recorded no expectation, so
+                // its Post-only reload had nothing to verify (PR #493 review C).
+                const markerStillOpen =
+                  preCompactSessionId === resolvedSessionId;
+                const retryOfOpenCompaction =
+                  markerStillOpen &&
+                  (this.boundaryRegistry?.hasUnsettledPreCompact(
+                    resolvedSessionId,
+                  ) ??
+                    true);
+                preCompactSessionId = resolvedSessionId;
+                // Interactive sessions only: a callback-less child compaction
+                // never drives a UI reload, and a pending expectation is never
+                // evicted — recording those could saturate the registry. A retry
+                // of the still-open compaction must not count a second one.
+                if (capturedCallback && !retryOfOpenCompaction) {
+                  try {
+                    this.boundaryRegistry?.recordPreCompact(resolvedSessionId);
+                  } catch (registryError: unknown) {
+                    this.logger.warn(
+                      '[CompactionHookHandler] Failed to record PreCompact expectation',
+                      {
+                        error:
+                          registryError instanceof Error
+                            ? registryError.message
+                            : String(registryError),
+                      },
+                    );
+                  }
+                }
+                // The coordinator ignores an id it does not track and a
+                // PreCompact that arrives while a compaction is already open.
+                this.notifyCoordinator('PreCompact', (coordinator) =>
+                  coordinator.onPreCompact(resolvedSessionId, trigger),
+                );
                 this.logger.info(
                   '[CompactionHookHandler] PreCompact hook triggered',
                   {
@@ -304,11 +519,37 @@ export class CompactionHookHandler {
                   );
                   return { continue: true };
                 }
+                endAttempt();
 
+                const postFallbackSessionId = preCompactSessionId ?? sessionId;
+                preCompactSessionId = null;
+                // Rebind the coordinator record from the id this compaction was
+                // opened under to the PostCompact payload id when they differ
+                // (the coordinator no-ops on an equal or untracked id).
+                const postPayloadSessionId = resolveHookSessionId(
+                  input.session_id,
+                  null,
+                );
+                if (postFallbackSessionId) {
+                  this.notifyCoordinator('PostCompact', (coordinator) =>
+                    coordinator.onPostCompact(
+                      postFallbackSessionId,
+                      postPayloadSessionId ?? postFallbackSessionId,
+                    ),
+                  );
+                }
+                if (postFallbackSessionId && postPayloadSessionId) {
+                  this.rekeySessionState(
+                    postFallbackSessionId,
+                    postPayloadSessionId,
+                  );
+                }
                 if (sdkAdapterEvents) {
+                  // Payload first (hook identity rule); the PreCompact-resolved
+                  // id of this same compaction before the captured closure id.
                   const resolvedSessionId = resolveHookSessionId(
                     input.session_id,
-                    sessionId,
+                    postFallbackSessionId,
                   );
                   const resolvedCwd = resolveHookCwd(input.cwd, cwd);
                   if (!resolvedSessionId || !resolvedCwd) {

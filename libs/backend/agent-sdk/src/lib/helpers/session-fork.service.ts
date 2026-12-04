@@ -1,6 +1,6 @@
 import { injectable, inject } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { ISessionOrganizationRecorder } from '@ptah-extension/platform-core';
 import type { SessionId, MessageAnchorHint } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
@@ -53,10 +53,15 @@ export class SessionForkService {
     private readonly historyReader: SessionHistoryReaderService,
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
     private readonly sessionLifecycle: SessionLifecycleManager,
-    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
-    private readonly workspaceProvider: IWorkspaceProvider,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
+    /**
+     * Session-organization capture port. Registered only where the SQLite
+     * connection is (absent in VS Code today); when absent, fork lineage is
+     * not recorded.
+     */
+    @inject(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, { isOptional: true })
+    private readonly recorder: ISessionOrganizationRecorder | null = null,
   ) {}
 
   async forkSession(params: ForkSessionParams): Promise<ForkSessionResult> {
@@ -81,12 +86,20 @@ export class SessionForkService {
         );
       }
 
+      // The fork belongs to the source's project, never the active folder:
+      // with two projects open that would file it under the wrong one
+      // (PTAH-37). Checked before the SDK call so a failure leaves no
+      // orphan transcript behind.
       const sourceMetadata = await this.metadataStore.get(sessionId);
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      const forkWorkspacePath = sourceMetadata?.workspaceId ?? workspaceRoot;
+      const forkWorkspacePath = sourceMetadata?.workspaceId?.trim();
+      if (!forkWorkspacePath) {
+        throw new SdkError(
+          `Cannot fork session ${sessionId}: it has no saved project folder. Forking would create a metadata record the sidebar and authorization layer would reject.`,
+        );
+      }
 
       let resolvedUpToMessageId: string | undefined = upToMessageId;
-      if (upToMessageId !== undefined && forkWorkspacePath) {
+      if (upToMessageId !== undefined) {
         resolvedUpToMessageId = await this.historyReader.resolveNativeMessageId(
           sessionId,
           forkWorkspacePath,
@@ -110,7 +123,7 @@ export class SessionForkService {
         title,
         // Pin the project directory so the SDK reads the same transcript the
         // resolver validated against, instead of relying on a global scan.
-        ...(forkWorkspacePath ? { dir: forkWorkspacePath } : {}),
+        dir: forkWorkspacePath,
       });
 
       const suffix = kind === 'rewind' ? '(rewind)' : '(fork)';
@@ -120,20 +133,24 @@ export class SessionForkService {
           ? `${sourceMetadata.name} ${suffix}`
           : 'Forked session');
 
-      const workspaceId =
-        sourceMetadata?.workspaceId ??
-        this.workspaceProvider.getWorkspaceRoot();
-      if (!workspaceId) {
-        throw new SdkError(
-          `Cannot fork session ${sessionId}: source metadata has no workspaceId and no active workspace folder is open. Forking would create a poisoned metadata record that the sidebar and authorization layer would reject.`,
-        );
-      }
+      const workspaceId = forkWorkspacePath;
       await this.metadataStore.create(
         result.sessionId,
         workspaceId,
         forkName,
         'forked',
+        undefined,
+        undefined,
+        undefined,
+        sourceMetadata?.phase,
       );
+      // Both ids are SDK session UUIDs: the SDK-issued fork id and the source
+      // id the SDK just forked from. The port never throws.
+      this.recorder?.recordLineage({
+        sessionId: result.sessionId,
+        forkOfSessionId: sessionId,
+        workspaceRootHint: workspaceId,
+      });
 
       this.logger.info('[SessionForkService] Session forked successfully', {
         sourceSessionId: sessionId,
@@ -191,8 +208,9 @@ export class SessionForkService {
     // same way fork does. Best-effort: if resolution fails (e.g. the line is
     // not yet flushed), fall back to the raw id rather than blocking the rewind.
     const sourceMetadata = await this.metadataStore.get(sessionId);
-    const rewindWorkspacePath =
-      sourceMetadata?.workspaceId ?? this.workspaceProvider.getWorkspaceRoot();
+    // The session's own project, not the active folder (PTAH-37). Without
+    // one the raw id is used, as for any failed resolution.
+    const rewindWorkspacePath = sourceMetadata?.workspaceId?.trim();
     let resolvedUserMessageId = userMessageId;
     if (rewindWorkspacePath) {
       try {

@@ -38,6 +38,80 @@ describe('SubagentStateStore', () => {
     store = new SubagentStateStore(logger);
   });
 
+  it('discards held starts only for the requested parent session', () => {
+    store.holdUnboundStart({
+      agentId: 'shared-agent', parentSessionId: 'parent-a', agentType: 'a', startedAt: 1,
+    });
+    store.holdUnboundStart({
+      agentId: 'shared-agent', parentSessionId: 'parent-b', agentType: 'b', startedAt: 2,
+    });
+
+    expect(store.discardHeldUnboundStarts('shared-agent', 'parent-a')).toBe(1);
+    expect(store.getHeldUnboundStarts('shared-agent')).toEqual([
+      expect.objectContaining({ parentSessionId: 'parent-b' }),
+    ]);
+  });
+
+  it('treats an unresolved parent session as its own key, never every session', () => {
+    store.holdUnboundStart({
+      agentId: 'shared-agent', parentSessionId: 'parent-a', agentType: 'a', startedAt: 1,
+    });
+    store.holdUnboundStart({
+      agentId: 'shared-agent', agentType: 'held-without-a-session', startedAt: 2,
+    });
+
+    // PR #655: `undefined` used to drop every session's held start for the
+    // agent; it now drops only the one held without a resolved session, so
+    // parent-a's start survives until its own Task result binds it.
+    expect(store.discardHeldUnboundStarts('shared-agent', undefined)).toBe(1);
+    expect(store.getHeldUnboundStarts('shared-agent')).toEqual([
+      expect.objectContaining({ parentSessionId: 'parent-a' }),
+    ]);
+
+    // A resolved key still drops only that session's start.
+    store.holdUnboundStart({
+      agentId: 'shared-agent', agentType: 'held-without-a-session', startedAt: 3,
+    });
+    expect(store.discardHeldUnboundStarts('shared-agent', 'parent-a')).toBe(1);
+    expect(store.getHeldUnboundStarts('shared-agent')).toEqual([
+      expect.objectContaining({ agentType: 'held-without-a-session' }),
+    ]);
+  });
+
+  it('holds a blank parent session under the unresolved key', () => {
+    store.holdUnboundStart({
+      agentId: 'blank-agent', parentSessionId: '', agentType: 'a', startedAt: 1,
+    });
+
+    expect(store.discardHeldUnboundStarts('blank-agent')).toBe(1);
+    expect(store.getHeldUnboundStarts('blank-agent')).toEqual([]);
+  });
+
+  describe('activity clock', () => {
+    it('now() reads the injected clock on every call', () => {
+      let t = 1_000;
+      const clocked = new SubagentStateStore(logger, () => t);
+      expect(clocked.now()).toBe(1_000);
+      t = 2_500;
+      expect(clocked.now()).toBe(2_500);
+    });
+
+    it('now() defaults to Date.now() read at call time', () => {
+      const spy = jest.spyOn(Date, 'now').mockReturnValue(42);
+      try {
+        expect(store.now()).toBe(42);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('set stores the record as given and does not stamp activity', () => {
+      const record = makeRecord({ toolCallId: 'tc-carry' });
+      store.set('tc-carry', record);
+      expect(store.getRaw('tc-carry')?.lastActivityAt).toBeUndefined();
+    });
+  });
+
   describe('basic CRUD', () => {
     it('set and getRaw and has return expected values', () => {
       const record = makeRecord({ toolCallId: 'tc-a' });

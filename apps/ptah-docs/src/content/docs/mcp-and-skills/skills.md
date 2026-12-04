@@ -1,6 +1,6 @@
 ---
 title: Skills
-description: Scoped knowledge packs Ptah can invoke — and how skill junctions make them available to every AI client.
+description: Scoped knowledge packs Ptah can invoke — and how harness sync makes them available to every AI client.
 ---
 
 A **skill** is a small, focused prompt package with a deterministic trigger. When the model decides a skill is relevant, its contents are injected into context on the spot. Skills are how Ptah keeps expertise modular: one skill per topic, versioned, and reusable across providers.
@@ -40,15 +40,26 @@ Every skill's `description` field is the trigger. The orchestrator scans availab
 Concrete verbs and nouns in the description dramatically improve skill discovery. Aim for "when to use" rather than "what it does."
 :::
 
+## Skill dependencies
+
+Some skills declare other skills under `## Requires` in their `SKILL.md`. In `ptah-core`:
+
+- **`agent-lanes`** defines how to discover, address, run, message, recover, and verify background CLI lanes. Load it before `ptah_agent_spawn`.
+- **`orchestration`** chooses the development workflow and assigns phases to sub-agents or lanes. It requires `agent-lanes` for CLI work. If that skill is unavailable, it asks you to enable it and continues with sub-agents only.
+- **`tribunal`** runs Council, Forge, Race, and Crucible. It requires `agent-lanes` for every move, plus `orchestration` for Relay launches and Crucible's task-folder rules. If a required skill is unavailable, it names the skill to enable before proceeding.
+
+These are skill instructions, not automatic dependency installation. Disabling or excluding a required skill does not enable it again or remove its dependents. Keep the required skills selected and enabled through all [three selection gates](/plugins/skill-toggles/#how-it-interacts-with-the-other-two-gates).
+
+Skill availability and tool availability are separate. If `ptah_agent_*` tools are absent, the agent works with its native tools and says so. It does not probe for unavailable tools.
+
 ## Harness sync — sharing across AI clients
 
-Ptah goes beyond its own sessions. It keeps one editable copy of each skill in
+PtahCode keeps one editable copy of each skill in
 the user layer at `~/.ptah/user/skills/<skill-name>/`, then reconciles that
 layer out to every AI tool it detects on your machine.
 
-**The reconciler writes real files, not links.** Earlier versions used symbolic
-links and Windows junctions. They are gone. Each target directory now holds a
-manifest-owned copy, so a tool that cannot follow a link still reads the skill.
+The reconciler writes real files, not links. Each target directory holds a
+manifest-owned copy.
 
 | Target(s)             | Directory                         |
 | --------------------- | --------------------------------- |
@@ -87,17 +98,17 @@ be committed. Edit the source in `~/.ptah/user/skills/`, never a copy.
 | -------------------------------------------------- | --------------------------------------------------------- |
 | Knowledge pack injected into current context       | Separate sub-session with its own context window          |
 | No token isolation                                 | Token-isolated — good for large background work           |
-| Invoked automatically when description matches     | Invoked explicitly via `ptah_agent_spawn` or orchestrator |
+| Invoked automatically when description matches     | Sub-agents invoked by the orchestrator; CLI lanes via `ptah_agent_spawn` |
 | Best for: patterns, checklists, reference material | Best for: multi-step execution, long-running tasks        |
 
-## Auto-discovered skills
+## Skills Library
 
-Beyond hand-authored skills, Ptah can **generate skills from your own usage**. The [Skill Synthesis](/skill-synthesis/) pipeline watches sessions for repeated successful trajectories and, after the 3rd success, materialises a `SKILL.md` at `~/.ptah/skills/<slug>/`. From that point the auto-skill participates in the same discovery, harness sync, and trigger-matching as any hand-authored skill — there's no second runtime path.
+Open **Thoth → Skills** in PtahCode to manage user-layer copies of skills, agents, and commands. You can edit a copy, review its history, and restore an earlier version. When a copy diverges from its upstream source, you can rebase it or keep your version.
 
-You can review, force-promote, or reject candidates in **Settings → Skill Synthesis**.
+**Enhance now** can propose a change when the action is available. Review the preview before applying it. See the [Skills Library](/skill-synthesis/) for details.
 
 ## Next steps
 
 - [Browse the popular skill catalog](/mcp-and-skills/popular-skills/)
 - [Create your own skill](/mcp-and-skills/creating-skills/)
-- [How auto-discovered skills work](/skill-synthesis/)
+- [Manage the Skills Library](/skill-synthesis/)

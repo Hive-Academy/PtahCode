@@ -24,6 +24,9 @@ function parseSubject(
 
 @injectable()
 export class MemoryStoreSymbolSink implements ISymbolSink {
+  purgeStaleRoots(signal?: AbortSignal): Promise<{ roots: number; rows: number }> {
+    return this.codeSymbols.purgeStaleRoots(Date.now(), undefined, signal);
+  }
   constructor(
     @inject(MEMORY_TOKENS.CODE_SYMBOL_STORE)
     private readonly codeSymbols: CodeSymbolStore,
@@ -34,10 +37,54 @@ export class MemoryStoreSymbolSink implements ISymbolSink {
   }
 
   async insertSymbols(chunks: readonly SymbolChunkInsert[]): Promise<void> {
-    if (chunks.length === 0) return;
+    const entries = this.toEntries(chunks);
+    if (entries.length === 0) return;
+    await this.codeSymbols.insertBatch(entries);
+  }
+
+  async replaceFileSymbols(
+    workspaceRoot: string,
+    filePath: string,
+    chunks: readonly SymbolChunkInsert[],
+    fingerprint?: string | null,
+  ): Promise<void> {
+    await this.codeSymbols.replaceFileSymbols(
+      workspaceRoot,
+      filePath,
+      this.toEntries(chunks),
+      fingerprint,
+    );
+  }
+
+  isFileUnchanged(
+    workspaceRoot: string,
+    filePath: string,
+    candidate: string,
+  ): boolean {
+    return this.codeSymbols.isFileUnchanged(workspaceRoot, filePath, candidate);
+  }
+
+  markRootValidated(workspaceRoot: string): void {
+    this.codeSymbols.markRootValidated(workspaceRoot);
+  }
+
+  purgeMissing(workspaceRoot: string, presentPaths: readonly string[]): number {
+    return this.codeSymbols.purgeMissing(workspaceRoot, presentPaths);
+  }
+
+  private toEntries(chunks: readonly SymbolChunkInsert[]): CodeSymbolInsert[] {
     const entries: CodeSymbolInsert[] = [];
     for (const chunk of chunks) {
-      const parsed = parseSubject(chunk.subject);
+      // A producer-supplied kind and name win: a name holding `:` cannot be
+      // parsed back out of the subject.
+      const parsed =
+        chunk.kind !== undefined &&
+        chunk.symbolName !== undefined &&
+        chunk.kind.length > 0 &&
+        chunk.symbolName.length > 0 &&
+        chunk.subject.startsWith('code:')
+          ? { kind: chunk.kind, symbolName: chunk.symbolName }
+          : parseSubject(chunk.subject);
       if (!parsed) continue;
       entries.push({
         workspaceRoot: chunk.workspaceRoot,
@@ -49,6 +96,6 @@ export class MemoryStoreSymbolSink implements ISymbolSink {
         tokenCount: chunk.tokenCount,
       });
     }
-    await this.codeSymbols.insertBatch(entries);
+    return entries;
   }
 }

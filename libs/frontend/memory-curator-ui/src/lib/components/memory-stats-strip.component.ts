@@ -1,13 +1,13 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import {
-  Archive,
-  Brain,
-  Clock,
-  Code,
-  Database,
-  LucideAngularModule,
-} from 'lucide-angular';
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+} from '@angular/core';
+import {
+  PtahInstrumentBandComponent,
+  type PtahInstrumentBandSegment,
+} from '@ptah-extension/ui';
 
 export interface MemoryStatCounts {
   readonly core: number;
@@ -20,117 +20,61 @@ export interface MemoryStatCounts {
   selector: 'ptah-memory-stats-strip',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, LucideAngularModule],
+  imports: [PtahInstrumentBandComponent],
   template: `
-    @let c = counts();
-    <div
-      class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5"
-      aria-label="Memory tier statistics"
-    >
-      <div class="stats bg-base-200/40 border border-base-content/10 shadow-sm">
-        <div class="stat p-4">
-          <div class="stat-figure text-primary">
-            <lucide-angular
-              [img]="BrainIcon"
-              class="w-6 h-6"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="stat-title text-base-content-muted">Core</div>
-          <div
-            class="stat-value text-2xl text-primary tabular-nums"
-            data-testid="memory-stat-core"
-          >
-            {{ c.core }}
-          </div>
-        </div>
-      </div>
-
-      <div class="stats bg-base-200/40 border border-base-content/10 shadow-sm">
-        <div class="stat p-4">
-          <div class="stat-figure text-info">
-            <lucide-angular
-              [img]="DatabaseIcon"
-              class="w-6 h-6"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="stat-title text-base-content-muted">Recall</div>
-          <div
-            class="stat-value text-2xl text-info tabular-nums"
-            data-testid="memory-stat-recall"
-          >
-            {{ c.recall }}
-          </div>
-        </div>
-      </div>
-
-      <div class="stats bg-base-200/40 border border-base-content/10 shadow-sm">
-        <div class="stat p-4">
-          <div class="stat-figure text-base-content-muted">
-            <lucide-angular
-              [img]="ArchiveIcon"
-              class="w-6 h-6"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="stat-title text-base-content-muted">Archival</div>
-          <div
-            class="stat-value text-2xl text-base-content-muted tabular-nums"
-            data-testid="memory-stat-archival"
-          >
-            {{ c.archival }}
-          </div>
-        </div>
-      </div>
-
-      <div
-        class="stats bg-base-200/40 border border-base-content/10 shadow-sm"
-        title="Indexed code symbols (functions, classes, methods) — shown separately from curated memory"
-      >
-        <div class="stat p-4">
-          <div class="stat-figure text-secondary">
-            <lucide-angular
-              [img]="CodeIcon"
-              class="w-6 h-6"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="stat-title text-base-content-muted">Code index</div>
-          <div
-            class="stat-value text-2xl text-secondary tabular-nums"
-            data-testid="memory-stat-code-index"
-          >
-            {{ c.codeIndex }}
-          </div>
-        </div>
-      </div>
-
-      <div class="stats bg-base-200/40 border border-base-content/10 shadow-sm">
-        <div class="stat p-4">
-          <div class="stat-figure text-base-content-muted">
-            <lucide-angular
-              [img]="ClockIcon"
-              class="w-6 h-6"
-              aria-hidden="true"
-            />
-          </div>
-          <div class="stat-title text-base-content-muted">Last curated</div>
-          <div class="stat-value text-sm font-medium text-base-content-muted">
-            {{ lastCuratedLabel() }}
-          </div>
-        </div>
-      </div>
-    </div>
+    <ptah-instrument-band
+      ariaLabel="Memory tier statistics"
+      [segments]="segments()"
+    />
   `,
 })
 export class MemoryStatsStripComponent {
   public readonly counts = input.required<MemoryStatCounts>();
   public readonly lastCuratedLabel = input<string>('never');
 
-  protected readonly BrainIcon = Brain;
-  protected readonly DatabaseIcon = Database;
-  protected readonly ArchiveIcon = Archive;
-  protected readonly CodeIcon = Code;
-  protected readonly ClockIcon = Clock;
+  protected readonly segments = computed<readonly PtahInstrumentBandSegment[]>(
+    () => {
+      const c = this.counts();
+      return [
+        {
+          id: 'core',
+          label: 'Core',
+          value: String(c.core),
+          tone: 'ok',
+          testId: 'memory-stat-core',
+        },
+        {
+          id: 'recall',
+          label: 'Recall',
+          value: String(c.recall),
+          tone: 'info',
+          testId: 'memory-stat-recall-tile',
+          valueTestId: 'memory-stat-recall',
+        },
+        {
+          id: 'archival',
+          label: 'Archival',
+          value: String(c.archival),
+          tone: 'idle',
+          testId: 'memory-stat-archival',
+        },
+        {
+          id: 'code-index',
+          label: 'Code index',
+          value: String(c.codeIndex),
+          tone: 'info',
+          testId: 'memory-stat-code-index',
+          title:
+            'Indexed code symbols (functions, classes, methods) — shown separately from curated memory',
+        },
+        {
+          id: 'last-curated',
+          label: 'Last curated',
+          value: this.lastCuratedLabel(),
+          tone: 'idle',
+          testId: 'memory-stat-last-curated',
+        },
+      ];
+    },
+  );
 }

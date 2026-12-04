@@ -9,6 +9,9 @@
  */
 
 export const PLATFORM_TOKENS = {
+  LIVE_CHAT_SESSION_RESOLVER: Symbol.for('LiveChatSessionResolver'),
+  /** IWindowsJobAssigner - owned Windows process job. */
+  WINDOWS_JOB_ASSIGNER: Symbol.for('PlatformWindowsJobAssigner'),
   /** IFileSystemProvider — file read/write/watch/search */
   FILE_SYSTEM_PROVIDER: Symbol.for('PlatformFileSystemProvider'),
 
@@ -32,6 +35,14 @@ export const PLATFORM_TOKENS = {
   /** IUserInteraction — error/warning/info messages, quick pick, input box */
   USER_INTERACTION: Symbol.for('PlatformUserInteraction'),
 
+  /** IHostAttentionNotifications - native attention delivery. */
+  HOST_ATTENTION_NOTIFICATIONS: Symbol.for(
+    'PlatformHostAttentionNotifications',
+  ),
+
+  /** IPtahViewVisibility - aggregate Ptah sidebar/panel visibility. */
+  PTAH_VIEW_VISIBILITY: Symbol.for('PlatformPtahViewVisibility'),
+
   /** IOutputChannel — logging output channel */
   OUTPUT_CHANNEL: Symbol.for('PlatformOutputChannel'),
 
@@ -41,8 +52,14 @@ export const PLATFORM_TOKENS = {
   /** IEditorProvider — active editor and document events */
   EDITOR_PROVIDER: Symbol.for('PlatformEditorProvider'),
 
+  /** IEditorLauncher - detected external-editor launch routes */
+  EDITOR_LAUNCHER: Symbol.for('PlatformEditorLauncher'),
+
   /** IPlatformInfo — platform type, extension path, storage paths */
   PLATFORM_INFO: Symbol.for('PlatformInfo'),
+
+  /** HostKind — the host process providing the current platform services */
+  HOST_KIND: Symbol.for('HostKind'),
 
   /** ITokenCounter — platform-agnostic token counting */
   TOKEN_COUNTER: Symbol.for('PlatformTokenCounter'),
@@ -59,6 +76,50 @@ export const PLATFORM_TOKENS = {
   /** IMemoryWriter — upsert memory entries by stable (fingerprint, subject) identity. */
   MEMORY_WRITER: Symbol.for('PlatformMemoryWriter'),
 
+  /**
+   * ISessionOrganizationRecorder — capture port for session worktree, lineage,
+   * task and PR links. Adapter: @ptah-extension/session-organization, bound
+   * only when the SQLite connection is registered (unregistered on VS Code).
+   * Consumers inject it `{ isOptional: true }` and skip when absent.
+   */
+  SESSION_ORGANIZATION_RECORDER: Symbol.for(
+    'PlatformSessionOrganizationRecorder',
+  ),
+
+  /** IHarnessProposalStore — durable proposals keyed by SDK session id. */
+  HARNESS_PROPOSAL_STORE: Symbol.for('PlatformHarnessProposalStore'),
+
+  /**
+   * ISessionRecordRepository — one session store for every project (MP-1).
+   * Adapter: @ptah-extension/persistence-sqlite, registered on Electron and
+   * the CLI. Unregistered on VS Code; inject it `{ isOptional: true }`.
+   */
+  SESSION_RECORD_REPOSITORY: Symbol.for('PlatformSessionRecordRepository'),
+
+  /**
+   * IHostRunLeaseRepository — host-run heartbeats beside the session records.
+   * Registered with SESSION_RECORD_REPOSITORY; inject it `{ isOptional: true }`.
+   */
+  HOST_RUN_LEASE_REPOSITORY: Symbol.for('PlatformHostRunLeaseRepository'),
+
+  /** SessionUsageSink - accepted usage ledger writer. */
+  SESSION_USAGE_SINK: Symbol.for('PlatformSessionUsageSink'),
+
+  /** UsageReconciliationTrigger - schedules reconciliation after settled usage. */
+  USAGE_RECONCILIATION_TRIGGER: Symbol.for('PlatformUsageReconciliationTrigger'),
+
+  /** RepositoryIdentityResolver - resolves a worktree's repository identity. */
+  REPOSITORY_IDENTITY_RESOLVER: Symbol.for('PlatformRepositoryIdentityResolver'),
+
+  /** ISessionBlobStore — per-session bulk files. Registered with SESSION_RECORD_REPOSITORY. */
+  SESSION_BLOB_STORE: Symbol.for('PlatformSessionBlobStore'),
+
+  /** ISessionStoreGate — legacy copy-forward finished. Registered with SESSION_RECORD_REPOSITORY. */
+  SESSION_STORE_GATE: Symbol.for('PlatformSessionStoreGate'),
+
+  /** ISessionDriverLock — kernel-held local session driving lease. */
+  SESSION_DRIVER_LOCK: Symbol.for('PlatformSessionDriverLock'),
+
   /** IMasterKeyProvider — platform-specific 32-byte AES-256 master key retrieval. */
   MASTER_KEY_PROVIDER: Symbol.for('PlatformMasterKeyProvider'),
 
@@ -67,6 +128,15 @@ export const PLATFORM_TOKENS = {
 
   /** IMcpServerStatus — read-only port for querying the in-process MCP server status. Breaks the vscode-lm-tools ↔ cli-agent-runtime construction cycle. */
   MCP_SERVER_STATUS: Symbol.for('PlatformMcpServerStatus'),
+
+  /** IMcpCallerCredentials — mint and revoke MCP caller tokens. Bound by vscode-lm-tools; raw tokens are not stored. */
+  MCP_CALLER_CREDENTIALS: Symbol.for('PlatformMcpCallerCredentials'),
+
+  /** IMcpSubagentRootRegistrar — keeps the Ptah `.mcp.json` entry in a non-workspace folder (a child session's worktree) while a session runs there. Registered only by hosts that run the MCP server. */
+  MCP_SUBAGENT_ROOT_REGISTRAR: Symbol.for('PlatformMcpSubagentRootRegistrar'),
+
+  /** IMcpGateway — serves the user's own MCP servers through the `ptah` server. Bound by cli-agent-runtime only when auth secrets are registered; inject as optional. */
+  MCP_GATEWAY: Symbol.for('PlatformMcpGateway'),
 
   /** ITracer — performance tracing port (spans + breadcrumbs). Adapters: SentryTracerAdapter / NoopTracer (vscode-core). */
   TRACER: Symbol.for('Ptah.ITracer'),
@@ -92,16 +162,17 @@ export const PLATFORM_TOKENS = {
   FILE_DIALOG: Symbol.for('FileDialog'),
 
   /**
-   * IPtyHost — spawn/kill pseudo-terminals for the `terminal:*` RPC methods.
-   * Registered only by hosts whose profile sets `pty: true` (Electron today).
-   */
-  PTY_HOST: Symbol.for('PlatformPtyHost'),
-
-  /**
    * IAppUpdater — read/trigger the desktop update lifecycle for `update:*`.
    * Registered only by hosts whose profile sets `appUpdater: true`.
    */
   APP_UPDATER: Symbol.for('PlatformAppUpdater'),
+
+  /**
+   * IGitRootWatchRegistry — secondary per-root git watcher leases behind
+   * `git:watchRoots`. Registered only by hosts whose profile sets
+   * `gitRootWatch: true`.
+   */
+  GIT_ROOT_WATCH_REGISTRY: Symbol.for('PlatformGitRootWatchRegistry'),
 
   /**
    * ICallerWorkspaceResolver — workspace root of the in-flight MCP tool call.
@@ -111,4 +182,33 @@ export const PLATFORM_TOKENS = {
    * WORKSPACE_PROVIDER unchanged.
    */
   CALLER_WORKSPACE_RESOLVER: Symbol.for('PlatformCallerWorkspaceResolver'),
+
+  /** IArtifactStore — host-managed immutable HTML artifact persistence. */
+  ARTIFACT_STORE: Symbol.for('PlatformArtifactStore'),
+
+  /**
+   * IBootReadinessProvider — read-only boot snapshot for `boot:getReadiness`.
+   * Adapters: ElectronBootReadinessProvider (ptah-electron, delegates to
+   * BootCoordinator) / NullBootReadinessProvider (vscode-core default, always
+   * ready — VS Code and CLI hosts have no staged boot).
+   */
+  BOOT_READINESS: Symbol.for('PlatformBootReadiness'),
+
+  /**
+   * IWorkspaceWatcher — recursive workspace change feed, delivered as
+   * coalesced batches (≤ 4 per second, ≤ 500 paths) or an overflow marker
+   * (TASK_2026_437 INV-1). Adapters: ElectronWorkspaceWatcher (utilityProcess
+   * host), CliWorkspaceWatcher (worker_threads host), VscodeWorkspaceWatcher.
+   */
+  WORKSPACE_WATCHER: Symbol.for('PlatformWorkspaceWatcher'),
+
+  /**
+   * IDisplayWindowHost — the detached Display window. Adapters:
+   * ElectronDisplayWindowHost (ptah-electron, bound in bootstrap after the
+   * IpcBridge) / DesktopOnlyDisplayWindowHost (platform-core, VS Code and CLI).
+   */
+  DISPLAY_WINDOW_HOST: Symbol.for('PlatformDisplayWindowHost'),
+
+  /** GitWindowHost — Electron-only detached Git dock; unbound elsewhere. */
+  GIT_WINDOW_HOST: Symbol.for('PlatformGitWindowHost'),
 } as const;

@@ -8,7 +8,19 @@ import {
   CURATOR_MAX_TURNS,
 } from './sdk-internal-query.curator-llm';
 import { CuratorLlmQueryError } from './curator-llm-query.error';
+import {
+  AuthRequiredError,
+  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+} from '../errors';
+import { EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
+import { RESOLVE_SYSTEM_PROMPT } from './resolve-prompt';
 import type { IProviderAuthResolver } from '../auth/provider-auth-resolver.port';
+import type { ModelDispatchRoute } from './model-dispatch-provenance';
+import {
+  MEMORY_CURATOR_QUERY_LANE,
+  USER_ACTION_QUERY_LANE,
+} from '../internal-query/internal-query-concurrency-gate';
+
 import type { OneShotAuthOverride } from '../helpers/sdk-query-runner.service';
 import type { InternalQueryService } from '../internal-query';
 import type { AuthEnv } from '@ptah-extension/shared';
@@ -96,8 +108,7 @@ async function* streamFrom(text: string): AsyncIterable<unknown> {
 
 /** An assistant content block as the SDK streams it. */
 type AssistantBlock =
-  | { type: 'text'; text: string }
-  | { type: 'tool_use'; name: string };
+  { type: 'text'; text: string } | { type: 'tool_use'; name: string };
 
 /**
  * A stream built from arbitrary assistant blocks, so a run whose whole
@@ -144,6 +155,9 @@ interface ExecuteCapture {
   auth?: OneShotAuthOverride;
   authWasPresent?: boolean;
   maxTurns?: number;
+  lane?: string;
+  systemPromptAppend?: string;
+  dispatch?: ModelDispatchRoute;
 }
 
 function makeInternalQuery(opts: {
@@ -160,14 +174,20 @@ function makeInternalQuery(opts: {
         model: string;
         cwd: string;
         maxTurns?: number;
+        lane?: string;
         auth?: OneShotAuthOverride;
+        systemPromptAppend?: string;
+        dispatch?: ExecuteCapture['dispatch'];
       }) => {
         if (opts.capture) {
+          opts.capture.systemPromptAppend = config.systemPromptAppend;
+          opts.capture.lane = config.lane;
           opts.capture.model = config.model;
           opts.capture.cwd = config.cwd;
           opts.capture.maxTurns = config.maxTurns;
           opts.capture.auth = config.auth;
           opts.capture.authWasPresent = 'auth' in config;
+          opts.capture.dispatch = config.dispatch;
         }
         if (opts.throwOnExecute) throw opts.throwOnExecute;
         if (opts.messages) {
@@ -295,7 +315,7 @@ describe('SdkInternalQueryCuratorLlm — resolveCuratorModel', () => {
 });
 
 describe('SdkInternalQueryCuratorLlm — query cwd', () => {
-  it('roots the internal query at the active workspace, not process.cwd()', async () => {
+  it("roots the internal query at the curated session's workspace, not the active one", async () => {
     const capture: ExecuteCapture = {};
     const internalQuery = makeInternalQuery({
       text: '{"memories":[]}',
@@ -304,11 +324,28 @@ describe('SdkInternalQueryCuratorLlm — query cwd', () => {
     const adapter = new SdkInternalQueryCuratorLlm(
       makeLogger(),
       internalQuery,
-      makeWorkspace('', '/home/abdo/project'),
+      makeWorkspace('', '/home/dev/active-project'),
+    );
+    await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+      workspaceRoot: '/home/dev/project',
+    });
+    expect(capture.cwd).toBe('/home/dev/project');
+    expect(capture.cwd).not.toBe(process.cwd());
+  });
+
+  it('a session without a workspace runs in the home dir, never the active workspace', async () => {
+    const capture: ExecuteCapture = {};
+    const internalQuery = makeInternalQuery({
+      text: '{"memories":[]}',
+      capture,
+    });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      internalQuery,
+      makeWorkspace('', '/home/dev/active-project'),
     );
     await adapter.extract(EXTRACT_TRANSCRIPT);
-    expect(capture.cwd).toBe('/home/abdo/project');
-    expect(capture.cwd).not.toBe(process.cwd());
+    expect(capture.cwd).toBe(os.homedir());
   });
 
   it('falls back to the user home dir when no workspace folder is open', async () => {
@@ -324,6 +361,51 @@ describe('SdkInternalQueryCuratorLlm — query cwd', () => {
     );
     await adapter.extract(EXTRACT_TRANSCRIPT);
     expect(capture.cwd).toBe(os.homedir());
+  });
+});
+
+/**
+ * The rewritten prompts only matter if they reach the model. These pin the
+ * wiring: each call must hand `execute` exactly the imported constant, and the
+ * constant must carry the TASK_2026_563 rules (M4, M3/D3).
+ */
+describe('SdkInternalQueryCuratorLlm — system prompt wiring', () => {
+  function adapterCapturing(
+    capture: ExecuteCapture,
+  ): SdkInternalQueryCuratorLlm {
+    return new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      makeInternalQuery({ text: '{"memories":[]}', capture }),
+      makeWorkspace(''),
+    );
+  }
+
+  it('extract passes EXTRACT_SYSTEM_PROMPT, with its DO NOT EXTRACT rules, as systemPromptAppend', async () => {
+    const capture: ExecuteCapture = {};
+    await adapterCapturing(capture).extract(EXTRACT_TRANSCRIPT);
+
+    expect(capture.systemPromptAppend).toBe(EXTRACT_SYSTEM_PROMPT);
+    expect(capture.systemPromptAppend).toContain('DO NOT EXTRACT');
+  });
+
+  it('resolve passes RESOLVE_SYSTEM_PROMPT, with the Existing-list-only rule, as systemPromptAppend', async () => {
+    const capture: ExecuteCapture = {};
+    await adapterCapturing(capture).resolve(
+      [
+        {
+          kind: 'fact',
+          subject: 'commit-scope-rules',
+          content: 'scopes are listed in commitlint config',
+          salienceHint: 0.5,
+        },
+      ],
+      [{ id: 'm1', subject: 'commitlint-scopes', content: 'older' }],
+    );
+
+    expect(capture.systemPromptAppend).toBe(RESOLVE_SYSTEM_PROMPT);
+    expect(capture.systemPromptAppend?.replace(/\s+/g, ' ')).toContain(
+      'only memories in the Existing list',
+    );
   });
 });
 
@@ -408,7 +490,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     const logger = makeLogger();
     const resolver = makeResolver(async () => {
       throw new FakeProviderAuthError(
-        'github-copilot',
+        'kimi-code',
         'curator provider not authenticated',
       );
     });
@@ -417,7 +499,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       internalQuery,
       makeWorkspaceFromConfig({
         'memory.curatorModel': 'claude-sonnet-4-5-20250101',
-        'memory.curatorProvider': 'github-copilot',
+        'memory.curatorProvider': 'kimi-code',
         authMethod: 'apiKey',
       }),
       resolver,
@@ -427,7 +509,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('claude-sonnet-4-5-20250101');
     expect(logger.warn).toHaveBeenCalledWith(
       '[memory-curator] curator provider auth unavailable; riding active provider',
-      expect.objectContaining({ curatorProviderId: 'github-copilot' }),
+      expect.objectContaining({ curatorProviderId: 'kimi-code' }),
     );
   });
 
@@ -644,11 +726,11 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
       internalQuery,
       makeWorkspaceFromConfig({
         'memory.curatorModel': 'claude-sonnet-4-5-20250101',
-        'memory.curatorProvider': 'github-copilot',
+        'memory.curatorProvider': 'kimi-code',
         authMethod: 'apiKey',
       }),
       makeResolver(async () => {
-        throw new FakeProviderAuthError('github-copilot', 'not authenticated');
+        throw new FakeProviderAuthError('kimi-code', 'not authenticated');
       }),
     );
 
@@ -737,6 +819,66 @@ describe('SdkInternalQueryCuratorLlm — the turn budget (TASK_2026_376 F8)', ()
     await adapter.extract(EXTRACT_TRANSCRIPT);
     expect(capture.maxTurns).toBe(CURATOR_MAX_TURNS);
     expect(capture.maxTurns).not.toBe(1);
+  });
+});
+
+describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14)', () => {
+  it('charges every curation call to the governed memory-curator lane', async () => {
+    // An omitted lane lands on the ungoverned 'default' bucket: the curator
+    // would stop yielding to a generating turn and would take the slot
+    // user-initiated calls share.
+    const capture: ExecuteCapture = {};
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      makeInternalQuery({ text: '{"memories":[]}', capture }),
+      makeWorkspace(''),
+    );
+    await adapter.extract(EXTRACT_TRANSCRIPT);
+    expect(capture.lane).toBe('memory-curator');
+  });
+
+  it('runs a user-initiated extract (memory:runNow) on the ungoverned user-action lane', async () => {
+    const capture: ExecuteCapture = {};
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      makeInternalQuery({ text: '{"memories":[]}', capture }),
+      makeWorkspace(''),
+    );
+    await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+      userInitiated: true,
+    });
+    expect(capture.lane).toBe('user-action');
+  });
+
+  it('runs a user-initiated resolve on the user-action lane, and a background one on memory-curator', async () => {
+    const draft = {
+      kind: 'fact',
+      subject: 'ptah',
+      content: 'lanes exist',
+      salienceHint: 0.5,
+    } as unknown as Parameters<
+      SdkInternalQueryCuratorLlm['resolve']
+    >[0][number];
+    const related = [{ id: 'm1', subject: 'ptah', content: 'lanes exist' }];
+
+    const userCapture: ExecuteCapture = {};
+    await new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      makeInternalQuery({ text: '{"memories":[]}', capture: userCapture }),
+      makeWorkspace(''),
+    ).resolve([draft], related, undefined, { userInitiated: true });
+    expect(userCapture.lane).toBe('user-action');
+
+    const backgroundCapture: ExecuteCapture = {};
+    await new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      makeInternalQuery({
+        text: '{"memories":[]}',
+        capture: backgroundCapture,
+      }),
+      makeWorkspace(''),
+    ).resolve([draft], related);
+    expect(backgroundCapture.lane).toBe('memory-curator');
   });
 });
 
@@ -1011,5 +1153,582 @@ describe('SdkInternalQueryCuratorLlm — a multi-turn run is read from its LAST 
         { id: 'm1', subject: 'ptah', content: 'older note' },
       ]),
     ).resolves.toMatchObject([{ ...drafts[0], mergeTargetId: 'm1' }]);
+  });
+});
+
+/**
+ * TASK_2026_437 C14 (f). On 2026-09-14 the Codex upstream stopped resolving;
+ * the translation proxy answered HTTP 500, the subprocess retried and then
+ * closed the request with an error message whose TEXT is not the model's
+ * answer. Read as text it parsed to zero drafts — a clean empty extraction
+ * that consumes the session's observations. It must be a stall instead.
+ */
+describe('SdkInternalQueryCuratorLlm — an unreachable provider stalls the pass', () => {
+  function adapterOver(
+    stream: () => AsyncIterable<unknown>,
+    logger = makeLogger(),
+  ) {
+    const internalQuery = {
+      execute: jest.fn(async () => ({ stream: stream() })),
+    } as unknown as InternalQueryService;
+    return new SdkInternalQueryCuratorLlm(
+      logger,
+      internalQuery,
+      makeWorkspaceFromConfig({ 'memory.curatorProvider': 'openai-codex' }),
+    );
+  }
+
+  async function* incidentStream(): AsyncIterable<unknown> {
+    yield {
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 1,
+      max_retries: 10,
+      retry_delay_ms: 500,
+      error_status: 500,
+      error: 'server_error',
+    };
+    yield {
+      type: 'assistant',
+      error: 'server_error',
+      message: {
+        content: [{ type: 'text', text: 'API Error: 500 {"memories": []}' }],
+      },
+    };
+    yield {
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      api_error_status: 500,
+    };
+  }
+
+  it('reports the incident shape as stalled provider-unreachable, not an empty extraction', async () => {
+    const adapter = adapterOver(incidentStream);
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'stalled',
+      reason: 'provider-unreachable',
+      providerId: 'openai-codex',
+    });
+  });
+
+  it('stalls instead of throwing when the query throws a network error', async () => {
+    const internalQuery = makeInternalQuery({
+      throwOnExecute: new Error('fetch failed', {
+        cause: Object.assign(new Error('getaddrinfo ENOTFOUND chatgpt.com'), {
+          code: 'ENOTFOUND',
+        }),
+      }),
+    });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      internalQuery,
+      makeWorkspace(''),
+    );
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'stalled',
+      reason: 'provider-unreachable',
+      providerId: '',
+    });
+  });
+
+  it('stores drafts unmerged when the resolve call finds the provider unreachable', async () => {
+    const drafts = [
+      {
+        kind: 'fact' as const,
+        subject: 'ptah',
+        content: 'lanes exist',
+        salienceHint: 0.5,
+      },
+    ];
+    const adapter = adapterOver(incidentStream);
+    await expect(
+      adapter.resolve(drafts, [
+        { id: 'm1', subject: 'ptah', content: 'older' },
+      ]),
+    ).resolves.toEqual([{ ...drafts[0], mergeTargetId: null }]);
+  });
+
+  it('still parses a run whose retries recovered', async () => {
+    const adapter = adapterOver(async function* () {
+      yield { type: 'system', subtype: 'api_retry', error_status: null };
+      yield {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'text',
+              text: '{"memories":[{"kind":"fact","subject":"ptah","content":"lanes exist","salienceHint":0.5}]}',
+            },
+          ],
+        },
+      };
+      yield { type: 'result', subtype: 'success', is_error: false };
+    });
+    const result = await adapter.extract(EXTRACT_TRANSCRIPT);
+    expect(result.status).toBe('extracted');
+  });
+});
+
+describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider', () => {
+  const SNAPSHOT_AUTH = {
+    env: { ANTHROPIC_AUTH_TOKEN: 'ws-a-key' },
+  } as unknown as OneShotAuthOverride;
+
+  function build(snapshot: {
+    providerId: string;
+    model: string;
+    auth?: OneShotAuthOverride;
+    cooldownMs?: number;
+  }) {
+    const capture: ExecuteCapture = {};
+    const internalQuery = makeInternalQuery({
+      text: '{"memories":[]}',
+      capture,
+    });
+    const resolveForPath = jest.fn(async () => snapshot);
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      internalQuery,
+      makeWorkspace('', '/ws/active'),
+      null,
+      null,
+      { resolveForPath, resolveSetup: jest.fn() },
+    );
+    return { adapter, capture, resolveForPath, internalQuery };
+  }
+
+  it('with no curator provider pinned, uses the snapshot of the session workspace', async () => {
+    const { adapter, capture, resolveForPath } = build({
+      providerId: 'z-ai',
+      model: 'glm-5',
+      auth: SNAPSHOT_AUTH,
+    });
+
+    await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+      workspaceRoot: '/ws/a',
+    });
+
+    expect(resolveForPath).toHaveBeenCalledWith('/ws/a');
+    expect(capture.auth).toBe(SNAPSHOT_AUTH);
+    // The curator keeps its own cheap tier, resolved against that provider.
+    expect(capture.model).toBe(CURATOR_DEFAULT_MODEL_TIER);
+    expect(capture.dispatch).toEqual({
+      providerSource: 'override',
+      overrideProviderId: 'z-ai',
+      component: 'memory-curator',
+      laneId: MEMORY_CURATOR_QUERY_LANE,
+    });
+  });
+
+  it('a rootless session resolves the app/global snapshot', async () => {
+    const { adapter, resolveForPath } = build({
+      providerId: 'openrouter',
+      model: 'x',
+      auth: SNAPSHOT_AUTH,
+    });
+
+    await adapter.extract(EXTRACT_TRANSCRIPT);
+
+    expect(resolveForPath).toHaveBeenCalledWith(undefined);
+  });
+
+  it('stalls without a query when the workspace provider is cooling down', async () => {
+    const { adapter, internalQuery } = build({
+      providerId: 'z-ai',
+      model: 'glm-5',
+      auth: SNAPSHOT_AUTH,
+      cooldownMs: 10_000,
+    });
+
+    const result = await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+      workspaceRoot: '/ws/a',
+    });
+
+    expect(result.status).toBe('stalled');
+    expect(internalQuery.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
+  const snap: OneShotAuthOverride = { env: { ANTHROPIC_AUTH_TOKEN: 'snap' } };
+
+  function adapterWith(opts: {
+    provider?: string;
+    model?: string;
+    resolver?: IProviderAuthResolver | null;
+    logger?: Logger;
+    capture?: ExecuteCapture;
+  }) {
+    const capture = opts.capture ?? {};
+    const internalQuery = makeInternalQuery({
+      text: '{"memories":[]}',
+      capture,
+    });
+    const workspace = makeWorkspaceFromConfig({
+      'memory.curatorProvider': opts.provider ?? '',
+      'memory.curatorModel': opts.model ?? 'gpt-5.6-terra',
+    });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      opts.logger ?? makeLogger(),
+      internalQuery,
+      workspace,
+      opts.resolver ?? null,
+      null,
+    );
+    return { adapter, capture, internalQuery };
+  }
+
+  it('hands ride-active metadata and does not read active auth', async () => {
+    const resolveActiveAuth = jest.fn();
+    const { adapter, capture } = adapterWith({
+      provider: 'openai-codex',
+      model: 'haiku',
+    });
+
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'extracted',
+      drafts: [],
+    });
+    expect(resolveActiveAuth).not.toHaveBeenCalled();
+    expect(capture.model).toBe('haiku');
+    expect(capture.auth).toBeUndefined();
+    expect(capture.dispatch).toEqual({
+      providerSource: 'ride-active',
+      component: 'memory-curator',
+      laneId: MEMORY_CURATOR_QUERY_LANE,
+    });
+  });
+
+  it('hands the configured override id and keeps the alias', async () => {
+    const resolveActiveAuth = jest.fn();
+    const { adapter, capture } = adapterWith({
+      provider: 'openai-codex',
+      model: 'haiku',
+      resolver: makeResolver(async () => snap),
+    });
+
+    await adapter.extract(EXTRACT_TRANSCRIPT);
+
+    expect(resolveActiveAuth).not.toHaveBeenCalled();
+    expect(capture.auth).toBe(snap);
+    expect(capture.model).toBe('haiku');
+    expect(capture.dispatch).toEqual({
+      providerSource: 'override',
+      overrideProviderId: 'openai-codex',
+      component: 'memory-curator',
+      laneId: MEMORY_CURATOR_QUERY_LANE,
+    });
+  });
+
+  it('stays ride-active when auth fails', async () => {
+    const { adapter, capture } = adapterWith({
+      provider: 'openai-codex',
+      resolver: makeResolver(async () => {
+        throw new FakeProviderAuthError('openai-codex', 'login expired');
+      }),
+    });
+
+    await adapter.extract(EXTRACT_TRANSCRIPT);
+
+    expect(capture.auth).toBeUndefined();
+    expect(capture.model).toBe('gpt-5.6-terra');
+    expect(capture.dispatch).toEqual({
+      providerSource: 'ride-active',
+      component: 'memory-curator',
+      laneId: MEMORY_CURATOR_QUERY_LANE,
+    });
+  });
+
+  it('stays ride-active when the resolver returns null', async () => {
+    const { adapter, capture } = adapterWith({
+      provider: 'openai-codex',
+      resolver: makeResolver(async () => null),
+    });
+
+    await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+      userInitiated: true,
+    });
+
+    expect(capture.dispatch).toEqual({
+      providerSource: 'ride-active',
+      component: 'memory-curator',
+      laneId: USER_ACTION_QUERY_LANE,
+    });
+  });
+
+  it('does not dispatch when the provider is cooling down', async () => {
+    const resolveActiveAuth = jest.fn();
+    const capture: ExecuteCapture = {};
+    const { adapter } = adapterWith({
+      provider: 'openai-codex',
+      resolver: makeResolver(async () => {
+        throw new FakeProviderQuotaError('openai-codex', 60_000, 'slow down');
+      }),
+      capture,
+    });
+
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'stalled',
+      reason: 'provider-cooling-down',
+      providerId: 'openai-codex',
+    });
+    expect(resolveActiveAuth).not.toHaveBeenCalled();
+    expect(capture.model).toBeUndefined();
+    expect(capture.dispatch).toBeUndefined();
+  });
+
+  it('does not warn about the active provider on ride-active', async () => {
+    const logger = makeLogger();
+    const { adapter } = adapterWith({
+      provider: 'openai-codex',
+      logger,
+    });
+
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'extracted',
+      drafts: [],
+    });
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      '[memory-curator] active provider unreadable',
+      expect.anything(),
+    );
+  });
+});
+
+const UNSUPPORTED_LOG =
+  '[memory-curator] curator provider not supported for background curation; pass skipped';
+
+const CODEX_NOT_READY =
+  'Cannot start this session: OpenAI Codex is not ready for this workspace, and the active connection uses a different provider. Check OpenAI Codex in Settings and retry.';
+
+function refusalError(): AuthRequiredError {
+  return new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+    providerId: 'openai-codex',
+  });
+}
+
+function codexNotReady(): AuthRequiredError {
+  return new AuthRequiredError(CODEX_NOT_READY, {
+    providerId: 'openai-codex',
+  });
+}
+
+function anthropicAuthRequired(): AuthRequiredError {
+  return new AuthRequiredError('Anthropic is not signed in.', {
+    providerId: 'anthropic',
+  });
+}
+
+async function expectQueryErrorWithCause(
+  run: () => Promise<unknown>,
+  cause: Error,
+): Promise<void> {
+  try {
+    await run();
+  } catch (error: unknown) {
+    expect(error).toBeInstanceOf(CuratorLlmQueryError);
+    expect((error as CuratorLlmQueryError).cause).toBe(cause);
+    return;
+  }
+  throw new Error('expected CuratorLlmQueryError');
+}
+
+/**
+ * Only the deliberate Codex refusal is `provider-unsupported`.
+ * An ordinary `AuthRequiredError` stays today's failure, and
+ * `ProviderAuthError` still rides the active provider on the pinned path.
+ */
+describe('SdkInternalQueryCuratorLlm — unsupported Codex provider', () => {
+  function pinned(error: Error, logger = makeLogger()) {
+    const internalQuery = makeInternalQuery({ text: '{"memories":[]}' });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      logger,
+      internalQuery,
+      makeWorkspaceFromConfig({
+        'memory.curatorModel': 'gpt-5.6-terra',
+        'memory.curatorProvider': 'openai-codex',
+      }),
+      makeResolver(async () => {
+        throw error;
+      }),
+    );
+    return { adapter, internalQuery, logger };
+  }
+
+  function inherited(error: Error, logger = makeLogger()) {
+    const internalQuery = makeInternalQuery({ text: '{"memories":[]}' });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      logger,
+      internalQuery,
+      makeWorkspace('', '/ws/active'),
+      null,
+      null,
+      {
+        resolveForPath: jest.fn(async () => {
+          throw error;
+        }),
+        resolveSetup: jest.fn(),
+      },
+    );
+    return { adapter, internalQuery, logger };
+  }
+
+  function runner(error: Error, logger = makeLogger()) {
+    const internalQuery = makeInternalQuery({ throwOnExecute: error });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      logger,
+      internalQuery,
+      makeWorkspaceFromConfig({ 'memory.curatorProvider': 'openai-codex' }),
+    );
+    return { adapter, internalQuery, logger };
+  }
+
+  async function expectRefusal(
+    built: {
+      adapter: SdkInternalQueryCuratorLlm;
+      internalQuery: InternalQueryService;
+      logger: Logger;
+    },
+    queryDispatched: boolean,
+  ): Promise<void> {
+    const result = await built.adapter.extract(EXTRACT_TRANSCRIPT);
+    expect(result).toEqual({
+      status: 'stalled',
+      reason: 'provider-unsupported',
+      providerId: 'openai-codex',
+    });
+    expect(result).not.toHaveProperty('detail');
+    expect(result).not.toHaveProperty('drafts');
+    if (queryDispatched) {
+      expect(built.internalQuery.execute).toHaveBeenCalledTimes(1);
+    } else {
+      expect(built.internalQuery.execute).not.toHaveBeenCalled();
+    }
+    expect(built.logger.warn).toHaveBeenCalledWith(UNSUPPORTED_LOG, {
+      providerId: 'openai-codex',
+      error: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+    });
+    expect(built.logger.warn).toHaveBeenCalledTimes(1);
+  }
+
+  it('pinned refusal stalls before any query', async () => {
+    await expectRefusal(pinned(refusalError()), false);
+  });
+
+  it('inherited refusal stalls before any query', async () => {
+    await expectRefusal(inherited(refusalError()), false);
+  });
+
+  it('runner refusal stalls when internalQuery throws the refusal', async () => {
+    await expectRefusal(runner(refusalError()), true);
+  });
+
+  it.each([
+    ['pinned', pinned],
+    ['inherited', inherited],
+    ['runner', runner],
+  ] as const)(
+    '%s ordinary Codex AuthRequiredError stays a query error with the original cause',
+    async (_label, build) => {
+      const cause = codexNotReady();
+      const built = build(cause);
+      await expectQueryErrorWithCause(
+        () => built.adapter.extract(EXTRACT_TRANSCRIPT),
+        cause,
+      );
+      expect(built.logger.warn).not.toHaveBeenCalledWith(
+        UNSUPPORTED_LOG,
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each([
+    ['pinned', pinned],
+    ['inherited', inherited],
+    ['runner', runner],
+  ] as const)(
+    '%s ordinary anthropic AuthRequiredError stays a query error with the original cause',
+    async (_label, build) => {
+      const cause = anthropicAuthRequired();
+      const built = build(cause);
+      await expectQueryErrorWithCause(
+        () => built.adapter.extract(EXTRACT_TRANSCRIPT),
+        cause,
+      );
+    },
+  );
+
+  it('pinned ProviderAuthError still rides the active provider', async () => {
+    const capture: ExecuteCapture = {};
+    const internalQuery = makeInternalQuery({
+      text: '{"memories":[]}',
+      capture,
+    });
+    const adapter = new SdkInternalQueryCuratorLlm(
+      makeLogger(),
+      internalQuery,
+      makeWorkspaceFromConfig({
+        'memory.curatorModel': 'gpt-5.6-terra',
+        'memory.curatorProvider': 'openai-codex',
+      }),
+      makeResolver(async () => {
+        throw new FakeProviderAuthError(
+          'openai-codex',
+          CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        );
+      }),
+    );
+
+    await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toEqual({
+      status: 'extracted',
+      drafts: [],
+    });
+    expect(internalQuery.execute).toHaveBeenCalledTimes(1);
+    expect(capture.auth).toBeUndefined();
+  });
+
+  it('inherited ProviderAuthError is rethrown, not classified unsupported', async () => {
+    const cause = new FakeProviderAuthError(
+      'openai-codex',
+      CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+    );
+    const built = inherited(cause);
+    await expectQueryErrorWithCause(
+      () => built.adapter.extract(EXTRACT_TRANSCRIPT),
+      cause,
+    );
+    expect(built.internalQuery.execute).not.toHaveBeenCalled();
+  });
+
+  it('runner ProviderAuthError is rethrown, not classified unsupported', async () => {
+    const cause = new FakeProviderAuthError(
+      'openai-codex',
+      CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+    );
+    const built = runner(cause);
+    await expectQueryErrorWithCause(
+      () => built.adapter.extract(EXTRACT_TRANSCRIPT),
+      cause,
+    );
+  });
+
+  it('resolve stores drafts unmerged when the provider is unsupported', async () => {
+    const drafts = [
+      {
+        kind: 'fact' as const,
+        subject: 'ptah',
+        content: 'lanes exist',
+        salienceHint: 0.5,
+      },
+    ];
+    const { adapter, internalQuery } = pinned(refusalError());
+    await expect(
+      adapter.resolve(drafts, [
+        { id: 'm1', subject: 'ptah', content: 'older' },
+      ]),
+    ).resolves.toEqual([{ ...drafts[0], mergeTargetId: null }]);
+    expect(internalQuery.execute).not.toHaveBeenCalled();
   });
 });

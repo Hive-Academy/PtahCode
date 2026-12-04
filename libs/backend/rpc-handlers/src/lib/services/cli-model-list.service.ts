@@ -1,0 +1,150 @@
+import { inject, injectable } from 'tsyringe';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import type {
+  CliDetectionService,
+  CliModelInfo,
+} from '@ptah-extension/cli-agent-runtime';
+import type { IModelDiscovery } from '@ptah-extension/platform-core';
+import type {
+  AgentModelEntry,
+  AgentModelProvider,
+  EffortSupport,
+  SystemCliType,
+} from '@ptah-extension/shared';
+
+type CliModels = Record<SystemCliType, CliModelInfo[]>;
+
+interface LoadedCliModels {
+  models: CliModels;
+  codexReported: boolean;
+  copilotReported: boolean;
+}
+
+/** The CLI model picker list shared by RPC consumers on every host. */
+@injectable()
+export class CliModelListService {
+  private modelsInFlight: Promise<LoadedCliModels> | undefined;
+
+  constructor(
+    @inject(TOKENS.CLI_DETECTION_SERVICE)
+    private readonly cliDetection: CliDetectionService,
+    @inject(TOKENS.MODEL_DISCOVERY)
+    private readonly modelDiscovery: IModelDiscovery,
+  ) {}
+
+  async listAll(): Promise<CliModels> {
+    return (await this.sharedModels()).models;
+  }
+
+  /** Only live auth/host queries establish provider-reported model ids. */
+  async listForClassification(): Promise<
+    Record<AgentModelProvider, AgentModelEntry[]>
+  > {
+    const { models, codexReported, copilotReported } =
+      await this.sharedModels();
+    const fallback = (entries: CliModelInfo[]): AgentModelEntry[] =>
+      entries.map((entry) => ({ ...entry, isFallback: true }));
+
+    return {
+      claude: [],
+      codex: codexReported ? models.codex : fallback(models.codex),
+      copilot: copilotReported ? models.copilot : fallback(models.copilot),
+      cursor: models.cursor,
+      opencode: models.opencode.map((entry) =>
+        /^[^\s/]+\/\S+$/.test(entry.id)
+          ? entry
+          : { ...entry, isFallback: true },
+      ),
+    };
+  }
+
+  effortSupport(cli: SystemCliType, modelId: string): EffortSupport {
+    const native = this.cliDetection.nativeEfforts(cli, modelId);
+    if (native.provenance === 'native') return native;
+    const supported = this.cliDetection.getAdapter(cli)?.laneEfforts?.(modelId);
+    return supported === undefined
+      ? { provenance: 'unknown' }
+      : { provenance: 'ptah-fallback', supported, default: null };
+  }
+
+  private sharedModels(): Promise<LoadedCliModels> {
+    return (this.modelsInFlight ??= this.loadModels().finally(() => {
+      this.modelsInFlight = undefined;
+    }));
+  }
+
+  private async loadModels(): Promise<LoadedCliModels> {
+    const modelMap = await this.cliDetection.listModelsForAll();
+
+    // Codex models come only from the installed CLI's App Server `model/list`
+    // catalog: `listModelsForAll()` calls `adapter.listModels()` for every
+    // installed CLI and records it as the native catalog. A non-empty list is
+    // therefore always provider-reported; there is no other Codex source.
+    const codex = modelMap['codex'] ?? [];
+    const codexReported = codex.length > 0;
+    // Editor hosts supply their own language model catalog. Electron and the
+    // CLI host get Copilot models from the lane adapter's ACP catalog.
+    const hostCopilot = await this.getCopilotModelsFromHost();
+    const copilot = hostCopilot.length > 0 ? hostCopilot : (modelMap['copilot'] ?? []);
+    const copilotReported = copilot.length > 0;
+    const cursor = modelMap['cursor'] ?? [];
+    const antigravity = modelMap['antigravity'] ?? [];
+    const opencode = modelMap['opencode'] ?? [];
+    const pi = modelMap['pi'] ?? [];
+    const grok = modelMap['grok'] ?? [];
+    const kimi = modelMap['kimi'] ?? [];
+    // The system Claude lane's list comes from `ClaudeCliAdapter.listModels()`
+    // (the ambient native Claude model service) via detection; empty when the
+    // Claude Agent SDK is not installed.
+    const claude = modelMap['claude'] ?? [];
+
+    const result: CliModels = {
+      codex,
+      copilot,
+      cursor,
+      antigravity,
+      opencode,
+      pi,
+      grok,
+      kimi,
+      claude,
+    };
+
+    return { models: result, codexReported, copilotReported };
+  }
+
+  /**
+   * Copilot models as reported by the host's Language Model API, with
+   * human-readable display names. Empty when the host has no such API.
+   */
+  private async getCopilotModelsFromHost(): Promise<CliModelInfo[]> {
+    try {
+      const models = await this.modelDiscovery.getCopilotModels();
+      return models.map((model) => ({
+        id: model.id,
+        name: this.formatModelDisplayName(model.id),
+      }));
+    } catch {
+      // degradation-audit: optional-capability - the host Language Model API
+      // is optional; an empty list lets the next live source answer.
+      return [];
+    }
+  }
+
+  /**
+   * Convert a model family slug to a human-readable name.
+   * e.g. "claude-opus-4.6" -> "Claude Opus 4.6"
+   *      "gpt-5.3-codex"   -> "GPT 5.3 Codex"
+   */
+  private formatModelDisplayName(family: string): string {
+    return family
+      .split('-')
+      .map((part) => {
+        if (/^\d/.test(part)) return part;
+        const upper = part.toUpperCase();
+        if (['GPT', 'AI'].includes(upper)) return upper;
+        return part.charAt(0).toUpperCase() + part.slice(1);
+      })
+      .join(' ');
+  }
+}

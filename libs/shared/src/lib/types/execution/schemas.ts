@@ -36,6 +36,20 @@ export const MessageTokenUsageSchema = z.object({
   cacheRead: z.number().optional(),
   cacheCreation: z.number().optional(),
 });
+
+export const NodeRetentionFieldSchema = z.enum(['toolInput', 'toolOutput']);
+
+/**
+ * NodeRetentionNotice Zod schema — the truncation fact `capFinalizedTree`
+ * writes onto a bounded node.
+ */
+export const NodeRetentionNoticeSchema = z.object({
+  droppedChars: z.number(),
+  capped: z.array(NodeRetentionFieldSchema).readonly(),
+  foldFailed: z.boolean(),
+  reason: z.string().optional(),
+});
+
 export const ExecutionNodeSchema: z.ZodType<ExecutionNode> = z.lazy(() =>
   z.object({
     id: z.string(),
@@ -46,13 +60,13 @@ export const ExecutionNodeSchema: z.ZodType<ExecutionNode> = z.lazy(() =>
     toolName: z.string().optional(),
     toolInput: z.record(z.string(), z.unknown()).optional(),
     toolOutput: z.unknown().optional(),
+    isError: z.boolean().optional(),
     toolCallId: z.string().optional(),
     isPermissionRequest: z.boolean().optional(),
     agentType: z.string().optional(),
     agentModel: z.string().optional(),
     agentDescription: z.string().optional(),
     agentPrompt: z.string().optional(),
-    summaryContent: z.string().optional(),
     startTime: z.number().optional(),
     endTime: z.number().optional(),
     duration: z.number().optional(),
@@ -62,6 +76,7 @@ export const ExecutionNodeSchema: z.ZodType<ExecutionNode> = z.lazy(() =>
     isCollapsed: z.boolean(),
     isHighlighted: z.boolean().optional(),
     isBackground: z.boolean().optional(),
+    retention: NodeRetentionNoticeSchema.optional(),
   }),
 ) as unknown as z.ZodType<ExecutionNode>;
 
@@ -83,16 +98,20 @@ export const ExecutionChatMessageSchema = z.object({
   role: MessageRoleSchema,
   timestamp: z.number(),
   streamingState: ExecutionNodeSchema.nullable(),
+  isInterrupted: z.boolean().optional(),
+  stopCause: z.enum(['user-stop', 'parent-steer', 'runtime-cap', 'host-stop', 'internal-abort', 'send-now']).optional(),
   rawContent: z.string().optional(),
   nativeUuid: z.string().optional(),
   files: z.array(z.string()).readonly().optional(),
   imageCount: z.number().optional(),
+  inboundPeer: z.object({ label: z.string() }).optional(),
   sessionId: z.string().optional(),
   agentInfo: AgentInfoSchema.optional(),
 });
 
 export const ChatSessionSummarySchema = z.object({
   id: z.string(),
+  providerId: z.string().trim().min(1).optional(),
   name: z.string(),
   messageCount: z.number().int().nonnegative(),
   createdAt: z.number(),

@@ -20,12 +20,13 @@ import type {
   FlatStreamEventUnion,
   MessageCompleteEvent,
   MessageStartEvent,
+  NativeCodexAgentStatusEvent,
   ToolResultEvent,
   ToolStartEvent,
 } from '@ptah-extension/shared';
 import { AgentStatsService } from '../agent-stats.service';
 import { buildStreamingIndexes } from '../indexes/streaming-indexes';
-import { buildAgentNode, buildInterleavedChildren } from './agent-node.fn';
+import { buildAgentNode } from './agent-node.fn';
 import type { BackgroundAgentLookup, BuilderDeps } from './builder-deps';
 import { buildMessageNode, findMessageStartEvent } from './message-node.fn';
 import { buildToolChildren, buildToolNode, collectTools } from './tool-node.fn';
@@ -74,7 +75,6 @@ function makeDeps(
       collectTools(deps, messageId, st, depth),
     buildAgentNode: (agentStart, toolCallId, st, depth) =>
       buildAgentNode(deps, agentStart, toolCallId, st, depth),
-    buildInterleavedChildren,
   };
   return deps;
 }
@@ -247,6 +247,29 @@ describe('builder fns (integration)', () => {
       expect(node.toolInput).toBeUndefined();
     });
 
+    it('renders parsed input before the tool result arrives', () => {
+      const state = createEmptyStreamingState();
+      const toolStart: ToolStartEvent = {
+        id: 'stream-tool',
+        eventType: 'tool_start',
+        timestamp: 110,
+        sessionId: 'session',
+        messageId: 'message',
+        toolCallId: 'call',
+        toolName: 'Bash',
+        isTaskTool: false,
+      };
+      setEvent(state, toolStart);
+      state.toolInputAccumulators.set('call-input', '{"command":"echo hello');
+      const node = buildToolNode(
+        makeDeps(agentStats, makeBackgroundAgentStub()),
+        toolStart,
+        state,
+      );
+      expect(node.status).toBe('streaming');
+      expect(node.toolInput).toEqual({ command: 'echo hello' });
+    });
+
     it('parses accumulated JSON toolInput once tool_result arrives and marks node complete', () => {
       const state = createEmptyStreamingState();
       const sessionId = 'session_tool2';
@@ -297,6 +320,48 @@ describe('builder fns (integration)', () => {
       expect(node.status).toBe('complete');
       expect(node.toolInput).toEqual({ file_path: '/tmp/a.txt' });
       expect(node.toolOutput).toBe('file contents');
+
+      // A rebuild of the completed tool reuses the shared parse result.
+      const rebuilt = buildToolNode(deps, toolStart, state, 0);
+      expect(rebuilt.toolInput).toBe(node.toolInput);
+    });
+
+    it('preserves a failing tool_result error flag without changing complete status', () => {
+      const state = createEmptyStreamingState();
+      const sessionId = 'session_tool_error';
+      const messageId = 'msg_tool_error';
+      const toolCallId = 'toolu_bash_error';
+      const toolStart: ToolStartEvent = {
+        id: 'evt_tool_start_error',
+        eventType: 'tool_start',
+        timestamp: 110,
+        sessionId,
+        messageId,
+        toolCallId,
+        toolName: 'Bash',
+        isTaskTool: false,
+        toolInput: { command: 'npm test' },
+      };
+      setEvent(state, toolStart);
+      setEvent(state, {
+        id: 'evt_tool_result_error',
+        eventType: 'tool_result',
+        timestamp: 200,
+        sessionId,
+        messageId,
+        toolCallId,
+        output: 'tests failed',
+        isError: true,
+      } as ToolResultEvent);
+
+      const node = buildToolNode(
+        makeDeps(agentStats, makeBackgroundAgentStub()),
+        toolStart,
+        state,
+      );
+
+      expect(node.isError).toBe(true);
+      expect(node.status).toBe('complete');
     });
 
     it('falls back to toolStart.toolInput when accumulator parse fails but toolInput is provided', () => {
@@ -395,6 +460,112 @@ describe('builder fns (integration)', () => {
   });
 
   describe('agent dispatch + buildAgentNode', () => {
+    it('uses the latest native cycle for one stable agent node across parent turns', () => {
+      const state = createEmptyStreamingState();
+      const cardId = 'native_card';
+      const sessionId = 'parent_thread';
+      const messageId = 'parent_message';
+      setEvent(state, {
+        id: 'parent_start', eventType: 'message_start', timestamp: 1,
+        sessionId, messageId, role: 'assistant',
+      } as MessageStartEvent);
+      const task: ToolStartEvent = {
+        id: 'native_task', eventType: 'tool_start', timestamp: 2,
+        sessionId, messageId, toolCallId: cardId, toolName: 'Task', isTaskTool: true,
+      };
+      const agent: AgentStartEvent = {
+        id: 'native_agent', eventType: 'agent_start', timestamp: 3,
+        sessionId, messageId, parentToolUseId: cardId,
+        toolCallId: cardId, agentType: 'codex', agentId: 'child_thread',
+      };
+      setEvent(state, task);
+      setEvent(state, agent);
+      setEvent(state, {
+        id: 'child_message', eventType: 'message_start', timestamp: 4,
+        sessionId, messageId: 'child_message', parentToolUseId: cardId, role: 'assistant',
+      } as MessageStartEvent);
+      setEvent(state, {
+        id: 'child_tool', eventType: 'tool_start', timestamp: 5,
+        sessionId, messageId: 'child_message', parentToolUseId: cardId,
+        toolCallId: 'child_tool_call', toolName: 'Read',
+      } as ToolStartEvent);
+      const deps = makeDeps(agentStats, makeBackgroundAgentStub());
+      const addStatus = (
+        id: string, cycleOrdinal: number,
+        status: NativeCodexAgentStatusEvent['status'],
+        kind: NativeCodexAgentStatusEvent['native']['kind'],
+        errorMessage?: string,
+      ): void => setEvent(state, {
+        id, eventType: 'agent_status', timestamp: 10 + state.events.size,
+        sessionId, messageId, parentToolUseId: cardId, agentId: 'child_thread',
+        status, errorMessage,
+        native: { provider: 'codex', agentThreadId: 'child_thread',
+          activityId: id, cycleId: `cycle_${cycleOrdinal}`, cycleOrdinal, kind },
+      } as NativeCodexAgentStatusEvent);
+      const node = (): ExecutionNode => {
+        const nodes = collectTools(deps, messageId, state, 0);
+        expect(nodes).toHaveLength(1);
+        expect(nodes[0].id).toBe(`agent:${cardId}`);
+        expect(nodes[0].children).toHaveLength(1);
+        expect(nodes[0].children[0].toolCallId).toBe('child_tool_call');
+        return nodes[0];
+      };
+
+      addStatus('running_1', 1, 'running', 'started');
+      expect(node().status).toBe('streaming');
+      addStatus('completed_1', 1, 'completed', 'completed');
+      expect(node().status).toBe('complete');
+      // A later parent turn without an activity does not reset the terminal card.
+      setEvent(state, {
+        id: 'later_parent', eventType: 'message_start', timestamp: 20,
+        sessionId, messageId: 'later_parent', role: 'assistant',
+      } as MessageStartEvent);
+      expect(node().status).toBe('complete');
+      addStatus('running_2', 2, 'running', 'interacted');
+      expect(node().status).toBe('streaming');
+      addStatus('old_failed', 1, 'failed', 'completed', 'old error');
+      expect(node().status).toBe('streaming');
+      addStatus('completed_2', 2, 'completed', 'completed');
+      expect(node().status).toBe('complete');
+      // A same-cycle non-terminal replay never reopens a terminal card.
+      addStatus('running_2_replay', 2, 'running', 'interacted');
+      expect(node().status).toBe('complete');
+      addStatus('failed_2', 2, 'failed', 'completed', 'structured failure');
+      expect(node()).toMatchObject({ status: 'error', error: 'structured failure' });
+      addStatus('completed_2_replay', 2, 'completed', 'completed');
+      expect(node().status).toBe('error');
+
+      // Replay of the card start in another parent turn keeps one node.
+      setEvent(state, { ...task, id: 'replayed_task' });
+      setEvent(state, { ...agent, id: 'replayed_agent' });
+      expect(node().status).toBe('error');
+    });
+
+    it('keeps Task tool_result authoritative for SDK and v1 Codex agents', () => {
+      for (const agentType of ['researcher', 'codex']) {
+        const state = createEmptyStreamingState();
+        const cardId = `task_${agentType}`;
+        setEvent(state, {
+          id: `tool_${agentType}`, eventType: 'tool_start', timestamp: 1,
+          sessionId: 's', messageId: 'm', toolCallId: cardId,
+          toolName: 'Task', isTaskTool: true,
+        } as ToolStartEvent);
+        setEvent(state, {
+          id: `agent_${agentType}`, eventType: 'agent_start', timestamp: 2,
+          sessionId: 's', messageId: 'm', parentToolUseId: cardId,
+          toolCallId: cardId, agentType,
+        } as AgentStartEvent);
+        const deps = makeDeps(agentStats, makeBackgroundAgentStub());
+        expect(collectTools(deps, 'm', state, 0)[0].status).toBe('streaming');
+        setEvent(state, {
+          id: `result_${agentType}`, eventType: 'tool_result', timestamp: 3,
+          sessionId: 's', messageId: 'm', toolCallId: cardId,
+          output: 'done', isError: true,
+        } as ToolResultEvent);
+        expect(collectTools(deps, 'm', state, 0)[0].status).toBe('complete');
+      }
+    });
+
     it('builds an agent node when a Task tool has a matching agent_start', () => {
       const state = createEmptyStreamingState();
       const sessionId = 'session_agent';
@@ -571,72 +742,6 @@ describe('builder fns (integration)', () => {
       expect(result).toEqual([]);
       expect(consoleSpy).toHaveBeenCalled();
       consoleSpy.mockRestore();
-    });
-  });
-
-  describe('buildInterleavedChildren', () => {
-    function makeToolNode(toolCallId: string): ExecutionNode {
-      return {
-        id: `node-${toolCallId}`,
-        type: 'tool',
-        status: 'complete',
-        content: null,
-        children: [],
-        isCollapsed: false,
-        toolCallId,
-        toolName: 'Read',
-      };
-    }
-
-    it('interleaves text nodes between tool refs in declared order', () => {
-      const tools = [makeToolNode('toolu_a'), makeToolNode('toolu_b')];
-      const result = buildInterleavedChildren(
-        'agent_1',
-        1000,
-        [
-          { type: 'text', text: 'before' },
-          { type: 'tool_ref', toolUseId: 'toolu_a', toolName: 'Read' },
-          { type: 'text', text: 'middle' },
-          { type: 'tool_ref', toolUseId: 'toolu_b', toolName: 'Read' },
-          { type: 'text', text: 'after' },
-        ],
-        tools,
-      );
-      expect(result.map((n) => n.type)).toEqual([
-        'text',
-        'tool',
-        'text',
-        'tool',
-        'text',
-      ]);
-      expect(result[0].content).toBe('before');
-      expect(result[1].toolCallId).toBe('toolu_a');
-    });
-
-    it('appends tools that were not referenced in content blocks', () => {
-      const tools = [makeToolNode('toolu_a'), makeToolNode('toolu_orphan')];
-      const result = buildInterleavedChildren(
-        'agent_1',
-        1000,
-        [{ type: 'tool_ref', toolUseId: 'toolu_a' }],
-        tools,
-      );
-      expect(result).toHaveLength(2);
-      expect(result[0].toolCallId).toBe('toolu_a');
-      expect(result[1].toolCallId).toBe('toolu_orphan');
-    });
-
-    it('logs a debug when a tool_ref points to a tool not present in toolChildren', () => {
-      const debugSpy = jest.spyOn(console, 'debug').mockImplementation();
-      const result = buildInterleavedChildren(
-        'agent_1',
-        1000,
-        [{ type: 'tool_ref', toolUseId: 'toolu_missing', toolName: 'Bash' }],
-        [],
-      );
-      expect(result).toEqual([]);
-      expect(debugSpy).toHaveBeenCalled();
-      debugSpy.mockRestore();
     });
   });
 });

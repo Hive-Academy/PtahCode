@@ -10,10 +10,41 @@
  * LocalNativeStrategy, LocalProxyStrategy) depend on these tokens.
  */
 
-import { DependencyContainer, Lifecycle } from 'tsyringe';
+import {
+  DependencyContainer,
+  Lifecycle,
+  instanceCachingFactory,
+} from 'tsyringe';
+import {
+  Logger,
+  TOKENS,
+  type IAuthSecretsService,
+} from '@ptah-extension/vscode-core';
+import type { OpenCodeProviderId } from '@ptah-extension/shared';
+import { resolveCodexNativeBinaryPath, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  buildCodexAccountProbeProfile,
+  CodexAccountProbe,
+  CodexSelectionSnapshot,
+  createNodeCodexExecutableProbes,
+  type CodexAccountUsageClient,
+  type CodexRuntimeRegistrationPorts,
+} from '@ptah-extension/codex-runtime';
+import { CodexHomeAuthService } from './codex/codex-home-auth.service';
+import type { ApiKeyProxyBinding } from '../auth/auth-strategy.types';
+import {
+  OpenCodeAuthService,
+  OpenCodeTranslationProxy,
+  OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+} from './opencode';
+import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from './openrouter';
+import { SAKANA_PROXY_TOKEN_PLACEHOLDER } from './sakana';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
-import { CopilotAuthService, CopilotTranslationProxy } from './copilot';
-import { CodexAuthService, CodexTranslationProxy } from './codex';
+import {
+  CodexAccountUsageService,
+  CodexAuthService,
+  CodexHomeResolver,
+} from './codex';
 import {
   OpenRouterAuthService,
   OpenRouterTranslationProxy,
@@ -34,18 +65,42 @@ import {
  * previously occupied.
  */
 export function registerProviders(container: DependencyContainer): void {
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH,
-    { useClass: CopilotAuthService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_COPILOT_PROXY,
-    { useClass: CopilotTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-
+  if (!container.isRegistered(CodexAccountProbe)) {
+    container.register(CodexAccountProbe, {
+      useFactory: instanceCachingFactory((c) => {
+        const selection = new CodexSelectionSnapshot(
+          createNodeCodexExecutableProbes(async () => resolveCodexNativeBinaryPath()),
+        );
+        return CodexAccountProbe.forHost({
+          spawner: c.resolve<CodexRuntimeRegistrationPorts['spawner']>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+          executable: async () => (await selection.selectForOpen()).selected,
+          profileForHome: buildCodexAccountProbeProfile,
+        });
+      }),
+    });
+  }
+  container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
+    useFactory: instanceCachingFactory((c) =>
+      new CodexHomeAuthService(() => c.resolve(CodexAccountProbe)),
+    ),
+  });
+  if (
+    !container.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_CODEX_USAGE_CLIENT, true)
+  ) {
+    container.register<CodexAccountUsageClient | null>(
+      AUTH_PROVIDERS_TOKENS.SDK_CODEX_USAGE_CLIENT,
+      { useFactory: () => null },
+    );
+  }
+  // A factory, not `useClass`: `CodexHomeResolver`'s constructor parameters are
+  // test seams that nothing registers, so container construction only ever
+  // produced the no-argument instance this factory builds explicitly.
+  // `instanceCachingFactory` and not `{ lifecycle: Lifecycle.Singleton }`
+  // because tsyringe rejects a lifecycle on a factory provider — the same
+  // reasoning recorded in `agent-generation/src/lib/di/register.ts`.
+  container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER, {
+    useFactory: instanceCachingFactory(() => new CodexHomeResolver()),
+  });
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
     { useClass: CodexAuthService },
@@ -53,8 +108,8 @@ export function registerProviders(container: DependencyContainer): void {
   );
 
   container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CODEX_PROXY,
-    { useClass: CodexTranslationProxy },
+    AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE,
+    { useClass: CodexAccountUsageService },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -100,5 +155,64 @@ export function registerProviders(container: DependencyContainer): void {
     AUTH_PROVIDERS_TOKENS.SDK_LM_STUDIO_PROXY,
     { useClass: LmStudioTranslationProxy },
     { lifecycle: Lifecycle.Singleton },
+  );
+  const subscriptions: ReadonlyArray<{
+    providerId: OpenCodeProviderId;
+    authToken: symbol;
+    proxyToken: symbol;
+  }> = [
+    {
+      providerId: 'opencode-zen',
+      authToken: AUTH_PROVIDERS_TOKENS.SDK_OPENCODE_ZEN_AUTH,
+      proxyToken: AUTH_PROVIDERS_TOKENS.SDK_OPENCODE_ZEN_PROXY,
+    },
+    {
+      providerId: 'opencode-go',
+      authToken: AUTH_PROVIDERS_TOKENS.SDK_OPENCODE_GO_AUTH,
+      proxyToken: AUTH_PROVIDERS_TOKENS.SDK_OPENCODE_GO_PROXY,
+    },
+  ];
+  for (const { providerId, authToken, proxyToken } of subscriptions) {
+    container.register(authToken, {
+      useFactory: instanceCachingFactory(
+        (c) =>
+          new OpenCodeAuthService(
+            providerId,
+            c.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE),
+          ),
+      ),
+    });
+    container.register(proxyToken, {
+      useFactory: instanceCachingFactory(
+        (c) =>
+          new OpenCodeTranslationProxy(
+            c.resolve<Logger>(TOKENS.LOGGER),
+            providerId,
+            c.resolve<OpenCodeAuthService>(authToken),
+          ),
+      ),
+    });
+  }
+  container.register<readonly ApiKeyProxyBinding[]>(
+    AUTH_PROVIDERS_TOKENS.SDK_API_KEY_PROXY_BINDINGS,
+    {
+      useFactory: instanceCachingFactory<readonly ApiKeyProxyBinding[]>((c) => [
+        {
+          providerId: 'openrouter',
+          proxy: c.resolve(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PROXY),
+          placeholder: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+        },
+        {
+          providerId: 'sakana',
+          proxy: c.resolve(AUTH_PROVIDERS_TOKENS.SDK_SAKANA_PROXY),
+          placeholder: SAKANA_PROXY_TOKEN_PLACEHOLDER,
+        },
+        ...subscriptions.map(({ providerId, proxyToken }) => ({
+          providerId,
+          proxy: c.resolve<OpenCodeTranslationProxy>(proxyToken),
+          placeholder: OPENCODE_PROXY_TOKEN_PLACEHOLDER,
+        })),
+      ]),
+    },
   );
 }

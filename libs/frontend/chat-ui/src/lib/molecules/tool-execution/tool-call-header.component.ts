@@ -1,163 +1,263 @@
 import {
   Component,
+  ElementRef,
   input,
+  inject,
   output,
   computed,
+  viewChild,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import {
   LucideAngularModule,
   ChevronDown,
-  CheckCircle,
-  XCircle,
-  Loader2,
   AlertTriangle,
+  ExternalLink,
 } from 'lucide-angular';
-import { ToolIconComponent } from '../../atoms/tool-icon.component';
-import { FilePathLinkComponent } from '../../atoms/file-path-link.component';
+import { FILE_LINK_OPENER } from '@ptah-extension/core';
+import { PtahBadgeDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 import { DurationBadgeComponent } from '../../atoms/duration-badge.component';
 import type { ExecutionNode } from '@ptah-extension/shared';
 import {
   isReadToolInput,
   isWriteToolInput,
   isEditToolInput,
+  isFileChangeToolInput,
   isBashToolInput,
-  isGrepToolInput,
-  isGlobToolInput,
-  isWebFetchToolInput,
-  isWebSearchToolInput,
-  isAgentDispatchTool,
 } from '@ptah-extension/shared';
+import {
+  describeToolChips,
+  describeToolTarget,
+  displayToolName,
+  isJustToolName,
+  isPtahMcpToolName,
+  splitMcpToolName,
+} from '../../utils/tool-target.utils';
+import { toolStatusPresentation } from '../../utils/tool-status.utils';
 
 /**
- * ToolCallHeaderComponent - Header section for tool call display
+ * ToolCallHeaderComponent - One log line per tool call (Direction A)
  *
  * Complexity Level: 2 (Molecule - composition of atoms)
  * Patterns: Composition pattern, event delegation
  *
- * Features:
- * - Compose ToolIconComponent, FilePathLinkComponent, DurationBadgeComponent
- * - Toggle collapse state on header click
- * - File path clicks do NOT toggle collapse (stopPropagation)
- * - Show status indicator based on node.status (complete/error/streaming)
- * - Display streaming animation with descriptive text
- * - Show duration badge if available
- * - Accessible (aria-expanded attribute)
+ * Layout: `[tool name] [primary] [chips] [started] [failed] ... [chevron]
+ * [duration]`
+ * - The status words come from `toolStatusPresentation`, the same mapping
+ *   that colours the item's rail, so the two cannot drift; a pending
+ *   permission (`awaitingPermission`) reads "Awaiting permission", not
+ *   "Failed"
+ * - Toggle `<button>` (`aria-expanded`, `aria-controls` while expanded)
+ * - The status is read out as text (`sr-only`); its colour is the left rail
+ *   the orchestrator (`ptah-tool-call-item`) draws, so it shows once. No
+ *   second streaming sentence replaces the header text
+ * - Tool name once: built-in tools in muted mono; other MCP servers as a
+ *   muted `server ·` prefix and the tool name; Ptah tools as a gold "Ptah"
+ *   chip and the short name
+ * - Deviation from Direction A: an MCP call's first argument is not put in
+ *   the header; every argument goes to the body's "Arguments", because a
+ *   header argument would repeat there
+ * - Primary: the file name only, bold (full path in `title`), a
+ *   command's description, a pattern, URL, query or summary. A command with
+ *   no description shows its first line only while collapsed; expanded, the
+ *   body's "Command" block has it, so the header shows no target. A primary
+ *   that only repeats the tool name is left out
+ * - Chips (`describeToolChips`): `background`, `60 min`, `lines 1-60`, ...
+ * - A `run_in_background` command that has completed adds the word
+ *   `started` after the chips (it started; it has not finished its work)
+ * - A real failure adds a `failed` chip (Direction A's table says `exit
+ *   failed`; `ExecutionNode` has no exit code, so it says `failed`)
+ * - "Open <file>" is a 28 px sibling button (buttons do not nest) that opens
+ *   through `FILE_LINK_OPENER`
+ * - Text truncates with an ellipsis; nothing scrolls sideways. The tool name
+ *   and target form one lead group that claims up to 12rem first; chips that
+ *   do not fit beside it wrap to a second line, and the chevron, duration and
+ *   Open button never shrink, so they stay in the row at 360 px
+ * - Muted text (tool name, MCP server, "started") turns
+ *   `text-base-content` while the toggle is hovered or focused: muted text on
+ *   `--surface-highlight` measured under 4.5:1. In light themes the gold
+ *   "Ptah" chip sits on `bg-base-100` so `--ptah-gold-strong` clears 4.5:1
  */
 @Component({
   selector: 'ptah-tool-call-header',
   standalone: true,
-  imports: [
-    LucideAngularModule,
-    ToolIconComponent,
-    FilePathLinkComponent,
-    DurationBadgeComponent,
-  ],
+  imports: [LucideAngularModule, DurationBadgeComponent, PtahBadgeDirective, PtahIconButtonDirective],
   template: `
-    <button
-      type="button"
-      class="w-full py-1.5 px-2 text-[11px] flex items-center gap-1.5 hover:bg-base-300/30 transition-colors cursor-pointer"
-      (click)="toggleClicked.emit()"
-      [attr.aria-expanded]="!isCollapsed()"
-    >
-      <!-- Chevron icon -->
-      <lucide-angular
-        [img]="ChevronIcon"
-        class="w-3 h-3 flex-shrink-0 text-base-content-muted transition-transform"
-        [class.rotate-0]="!isCollapsed()"
-        [class.-rotate-90]="isCollapsed()"
-      />
+    <div class="group flex items-start min-w-0">
+      <button
+        #toggle
+        type="button"
+        class="group/toggle flex-1 min-w-0 min-h-7 px-1 py-0.5 flex items-center gap-2 text-xs text-left rounded hover:bg-[var(--surface-highlight)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content cursor-pointer"
+        (click)="toggleClicked.emit()"
+        [attr.aria-expanded]="!isCollapsed()"
+        [attr.aria-controls]="isCollapsed() ? null : 'tool-' + node().id"
+      >
+        <!-- Status in words; the item's rail carries the colour -->
+        <span class="sr-only" data-testid="tool-status">{{
+          statusLabel()
+        }}</span>
 
-      <!-- Tool icon -->
-      <ptah-tool-icon [toolName]="node().toolName || 'Unknown'" />
-
-      <!-- Tool name badge -->
-      @if (isPtahMcpTool()) {
-        <span class="badge badge-xs font-mono px-1.5 ptah-superpower-badge">
-          Ptah Superpower
-        </span>
-        <span class="badge badge-xs font-mono px-1.5 ptah-tool-name-badge">
-          {{ getPtahToolName() }}
-        </span>
-      } @else {
-        <span [class]="'badge badge-xs font-mono px-1.5 ' + getBadgeClass()">
-          {{ node().toolName }}
-        </span>
-      }
-
-      <!-- Description (file path or generic) - HIDDEN during streaming to avoid redundancy -->
-      @if (node().status !== 'streaming') {
-        @if (hasClickableFilePath()) {
-          <ptah-file-path-link
-            [fullPath]="getFilePath()"
-            (clicked)="onFilePathClick($event)"
-          />
-        } @else {
-          <span
-            class="text-base-content-muted truncate flex-1 min-w-0 font-mono text-[10px]"
-            [title]="getFullDescription()"
-          >
-            {{ getToolDescription() }}
-          </span>
-        }
-      }
-
-      <!-- Parse Error Warning -->
-      @if (hasParseError()) {
-        <div
-          class="flex items-center gap-1 flex-shrink-0 px-1.5 py-0.5 bg-warning/20 rounded text-warning"
-          [title]="'Parse Error: ' + parseError()"
+        <!-- Everything but the chevron and duration. It wraps: chips that do
+             not fit move to a second line, so the target keeps its room and
+             the chevron never leaves the row. -->
+        <span
+          class="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5"
+          data-testid="tool-header-content"
         >
-          <lucide-angular [img]="AlertIcon" class="w-3 h-3" />
-          <span class="text-[10px] font-mono">Parse Error</span>
-        </div>
-      }
-
-      <!-- Status indicator -->
-      @if (node().status === 'complete' && node().toolOutput) {
-        <lucide-angular
-          [img]="CheckIcon"
-          class="w-3 h-3 text-success flex-shrink-0"
-        />
-      } @else if (node().status === 'error') {
-        <lucide-angular
-          [img]="XIcon"
-          class="w-3 h-3 text-error flex-shrink-0"
-        />
-      } @else if (node().status === 'streaming') {
-        <div class="flex items-center gap-1 flex-1 min-w-0">
-          <lucide-angular
-            [img]="LoaderIcon"
-            class="w-3 h-3 text-info animate-spin flex-shrink-0"
-          />
+          <!-- Tool name and primary target stay together on the first line;
+               the group claims up to 12rem before any chip, and the target
+               truncates inside it. -->
           <span
-            class="text-base-content-muted text-[10px] animate-pulse font-mono truncate"
+            class="flex items-center gap-2 min-w-0 max-w-max grow basis-48"
+            data-testid="tool-header-lead"
           >
-            {{ getStreamingDescription() }}
-          </span>
-        </div>
-      }
+            <!-- Tool name, once -->
+            @if (isPtahMcpTool()) {
+              <span
+                class="badge badge-sm h-5 px-1.5 text-[11px] font-semibold flex-shrink-0 bg-[var(--ptah-gold-soft)] [[data-theme-mode=light]_&]:bg-base-100 text-[color:var(--ptah-gold-strong)] border border-[color:var(--ptah-gold)]"
+                data-testid="tool-ptah-chip"
+                >Ptah</span
+              >
+              <span
+                class="min-w-0 truncate font-semibold text-base-content"
+                data-testid="tool-name"
+                >{{ ptahToolName() }}</span
+              >
+            } @else if (mcpTool(); as mcp) {
+              <span class="min-w-0 truncate" data-testid="tool-name">
+                <span
+                  class="text-base-content-muted group-hover/toggle:text-base-content group-focus-visible/toggle:text-base-content"
+                  >{{ mcp.server }} ·</span
+                >
+                <span class="ml-1 font-semibold text-base-content">{{
+                  mcp.tool
+                }}</span>
+              </span>
+            } @else {
+              <span
+                class="font-mono text-base-content-muted group-hover/toggle:text-base-content group-focus-visible/toggle:text-base-content flex-shrink-0"
+                data-testid="tool-name"
+                >{{ node().toolName }}</span
+              >
+            }
 
-      <!-- Duration -->
-      @if (node().duration) {
-        <ptah-duration-badge [durationMs]="node().duration!" />
+            <!-- Primary: file, or the call's target -->
+            @if (filePath()) {
+              <span
+                class="min-w-0 truncate font-semibold text-base-content"
+                [title]="filePath()"
+                data-testid="tool-file-path"
+                >{{ fileName() }}</span
+              >
+            } @else if (targetLabel()) {
+              <span
+                class="min-w-0 truncate text-base-content"
+                [class.font-mono]="isPatternTarget()"
+                [title]="fullDescription()"
+                data-testid="tool-target"
+                >{{ targetLabel() }}</span
+              >
+            }
+          </span>
+
+          @for (chip of chips(); track $index) {
+            <span
+              ptahBadge tone="neutral" size="sm"
+              class="font-mono flex-shrink-0 max-w-full"
+              [attr.title]="chip.title ?? null"
+              data-testid="tool-chip"
+              ><span class="ptah-badge-text">{{ chip.label }}</span></span
+            >
+          }
+
+          @if (backgroundStarted()) {
+            <span
+              class="text-[11px] text-base-content-muted group-hover/toggle:text-base-content group-focus-visible/toggle:text-base-content flex-shrink-0"
+              data-testid="tool-started"
+              >started</span
+            >
+          }
+
+          <!-- Parse Error Warning -->
+          @if (hasParseError()) {
+            <span
+              class="flex items-center gap-1 flex-shrink-0 px-1.5 py-0.5 bg-warning/20 rounded text-base-content"
+              [title]="'Parse Error: ' + parseError()"
+            >
+              <lucide-angular
+                [img]="AlertIcon"
+                class="w-3 h-3 text-warning"
+                aria-hidden="true"
+              />
+              <span class="text-[11px] font-mono">Parse Error</span>
+            </span>
+          }
+
+          <!-- The failure in words: colour is never the only signal -->
+          @if (statusPresentation().failed) {
+            <span
+              ptahBadge tone="neutral" size="sm" class="flex-shrink-0"
+              aria-hidden="true"
+              data-testid="tool-failed"
+              >failed</span
+            >
+          }
+        </span>
+
+        <!-- Chevron: always in the DOM, shown on hover and focus -->
+        <lucide-angular
+          [img]="ChevronIcon"
+          class="w-3 h-3 flex-shrink-0 text-base-content-muted transition-transform motion-reduce:transition-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          [class.-rotate-90]="isCollapsed()"
+          aria-hidden="true"
+          data-testid="tool-chevron"
+        />
+
+        <!-- Duration -->
+        @if (node().duration) {
+          <ptah-duration-badge
+            class="flex-shrink-0"
+            [durationMs]="node().duration!"
+          />
+        }
+      </button>
+
+      <!-- Open file: a sibling of the toggle, never nested inside it -->
+      @if (filePath()) {
+        <button
+          type="button"
+          ptahIconButton
+          size="xs"
+          class="flex-shrink-0"
+          [label]="'Open ' + fileName()"
+          (click)="openFile()"
+        >
+          <lucide-angular
+            [img]="ExternalLinkIcon"
+            class="w-3 h-3"
+            aria-hidden="true"
+          />
+        </button>
       }
-    </button>
+    </div>
   `,
-  // `.ptah-superpower-badge` / `.ptah-tool-name-badge` are defined once
-  // globally in apps/ptah-extension-webview/src/styles.css, keyed off the
-  // theme-aware `--ptah-gold*` tokens. Do not re-add a local copy.
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ToolCallHeaderComponent {
+  private readonly opener = inject(FILE_LINK_OPENER);
+  private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
+
   readonly node = input.required<ExecutionNode>();
   readonly isCollapsed = input.required<boolean>();
+  /** A permission request for this call is waiting on the user. */
+  readonly awaitingPermission = input(false);
   readonly toggleClicked = output<void>();
   readonly ChevronIcon = ChevronDown;
-  readonly CheckIcon = CheckCircle;
-  readonly XIcon = XCircle;
-  readonly LoaderIcon = Loader2;
   readonly AlertIcon = AlertTriangle;
+  readonly ExternalLinkIcon = ExternalLink;
+
+  private readonly toggle =
+    viewChild.required<ElementRef<HTMLButtonElement>>('toggle');
 
   /**
    * Check if tool input has parse error
@@ -188,6 +288,104 @@ export class ToolCallHeaderComponent {
     return '';
   });
 
+  /** The file this call targets; empty when it is not a file tool. */
+  protected readonly filePath = computed(() =>
+    this.hasClickableFilePath() ? this.getFilePath() : '',
+  );
+
+  /** Last path segment, the only part of the path the row shows. */
+  protected readonly fileName = computed(() => {
+    const path = this.filePath().replaceAll('\\', '/');
+    return path.slice(path.lastIndexOf('/') + 1);
+  });
+
+  /** A shell command call: the Bash tool, or any input carrying `command`. */
+  protected readonly isCommandTool = computed(
+    () =>
+      this.node().toolName === 'Bash' || isBashToolInput(this.node().toolInput),
+  );
+
+  /**
+   * A `run_in_background` call. The one flag behind both the `started` word
+   * and the "Command started" label, so the two cannot disagree.
+   */
+  private readonly runsInBackground = computed(
+    () => this.node().toolInput?.['run_in_background'] === true,
+  );
+
+  /** Rail colour, words and failure flag for this call's state. */
+  protected readonly statusPresentation = computed(() =>
+    toolStatusPresentation(this.node().status, {
+      command: this.isCommandTool(),
+      awaitingPermission: this.awaitingPermission(),
+      background: this.runsInBackground(),
+    }),
+  );
+
+  /** The status in words (`toolStatusPresentation`). */
+  protected readonly statusLabel = computed(
+    () => this.statusPresentation().label,
+  );
+
+  /** A background call that has completed: it has started, not finished. */
+  protected readonly backgroundStarted = computed(
+    () =>
+      this.node().status === 'complete' &&
+      this.runsInBackground() &&
+      !this.awaitingPermission(),
+  );
+
+  private readonly toolTarget = computed(() =>
+    describeToolTarget(this.node().toolName || '', this.node().toolInput),
+  );
+
+  protected readonly chips = computed(
+    () =>
+      describeToolChips(this.node().toolName || '', this.node().toolInput)
+        .chips,
+  );
+
+  /**
+   * The primary text. A command shows its description; with none, its first
+   * line while collapsed and nothing while expanded (the body's "Command"
+   * block then holds the full text). A label that only repeats the tool name
+   * is dropped.
+   */
+  protected readonly targetLabel = computed(() => {
+    const input = this.node().toolInput;
+    if (
+      this.node().toolName === 'FileChange' &&
+      isFileChangeToolInput(input) &&
+      input.changes.length > 1
+    )
+      return input.changes.length + ' files';
+    if (isBashToolInput(input)) {
+      if (input.description) return input.description;
+      return this.isCollapsed() ? input.command.split(/\r\n|\r|\n/)[0] : '';
+    }
+    const label = this.toolTarget().short;
+    return isJustToolName(label, this.node().toolName || '') ? '' : label;
+  });
+
+  /** Search patterns read as code. */
+  protected readonly isPatternTarget = computed(() =>
+    this.toolTarget().keys.includes('pattern'),
+  );
+
+  /** Full target for the primary's `title`. */
+  protected readonly fullDescription = computed(
+    () => this.toolTarget().full || this.targetLabel(),
+  );
+
+  protected readonly mcpTool = computed(() =>
+    splitMcpToolName(this.node().toolName || ''),
+  );
+
+  /** Move focus to the expand toggle (used when the item collapses on Escape). */
+  focusToggle(): void {
+    this.toggle().nativeElement.focus();
+  }
+
   /**
    * Check if tool has clickable file path
    */
@@ -208,15 +406,6 @@ export class ToolCallHeaderComponent {
    */
   protected getFilePath(): string {
     const toolInput = this.node().toolInput;
-    if (isReadToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
-    if (isWriteToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
-    if (isEditToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
     if (
       toolInput &&
       typeof toolInput === 'object' &&
@@ -239,7 +428,7 @@ export class ToolCallHeaderComponent {
       typeof toolInput === 'object' &&
       'file_path' in toolInput &&
       typeof toolInput['file_path'] === 'string' &&
-      /read|write|edit|replace|create_file|patch_file/.test(toolName)
+      /read|write|edit|replace|create_file|patch_file|filechange/.test(toolName)
     ) {
       return true;
     }
@@ -247,193 +436,33 @@ export class ToolCallHeaderComponent {
   }
 
   /**
-   * Get tool description for display
-   */
-  protected getToolDescription(): string {
-    const node = this.node();
-    const toolName = node.toolName || '';
-    const toolInput = node.toolInput;
-
-    if (isReadToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path) || '...';
-    }
-    if (isWriteToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path) || '...';
-    }
-    if (isEditToolInput(toolInput)) {
-      return this.shortenPath(toolInput.file_path) || '...';
-    }
-    if (isBashToolInput(toolInput)) {
-      const desc = toolInput.description;
-      if (desc) return desc;
-      const cmd = toolInput.command;
-      return cmd ? this.truncate(cmd, 40) : '...';
-    }
-    if (isGrepToolInput(toolInput)) {
-      return this.truncate(toolInput.pattern, 30) || '...';
-    }
-    if (isGlobToolInput(toolInput)) {
-      return this.truncate(toolInput.pattern, 30) || '...';
-    }
-    if (
-      toolInput &&
-      typeof toolInput === 'object' &&
-      '__summary' in toolInput &&
-      typeof toolInput['__summary'] === 'string'
-    ) {
-      return this.truncate(toolInput['__summary'], 40) || toolName;
-    }
-    return toolName;
-  }
-
-  /**
-   * Get full description for title attribute
-   */
-  protected getFullDescription(): string {
-    const toolInput = this.node().toolInput;
-
-    if (isReadToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
-    if (isWriteToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
-    if (isEditToolInput(toolInput)) {
-      return toolInput.file_path;
-    }
-    if (isBashToolInput(toolInput)) {
-      return toolInput.command;
-    }
-    if (isGrepToolInput(toolInput)) {
-      return toolInput.pattern;
-    }
-    if (isGlobToolInput(toolInput)) {
-      return toolInput.pattern;
-    }
-    if (
-      toolInput &&
-      typeof toolInput === 'object' &&
-      '__summary' in toolInput &&
-      typeof toolInput['__summary'] === 'string'
-    ) {
-      return toolInput['__summary'];
-    }
-    return '';
-  }
-
-  /**
-   * Get streaming description
-   */
-  protected getStreamingDescription(): string {
-    const toolName = this.node().toolName;
-    const input = this.node().toolInput;
-
-    if (!toolName || !input) return 'Working...';
-
-    if (isReadToolInput(input)) {
-      return `Reading ${this.shortenPath(input.file_path)}...`;
-    }
-    if (isWriteToolInput(input)) {
-      return `Writing ${this.shortenPath(input.file_path)}...`;
-    }
-    if (isEditToolInput(input)) {
-      return `Editing ${this.shortenPath(input.file_path)}...`;
-    }
-    if (isBashToolInput(input)) {
-      const desc = input.description;
-      if (desc) return `${desc}...`;
-      const cmd = input.command;
-      return `Running ${this.truncate(cmd, 20)}...`;
-    }
-    if (isGrepToolInput(input)) {
-      return `Searching for "${this.truncate(input.pattern, 15)}"...`;
-    }
-    if (isGlobToolInput(input)) {
-      return `Finding ${this.truncate(input.pattern, 15)}...`;
-    }
-    if (isWebFetchToolInput(input)) {
-      return `Fetching ${this.truncate(input.url, 20)}...`;
-    }
-    if (isWebSearchToolInput(input)) {
-      return `Searching "${this.truncate(input.query, 15)}"...`;
-    }
-    if (isAgentDispatchTool(toolName)) {
-      return 'Invoking agent...';
-    }
-    return `Executing ${toolName}...`;
-  }
-
-  /**
-   * Check if this is any MCP tool call
-   */
-  isMcpTool(): boolean {
-    const toolName = this.node().toolName || '';
-    return toolName.startsWith('mcp__');
-  }
-
-  /**
    * Check if this is a Ptah MCP server tool call
    * Matches both ptah-cli format (mcp__ptah__*) and Copilot format (ptah-ptah_*)
    */
   isPtahMcpTool(): boolean {
-    const toolName = this.node().toolName || '';
-    return (
-      toolName.startsWith('mcp__ptah') || toolName.startsWith('ptah-ptah_')
-    );
+    return isPtahMcpToolName(this.node().toolName || '');
   }
 
   /**
-   * Extract clean tool name from Ptah MCP tool
-   * Handles both naming conventions:
-   * - mcp__ptah__workspace_analyze -> "workspace analyze" (ptah-cli)
-   * - ptah-ptah_search_files -> "search files" (Copilot)
+   * Clean Ptah MCP tool name (`mcp__ptah__workspace_analyze` ->
+   * "workspace analyze", `ptah-ptah_search_files` -> "search files").
    */
-  protected getPtahToolName(): string {
-    const toolName = this.node().toolName || '';
-    const mcpMatch = toolName.match(/^mcp__ptah__(.+)$/);
-    if (mcpMatch) {
-      return mcpMatch[1].replace(/_/g, ' ');
-    }
-    const cliMatch = toolName.match(/^ptah-\w+?_(.+)$/);
-    if (cliMatch) {
-      return cliMatch[1].replace(/_/g, ' ');
-    }
-    return toolName;
+  protected ptahToolName(): string {
+    return displayToolName(this.node().toolName || '');
   }
 
   /**
-   * Get badge class based on status
+   * Open the target file through the host's opener (desktop viewer or the
+   * VS Code editor). A rejection is logged, as in `ptah-file-path-link`; the
+   * host renders the failure.
    */
-  protected getBadgeClass(): string {
-    const status = this.node().status;
-    if (status === 'complete') return 'badge-success';
-    if (status === 'streaming') return 'badge-info';
-    if (status === 'error') return 'badge-error';
-    return 'badge-ghost';
-  }
-
-  /**
-   * Handle file path click (prevent collapse toggle)
-   */
-  protected onFilePathClick(event: Event): void {
-    event.stopPropagation(); // Prevent collapse toggle
-  }
-
-  /**
-   * Shorten file path for display
-   */
-  private shortenPath(path: string | undefined): string {
-    if (!path) return '';
-    const parts = path.replace(/\\/g, '/').split('/');
-    if (parts.length <= 2) return path;
-    return '.../' + parts.slice(-2).join('/');
-  }
-
-  /**
-   * Truncate string to max length
-   */
-  private truncate(str: string | undefined, maxLen: number): string {
-    if (!str) return '';
-    return str.length > maxLen ? str.substring(0, maxLen) + '...' : str;
+  protected openFile(): void {
+    const path = this.filePath();
+    if (!path) return;
+    void this.opener
+      .open({ path, origin: this.host.nativeElement })
+      .catch((error: unknown) => {
+        console.error('[ToolCallHeader] Failed to open', path, error);
+      });
   }
 }

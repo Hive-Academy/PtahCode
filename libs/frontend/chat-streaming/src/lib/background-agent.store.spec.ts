@@ -8,11 +8,14 @@
  * bounded agent set).
  *
  * Coverage:
- *   - onStarted: inserts a running entry and starts the 1s tick interval
+ *   - onStarted: inserts a running entry without starting a timer
  *   - onStarted is idempotent when the same agentId is already running
  *   - onProgress: appends summary and respects error status
- *   - onCompleted: updates status + cost + duration + triggers tick stop
+ *   - onCompleted: updates status + cost + duration
  *   - onCompleted for an unknown agentId inserts a synthetic entry
+ *   - reused agent id across two executions: onAgentCompleted and the
+ *     onCompleted/onStopped locateEntry settle the entry under the event's
+ *     toolCallId, not the prior terminal entry holding the same agent id
  *   - onStopped: marks the entry stopped (with fallback insertion)
  *   - agentsForSession filters by sessionId
  *   - isBackgroundAgent lookup (by toolCallId, scans entries)
@@ -29,13 +32,14 @@
  *     map, and stays put when a reducer declines the write
  *   - adoptRealAgentId re-keys a toolCallId-keyed entry onto its real agentId,
  *     keeps `toolCallId` addressable, and declines every unsafe write
- *   - ngOnDestroy stops the tick interval
+ *   - running entries do not install an unconsumed timer
  */
 
 import { TestBed } from '@angular/core/testing';
 import { BackgroundAgentStore } from './background-agent.store';
 import { BackgroundAgentId } from '@ptah-extension/chat-state';
 import type {
+  AgentCompletedEvent,
   BackgroundAgentCompletedEvent,
   BackgroundAgentStartedEvent,
   BackgroundAgentStoppedEvent,
@@ -83,24 +87,39 @@ function stoppedEvent(
   } as BackgroundAgentStoppedEvent;
 }
 
+function agentCompleted(
+  overrides: Partial<AgentCompletedEvent> = {},
+): AgentCompletedEvent {
+  return {
+    id: 'agent-completed-1',
+    eventType: 'agent_completed',
+    timestamp: 5_000,
+    sessionId: 'sess-1',
+    messageId: 'm-1',
+    parentToolUseId: 'tc-1',
+    taskId: 'task-1',
+    status: 'completed',
+    summary: 'All done',
+    outputFile: '',
+    ...overrides,
+  };
+}
+
 describe('BackgroundAgentStore', () => {
   let store: BackgroundAgentStore;
 
   beforeEach(() => {
-    jest.useFakeTimers();
     TestBed.configureTestingModule({ providers: [BackgroundAgentStore] });
     store = TestBed.inject(BackgroundAgentStore);
   });
 
   afterEach(() => {
-    store.ngOnDestroy();
-    jest.clearAllTimers();
-    jest.useRealTimers();
     TestBed.resetTestingModule();
   });
 
   describe('onStarted', () => {
-    it('inserts a running entry and starts the tick interval', () => {
+    it('inserts a running entry without installing a timer', () => {
+      const intervalSpy = jest.spyOn(globalThis, 'setInterval');
       store.onStarted(startEvent());
 
       const agents = store.agents();
@@ -115,10 +134,8 @@ describe('BackgroundAgentStore', () => {
       expect(store.hasRunningAgents()).toBe(true);
       expect(store.runningCount()).toBe(1);
 
-      // Tick signal increments after 1s.
-      const before = store.tick();
-      jest.advanceTimersByTime(1000);
-      expect(store.tick()).toBe(before + 1);
+      expect(intervalSpy).not.toHaveBeenCalled();
+      intervalSpy.mockRestore();
     });
 
     it('uses toolCallId as agentId when agentId is empty (fallback path)', () => {
@@ -128,11 +145,8 @@ describe('BackgroundAgentStore', () => {
       // hasRealAgentId is false on the fallback path — the id addresses no
       // real subagent transcript, so transcript reads must be gated off it.
       expect(store.agents()[0].hasRealAgentId).toBe(false);
-      // Warn fires exactly once for the missing-agentId fallback.
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toContain(
-        'background_agent event missing agentId',
-      );
+      // The fallback is an expected path, so it must not spam the console.
+      expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
     });
 
@@ -185,18 +199,58 @@ describe('BackgroundAgentStore', () => {
       expect(agent.result).toBe('surprise');
     });
 
-    it('stops the tick interval when no agents remain running', () => {
-      store.onStarted(startEvent({ agentId: 'a-stop', toolCallId: 'tc-stop' }));
-      // Tick is running.
-      jest.advanceTimersByTime(1000);
-      expect(store.tick()).toBeGreaterThan(0);
-
+    it('maps a failed status to the error entry status', () => {
+      store.onStarted(startEvent({ agentId: 'a-F', toolCallId: 'tc-F' }));
       store.onCompleted(
-        completedEvent({ agentId: 'a-stop', toolCallId: 'tc-stop' }),
+        completedEvent({
+          agentId: 'a-F',
+          toolCallId: 'tc-F',
+          status: 'failed',
+          result: 'agent crashed',
+        }),
       );
-      const tickAtCompletion = store.tick();
-      jest.advanceTimersByTime(5000);
-      expect(store.tick()).toBe(tickAtCompletion);
+
+      const agent = store.agents()[0];
+      expect(agent.status).toBe('error');
+      expect(agent.result).toBe('agent crashed');
+    });
+
+    it('is a no-op on an already-stopped entry: status stays, revision does not bump', () => {
+      store.onStarted(startEvent({ agentId: 'a-L', toolCallId: 'tc-L' }));
+      store.onStopped(stoppedEvent({ agentId: 'a-L', toolCallId: 'tc-L' }));
+      const afterStop = store.revision();
+      const entryAtStop = store.agents()[0];
+
+      // The SubagentStop `stopped` can land before the task_notification's
+      // `background_agent_completed`. The late completion must not reopen
+      // the terminal entry.
+      store.onCompleted(
+        completedEvent({
+          agentId: 'a-L',
+          toolCallId: 'tc-L',
+          result: 'late completion',
+        }),
+      );
+
+      const agent = store.agents()[0];
+      expect(agent.status).toBe('stopped');
+      expect(agent.result).toBeUndefined();
+      // Same entry object: the declined write returned the same map.
+      expect(agent).toBe(entryAtStop);
+      expect(store.revision()).toBe(afterStop);
+    });
+
+    it('finds an entry rekeyed onto its real agentId when the event has no agentId', () => {
+      // Started before the SubagentStart hook knew the agentId → filed under
+      // the toolCallId; SubagentStop then moved it onto the real id.
+      store.onStarted(startEvent({ agentId: '', toolCallId: 'tc-R' }));
+      store.adoptRealAgentId('tc-R', 'a-R');
+      store.onStopped(stoppedEvent({ agentId: 'a-R', toolCallId: 'tc-R' }));
+
+      store.onCompleted(completedEvent({ agentId: '', toolCallId: 'tc-R' }));
+
+      expect(store.agents()).toHaveLength(1);
+      expect(store.agents()[0].status).toBe('stopped');
     });
   });
 
@@ -220,6 +274,134 @@ describe('BackgroundAgentStore', () => {
       expect(agent.agentId).toBe('ghost-a');
       expect(agent.status).toBe('stopped');
       expect(agent.agentType).toBe('unknown');
+    });
+
+    it('relabels a completed entry when the user stop arrives after SubagentStop', () => {
+      store.onStarted(startEvent({ agentId: 'a-C', toolCallId: 'tc-C' }));
+      store.onCompleted(completedEvent({ agentId: 'a-C', toolCallId: 'tc-C' }));
+      store.onStopped(stoppedEvent({ agentId: '', toolCallId: 'tc-C' }));
+
+      expect(store.agents()).toHaveLength(1);
+      expect(store.agents()[0].status).toBe('stopped');
+    });
+
+    it('keeps a failed entry failed', () => {
+      store.onStarted(startEvent({ agentId: 'a-E', toolCallId: 'tc-E' }));
+      store.onCompleted(
+        completedEvent({
+          agentId: 'a-E',
+          toolCallId: 'tc-E',
+          status: 'failed',
+        }),
+      );
+      store.onStopped(stoppedEvent({ agentId: 'a-E', toolCallId: 'tc-E' }));
+
+      expect(store.agents()[0].status).toBe('error');
+    });
+
+    it('keeps the budget-monitor author and notice of a stop', () => {
+      store.onStarted(startEvent({ agentId: 'a-B', toolCallId: 'tc-B' }));
+      store.onStopped(
+        stoppedEvent({
+          agentId: 'a-B',
+          toolCallId: 'tc-B',
+          stoppedBy: 'budget-monitor',
+          reason: 'Ptah stopped it.',
+        }),
+      );
+
+      expect(store.agents()[0]).toMatchObject({
+        status: 'stopped',
+        stoppedBy: 'budget-monitor',
+        stopReason: 'Ptah stopped it.',
+      });
+    });
+
+    it('adds the budget-monitor author to an earlier stop that had none', () => {
+      store.onStarted(startEvent({ agentId: 'a-B', toolCallId: 'tc-B' }));
+      store.onStopped(
+        stoppedEvent({ agentId: 'a-B', toolCallId: 'tc-B', timestamp: 1_000 }),
+      );
+      store.onStopped(
+        stoppedEvent({
+          agentId: '',
+          toolCallId: 'tc-B',
+          timestamp: 2_000,
+          stoppedBy: 'budget-monitor',
+          reason: 'Ptah stopped it.',
+        }),
+      );
+
+      expect(store.agents()).toHaveLength(1);
+      expect(store.agents()[0]).toMatchObject({
+        status: 'stopped',
+        completedAt: 1_000,
+        stoppedBy: 'budget-monitor',
+        stopReason: 'Ptah stopped it.',
+      });
+    });
+
+    it('fills a missing budget reason from the later stop event (skip_transcript)', () => {
+      store.onStarted(startEvent({ agentId: 'a-B', toolCallId: 'tc-B' }));
+      store.onAgentCompleted(
+        agentCompleted({
+          parentToolUseId: 'tc-B',
+          agentId: 'a-B',
+          status: 'stopped',
+          stoppedBy: 'budget-monitor',
+          summary: '',
+          timestamp: 1_000,
+        }),
+      );
+      store.onStopped(
+        stoppedEvent({
+          agentId: 'a-B',
+          toolCallId: 'tc-B',
+          timestamp: 2_000,
+          stoppedBy: 'budget-monitor',
+          reason: 'Ptah stopped it.',
+        }),
+      );
+
+      expect(store.agents()).toHaveLength(1);
+      expect(store.agents()[0]).toMatchObject({
+        status: 'stopped',
+        completedAt: 1_000,
+        stoppedBy: 'budget-monitor',
+        stopReason: 'Ptah stopped it.',
+      });
+    });
+
+    it('declines a second stop once the author is known', () => {
+      store.onStarted(startEvent({ agentId: 'a-B', toolCallId: 'tc-B' }));
+      store.onStopped(
+        stoppedEvent({
+          agentId: 'a-B',
+          toolCallId: 'tc-B',
+          stoppedBy: 'budget-monitor',
+          reason: 'first',
+        }),
+      );
+      const before = store.revision();
+      store.onStopped(
+        stoppedEvent({
+          agentId: 'a-B',
+          toolCallId: 'tc-B',
+          stoppedBy: 'budget-monitor',
+          reason: 'second',
+        }),
+      );
+
+      expect(store.revision()).toBe(before);
+      expect(store.agents()[0].stopReason).toBe('first');
+    });
+
+    it('leaves a user stop without an author', () => {
+      store.onStarted(startEvent({ agentId: 'a-U', toolCallId: 'tc-U' }));
+      store.onStopped(stoppedEvent({ agentId: 'a-U', toolCallId: 'tc-U' }));
+
+      expect(store.agents()[0]).not.toHaveProperty('stoppedBy');
+      expect(store.agents()[0]).not.toHaveProperty('stopReason');
     });
   });
 
@@ -320,21 +502,15 @@ describe('BackgroundAgentStore', () => {
     });
   });
 
-  describe('agentId fallback warning', () => {
-    it('warns exactly once per offending toolCallId when SDK omits agentId', () => {
+  describe('agentId fallback', () => {
+    it('does not warn when the SDK omits agentId (expected for resumed subagents)', () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation();
 
-      // First fallback for tc-fb1 — warns.
       store.onStarted(startEvent({ agentId: '', toolCallId: 'tc-fb1' }));
-      // Second event (stopped) for the same tc-fb1 — no extra warn.
       store.onStopped(stoppedEvent({ agentId: '', toolCallId: 'tc-fb1' }));
-      // Different toolCallId — warns again (one per id).
       store.onStarted(startEvent({ agentId: '', toolCallId: 'tc-fb2' }));
 
-      expect(warn).toHaveBeenCalledTimes(2);
-      const messages = warn.mock.calls.map((c) => c.join(' '));
-      expect(messages.some((m) => m.includes('tc-fb1'))).toBe(true);
-      expect(messages.some((m) => m.includes('tc-fb2'))).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
     });
 
@@ -610,15 +786,193 @@ describe('BackgroundAgentStore', () => {
     });
   });
 
-  describe('ngOnDestroy', () => {
-    it('stops the tick interval', () => {
-      store.onStarted(startEvent({ agentId: 'a-live', toolCallId: 'live' }));
-      jest.advanceTimersByTime(1000);
-      const before = store.tick();
+  describe('onAgentCompleted (stream task_notification)', () => {
+    it('settles a known entry found by its Task toolCallId', () => {
+      // Filed under the toolCallId: the SubagentStart hook had not fired.
+      store.onStarted(startEvent({ agentId: '' }));
+      store.onAgentCompleted(agentCompleted({ durationMs: 900 }));
+      const entry = store.findByToolCallId('tc-1');
+      expect(entry).toMatchObject({
+        status: 'completed',
+        result: 'All done',
+        duration: 900,
+        completedAt: 5_000,
+      });
+      expect(store.totalCount()).toBe(1);
+    });
 
-      store.ngOnDestroy();
-      jest.advanceTimersByTime(5000);
-      expect(store.tick()).toBe(before);
+    it('settles an entry found by agentId and maps failed and stopped', () => {
+      store.onStarted(startEvent());
+      store.onAgentCompleted(
+        agentCompleted({
+          parentToolUseId: 'other',
+          agentId: 'a-1',
+          status: 'failed',
+        }),
+      );
+      expect(store.findByAgentId('a-1' as BackgroundAgentId)?.status).toBe(
+        'error',
+      );
+      store.onStarted(startEvent({ toolCallId: 'tc-2', agentId: 'a-2' }));
+      store.onAgentCompleted(
+        agentCompleted({ parentToolUseId: 'tc-2', status: 'stopped' }),
+      );
+      expect(store.findByAgentId('a-2' as BackgroundAgentId)?.status).toBe(
+        'stopped',
+      );
+    });
+
+    it('keeps the budget-monitor notice of a stopped notification', () => {
+      store.onStarted(startEvent());
+      store.onAgentCompleted(
+        agentCompleted({
+          status: 'stopped',
+          stoppedBy: 'budget-monitor',
+          summary: 'Ptah stopped `Explore`. The user did not stop it.',
+        }),
+      );
+
+      expect(store.findByToolCallId('tc-1')).toMatchObject({
+        status: 'stopped',
+        stoppedBy: 'budget-monitor',
+        stopReason: 'Ptah stopped `Explore`. The user did not stop it.',
+      });
+    });
+
+    it('creates no entry for a foreground agent', () => {
+      const before = store.revision();
+      store.onAgentCompleted(agentCompleted({ parentToolUseId: 'toolu_fg' }));
+      expect(store.totalCount()).toBe(0);
+      expect(store.revision()).toBe(before);
+    });
+
+    describe('reused agent id across two executions', () => {
+      /**
+       * The two-execution reuse shape: the first execution is filed under the
+       * real agent id and already terminal; the second execution reuses the
+       * id but started before any id was known, and `adoptRealAgentId`
+       * declines the adoption because the prior entry still holds the id —
+       * so it stays filed under its own Task toolCallId.
+       */
+      function seedTwoExecutions(): void {
+        store.onStarted(
+          startEvent({ agentId: 'a-reuse', toolCallId: 'tc-first' }),
+        );
+        store.onCompleted(
+          completedEvent({
+            agentId: 'a-reuse',
+            toolCallId: 'tc-first',
+            result: 'first done',
+          }),
+        );
+        store.onStarted(startEvent({ agentId: '', toolCallId: 'tc-second' }));
+        // Adoption is declined: the id key is still occupied.
+        expect(store.adoptRealAgentId('tc-second', 'a-reuse')).toBeNull();
+        expect(store.findByToolCallId('tc-first')?.status).toBe('completed');
+        expect(store.findByToolCallId('tc-second')?.status).toBe('running');
+      }
+
+      it('onAgentCompleted settles the second execution, not the prior terminal entry', () => {
+        seedTwoExecutions();
+
+        store.onAgentCompleted(
+          agentCompleted({
+            agentId: 'a-reuse',
+            parentToolUseId: 'tc-second',
+            status: 'completed',
+          }),
+        );
+
+        // The completion belongs to the second execution: its entry settles.
+        expect(store.findByToolCallId('tc-second')).toMatchObject({
+          status: 'completed',
+          result: 'All done',
+        });
+        // The prior execution keeps its own result and completion.
+        expect(store.findByToolCallId('tc-first')).toMatchObject({
+          status: 'completed',
+          result: 'first done',
+        });
+      });
+
+      it('onAgentCompleted maps a stopped notification onto the second execution', () => {
+        seedTwoExecutions();
+
+        store.onAgentCompleted(
+          agentCompleted({
+            agentId: 'a-reuse',
+            parentToolUseId: 'tc-second',
+            status: 'stopped',
+          }),
+        );
+
+        expect(store.findByToolCallId('tc-second')?.status).toBe('stopped');
+        expect(store.findByToolCallId('tc-first')?.status).toBe('completed');
+      });
+
+      it('falls back to the agent id only while exactly one entry carries it', () => {
+        store.onStarted(startEvent({ agentId: 'a-solo', toolCallId: 'tc-1' }));
+        // No tool correlation in the event: the id fallback must resolve it.
+        store.onAgentCompleted(
+          agentCompleted({
+            parentToolUseId: 'not-a-known-tool',
+            agentId: 'a-solo',
+          }),
+        );
+        expect(
+          store.findByAgentId('a-solo' as BackgroundAgentId)?.status,
+        ).toBe('completed');
+      });
+    });
+  });
+
+  describe('terminal background events with a reused agent id', () => {
+    /**
+     * Same two-execution shape as above, driven through the
+     * `background_agent_completed` / `background_agent_stopped` handlers:
+     * they also used to resolve the agent id first and land on the prior
+     * terminal entry.
+     */
+    function seedTwoExecutions(): void {
+      store.onStarted(startEvent({ agentId: 'a-reuse', toolCallId: 'tc-a' }));
+      store.onCompleted(
+        completedEvent({
+          agentId: 'a-reuse',
+          toolCallId: 'tc-a',
+          result: 'first done',
+        }),
+      );
+      store.onStarted(startEvent({ agentId: '', toolCallId: 'tc-b' }));
+      expect(store.adoptRealAgentId('tc-b', 'a-reuse')).toBeNull();
+    }
+
+    it('onCompleted settles the entry under the event toolCallId', () => {
+      seedTwoExecutions();
+
+      store.onCompleted(
+        completedEvent({
+          agentId: 'a-reuse',
+          toolCallId: 'tc-b',
+          result: 'second done',
+        }),
+      );
+
+      expect(store.findByToolCallId('tc-b')).toMatchObject({
+        status: 'completed',
+        result: 'second done',
+      });
+      expect(store.findByToolCallId('tc-a')?.result).toBe('first done');
+    });
+
+    it('onStopped relabels the second execution without reopening the prior entry', () => {
+      seedTwoExecutions();
+
+      store.onStopped(
+        stoppedEvent({ agentId: 'a-reuse', toolCallId: 'tc-b' }),
+      );
+
+      expect(store.findByToolCallId('tc-b')?.status).toBe('stopped');
+      expect(store.findByToolCallId('tc-a')?.status).toBe('completed');
     });
   });
 });

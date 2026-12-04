@@ -1,3 +1,4 @@
+import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
 /**
  * Unit tests for `shutdownHostRuntime` — the one host-runtime teardown helper
  * (TASK_2026_326 finding 1).
@@ -13,19 +14,24 @@
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
 import {
   shutdownAgentProcesses,
   shutdownHostRuntime,
   shutdownPtahCliProxies,
+  shutdownWorkspaceWatcher,
 } from './shutdown-host-runtime.js';
 
 const AGENT_PROCESS_MANAGER_TOKEN = Symbol.for('AgentProcessManager');
 const PTAH_CLI_REGISTRY_TOKEN = Symbol.for('SdkPtahCliRegistry');
+const WORKSPACE_WATCHER_TOKEN = Symbol.for('PlatformWorkspaceWatcher');
 
 interface FakeSubsystems {
   agentDisposeAll: jest.Mock;
   proxyDisposeAll: jest.Mock;
+  watcherDispose: jest.Mock;
   /** Ordered log of which half ran, appended by the two mocks above. */
   order: string[];
 }
@@ -38,10 +44,12 @@ interface FakeSubsystems {
  * subsystem was ever registered.
  */
 function makeContainer(
-  registered: symbol[] = [AGENT_PROCESS_MANAGER_TOKEN, PTAH_CLI_REGISTRY_TOKEN],
+  registered: (symbol | typeof RepositoryIdentityBackfillService)[] = [AGENT_PROCESS_MANAGER_TOKEN, PTAH_CLI_REGISTRY_TOKEN],
   overrides: {
     agentDisposeAll?: jest.Mock;
     proxyDisposeAll?: jest.Mock;
+    watcherDispose?: jest.Mock;
+    backfillStop?: jest.Mock;
   } = {},
 ): { container: DependencyContainer; fakes: FakeSubsystems } {
   const order: string[] = [];
@@ -58,21 +66,34 @@ function makeContainer(
       order.push('proxies');
     });
 
-  const registeredSet = new Set<symbol>(registered);
+  const watcherDispose =
+    overrides.watcherDispose ??
+    jest.fn(() => {
+      order.push('watcher');
+    });
+
+  const registeredSet = new Set(registered);
   const container = {
-    isRegistered: jest.fn((token: symbol) => registeredSet.has(token)),
-    resolve: jest.fn((token: symbol) => {
+    isRegistered: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => registeredSet.has(token)),
+    resolve: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => {
+      if (token === RepositoryIdentityBackfillService) return { stop: overrides.backfillStop };
       if (token === AGENT_PROCESS_MANAGER_TOKEN) {
         return { disposeAll: agentDisposeAll };
       }
       if (token === PTAH_CLI_REGISTRY_TOKEN) {
         return { disposeAll: proxyDisposeAll };
       }
+      if (token === WORKSPACE_WATCHER_TOKEN) {
+        return { dispose: watcherDispose };
+      }
       throw new Error(`unexpected token: ${String(token)}`);
     }),
   } as unknown as DependencyContainer;
 
-  return { container, fakes: { agentDisposeAll, proxyDisposeAll, order } };
+  return {
+    container,
+    fakes: { agentDisposeAll, proxyDisposeAll, watcherDispose, order },
+  };
 }
 
 describe('shutdownHostRuntime', () => {
@@ -95,6 +116,19 @@ describe('shutdownHostRuntime', () => {
       await shutdownHostRuntime(container);
 
       expect(fakes.order).toEqual(['agents', 'proxies']);
+    });
+
+    it('disposes a registered workspace watcher last, once', async () => {
+      const { container, fakes } = makeContainer([
+        AGENT_PROCESS_MANAGER_TOKEN,
+        PTAH_CLI_REGISTRY_TOKEN,
+        WORKSPACE_WATCHER_TOKEN,
+      ]);
+
+      await shutdownHostRuntime(container);
+
+      expect(fakes.order).toEqual(['agents', 'proxies', 'watcher']);
+      expect(fakes.watcherDispose).toHaveBeenCalledTimes(1);
     });
 
     it('disposes each subsystem exactly once', async () => {
@@ -228,7 +262,7 @@ describe('shutdownHostRuntime', () => {
       ).toBe(true);
     });
 
-    it('absorbs a resolve() failure for either subsystem', async () => {
+    it('absorbs each resolve() failure and still attempts the usage sink drain', async () => {
       const container = {
         isRegistered: jest.fn(() => true),
         resolve: jest.fn(() => {
@@ -238,9 +272,109 @@ describe('shutdownHostRuntime', () => {
 
       await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
 
-      // Both halves were attempted — one failure does not skip the other.
-      expect(container.resolve).toHaveBeenCalledTimes(2);
+      // Every step was attempted — one failure does not skip the next.
+      expect((container.resolve as jest.Mock).mock.calls.map(([token]) => token)).toEqual([
+        RepositoryIdentityBackfillService,
+        AGENT_PROCESS_MANAGER_TOKEN,
+        PTAH_CLI_REGISTRY_TOKEN,
+        LANE_OUTCOME_TOKENS.DISPOSER,
+        PLATFORM_TOKENS.SESSION_USAGE_SINK,
+        WORKSPACE_WATCHER_TOKEN,
+      ]);
+      expect(stderrSpy.mock.calls.map(([message]) => String(message))).toEqual(
+        expect.arrayContaining([expect.stringContaining('session usage drain failed: resolution failed')]),
+      );
     });
+  });
+
+  describe('workspace watcher', () => {
+    it('is not resolved when unregistered', async () => {
+      const { container, fakes } = makeContainer();
+
+      await shutdownWorkspaceWatcher(container);
+
+      expect(fakes.watcherDispose).not.toHaveBeenCalled();
+      expect(container.resolve).not.toHaveBeenCalled();
+    });
+
+    it('absorbs a throwing dispose and reports it on stderr', async () => {
+      const watcherDispose = jest.fn(() => {
+        throw new Error('watch host kill failed');
+      });
+      const { container } = makeContainer([WORKSPACE_WATCHER_TOKEN], {
+        watcherDispose,
+      });
+
+      await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
+
+      const written = stderrSpy.mock.calls.map((c) => String(c[0]));
+      expect(
+        written.some((line) =>
+          line.includes(
+            'workspace watcher disposal failed: watch host kill failed',
+          ),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('awaits lane outcomes and continues shutdown after a disposal failure', async () => {
+    const token = LANE_OUTCOME_TOKENS.DISPOSER;
+    const order: string[] = [];
+    const container = {
+      isRegistered: jest.fn((candidate: symbol) => candidate === token),
+      resolve: jest.fn(() => ({
+        dispose: async () => {
+          order.push('lane outcomes');
+          throw new Error('journal drain failed');
+        },
+      })),
+    } as unknown as DependencyContainer;
+
+    await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
+    expect(order).toEqual(['lane outcomes']);
+    expect(stderrSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'lane outcomes disposal failed: journal drain failed',
+      ),
+    );
+  });
+
+  it('drains after agent reap and before watcher disposal', async () => {
+    const order: string[] = [];
+    const container = {
+      isRegistered: jest.fn(() => true),
+      resolve: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => {
+        if (token === AGENT_PROCESS_MANAGER_TOKEN)
+          return {
+            disposeAll: async () => {
+              order.push('agents');
+            },
+          };
+        if (token === PTAH_CLI_REGISTRY_TOKEN)
+          return {
+            disposeAll: () => {
+              order.push('proxies');
+            },
+          };
+        if (token === LANE_OUTCOME_TOKENS.DISPOSER)
+          return {
+            dispose: async () => {
+              order.push('outcomes');
+            },
+          };
+        if (token === WORKSPACE_WATCHER_TOKEN)
+          return {
+            dispose: () => {
+              order.push('watcher');
+            },
+          };
+        throw new Error(`unexpected token: ${String(token)}`);
+      }),
+    } as Pick<DependencyContainer, 'isRegistered' | 'resolve'>;
+
+    await shutdownHostRuntime(container as DependencyContainer);
+    expect(order).toEqual(['agents', 'proxies', 'outcomes', 'watcher']);
   });
 
   describe('individual halves', () => {
@@ -261,5 +395,34 @@ describe('shutdownHostRuntime', () => {
       expect(fakes.proxyDisposeAll).toHaveBeenCalledTimes(1);
       expect(fakes.agentDisposeAll).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('repository backfill teardown (TASK_2026_2254_b94b)', () => {
+  it('stops backfill in normal and repeated common shutdown', async () => {
+    const backfillStop = jest.fn();
+    const { container } = makeContainer([RepositoryIdentityBackfillService], { backfillStop });
+    await shutdownHostRuntime(container);
+    await shutdownHostRuntime(container);
+    expect(backfillStop).toHaveBeenCalledTimes(2);
+  });
+
+  it('tolerates partial initialization without backfill registration', async () => {
+    const { container } = makeContainer([]);
+    await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
+    expect(container.resolve).not.toHaveBeenCalled();
+  });
+
+  it('isolates an unresolvable backfill and still stops other subsystems', async () => {
+    const { container, fakes } = makeContainer([RepositoryIdentityBackfillService, AGENT_PROCESS_MANAGER_TOKEN]);
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    jest.spyOn(container, 'resolve').mockImplementationOnce(() => { throw new Error('unresolvable backfill'); });
+    try {
+      await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
+      expect(fakes.agentDisposeAll).toHaveBeenCalledTimes(1);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('unresolvable backfill'));
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });

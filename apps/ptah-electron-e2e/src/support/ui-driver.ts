@@ -1,18 +1,51 @@
+import { expect } from '@playwright/test';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import type {
+  ModelPair,
+  SetupPairState,
+  WizardGetSetupModelResult,
+  WizardSetSetupModelResult,
+} from '@ptah-extension/shared';
+import { visibleNewSessionTrigger } from './new-session-trigger';
 
 export type ElectronView =
   | 'chat'
   | 'canvas'
   | 'dashboard'
-  | 'editor'
+  | 'git'
   | 'settings'
-  | 'setup-wizard'
   | 'thoth'
   | 'marketplace'
-  | 'tribunal'
   | 'tasks'
-  | 'harness-builder'
-  | 'setup-hub';
+  | 'review-runs'
+  | 'onboarding';
+
+/**
+ * Host element of each routed surface (`apps/ptah-extension-webview/src/app/
+ * app.routes.ts`). `goto` waits for it, so a lost `switchView` is retried
+ * instead of surfacing later as an unrelated visibility timeout.
+ */
+const SURFACE_HOSTS: Record<
+  Exclude<ElectronView, 'chat' | 'canvas' | 'git'>,
+  string
+> = {
+  dashboard: 'ptah-dashboard-grid',
+  settings: 'ptah-settings',
+  thoth: 'ptah-thoth-shell',
+  // TASK_2026_533 replaced the tabbed MarketplaceHubComponent with the
+  // routed MarketplaceShellComponent (implementation-plan.md C6/C10); the
+  // `switchView` push below still lands on the surface (AppStateManager.
+  // setCurrentView('marketplace') is unchanged), only the mounted host
+  // element's selector moved.
+  marketplace: 'ptah-marketplace-shell',
+  tasks: 'ptah-tasks-view',
+  'review-runs': 'ptah-review-runs-page',
+  onboarding: 'ptah-onboarding-shell',
+};
+
+/** Total time `goto` waits for a surface, and the wait between re-pushes. */
+const GOTO_TIMEOUT_MS = 30_000;
+const GOTO_RETRY_MS = 2_000;
 
 export type ThothTab = 'memory' | 'skills' | 'cron' | 'gateway';
 
@@ -39,6 +72,26 @@ const NAMESPACE_EMPTY_DEFAULTS: Record<string, unknown> = {
   guilds: [],
 };
 
+interface SetupModelMockState {
+  pair: ModelPair | null;
+  commitSeq: number;
+}
+
+/**
+ * Fallback effective workspace pair for the default `ui` fixture
+ * (`authMethod: 'apiKey'`, `anthropicProviderId: null`). When a spec or
+ * preview overrides `auth:getAuthStatus`, `auth:getEffectiveRoute`, or
+ * `config:model-get` via `mockRpc`, the Setup resolver derives the active
+ * pair from those overrides first.
+ */
+const DEFAULT_SETUP_EFFECTIVE_PAIR: ModelPair = {
+  provider: 'anthropic',
+  model: 'claude-sonnet-4-5',
+};
+
+/** Marker key for a mocked RPC resolver to answer with `success: false`. */
+const UI_RPC_ERROR_KEY = '__uiRpcError';
+
 const DEFAULT_STARTUP_CONFIG: StartupConfigSeed = {
   initialView: 'chat',
   workspaceRoot: 'C:\\ptah-e2e-ws',
@@ -52,79 +105,240 @@ export class UiDriver {
   ) {}
 
   public async installFakeRpcListener(): Promise<void> {
-    await this.app.evaluate(({ ipcMain, BrowserWindow }, namespaceDefaults) => {
-      const g = globalThis as unknown as {
-        __uiMockStatics?: Record<string, unknown>;
-        __uiMockFns?: Record<string, string>;
-        __uiNamespaceDefaults?: Record<string, unknown>;
-        __uiObservedCalls?: { method: string; params: unknown }[];
-        __uiObservedMessages?: { type: string; payload: unknown }[];
-      };
-      g.__uiMockStatics = g.__uiMockStatics ?? {};
-      g.__uiMockFns = g.__uiMockFns ?? {};
-      g.__uiNamespaceDefaults = namespaceDefaults;
-      g.__uiObservedCalls = [];
-      g.__uiObservedMessages = [];
+    await this.app.evaluate(
+      ({ ipcMain, BrowserWindow }, seed) => {
+        const g = globalThis as unknown as {
+          __uiMockStatics?: Record<string, unknown>;
+          __uiMockFns?: Record<string, string>;
+          __uiCompiledFns?: Map<string, (params: unknown) => unknown>;
+          __uiNamespaceDefaults?: Record<string, unknown>;
+          __uiSetupModelState?: SetupModelMockState;
+          __uiObservedCalls?: { method: string; params: unknown }[];
+          __uiObservedMessages?: { type: string; payload: unknown }[];
+        };
+        g.__uiMockStatics = g.__uiMockStatics ?? {};
+        g.__uiMockFns = g.__uiMockFns ?? {};
+        // Keyed by the resolver's own source text, not by method: a spec that
+        // embeds a large literal (e.g. thousands of fixture events) in the
+        // resolver body would otherwise pay `new Function` parse+compile cost
+        // on EVERY inbound call for that method, serializing what should be
+        // independent concurrent RPC replies behind main-process compile work
+        // (found in Batch 22 code-logic-review.md, TASK_2026_437). Never
+        // bounded or cleared within a page's lifetime — harmless today because
+        // `fixtures.ts` launches a fresh Electron app per test, so this Map's
+        // lifetime is bounded by the test itself; a future spec that reuses one
+        // page across multiple tests would need to revisit this.
+        g.__uiCompiledFns = g.__uiCompiledFns ?? new Map();
+        g.__uiNamespaceDefaults = seed.namespaceDefaults;
+        g.__uiSetupModelState = { pair: null, commitSeq: 0 };
+        g.__uiObservedCalls = [];
+        g.__uiObservedMessages = [];
 
-      ipcMain.removeAllListeners('rpc');
-      ipcMain.on('rpc', (event: Electron.IpcMainEvent, message: unknown) => {
-        if (!message || typeof message !== 'object') return;
-        const msg = message as Record<string, unknown>;
-        // Every renderer -> main postMessage() lands on this one 'rpc'
-        // channel (preload.ts), whether it's a correlated RPC call
-        // ({type:'rpc:call', payload:{method,params,correlationId}}) or a
-        // fire-and-forget protocol message like
-        // ask-user-question:response ({type, payload}, no `method`).
-        // Record the raw {type, payload} shape for the latter — the method
-        // branch below only ever sees/pushes messages that DO carry a
-        // `method`.
-        const msgType = msg['type'] as string | undefined;
-        if (msgType) {
-          (g.__uiObservedMessages ?? []).push({
-            type: msgType,
-            payload: msg['payload'],
-          });
-        }
-        const rpcData = (msg['payload'] || msg) as Record<string, unknown>;
-        const method = rpcData['method'] as string | undefined;
-        const params = rpcData['params'] as unknown;
-        const correlationId =
-          (rpcData['correlationId'] as string) ||
-          (rpcData['requestId'] as string) ||
-          '';
-        if (!method) return;
-        (g.__uiObservedCalls ?? []).push({ method, params });
+        const readNonEmptyString = (
+          obj: unknown,
+          key: string,
+        ): string | null => {
+          if (obj === null || typeof obj !== 'object') return null;
+          const value = (obj as Record<string, unknown>)[key];
+          if (typeof value !== 'string') return null;
+          const trimmed = value.trim();
+          return trimmed.length > 0 ? trimmed : null;
+        };
 
-        let data: unknown = {};
-        const fns = g.__uiMockFns ?? {};
-        const statics = g.__uiMockStatics ?? {};
-        if (Object.prototype.hasOwnProperty.call(fns, method)) {
-          const resolver = new Function(
-            'params',
-            `return (${fns[method]})(params);`,
-          ) as (p: unknown) => unknown;
-          data = resolver(params);
-        } else if (Object.prototype.hasOwnProperty.call(statics, method)) {
-          data = statics[method];
-        } else {
-          const defaults = g.__uiNamespaceDefaults ?? {};
-          const merged: Record<string, unknown> = {};
-          for (const key of Object.keys(defaults)) {
-            merged[key] = defaults[key];
+        const resolveMockValue = (
+          method: string,
+          params: unknown,
+        ): { found: true; data: unknown } | { found: false } => {
+          const fns = g.__uiMockFns ?? {};
+          const statics = g.__uiMockStatics ?? {};
+          if (Object.prototype.hasOwnProperty.call(fns, method)) {
+            const source = fns[method];
+            const compiled = g.__uiCompiledFns ?? new Map();
+            let resolver = compiled.get(source);
+            if (!resolver) {
+              // `source` is the string form of a resolver function literal
+              // authored in a spec file (e.g. fixtures.ts, a *.spec.ts) and
+              // handed to page.evaluate/addInitScript, which serializes it to
+              // text to cross the Playwright -> Electron main-process boundary.
+              // There is no other channel to reconstitute a function from that
+              // boundary, and nothing here is user- or network-supplied: only
+              // e2e specs in this repo populate __uiMockFns, and only e2e runs
+              // this file.
+              const body = `return (${source})(params);`;
+              resolver = new Function('params', body) as typeof resolver; // NOSONAR typescript:S1523 — test-authored source, see above
+              compiled.set(source, resolver);
+              g.__uiCompiledFns = compiled;
+            }
+            return { found: true, data: resolver(params) };
           }
-          data = merged;
-        }
+          if (Object.prototype.hasOwnProperty.call(statics, method)) {
+            return { found: true, data: statics[method] };
+          }
+          return { found: false };
+        };
 
-        const win = BrowserWindow.fromWebContents(event.sender);
-        const target = win ?? BrowserWindow.getAllWindows()[0];
-        target?.webContents.send('to-renderer', {
-          type: 'rpc:response',
-          correlationId,
-          success: true,
-          data,
+        const readMockedReply = (method: string): unknown => {
+          const resolved = resolveMockValue(method, {});
+          return resolved.found ? resolved.data : undefined;
+        };
+
+        const resolveEffectiveSetupPair = (): ModelPair => {
+          const provider =
+            readNonEmptyString(
+              readMockedReply('auth:getAuthStatus'),
+              'anthropicProviderId',
+            ) ??
+            readNonEmptyString(
+              readMockedReply('auth:getEffectiveRoute'),
+              'driverProviderId',
+            ) ??
+            seed.defaultSetupEffective.provider;
+          const model =
+            readNonEmptyString(readMockedReply('config:model-get'), 'model') ??
+            seed.defaultSetupEffective.model;
+          return { provider, model };
+        };
+
+        const buildSetupPairState = (
+          setupState: SetupModelMockState,
+        ): SetupPairState =>
+          setupState.pair
+            ? { kind: 'set', pair: { ...setupState.pair } }
+            : { kind: 'unset', effective: resolveEffectiveSetupPair() };
+
+        const handleDefaultGetSetupModel = (): WizardGetSetupModelResult => {
+          const setupState =
+            g.__uiSetupModelState ??
+            (g.__uiSetupModelState = { pair: null, commitSeq: 0 });
+          return { state: buildSetupPairState(setupState) };
+        };
+
+        const handleDefaultSetSetupModel = (
+          rawParams: unknown,
+        ): WizardSetSetupModelResult | Record<string, string> => {
+          if (
+            rawParams === null ||
+            typeof rawParams !== 'object' ||
+            Array.isArray(rawParams)
+          ) {
+            return {
+              [seed.rpcErrorKey]:
+                'Setup pair must supply string provider and model values.',
+            };
+          }
+          const raw = rawParams as Record<string, unknown>;
+          if (Object.keys(raw).some((k) => k !== 'provider' && k !== 'model')) {
+            return {
+              [seed.rpcErrorKey]:
+                'Setup pair accepts only provider and model fields.',
+            };
+          }
+          const rawProvider = raw['provider'];
+          const rawModel = raw['model'];
+          if (typeof rawProvider !== 'string' || typeof rawModel !== 'string') {
+            return {
+              [seed.rpcErrorKey]:
+                'Setup pair must supply string provider and model values.',
+            };
+          }
+          const provider = rawProvider.trim();
+          const model = rawModel.trim();
+          if (Boolean(provider) !== Boolean(model)) {
+            return {
+              [seed.rpcErrorKey]:
+                'Setup pair must specify both provider and model, or both empty strings to clear.',
+            };
+          }
+          const setupState =
+            g.__uiSetupModelState ??
+            (g.__uiSetupModelState = { pair: null, commitSeq: 0 });
+          setupState.pair = provider && model ? { provider, model } : null;
+          setupState.commitSeq += 1;
+          return {
+            committed: setupState.pair ? { ...setupState.pair } : null,
+            state: buildSetupPairState(setupState),
+            commitSeq: setupState.commitSeq,
+          };
+        };
+
+        ipcMain.removeAllListeners('rpc');
+        ipcMain.on('rpc', (event: Electron.IpcMainEvent, message: unknown) => {
+          if (!message || typeof message !== 'object') return;
+          const msg = message as Record<string, unknown>;
+          // Every renderer -> main postMessage() lands on this one 'rpc'
+          // channel (preload.ts), whether it's a correlated RPC call
+          // ({type:'rpc:call', payload:{method,params,correlationId}}) or a
+          // fire-and-forget protocol message like
+          // ask-user-question:response ({type, payload}, no `method`).
+          // Record the raw {type, payload} shape for the latter — the method
+          // branch below only ever sees/pushes messages that DO carry a
+          // `method`.
+          const msgType = msg['type'] as string | undefined;
+          if (msgType) {
+            (g.__uiObservedMessages ?? []).push({
+              type: msgType,
+              payload: msg['payload'],
+            });
+          }
+          const rpcData = (msg['payload'] || msg) as Record<string, unknown>;
+          const method = rpcData['method'] as string | undefined;
+          const params = rpcData['params'] as unknown;
+          const correlationId =
+            (rpcData['correlationId'] as string) ||
+            (rpcData['requestId'] as string) ||
+            '';
+          if (!method) return;
+          (g.__uiObservedCalls ?? []).push({ method, params });
+
+          let data: unknown;
+          // Only the built-in Setup setter can fail; spec mocks never do.
+          let setupFailure: string | undefined;
+          const mocked = resolveMockValue(method, params);
+          if (mocked.found) {
+            data = mocked.data;
+          } else if (method === 'wizard:get-setup-model') {
+            data = handleDefaultGetSetupModel();
+          } else if (method === 'wizard:set-setup-model') {
+            const reply = handleDefaultSetSetupModel(params);
+            const failure = (reply as Record<string, unknown>)[
+              seed.rpcErrorKey
+            ];
+            if (typeof failure === 'string') setupFailure = failure;
+            else data = reply;
+          } else {
+            const defaults = g.__uiNamespaceDefaults ?? {};
+            const merged: Record<string, unknown> = {};
+            for (const key of Object.keys(defaults)) {
+              merged[key] = defaults[key];
+            }
+            data = merged;
+          }
+
+          const win = BrowserWindow.fromWebContents(event.sender);
+          const target = win ?? BrowserWindow.getAllWindows()[0];
+          if (setupFailure !== undefined) {
+            target?.webContents.send('to-renderer', {
+              type: 'rpc:response',
+              correlationId,
+              success: false,
+              error: setupFailure,
+            });
+            return;
+          }
+          target?.webContents.send('to-renderer', {
+            type: 'rpc:response',
+            correlationId,
+            success: true,
+            data,
+          });
         });
-      });
-    }, NAMESPACE_EMPTY_DEFAULTS);
+      },
+      {
+        namespaceDefaults: NAMESPACE_EMPTY_DEFAULTS,
+        defaultSetupEffective: DEFAULT_SETUP_EFFECTIVE_PAIR,
+        rpcErrorKey: UI_RPC_ERROR_KEY,
+      },
+    );
   }
 
   public async seedStartupConfig(
@@ -197,6 +411,23 @@ export class UiDriver {
       };
       return (g.__uiObservedCalls ?? []).filter((c) => c.method === target);
     }, method);
+  }
+
+  /**
+   * Every RPC call observed so far, unfiltered — the raw sibling of
+   * {@link getObservedCalls} for specs that need to bound the FULL set of
+   * methods called over a window (e.g. "this mount fired nothing outside an
+   * allowlist"), not just count calls to one already-known method.
+   */
+  public async getAllObservedCalls(): Promise<
+    { method: string; params: unknown }[]
+  > {
+    return this.app.evaluate((_electron) => {
+      const g = globalThis as unknown as {
+        __uiObservedCalls?: { method: string; params: unknown }[];
+      };
+      return g.__uiObservedCalls ?? [];
+    });
   }
 
   public async waitForObservedCall(
@@ -290,14 +521,13 @@ export class UiDriver {
   public async goto(view: ElectronView): Promise<void> {
     await this.syncWorkspace();
     if (view === 'chat' || view === 'canvas') {
-      // Electron has a single chat surface: the Orchestra Canvas. The old
-      // single-chat "Chat" tab was removed, so both 'chat' and 'canvas' land on
-      // the canvas grid. For 'chat' we additionally ensure one tile is open with
-      // a visible chat input (a tile hosts the full chat surface).
+      // Electron's Chat tab hosts the canvas grid, so both 'chat' and 'canvas'
+      // land on that surface. For 'chat' we additionally ensure one tile is open
+      // with a visible chat input (a tile hosts the full chat surface).
       await this.pushEvent({ type: 'switchView', payload: { view: 'chat' } });
       const tab = this.page
-        .getByRole('tab', { name: 'Canvas' })
-        .or(this.page.locator('[title="Orchestra Canvas"]'))
+        .getByRole('tab', { name: 'Chat' })
+        .or(this.page.locator('[title="Chat"]'))
         .first();
       await tab.waitFor({ state: 'visible' });
       await tab.click({ force: true });
@@ -309,31 +539,61 @@ export class UiDriver {
       }
       return;
     }
-    if (view === 'editor') {
-      const editorPanel = this.page.locator('ptah-editor-panel');
-      if (!(await editorPanel.count())) {
-        const editorTab = this.page
-          .getByRole('button', { name: 'Toggle Editor panel' })
-          .or(this.page.locator('[aria-label="Toggle Editor panel"]'))
+    if (view === 'git') {
+      // TASK_2026_576 Batch 58/59: the dock body is `ptah-review-shell`
+      // (ReviewShellComponent), lazy-loaded when the Git rail opens.
+      const dock = this.page.locator('ptah-review-shell');
+      if (!(await dock.count())) {
+        const gitTab = this.page
+          .getByRole('button', { name: 'Toggle Git panel' })
+          .or(this.page.locator('[aria-label="Toggle Git panel"]'))
           .first();
-        await editorTab.waitFor({ state: 'visible' });
-        await editorTab.click();
+        await gitTab.waitFor({ state: 'visible' });
+        await gitTab.click();
       }
-      await editorPanel.first().waitFor({ state: 'visible' });
-      // Force a deterministic file-tree reload from the registered mock — the
-      // lazily-mounted panel's one-shot fetch can race the mock under xvfb.
-      await this.pushEvent({ type: 'file:tree-changed', payload: {} });
+      await dock.first().waitFor({ state: 'visible' });
       return;
     }
     const viewName = view === 'dashboard' ? 'analytics' : view;
-    await this.pushEvent({ type: 'switchView', payload: { view: viewName } });
+    await this.switchViewUntilMounted(viewName, SURFACE_HOSTS[view]);
   }
 
   /**
-   * Ensure the canvas has a single open tile with a visible chat input. Reuses
-   * an existing tile when one is already present (so this never inflates the
-   * tile count); otherwise creates one from the empty-state CTA (or the FAB when
-   * tiles exist). Assumes the canvas grid is already visible.
+   * Push `switchView` until the routed surface's host element is attached.
+   *
+   * `goto` first pushes `workspaceChanged`, whose handler re-syncs the
+   * workspace asynchronously. The view pointer is kept per workspace, so a
+   * `switchView` handled before that sync activates the workspace lands on the
+   * previous slice, and the app stays on the canvas. Re-pushing is idempotent
+   * once the surface is shown, and the loop ends as soon as it is.
+   */
+  private async switchViewUntilMounted(
+    viewName: string,
+    hostSelector: string,
+  ): Promise<void> {
+    const host = this.page.locator(hostSelector).first();
+    const deadline = Date.now() + GOTO_TIMEOUT_MS;
+    for (;;) {
+      await this.pushEvent({ type: 'switchView', payload: { view: viewName } });
+      try {
+        await host.waitFor({ state: 'attached', timeout: GOTO_RETRY_MS });
+        return;
+      } catch (error: unknown) {
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `goto('${viewName}'): ${hostSelector} never mounted within ${GOTO_TIMEOUT_MS}ms`,
+            { cause: error },
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Ensure the Rail board has a focused session with a visible chat input.
+   * Reuses an existing session when one is already present (so this never
+   * inflates the session count); otherwise creates one from the visible New session trigger (the
+   * empty-board hero, or the Rail footer once a session exists). Assumes the canvas is already visible.
    */
   private async ensureCanvasChatTile(): Promise<void> {
     const input = this.page.locator(
@@ -348,15 +608,7 @@ export class UiDriver {
       return;
     }
 
-    const fab = this.page.locator('[title="Add new session tile"]').first();
-    if (await fab.isVisible().catch(() => false)) {
-      await fab.click();
-    } else {
-      await this.page
-        .getByRole('button', { name: 'Create new session' })
-        .first()
-        .click();
-    }
+    await (await visibleNewSessionTrigger(this.page)).click();
     await this.page
       .getByRole('button', { name: 'Create', exact: true })
       .click();
@@ -365,7 +617,7 @@ export class UiDriver {
 
   public async openTab(tab: ThothTab): Promise<void> {
     await this.syncWorkspace();
-    await this.pushEvent({ type: 'switchView', payload: { view: 'thoth' } });
+    await this.switchViewUntilMounted('thoth', SURFACE_HOSTS.thoth);
     const tabButton = this.page.locator('#thoth-tab-' + tab);
     await tabButton.waitFor({ state: 'visible' });
     await tabButton.click();
@@ -378,10 +630,102 @@ export class UiDriver {
     if (view === 'thoth' || view === undefined) {
       return this.page.locator('[id^="thoth-panel-"]');
     }
-    if (view === 'editor') {
-      return this.page.locator('ptah-editor-panel');
+    if (view === 'git') {
+      return this.page.locator('ptah-review-shell');
     }
     return this.page.locator('body');
+  }
+
+  /**
+   * The Rail board's panes (`<section data-pane-side>`), or one pane by its
+   * side id. One pane while a single session is focused, two after "Open
+   * beside". `left` and `right` are stable host ids, not visual positions: Swap
+   * panes only changes the CSS order, and a session's pane is not always `left`.
+   */
+  public canvasPanes(side?: 'left' | 'right'): Locator {
+    return this.page.locator(
+      `ptah-canvas-rail-board:visible [data-testid="rail-pane-container"] > [data-pane-side${side ? `="${side}"` : ''}]`,
+    );
+  }
+
+  /**
+   * Open a Rail card's session beside the focused one ("Open beside") while a
+   * single pane is shown. The invoked session takes the opposite pane and
+   * becomes the active one; the focused session stays in its pane. Returns the
+   * two panes by their stable side ids. The caller awaits the second pane.
+   */
+  public async openRailCardBeside(
+    card: Locator,
+  ): Promise<{ opened: Locator; kept: Locator }> {
+    const keptSide = (await this.canvasPanes()
+      .first()
+      .getAttribute('data-pane-side')) as 'left' | 'right';
+    await card.getByRole('button', { name: 'Session actions' }).click();
+    await this.page.getByRole('menuitem', { name: 'Open beside' }).click();
+    return {
+      opened: this.canvasPanes(keptSide === 'left' ? 'right' : 'left'),
+      kept: this.canvasPanes(keptSide),
+    };
+  }
+
+  /**
+   * Put the visible Rail in the given sort order. The Rail defaults to
+   * recent activity first, which hides Move up/down and puts the newest
+   * session first. Specs that rely on the stored card order use 'manual'.
+   */
+  public async setRailSort(mode: 'recent' | 'manual'): Promise<void> {
+    const toggle = this.page
+      .locator('ptah-canvas-rail:visible [data-testid="rail-sort-toggle"]')
+      .first();
+    const label = mode === 'recent' ? 'Recent' : 'Manual';
+    if ((await toggle.innerText()).trim() !== label) await toggle.click();
+    await expect(toggle).toHaveText(label);
+  }
+
+  /** The Electron dock body: git header, conflict banner and the review tabs. */
+  public reviewShell(): Locator {
+    return this.page.locator('ptah-review-shell');
+  }
+
+  /** A tab of the review shell (`Changes`, `Commit`, `Task`, `History`). */
+  public reviewTab(name: RegExp | string): Locator {
+    return this.reviewShell()
+      .locator('ptah-native-tab-group')
+      .getByRole('tab', { name });
+  }
+
+  /** The canvas section of one changed file, found by its header path. */
+  public reviewFileSection(filePath: string): Locator {
+    return this.page.locator('ptah-file-diff-section').filter({
+      has: this.page.locator('[data-testid="file-section-path"]', {
+        hasText: filePath,
+      }),
+    });
+  }
+
+  /**
+   * The projected hunk toolbar host of hunk `index` (0-based) inside `scope`
+   * (a file section, defaulting to the whole page). The host is a light-DOM
+   * child slotted into Pierre's shadow tree, so ordinary CSS reaches it.
+   */
+  public hunkHost(index: number, scope?: Locator): Locator {
+    return (scope ?? this.page).locator(
+      `[data-testid="pierre-hunk-host"][data-hunk-index="${index}"]`,
+    );
+  }
+
+  /**
+   * A hunk's action button: `stage` (Accept), `revert` (Reject), `unstage`,
+   * `next` or `prev`. The hunk's own toolbar, never another hunk's.
+   */
+  public hunkAction(
+    index: number,
+    action: 'stage' | 'revert' | 'unstage' | 'next' | 'prev',
+    scope?: Locator,
+  ): Locator {
+    return this.hunkHost(index, scope).locator(
+      `[data-testid="hunk-${action}"]`,
+    );
   }
 
   private async syncWorkspace(): Promise<void> {

@@ -7,12 +7,32 @@
  * Source-under-test: `HarnessManifestBuilder`.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { HarnessManifestBuilder } from './harness-manifest.builder';
+import {
+  ORIGIN_SIDECAR_FILENAME,
+  type AgentModelLayers,
+} from '@ptah-extension/shared';
+import {
+  desiredAgentModel,
+  desiredAgentSourceHash,
+  HarnessManifestBuilder,
+} from './harness-manifest.builder';
 import type { HarnessSourceState } from '../sources/harness-source.port';
-import { hashDir } from '../hash/content-hash';
+import { hashContent, hashDir, hashFile } from '../hash/content-hash';
+import { ManagedManifestStore } from '../manifest-store/managed-manifest';
+import { WorkspaceHarnessTarget } from '../targets/workspace-target';
+import type {
+  HarnessAgentSource,
+  IHarnessAgentTransformer,
+} from '../targets/transformers/agent-transformer.port';
 
 function writeSkill(
   skillsRoot: string,
@@ -29,7 +49,7 @@ function writeSkill(
 }
 
 function writeAgent(root: string, slug: string): void {
-  const agentsRoot = join(root, 'agents');
+  const agentsRoot = join(root, '.claude', 'agents');
   mkdirSync(agentsRoot, { recursive: true });
   writeFileSync(
     join(agentsRoot, `${slug}.md`),
@@ -178,25 +198,26 @@ describe('HarnessManifestBuilder', () => {
   });
 
   it('[286] an agent in disabledAgentIds never enters the desired state, and its siblings still do', async () => {
-    writeAgent(root, 'backend-developer');
-    writeAgent(root, 'senior-tester');
+    writeAgent(root, 'custom-developer');
+    writeAgent(root, 'custom-tester');
 
     const state: HarnessSourceState = {
       ...emptyState(root),
-      disabledAgentIds: ['senior-tester'],
+      disabledAgentIds: ['custom-tester'],
     };
 
-    const desired = await builder.build(state);
+    const desired = await builder.build(state, { workspaceRoot: root });
 
-    expect(desired.agents.map((a) => a.slug)).toEqual(['backend-developer']);
+    expect(desired.agents.map((a) => a.slug)).toEqual(['custom-developer']);
   });
 
   it('[286] agentSyncEnabled: false empties the agent facet entirely, and leaves skills and commands alone', async () => {
-    writeAgent(root, 'backend-developer');
+    writeAgent(root, 'custom-developer');
     writeSkill(join(root, 'skills'), 'run-tests');
 
     const desired = await builder.build(emptyState(root), {
       agentSyncEnabled: false,
+      workspaceRoot: root,
     });
 
     // Empty is a REAP, not a skip — agents are manifest-owned, so the removal
@@ -206,12 +227,48 @@ describe('HarnessManifestBuilder', () => {
     expect(desired.skills.map((s) => s.slug)).toEqual(['run-tests']);
   });
 
+  it('[286] agentSyncEnabled: false reads no agent file, so a damaged origin store cannot abort the build', async () => {
+    writeAgent(root, 'custom-developer');
+    const originDir = join(root, '.ptah', 'setup-wizard');
+    mkdirSync(originDir, { recursive: true });
+    writeFileSync(join(originDir, 'agent-origins.json'), '{');
+    // The default agent log throws, so any read of the store would reject.
+    const desired = await builder.build(emptyState(root), {
+      agentSyncEnabled: false,
+      workspaceRoot: root,
+    });
+
+    expect(desired.agents).toEqual([]);
+  });
+
+  it('rejects an unreadable origin store with the default throwing logger when sync is enabled', async () => {
+    writeAgent(root, 'custom-developer');
+    const originFile = join(
+      root,
+      '.ptah',
+      'setup-wizard',
+      'agent-origins.json',
+    );
+    mkdirSync(originFile, { recursive: true });
+    await expect(
+      builder.build(emptyState(root), { workspaceRoot: root }),
+    ).rejects.toThrow();
+  });
+
   it('[286] an absent agentSyncEnabled option means enabled, so a caller with no opinion never triggers a reap', async () => {
-    writeAgent(root, 'backend-developer');
+    writeAgent(root, 'custom-developer');
 
+    const desired = await builder.build(emptyState(root), {
+      workspaceRoot: root,
+    });
+
+    expect(desired.agents.map((a) => a.slug)).toEqual(['custom-developer']);
+  });
+
+  it('does not read the broad agent layer without a workspace root', async () => {
+    writeAgent(root, 'user-agent');
     const desired = await builder.build(emptyState(root));
-
-    expect(desired.agents.map((a) => a.slug)).toEqual(['backend-developer']);
+    expect(desired.agents).toEqual([]);
   });
 
   it('[E2] resolves to sources-missing with zero artifacts when the source roots do not exist', async () => {
@@ -240,5 +297,509 @@ describe('HarnessManifestBuilder', () => {
     const desired = await builder.build(state, { downloadPending: true });
 
     expect(desired.sources).toBe('pending-download');
+  });
+});
+
+describe('HarnessManifestBuilder agent models (C6)', () => {
+  let root: string;
+  let warn: jest.Mock;
+  let builder: HarnessManifestBuilder;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'harness-sync-agent-models-'));
+    warn = jest.fn();
+    builder = new HarnessManifestBuilder(warn);
+    writeAgent(root, 'custom-developer');
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function buildAgent(agentModels?: AgentModelLayers) {
+    const desired = await builder.build(
+      {
+        ...emptyState(root),
+        ...(agentModels === undefined ? {} : { agentModels }),
+      },
+      { workspaceRoot: root },
+    );
+    expect(desired.agents).toHaveLength(1);
+    return desired.agents[0];
+  }
+
+  it('[AC4] a Claude-only setting gives a rival agent no models field', async () => {
+    const agent = await buildAgent({
+      workspace: { 'custom-developer': { claude: 'opus' } },
+      machine: { '*': { claude: 'sonnet' } },
+    });
+
+    expect('models' in agent).toBe(false);
+    for (const target of ['codex', 'copilot', 'cursor', 'opencode'] as const) {
+      expect(desiredAgentModel(agent, target)).toBeUndefined();
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('[AC8] without models the agent and every target source hash are unchanged', async () => {
+    const sourceFile = join(root, '.claude', 'agents', 'custom-developer.md');
+    const fileHash = await hashFile(sourceFile);
+    const withoutLayers = await buildAgent();
+    const withEmptyLayers = await buildAgent({ workspace: {}, machine: null });
+
+    expect(withoutLayers).toEqual({
+      slug: 'custom-developer',
+      sourceFile,
+      contentHash: fileHash,
+    });
+    expect(withEmptyLayers).toEqual(withoutLayers);
+    for (const target of ['codex', 'copilot', 'cursor', 'opencode'] as const) {
+      expect(desiredAgentSourceHash(withoutLayers, target)).toBe(fileHash);
+    }
+  });
+
+  it('a present model changes only that target source hash', async () => {
+    const agent = await buildAgent({
+      workspace: { 'custom-developer': { codex: 'gpt-5-codex' } },
+    });
+
+    expect(agent.models).toEqual({ codex: 'gpt-5-codex' });
+    expect(agent.contentHash).toBe(
+      await hashFile(join(root, '.claude', 'agents', 'custom-developer.md')),
+    );
+    expect(desiredAgentSourceHash(agent, 'codex')).not.toBe(agent.contentHash);
+    expect(desiredAgentSourceHash(agent, 'cursor')).toBe(agent.contentHash);
+
+    const other = await buildAgent({
+      workspace: { 'custom-developer': { codex: 'gpt-5' } },
+    });
+    expect(desiredAgentSourceHash(other, 'codex')).not.toBe(
+      desiredAgentSourceHash(agent, 'codex'),
+    );
+  });
+
+  it('skips a non-emittable value with a warning and keeps the others', async () => {
+    const agent = await buildAgent({
+      workspace: {
+        'custom-developer': {
+          opencode: 'no-provider-prefix',
+          copilot: 'gpt\n5',
+          cursor: 'sonnet-4',
+        },
+      },
+    });
+
+    expect(agent.models).toEqual({ cursor: 'sonnet-4' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('not emittable'),
+      expect.objectContaining({
+        slug: 'custom-developer',
+        provider: 'opencode',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('not emittable'),
+      expect.objectContaining({
+        slug: 'custom-developer',
+        provider: 'copilot',
+      }),
+    );
+  });
+
+  it('the workspace layer beats the machine layer, per provider', async () => {
+    const agent = await buildAgent({
+      workspace: {
+        'custom-developer': { codex: 'ws-codex' },
+        '*': { opencode: 'anthropic/ws-wildcard' },
+      },
+      machine: {
+        'custom-developer': { codex: 'machine-codex', opencode: 'x/machine' },
+        '*': { cursor: 'machine-cursor' },
+      },
+    });
+
+    expect(agent.models).toEqual({
+      codex: 'ws-codex',
+      opencode: 'anthropic/ws-wildcard',
+      cursor: 'machine-cursor',
+    });
+  });
+
+  it('a target writes the bytes it planned, model included', async () => {
+    const workspace = join(root, 'ws');
+    mkdirSync(workspace, { recursive: true });
+    writeAgent(workspace, 'custom-developer');
+    const seen: HarnessAgentSource[] = [];
+    const transformer: IHarnessAgentTransformer = {
+      target: 'codex',
+      dirRel: '.codex/agents',
+      relPathFor: (agentId) => `.codex/agents/${agentId}.toml`,
+      transform: (source) => {
+        seen.push(source);
+        return `id = "${source.agentId}"\nmodel = "${source.model ?? ''}"\n`;
+      },
+      isPtahOutput: () => false,
+    };
+    const manifestStore = new ManagedManifestStore();
+    const target = new WorkspaceHarnessTarget({
+      id: 'codex',
+      facets: {
+        skills: 'unsupported',
+        commands: 'unsupported',
+        agents: 'supported',
+        mcp: 'unsupported',
+      },
+      manifestStore,
+      detector: { isInstalled: () => Promise.resolve(true) },
+      agentTransformer: transformer,
+    });
+    const desired = await builder.build(
+      {
+        ...emptyState(workspace),
+        agentModels: { workspace: { '*': { codex: 'gpt-5-codex' } } },
+      },
+      { workspaceRoot: workspace },
+    );
+
+    const plan = await target.plan(
+      desired,
+      workspace,
+      manifestStore.load(workspace, 'codex'),
+    );
+    expect(plan.writes).toHaveLength(1);
+    expect(plan.writes[0].sourceHash).toBe(
+      desiredAgentSourceHash(desired.agents[0], 'codex'),
+    );
+
+    const result = await target.apply(plan, workspace);
+    const relPath = '.codex/agents/custom-developer.toml';
+    const written = readFileSync(join(workspace, relPath), 'utf-8');
+
+    expect(written).toContain('model = "gpt-5-codex"');
+    expect(hashContent(written)).toBe(plan.writes[0].hash);
+    expect(result.written[relPath]?.hash).toBe(plan.writes[0].hash);
+    expect(seen.every((source) => source.model === 'gpt-5-codex')).toBe(true);
+  });
+});
+
+describe('HarnessManifestBuilder retirement and workspace skills.sh roots (TASK_2026_853 D-2/D-3)', () => {
+  let root: string;
+  let builder: HarnessManifestBuilder;
+
+  /** A user-layer clone with a sidecar naming its source. */
+  function writeClone(slug: string, sourceRef?: string, pluginId?: string) {
+    const dir = join(root, 'skills', slug);
+    writeSkill(join(root, 'skills'), slug);
+    writeFileSync(
+      join(dir, ORIGIN_SIDECAR_FILENAME),
+      JSON.stringify({
+        kind: 'skill',
+        slug,
+        pluginId: pluginId ?? null,
+        version: null,
+        sourceHash: 'h',
+        clonedAt: 1,
+        diverged: false,
+        lastEnhancedAt: null,
+        historyDir: '',
+        ...(sourceRef === undefined ? {} : { sourceRef }),
+      }),
+      'utf-8',
+    );
+  }
+
+  /** A plugin directory with one skill, under `parent`. */
+  function writePlugin(parent: string, pluginId: string, slug: string): string {
+    const dir = join(parent, pluginId);
+    writeSkill(join(dir, 'skills'), slug);
+    return dir;
+  }
+
+  const slugs = (skills: { slug: string }[]): string[] =>
+    skills.map((s) => s.slug);
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'harness-sync-builder-retired-'));
+    builder = new HarnessManifestBuilder();
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('[D-2] a clone whose sourceRef names a retired skills.sh root is inactive under absent, all and an explicit selection of its slug; other refs stay', async () => {
+    const globalPlugins = join(root, 'home', '.ptah', 'plugins');
+    const retiredRoot = join(globalPlugins, 'ptah-skillssh-anthropics-skills');
+    writeClone('retired-skill', 'skills-sh:ptah-skillssh-anthropics-skills');
+    writeClone('live-skillssh', 'skills-sh:ptah-skillssh-acme-tools');
+    writeClone('bundled', 'ptah:ptah-core', 'ptah-core');
+    writeClone('no-ref');
+    writeSkill(join(root, 'skills'), 'hand-authored');
+    const state: HarnessSourceState = {
+      ...emptyState(root),
+      retired: { skillSourceRoots: [retiredRoot] },
+    };
+    const kept = ['bundled', 'hand-authored', 'live-skillssh', 'no-ref'];
+
+    expect(slugs((await builder.build(state)).skills)).toEqual(kept);
+    expect(
+      slugs(
+        (await builder.build(state, { skillSync: { mode: 'all', slugs: [] } }))
+          .skills,
+      ),
+    ).toEqual(kept);
+    const selected = await builder.build(state, {
+      skillSync: { mode: 'selected', slugs: ['retired-skill', 'no-ref'] },
+    });
+    expect(slugs(selected.skills)).toEqual(['no-ref']);
+    expect(
+      (await builder.build(state)).skills.map((s) => s.sourceDir),
+    ).not.toContain(join(root, 'skills', 'retired-skill'));
+  });
+
+  it('[D-2] a retired or disabled clone left out by the selection does not make missing sources read as ok', async () => {
+    const retiredRoot = join(
+      root,
+      'home',
+      '.ptah',
+      'plugins',
+      'ptah-skillssh-anthropics-skills',
+    );
+    writeClone('retired-skill', 'skills-sh:ptah-skillssh-anthropics-skills');
+    writeClone('disabled-skill');
+    const state: HarnessSourceState = {
+      ...emptyState(root),
+      disabledSkillIds: ['disabled-skill'],
+      retired: { skillSourceRoots: [retiredRoot] },
+    };
+
+    const desired = await builder.build(state, {
+      skillSync: { mode: 'selected', slugs: [] },
+    });
+
+    expect(desired.skills).toHaveLength(0);
+    expect(desired.sources).toBe('sources-missing');
+  });
+
+  it('[D-2] absent or empty retired sources retire nothing, and a prefix-only or malformed sidecar fails open (decision #56)', async () => {
+    writeClone('was-retired', 'skills-sh:ptah-skillssh-anthropics-skills');
+    writeClone('prefix-only', 'skills-sh:');
+    writeSkill(join(root, 'skills'), 'broken-sidecar');
+    writeFileSync(
+      join(root, 'skills', 'broken-sidecar', ORIGIN_SIDECAR_FILENAME),
+      '{not json',
+      'utf-8',
+    );
+    const all = ['broken-sidecar', 'prefix-only', 'was-retired'];
+
+    expect(slugs((await builder.build(emptyState(root))).skills)).toEqual(all);
+    expect(
+      slugs(
+        (
+          await builder.build({
+            ...emptyState(root),
+            retired: { skillSourceRoots: [] },
+          })
+        ).skills,
+      ),
+    ).toEqual(all);
+    // A retired root with a DIFFERENT id leaves both clones alone, and the
+    // empty id after the prefix never matches.
+    expect(
+      slugs(
+        (
+          await builder.build({
+            ...emptyState(root),
+            retired: {
+              skillSourceRoots: [join(root, 'plugins', 'ptah-skillssh-other')],
+            },
+          })
+        ).skills,
+      ),
+    ).toEqual(all);
+  });
+
+  it('[D-2] an overlay path that IS a retired root contributes no skills or commands; a live global skills.sh root still does', async () => {
+    const globalPlugins = join(root, 'home', '.ptah', 'plugins');
+    const retiredRoot = writePlugin(
+      globalPlugins,
+      'ptah-skillssh-anthropics-skills',
+      'pdf',
+    );
+    mkdirSync(join(retiredRoot, 'commands'), { recursive: true });
+    writeFileSync(join(retiredRoot, 'commands', 'old.md'), '# old\n', 'utf-8');
+    const liveRoot = writePlugin(globalPlugins, 'ptah-skillssh-acme', 'lint');
+
+    const desired = await builder.build({
+      ...emptyState(root),
+      overlayPluginPaths: [retiredRoot, liveRoot],
+      // A trailing separator must not defeat the directory match.
+      retired: { skillSourceRoots: [`${retiredRoot}/`] },
+    });
+
+    expect(desired.skills.map((s) => [s.slug, s.sourceDir])).toEqual([
+      ['lint', join(liveRoot, 'skills', 'lint')],
+    ]);
+    expect(desired.commands).toHaveLength(0);
+  });
+
+  describe('[D-D4] workspace skills.sh roots bypass the selection', () => {
+    let wsA: string;
+    let wsB: string;
+    let state: HarnessSourceState;
+    const empty = { mode: 'selected' as const, slugs: [] as string[] };
+
+    beforeEach(() => {
+      wsA = join(root, 'ws-a');
+      wsB = join(root, 'ws-b');
+      const globalPlugins = join(root, 'home', '.ptah', 'plugins');
+      // Both workspaces' roots are on the overlay at once, which no correct
+      // resolver produces: it proves the exemption is keyed by the workspace
+      // being BUILT, not by mere presence on the overlay.
+      state = {
+        ...emptyState(root),
+        overlayPluginPaths: [
+          writePlugin(
+            join(wsA, '.ptah', 'plugins'),
+            'ptah-skillssh-a-tools',
+            'a-skill',
+          ),
+          writePlugin(
+            join(wsB, '.ptah', 'plugins'),
+            'ptah-skillssh-b-tools',
+            'b-skill',
+          ),
+          writePlugin(globalPlugins, 'ptah-skillssh-global', 'global-skill'),
+          writePlugin(globalPlugins, 'ptah-harness-mine', 'harness-skill'),
+          writePlugin(join(root, 'bundled'), 'ptah-core', 'bundled-skill'),
+          writePlugin(
+            join(wsA, '.ptah', 'plugins'),
+            'ptah-harness-local',
+            'a-harness-skill',
+          ),
+        ],
+      };
+    });
+
+    it("an empty selection in workspace A keeps only A's skills.sh skills, sourced from A; B gets only B's", async () => {
+      const a = await builder.build(state, {
+        skillSync: empty,
+        workspaceRoot: wsA,
+      });
+      expect(a.skills.map((s) => [s.slug, s.sourceDir])).toEqual([
+        [
+          'a-skill',
+          join(
+            wsA,
+            '.ptah',
+            'plugins',
+            'ptah-skillssh-a-tools',
+            'skills',
+            'a-skill',
+          ),
+        ],
+      ]);
+
+      const b = await builder.build(state, {
+        skillSync: empty,
+        workspaceRoot: `${wsB}/`,
+      });
+      expect(b.skills.map((s) => [s.slug, s.sourceDir])).toEqual([
+        [
+          'b-skill',
+          join(
+            wsB,
+            '.ptah',
+            'plugins',
+            'ptah-skillssh-b-tools',
+            'skills',
+            'b-skill',
+          ),
+        ],
+      ]);
+    });
+
+    it('other overlays stay subject to the selection: a selected slug is admitted, an unselected one is not, whatever its workspace', async () => {
+      const desired = await builder.build(state, {
+        skillSync: {
+          mode: 'selected',
+          slugs: ['global-skill', 'bundled-skill'],
+        },
+        workspaceRoot: wsA,
+      });
+      expect(slugs(desired.skills)).toEqual([
+        'a-skill',
+        'bundled-skill',
+        'global-skill',
+      ]);
+      expect(slugs(desired.skills)).not.toContain('a-harness-skill');
+      expect(slugs(desired.skills)).not.toContain('harness-skill');
+      expect(slugs(desired.skills)).not.toContain('b-skill');
+    });
+
+    it('without a workspaceRoot nothing is exempt', async () => {
+      const desired = await builder.build(state, { skillSync: empty });
+      expect(desired.skills).toHaveLength(0);
+    });
+
+    it('a skill moved to a global root and excluded by the selection is not "sources not installed yet"', async () => {
+      // After Make global: the slug left the (exempt) workspace root for a
+      // global root, which the empty selection excludes.
+      const globalPlugins = join(root, 'home', '.ptah', 'plugins');
+      const moved: HarnessSourceState = {
+        ...emptyState(join(root, 'empty-layer')),
+        overlayPluginPaths: [
+          writePlugin(globalPlugins, 'ptah-skillssh-moved', 'moved-skill'),
+        ],
+      };
+
+      const desired = await builder.build(moved, {
+        skillSync: empty,
+        workspaceRoot: wsA,
+      });
+
+      expect(desired.skills).toHaveLength(0);
+      expect(desired.sources).toBe('ok');
+
+      const selected = await builder.build(moved, {
+        skillSync: { mode: 'selected', slugs: ['moved-skill'] },
+        workspaceRoot: wsA,
+      });
+      expect(slugs(selected.skills)).toEqual(['moved-skill']);
+      expect(selected.sources).toBe('ok');
+    });
+
+    it('an empty selection over an empty user layer is still sources-missing', async () => {
+      const desired = await builder.build(
+        { ...emptyState(join(root, 'empty-layer')), overlayPluginPaths: [] },
+        { skillSync: empty, workspaceRoot: wsA },
+      );
+      expect(desired.sources).toBe('sources-missing');
+    });
+
+    it('the exempt root still honours disabledSkillIds and disabledPluginIds', async () => {
+      const disabledSkill = await builder.build(
+        { ...state, disabledSkillIds: ['a-skill'] },
+        { skillSync: empty, workspaceRoot: wsA },
+      );
+      expect(disabledSkill.skills).toHaveLength(0);
+
+      const disabledPlugin = await builder.build(
+        { ...state, disabledPluginIds: ['ptah-skillssh-a-tools'] },
+        { skillSync: empty, workspaceRoot: wsA },
+      );
+      expect(disabledPlugin.skills).toHaveLength(0);
+    });
+
+    it('a bundled plugin outside the enabled overlay keeps its user-layer clone gated per workspace', async () => {
+      writeClone('bundled-clone', 'ptah:ptah-other', 'ptah-other');
+      const desired = await builder.build(
+        { ...state, overlayPluginPathsKnown: true },
+        { workspaceRoot: wsA },
+      );
+      expect(slugs(desired.skills)).not.toContain('bundled-clone');
+      expect(slugs(desired.skills)).toContain('a-skill');
+    });
   });
 });

@@ -35,6 +35,8 @@
  * import runs — is correct and must not be turned into a readiness error.
  */
 
+import { z } from 'zod';
+
 /**
  * Coarse boot state, mirrored from the Electron host's `BootCoordinator`.
  *
@@ -80,16 +82,149 @@ export interface RpcReadinessError {
 }
 
 /**
- * Backend to renderer push when {@link BackendReadiness} transitions.
+ * Coarse label for the stage the post-window boot has reached.
  *
- * Carries the state alone. A caller that wants to know WHAT became available
- * re-issues the call it was retrying — the readiness vocabulary is deliberately
+ * **Display-only.** `phase` exists so a boot screen can name what is happening
+ * instead of showing a bare spinner. It is NOT a subsystem contract: no caller
+ * may infer from `phase === 'database'` that SQLite is open, or from
+ * `phase === 'index'` that the harness finished. The only value a caller may
+ * act on is {@link BackendReadiness}; a caller that wants to know WHAT became
+ * available re-issues the call it was retrying.
+ *
+ * The ordering below is the order the Electron host happens to emit today. A
+ * host may skip a phase, and a renderer must degrade gracefully on a phase it
+ * does not recognise rather than gating on one it expects.
+ *
+ * - `starting` — the boot began; nothing heavy has run yet.
+ * - `database` — opening SQLite and running migrations.
+ * - `harness` — reconciling the user layer into the AI tools' harness dirs.
+ * - `sessions` — importing session metadata.
+ * - `index` — workspace indexing / symbol work.
+ * - `settled` — the boot finished. Pairs with a terminal {@link BackendReadiness}.
+ */
+export type BootPhase =
+  | 'starting'
+  | 'database'
+  | 'harness'
+  | 'sessions'
+  | 'index'
+  | 'settled';
+
+/** Every legal {@link BootPhase} value, for runtime narrowing. */
+export const BOOT_PHASE_VALUES = [
+  'starting',
+  'database',
+  'harness',
+  'sessions',
+  'index',
+  'settled',
+] as const satisfies readonly BootPhase[];
+
+/** True when `value` is a {@link BootPhase} literal. */
+export function isBootPhase(value: unknown): value is BootPhase {
+  return (
+    typeof value === 'string' &&
+    (BOOT_PHASE_VALUES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Backend to renderer push when the boot's observable state changes.
+ *
+ * `readiness` is the only field with consumer semantics. It stays deliberately
  * coarse, because a per-subsystem contract would have to be kept in step with
  * every subsystem the boot ever gains.
+ *
+ * `phase` and `detail` are **display-only labels**. They exist so a boot screen
+ * can say something truthful while `readiness` is still `warming`; nothing may
+ * branch on them beyond choosing what text to paint. Adding a phase is
+ * therefore not a breaking protocol change.
+ *
+ * The message stays **edge-triggered**: one message per transition, emitted when
+ * `readiness` or `phase` changes — never a progress tick and never one per boot
+ * step. A surface holding an `RpcReadinessError` can drop its retry timer on the
+ * `readiness` transition exactly as before.
  */
 export interface BootReadinessChangedPayload {
   readonly readiness: BackendReadiness;
+  readonly phase: BootPhase;
+  /** Human-facing, display-only, e.g. "Opening a 1.0 GB database". */
+  readonly detail?: string;
+  /** Epoch ms of boot start, so the renderer can show elapsed time. */
+  readonly startedAt: number;
 }
+
+/**
+ * The three host boot steps a boot screen shows, in the order they start:
+ * `verify` (workspace storage), `restore` (session copy-forward) and `agents`
+ * (agent adapter initialization).
+ */
+export const BOOT_PROGRESS_STEP_IDS = ['verify', 'restore', 'agents'] as const;
+
+/** One of {@link BOOT_PROGRESS_STEP_IDS}. */
+export type BootProgressStepId = (typeof BOOT_PROGRESS_STEP_IDS)[number];
+
+const bootProgressCount = z.number().int().nonnegative().safe();
+
+/**
+ * Backend to renderer push for one host boot step (Electron only).
+ *
+ * Unlike {@link BootReadinessChangedPayload}, this is a **progress tick**: a
+ * step may send several `active` messages as its counts move, and the latest
+ * message per `stepId` replaces the previous one. It never changes readiness,
+ * which stays edge-triggered.
+ *
+ * - `index` is the step's position in {@link BOOT_PROGRESS_STEP_IDS}.
+ * - `done` / `count` are present only when the step can count its work; a step
+ *   without them is indeterminate.
+ * - `elapsedMs` is set once the step is `done` or `failed`.
+ * - `startedAt` is the epoch ms at which the step became active.
+ *
+ * Consumers `safeParse` the payload and drop anything invalid.
+ */
+export const BootProgressPayloadSchema = z
+  .object({
+    stepId: z.enum(BOOT_PROGRESS_STEP_IDS),
+    index: z.number().int().min(0).max(2),
+    total: z.literal(3),
+    state: z.enum(['active', 'done', 'failed']),
+    done: bootProgressCount.optional(),
+    count: bootProgressCount.optional(),
+    elapsedMs: bootProgressCount.optional(),
+    startedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.done === undefined ||
+      value.count === undefined ||
+      value.done <= value.count,
+    { message: 'done must not exceed count', path: ['done'] },
+  );
+
+/** The validated `boot:progress` payload. */
+export type BootProgressPayload = z.infer<typeof BootProgressPayloadSchema>;
+
+/** State of one boot step, as carried by {@link BootProgressPayload}. */
+export type BootProgressStepState = BootProgressPayload['state'];
+
+/**
+ * Result of the `boot:getReadiness` pull.
+ *
+ * The push's shape plus `steps`: a renderer that missed the push (Angular
+ * installs its message listener after `did-finish-load`, and a renderer reload
+ * gets no replay) reads exactly what a listener would have received, so one
+ * consumer path handles both.
+ *
+ * `steps` carries the latest {@link BootProgressPayload} of every host boot
+ * step that has started, for the same reason: the `boot:progress` replay on
+ * `did-finish-load` can reach the page before its listener exists, and a window
+ * replaced after every step finished gets no replay at all. Only the Electron
+ * host sets it; consumers `safeParse` each entry like a push.
+ */
+export type BootGetReadinessResult = BootReadinessChangedPayload & {
+  readonly steps?: readonly BootProgressPayload[];
+};
 
 /** True when `value` is a {@link BackendReadiness} literal. */
 export function isBackendReadiness(value: unknown): value is BackendReadiness {

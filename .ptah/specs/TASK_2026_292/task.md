@@ -2,27 +2,35 @@
 id: TASK_2026_292
 status: backlog
 type: bugfix
-title: >-
-  A conductor has no way to ask a finished CLI lane a follow-up — every
-  relay follow-up starts a new thread and grows a second tile
+title: "Show whether a tracked CLI agent can accept another turn in ptah_agent_status"
 description: >-
-  `AgentProcessManager.continueConversation()` already continues a completed
-  CLI agent in place — same `agentId`, same `SdkHandle`, same Codex thread —
-  and Codex's adapter declares `supportsContinuation: () => true`. But that
-  primitive is reachable only over the `agent:continue` RPC, which only the
-  webview's "Send a follow-up…" input calls. The MCP agent surface exposes
-  spawn / status / read / steer / stop / list and no continue, so a Tribunal
-  RELAY conductor answering a checkpoint has exactly one move available:
-  `ptah_agent_spawn`. That starts a fresh Codex thread with none of the plan
-  context, and because `matchLaneToAgent` scans a newest-first roster the new
-  agent takes over the phase lane while the old completed one falls through to
-  `reconcileSlice` and becomes a second, closable "Codex CLI — DONE" tile.
-  `ptah_agent_steer` is not a substitute (running-only, and it needs a live
-  stdin no SDK adapter but Pi has), and `resume_session_id` is both a weaker
-  fallback and undocumented for this case — relay.md tells the conductor to
-  "re-spawn the same lane" and mentions resume only for timeouts.
+  `ptah_agent_message` already continues a finished live agent in place, but
+  `ptah_agent_status` does not say whether an agent can take another turn. Add a truthful
+  next-turn field and fallback guidance for finished, busy, unsupported and expired agents.
+updated: 2026-11-07T00:00:00.000Z
 ---
 
 # Relay follow-ups need a continuation verb, not a respawn
 
 Machine-owned metadata carrier. Prose lives in `./context.md`.
+
+## Description
+
+Remaining work:
+
+- Add a next-turn capability to each agent row in `formatAgentStatus`
+  (`libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.ts:1920`).
+  Derive it from the same checks `continueConversation` uses
+  (`libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-message-router.service.ts:246`, `:297`).
+- Give fallback guidance per case: busy (wait, then message), finished and alive (use
+  `ptah_agent_message`), unsupported CLI or expired session (use `resume_session_id` on
+  `ptah_agent_spawn`).
+- Keep `ptah_agent_message` as the only follow-up verb. Do not add a new continue tool.
+
+## Current state (2026-11-07)
+
+- Done: the message router continues a finished live agent in place
+  (`agent-message-router.service.ts:246`).
+- Not done: `formatAgentStatus` lists status and the CLI session id but no next-turn field.
+- Out of scope: the duplicate-tile symptom from `context.md`. It was seen on the Tribunal page,
+  which was removed (`dea55817c`).

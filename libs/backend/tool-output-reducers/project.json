@@ -1,0 +1,31 @@
+{
+  "name": "@ptah-extension/tool-output-reducers",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/backend/tool-output-reducers/src",
+  "tags": ["scope:extension", "type:util"],
+  "targets": {
+    "build": {
+      "executor": "@nx/esbuild:esbuild",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/libs/backend/tool-output-reducers",
+        "main": "libs/backend/tool-output-reducers/src/index.ts",
+        "tsConfig": "libs/backend/tool-output-reducers/tsconfig.lib.json",
+        "format": ["cjs"],
+        "external": ["gpt-tokenizer", "marked"]
+      }
+    },
+    "test": {
+      "options": {
+        "passWithNoTests": true
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project libs/backend/tool-output-reducers/tsconfig.lib.json"
+      }
+    }
+  }
+}

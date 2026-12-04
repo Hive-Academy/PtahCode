@@ -3,10 +3,10 @@
  *
  * Covers the post-TASK resume-contract fix:
  *  - prefix references the real resume contract (no Task "resume" parameter)
- *  - injection is non-destructive (records stay in the registry)
- *  - records are dropped after MAX_INJECTION_ATTEMPTS unconsumed injections
- *  - records whose transcript is confirmed ABSENT are removed and marked
- *    injected
+ *  - injection is one-shot: an injected record is retired in the registry
+ *    and in the durable resume snapshot
+ *  - dismissed records are hidden from the webview but injected once
+ *  - records whose transcript is confirmed ABSENT are retired
  *  - records whose transcript state is INDETERMINATE survive untouched
  *    (TASK_2026_295)
  */
@@ -15,12 +15,12 @@ import 'reflect-metadata';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import { SubagentRegistryService } from '@ptah-extension/vscode-core';
-import type { SessionId } from '@ptah-extension/shared';
+import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { SessionId, SubagentRecord } from '@ptah-extension/shared';
 
-import {
-  ChatSubagentContextInjectorService,
-  MAX_INJECTION_ATTEMPTS,
-} from './chat-subagent-context-injector.service';
+import type { SessionMetadataStore, CompactionConfigProvider } from '@ptah-extension/agent-sdk';
+import type { SubagentBudgetMonitor } from '@ptah-extension/agent-sdk';
+import { ChatSubagentContextInjectorService } from './chat-subagent-context-injector.service';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
 
 function makeLogger(): jest.Mocked<Logger> {
@@ -34,22 +34,62 @@ function makeLogger(): jest.Mocked<Logger> {
 
 const SESSION = 'sess-1' as SessionId;
 const WORKSPACE = 'D:/ws';
+const TTL_ENV = 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL';
+const GUIDANCE =
+  'Resume a subagent only when its cache is warm. When it is cold, start a fresh subagent with a short brief.';
 
 describe('ChatSubagentContextInjectorService', () => {
   let registry: SubagentRegistryService;
   let ptahCli: { probeSubagentTranscript: jest.Mock };
+  let workspace: { getConfiguration: jest.Mock };
+  let metadataStore: { retireResumableSubagents: jest.Mock };
+  let logger: jest.Mocked<Logger>;
   let injector: ChatSubagentContextInjectorService;
+  let savedTtlEnv: string | undefined;
+
+  function withBudgetState(state: ReturnType<SubagentBudgetMonitor['getAgentBudgetState']>, by: string): jest.Mock {
+    const monitor = Object.create(null) as SubagentBudgetMonitor;
+    const lookup = jest.fn((id: string) => id === by ? state : undefined);
+    monitor.getAgentBudgetState = lookup;
+    monitor.getSnapshot = jest.fn().mockReturnValue(undefined);
+    const config = { getConfig: jest.fn().mockReturnValue({ enabled: true, subagentHandoffTokens: 1000 }) };
+    injector = new ChatSubagentContextInjectorService(
+      logger, registry, ptahCli as unknown as ChatPtahCliService,
+      workspace as unknown as IWorkspaceProvider,
+      metadataStore as unknown as SessionMetadataStore,
+      monitor, config as unknown as CompactionConfigProvider,
+    );
+    return lookup;
+  }
 
   beforeEach(() => {
+    savedTtlEnv = process.env[TTL_ENV];
+    delete process.env[TTL_ENV];
     registry = new SubagentRegistryService(makeLogger());
     ptahCli = {
       probeSubagentTranscript: jest.fn().mockResolvedValue('present'),
     };
+    workspace = { getConfiguration: jest.fn().mockReturnValue('auto') };
+    metadataStore = {
+      retireResumableSubagents: jest.fn().mockResolvedValue(undefined),
+    };
+    logger = makeLogger();
     injector = new ChatSubagentContextInjectorService(
-      makeLogger(),
+      logger,
       registry,
       ptahCli as unknown as ChatPtahCliService,
+      workspace as unknown as IWorkspaceProvider,
+      metadataStore as unknown as SessionMetadataStore,
     );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (savedTtlEnv === undefined) {
+      delete process.env[TTL_ENV];
+    } else {
+      process.env[TTL_ENV] = savedTtlEnv;
+    }
   });
 
   function registerInterrupted(toolCallId: string, agentId: string): void {
@@ -66,6 +106,58 @@ describe('ChatSubagentContextInjectorService', () => {
     });
   }
 
+  it.each(['agent-1', 'tc-1'])('uses stopped budget state found by %s after rekey or restart', async (by) => {
+    registerInterrupted('tc-1', 'agent-1');
+    const lookup = withBudgetState({
+      contextTokens: 1001, handoffTokens: 1000, warningRatio: 0.85,
+      stopped: true, stopState: 'stopped', stopReason: 'handoff', recordPath: 'D:/ws/handoff.md',
+    }, by);
+    const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
+    expect(result.prompt).toContain('advice: fresh (Ptah stopped this agent');
+    expect(result.prompt).toContain('handoff record: D:/ws/handoff.md');
+    expect(result.prompt).toContain('Start a new agent with a short brief from the handoff record');
+    expect(result.prompt).not.toContain('resume (cache warm, context within budget)');
+    expect(lookup).toHaveBeenCalledWith(by, 'sess-1');
+  });
+
+  it.each(['stopped', 'failed'] as const)('reports an SDK %s outcome without budget attribution', async (sdkOutcome) => {
+    registerInterrupted('tc-1', 'agent-1');
+    withBudgetState({
+      contextTokens: 1001, handoffTokens: 1000, warningRatio: 0.85,
+      stopped: false, stopState: 'none', lifecycle: 'stopped', sdkOutcome,
+    }, 'agent-1');
+    const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
+    expect(result.prompt).toContain(`The SDK reports that this agent ${sdkOutcome}`);
+    expect(result.prompt).not.toContain('budget monitor stopped this agent');
+    expect(result.prompt).toContain('advice: fresh');
+  });
+
+  it('advises resume for a warm agent after a settled advisory handoff', async () => {
+    registerInterrupted('tc-1', 'agent-1');
+    withBudgetState({
+      contextTokens: 1001, handoffTokens: 1000, warningRatio: 0.85,
+      stopped: true, stopState: 'none', lifecycle: 'settled', recordPath: 'D:/ws/handoff.md',
+    }, 'agent-1');
+    const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
+    expect(result.prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+    expect(result.prompt).not.toContain('advice: fresh');
+  });
+
+  it('labels unknown usage without claiming budget room', async () => {
+    registerInterrupted('tc-1', 'agent-1');
+    withBudgetState(undefined, 'agent-1');
+    const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
+    expect(result.prompt).toContain('context usage unknown');
+    expect(result.prompt).not.toContain('context within budget');
+  });
+
+  it('allows warm advice for a measured agent below the warning threshold', async () => {
+    registerInterrupted('tc-1', 'agent-1');
+    withBudgetState({ contextTokens: 849, handoffTokens: 1000, warningRatio: 0.85, stopped: false, stopState: 'none' }, 'agent-1');
+    const result = await injector.injectInterruptedAgentsContext('continue', SESSION, WORKSPACE);
+    expect(result.prompt).toContain('advice: resume (cache warm, context within budget)');
+  });
+
   it('returns the prompt unchanged when no resumable agents exist', async () => {
     const result = await injector.injectInterruptedAgentsContext(
       'hello',
@@ -77,7 +169,7 @@ describe('ChatSubagentContextInjectorService', () => {
     expect(result.prompt).toBe('hello');
   });
 
-  it('injects the prefix with the agentId and keeps the record in the registry', async () => {
+  it('injects the prefix with the agentId and retires the record', async () => {
     registerInterrupted('tc-1', 'abc1234');
 
     const result = await injector.injectInterruptedAgentsContext(
@@ -88,40 +180,167 @@ describe('ChatSubagentContextInjectorService', () => {
 
     expect(result.injected).toBe(true);
     expect(result.prompt).toContain('[SYSTEM CONTEXT - INTERRUPTED AGENTS]');
-    expect(result.prompt).toContain('Resume agent abc1234');
+    expect(result.prompt).toContain('Resume agent <agentId>');
     expect(result.prompt).not.toContain('"resume" parameter set to');
     expect(result.prompt.endsWith('continue please')).toBe(true);
 
+    // Nothing is retired until the caller commits (the prompt was sent).
     expect(registry.get('tc-1')).not.toBeNull();
-    expect(registry.getInjectionAttempts('tc-1')).toBe(1);
+    expect(metadataStore.retireResumableSubagents).not.toHaveBeenCalled();
+    await result.commit();
+
+    expect(registry.get('tc-1')).toBeNull();
+    expect(registry.wasInjected('tc-1')).toBe(true);
+    expect(registry.getResumableBySession(SESSION)).toEqual([]);
+    expect(metadataStore.retireResumableSubagents).toHaveBeenCalledWith(
+      SESSION,
+      ['tc-1'],
+    );
   });
 
-  it('re-injects on subsequent continues until the attempt cap', async () => {
+  it('injects an agent only once across continues', async () => {
     registerInterrupted('tc-1', 'abc1234');
 
-    for (let i = 0; i < MAX_INJECTION_ATTEMPTS; i++) {
-      const result = await injector.injectInterruptedAgentsContext(
-        'msg',
-        SESSION,
-        WORKSPACE,
-      );
-      expect(result.injected).toBe(true);
-    }
-
-    const afterCap = await injector.injectInterruptedAgentsContext(
+    const first = await injector.injectInterruptedAgentsContext(
       'msg',
       SESSION,
       WORKSPACE,
     );
-    expect(afterCap.injected).toBe(false);
-    expect(registry.get('tc-1')).toBeNull();
-    expect(registry.wasInjected('tc-1')).toBe(true);
+    await first.commit();
+    const second = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+
+    expect(first.injected).toBe(true);
+    expect(second.injected).toBe(false);
+    expect(second.prompt).toBe('msg');
   });
 
-  it('stops injecting once the agent is resumed (re-registered with same agentId)', async () => {
+  it('injects a dismissed agent once although the webview no longer sees it', async () => {
+    registerInterrupted('tc-1', 'abc1234');
+    registerInterrupted('tc-2', 'def5678');
+
+    expect(registry.dismissResumable(SESSION, ['tc-1'])).toHaveLength(1);
+    expect(
+      registry.getResumableBySession(SESSION).map((r) => r.toolCallId),
+    ).toEqual(['tc-2']);
+
+    const result = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+
+    expect(result.injected).toBe(true);
+    expect(result.prompt).toContain('agentId: abc1234');
+    expect(result.prompt).toContain('agentId: def5678');
+    await result.commit();
+    expect(registry.getInterruptedBySession(SESSION)).toEqual([]);
+    expect(metadataStore.retireResumableSubagents).toHaveBeenCalledWith(
+      SESSION,
+      ['tc-1', 'tc-2'],
+    );
+
+    const again = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+    expect(again.injected).toBe(false);
+  });
+
+  it('still injects when persisting the retirement fails, and logs the error', async () => {
+    registerInterrupted('tc-1', 'abc1234');
+    metadataStore.retireResumableSubagents.mockRejectedValue(
+      new Error('disk full'),
+    );
+
+    const result = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+
+    expect(result.injected).toBe(true);
+    await expect(result.commit()).resolves.toBeUndefined();
+    expect(registry.get('tc-1')).toBeNull();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('failed to persist retired'),
+      expect.any(Error),
+    );
+  });
+
+  it('release hands the agents back so the next continue injects them', async () => {
     registerInterrupted('tc-1', 'abc1234');
 
-    await injector.injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+    const first = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+    first.release();
+    await first.commit(); // a no-op once released
+
+    expect(registry.get('tc-1')).not.toBeNull();
+    expect(metadataStore.retireResumableSubagents).not.toHaveBeenCalled();
+    const second = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+    expect(second.injected).toBe(true);
+    expect(second.prompt).toContain('agentId: abc1234');
+  });
+
+  it('two concurrent continues never inject the same agent', async () => {
+    registerInterrupted('tc-1', 'abc1234');
+    let resolveProbe: (value: 'present') => void = () => undefined;
+    ptahCli.probeSubagentTranscript.mockImplementationOnce(
+      () =>
+        new Promise<'present'>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+
+    const firstPending = injector.injectInterruptedAgentsContext(
+      'a',
+      SESSION,
+      WORKSPACE,
+    );
+    const second = await injector.injectInterruptedAgentsContext(
+      'b',
+      SESSION,
+      WORKSPACE,
+    );
+    resolveProbe('present');
+    const first = await firstPending;
+
+    expect(first.injected).toBe(true);
+    expect(second.injected).toBe(false);
+    expect(second.prompt).toBe('b');
+  });
+
+  it('releases the claims when a probe throws', async () => {
+    registerInterrupted('tc-1', 'abc1234');
+    ptahCli.probeSubagentTranscript.mockRejectedValueOnce(new Error('io'));
+
+    await expect(
+      injector.injectInterruptedAgentsContext('msg', SESSION, WORKSPACE),
+    ).rejects.toThrow('io');
+
+    const retry = await injector.injectInterruptedAgentsContext(
+      'msg',
+      SESSION,
+      WORKSPACE,
+    );
+    expect(retry.injected).toBe(true);
+  });
+
+  it('does not inject an agent already resumed (re-registered with same agentId)', async () => {
+    registerInterrupted('tc-1', 'abc1234');
+
     registry.register({
       toolCallId: 'tc-2',
       agentType: 'Explore',
@@ -182,15 +401,15 @@ describe('ChatSubagentContextInjectorService', () => {
     expect(registry.wasInjected('tc-1')).toBe(false);
   });
 
-  it('does not burn an injection attempt on an indeterminate probe', async () => {
+  it('does not retire anything on an indeterminate probe', async () => {
     registerInterrupted('tc-1', 'abc1234');
     ptahCli.probeSubagentTranscript.mockResolvedValue('indeterminate');
 
-    for (let i = 0; i < MAX_INJECTION_ATTEMPTS + 2; i++) {
+    for (let i = 0; i < 3; i++) {
       await injector.injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
     }
 
-    expect(registry.getInjectionAttempts('tc-1')).toBe(0);
+    expect(metadataStore.retireResumableSubagents).not.toHaveBeenCalled();
     expect(registry.get('tc-1')).not.toBeNull();
   });
 
@@ -213,7 +432,7 @@ describe('ChatSubagentContextInjectorService', () => {
     );
 
     expect(second.injected).toBe(true);
-    expect(second.prompt).toContain('Resume agent abc1234');
+    expect(second.prompt).toContain('Resume agent <agentId>');
   });
 
   it('KEEPS the record when there is no workspace path to probe against', async () => {
@@ -243,5 +462,258 @@ describe('ChatSubagentContextInjectorService', () => {
 
     expect(result.prompt).toContain('agentId: aaa1111');
     expect(result.prompt).toContain('agentId: bbb2222');
+  });
+
+  // -------------------------------------------------------------------------
+  // N2 — cache state per agent and the warm/cold resume guidance
+  // -------------------------------------------------------------------------
+
+  describe('cache state', () => {
+    const T0 = 1_800_000_000_000;
+    const MIN = 60_000;
+
+    function at(ms: number): void {
+      jest.spyOn(Date, 'now').mockReturnValue(ms);
+    }
+
+    it('marks a just-interrupted agent warm with the auto TTL (1h) and resumes it first', async () => {
+      at(T0);
+      registerInterrupted('tc-1', 'abc1234');
+
+      const { prompt } = await injector.injectInterruptedAgentsContext(
+        'msg',
+        SESSION,
+        WORKSPACE,
+      );
+
+      expect(prompt).toContain(
+        'Explore agent (agentId: abc1234) - cache: warm (TTL 1h, idle 0 min)',
+      );
+      expect(prompt).toContain(GUIDANCE);
+      expect(prompt).toContain('1. Your FIRST action should be to resume');
+      expect(prompt).toContain('Resume agent <agentId>');
+      expect(prompt).not.toContain('cache: cold');
+      expect(prompt).not.toContain('start a fresh subagent of the same type');
+      expect(workspace.getConfiguration).toHaveBeenCalledWith(
+        'ptah',
+        'agentOrchestration.subagentPromptCacheTtl',
+        'auto',
+      );
+    });
+
+    it('marks an agent cold once the idle time reaches the 5m TTL and never tells the model to resume it', async () => {
+      workspace.getConfiguration.mockReturnValue('5m');
+      at(T0);
+      registerInterrupted('tc-1', 'abc1234');
+      at(T0 + 10 * MIN);
+
+      const { prompt, injected } =
+        await injector.injectInterruptedAgentsContext(
+          'msg',
+          SESSION,
+          WORKSPACE,
+        );
+
+      expect(injected).toBe(true);
+      expect(prompt).toContain(
+        'interrupted 10 min ago - cache: cold (TTL 5m, idle 10 min)',
+      );
+      expect(prompt).toContain(GUIDANCE);
+      expect(prompt).not.toContain('Your FIRST action');
+      expect(prompt).not.toContain('Resume agent abc1234');
+      expect(prompt).toContain(
+        '1. Do NOT resume the agents marked "cache: cold". For each of them, start a fresh subagent of the same type with a short brief',
+      );
+    });
+
+    it('lets a valid host env override win over the setting', async () => {
+      workspace.getConfiguration.mockReturnValue('1h');
+      process.env[TTL_ENV] = '5m';
+      at(T0);
+      registerInterrupted('tc-1', 'abc1234');
+      at(T0 + 6 * MIN);
+
+      const { prompt } = await injector.injectInterruptedAgentsContext(
+        'msg',
+        SESSION,
+        WORKSPACE,
+      );
+
+      expect(prompt).toContain('cache: cold (TTL 5m, idle 6 min)');
+    });
+
+    it('resumes only the warm agent when warm and cold agents are mixed', async () => {
+      workspace.getConfiguration.mockReturnValue('5m');
+      at(T0);
+      registerInterrupted('tc-cold', 'cold111');
+      at(T0 + 8 * MIN);
+      registerInterrupted('tc-warm', 'warm222');
+
+      const { prompt } = await injector.injectInterruptedAgentsContext(
+        'msg',
+        SESSION,
+        WORKSPACE,
+      );
+
+      expect(prompt).toContain(
+        'agentId: cold111) - interrupted 8 min ago - cache: cold (TTL 5m, idle 8 min)',
+      );
+      expect(prompt).toContain(
+        'agentId: warm222) - cache: warm (TTL 5m, idle 0 min)',
+      );
+      expect(prompt).not.toContain('Resume agent warm222');
+      expect(prompt).toContain('Resume agent <agentId>');
+      expect(prompt).not.toContain('Resume agent cold111');
+      expect(prompt).toContain('1. Your FIRST action should be to resume');
+      expect(prompt).toContain('2. Do NOT resume the agents marked');
+    });
+
+    it('prints "idle unknown", not "idle 0 min", for a record with no recorded activity', async () => {
+      at(T0);
+      const restored: SubagentRecord = {
+        toolCallId: 'tc-hist',
+        agentType: 'Plan',
+        agentId: 'hist999',
+        status: 'interrupted',
+        startedAt: T0 - MIN,
+        interruptedAt: T0 - MIN,
+        parentSessionId: SESSION as string,
+      };
+      expect(registry.restoreResumableBySession(SESSION, [restored])).toBe(1);
+
+      const { prompt } = await injector.injectInterruptedAgentsContext(
+        'msg',
+        SESSION,
+        WORKSPACE,
+      );
+
+      expect(prompt).toContain('cache: cold (TTL 1h, idle unknown)');
+      expect(prompt).not.toContain('idle 0 min');
+      expect(prompt).not.toContain('Resume agent hist999');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Component 10.2 — resume/fresh advice from the subagent budget monitor
+  // -------------------------------------------------------------------------
+
+  describe('resume advice', () => {
+    const MIN = 60_000;
+    const HANDOFF = 100_000;
+
+    function withMonitor(
+      snapshot:
+        | {
+            contextTokens: number;
+            weightedUsed: number;
+            stopped: boolean;
+            budgetReached: boolean;
+          }
+        | undefined,
+      enabled = true,
+    ): ChatSubagentContextInjectorService {
+      return new ChatSubagentContextInjectorService(
+        makeLogger(),
+        registry,
+        ptahCli as unknown as ChatPtahCliService,
+        workspace as unknown as IWorkspaceProvider,
+        metadataStore as unknown as SessionMetadataStore,
+        { getSnapshot: jest.fn().mockReturnValue(snapshot), getAgentBudgetState: jest.fn().mockReturnValue(undefined) } as never,
+        {
+          getConfig: jest.fn().mockReturnValue({
+            enabled,
+            subagentHandoffTokens: HANDOFF,
+          }),
+        } as never,
+      );
+    }
+
+    const snap = (
+      over: Partial<{
+        contextTokens: number;
+        stopped: boolean;
+        budgetReached: boolean;
+      }> = {},
+    ) => ({
+      contextTokens: 10_000,
+      weightedUsed: 1_000,
+      stopped: false,
+      budgetReached: false,
+      ...over,
+    });
+
+    it('leaves the text unchanged when no monitor is registered', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await injector.injectInterruptedAgentsContext(
+        'msg',
+        SESSION,
+        WORKSPACE,
+      );
+      expect(prompt).not.toContain('advice:');
+    });
+
+    it('advises resume for a warm agent within budget', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap(),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume (cache warm, context within');
+      expect(prompt).toContain('1. Your FIRST action should be to resume');
+    });
+
+    it('does not apply budget usage advice when compaction is disabled', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(snap({ contextTokens: HANDOFF }), false)
+        .injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume (cache warm, context usage unknown)');
+      expect(prompt).not.toContain('context at or above 85%');
+    });
+
+    it('B-m3: no "advice: fresh" instruction when no agent is advised fresh', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap(),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume');
+      expect(prompt).not.toContain('Where an agent is marked "advice: fresh"');
+    });
+
+    it('advises fresh with the cold reason for a cold agent', async () => {
+      workspace.getConfiguration.mockReturnValue('5m');
+      registerInterrupted('tc-1', 'abc1234');
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * MIN);
+      const { prompt } = await withMonitor(
+        snap(),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: fresh (cold)');
+    });
+
+    it('advises resume when a warm agent reaches the context budget', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap({ contextTokens: HANDOFF }),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+      expect(prompt).toContain('Your FIRST action');
+      expect(prompt).not.toContain('Where an agent is marked "advice: fresh"');
+    });
+
+    it('advises resume when a warm agent reaches its weighted budget', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap({ budgetReached: true }),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume (cache warm, budget advisory reached. Give this agent milestone-sized work)');
+      expect(prompt).not.toContain('advice: fresh');
+    });
+
+    it('advises resume when only the snapshot has a legacy stop flag', async () => {
+      registerInterrupted('tc-1', 'abc1234');
+      const { prompt } = await withMonitor(
+        snap({ stopped: true }),
+      ).injectInterruptedAgentsContext('msg', SESSION, WORKSPACE);
+      expect(prompt).toContain('advice: resume');
+      expect(prompt).not.toContain('advice: fresh');
+    });
   });
 });

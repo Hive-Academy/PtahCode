@@ -30,6 +30,7 @@ import {
   type ClaudeSessionId,
 } from '@ptah-extension/chat-state';
 import {
+  AgentMonitorStore,
   BackgroundAgentStore,
   type BackgroundAgentEntry,
 } from '@ptah-extension/chat-streaming';
@@ -123,11 +124,16 @@ describe('TurnEndHandlerService', () => {
   let setLastTerminalReasonMock: jest.Mock;
   let setPendingBackgroundTasksMock: jest.Mock;
   let handleChatErrorMock: jest.Mock;
-  let onStoppedMock: jest.Mock;
+  let onCompletedMock: jest.Mock;
   let findByAgentIdMock: jest.Mock<
     BackgroundAgentEntry | null,
     [BackgroundAgentId]
   >;
+  let adoptRealAgentIdMock: jest.Mock;
+  let findByToolCallIdMock: jest.Mock;
+  let onSubagentEndedMock: jest.Mock;
+  let findKeyByAgentIdMock: jest.Mock;
+  let getSubagentMock: jest.Mock;
   let warn: jest.SpyInstance;
 
   beforeEach(() => {
@@ -139,8 +145,13 @@ describe('TurnEndHandlerService', () => {
     setLastTerminalReasonMock = jest.fn();
     setPendingBackgroundTasksMock = jest.fn();
     handleChatErrorMock = jest.fn();
-    onStoppedMock = jest.fn();
+    onCompletedMock = jest.fn();
     findByAgentIdMock = jest.fn().mockReturnValue(null);
+    adoptRealAgentIdMock = jest.fn().mockReturnValue(null);
+    findByToolCallIdMock = jest.fn().mockReturnValue(null);
+    onSubagentEndedMock = jest.fn();
+    findKeyByAgentIdMock = jest.fn().mockReturnValue(null);
+    getSubagentMock = jest.fn().mockReturnValue(undefined);
 
     // Snapshot setters ONLY. No `markTabIdle`, `markLoaded`, `markStreaming`,
     // `setStatus` — a status write from this service is a regression and
@@ -159,9 +170,17 @@ describe('TurnEndHandlerService', () => {
     } as unknown as ChatLifecycleService;
 
     const backgroundAgentStoreMock = {
-      onStopped: onStoppedMock,
+      onCompleted: onCompletedMock,
       findByAgentId: findByAgentIdMock,
+      findByToolCallId: findByToolCallIdMock,
+      adoptRealAgentId: adoptRealAgentIdMock,
     } as unknown as BackgroundAgentStore;
+
+    const agentMonitorStoreMock = {
+      onSubagentEnded: onSubagentEndedMock,
+      findKeyByAgentId: findKeyByAgentIdMock,
+      getSubagent: getSubagentMock,
+    } as unknown as AgentMonitorStore;
 
     warn = jest.spyOn(console, 'warn').mockImplementation();
 
@@ -171,6 +190,7 @@ describe('TurnEndHandlerService', () => {
         { provide: TabManagerService, useValue: tabManagerMock },
         { provide: ChatLifecycleService, useValue: lifecycleMock },
         { provide: BackgroundAgentStore, useValue: backgroundAgentStoreMock },
+        { provide: AgentMonitorStore, useValue: agentMonitorStoreMock },
       ],
     });
     service = TestBed.inject(TurnEndHandlerService);
@@ -447,7 +467,7 @@ describe('TurnEndHandlerService', () => {
       summary: '',
     };
 
-    it('stops the KNOWN background agent and stamps the remaining-tasks snapshot', () => {
+    it('completes the KNOWN background agent and stamps the remaining-tasks snapshot', () => {
       tabs = [
         makeTab({
           id: 'tab-1',
@@ -461,9 +481,9 @@ describe('TurnEndHandlerService', () => {
         makeSubagentEndedPayload({ backgroundTasks: [] }),
       );
 
-      expect(onStoppedMock).toHaveBeenCalledWith(
+      expect(onCompletedMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          eventType: 'background_agent_stopped',
+          eventType: 'background_agent_completed',
           agentId: 'agent-a',
           agentType: 'subagent',
           toolCallId: 'toolu_abc',
@@ -506,11 +526,11 @@ describe('TurnEndHandlerService', () => {
         makeSubagentEndedPayload({ agentId: 'mystery', backgroundTasks: [] }),
       );
 
-      expect(onStoppedMock).not.toHaveBeenCalled();
+      expect(onCompletedMock).not.toHaveBeenCalled();
       expect(setPendingBackgroundTasksMock).toHaveBeenCalledWith('tab-1', []);
     });
 
-    it('warns and still stops a known agent when no tab is bound to the sessionId', () => {
+    it('warns and still completes a known agent when no tab is bound to the sessionId', () => {
       tabs = [];
       findByAgentIdMock.mockReturnValue(knownEntry);
 
@@ -518,7 +538,7 @@ describe('TurnEndHandlerService', () => {
         makeSubagentEndedPayload({ sessionId: SESS_UNKNOWN }),
       );
 
-      expect(onStoppedMock).toHaveBeenCalledTimes(1);
+      expect(onCompletedMock).toHaveBeenCalledTimes(1);
       expect(setPendingBackgroundTasksMock).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
@@ -547,6 +567,40 @@ describe('TurnEndHandlerService', () => {
       );
 
       expect(setPendingBackgroundTasksMock).toHaveBeenCalledWith('tab-1', []);
+    });
+
+    it('resolves a placeholder tray entry by the payload Task tool id before agent-id fallback', () => {
+      const placeholder: BackgroundAgentEntry = {
+        ...knownEntry,
+        toolCallId: 'toolu_task_real',
+        agentId: 'toolu_task_real' as BackgroundAgentId,
+        hasRealAgentId: false,
+      };
+      findKeyByAgentIdMock.mockReturnValue('toolu_stale_monitor_key');
+      findByToolCallIdMock.mockReturnValue(placeholder);
+      adoptRealAgentIdMock.mockImplementation((toolCallId: string) =>
+        toolCallId === 'toolu_task_real' ? placeholder : null,
+      );
+
+      service.handleSubagentEnded(
+        makeSubagentEndedPayload({ toolCallId: 'toolu_task_real' }),
+      );
+
+      expect(adoptRealAgentIdMock).toHaveBeenCalledWith(
+        'toolu_task_real',
+        'agent-a',
+      );
+      expect(onSubagentEndedMock).toHaveBeenCalledWith(
+        'toolu_task_real',
+        'sub done',
+        1_700_000_000_000,
+      );
+      expect(onCompletedMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolCallId: 'toolu_task_real',
+          agentId: 'agent-a',
+        }),
+      );
     });
 
     it('fans out across sibling tabs sharing the session', () => {

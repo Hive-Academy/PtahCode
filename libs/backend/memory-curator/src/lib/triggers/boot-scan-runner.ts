@@ -2,6 +2,15 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
+import {
+  BOOT_SCAN_RETRIES_PER_BOOT,
+  type BootScanFailureLedger,
+} from './boot-scan-failure-ledger';
+import {
+  resolveCaptureOwner,
+  type BotCaptureOwner,
+  type CaptureOwnerResolver,
+} from '../curator-bot-access';
 
 export type BootScanPipeline = 'memory' | 'skills';
 
@@ -15,9 +24,28 @@ export type BootScanPipeline = 'memory' | 'skills';
  * and a session that was never handled must not be recorded as one that was
  * (TASK_2026_306 Batch 10, F1).
  *
+ * `'failed'` means the callback dispatched work that failed and consumed
+ * nothing (TASK_2026_621). With a {@link BootScanFailureLedger} the session is
+ * recorded there and the scan moves on, so one failing session never blocks
+ * the healthy sessions after it; later boots retry it a bounded number of
+ * times. Without a ledger (or when recording fails) it is handled like
+ * `'stalled'`: the scan stops below it so nothing is lost.
+ *
+ * `'owner-deferred'` means the session's capture owner was refused or held, so
+ * nothing was dispatched and nothing consumed (TASK_2026_2391). It is not a
+ * failed attempt: the ledger records it without adding to the attempt count,
+ * so a refusal never pushes the session toward `given_up`. Recorded, the scan
+ * moves past it; without a ledger (or when recording fails) the scan stops
+ * below it like `'failed'`. The runner reports it itself for a refusal it
+ * resolves; a callback may also return it for a refusal or hold it detects.
+ *
  * Required rather than optional so a new pipeline has to answer the question.
  */
-export type BootScanItemOutcome = 'ran' | 'stalled';
+export type BootScanItemOutcome =
+  | 'ran'
+  | 'stalled'
+  | 'failed'
+  | 'owner-deferred';
 
 export interface BootScanResult {
   readonly scanned: number;
@@ -25,6 +53,43 @@ export interface BootScanResult {
   readonly skipped: number;
   /** Items the gate stopped. Non-zero means the scan ended early, on purpose. */
   readonly stalled: number;
+  /**
+   * Scan items whose pass failed or whose owner deferred them — each recorded
+   * in the ledger (the watermark moves past it), or held below the watermark
+   * when it could not be recorded.
+   */
+  readonly failed: number;
+  /** Ledger sessions retried this boot. */
+  readonly retried: number;
+  /** Ledger retries that curated the session (row removed). */
+  readonly recovered: number;
+  /** Ledger sessions marked `given_up` this boot. */
+  readonly givenUp: number;
+  /**
+   * Pending ledger sessions not retried this boot because the last curate
+   * slot was kept for the normal scan (`retryAllowed`).
+   */
+  readonly retriesDeferred: number;
+}
+
+const EMPTY_RESULT: BootScanResult = {
+  scanned: 0,
+  succeeded: 0,
+  skipped: 0,
+  stalled: 0,
+  failed: 0,
+  retried: 0,
+  recovered: 0,
+  givenUp: 0,
+  retriesDeferred: 0,
+};
+
+interface RetryTally {
+  retried: number;
+  recovered: number;
+  givenUp: number;
+  deferred: number;
+  stalled: boolean;
 }
 
 export interface BootScanRunnerOptions {
@@ -34,18 +99,42 @@ export interface BootScanRunnerOptions {
   readonly sessionsDirectory: string | null;
   readonly sqlite: SqliteConnectionService;
   readonly logger: Logger;
+  /**
+   * Called only after the session's owner resolved. An ordinary session gets
+   * three arguments, as before; a bot-owned session also gets its resolution,
+   * whose `access` the callback passes on unchanged.
+   */
   readonly run: (
     sessionId: string,
     workspaceRoot: string,
     signal?: AbortSignal,
+    owner?: BotCaptureOwner,
   ) => Promise<BootScanItemOutcome>;
+  /**
+   * Capture-time owner resolver. Absent: every session is ordinary. A refusal
+   * reports `'owner-deferred'` and a lookup error `'failed'`, both without
+   * calling {@link run}.
+   */
+  readonly ownerResolver?: CaptureOwnerResolver;
   readonly signal?: AbortSignal;
   readonly throttleMs?: number;
   /**
-   * Wall clock, injected for tests. The cold-start floor is the only consumer;
-   * a whole clock abstraction would be a port for one subtraction.
+   * Wall clock, injected for tests: the cold-start floor and every timestamp
+   * written to the failure ledger.
    */
   readonly now?: number;
+  /**
+   * Per-session failure ledger (TASK_2026_621). Only the memory pipeline,
+   * whose callback can report `'failed'`, supplies one.
+   */
+  readonly failures?: BootScanFailureLedger;
+  /**
+   * Whether one more ledger retry may spend a curate slot and still leave one
+   * for the normal scan. Asked before each retry, and only when the normal scan
+   * has eligible sessions, so retries can never starve it (TASK_2026_621).
+   * Absent means unlimited.
+   */
+  readonly retryAllowed?: () => boolean;
 }
 
 interface WatermarkRow {
@@ -95,7 +184,7 @@ export class BootScanRunner {
         '[memory-curator] boot-scan skipped — sessions directory missing',
         { pipeline: options.pipeline },
       );
-      return { scanned: 0, succeeded: 0, skipped: 0, stalled: 0 };
+      return EMPTY_RESULT;
     }
 
     const persisted = this.readWatermark(
@@ -127,7 +216,7 @@ export class BootScanRunner {
         sessionsDir,
         error: message,
       });
-      return { scanned: 0, succeeded: 0, skipped: 0, stalled: 0 };
+      return EMPTY_RESULT;
     }
 
     const jsonlFiles = entries.filter((e) => e.endsWith('.jsonl'));
@@ -151,14 +240,65 @@ export class BootScanRunner {
       }
     }
 
+    // A terminal ledger row is still a new scan candidate when the underlying
+    // file changed, even if its mtime is at or below the persisted watermark
+    // (for example after a preserved-mtime copy or clock skew).
+    const knownEligible = new Set(eligible.map((item) => item.sessionId));
+    const ledger = options.failures;
+    if (ledger) {
+      let givenUpOffset = 0;
+      let reopened = 0;
+      while (reopened < BOOT_SCAN_RETRIES_PER_BOOT) {
+        const page = ledger.listGivenUp(
+          options.workspaceFingerprint,
+          BOOT_SCAN_RETRIES_PER_BOOT,
+          givenUpOffset,
+        );
+        if (page.length === 0) break;
+        givenUpOffset += page.length;
+        for (const entry of page) {
+          const mtime = await this.sessionMtime(entry.sessionPath);
+          if (
+            typeof mtime === 'number' &&
+            mtime !== entry.sessionMtimeMs &&
+            !knownEligible.has(entry.sessionId)
+          ) {
+            eligible.push({ sessionId: entry.sessionId, mtime });
+            knownEligible.add(entry.sessionId);
+            reopened++;
+            if (reopened >= BOOT_SCAN_RETRIES_PER_BOOT) {
+              break;
+            }
+          }
+        }
+        if (page.length < BOOT_SCAN_RETRIES_PER_BOOT) break;
+      }
+    }
+
     eligible.sort((a, b) => a.mtime - b.mtime);
+
+    // Ledger retries run BEFORE the scan. They only see failures from earlier
+    // boots, so a session that fails in this boot's scan is not re-run in the
+    // same boot; and they are bounded (BOOT_SCAN_RETRIES_PER_BOOT rows, each at
+    // most BOOT_SCAN_MAX_ATTEMPTS times in its life), so they cannot starve the
+    // scan for long. If a gate (budget, back-off) stops them, the scan is not
+    // started: it would hit the same gate, and an unstarted scan leaves the
+    // watermark where it is, so nothing is lost. While the normal scan has
+    // work, `retryAllowed` keeps the last curate slot for it.
+    const retry = await this.retryFailures(
+      options,
+      now,
+      throttleMs,
+      eligible.length > 0,
+    );
 
     let succeeded = 0;
     let skipped = 0;
-    let stalled = 0;
+    let stalled = retry.stalled ? 1 : 0;
+    let failed = 0;
     let maxMtime = watermark;
 
-    for (let i = 0; i < eligible.length; i++) {
+    for (let i = 0; i < eligible.length && !retry.stalled; i++) {
       if (options.signal?.aborted) {
         options.logger.info('[memory-curator] boot-scan aborted', {
           pipeline: options.pipeline,
@@ -169,10 +309,10 @@ export class BootScanRunner {
       }
       const item = eligible[i];
       try {
-        const outcome = await options.run(
+        const outcome = await this.dispatch(
+          options,
           item.sessionId,
           options.workspaceRoot,
-          options.signal,
         );
         if (outcome === 'stalled') {
           // Stop the whole scan, and do not move the watermark past this item.
@@ -195,16 +335,100 @@ export class BootScanRunner {
           );
           break;
         }
-        succeeded++;
+        if (outcome === 'owner-deferred') {
+          failed++;
+          const recorded =
+            options.failures?.recordDeferral(
+              options.workspaceFingerprint,
+              {
+                sessionId: item.sessionId,
+                workspaceRoot: options.workspaceRoot,
+                sessionPath: path.join(sessionsDir, `${item.sessionId}.jsonl`),
+                sessionMtimeMs: item.mtime,
+              },
+              now,
+            ) ?? false;
+          if (!recorded) {
+            // No ledger, or the write failed: the deferral would be lost if
+            // the watermark moved past it, so stop below it like a stall.
+            options.logger.warn(
+              '[memory-curator] boot-scan stopped early — an owner deferral could not be recorded',
+              {
+                pipeline: options.pipeline,
+                sessionId: item.sessionId,
+                remaining: eligible.length - i,
+              },
+            );
+            break;
+          }
+          options.logger.info(
+            '[memory-curator] boot-scan owner deferred; session recorded for a retry without an attempt',
+            { pipeline: options.pipeline, sessionId: item.sessionId },
+          );
+        } else if (outcome === 'failed') {
+          failed++;
+          const recorded = options.failures?.recordFailure(
+            options.workspaceFingerprint,
+            {
+              sessionId: item.sessionId,
+              workspaceRoot: options.workspaceRoot,
+              sessionPath: path.join(sessionsDir, `${item.sessionId}.jsonl`),
+              sessionMtimeMs: item.mtime,
+            },
+            now,
+          );
+          if (!recorded) {
+            // No ledger, or the write failed: the failure would be lost if the
+            // watermark moved past it, so stop below it like a stall.
+            options.logger.warn(
+              '[memory-curator] boot-scan stopped early — a pass failed and could not be recorded',
+              {
+                pipeline: options.pipeline,
+                sessionId: item.sessionId,
+                remaining: eligible.length - i,
+              },
+            );
+            break;
+          }
+          options.logger.warn(
+            '[memory-curator] boot-scan pass failed; session recorded for a retry',
+            {
+              pipeline: options.pipeline,
+              sessionId: item.sessionId,
+              attemptCount: recorded.attemptCount,
+              status: recorded.status,
+            },
+          );
+        } else {
+          succeeded++;
+          // A newer generation of a session with a ledger row was curated:
+          // the row (pending or given_up) is obsolete.
+          options.failures?.remove(
+            options.workspaceFingerprint,
+            item.sessionId,
+          );
+        }
         if (item.mtime > maxMtime) maxMtime = item.mtime;
       } catch (err: unknown) {
         skipped++;
+        failed++;
         const message = err instanceof Error ? err.message : String(err);
         options.logger.warn('[memory-curator] boot-scan run failed', {
           pipeline: options.pipeline,
           sessionId: item.sessionId,
           error: message,
         });
+        const recorded = options.failures?.recordFailure(
+          options.workspaceFingerprint,
+          {
+            sessionId: item.sessionId,
+            workspaceRoot: options.workspaceRoot,
+            sessionPath: path.join(sessionsDir, `${item.sessionId}.jsonl`),
+            sessionMtimeMs: item.mtime,
+          },
+          now,
+        );
+        if (options.failures && !recorded) break;
       }
       if (i < eligible.length - 1 && throttleMs > 0) {
         await this.delay(throttleMs, options.signal);
@@ -225,7 +449,183 @@ export class BootScanRunner {
       );
     }
 
-    return { scanned: eligible.length, succeeded, skipped, stalled };
+    return {
+      scanned: eligible.length,
+      succeeded,
+      skipped,
+      stalled,
+      failed,
+      retried: retry.retried,
+      recovered: retry.recovered,
+      givenUp: retry.givenUp,
+      retriesDeferred: retry.deferred,
+    };
+  }
+
+  /**
+   * Retry this workspace's `pending` ledger sessions (TASK_2026_621). A
+   * success removes the row; a failure (reported or thrown) records another
+   * attempt, which marks the row `given_up` at the ledger's maximum; a
+   * session file that no longer exists is `given_up` with that reason; an
+   * owner deferral is skipped without spending an attempt or a retry; a gate
+   * stop ends the retries and reports `stalled` so the scan does not start.
+   * When the scan has work and `retryAllowed` refuses, the rest are deferred
+   * to a later boot and the scan runs.
+   */
+  private async retryFailures(
+    options: BootScanRunnerOptions,
+    now: number,
+    throttleMs: number,
+    scanHasWork: boolean,
+  ): Promise<RetryTally> {
+    const tally: RetryTally = {
+      retried: 0,
+      recovered: 0,
+      givenUp: 0,
+      deferred: 0,
+      stalled: false,
+    };
+    const ledger = options.failures;
+    if (!ledger) return tally;
+    const fp = options.workspaceFingerprint;
+    const pending = ledger.listPending(fp, BOOT_SCAN_RETRIES_PER_BOOT);
+    for (let i = 0; i < pending.length; i++) {
+      if (options.signal?.aborted) break;
+      const entry = pending[i];
+      const mtime = await this.sessionMtime(entry.sessionPath);
+      if (mtime === 'missing') {
+        if (ledger.giveUp(fp, entry.sessionId, 'session-file-missing', now)) {
+          tally.givenUp++;
+        }
+        options.logger.warn(
+          '[memory-curator] boot-scan retry given up — session file no longer exists',
+          { pipeline: options.pipeline, sessionId: entry.sessionId },
+        );
+        continue;
+      }
+      if (scanHasWork && options.retryAllowed && !options.retryAllowed()) {
+        tally.deferred = pending.length - i;
+        options.logger.info(
+          '[memory-curator] boot-scan retries deferred — last curate slot kept for the scan',
+          { pipeline: options.pipeline, deferred: tally.deferred },
+        );
+        break;
+      }
+      tally.retried++;
+      let outcome: BootScanItemOutcome;
+      try {
+        outcome = await this.dispatch(
+          options,
+          entry.sessionId,
+          entry.workspaceRoot,
+        );
+      } catch (err: unknown) {
+        options.logger.warn('[memory-curator] boot-scan retry threw', {
+          pipeline: options.pipeline,
+          sessionId: entry.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        outcome = 'failed';
+      }
+      if (outcome === 'stalled') {
+        tally.retried--;
+        tally.stalled = true;
+        options.logger.info(
+          '[memory-curator] boot-scan retries stopped — a gate stalled the pass',
+          { pipeline: options.pipeline, sessionId: entry.sessionId },
+        );
+        break;
+      }
+      if (outcome === 'owner-deferred') {
+        // Not an attempt: the owner refused or held the session, so nothing
+        // ran. The row stays pending with its count, moved behind the others.
+        tally.retried--;
+        ledger.recordDeferral(fp, { ...entry, sessionMtimeMs: mtime }, now);
+        options.logger.info(
+          '[memory-curator] boot-scan retry skipped — owner deferred, no attempt spent',
+          { pipeline: options.pipeline, sessionId: entry.sessionId },
+        );
+        continue;
+      }
+      if (outcome === 'ran') {
+        if (ledger.remove(fp, entry.sessionId)) tally.recovered++;
+      } else {
+        const recorded = ledger.recordFailure(
+          fp,
+          { ...entry, sessionMtimeMs: mtime },
+          now,
+        );
+        if (recorded?.status === 'given_up') {
+          tally.givenUp++;
+          options.logger.warn(
+            '[memory-curator] boot-scan retry given up — attempts exhausted',
+            {
+              pipeline: options.pipeline,
+              sessionId: entry.sessionId,
+              attemptCount: recorded.attemptCount,
+            },
+          );
+        }
+      }
+      if (i < pending.length - 1 && throttleMs > 0) {
+        await this.delay(throttleMs, options.signal);
+      }
+    }
+    return tally;
+  }
+
+  /**
+   * Resolve the session's owner, then call `run`. Neither case below calls
+   * `run`:
+   * - A refusal is `'owner-deferred'`. The ledger records it as a deferral
+   *   (no attempt spent), and the watermark then advances past the session;
+   *   a later boot retries it from the ledger.
+   * - A lookup error is `'failed'`: recorded as an attempt, after which the
+   *   watermark also advances.
+   * Only a deferral or failure that could not be recorded (no ledger, or the
+   * write failed) stops the scan with the watermark below the session.
+   */
+  private async dispatch(
+    options: BootScanRunnerOptions,
+    sessionId: string,
+    workspaceRoot: string,
+  ): Promise<BootScanItemOutcome> {
+    let owner: ReturnType<typeof resolveCaptureOwner>;
+    try {
+      owner = resolveCaptureOwner(
+        options.ownerResolver,
+        sessionId,
+        workspaceRoot,
+        options.logger,
+        'boot-scan',
+      );
+    } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn; 'failed' leaves the session
+      // for the boot-scan ledger to retry on a later boot.
+      options.logger.warn('[memory-curator] boot-scan owner lookup failed', {
+        pipeline: options.pipeline,
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return 'failed';
+    }
+    if (owner === null) return 'owner-deferred';
+    if (owner.kind === 'none') {
+      return options.run(sessionId, workspaceRoot, options.signal);
+    }
+    return options.run(sessionId, workspaceRoot, options.signal, owner);
+  }
+
+  /** The file's mtime (its generation), `'missing'`, or `null` if unreadable. */
+  private async sessionMtime(file: string): Promise<number | 'missing' | null> {
+    try {
+      return (await fs.stat(file)).mtimeMs;
+    } catch (err: unknown) {
+      // Only a definite "not there" gives up; any other stat error retries
+      // the session normally rather than discarding it.
+      const code = (err as { code?: unknown } | null)?.code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : null;
+    }
   }
 
   /**
@@ -254,6 +654,8 @@ export class BootScanRunner {
         ? stored
         : null;
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn here; null takes the cold
+      // path with its floor.
       // A read that threw leaves us knowing nothing, exactly like a read that
       // found nothing — so it takes the cold path AND its floor. Returning `0`
       // here is what turned a locked or corrupt database into a scan of all

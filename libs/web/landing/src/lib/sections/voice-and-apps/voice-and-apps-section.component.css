@@ -1,0 +1,135 @@
+/* S2 "text-led": smaller clip low on the left, the copy leads on the right. */
+.va-atmosphere {
+  background:
+    radial-gradient(ellipse 40% 42% at 26% 68%, rgb(245 165 36 / 9%), transparent 72%),
+    radial-gradient(ellipse 30% 26% at 78% 24%, rgb(255 187 77 / 5%), transparent 70%);
+}
+
+.va-stage {
+  position: relative;
+  display: grid;
+  gap: clamp(1.75rem, 4vw, 2.5rem);
+}
+
+.va-clip {
+  position: relative;
+  order: 2;
+}
+
+.va-video {
+  position: relative;
+  z-index: 1;
+  display: block;
+  aspect-ratio: 8 / 5;
+  height: auto;
+  opacity: calc(0.25 + 0.75 * var(--enter, 1));
+  transform: translateY(calc((1 - var(--enter, 1)) * 3rem));
+}
+
+.va-text {
+  order: 1;
+  min-width: 0;
+}
+
+/* The voice strip: a short burst of bars, then the flat hand-off line. */
+.va-voice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 2.75rem;
+  margin: clamp(1.5rem, 3vw, 2.25rem) 0 clamp(1.25rem, 2.5vw, 1.75rem);
+}
+
+.voice-bar {
+  flex: none;
+  width: 4px;
+  height: 100%;
+  border-radius: 2px;
+  background: #ffbb4d;
+  transform: scaleY(0.08);
+  transform-origin: 50% 50%;
+  transition: transform 0.3s ease;
+}
+
+.voice-bar.is-in {
+  transform: scaleY(var(--bar, 1));
+}
+
+.voice-handoff {
+  flex: 1;
+  max-width: 16rem;
+  height: 1px;
+  margin-left: 0.6rem;
+  background: linear-gradient(90deg, #f5a524, rgb(245 165 36 / 0%));
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+.voice-handoff.is-in {
+  opacity: 1;
+}
+
+.va-points {
+  display: grid;
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.va-point {
+  max-width: 44ch;
+  padding-left: 1rem;
+  border-left: 1px solid #f5a524;
+  color: #e9ebef;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.45;
+  opacity: 0;
+  transform: translateY(0.75rem);
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s ease;
+}
+
+.va-point.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+@media (min-width: 1024px) {
+  /* Uneven grid: the shared split clip width, the shared gap, the copy takes the rest. */
+  .va-stage {
+    /* How far the clip sits under the headline. */
+    --va-drop: clamp(4rem, 9vh, 7rem);
+    /* The clip and its drop fit the pinned screen together. */
+    grid-template-columns:
+      minmax(0, min(var(--sec-media-w-split), calc((var(--sec-fit-h) - var(--va-drop)) * var(--sec-media-ratio))))
+      minmax(0, 1fr);
+    align-items: start;
+    column-gap: var(--sec-gap);
+  }
+
+  /* Set lower than the headline: the copy leads, the clip answers. */
+  .va-clip {
+    order: 0;
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: var(--va-drop);
+  }
+
+  .va-text {
+    order: 0;
+    grid-column: 2;
+    grid-row: 1;
+    max-width: var(--sec-head-w);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-bar,
+  .voice-handoff,
+  .va-point {
+    transition: none;
+  }
+}

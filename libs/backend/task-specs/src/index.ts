@@ -21,7 +21,9 @@ export {
 
 // Pure helpers.
 export { allocateTaskId } from './lib/id-allocator';
+export { randomIdSuffix, TASK_ID_SUFFIX_RE } from './lib/id-suffix';
 export { normalizeWorkspaceRoot } from './lib/normalize-workspace-root';
+export { effectiveTaskStatus, type TaskStatusOverlay } from './lib/task-status-overlay';
 
 // Services.
 export {
@@ -38,11 +40,10 @@ export {
   type UpdateMetadataResult,
   type AdoptFolderInput,
   type AdoptFolderResult,
+  type TaskWritesSettledEvent,
 } from './lib/task-writer.service';
-export {
-  TaskSweepService,
-  type ISweepGitProbe,
-} from './lib/task-sweep.service';
+export { TaskSweepService } from './lib/task-sweep.service';
+export { TaskStatusTransitionRegistry, type TaskStatusTransition } from './lib/task-status-transition.registry';
 export {
   TaskDoctorService,
   type AdoptAction,
@@ -86,7 +87,19 @@ export {
   type ITaskIndexNotifier,
 } from './lib/task-index.port';
 
+// Cross-checkout visibility seam (TASK_2026_403). `NoOpTaskFolderVisibility` is
+// exported because consumers that construct `TaskWriterService` directly — the
+// CLI's spec command spec among them — need the null object as a fixture.
+export {
+  TASK_FOLDER_VISIBILITY_TOKEN,
+  NoOpTaskFolderVisibility,
+  type ITaskFolderVisibility,
+} from './lib/task-folder-visibility.port';
+export { GitTaskFolderVisibility } from './lib/git-task-folder-visibility.service';
+
 // DI.
 export { TASK_SPECS_TOKENS, type TaskSpecsDIToken } from './lib/di/tokens';
 export { registerTaskSpecsServices } from './lib/di/register';
 export { startTaskSpecsIndex } from './lib/di/start-index';
+
+export { TaskDigestService } from './lib/task-digest/task-digest.service';

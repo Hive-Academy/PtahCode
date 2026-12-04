@@ -15,16 +15,30 @@ import type { UiDriver } from '../../support/ui-driver';
  * driven the same way `new-project.spec.ts` drives the harness surface:
  * mocked RPC + real clicks, via `UiDriver`.
  *
- * Known landmine, same class as `SetupHubComponent`'s unguarded
- * `presets().length` (see `new-project.spec.ts`): `PluginStatusWidgetComponent`
- * — mounted ABOVE the external-marketplace surface inside
- * `PluginsSurfaceComponent` — reads `listResult.data.plugins.length`
- * unguarded from `plugins:list-available`, and the driver's unmocked-method
- * fallback answers with an object that has no `plugins` key. `beforeEach`
- * below mocks both `plugins:get-config` and `plugins:list-available` with
- * their real contract shapes (`PluginConfigState`, `{ plugins: PluginInfo[] }`
- * from `rpc.types.ts`) so every test in this file exercises the external
- * marketplace surface, not that unrelated widget's crash.
+ * Former landmine, same class as `SetupHubComponent`'s unguarded
+ * `presets().length` (see `new-project.spec.ts`): under TASK_2026_524's hub,
+ * the Skills section header rendered ABOVE the external-marketplace surface
+ * on every Skills tab and read the plugin catalogue for its `{enabled}/
+ * {total} enabled` line, so an unmocked `plugins:list-available` crashed
+ * every test here even though none of them exercise that header.
+ * TASK_2026_533's `SkillSourceHostComponent` mounts
+ * `SkillsSectionHeaderComponent` only on the `ptah-plugins` source
+ * (`skill-source-host.component.ts`), never on `marketplaces`, so navigating
+ * straight to `skills/marketplaces` (below) no longer mounts it and the
+ * landmine cannot fire on this route. `PLUGIN_CATALOG_MOCKS` is kept anyway,
+ * defensively, so a future route change that reintroduces the header here
+ * does not resurrect a silent crash.
+ *
+ * TASK_2026_524 replaced the seven-tile provider grid with three hub
+ * sections (Connected / Apps / Skills) and a per-section source chip strip,
+ * reached by clicking the Skills tab and then the Marketplaces chip.
+ * TASK_2026_533 (implementation-plan.md C6/C9/C10) replaced that hub with the
+ * routed Marketplace shell: the persistent nav's Sources group links
+ * straight to `skills/marketplaces`, so the navigation helper below is now
+ * ONE click instead of two, through `ui.goto('marketplace')` (the routed
+ * shell, `[data-testid="marketplace-shell"]`) plus a single nav-link click.
+ * Every `external-*` / `marketplace-source` / `marketplace-add` testid and
+ * copy assertion below is untouched — only the route to the surface moved.
  */
 
 const SOURCE = 'dotnet/skills';
@@ -70,17 +84,30 @@ function makePlan(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/** The RPC shapes `PluginStatusWidgetComponent` needs to avoid the landmine. */
-const PLUGIN_STATUS_WIDGET_MOCKS = {
+/** The RPC shapes the Skills section header needs to avoid the landmine. */
+const PLUGIN_CATALOG_MOCKS = {
   'plugins:get-config': { enabledPluginIds: [], disabledPluginIds: [] },
   'plugins:list-available': { plugins: [] },
 };
 
-/** Navigate to Marketplace -> Plugins, the host of the external-marketplace surface. */
-async function openPluginsSurface(ui: UiDriver): Promise<void> {
+/**
+ * Navigate straight to `/marketplace/skills/marketplaces`, the host of the
+ * external-marketplace surface.
+ *
+ * The routed shell's persistent nav (`marketplace-nav.component.ts`) links
+ * every source directly, so this is one click on the Sources group's
+ * "Marketplaces" item — `[data-nav-id="marketplaces"]`, the stable handle,
+ * scoped to `[data-testid="marketplace-nav"]` because it is the only stable
+ * attribute (the visible label collides with the surface's own copy, same
+ * reason the old chip strip used `data-source-id` instead of its label).
+ */
+async function openSkillsMarketplaces(ui: UiDriver): Promise<void> {
   await ui.goto('marketplace');
-  await ui.page.getByRole('button', { name: 'Open Plugins' }).click();
-  await expect(ui.page.locator('ptah-plugins-surface')).toBeVisible();
+  const shell = ui.page.locator('[data-testid="marketplace-shell"]');
+  await shell
+    .locator('[data-testid="marketplace-nav"] [data-nav-id="marketplaces"]')
+    .click();
+  await expect(ui.page.locator('ptah-external-marketplaces')).toBeVisible();
   await expect(
     ui.page.locator('[data-testid="marketplace-source"]'),
   ).toBeVisible();
@@ -99,14 +126,14 @@ test.describe('External marketplace — add by owner/repo (TASK_2026_270)', () =
     ui,
   }) => {
     await ui.mockRpc({
-      ...PLUGIN_STATUS_WIDGET_MOCKS,
+      ...PLUGIN_CATALOG_MOCKS,
       'plugins:list-marketplaces': {
         marketplaces: [],
         suggestions: [],
         installed: [],
       },
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
 
     const input = ui.page.locator('[data-testid="marketplace-source"]');
     const addButton = ui.page.locator('[data-testid="marketplace-add"]');
@@ -141,7 +168,7 @@ test.describe('External marketplace — add by owner/repo (TASK_2026_270)', () =
 test.describe('External marketplace — the two-call install protocol (TASK_2026_270)', () => {
   test.beforeEach(async ({ ui }) => {
     await ui.mockRpc({
-      ...PLUGIN_STATUS_WIDGET_MOCKS,
+      ...PLUGIN_CATALOG_MOCKS,
       'plugins:list-marketplaces': {
         marketplaces: [MARKETPLACE_FIXTURE],
         suggestions: [],
@@ -165,7 +192,7 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
         plan: makePlan(),
       },
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
     await browseMarketplace(ui);
 
     await ui.page.locator('[data-testid="external-install"]').click();
@@ -213,7 +240,7 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
         plan,
       },
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
     await browseMarketplace(ui);
 
     await ui.page.locator('[data-testid="external-install"]').click();
@@ -224,7 +251,9 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
 
     // The command line, verbatim — never abbreviated or reformatted.
     expect(dialogText).toContain(commandLine);
-    expect(dialogText).toContain('NOT register or run');
+    // Installing adds the declared servers in the chosen scope (Phase D).
+    expect(dialogText).toContain('Ptah adds these servers to the scope you');
+    expect(dialogText).not.toContain('NOT register or run');
 
     // The executable surface: script file names, verbatim.
     expect(dialogText).toContain('scripts/run-tests.ps1');
@@ -272,7 +301,7 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
         };
       }`,
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
     await browseMarketplace(ui);
 
     // --- Confirm path ---
@@ -301,7 +330,7 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
         plan: makePlan(),
       },
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
     await browseMarketplace(ui);
 
     await ui.page.locator('[data-testid="external-install"]').click();
@@ -361,7 +390,7 @@ test.describe('External marketplace — the two-call install protocol (TASK_2026
         };
       }`,
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
     await browseMarketplace(ui);
 
     await ui.page.locator('[data-testid="external-install"]').click();
@@ -418,7 +447,7 @@ test.describe('External marketplace — deregistering (TASK_2026_270)', () => {
       installedVersion: '1.2.0',
     });
     await ui.mockRpc({
-      ...PLUGIN_STATUS_WIDGET_MOCKS,
+      ...PLUGIN_CATALOG_MOCKS,
       'plugins:list-marketplaces': `() => {
         const removed = globalThis.__marketplaceRemoved === true;
         return {
@@ -432,7 +461,7 @@ test.describe('External marketplace — deregistering (TASK_2026_270)', () => {
         return { removed: true };
       }`,
     });
-    await openPluginsSurface(ui);
+    await openSkillsMarketplaces(ui);
 
     const installedRow = ui.page.locator(
       `[data-testid="external-installed-${PLUGIN_ID}"]`,

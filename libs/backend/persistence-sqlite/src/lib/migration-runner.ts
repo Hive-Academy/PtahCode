@@ -19,7 +19,11 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { Migration } from './migrations';
 import type { SqliteDatabase } from './sqlite-connection.service';
-import type { IBackupService } from './backup.service';
+import { KEEP_BY_KIND, type IBackupService } from './backup.service';
+import {
+  archiveSkillPipeline,
+  FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION,
+} from './skill-pipeline-archive';
 
 /** Result of an `applyAll` run — useful for telemetry. */
 export interface MigrationRunResult {
@@ -27,14 +31,20 @@ export interface MigrationRunResult {
   readonly appliedVersions: number[];
   /** Versions that were already present and therefore skipped. */
   readonly skippedVersions: number[];
-  /** Highest version present after the run. */
+  /**
+   * Highest version present after the run, including versions a peer
+   * connection applied while this run was in progress.
+   */
   readonly finalVersion: number;
 }
 
 export class SqliteMigrationRunner {
   private _lastAppliedVersion = 0;
 
-  /** Returns the last migration version applied during this session, or 0 if none. */
+  /**
+   * The `finalVersion` of the last `applyAll` run (including versions a peer
+   * connection applied meanwhile), or 0 if none.
+   */
   get lastAppliedVersion(): number {
     return this._lastAppliedVersion;
   }
@@ -43,6 +53,9 @@ export class SqliteMigrationRunner {
     private readonly db: SqliteDatabase,
     private readonly logger: Logger,
     private readonly backupService?: IBackupService,
+    private readonly archiveRoot?: string,
+    /** Monotonic clock in ms. Injectable so specs are deterministic. */
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   /**
@@ -70,6 +83,7 @@ export class SqliteMigrationRunner {
     if (migrations.length === 0) {
       return { appliedVersions: [], skippedVersions: [], finalVersion: 0 };
     }
+    const bookkeepingStart = this.now();
     this.ensureBookkeepingTable();
     const sorted = [...migrations].sort((a, b) => a.version - b.version);
     const bundledMaxVersion = sorted[sorted.length - 1].version;
@@ -85,26 +99,28 @@ export class SqliteMigrationRunner {
     }
 
     const pending = sorted.filter((m) => !applied.has(m.version));
+    this.logger.info('[persistence-sqlite] migration bookkeeping', {
+      durationMs: roundMs(this.now() - bookkeepingStart),
+      pendingVersions: pending.map((m) => m.version),
+    });
     if (pending.length > 0 && this.backupService) {
-      let backupDest: string | null = null;
-      try {
-        backupDest = await this.backupService.backup(this.db, 'pre-migration');
-      } catch (err: unknown) {
-        this.logger.warn(
-          '[persistence-sqlite] pre-migration backup failed (non-fatal)',
-          { error: err instanceof Error ? err.message : String(err) },
-        );
-      }
-      if (backupDest !== null) {
-        this.backupService.rotate('pre-migration', 3);
-      }
+      await this.backupBeforeMigration(this.backupService, pending.length);
     }
 
     const appliedNow: number[] = [];
     const skippedNow: number[] = [];
+    // Versions a peer connection recorded after this connection's ledger read.
+    const peerAppliedNow: number[] = [];
     const vecPendingSet = vecLoaded
       ? new Set(this.readPendingVecVersions())
       : new Set<number>();
+
+    let archiveVerified = false;
+    const ensureArchiveOnce = (): void => {
+      if (archiveVerified) return;
+      this.ensureArchive(sorted, appliedNow, vecLoaded);
+      archiveVerified = true;
+    };
 
     for (const migration of sorted) {
       if (applied.has(migration.version)) {
@@ -114,6 +130,9 @@ export class SqliteMigrationRunner {
       if (vecPendingSet.has(migration.version)) {
         skippedNow.push(migration.version);
         continue;
+      }
+      if (migration.version >= FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION) {
+        ensureArchiveOnce();
       }
       const isPureVec =
         migration.requiresVec === true && migration.sql === undefined;
@@ -125,15 +144,41 @@ export class SqliteMigrationRunner {
         skippedNow.push(migration.version);
         continue;
       }
-      this.applyOne(migration, vecLoaded);
+      const migrationStart = this.now();
+      if (!this.applyOne(migration, vecLoaded)) {
+        skippedNow.push(migration.version);
+        peerAppliedNow.push(migration.version);
+        this.logger.info('[persistence-sqlite] migration applied by a peer connection', {
+          version: migration.version,
+        });
+        continue;
+      }
       appliedNow.push(migration.version);
+      this.logger.info('[persistence-sqlite] migration applied', {
+        version: migration.version,
+        durationMs: roundMs(this.now() - migrationStart),
+      });
     }
 
     if (vecLoaded) {
+      if (
+        this.readPendingVecVersions().some(
+          (version) => version >= FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION,
+        )
+      ) {
+        ensureArchiveOnce();
+      }
       this.runVecCatchUp(sorted, appliedNow);
     }
 
-    const finalVersion = Math.max(dbMaxVersion, ...appliedNow, 0);
+    // A peer-applied version is present in the ledger after the run, so it
+    // counts toward the final version just like one this connection applied.
+    const finalVersion = Math.max(
+      dbMaxVersion,
+      ...appliedNow,
+      ...peerAppliedNow,
+      0,
+    );
     this._lastAppliedVersion = finalVersion;
     if (appliedNow.length > 0) {
       this.logger.info('[persistence-sqlite] migrations applied', {
@@ -152,6 +197,49 @@ export class SqliteMigrationRunner {
       skippedVersions: skippedNow,
       finalVersion,
     };
+  }
+
+  /**
+   * Take the pre-migration backup, then rotate. Logs start/settle lines so a
+   * blocked main loop is visible: `mainWaitExcessMs` is the wall time main
+   * waited beyond the worker-reported duration.
+   */
+  private async backupBeforeMigration(
+    backupService: IBackupService,
+    pendingCount: number,
+  ): Promise<void> {
+    this.logger.info('[persistence-sqlite] pre-migration backup requested', {
+      pendingCount,
+    });
+    const start = this.now();
+    let backupDest: string | null = null;
+    try {
+      backupDest = await backupService.backup('pre-migration');
+    } catch (err: unknown) {
+      this.logger.warn(
+        '[persistence-sqlite] pre-migration backup failed (non-fatal)',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+    }
+    const mainWaitMs = roundMs(this.now() - start);
+    const workerDurationMs =
+      backupDest === null ? null : (backupService.lastWorkerDurationMs ?? null);
+    this.logger.info('[persistence-sqlite] pre-migration backup settled', {
+      succeeded: backupDest !== null,
+      mainWaitMs,
+      workerDurationMs,
+      mainWaitExcessMs:
+        workerDurationMs === null
+          ? null
+          : roundMs(mainWaitMs - workerDurationMs),
+    });
+    if (backupDest === null) return;
+    const rotateStart = this.now();
+    this.logger.info('[persistence-sqlite] pre-migration rotation started');
+    await backupService.rotate('pre-migration', KEEP_BY_KIND['pre-migration']);
+    this.logger.info('[persistence-sqlite] pre-migration rotation finished', {
+      durationMs: roundMs(this.now() - rotateStart),
+    });
   }
 
   /** Returns the set of versions already recorded in `schema_migrations`. */
@@ -183,8 +271,11 @@ export class SqliteMigrationRunner {
    *
    * `PRAGMA user_version = N` is written inside the bookkeeping transaction
    * so it rolls back atomically with the INSERT if something goes wrong.
+   *
+   * Returns `false` when the `sql` path finds, under the write lock, that a
+   * peer connection already applied the version (TASK_2026_2312_c3ef review).
    */
-  private applyOne(migration: Migration, vecLoaded: boolean): void {
+  private applyOne(migration: Migration, vecLoaded: boolean): boolean {
     const hasSql = migration.sql !== undefined;
     const hasRun = migration.run !== undefined;
     const hasVecSql = migration.vecSql !== undefined;
@@ -234,13 +325,24 @@ export class SqliteMigrationRunner {
             stringifyError(err),
         );
       }
-      return;
+      return true;
     }
     const sql = migration.sql ?? '';
     const applyVecNow = hasVecSql && vecLoaded;
     const deferVec = hasVecSql && !vecLoaded;
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      // Electron and the CLI can open one database file at the same time. Both
+      // read the ledger before either takes the write lock, so a peer may have
+      // applied this migration meanwhile. Under the lock the ledger is current:
+      // replaying a non-idempotent statement (ADD COLUMN) would fail the open.
+      const appliedByPeer = this.db
+        .prepare('SELECT 1 FROM schema_migrations WHERE version = ?')
+        .get(migration.version);
+      if (appliedByPeer !== undefined) {
+        this.db.exec('COMMIT');
+        return false;
+      }
       if (sql.length > 0) this.db.exec(sql);
       if (applyVecNow && migration.vecSql !== undefined) {
         this.db.exec(migration.vecSql);
@@ -271,6 +373,7 @@ export class SqliteMigrationRunner {
         `[persistence-sqlite] migration ${migration.version} (${migration.name}) applied base schema only — sqlite-vec not loaded; vec index deferred`,
       );
     }
+    return true;
   }
 
   /**
@@ -313,11 +416,37 @@ export class SqliteMigrationRunner {
    * clear the pending row. Versions whose migration is no longer bundled are
    * dropped from the pending table.
    */
+  private ensureArchive(
+    sorted: readonly Migration[],
+    appliedNow: number[],
+    vecLoaded: boolean,
+  ): void {
+    if (vecLoaded) {
+      this.runVecCatchUp(sorted, appliedNow, {
+        maxVersion: FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION - 1,
+        fatal: true,
+      });
+    } else if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
+      .get('skill_candidates_vec') !== undefined) {
+      throw new Error('SqliteMigrationRunner: skill_candidates_vec exists but sqlite-vec is unavailable; archive preflight failed');
+    }
+    const archiveStart = this.now();
+    const receipt = archiveSkillPipeline(this.db, this.archiveRoot);
+    this.logger.info('[persistence-sqlite] verified skill pipeline archive', {
+      durationMs: roundMs(this.now() - archiveStart),
+      archivePath: receipt.archivePath,
+      reused: receipt.maintenance?.reused ?? false,
+      pruned: receipt.maintenance?.pruned ?? 0,
+    });
+  }
+
   private runVecCatchUp(
     sorted: readonly Migration[],
     appliedNow: number[],
+    options: { maxVersion?: number; fatal?: boolean } = {},
   ): void {
-    const pending = this.readPendingVecVersions();
+    const { maxVersion = Number.POSITIVE_INFINITY, fatal = false } = options;
+    const pending = this.readPendingVecVersions().filter((version) => version <= maxVersion);
     if (pending.length === 0) return;
     const byVersion = new Map(sorted.map((m) => [m.version, m]));
     const recordedApplied = this.readAppliedVersions();
@@ -330,6 +459,7 @@ export class SqliteMigrationRunner {
       const isPureVec =
         migration.requiresVec === true && migration.sql === undefined;
       const needsApplyRecord = isPureVec && !recordedApplied.has(version);
+      const vecStart = this.now();
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.exec(migration.vecSql);
@@ -348,6 +478,9 @@ export class SqliteMigrationRunner {
         this.db.exec('COMMIT');
       } catch (err: unknown) {
         this.db.exec('ROLLBACK');
+        if (fatal) {
+          throw new Error(`SqliteMigrationRunner: vec catch-up ${version} failed before archive: ${stringifyError(err)}`);
+        }
         this.logger.warn(
           `[persistence-sqlite] vec catch-up for migration ${version} (${migration.name}) failed; left deferred, vector search stays disabled until next boot: ` +
             stringifyError(err),
@@ -359,6 +492,7 @@ export class SqliteMigrationRunner {
       }
       this.logger.info(
         `[persistence-sqlite] applied deferred vec index for migration ${version} (${migration.name})`,
+        { durationMs: roundMs(this.now() - vecStart) },
       );
     }
     const finalApplied = this.readAppliedVersions();
@@ -371,6 +505,10 @@ export class SqliteMigrationRunner {
       .prepare('DELETE FROM schema_migrations_vec_pending WHERE version = ?')
       .run(version);
   }
+}
+
+function roundMs(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function stringifyError(err: unknown): string {

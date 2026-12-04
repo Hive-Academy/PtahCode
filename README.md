@@ -1,27 +1,16 @@
-<!--
-  PACKAGING NOTE — read before you edit.
-
-  `nx package ptah-extension-vscode` copies this file into the VSIX, so this README
-  is also the VS Code Marketplace description. The marketplace scanner rejects
-  trademarked AI product names in non-JS files. Do not name AI vendors or their CLI
-  products in this file. Keep every image and video link absolute and HTTPS.
--->
-
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/apps/ptah-landing-page/public/assets/icons/ptah-icon.png" width="112" alt="Ptah" />
+<img src="https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-landing-page/public/assets/icons/ptah-icon.webp" width="112" alt="PtahCode" />
 
-# Ptah — The Coding Orchestra
+# PtahCode
 
-**An AI dev team that learns your architecture and keeps shipping.**
+**An Electron desktop for Claude, Codex, and the coding CLIs already on your machine.**
 
-Persistent memory, a staffed team of agents, and always-on delivery — in a desktop app, a VS Code extension, and a headless CLI.
+One session rail per workspace. Local project memory. Plan windows when the vendor reports them.
 
-[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/ptah-extensions.ptah-coding-orchestra?label=VS%20Code%20Marketplace&color=f5a524)](https://marketplace.visualstudio.com/items?itemName=ptah-extensions.ptah-coding-orchestra)
-[![npm](https://img.shields.io/npm/v/@hive-academy/ptah-cli?label=CLI&color=f5a524)](https://www.npmjs.com/package/@hive-academy/ptah-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f5a524)](LICENSE.md)
 
-[Website](https://ptah.live) · [Download](https://ptah.live/download) · [Documentation](https://docs.ptah.live) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=ptah-extensions.ptah-coding-orchestra)
+[Website](https://ptah.live) · [Download](https://ptah.live/download) · [Documentation](https://docs.ptah.live)
 
 </div>
 
@@ -29,104 +18,178 @@ Persistent memory, a staffed team of agents, and always-on delivery — in a des
 
 ## See it work
 
-[![Ptah live session — memory recall, sub-agent fan-out, scheduled runs](https://img.youtube.com/vi/lMRFI0BrYvI/maxresdefault.jpg)](https://www.youtube.com/watch?v=lMRFI0BrYvI)
+[![PtahCode orchestration: a session coordinating work from a single prompt](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-landing-page/public/assets/live-demo/orchestration.jpg)](https://ptah.live/assets/live-demo/orchestration.mp4)
 
-The video above is a real session, not a mockup. It shows memory recall, sub-agent fan-out, and scheduled runs.
+The still is the landing hero poster. The link is the same Orchestration clip the hero plays (`orchestration.mp4`).
 
-Short feature clips:
+More clips from the landing catalog:
 
-| Clip                                                                                       | Topic                                        |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| [Install](https://docs.ptah.live/assets/videos/install.mp4)                                | Install the desktop app on your platform     |
-| [Sign in](https://docs.ptah.live/assets/videos/auth.mp4)                                   | Accounts, keys, and credential storage       |
-| [Workspace analysis](https://docs.ptah.live/assets/videos/setup-wizard-analysis.mp4)       | Scan a repository and detect its stack       |
-| [Agent generation](https://docs.ptah.live/assets/videos/setup-wizard-agent-generation.mp4) | Generate a project-specific agent team       |
-| [Agent orchestration](https://docs.ptah.live/assets/videos/cli-agent-orchestration.mp4)    | Spawn, monitor, and steer headless agents    |
-| [Built-in MCP server](https://docs.ptah.live/assets/videos/ptah-mcp-server.mp4)            | The `ptah_*` tool catalog and code execution |
-| [Model providers](https://docs.ptah.live/assets/videos/providers.mp4)                      | Add providers, keys, and models              |
-| [Plugins](https://docs.ptah.live/assets/videos/plugins.mp4)                                | Install skills and workflow packs            |
+| Clip | Poster | What it shows |
+| --- | --- | --- |
+| [Tribunal Council](https://ptah.live/assets/live-demo/tribunal-council.mp4) | [still](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-landing-page/public/assets/live-demo/tribunal-council.jpg) | Several perspectives brought into one decision |
+| [Command Center](https://ptah.live/assets/live-demo/command-center.mp4) | [still](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-landing-page/public/assets/live-demo/command-center.jpg) | Work and activity across PtahCode in one place |
+| [Multi-agent orchestration](https://ptah.live/assets/live-demo/multi-agent.mp4) | [still](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-landing-page/public/assets/live-demo/multi-agent.jpg) | Multiple agents coordinated through a shared task |
 
 ---
 
-## What Ptah is
+## Highlights
 
-Ptah is an AI development environment for real projects. It indexes your repository before the first message, keeps the decisions it makes after the last one, and runs a team of specialized agents against that shared map.
+The download is the Electron app. With a workspace open, the title bar holds these tabs: Chat, Voice, Apps, Tasks, Reviews, Analytics, and Setup.
 
-One core powers three surfaces:
-
-| Surface               | What it is                               | Best for                                       |
-| --------------------- | ---------------------------------------- | ---------------------------------------------- |
-| **Desktop app**       | Native app for Windows, macOS, and Linux | The complete product, including always-on runs |
-| **VS Code extension** | Sidebar and full-panel webview           | Work that stays inside the editor              |
-| **CLI**               | Headless JSON-RPC 2.0 over stdio         | CI pipelines, scripts, and agent-to-agent use  |
-
-![Ptah chat with the built-in tool catalog](https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/apps/ptah-docs/public/screenshots/chat-overview.png)
+- **Session rail.** One board per workspace. Up to 20 session tiles. Nine may run at once. Density is comfortable or dense. Sort is recent or manual.
+- **Voice.** An Electron stage that listens, speaks, and can barge in. It stays on “Voice unavailable” until both speech-to-text and text-to-speech are configured. Local engines need model assets. ElevenLabs needs a key.
+- **[Apps](https://docs.ptah.live/mcp-and-skills/apps/).** The agent publishes a form, chart, or table from a closed component catalog, beside a private transcript. A failed surface says it could not be shown.
+- **[Attention bell](https://docs.ptah.live/workspace/notifications-and-tray/).** Questions, permissions, failures, and warnings across sessions and workspaces. Permission rows can be allowed or denied without opening that session.
+- **[Display panel](https://docs.ptah.live/chat/display-panel/).** A sandboxed HTML artifact opens beside the transcript and can detach into its own window. Links use an allowlist.
+- **Two main-chat runtimes.** Claude’s agent runtime, or Codex through the app-server protocol. Background work can run on installed CLIs.
+- **Plan windows.** Where Claude, Codex, Kimi, Antigravity, OpenCode, Grok, or Ollama Cloud reports a usage window, a lane at its limit can be refused. A provider with no window does not get a fake meter.
 
 ---
 
-## Three pillars
+## What it is
 
-### 1. It knows your architecture
+PtahCode indexes the repository, keeps decisions after the chat ends, and runs specialized agents against that map. The Electron app for Windows, macOS, and Linux hosts the product. Its Angular webview renders the interface. Provider CLI lanes run delegated work.
 
-Ptah builds a map of your codebase and keeps it.
+In Electron, the chat transcript sits above the composer; assistant turns can expand their work log to show tool activity.
 
-- **Persistent memory** — hybrid BM25 and vector search, fused with Reciprocal Rank Fusion. The agent that builds feature ten recalls the auth pattern from feature one.
-- **Tree-sitter indexing** — structural AST parsing across JavaScript, TypeScript, Python, and Go. Every function, class, and import gets an exact file position.
-- **Hybrid symbol search** — ask "where do we validate auth tokens" in plain English. Ranked, cited results go straight into agent context.
+---
 
-Read more: [Memory](https://docs.ptah.live/memory/) · [Workspace analysis](https://docs.ptah.live/workspace/)
+## Multi-vendor orchestration
 
-### 2. A staffed team, not a solo agent
+Main chat can sit on Claude’s agent runtime or on Codex’s app-server. Installed CLIs can run in the background. A local scorecard records how those runs turned out.
 
-![Execution tree with sub-agent delegation, tokens, and cost](https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/apps/ptah-docs/public/screenshots/chat-execution-tree.png)
+### How Ptah decides who does the work
 
-- **Sub-agent orchestration** — a main agent delegates to specialists: architect, backend developer, frontend developer, tester, and reviewer. Each specialist can use its own provider, model, and context window.
-- **Orchestra Canvas** — up to nine concurrent sessions in one drag-and-resize grid. Background agents continue while you review a single tile.
-- **Tribunal** — put several vendors on one panel. One implements, a different one reviews the diff, and a third judges the disagreement.
-- **Skill synthesis** — when a delivery pattern succeeds, Ptah extracts the trajectory, judges its quality, and promotes it to a permanent, shareable skill file.
-- **Execution tree** — every tool call, sub-agent, token count, and cost, live.
+1. **Classify.** A pre-flight labels the turn with a task type and a depth. Task types are `FEATURE`, `BUGFIX`, `REFACTORING`, `DOCUMENTATION`, `RESEARCH`, `DEVOPS`, `SAAS_INIT`, and `CREATIVE`. Depth is `Full`, `Partial`, or `Minimal`.
+2. **Fast decision model.** A decision-model call proposes that classification. The client aborts the request after 3 seconds.
+3. **Local evidence.** Outcomes from the last 90 days in this workspace become a matrix of pass and fail per model family, model, and task kind. Each cell is blended with a seed prior for that same family, model, and task kind.
+4. **Hard rules.** A `review` or `document-review` phase cannot use a candidate from the same model family as the implement phase it reviews. Other gates still apply: at limit, disabled, not installed, and roles that never run on a lane.
+5. **Wired into chat.** When host routing is on, each admitted turn starts a scope check. Once the scope is agreed, one pre-flight runs and the next turn can receive a `Routing:` reminder with the task type, the depth, and the lanes and subagents that are available. The core prompt tells the orchestration workflow to follow that reminder unless you say otherwise. Executor choice at plan approval stays with gate-0.1. A lane spawn can record a task kind (`plan`, `implement`, `review`, `research`, `tests`, `docs`) and a routing source (`model`, `ranking`, or `pin`). Those fields are optional.
+6. **Closed loop.** A lane reports back with `ptah_outcome_report`. Declared files count as delivered only when each one exists, has a size greater than zero, and was modified at or after the run started. A review of a run by that same agent is refused. The delivery and review rates from those reports are what step 3 reads.
 
-Read more: [Agents](https://docs.ptah.live/agents/) · [Skill synthesis](https://docs.ptah.live/skill-synthesis/) · [Tribunal](https://docs.ptah.live/tribunal/)
+```mermaid
+flowchart LR
+  A[Classify type and depth] --> B[Fast decision model]
+  B --> C[Blend with 90-day matrix]
+  C --> D[Drop same-family reviewers]
+  D --> E[Routing reminder]
+  E --> F[ptah_outcome_report]
+  F --> C
+```
 
-### 3. It keeps shipping while you sleep
+In a session, the Orchestrator, its sub-agents, CLI lanes and background agents appear as lane tabs. A completed turn can expand a **Worked** row to show its tool calls.
 
-- **Cron scheduler** — SQLite-backed scheduled runs. Nightly security reviews, weekly dependency scans, or the next ticket in the backlog.
-- **Messaging gateways** — trigger and approve agent work from Telegram, Discord, or Slack, with voice input. Discord keeps a separate agent context per thread.
-- **Approval relay** — review every tool call and diff before it executes, from any connected gateway.
+- **CLI lanes.** Supervised processes include `claude`, `codex`, `copilot`, `cursor`, `antigravity`, `opencode`, `grok`, and `pi`, plus API providers such as Kimi, GLM, MiniMax, Qwen, DeepSeek, OpenRouter, and Ollama. Adapter manifests show potential messaging support in list rows; a live lane resolves what its current handle can actually do. Send queues during a running turn. Send now steers when supported, or offers interrupt and resume with explicit consent to lose partial work. Each accepted message has a receipt that tracks delivery through settlement.
+- **Child chats.** A parent can open as many child sessions as it needs; `ptah.agentSessions.maxConcurrent` (0 to 50, default 0 = no limit) sets a host-wide limit. Each child gets its own git worktree and branch and its own tab. That limit is separate from the rail’s nine running sessions.
+- **Handoff.** When context fills, a new top-level chat can adopt in-flight lanes and child sessions. After an automatic handoff, the previous tab closes when the successor acknowledges the handoff and the source tab passes the safety checks.
+- **Named Claude accounts.** A personal account is certified before launch or resume (binary fingerprint, managed-policy scan, stripped environment, per-account config). The first init message is checked so the live subscription is the one that was supposed to run.
+
+Read more: [Agents](https://docs.ptah.live/agents/)
+
+---
+
+## Cost, cache, and plan limits
+
+Resumes, idle time, subagent length, and vendor plan windows are gated in the product. Spend from main chat, Codex app-server turns, and CLI lanes is stored. A contribution can be provider-reported, model-priced, or unpriced.
+
+- **Resume gate.** A completed lane is not resumed above 150,000 context tokens or after 10 minutes idle. The caller is told to start a fresh lane with a short brief.
+- **Repeated calls.** Identical non-edit tool calls are hashed. The lane warns, then stops, instead of capping how many tool calls a long edit may make.
+- **Idle compaction.** After a turn goes idle, the session can compact while a background subagent is still running, then move through tighten, handoff, and limit.
+- **Subagent budget.** A subagent is warned at 85% of its configured handoff budget and can be asked to write a `.handoff.md`.
+- **Plan windows.** Remaining quota can show on a session tile when the provider reports it. Spawn can refuse an at-limit lane.
+- **Analytics.** Tokens and cost per session, model, and agent, with history. The in-app analytics tab is the ledger surface.
+
+Read more: [Providers](https://docs.ptah.live/providers/)
+
+---
+
+## Desktop command center
+
+Voice is a title-bar tab on Electron (`/command-center` in the app). It is a stage: work nodes, captions, a work list, and a display rail. Controls start, mute, stop, and interrupt. The spoken persona keeps replies to one or two sentences and delegates the rest. This is separate from voice notes on Telegram, Discord, or Slack.
+
+Apps is a title-bar tab. The agent updates a surface through `ptah_surface_update` and reads it back. The catalog covers layout, inputs, charts, tables, lists, and alerts. It is not arbitrary HTML.
+
+The bell splits “Needs you” from “Recent notices.” A row names the session, provider, and workspace. Sound can be muted.
+
+- **Transcript cards.** A `ptah-ui` block can render a live card bound to agents and limits. Malformed atoms fail closed. The same renderer family draws Apps surfaces.
+- **Turn trailers.** A turn that changes files can end with added, modified, deleted, renamed, or conflicted paths, plus a chip for files, tests, tokens, cost, and duration. A turn that changes nothing has no files card in the turn summary.
+- **Git review dock.** Tabs for Changes, Commit, Task, and History. The spot editor is CodeMirror. A foreign worktree’s Changes tab is read-only. The skill-enhancement preview is a separate Monaco diff.
+- **Questions.** Stepped question cards in the transcript. The bell can answer one.
+- **[Session details](https://docs.ptah.live/canvas/session-inspector/).** Expand the inspector beside the focused session to see its requests, stats, agents, plan limits, task, git changes, and linked sessions.
+- **Setup hub.** Workspace analysis, an AI team builder, and new-project scaffolding (an Nx workspace, a roadmap, and an agent team).
+
+![Setup Hub: workspace analysis, AI team builder, new project](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-docs/public/screenshots/setup-hub.webp)
+
+---
+
+## Memory and skills
+
+![Thoth memory](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-docs/public/screenshots/v2-thoth-memory.webp)
+
+Project memory stays on the machine. Search fuses BM25 and vectors with reciprocal rank fusion, and falls back to BM25 if vector search fails. Semantic recall degrades when `sqlite-vec` is unavailable. The Memory tab is the curator. The first index can report coverage as unknown.
+
+- **[Named corpora](https://docs.ptah.live/memory/timeline-and-corpus/).** Build a corpus from memory, prime an agent session with it, query it, and rebuild membership. This needs a workspace and an agent session.
+- **[Memory timeline](https://docs.ptah.live/memory/timeline-and-corpus/).** Filter memories in time order, and anchor the timeline on one memory to see its nearest neighbors.
+- **Compaction curation.** Notes that have not been processed are kept when a session compacts.
+- **Skills.** The Skills tab can propose a unified diff for an existing `SKILL.md`. A judge scores before and after. The file is written only when you Apply. Enhance stays disabled under a use threshold or during a cooldown. Nothing is promoted on its own.
+
+Tree-sitter indexing covers TypeScript, TSX, JavaScript, Python, Go, C#, Java, Kotlin, Rust, PHP, Ruby, and C++ (C sources use the C++ grammar). The list lives in `libs/backend/workspace-intelligence/src/ast/languages`. Extensions the registry does not analyze stay unsupported, and the tool reports that count.
+
+Read more: [Memory](https://docs.ptah.live/memory/) · [Workspace analysis](https://docs.ptah.live/workspace/) · [Skill synthesis](https://docs.ptah.live/skill-synthesis/)
+
+---
+
+## From your phone, and on a schedule
+
+Messaging gateways are Telegram, Discord, and Slack. Senders pair before agent work. A binding can attach to a Ptah session and a workspace.
+
+- **Hand-off.** A rail card can hand the live desktop session to an approved binding. That desktop tab stays read-only until you take it back. With no binding, the control stays visible and disabled, with a reason.
+- **Discord commands.** Discord can list or switch sessions and workspaces, or start fresh. Those commands are Discord’s. They are not the Telegram or Slack command set.
+- **Gateway voice notes.** Inbound audio on a paired chat. That is not the Voice tab.
+- **Approval from a gateway.** The docs describe reviewing tool calls before they run from a connected gateway.
+- **Schedules.** SQLite-backed local runs. After sleep or boot, missed jobs can catch up inside a 24-hour window. Policy is `none`, `last`, or `all`. A claim keeps a flappy lid from double-firing. A policy of `none` does not catch up.
 
 Read more: [Automation](https://docs.ptah.live/automation/)
 
 ---
 
-## More capabilities
+## Your repo, and the trust around it
 
-![Setup Hub — workspace analysis, AI team builder, new project, tribunal](https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/apps/ptah-docs/public/screenshots/setup-hub.png)
+- **[Review runs](https://docs.ptah.live/reviews/).** The Reviews tab lists pull request review attempts, opens run details, and lets you rerun a review.
+- **Symbol search.** Plain-language queries return ranked, cited hits. The result can include a freshness and coverage receipt. Coverage can be unknown while the first index runs.
+- **Dependency graph.** Dependents and dependencies, limited by how far import resolution got.
+- **Declaration summaries.** Eligible files can be summarized from declarations. An ineligible file returns full content with a reason.
+- **Output budgets.** Large tool output can be shrunk by format. The full text stays retrievable. A spool failure is reported.
+- **`execute_code`.** One JavaScript script can call local `ptah.*` tools inside the Node `vm`, with a timeout and cancellation. That VM is not a security boundary.
+- **[External MCP callers](https://docs.ptah.live/mcp-and-skills/external-callers/).** Other local tools that call the built-in MCP server are read-only by default. Full access lets them call privileged tools, including `execute_code`, but not across workspaces.
+- **Browser.** An agent can navigate, click, type, read, capture the network, screenshot, and record, inside URL and root restrictions.
+- **Tasks.** A six-column board over `.ptah/specs/`: backlog, in progress, in review, blocked, done, cancelled. A folder without `task.md` is not a card. A live session can link to a task id and a worktree. Task ids are allocated across local worktrees and `origin/main`.
+- **Plugins.** An install can be project or global. External installs take explicit consent bound to the resolved version and file hashes. A hashed consent token gates a GitHub plugin install.
+- **Harness sync.** One reconciler writes skills, agents, commands, and MCP servers into Claude and into Codex, Copilot, Cursor, Antigravity, OpenCode, and VS Code MCP. Retirement does not delete a git-tracked copy or a copy whose hash does not match the last manifest. A blocked path is moved to quarantine.
 
-- **Setup wizard** — scans the workspace, detects the project type and frameworks, then generates agents, rules, and skills for that project.
-- **New project scaffolding** — plan and scaffold a fresh Nx workspace with a generated roadmap and its own agent team.
-- **Built-in MCP server** — a local server on loopback exposes the `ptah_*` tool catalog: workspace analysis, LSP diagnostics, AST analysis, symbol search, dependency graphs, browser automation, agent spawning, and sandboxed code execution.
-- **Stdio MCP server** (`ptah mcp-serve`) — drive Ptah from any MCP-compliant host. External orchestrators can spawn, monitor, and steer agents, or delegate a whole task.
-- **Browser automation** — navigate, click, type, read content, capture the network, take screenshots, and record sessions.
-- **Marketplace and plugins** — install skills, workflows, and MCP servers. External installs need explicit consent bound to the resolved version and file hashes.
-- **Harness sync** — one reconciler writes your agents, skills, and MCP intents into the harness folders of every supported AI tool.
-- **Tasks board** — a six-column Kanban over the task specs in `.ptah/specs/`.
-- **Editor tools** — Monaco diff view, integrated terminal, file tree, git status, and a commit composer.
-- **Cost and token tracking** — per session, per model, and per agent, with history and export.
+<details>
+<summary>Lane and harness names</summary>
+
+Background CLIs: `claude`, `codex`, `copilot`, `cursor`, `antigravity`, `opencode`, `grok`, `pi`.
+
+Harness write targets verified in this tree: Claude, `codex`, `copilot`, `cursor`, `antigravity`, `opencode`, `vscode` (MCP).
+
+</details>
 
 ---
 
 ## Providers
 
-![Provider and orchestration settings](https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/apps/ptah-docs/public/screenshots/agents-orchestration.png)
+![Provider and orchestration settings](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-docs/public/screenshots/agents-orchestration.webp)
 
-Ptah is provider-agnostic. Bring the vendors you already use:
+Bring the vendors you already use:
 
 - Frontier model vendors, through their own SDKs and OAuth sign-in.
-- More than 200 models through OpenRouter.
+- OpenRouter.
 - Local models through Ollama.
-- Rival coding CLIs that are already installed on your machine, detected automatically and used as headless workers.
+- Coding CLIs already installed on the machine, detected and used as headless workers.
 
-Keys stay on your machine, in the operating system secure store. Mix vendors so the model that reviews a security-sensitive diff is not the model that wrote it.
+Keys stay on your machine, in the operating system secure store. You can put the model that reviews a diff on a different vendor from the model that wrote it.
 
 Read more: [Providers](https://docs.ptah.live/providers/)
 
@@ -134,75 +197,44 @@ Read more: [Providers](https://docs.ptah.live/providers/)
 
 ## Get started
 
-### Desktop app
-
 1. Download the installer for your platform from [ptah.live/download](https://ptah.live/download).
 2. Install and open the app.
 3. Open a workspace folder.
-4. Run the setup wizard from **Setup → Workspace Analysis**.
-5. Start a session, or open **Thoth** to configure memory, schedules, and gateways.
+4. Run workspace analysis from **Setup** in the title bar.
+5. Start a session on the session rail. **Voice** and **Apps** are title-bar tabs. Memory, skills, schedules, and messaging are the Thoth tabs.
 
-### VS Code extension
-
-1. Install **Ptah — The Coding Orchestra** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=ptah-extensions.ptah-coding-orchestra).
-2. Open the Ptah icon in the activity bar.
-3. Add a provider in the settings panel.
-4. Run the setup wizard.
-
-### CLI
-
-```bash
-npm i -g @hive-academy/ptah-cli
-
-ptah init --human                          # guided setup on a terminal
-ptah doctor                                # confirm the install is ready
-ptah session start --task "explain this repo"
-```
-
-The CLI runs standalone. It does not need VS Code or the desktop app.
-
-Read more: [Getting started](https://docs.ptah.live/getting-started/) · [CLI guide](https://github.com/Hive-Academy/ptah-extension/tree/main/apps/ptah-cli)
+Read more: [Getting started](https://docs.ptah.live/getting-started/)
 
 ---
 
 ## Pricing
 
-Ptah is free and open source under the MIT license. There is no trial and no credit card.
-
-**Ptah Builders** is a paid membership for cohort sessions, private support, and community packs. The product itself stays free. Join the waitlist at [ptah.live](https://ptah.live).
+PtahCode is free and open source under the MIT license. There is no trial and no credit card.
 
 ---
 
 ## Development
 
-Ptah is an Nx monorepo. The apps and libraries share one hexagonal core.
+PtahCode is an Nx monorepo. Apps are thin composition roots. Logic lives in libraries.
 
-```
-apps/          # desktop app, VS Code extension, webview, CLI, TUI,
-               # license server, landing page, docs site, e2e suites
-libs/backend/  # runtime-agnostic services; ports live in platform-core,
-               # adapters in platform-vscode | platform-electron | platform-cli
-libs/frontend/ # Angular 21 feature libraries (signals, OnPush)
-libs/shared/   # the one bridge between frontend and backend
-libs/api/      # NestJS libraries for the license server
-libs/web/      # Angular libraries for the marketing site
-```
+Requires Node 24 (`engines.node` is `24.x`).
+
+- `apps/`: the Electron desktop app (`ptah-electron`), its Angular renderer (`ptah-extension-webview`), the landing page, the docs site, and the e2e suites.
+- `libs/backend/`: host-neutral services; ports in `platform-core`, the Electron adapter in `platform-electron`.
+- `libs/frontend/`: Angular feature libraries.
+- `libs/shared/`, `libs/worker-protocol/`: types and contracts shared across processes.
+- `libs/web/`: Angular libraries for the marketing site.
 
 ```bash
-git clone https://github.com/Hive-Academy/ptah-extension.git
-cd ptah-extension
-cp .env.example .env
+git clone https://github.com/Hive-Academy/PtahCode.git
+cd PtahCode
 npm install
 
-npm run dev              # watch the extension and the webview
 npm run electron:serve   # run the desktop app
-npm run cli:dev          # run the headless CLI
 npm run docs             # serve the documentation site
 npm run landing          # serve the marketing site
 
-npm run lint:all
-npm run typecheck:all
-npm run test
+npm run verify -- -p ptah-electron,ptah-extension-webview
 npx nx graph             # visualize the dependency graph
 ```
 
@@ -214,7 +246,7 @@ Architecture rules, coding standards, and per-project guides are in the instruct
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Report a security issue through [SECURITY.md](SECURITY.md).
 
-- [Issues](https://github.com/Hive-Academy/ptah-extension/issues)
+- [Issues](https://github.com/Hive-Academy/PtahCode/issues)
 - [Documentation](https://docs.ptah.live)
 
 ---

@@ -31,12 +31,11 @@ export const KNOWN_PROVIDER_AUTH_KEYS = [
   'apiKey',
   'claudeCli',
   'thirdParty.openrouter',
-  'thirdParty.moonshot',
   'thirdParty.z-ai',
   'thirdParty.ollama',
   'thirdParty.ollama-cloud',
   'thirdParty.lm-studio',
-  'thirdParty.github-copilot',
+  'thirdParty.copilot-cli',
   'thirdParty.openai-codex',
 ] as const;
 

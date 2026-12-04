@@ -2,12 +2,14 @@
  * Provider RPC Handlers (generalized from OpenRouterRpcHandlers).
  *
  * Handles provider-related RPC methods for model listing and tier configuration:
- * - provider:listModels - Fetch models from provider API (or return static list)
+ * - provider:listModels - The provider's model list, live or saved
  * - provider:setModelTier - Set model for a tier (Sonnet/Opus/Haiku)
  * - provider:getModelTiers - Get current tier mappings
  * - provider:clearModelTier - Clear a tier override (reset to default)
+ * - provider:getAccountUsage - The selected provider's plan usage
+ * - provider:getPlanLimits - Every in-scope quota owner's plan limits
  *
- * Supports all Anthropic-compatible providers (OpenRouter, Moonshot, Z.AI).
+ * Supports all Anthropic-compatible providers (OpenRouter, Z.AI).
  */
 
 import { injectable, inject } from 'tsyringe';
@@ -17,6 +19,7 @@ import {
   TOKENS,
   ConfigManager,
   IAuthSecretsService,
+  RpcUserError,
 } from '@ptah-extension/vscode-core';
 import {
   ProviderListModelsSchema,
@@ -27,29 +30,41 @@ import {
   ProviderUpdateCustomEntrySchema,
   ProviderRemoveCustomEntrySchema,
   ProviderTestCustomEntrySchema,
+  ProviderGetAccountUsageSchema,
+  ProviderGetPlanLimitsSchema,
 } from './provider-rpc.schema';
+import {
+  PlanLimitsSnapshotService,
+  type PlanLimitsSnapshotRequest,
+} from '../services/plan-limits-snapshot.service';
 import {
   SETTINGS_TOKENS,
   CustomProviderStore,
 } from '@ptah-extension/settings-core';
-import { probeCustomProvider } from '../utils/custom-provider-probe';
+import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
+import {
+  customEntryEditStalesCheck,
+  testCustomEntryAndRecord,
+} from './connection-check';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import type { IModelDiscovery } from '@ptah-extension/platform-core';
+import { SettingsPersistError } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
   SDK_TOKENS,
   DEFAULT_PROVIDER_ID,
   ANTHROPIC_DIRECT_PROVIDER_ID,
-  getAnthropicProvider,
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
   ProviderModelsService,
-  COPILOT_PROVIDER_ENTRY,
   CODEX_PROVIDER_ENTRY,
+  ModelListError,
+  ClaudeAmbientLoginStatusReader,
+  classifyModelListFailure,
+  type ProviderModelList,
   OllamaModelDiscoveryService,
-  CopilotAuthService,
   CodexAuthService,
+  type ICodexAccountUsageService,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -72,11 +87,34 @@ import {
   ProviderRemoveCustomEntryResult,
   ProviderTestCustomEntryParams,
   ProviderTestCustomEntryResult,
+  ProviderGetAccountUsageParams,
+  ProviderGetAccountUsageResult,
+  ProviderGetPlanLimitsParams,
+  ProviderGetPlanLimitsResult,
   getModelPricingDescription,
   getModelContextWindow,
+  isDirectAnthropic,
+  modelListErrorText,
+  modelListNoticeText,
+  getPtahCliLaneProvider,
+  getProviderSessionProfile,
+  PROVIDER_SESSION_PROVIDER_IDS,
+} from '@ptah-extension/shared';
+import type {
+  ModelListFailureReason,
+  RuntimeHostCapabilities,
 } from '@ptah-extension/shared';
 import type { AuthEnv } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+
+/**
+ * Client-facing text for a failed tier write. Raw errors can carry paths or
+ * credentials, so only SettingsPersistError (fixed text by construction)
+ * passes through; everything else gets the per-RPC fixed message.
+ */
+function clientTierError(error: unknown, fixedMessage: string): string {
+  return error instanceof SettingsPersistError ? error.message : fixedMessage;
+}
 
 /**
  * RPC handlers for provider model operations
@@ -93,6 +131,8 @@ export class ProviderRpcHandlers {
     'provider:updateCustomEntry',
     'provider:removeCustomEntry',
     'provider:testCustomEntry',
+    'provider:getAccountUsage',
+    'provider:getPlanLimits',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -106,30 +146,48 @@ export class ProviderRpcHandlers {
     private readonly providerModels: ProviderModelsService,
     @inject(TOKENS.CLI_DETECTION_SERVICE)
     private readonly cliDetection: CliDetectionService,
-    @inject(TOKENS.MODEL_DISCOVERY)
-    private readonly modelDiscovery: IModelDiscovery,
     @inject(SDK_TOKENS.SDK_AGENT_ADAPTER)
     private readonly sdkAdapter: SdkAgentAdapter,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
     private readonly authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OLLAMA_DISCOVERY)
     private readonly ollamaDiscovery: OllamaModelDiscoveryService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuthService: CopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
     private readonly codexAuthService: CodexAuthService,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE)
+    private readonly codexAccountUsage: ICodexAccountUsageService,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
     @inject(SETTINGS_TOKENS.CUSTOM_PROVIDER_STORE)
     private readonly customProviders: CustomProviderStore,
+    @inject(ConnectionCheckRecorder)
+    private readonly connectionChecks: ConnectionCheckRecorder,
+    @inject(PlanLimitsSnapshotService)
+    private readonly planLimits: Pick<
+      PlanLimitsSnapshotService,
+      'snapshot' | 'ownerSnapshotForProvider'
+    >,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_LM_STUDIO_PROXY)
+    private readonly lmStudioProxy: {
+      listModels(): Promise<ProviderModelInfo[]>;
+    },
+    @inject(ClaudeAmbientLoginStatusReader)
+    private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    /**
+     * The host's admitted runtimes. The Electron bootstrap registers the final
+     * value before the RPC surface (and so this handler) is resolved; absent in
+     * unit harnesses, which then admit no provider session.
+     */
+    @inject(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, { isOptional: true })
+    private readonly hostCapabilities?: RuntimeHostCapabilities,
   ) {}
 
   /**
    * Register all provider RPC methods
    */
   register(): void {
-    this.registerCopilotDynamicFetcher();
     this.registerCodexDynamicFetcher();
+    this.registerProviderSessionDynamicFetchers();
     this.registerAnthropicDirectFetcher();
     this.registerOllamaDynamicFetchers();
     this.registerListModels();
@@ -137,6 +195,8 @@ export class ProviderRpcHandlers {
     this.registerGetModelTiers();
     this.registerClearModelTier();
     this.registerCustomEntryMethods();
+    this.registerAccountUsage();
+    this.registerPlanLimits();
 
     this.logger.debug('Provider RPC handlers registered', {
       methods: ProviderRpcHandlers.METHODS,
@@ -144,150 +204,233 @@ export class ProviderRpcHandlers {
   }
 
   /**
-   * Register a dynamic fetcher for GitHub Copilot models.
+   * provider:getAccountUsage — the selected provider's owner, read through
+   * `PlanUsageService` (TASK_2026_596), in the existing result shape plus the
+   * additive plan-limit fields.
    *
-   * Uses a unified cascade that matches what the user actually has access to:
-   * 1. VS Code LM API (selectChatModels) — subscription-filtered, most reliable
-   * 2. Copilot CLI SDK (client.listModels) — also subscription-filtered
-   * 3. Static fallback list from COPILOT_PROVIDER_ENTRY
-   *
-   * This ensures the model selector only shows models the user can actually use,
-   * preventing "model not supported" errors at runtime.
+   * Codex keeps its legacy fields exactly: once the owner read has completed
+   * (`available` or `stale`), the Codex account service's own result is
+   * spread first. The reader just went through that service, so this second
+   * call is answered from its cache and never starts another read.
    */
-  private registerCopilotDynamicFetcher(): void {
-    this.providerModels.registerDynamicFetcher('github-copilot', async () => {
-      try {
-        const platformModels = await this.modelDiscovery.getCopilotModels();
-        if (platformModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${platformModels.length} Copilot models from platform discovery`,
-          );
-          return platformModels.map((m) => ({
-            id: m.id,
-            name: this.formatCopilotModelName(m.id),
-            description: '',
-            contextLength: m.contextLength,
-            supportsToolUse: true,
-          }));
-        }
-      } catch (error) {
-        this.logger.debug(
-          `[ProviderRpc] Platform model discovery unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const authModels = await this.copilotAuthService.listModels();
-        if (authModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${authModels.length} Copilot models from auth service API`,
-          );
-          return authModels;
-        }
-      } catch (error) {
-        this.logger.debug(
-          `[ProviderRpc] Copilot auth service model listing unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const copilotAdapter = this.cliDetection.getAdapter('copilot');
-        if (copilotAdapter?.listModels) {
-          const cliModels = await copilotAdapter.listModels();
-          if (cliModels.length > 0) {
-            this.logger.info(
-              `[ProviderRpc] Fetched ${cliModels.length} Copilot models from CLI SDK`,
-            );
-            return cliModels.map((m) => ({
-              id: m.id,
-              name: m.name || this.formatCopilotModelName(m.id),
-              description: '',
-              contextLength: 0,
-              supportsToolUse: true,
-            }));
-          }
-        }
-      } catch (error) {
-        this.logger.debug(
-          `[ProviderRpc] Copilot CLI SDK unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      this.logger.info(
-        '[ProviderRpc] Using static Copilot model list (VS Code LM and CLI both unavailable)',
+  private registerAccountUsage(): void {
+    this.rpcHandler.registerMethod<
+      ProviderGetAccountUsageParams,
+      ProviderGetAccountUsageResult
+    >('provider:getAccountUsage', async (params) => {
+      const validated = ProviderGetAccountUsageSchema.parse(params);
+      const { providerId } = validated;
+      const ownerResult = await this.planLimits.ownerSnapshotForProvider(
+        providerId,
+        validated.refresh === true,
       );
-      return (COPILOT_PROVIDER_ENTRY.staticModels ?? []).map((m) => ({
-        id: m.id,
-        name: m.name,
-        description: m.description ?? '',
-        contextLength: m.contextLength ?? 0,
-        supportsToolUse: m.supportsToolUse ?? false,
-      }));
+      if (ownerResult.kind === 'unavailable') {
+        return { status: 'service-unavailable', providerId };
+      }
+      if (ownerResult.kind === 'no-owner') {
+        return { status: 'provider-unsupported', providerId };
+      }
+      const snapshot = ownerResult.snapshot;
+
+      const planFields = {
+        owner: snapshot.owner,
+        windows: snapshot.windows,
+        ownerEvidence: snapshot.ownerEvidence,
+        windowSetEstablished: snapshot.windowSetEstablished,
+        ...(snapshot.cooldown && { cooldown: snapshot.cooldown }),
+      };
+      if (
+        providerId === CODEX_PROVIDER_ENTRY.id &&
+        (snapshot.status === 'available' || snapshot.status === 'stale')
+      ) {
+        const legacy = await this.codexAccountUsage.getAccountUsage({
+          refresh: false,
+        });
+        return { ...legacy, ...planFields };
+      }
+      return {
+        status: snapshot.status,
+        providerId,
+        ...(snapshot.fetchedAt !== undefined && {
+          fetchedAt: snapshot.fetchedAt,
+        }),
+        ...(snapshot.staleSince !== undefined && {
+          staleSince: snapshot.staleSince,
+        }),
+        ...(snapshot.account && { account: snapshot.account }),
+        ...(snapshot.activity && { activity: snapshot.activity }),
+        ...planFields,
+      };
+    });
+  }
+
+  /**
+   * provider:getPlanLimits — every in-scope owner's snapshot (TASK_2026_596).
+   * Discovery names the owners; `read` owners are read in parallel under a
+   * per-owner deadline, `known` owners pass through unread. Credentials are
+   * resolved inside the backend and never serialized.
+   */
+  private registerPlanLimits(): void {
+    this.rpcHandler.registerMethod<
+      ProviderGetPlanLimitsParams,
+      ProviderGetPlanLimitsResult
+    >('provider:getPlanLimits', async (params) => {
+      const validated = ProviderGetPlanLimitsSchema.parse(params ?? {});
+      const request: PlanLimitsSnapshotRequest = validated;
+      return this.planLimits.snapshot(request);
     });
   }
 
   /**
    * Register a dynamic fetcher for OpenAI Codex models.
    *
-   * Cascade:
-   * 1. VS Code LM API (selectChatModels) — Codex models may not appear here,
-   *    but we check for consistency with the Copilot fetcher pattern.
-   * 2. Static fallback list from CODEX_PROVIDER_ENTRY (primary source).
+   * One dynamic source: the selected Codex app-server's own `model/list`
+   * catalog, read through the CLI detector's codex adapter. Nothing filters
+   * the IDs: the selected Codex version decides what is visible, so a future
+   * model appears without a Ptah release. Ptah no longer reads the private
+   * ChatGPT account model route.
+   *
+   * Without models, a signed-out account yields `not-signed-in`.
+   * Otherwise a catalog error keeps its classified reason. An unreadable
+   * account yields `not-signed-in` if there is no such error, and a missing
+   * catalog yields `no-live-source` for a signed-in account. An empty catalog
+   * from a signed-in account returns `[]` (reported as `empty`). There is
+   * no static fallback: a hardcoded ID list would hide every model that
+   * shipped after it.
    */
   private registerCodexDynamicFetcher(): void {
     this.providerModels.registerDynamicFetcher('openai-codex', async () => {
+      let lastFailure: ModelListFailureReason | undefined;
+      let catalogAnswered = false;
       try {
-        const platformModels = await this.modelDiscovery.getCodexModels();
-        const codexModelIds = new Set(
-          (CODEX_PROVIDER_ENTRY.staticModels ?? []).map((m) => m.id),
-        );
-        const matched = platformModels.filter((m) => codexModelIds.has(m.id));
-        if (matched.length > 0) {
+        const adapter = this.cliDetection.getAdapter('codex');
+        const catalog = adapter?.listModels
+          ? await adapter.listModels()
+          : undefined;
+        catalogAnswered = catalog !== undefined;
+        if (catalog && catalog.length > 0) {
           this.logger.info(
-            `[ProviderRpc] Fetched ${matched.length} Codex models from platform discovery`,
+            `[ProviderRpc] Fetched ${catalog.length} Codex models from the selected app-server catalog`,
           );
-          return matched.map((m) => ({
+          return catalog.map((m) => ({
             id: m.id,
-            name: this.formatCopilotModelName(m.id),
+            name: m.name,
             description: '',
-            contextLength: m.contextLength,
+            contextLength: 0,
             supportsToolUse: true,
           }));
         }
       } catch (error) {
+        // degradation-audit: reported - the classified reason is thrown below.
+        lastFailure = classifyModelListFailure(error);
         this.logger.debug(
-          `[ProviderRpc] Platform model discovery unavailable for Codex: ${
+          `[ProviderRpc] Codex app-server model catalog unavailable: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
       }
-      try {
-        const authModels = await this.codexAuthService.listModels();
-        if (authModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${authModels.length} Codex models from auth service API`,
-          );
-          return authModels;
-        }
-      } catch (error) {
-        this.logger.debug(
-          `[ProviderRpc] Codex auth service model listing unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+      const signedIn = await this.readSignIn('Codex', async () => {
+        const status = await this.codexAuthService.getSignInOutcome();
+        return status === 'unreadable' ? undefined : status === 'signed-in';
+      });
+      if (signedIn === false) {
+        this.logger.info(
+          '[ProviderRpc] Codex is not signed in; no live model list',
         );
+        throw new ModelListError('not-signed-in');
       }
-      this.logger.info('[ProviderRpc] Using static Codex model list');
-      return (CODEX_PROVIDER_ENTRY.staticModels ?? []).map((m) => ({
-        id: m.id,
-        name: m.name,
-        description: m.description ?? '',
-        contextLength: m.contextLength ?? 0,
-        supportsToolUse: m.supportsToolUse ?? false,
-      }));
+      if (lastFailure) {
+        this.logger.info(
+          '[ProviderRpc] The Codex model catalog did not answer',
+          {
+            reason: lastFailure,
+          },
+        );
+        throw new ModelListError(lastFailure);
+      }
+      if (signedIn === undefined) throw new ModelListError('not-signed-in');
+      if (!catalogAnswered) throw new ModelListError('no-live-source');
+      this.logger.info('[ProviderRpc] The Codex model catalog listed nothing');
+      return [];
     });
+  }
+
+  /**
+   * Model fetchers for each provider-session provider this host admits, so
+   * the model picker works before a session exists. The catalog is the
+   * CLI's own list (`listModels()` of the profile's lane adapter, the profile
+   * id is its CLI type); never a repository list.
+   *
+   * - No adapter or no `listModels` -> `no-live-source`.
+   * - No models and the adapter's sign-in check (`ensureTokensFresh`) says
+   *   `false` -> `not-signed-in`, so no saved list of another account shows.
+   * - A thrown `listModels` -> its classified reason.
+   * - A clean empty answer -> `[]` (reported as `empty`).
+   */
+  private registerProviderSessionDynamicFetchers(): void {
+    const admitted = this.hostCapabilities?.providerSessions ?? [];
+    for (const providerId of PROVIDER_SESSION_PROVIDER_IDS) {
+      const profile = getProviderSessionProfile(providerId);
+      if (!profile || !admitted.includes(profile)) continue;
+      this.providerModels.registerDynamicFetcher(providerId, async () => {
+        const adapter = this.cliDetection.getAdapter(profile);
+        if (!adapter?.listModels) throw new ModelListError('no-live-source');
+        let catalog: Awaited<
+          ReturnType<NonNullable<typeof adapter.listModels>>
+        > = [];
+        let failure: ModelListFailureReason | undefined;
+        try {
+          catalog = await adapter.listModels();
+        } catch (error) {
+          // degradation-audit: reported - rethrown below as a classified ModelListError unless sign-in decides first.
+          failure = classifyModelListFailure(error);
+          this.logger.debug(
+            `[ProviderRpc] ${providerId} model catalog unavailable: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        if (catalog.length > 0) {
+          this.logger.debug(
+            `[ProviderRpc] Fetched ${catalog.length} ${providerId} models from the CLI catalog`,
+          );
+          return catalog.map((m) => ({
+            id: m.id,
+            name: m.name,
+            description: '',
+            contextLength: 0,
+            supportsToolUse: true,
+          }));
+        }
+        const ensureTokensFresh = adapter.ensureTokensFresh?.bind(adapter);
+        const signedIn = ensureTokensFresh
+          ? await this.readSignIn(providerId, ensureTokensFresh)
+          : undefined;
+        if (signedIn === false) throw new ModelListError('not-signed-in');
+        if (failure) throw new ModelListError(failure);
+        return [];
+      });
+    }
+  }
+
+  /**
+   * A provider's sign-in state for a model-list failure: `true`/`false` from
+   * `check`, `undefined` when the check itself throws (the caller then keeps
+   * the reason it already has).
+   */
+  private async readSignIn(
+    label: string,
+    check: () => Promise<boolean | undefined>,
+  ): Promise<boolean | undefined> {
+    try {
+      return await check();
+    } catch (error) {
+      // degradation-audit: reported - an unreadable sign-in state leaves the classified fetch reason in place.
+      this.logger.debug(`[ProviderRpc] ${label} sign-in state unreadable`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
   }
 
   /**
@@ -297,97 +440,163 @@ export class ProviderRpcHandlers {
    * users — it is NOT in the ANTHROPIC_PROVIDERS registry.
    *
    * Cascade:
-   * 1. API key present → /v1/models API (returns specific model versions)
-   * 2. SDK supportedModels() (works for all auth methods including CLI/OAuth)
+   * 1. API key present → /v1/models API (returns specific model versions).
+   *    Its failure is final: no SDK fall-through under the same key.
+   * 2. No API key → SDK supportedModels() (CLI/OAuth), read under the native
+   *    Claude login while a third-party provider owns the auth env (its proxy
+   *    would answer with that provider's models). A signed-out native Claude
+   *    login is reported as `not-signed-in`.
    *
-   * Both paths populate contextLength dynamically from the pricing map.
-   * SdkModelService.getSupportedModels() provides its own static fallback
-   * when all dynamic sources fail, so no hardcoded tier list is needed here.
+   * Both paths populate contextLength from the pricing map as a selection
+   * hint only. Neither supplies provider capacity evidence. No repository
+   * list backs either path: a failure reaches `ProviderModelsService`, which
+   * reports a persisted or unavailable list. The SDK reads are the live ones
+   * (`getLive*`): the service saves what a fetcher returns as live, so a
+   * catalog the SDK restored from its cross-boot store must not reach it.
    */
   private registerAnthropicDirectFetcher(): void {
     const fetcher = async (): Promise<ProviderModelInfo[]> => {
-      const hasApiKey = !!this.authEnv.ANTHROPIC_API_KEY;
+      // Only a key bound for api.anthropic.com may list Anthropic models. An
+      // ANTHROPIC_API_KEY set beside a third-party ANTHROPIC_BASE_URL would
+      // otherwise be sent to that host's /v1/models.
+      const hasApiKey =
+        !!this.authEnv.ANTHROPIC_API_KEY && isDirectAnthropic(this.authEnv);
 
-      try {
-        if (hasApiKey) {
-          const apiModels = await this.sdkAdapter.getApiModels();
-          if (apiModels.length > 0) {
-            this.logger.info(
-              `[ProviderRpc] Fetched ${apiModels.length} models from /v1/models (API key)`,
-            );
-            return apiModels.map((m) => ({
-              id: m.value,
-              name: m.displayName,
-              description: getModelPricingDescription(m.value),
-              contextLength: getModelContextWindow(m.value),
-              supportsToolUse: true,
-            }));
-          }
+      if (hasApiKey) {
+        // The key is the identity: a refused key, an outage or a bad
+        // payload is reported as such. Falling on to the SDK would answer
+        // with its tier aliases under the same key, which the chain would
+        // show and save as the live list.
+        const read = await this.sdkAdapter.getLiveApiModels();
+        if (!read.ok) {
+          this.logger.warn(
+            `[ProviderRpc] Anthropic /v1/models unavailable (${read.reason})`,
+          );
+          throw new ModelListError(read.reason);
         }
-
-        const sdkModels = await this.sdkAdapter.getSupportedModels();
         this.logger.info(
-          `[ProviderRpc] Fetched ${sdkModels.length} models from SDK supportedModels()`,
+          `[ProviderRpc] Fetched ${read.models.length} models from /v1/models (API key)`,
         );
-        return sdkModels.map((m) => ({
+        return read.models.map((m) => ({
           id: m.value,
           name: m.displayName,
-          description: m.description || getModelPricingDescription(m.value),
-          contextLength: getModelContextWindow(m.value),
-          supportsToolUse: true,
-        }));
-      } catch (error) {
-        this.logger.warn(
-          `[ProviderRpc] Failed to fetch Anthropic direct models, falling back to SDK: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        const fallbackModels = await this.sdkAdapter.getSupportedModels();
-        return fallbackModels.map((m) => ({
-          id: m.value,
-          name: m.displayName,
-          description: m.description || getModelPricingDescription(m.value),
+          description: getModelPricingDescription(m.value),
           contextLength: getModelContextWindow(m.value),
           supportsToolUse: true,
         }));
       }
-    };
 
-    // The virtual 'anthropic' direct provider and the native 'claude-cli'
-    // ptah-cli provider share the same auth path — both resolve models from the
-    // host's Claude login via the SDK (no API key needed).
-    this.providerModels.registerDynamicFetcher(
-      ANTHROPIC_DIRECT_PROVIDER_ID,
-      fetcher,
-    );
-
-    // 'claude-cli' is a `nativeAuth` provider: an agent running on it ALWAYS
-    // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
-    // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
-    // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
-    // third-party provider is active (Codex, Copilot, Moonshot, …) its proxy
-    // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
-    // SDK under the native login so this list always matches what the agent
-    // actually runs on, whatever the active provider happens to be.
-    this.providerModels.registerDynamicFetcher('claude-cli', async () => {
-      const models = await this.sdkAdapter.getNativeClaudeModels();
-      if (models.length === 0) {
-        this.logger.debug(
-          '[ProviderRpc] claude-cli: native Claude login returned no models — falling back to the static catalog',
+      // Direct Anthropic auth reads the active env (OAuth token or the host
+      // login). Any other active provider routes the SDK through its own
+      // proxy, so the direct list is read under the native Claude login.
+      const direct = isDirectAnthropic(this.authEnv);
+      const sdkModels = direct
+        ? await this.sdkAdapter.getLiveSupportedModels()
+        : await this.sdkAdapter.getLiveNativeClaudeModels();
+      if (sdkModels.length === 0) {
+        // The SDK bridge answers `[]` for every failure; Claude always lists
+        // models, so `[]` is a failure, not an empty catalog. With no key or
+        // token in the env the credential is the host's Claude login.
+        const usesNativeLogin = !direct || !this.authEnv.ANTHROPIC_AUTH_TOKEN;
+        throw new ModelListError(
+          usesNativeLogin
+            ? await this.nativeClaudeFailureReason()
+            : 'unexpected',
         );
-        return [];
       }
       this.logger.info(
-        `[ProviderRpc] Fetched ${models.length} claude-cli models from the native Claude login`,
+        `[ProviderRpc] Fetched ${sdkModels.length} models from SDK supportedModels()`,
       );
-      return models.map((m) => ({
+      return sdkModels.map((m) => ({
         id: m.value,
         name: m.displayName,
         description: m.description || getModelPricingDescription(m.value),
         contextLength: getModelContextWindow(m.value),
         supportsToolUse: true,
       }));
-    });
+    };
+
+    // The virtual 'anthropic' direct provider and the native 'claude-cli'
+    // ptah-cli provider share the same auth path — both resolve models from the
+    // host's Claude login via the SDK (no API key needed).
+    // While the native Claude login supplies the credential (the fetcher's
+    // `usesNativeLogin` case), a login signed out since the last fetch must
+    // not serve the cached list. An API key or OAuth token authenticates for
+    // itself and is not gated.
+    const anthropicSignedIn = async (): Promise<boolean | undefined> => {
+      const direct = isDirectAnthropic(this.authEnv);
+      if (
+        direct &&
+        (this.authEnv.ANTHROPIC_API_KEY || this.authEnv.ANTHROPIC_AUTH_TOKEN)
+      ) {
+        return undefined;
+      }
+      const status = await this.ambientLogin.read();
+      return status.state === 'signed-out' ? false : undefined;
+    };
+    this.providerModels.registerDynamicFetcher(
+      ANTHROPIC_DIRECT_PROVIDER_ID,
+      fetcher,
+      { signedIn: anthropicSignedIn },
+    );
+
+    // 'claude-cli' is a `nativeAuth` provider: an agent running on it ALWAYS
+    // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
+    // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
+    // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
+    // third-party provider is active (such as OpenRouter) its proxy
+    // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
+    // SDK under the native login so this list always matches what the agent
+    // actually runs on, whatever the active provider happens to be.
+    // The sign-in reader runs before any list is served, a cached one too, so
+    // a native login signed out since the last fetch shows no list.
+    const claudeCliSignedIn = async (): Promise<boolean | undefined> => {
+      const status = await this.ambientLogin.read();
+      return status.state === 'signed-out' ? false : undefined;
+    };
+    this.providerModels.registerDynamicFetcher(
+      'claude-cli',
+      async () => {
+        const models = await this.sdkAdapter.getLiveNativeClaudeModels();
+        if (models.length === 0) {
+          // The SDK bridge answers `[]` for every failure (no CLI, a failed or
+          // timed-out probe) and Claude always lists models, so `[]` is a
+          // failure whose reason the bridge did not keep, not an empty catalog.
+          throw new ModelListError(await this.nativeClaudeFailureReason());
+        }
+        this.logger.info(
+          `[ProviderRpc] Fetched ${models.length} claude-cli models from the native Claude login`,
+        );
+        return models.map((m) => ({
+          id: m.value,
+          name: m.displayName,
+          description: m.description || getModelPricingDescription(m.value),
+          contextLength: getModelContextWindow(m.value),
+          supportsToolUse: true,
+        }));
+      },
+      { signedIn: claudeCliSignedIn },
+    );
+  }
+
+  /**
+   * Why the native Claude login listed no models, from `claude auth status`
+   * (the reader `provider:listAccounts` uses). Signed out, or no Claude CLI
+   * to sign in with, is a credential failure: the saved list may belong to
+   * the previous login and is not shown. A status that could not be read
+   * proves nothing about the login and stays `unexpected`.
+   */
+  private async nativeClaudeFailureReason(): Promise<ModelListFailureReason> {
+    const status = await this.ambientLogin.read();
+    this.logger.debug(
+      '[ProviderRpc] claude-cli: native Claude login returned no models',
+      { loginState: status.state },
+    );
+    if (status.state === 'signed-out') return 'not-signed-in';
+    if (status.state === 'unknown' && status.reason === 'cli-missing') {
+      return 'not-signed-in';
+    }
+    return 'unexpected';
   }
 
   /**
@@ -399,11 +608,11 @@ export class ProviderRpcHandlers {
    * make that selection, creating a chicken-and-egg where the dropdown was
    * always empty until the user had already configured Ollama.
    *
-   * Registering at startup (same pattern as Copilot, Codex, Anthropic direct)
+   * Registering at startup (same pattern as Codex and Anthropic direct)
    * makes the dropdown populate as soon as the UI queries it, independent of
-   * which provider is currently active. The discovery service tolerates Ollama
-   * being offline — it simply returns an empty array and ProviderModelsService
-   * falls back to `staticModels` on OLLAMA_PROVIDER_ENTRY.
+   * which provider is currently active. An unreachable daemon throws a
+   * classified `ModelListError`; `ProviderModelsService` then reports the
+   * persisted or unavailable list.
    */
   private registerOllamaDynamicFetchers(): void {
     this.providerModels.registerDynamicFetcher('ollama', () =>
@@ -412,15 +621,15 @@ export class ProviderRpcHandlers {
     this.providerModels.registerDynamicFetcher('ollama-cloud', () =>
       this.ollamaDiscovery.listCloudModels(),
     );
-    this.logger.debug('[ProviderRpc] Registered eager Ollama dynamic fetchers');
-  }
-
-  /** Convert model ID slug to display name: "gpt-5.3-codex" → "GPT 5.3 Codex" */
-  private formatCopilotModelName(id: string): string {
-    return id
-      .split('-')
-      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-      .join(' ');
+    // Same chicken-and-egg for LM Studio: its fetcher used to be registered
+    // only once LM Studio was the active provider. Listing its models needs
+    // only the configured endpoint, not the running translation proxy.
+    this.providerModels.registerDynamicFetcher('lm-studio', () =>
+      this.lmStudioProxy.listModels(),
+    );
+    this.logger.debug(
+      '[ProviderRpc] Registered eager Ollama and LM Studio dynamic fetchers',
+    );
   }
 
   /**
@@ -435,15 +644,21 @@ export class ProviderRpcHandlers {
   }
 
   /**
-   * provider:listModels - Fetch models from provider API (or return static list)
+   * provider:listModels - The provider's model list, live or saved.
    *
-   * Provider ID routing:
-   * - Registry providers (openrouter, moonshot, z-ai, github-copilot, openai-codex, etc.):
-   *   Resolved via ANTHROPIC_PROVIDERS registry → fetchModels() handles static/dynamic paths.
-   * - 'anthropic' (virtual provider for direct OAuth/API key auth):
-   *   NOT in the registry. Handled via dynamic fetcher registered by
-   *   registerAnthropicDirectFetcher() — ProviderModelsService.fetchModels() checks
-   *   dynamic fetchers before the registry lookup, so this works without a registry entry.
+   * `ProviderModelsService.fetchModels` owns the chain (live route, then the
+   * persisted catalog) and never throws for a vendor failure: it returns a
+   * typed `ProviderModelList`. This handler maps it onto the RPC result:
+   * - `live` -> `{ models, totalCount, source }`
+   * - `persisted` -> plus `failureReason`, `savedAt` and a fixed-copy `notice`
+   * - `unavailable` -> `{ models: [], totalCount: 0, source, failureReason,
+   *   error }` with fixed-copy `error`
+   *
+   * Only an unknown provider id (or an internal fault) throws; that reaches
+   * the RPC boundary after a Sentry capture.
+   *
+   * 'anthropic' (virtual provider for direct OAuth/API key auth) is not in the
+   * registry; its dynamic fetcher (registerAnthropicDirectFetcher) answers.
    */
   private registerListModels(): void {
     this.rpcHandler.registerMethod<
@@ -459,19 +674,6 @@ export class ProviderRpcHandlers {
           toolUseOnly: validated.toolUseOnly,
         });
         const apiKey = await this.authSecretsService.getProviderKey(providerId);
-        if (!apiKey) {
-          const provider = getAnthropicProvider(providerId);
-          const isPurelyDynamic =
-            provider?.modelsEndpoint &&
-            (!provider.staticModels || provider.staticModels.length === 0);
-          if (isPurelyDynamic) {
-            this.logger.debug(
-              'RPC: provider:listModels skipped - no API key for dynamic provider',
-              { providerId },
-            );
-            return { models: [], totalCount: 0, isStatic: false };
-          }
-        }
         const result = await this.providerModels.fetchModels(
           providerId,
           apiKey ?? null,
@@ -482,7 +684,8 @@ export class ProviderRpcHandlers {
           providerId,
           count: result.models.length,
           totalCount: result.totalCount,
-          isStatic: result.isStatic,
+          source: result.source,
+          failureReason: result.failureReason,
         });
 
         // Opening the picker warms both catalog caches, which is exactly what
@@ -496,30 +699,8 @@ export class ProviderRpcHandlers {
           this.providerModels.reapplyTiersForWarmedCatalog(providerId);
         }
 
-        return result;
+        return this.toListModelsResult(providerId, result);
       } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        if (
-          errorMsg.includes('401') ||
-          errorMsg.includes('403') ||
-          errorMsg.includes('Unauthorized') ||
-          errorMsg.includes('Forbidden') ||
-          errorMsg.includes('invalid or expired')
-        ) {
-          const provider = getAnthropicProvider(providerId);
-          const providerName = provider?.name ?? providerId;
-          this.logger.warn(
-            'RPC: provider:listModels - auth failed, returning empty result',
-            { providerId, error: errorMsg },
-          );
-          return {
-            models: [],
-            totalCount: 0,
-            isStatic: false,
-            error: `API key is invalid or expired. Delete and re-enter your ${providerName} key.`,
-          };
-        }
-
         this.logger.error(
           'RPC: provider:listModels failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -531,6 +712,37 @@ export class ProviderRpcHandlers {
         throw error;
       }
     });
+  }
+
+  /** Map the service's typed list onto the `provider:listModels` result. */
+  private toListModelsResult(
+    providerId: string,
+    result: ProviderModelList,
+  ): ProviderListModelsResult {
+    const { models, totalCount, source, failureReason, savedAt } = result;
+    if (source === 'live' || !failureReason) {
+      return { models, totalCount, source };
+    }
+    const providerName = getPtahCliLaneProvider(providerId)?.name ?? providerId;
+    if (source === 'persisted') {
+      return {
+        models,
+        totalCount,
+        source,
+        failureReason,
+        ...(savedAt !== undefined && {
+          savedAt,
+          notice: modelListNoticeText(failureReason, providerName, savedAt),
+        }),
+      };
+    }
+    return {
+      models: [],
+      totalCount: 0,
+      source,
+      failureReason,
+      error: modelListErrorText(failureReason, providerName),
+    };
   }
 
   /**
@@ -579,7 +791,7 @@ export class ProviderRpcHandlers {
         );
         return {
           success: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: clientTierError(error, 'Could not save the model tier.'),
         };
       }
     });
@@ -671,7 +883,7 @@ export class ProviderRpcHandlers {
         );
         return {
           success: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: clientTierError(error, 'Could not reset the model tier.'),
         };
       }
     });
@@ -763,6 +975,9 @@ export class ProviderRpcHandlers {
         return { entry };
       } catch (error: unknown) {
         throw this.describeCustomEntryFailure('updateCustomEntry', error);
+      } finally {
+        // Also after a partial write: the old result may no longer apply.
+        this.clearStaleCheck(validated);
       }
     });
   }
@@ -773,6 +988,11 @@ export class ProviderRpcHandlers {
    * The secret is deleted even when the entry was already absent: a stale
    * `ptah.auth.provider.<id>` secret left behind after a partial delete would
    * otherwise be re-adopted by any future entry that reuses the id.
+   *
+   * Refused with `CONNECTION_IN_USE` (fixed text, nothing removed) while the
+   * entry is the main agent's current connection (`anthropicProviderId`): the
+   * webview checks this from its route snapshot, but that snapshot can be
+   * stale and other RPC clients do not check at all.
    */
   private registerRemoveCustomEntry(): void {
     this.rpcHandler.registerMethod<
@@ -780,6 +1000,12 @@ export class ProviderRpcHandlers {
       ProviderRemoveCustomEntryResult
     >('provider:removeCustomEntry', async (params) => {
       const validated = ProviderRemoveCustomEntrySchema.parse(params);
+      if (this.resolveProviderId() === validated.id) {
+        throw new RpcUserError(
+          'This connection runs the main agent. Switch the main agent to another connection before removing it.',
+          'CONNECTION_IN_USE',
+        );
+      }
       try {
         const removed = await this.customProviders.remove(validated.id);
         await this.authSecretsService.deleteProviderKey(validated.id);
@@ -790,6 +1016,8 @@ export class ProviderRpcHandlers {
         return { removed };
       } catch (error: unknown) {
         throw this.describeCustomEntryFailure('removeCustomEntry', error);
+      } finally {
+        this.connectionChecks.clear(validated.id);
       }
     });
   }
@@ -815,27 +1043,24 @@ export class ProviderRpcHandlers {
         };
       }
 
-      const apiKey = await this.authSecretsService.getProviderKey(entry.id);
-      const result = await probeCustomProvider(entry, apiKey);
-
-      this.logger.info('RPC: provider:testCustomEntry completed', {
-        providerId: entry.id,
-        lane: entry.lane,
-        ok: result.ok,
-        failure: result.failure,
-        latencyMs: result.latencyMs,
-      });
-
-      // `failure` is an internal classification for logs and tests — the wire
-      // contract is exactly { ok, message, latencyMs? }.
-      return {
-        ok: result.ok,
-        message: result.message,
-        ...(result.latencyMs === undefined
-          ? {}
-          : { latencyMs: result.latencyMs }),
-      };
+      // Probes, records the entry's last check, and shapes the wire result.
+      return testCustomEntryAndRecord(
+        this.connectionChecks,
+        this.logger,
+        entry,
+        () => this.authSecretsService.getProviderKey(entry.id),
+      );
     });
+  }
+
+  /** An edit to the endpoint, lane, models or key makes the last check stale. */
+  private clearStaleCheck(edit: {
+    readonly id: string;
+    readonly changes: object;
+    readonly apiKey?: string;
+  }): void {
+    if (customEntryEditStalesCheck(edit.changes, edit.apiKey))
+      this.connectionChecks.clear(edit.id);
   }
 
   /** Write (or clear) the SecretStorage key for a custom entry. */

@@ -2,17 +2,72 @@
  * HTTP Server Handler
  *
  * Manages the HTTP server for MCP protocol communication.
- * Handles CORS, request parsing, and response formatting.
+ * Rejects non-loopback Host and any Origin, then authenticates before the body.
  * Uses platform-core interfaces for all configuration access.
  */
 
 import * as http from 'http';
+import { z } from 'zod';
+import { mcpAttachmentObserver } from './mcp-attachment-observer';
+import { writeHttpMcpResponse } from './http-response-writer';
+import { HttpConnectionOwners } from './http-connection-owners';
+import type { McpNotificationHub } from './mcp-notification-hub';
+import type { ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
+import type { ExternalOwnerKey } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IStateStorage,
   IWorkspaceProvider,
+  McpCallerBinding,
 } from '@ptah-extension/platform-core';
 import type { MCPRequest, MCPResponse } from '../types';
+import {
+  authenticateWithoutRegistry,
+  isAllowedHost,
+  isJsonContentType,
+  isRejectedOrigin,
+  splitCredential,
+} from './mcp-http-gate';
+import {
+  MCP_AUTH_REQUIRED_CODE,
+  MCP_AUTH_REQUIRED_MESSAGE,
+  MCP_CALLER_FORBIDDEN_CODE,
+  MCP_CONTENT_TYPE_MESSAGE,
+  MCP_CREDENTIAL_INVALID_MESSAGE,
+  MCP_TOOL_DENIED_MESSAGE,
+  type McpHttpAuthInput,
+  type McpRequestAuth,
+} from '../mcp-core/mcp-caller-auth.types';
+
+const jsonRpcEnvelopeSchema = z
+  .object({
+    jsonrpc: z.literal('2.0'),
+    id: z.union([z.string(), z.number()]).optional(),
+    method: z.string(),
+    params: z.record(z.string(), z.unknown()).optional(),
+  })
+  .passthrough();
+
+/**
+ * A JSON-RPC response the client sends back to a server request: an id plus
+ * exactly one of `result` or `error`, and no `method`.
+ */
+const jsonRpcClientResponseSchema = z.union([
+  z
+    .object({
+      jsonrpc: z.literal('2.0'),
+      id: z.union([z.string(), z.number(), z.null()]),
+      result: z.unknown().refine((value) => value !== undefined),
+    })
+    .strict(),
+  z
+    .object({
+      jsonrpc: z.literal('2.0'),
+      id: z.union([z.string(), z.number(), z.null()]),
+      error: z.object({ code: z.number(), message: z.string() }).passthrough(),
+    })
+    .strict(),
+]);
 
 /**
  * Configuration for the HTTP server
@@ -22,6 +77,21 @@ export interface HttpServerConfig {
   logger: Logger;
   workspaceState: IStateStorage;
   onMCPRequest: (request: MCPRequest) => Promise<MCPResponse>;
+  /**
+   * Credential check. Production passes the token registry. When omitted, a
+   * presented token is rejected and a missing token follows the grace switch,
+   * so parser tests keep exercising the URL grammar.
+   */
+  authenticate?: (input: McpHttpAuthInput) => McpRequestAuth;
+  isExclusiveOwnerActive?: (owner: ExternalOwnerKey) => boolean;
+  completionOutbox?: ExternalCompletionOutbox;
+  /**
+   * Open GET SSE streams. Present only when an MCP gateway is bound: then
+   * `initialize` advertises `tools.listChanged` and an authenticated GET with
+   * `Accept: text/event-stream` opens a stream. Absent: GET stays a health
+   * probe or 405, and `initialize` is unchanged.
+   */
+  notificationHub?: McpNotificationHub;
 }
 
 /**
@@ -172,10 +242,14 @@ export async function startHttpServer(
   config: HttpServerConfig,
 ): Promise<HttpServerResult> {
   const { port: configuredPort, logger, workspaceState, onMCPRequest } = config;
+  const connectionOwners = new HttpConnectionOwners(Date.now, owner => config.completionOutbox?.discardOwner(owner));
 
   const server = http.createServer((req, res) => {
-    handleHttpRequest(req, res, onMCPRequest);
+    handleHttpRequest(req, res, onMCPRequest, logger, config.authenticate, config.completionOutbox, connectionOwners, config.notificationHub);
   });
+  config.completionOutbox?.setHttpOwnerIsActive(owner =>
+    server.listening && (connectionOwners.isActive(owner) || (config.isExclusiveOwnerActive?.(owner) ?? false)),
+  );
 
   const candidates = getMcpPortCandidates(configuredPort);
   const failures: UnavailablePort[] = [];
@@ -225,6 +299,9 @@ export async function stopHttpServer(
   if (!server) {
     return;
   }
+  const address = server.address();
+  if (address && typeof address !== 'string')
+    mcpAttachmentObserver.clearPort(address.port);
 
   return new Promise((resolve) => {
     server.close(() => {
@@ -249,45 +326,179 @@ function extractCallerSessionId(url: string | undefined): string | undefined {
 }
 
 /**
+ * Extract the caller's spawned-agent id from the MCP URL path.
+ *
+ * URL format: /agent/{agentId} — encoded by `ptahMcpServerUrl`
+ * (`cli-agent-runtime/.../ptah-mcp-url.ts`) at spawn time (TASK_2026_402).
+ *
+ * This is the ONLY source of a spawned agent's identity. `ptah_agent_report`
+ * takes no `agentId` argument, because an id passed as a tool argument is an id
+ * an agent picks per call — a confused or misinstructed child would then post a
+ * report into another agent's session by accident, and every caller would have
+ * to be trusted to get it right. Ptah builds this URL itself and hands it to
+ * the child at spawn, so the honest path carries the right id by construction.
+ *
+ * **This is attribution.** Trust is the credential binding the HTTP gate
+ * stamps onto the request after Host, Origin, and token checks. The URL
+ * segment still closes the confused-deputy case for a child that presents
+ * its own token on another child's path: that mismatch is rejected before
+ * the tool runs. Do not treat the path alone as a credential.
+ */
+function extractCallerAgentId(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  const match = url.match(/^\/agent\/([^/?]+)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+}
+
+/**
  * Extract the caller's declared workspace root from the MCP URL path.
  *
  * Accepted URL grammar (CLOSED — pinned by http-server.handler.spec.ts):
  *   /                                  → anonymous
  *   /session/{id}                      → session only
+ *   /agent/{id}                        → agent only
  *   /workspace/{root}                  → workspace only
- *   /session/{id}/workspace/{root}     → both, session first — the ONLY
- *                                        combined order
+ *   /session/{id}/workspace/{root}     → session + workspace, session first
+ *   /agent/{id}/workspace/{root}       → agent + workspace, agent first
  *
- * The workspace segment must be TERMINAL (only a trailing slash or a query
- * string may follow), so `/workspace/{root}/session/{id}` is fully rejected
- * rather than half-parsed. `{root}` is `encodeURIComponent`-encoded by the
- * writer, so a Windows root (`D:\projects\x` → `D%3A%5Cprojects%5Cx`)
- * contains no `/` or `?` and round-trips exactly through decodeURIComponent.
+ * Optional terminal /profile/{name} follows any shape above, or stands alone.
+ * Writer: SdkQueryOptionsBuilder.buildMcpServers (agent-sdk).
+ *
+ * A leading segment and a workspace segment is the ONLY combined
+ * order, and the two leading kinds are mutually exclusive: a spawned agent
+ * carries no session id and a chat session carries no agent id.
+ *
+ * The workspace segment must be followed only by an optional /profile/{name},
+ * a trailing slash or a query string, so `/workspace/{root}/session/{id}` and
+ * `/workspace/{root}/agent/{id}` are fully rejected rather than half-parsed.
+ * `{root}` is `encodeURIComponent`-encoded by the writer, so a Windows root
+ * (`D:\projects\x` → `D%3A%5Cprojects%5Cx`) contains no `/` or `?` and
+ * round-trips exactly through decodeURIComponent.
  */
 function extractCallerWorkspaceRoot(
   url: string | undefined,
 ): string | undefined {
   if (!url) return undefined;
   const match = url.match(
-    /^(?:\/session\/[^/?]+)?\/workspace\/([^/?]+)\/?(?:\?.*)?$/,
+    /^(?:\/session\/[^/?]+|\/agent\/[^/?]+)?\/workspace\/([^/?]+)(?:\/profile\/[^/?]+)?\/?(?:\?.*)?$/,
   );
   return match?.[1] ? decodeURIComponent(match[1]) : undefined;
 }
 
 /**
- * Handle incoming HTTP request with CORS support
+ * Read the caller's CLI/provider identity off an optional `cli` query
+ * parameter on the MCP URL, e.g. `...?cli=antigravity`. This sits outside
+ * the closed path grammar above (CLOSED comment) — it is a query parameter,
+ * which every existing path extractor already tolerates and ignores
+ * (`(?:\?.*)?$`), so adding it does not touch that grammar.
+ *
+ * Written only by `AntigravityAcpProfile.buildMcpServers`
+ * (`acp-runtime/src/lib/profiles/antigravity-acp-profile.ts`), which tags
+ * Ptah's own HTTP MCP attachment's URL so `handleToolsList`
+ * (`mcp-core/protocol-dispatcher.ts`, TASK_2026_2331) can shorten only
+ * Antigravity's oversized tool descriptions — agy silently drops any Ptah
+ * MCP tool declaration over roughly 2.1 KB. Absent for every other caller.
+ */
+function extractCallerCli(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  const match = url.match(/[?&]cli=([^&]+)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+}
+
+/** Read the terminal profile within the closed grammar above (not caller identity). */
+function extractCallerToolProfile(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  const match = url.match(
+    /^(?:\/session\/[^/?]+|\/agent\/[^/?]+)?(?:\/workspace\/[^/?]+)?\/profile\/([^/?]+)\/?(?:\?.*)?$/,
+  );
+  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+}
+
+/**
+ * A signal aborted when the response closes before its reply finished — the
+ * caller dropped the connection (a client-side timeout, a cancelled tool call,
+ * a killed agent). A normal reply finishes the response first, so it never
+ * aborts. The `close` listener fires once and goes with the response.
+ */
+function abortOnEarlyClose(res: http.ServerResponse): AbortSignal {
+  const controller = new AbortController();
+  res.once('close', () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  return controller.signal;
+}
+
+/**
+ * Handle one HTTP request. Host, Origin, method, Content-Type, and the
+ * credential are decided before the body is parsed. No CORS headers are set.
  */
 async function handleHttpRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   onMCPRequest: (request: MCPRequest) => Promise<MCPResponse>,
+  logger: Logger,
+  authenticate?: (input: McpHttpAuthInput) => McpRequestAuth,
+  completionOutbox?: ExternalCompletionOutbox,
+  connectionOwners?: HttpConnectionOwners,
+  notificationHub?: McpNotificationHub,
 ): Promise<void> {
-  res.setHeader('Access-Control-Allow-Origin', 'http://localhost');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
+  const port = req.socket.localPort ?? 0;
+  const recordRejected = (
+    url: string | undefined,
+    reason: RejectionReason,
+  ): void => {
+    try {
+      const agentId = extractCallerAgentId(url);
+      if (agentId && /^[A-Za-z0-9-]{1,128}$/.test(agentId))
+        mcpAttachmentObserver.recordRejectedAttempt({
+          agentId,
+          port,
+          reason,
+          method: req.method === 'POST' ? 'POST' : 'OTHER',
+          time: Date.now(),
+        });
+    } catch {
+      // A malformed identity cannot be keyed to a lane.
+    }
+  };
+  if (!isAllowedHost(req.headers.host, port)) {
+    recordRejected(req.url, 'forbidden');
+    discardBody(req);
+    res.writeHead(403);
     res.end();
+    return;
+  }
+  if (isRejectedOrigin(req.headers.origin)) {
+    recordRejected(req.url, 'forbidden');
+    discardBody(req);
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (req.method === 'OPTIONS') {
+    discardBody(req);
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (
+    req.method === 'GET' &&
+    notificationHub !== undefined &&
+    req.url !== '/health' &&
+    acceptsEventStream(req.headers.accept)
+  ) {
+    const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+    if (authenticated === undefined) return;
+    // The legacy grace path accepts an untokened POST as read-only so old
+    // config files keep working. No old client opens a stream, so a stream
+    // needs a real credential: an untokened GET gets the same 401 as a POST
+    // after the grace window.
+    if (authenticated.accepted.legacy) {
+      recordRejected(authenticated.identityUrl, 'auth-required');
+      endAuthFailure(res, 401, MCP_AUTH_REQUIRED_CODE, MCP_AUTH_REQUIRED_MESSAGE);
+      return;
+    }
+    openNotificationStream(res, authenticated.accepted.binding, notificationHub);
     return;
   }
   if (req.method === 'GET' && (req.url === '/health' || req.url === '/')) {
@@ -300,6 +511,17 @@ async function handleHttpRequest(
     res.end(JSON.stringify({ error: 'Method not allowed' }));
     return;
   }
+  if (!isJsonContentType(req.headers['content-type'])) {
+    recordRejected(req.url, 'auth-required');
+    discardBody(req);
+    endAuthFailure(res, 415, MCP_AUTH_REQUIRED_CODE, MCP_CONTENT_TYPE_MESSAGE);
+    return;
+  }
+  const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+  if (authenticated === undefined) return;
+  const { accepted, identityUrl } = authenticated;
+  const externalOwner = connectionOwners?.resolve(accepted.externalOwner, req.headers['mcp-session-id']) ?? accepted.externalOwner;
+
   let body = '';
   let bodySize = 0;
 
@@ -326,27 +548,103 @@ async function handleHttpRequest(
     if (bodySize > MAX_BODY_SIZE) return; // Already handled above
 
     try {
-      const parsed = JSON.parse(body) as Record<string, unknown>;
-      if (!('id' in parsed) || parsed['id'] === undefined) {
-        res.writeHead(204);
+      const json: unknown = JSON.parse(body);
+      // Streamable HTTP: a POST that carries only notifications or responses
+      // gets 202 Accepted with no body. The Claude CLI opens its standalone
+      // GET SSE stream (the `tools/list_changed` channel) only after a 202 to
+      // `notifications/initialized`; a 204 skips that step.
+      if (isAcceptOnlyBody(json)) {
+        res.writeHead(202);
         res.end();
         return;
       }
+      const parsed = jsonRpcEnvelopeSchema.safeParse(json);
+      if (!parsed.success) {
+        endInvalidRequest(res);
+        return;
+      }
+      const id = parsed.data.id;
+      // A notification-shaped body never reaches here: isAcceptOnlyBody took it.
+      if (id === undefined) {
+        endInvalidRequest(res);
+        return;
+      }
 
-      const mcpRequest = parsed as unknown as MCPRequest;
-      const callerSessionId = extractCallerSessionId(req.url);
-      if (callerSessionId) {
-        mcpRequest._callerSessionId = callerSessionId;
-      }
-      const callerWorkspaceRoot = extractCallerWorkspaceRoot(req.url);
-      if (callerWorkspaceRoot) {
-        mcpRequest._callerWorkspaceRoot = callerWorkspaceRoot;
-      }
+      // Caller identity is transport-owned (TASK_2026_538 review F1): the
+      // reserved `_caller*` fields are dropped from the body and set ONLY from
+      // the URL, unconditionally — `undefined` when the URL carries none — so
+      // a body can never forge a session, agent, workspace scope or tool profile.
+      const {
+        _callerSessionId: _ignoredBodySession,
+        _callerAgentId: _ignoredBodyAgent,
+        _callerWorkspaceRoot: _ignoredBodyWorkspace,
+        _callerToolProfile: _ignoredBodyProfile,
+        _callerCapability: _ignoredBodyCapability,
+        _callerBinding: _ignoredBodyBinding,
+        _callerCli: _ignoredBodyCli,
+        _externalOwner: _ignoredBodyOwner,
+        _abortSignal: _ignoredBodySignal,
+        ...envelope
+      } = parsed.data;
+      const mcpRequest: MCPRequest = {
+        ...envelope,
+        id,
+        _callerSessionId: extractCallerSessionId(identityUrl),
+        _callerAgentId: extractCallerAgentId(identityUrl),
+        _callerWorkspaceRoot: extractCallerWorkspaceRoot(identityUrl),
+        _callerToolProfile: extractCallerToolProfile(identityUrl),
+        _callerCapability: accepted.binding.capability,
+        _callerBinding: accepted.binding,
+        _callerCli: extractCallerCli(identityUrl),
+        _externalOwner: externalOwner,
+        _abortSignal: abortOnEarlyClose(res),
+      };
+
+      if (
+        mcpRequest._callerAgentId &&
+        /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId)
+      )
+        mcpAttachmentObserver.recordAttempt({
+          agentId: mcpRequest._callerAgentId,
+          port,
+          reason: 'seen',
+          method:
+            mcpRequest.method === 'initialize' ||
+            mcpRequest.method === 'tools/list'
+              ? mcpRequest.method
+              : 'other',
+          time: Date.now(),
+        });
 
       const mcpResponse = await onMCPRequest(mcpRequest);
+      if (
+        mcpRequest._callerAgentId &&
+        /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
+        mcpRequest.method === 'initialize' &&
+        !('error' in mcpResponse) &&
+        req.socket.localPort
+      ) {
+        mcpAttachmentObserver.record({
+          agentId: mcpRequest._callerAgentId,
+          method: mcpRequest.method,
+          port: req.socket.localPort,
+          time: Date.now(),
+        });
+      }
+      // The caller is gone: there is no one to write the reply to.
+      if (res.destroyed) return;
 
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(mcpResponse));
+      writeHttpMcpResponse({
+        res,
+        response:
+          notificationHub !== undefined && mcpRequest.method === 'initialize'
+            ? advertiseListChanged(mcpResponse)
+            : mcpResponse,
+        method: mcpRequest.method,
+        status: isToolDenial(mcpResponse) ? 403 : 200,
+        owner: externalOwner, initialOwner: accepted.externalOwner,
+        outbox: completionOutbox, connections: connectionOwners, logger,
+      });
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown error';
@@ -364,4 +662,205 @@ async function handleHttpRequest(
       res.end(JSON.stringify(errorResponse));
     }
   });
+}
+
+type RejectionReason =
+  | 'auth-required'
+  | 'invalid-credential'
+  | 'forbidden'
+  | 'auth-error'
+  | 'invalid-url';
+
+/** An accepted credential and the credential-stripped identity URL. */
+interface AuthenticatedRequest {
+  readonly accepted: Extract<McpRequestAuth, { ok: true }>;
+  readonly identityUrl: string | undefined;
+}
+
+/**
+ * The credential steps every authenticated method shares: split the bearer
+ * from the URL, decode the identity, and ask the registry. On failure it
+ * records the rejection, discards the body, writes the error response, and
+ * returns `undefined`.
+ */
+function authenticateHttpRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  authenticate: ((input: McpHttpAuthInput) => McpRequestAuth) | undefined,
+  recordRejected: (url: string | undefined, reason: RejectionReason) => void,
+): AuthenticatedRequest | undefined {
+  const presented = splitCredential(req.headers.authorization, req.url);
+  if (!presented.ok) {
+    recordRejected(req.url, 'auth-required');
+    discardBody(req);
+    endAuthFailure(res, 401, MCP_AUTH_REQUIRED_CODE, MCP_AUTH_REQUIRED_MESSAGE);
+    return undefined;
+  }
+  const identityUrl = presented.identityUrl;
+  let authInput: McpHttpAuthInput;
+  try {
+    authInput = {
+      ...(presented.token === undefined ? {} : { token: presented.token }),
+      agentId: extractCallerAgentId(identityUrl),
+      sessionId: extractCallerSessionId(identityUrl),
+      workspaceRoot: extractCallerWorkspaceRoot(identityUrl),
+      toolProfile: extractCallerToolProfile(identityUrl),
+    };
+  } catch (error) {
+    // degradation-audit: reported - the handler returns a JSON-RPC parse error
+    // for a malformed caller identity URL.
+    recordRejected(identityUrl, 'invalid-url');
+    discardBody(req);
+    const errorMessage =
+      error instanceof Error ? error.message : 'Unknown error';
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        error: { code: -32700, message: 'Parse error', data: errorMessage },
+      }),
+    );
+    return undefined;
+  }
+  let decision: McpRequestAuth;
+  try {
+    decision =
+      authenticate === undefined
+        ? authenticateWithoutRegistry(authInput)
+        : authenticate(authInput);
+  } catch {
+    // degradation-audit: reported - the fixed 401 response avoids disclosure
+    // of credential details when authentication throws.
+    recordRejected(identityUrl, 'auth-error');
+    discardBody(req);
+    endAuthFailure(res, 401, MCP_AUTH_REQUIRED_CODE, MCP_AUTH_REQUIRED_MESSAGE);
+    return undefined;
+  }
+  if (!decision.ok) {
+    recordRejected(
+      identityUrl,
+      decision.failure.httpStatus === 403
+        ? 'forbidden'
+        : decision.failure.message === MCP_CREDENTIAL_INVALID_MESSAGE
+          ? 'invalid-credential'
+          : 'auth-required',
+    );
+    discardBody(req);
+    endAuthFailure(
+      res,
+      decision.failure.httpStatus,
+      decision.failure.jsonRpcCode,
+      decision.failure.message,
+    );
+    return undefined;
+  }
+  return { accepted: decision, identityUrl };
+}
+
+/** True when the `Accept` header names `text/event-stream`. */
+function acceptsEventStream(accept: string | undefined): boolean {
+  if (accept === undefined) return false;
+  return accept
+    .split(',')
+    .some((part) => part.split(';')[0]?.trim().toLowerCase() === 'text/event-stream');
+}
+
+/**
+ * Answer an authenticated GET with an SSE stream registered under its own
+ * binding. The stream carries only `notifications/tools/list_changed` and
+ * keep-alive comments, and leaves the hub when the response closes.
+ */
+function openNotificationStream(
+  res: http.ServerResponse,
+  binding: McpCallerBinding,
+  hub: McpNotificationHub,
+): void {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+  });
+  res.flushHeaders();
+  hub.register(binding, res);
+}
+
+/** `initialize` result with `capabilities.tools.listChanged: true` added. */
+function advertiseListChanged(response: MCPResponse): MCPResponse {
+  const result = response.result;
+  if (response.error !== undefined || typeof result !== 'object' || result === null) {
+    return response;
+  }
+  const record = result as Record<string, unknown>;
+  const capabilities = isPlainRecord(record['capabilities']) ? record['capabilities'] : {};
+  const tools = isPlainRecord(capabilities['tools']) ? capabilities['tools'] : {};
+  return {
+    ...response,
+    result: {
+      ...record,
+      capabilities: { ...capabilities, tools: { ...tools, listChanged: true } },
+    },
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNotificationOrResponse(message: unknown): boolean {
+  if (jsonRpcClientResponseSchema.safeParse(message).success) return true;
+  const envelope = jsonRpcEnvelopeSchema.safeParse(message);
+  return envelope.success && envelope.data.id === undefined;
+}
+
+/**
+ * True for a body that holds only JSON-RPC notifications or responses: one
+ * message, or a non-empty batch of them. A batch with any request is not
+ * accept-only; this server does not answer batched requests, so it stays a
+ * 400 Invalid Request as before.
+ */
+function isAcceptOnlyBody(json: unknown): boolean {
+  if (Array.isArray(json)) {
+    return json.length > 0 && json.every(isNotificationOrResponse);
+  }
+  return isNotificationOrResponse(json);
+}
+
+function discardBody(req: http.IncomingMessage): void {
+  req.resume();
+}
+
+function endInvalidRequest(res: http.ServerResponse): void {
+  res.writeHead(400, { 'Content-Type': 'application/json' });
+  res.end(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    }),
+  );
+}
+
+/** Auth failures carry no `data` and no token. The id was not parsed. */
+function endAuthFailure(
+  res: http.ServerResponse,
+  status: number,
+  code: number,
+  message: string,
+): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code, message },
+    }),
+  );
+}
+
+function isToolDenial(response: MCPResponse): boolean {
+  return (
+    response.error?.code === MCP_CALLER_FORBIDDEN_CODE &&
+    response.error.message === MCP_TOOL_DENIED_MESSAGE
+  );
 }

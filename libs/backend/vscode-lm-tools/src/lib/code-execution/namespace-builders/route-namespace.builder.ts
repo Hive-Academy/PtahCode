@@ -1,0 +1,254 @@
+/**
+ * `ptah.route` namespace (TASK_2026_646, part A §8).
+ *
+ * `decide` resolves `LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE` on every
+ * call. Hosts do not call `registerLaneRoutingServices` until Batch 30, so
+ * this is a locator, not an `@inject` on a class a host constructs today.
+ * An unregistered service throws {@link RoutingUnavailableError} (F9)
+ * before any agent I/O.
+ */
+import {
+  applicableLimits,
+  classifyOwnerModelLimits,
+  FRESHNESS_MS,
+  MODEL_POOLS,
+  modelPoolKeys,
+  NEAR_LIMIT_PERCENT,
+  type CliDetectionResult,
+  type LaneLimitState,
+  type RoutingBypassEvent,
+} from '@ptah-extension/shared';
+import {
+  LANE_ROUTING_TOKENS,
+  type RouteLimitEvidence,
+  type RouteCandidateSource,
+  type RouteDecideArgs,
+  type RouteDecideResult,
+  type RouteDecideService,
+  type HostRoutingSetting,
+  type RoutingBypassRecorderPort,
+} from '@ptah-extension/lane-routing';
+import type { AgentNamespace } from '../types';
+import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
+import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
+import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
+
+/** F9. The skill treats this sentence as "tool not listed". */
+export const ROUTING_UNAVAILABLE_MESSAGE =
+  "routing is not available in this host; use the skill's rule tables";
+
+export class RoutingUnavailableError extends Error {
+  constructor() {
+    super(ROUTING_UNAVAILABLE_MESSAGE);
+    this.name = 'RoutingUnavailableError';
+  }
+}
+
+/**
+ * The two container methods this namespace uses. `DependencyContainer`
+ * satisfies it. `isRegistered(token, true)` includes parent containers.
+ */
+export interface RouteServiceLocator {
+  isRegistered(token: symbol, recursive?: boolean): boolean;
+  resolve<T>(token: symbol): T;
+}
+
+export interface RouteNamespace extends Partial<SpawnRouteReader> {
+  recordBypass?(event: RoutingBypassEvent): void;
+  /** Counts an audit event the dispatcher could not build (R2-8). */
+  noteBypassDropped?(): void;
+  decide(
+    args: RouteDecideArgs,
+    context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
+  ): Promise<RouteDecideResult>;
+}
+
+export interface RouteNamespaceDependencies {
+  readonly agent: Pick<AgentNamespace, 'list' | 'limits' | 'listRoles' | 'hasConfiguredSpawnLane'>;
+  /** Lazy caller-bound child eligibility; absent hosts offer no child session. */
+  readonly childSession?: { canStart(): SessionChildEligibility };
+  readonly hasIDECapabilities: boolean;
+  readonly readSpawnRoutingPolicy?: SpawnRouteReader['readSpawnRoutingPolicy'];
+  /** Read on every call. Absent or unregistered → F9, and no agent I/O. */
+  readonly container: RouteServiceLocator | undefined;
+}
+
+type RouteAgent = RouteNamespaceDependencies['agent'];
+
+/**
+ * `RouteDecideService` when the host has registered it. `undefined` when
+ * the container is missing or the token is not registered. Does not throw
+ * for the unregistered case.
+ */
+export function resolveRouteDecideService(
+  container: RouteServiceLocator | undefined,
+): RouteDecideService | undefined {
+  if (!container) return undefined;
+  const token = LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE;
+  if (!container.isRegistered(token, true)) return undefined;
+  return container.resolve<RouteDecideService>(token);
+}
+
+/**
+ * Limit-map key. Same rule as lane-routing's `laneCandidateId`: `ptahCliId`
+ * for a Ptah CLI row that has one, otherwise `cli`. That helper is not on
+ * the public barrel.
+ */
+function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
+  if (row.cli === 'ptah-cli' && row.ptahCliId) return row.ptahCliId;
+  return row.cli;
+}
+
+export function buildRouteCandidateSource(
+  agent: RouteAgent,
+  readListDeps?: () => EffectiveToolListDependencies | null,
+  childSession?: { canStart(): SessionChildEligibility },
+  now: () => number = Date.now,
+): RouteCandidateSource {
+  const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows, options) => {
+    const listed = await agent.limits?.(rows, { ...options, allowCliFallback: true });
+    if (listed === undefined) return null;
+    const map = new Map<string, RouteLimitEvidence>();
+    const checkedAt = now();
+    for (const entry of listed) {
+      const { owner, snapshot } = entry;
+      const context = { now: checkedAt, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS };
+      const modelLimits = owner && snapshot && applicableLimits(snapshot, undefined).poolAlternatives?.length
+        ? {
+            owner,
+            snapshot,
+            context,
+            pools: modelPoolKeys(owner.providerId).map((key) => ({
+              key,
+              label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+              state: classifyOwnerModelLimits(owner, snapshot, key, context).state,
+            })),
+          }
+        : undefined;
+      map.set(limitKey(entry.row), {
+        state: effectiveLaneState(entry, checkedAt),
+        lookup: entry.lookup,
+        status: entry.snapshot?.status ?? null,
+        readAt: entry.snapshot?.readAt ?? null,
+        ...(modelLimits === undefined ? {} : { modelLimits }),
+      });
+    }
+    return map;
+  };
+  return {
+    childSessionEligible: () => childSession?.canStart().ok === true,
+    rows: async () => {
+      const rows = [...await agent.list()];
+      const rowsById = new Map(rows.map(row => [limitKey(row), row]));
+      return Object.defineProperty(rows, 'rowsById', { value: rowsById });
+    },
+
+    limits: async (rows, options) => {
+      const evidence = await limitEvidence(rows, options);
+      if (evidence === null) return null;
+      const states = new Map<string, LaneLimitState>();
+      for (const [id, entry] of evidence) states.set(id, entry.state);
+      return states;
+    },
+    limitEvidence,
+
+    // A rejection stays a rejection. Gather records "roles unavailable"
+    // and still offers built-in roles. Swallowing it as [] would hide that.
+    roles: () => agent.listRoles(),
+
+    tools: async (candidate, phase, rowsById) => {
+      const capability = candidate.kind === 'lane'
+        ? laneMcpTokenCapability(candidate.cli)
+        : 'privileged';
+      if (capability === null) return [];
+      if (candidate.kind === 'lane') {
+        const row = rowsById?.get(candidate.id);
+        if (row?.manifest?.mcp.state === 'unsupported') return [];
+        if (row?.manifest?.mcp.state !== 'supported') return null;
+      }
+      // An absent host config cannot prove the list matches tools/list.
+      const effectiveListDeps = readListDeps?.();
+      if (effectiveListDeps == null) return null;
+      return composeEffectiveToolList(
+        candidate.kind === 'lane' ? { kind: 'agent' } : { kind: 'session' },
+        'coding',
+        capability,
+        { kind: candidate.kind === 'lane' ? 'agent' : 'session',
+          capability,
+          phaseKind: phase.kind,
+          disallowedTools: phase.toolProfile?.disallowedTools ?? [],
+        },
+        effectiveListDeps,
+      ).map((tool) => tool.name);
+    },
+  };
+}
+
+export function buildRouteNamespace(
+  deps: RouteNamespaceDependencies,
+): RouteNamespace {
+  const service = () => {
+    const resolved = resolveRouteDecideService(deps.container);
+    if (!resolved) throw new RoutingUnavailableError();
+    return resolved;
+  };
+  const candidateSource = () => buildRouteCandidateSource(deps.agent, () => {
+    const token = LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING;
+    if (!deps.container?.isRegistered(token, true)) return null;
+    const setting = deps.container.resolve<Pick<HostRoutingSetting, 'disabledMcpNamespaces'>>(token);
+    const disabledMcpNamespaces = setting.disabledMcpNamespaces();
+    return disabledMcpNamespaces === null
+      ? null
+      : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
+  }, deps.childSession);
+  return {
+    decide: async (args, context) => service().decide(args, candidateSource(), context),
+    readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
+    get recordBypass(): RouteNamespace['recordBypass'] {
+      const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
+      if (!deps.container?.isRegistered(token, true)) return undefined;
+      const recorder = deps.container.resolve<RoutingBypassRecorderPort>(token);
+      return recorder.record.bind(recorder);
+    },
+    get noteBypassDropped(): RouteNamespace['noteBypassDropped'] {
+      const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
+      if (!deps.container?.isRegistered(token, true)) return undefined;
+      const recorder = deps.container.resolve<RoutingBypassRecorderPort>(token);
+      return recorder.noteDropped?.bind(recorder);
+    },
+    async hasSpawnLane(selector, signal) {
+      if (selector.ptahCliId && deps.agent.hasConfiguredSpawnLane) {
+        return deps.agent.hasConfiguredSpawnLane(selector.ptahCliId, signal);
+      }
+      const rows = await deps.agent.list();
+      if (signal.aborted) return undefined;
+      const match = spawnLaneInRows(rows, selector);
+      // Combined lists can omit provider rows if registration failed.
+      return selector.ptahCliId && match === false ? undefined : match;
+    },
+    get spawnContext(): SpawnRouteReader['spawnContext'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.spawnContext?.bind(resolved);
+    },
+    get rankForSpawn(): SpawnRouteReader['rankForSpawn'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      if (!resolved?.rankForSpawn) return undefined;
+      return (args, captureRows) => {
+        const source = candidateSource();
+        return resolved.rankForSpawn(args, {
+          ...source,
+          rows: async (...options) => {
+            const rows = await source.rows(...options);
+            captureRows?.(rows);
+            return rows;
+          },
+        });
+      };
+    },
+    get spawnFacts(): SpawnRouteReader['spawnFacts'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.spawnFacts?.bind(resolved);
+    },
+  };
+}

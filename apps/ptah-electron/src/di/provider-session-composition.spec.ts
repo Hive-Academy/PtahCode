@@ -1,0 +1,704 @@
+import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import which from 'which';
+import { container, type DependencyContainer } from 'tsyringe';
+import { TOKENS, type AuthSecretsService, type Logger, type SentryService } from '@ptah-extension/vscode-core';
+import { PLATFORM_TOKENS, ProcessTerminationError, type IProcessSpawner } from '@ptah-extension/platform-core';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  prewarmAntigravityCliUsage,
+} from '@ptah-extension/auth-providers';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  CHAT_TOKENS,
+  ProviderSessionPool,
+  SESSION_DELETE_TOKENS,
+  type ProviderSessionAuthStatusProbe,
+  type ProviderSessionDeleteRelease,
+} from '@ptah-extension/rpc-handlers';
+import { AcpProviderSessionError, createAcpProviderSessionRuntime } from '@ptah-extension/acp-runtime';
+import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
+import { CliDetectionService, laneAcpCommandPreparer } from '@ptah-extension/cli-agent-runtime';
+import { SessionId, type ProviderSessionProfileId } from '@ptah-extension/shared';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import {
+  ELECTRON_PROVIDER_SESSION_PROFILES,
+  bindElectronProviderSessionChat,
+  createProviderSessionContextDeps,
+  createProviderSessionControlSettings,
+  withAntigravityUsagePrewarm,
+} from './provider-session-composition';
+import { ELECTRON_PROVIDER_SESSION_BOUND_TOKENS } from './expected-resolvable';
+import { hasElectronProviderSessionBindings } from './provider-session-binding-registry';
+
+jest.mock('@ptah-extension/acp-runtime', () => ({
+  ...jest.requireActual<typeof import('@ptah-extension/acp-runtime')>(
+    '@ptah-extension/acp-runtime',
+  ),
+  createAcpProviderSessionRuntime: jest.fn(() => ({ open: jest.fn() })),
+}));
+
+jest.mock('which', () => jest.fn());
+
+jest.mock('@ptah-extension/auth-providers', () => ({
+  ...jest.requireActual<typeof import('@ptah-extension/auth-providers')>(
+    '@ptah-extension/auth-providers',
+  ),
+  prewarmAntigravityCliUsage: jest.fn(),
+}));
+
+const SESSION = SessionId.from('11111111-1111-4111-8111-111111111111');
+
+interface Harness {
+  readonly scope: DependencyContainer;
+  readonly getDetection: jest.Mock;
+  readonly adapter: { detect: jest.Mock; listModels: jest.Mock };
+}
+
+function harness(): Harness {
+  const scope = container.createChildContainer();
+  const adapter = {
+    detect: jest.fn(async () => ({ installed: true, version: '1.2.3' })),
+    listModels: jest.fn(async () => []),
+  };
+  const kimiAdapter = {
+    detect: jest.fn(async () => ({ installed: true })),
+  };
+  scope.registerInstance(TOKENS.LOGGER, createMockLogger());
+  scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn: jest.fn() });
+  const getDetection = jest.fn(async () => ({ installed: true, path: '/bin/copilot' }));
+  scope.registerInstance(TOKENS.CLI_DETECTION_SERVICE, {
+    getDetection,
+    getAdapter: jest.fn((profile: ProviderSessionProfileId) =>
+      profile === 'kimi' ? kimiAdapter : adapter,
+    ),
+  });
+  scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {
+    get: jest.fn(async () => null),
+    updateProviderSessionExecution: jest.fn(),
+  });
+  scope.registerInstance(
+    AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+    { resolveExecutionProfile: jest.fn() },
+  );
+  scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {});
+  scope.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, {
+    extensionPath: '/app',
+    globalStoragePath: '/storage',
+  });
+  scope.registerInstance(TOKENS.WEBVIEW_MANAGER, {
+    broadcastMessage: jest.fn(),
+  });
+  scope.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, {
+    resolve: jest.fn(),
+  });
+  return { scope, adapter, getDetection };
+}
+
+function input() {
+  return {
+    scopeResolver: { readForPath: jest.fn(() => undefined) },
+    settingsStore: {
+      readGlobal: jest.fn(),
+      writeGlobal: jest.fn(async () => undefined),
+    } as never,
+    pidLedger: { record: jest.fn(), remove: jest.fn() },
+  };
+}
+
+const lookup = { lookup: jest.fn(() => undefined) };
+
+describe('Electron provider-session composition', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('builds the runtime for the admitted profiles and registers nothing until register', async () => {
+    const h = harness();
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+
+    expect(binding.profiles).toEqual(['antigravity', 'copilot', 'kimi']);
+    expect(ELECTRON_PROVIDER_SESSION_PROFILES).toEqual(['antigravity', 'copilot', 'kimi']);
+    const [deps] = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1) ?? [];
+    expect(deps?.profiles.map((profile) => profile.vendor)).toEqual(['antigravity', 'copilot', 'kimi']);
+    for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
+      expect(h.scope.isRegistered(token)).toBe(false);
+    expect(hasElectronProviderSessionBindings()).toBe(false);
+
+    binding.register();
+    for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
+      expect(h.scope.isRegistered(token)).toBe(true);
+    expect(hasElectronProviderSessionBindings()).toBe(true);
+    expect(() => binding.register()).toThrow('already registered');
+    // Labelled like Codex (`codex-app-server`), never as the Ptah CLI.
+    expect(
+      h.scope.resolve<{ info: { id: string } }>(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS)
+        .info.id,
+    ).toBe('provider-session');
+
+    await binding.dispose();
+    expect(hasElectronProviderSessionBindings()).toBe(false);
+    await h.scope.dispose();
+  });
+
+  it('spawns with the lane command preparer so a Windows .cmd shim resolves', async () => {
+    const h = harness();
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    const [deps] = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1) ?? [];
+    expect(deps?.prepareCommand).toBe(laneAcpCommandPreparer);
+
+    const custom = jest.fn();
+    bindElectronProviderSessionChat(h.scope, { lookup } as never, {
+      ...input(),
+      prepareCommand: custom,
+    });
+    const [override] = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1) ?? [];
+    expect(override?.prepareCommand).toBe(custom);
+    await binding.dispose();
+    await h.scope.dispose();
+  });
+
+  it('binds an auth probe over the lane adapter with the profile sign-in hint', async () => {
+    const h = harness();
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+      CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+    );
+    const rows = await probe.probe();
+    expect(rows.antigravity).toEqual(
+      expect.objectContaining({
+        installed: true,
+        authenticated: false,
+        authenticationCheckedOnOpen: true,
+        version: '1.2.3',
+        signInHint: expect.any(String),
+      }),
+    );
+    expect(rows.copilot).toMatchObject({
+      installed: true,
+      authenticated: false,
+      authenticationCheckedOnOpen: true,
+      signInHint: 'Launch `copilot` in a terminal and run `/login`.',
+    });
+    expect(rows.antigravity?.signInHint.length).toBeGreaterThan(0);
+    await binding.dispose();
+    await h.scope.dispose();
+  });
+
+  it('refreshes Copilot sign-in on demand after terminal login and logout', async () => {
+    const h = harness();
+    let signedIn = false;
+    const prompt = jest.fn();
+    const close = jest.fn(async () => undefined);
+    const open = jest.fn(async () => {
+      if (!signedIn) throw new AcpProviderSessionError('auth-required', 'Sign in');
+      return { prompt, close } as unknown as Awaited<ReturnType<ReturnType<typeof createAcpProviderSessionRuntime>['open']>>;
+    });
+    jest.mocked(createAcpProviderSessionRuntime).mockReturnValueOnce({ open });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+      );
+      const refresh = { refreshProfile: 'copilot' } as const;
+      expect((await probe.probe()).copilot).toMatchObject({ authenticationCheckedOnOpen: true });
+      expect(open).not.toHaveBeenCalled();
+      expect((await probe.probe(refresh)).copilot).toEqual(expect.objectContaining({ authenticated: false }));
+      expect((await probe.probe()).copilot?.authenticationCheckedOnOpen).toBeUndefined();
+      signedIn = true;
+      expect((await probe.probe(refresh)).copilot?.authenticated).toBe(true);
+      expect((await probe.probe()).copilot?.authenticated).toBe(true);
+      signedIn = false;
+      expect((await probe.probe(refresh)).copilot).toEqual(expect.objectContaining({ authenticated: false }));
+      expect((await probe.probe()).copilot?.authenticationCheckedOnOpen).toBeUndefined();
+      expect((await probe.probe()).copilot?.authenticated).toBe(false);
+      expect(open).toHaveBeenCalledTimes(3);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(prompt).not.toHaveBeenCalled();
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('coalesces parallel checks and revalidates a warmed Copilot installation', async () => {
+    const h = harness();
+    jest.mocked(which).mockResolvedValue('/bin/copilot');
+    const spawn = jest.fn<ReturnType<IProcessSpawner['spawnProcess']>, Parameters<IProcessSpawner['spawnProcess']>>(
+      () => {
+        const child = new EventEmitter();
+        const stdout = new PassThrough();
+        queueMicrotask(() => {
+          stdout.end('1.2.3');
+          child.emit('close', 0, null);
+        });
+        return Object.assign(child, {
+          stdout, stdin: null, stderr: null, pid: undefined, killed: false,
+          exitCode: null, whenSpawned: Promise.resolve(null), kill: () => false,
+        });
+      },
+    );
+    const detection = new CliDetectionService(
+      h.scope.resolve<Logger>(TOKENS.LOGGER), {} as SentryService,
+      { spawnProcess: spawn }, {} as AuthSecretsService,
+    );
+    h.scope.registerInstance(TOKENS.CLI_DETECTION_SERVICE, {
+      getDetection: detection.getDetection.bind(detection),
+      getAdapter: () => h.adapter,
+    });
+    const agent = createFakeAcpAgent();
+    const transportFactory = jest.fn(() => createFakeAcpTransport(agent));
+    const { createAcpProviderSessionRuntime: actualRuntime } =
+      jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+    jest.mocked(createAcpProviderSessionRuntime).mockImplementationOnce(
+      (deps) => actualRuntime({ ...deps, transportFactory }),
+    );
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS);
+      const refresh = { refreshProfile: 'copilot' } as const;
+      const results = await Promise.all([probe.probe(refresh), probe.probe(refresh), probe.probe()]);
+      expect(results[0]?.copilot?.authenticated).toBe(true);
+      expect(results[1]?.copilot?.authenticated).toBe(true);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0]?.[0].args).toEqual(['--version']);
+      expect(transportFactory).toHaveBeenCalledTimes(1);
+      expect(agent.received.map(({ method }) => method)).toEqual(['initialize', 'session/new']);
+
+      jest.mocked(which).mockRejectedValueOnce(new Error('Copilot removed from PATH'));
+      expect((await probe.probe(refresh)).copilot).toMatchObject({ installed: false, authenticated: false });
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(transportFactory).toHaveBeenCalledTimes(1);
+
+      jest.mocked(which).mockResolvedValue('/new/path/copilot');
+      const child = new EventEmitter();
+      const stdout = new PassThrough();
+      spawn.mockReturnValueOnce(Object.assign(child, {
+        stdout, stdin: null, stderr: null, pid: undefined, killed: false,
+        exitCode: null, whenSpawned: Promise.resolve(null), kill: () => false,
+      }));
+      const held = detection.getDetection('copilot', { waitForFresh: true });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      detection.invalidateCache();
+      const fresh = detection.getDetection('copilot', { waitForFresh: true });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(spawn).toHaveBeenCalledTimes(2);
+      stdout.end('old version');
+      child.emit('exit', 0, null);
+      child.emit('close', 0, null);
+      await held;
+      expect(await fresh).toMatchObject({ path: '/new/path/copilot', version: '1.2.3' });
+      expect(spawn).toHaveBeenCalledTimes(3);
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+      await agent.close();
+    }
+  });
+
+  it('includes CLI detection in the deadline and joins it before disposing', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    let completeDetection: (() => void) | undefined;
+    const detection = new Promise<{ installed: true; path: string }>((resolve) => {
+      completeDetection = () => resolve({ installed: true, path: '/bin/copilot' });
+    });
+    h.getDetection.mockReturnValue(detection);
+    const open = jest.fn();
+    jest.mocked(createAcpProviderSessionRuntime).mockReturnValueOnce({ open });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS);
+      const refresh = { refreshProfile: 'copilot' } as const;
+      const first = probe.probe(refresh);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect((await first).copilot?.authenticationCheckedOnOpen).toBe(true);
+      expect((await probe.probe(refresh)).copilot?.authenticationCheckedOnOpen).toBe(true);
+      expect(h.getDetection).toHaveBeenCalledTimes(1);
+      const disposed = jest.fn();
+      const disposal = binding.dispose().then(disposed);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(disposed).not.toHaveBeenCalled();
+      completeDetection?.();
+      await disposal;
+      expect(disposed).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      completeDetection?.();
+      jest.useRealTimers();
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('retains the timed-out slot and joins child exit on disposal during initialize', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    const agent = createFakeAcpAgent();
+    agent.handle('initialize', () => ({ hold: true }));
+    const transport = createFakeAcpTransport(agent);
+    const kill = jest.fn();
+    const transportFactory = jest.fn(() => ({ ...transport, kill }));
+    const { createAcpProviderSessionRuntime: actualRuntime } =
+      jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+    jest.mocked(createAcpProviderSessionRuntime).mockImplementationOnce(
+      (deps) => actualRuntime({ ...deps, transportFactory }),
+    );
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS);
+      const refresh = { refreshProfile: 'copilot' } as const;
+      const first = probe.probe(refresh);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(agent.received.map(({ method }) => method)).toEqual(['initialize']);
+      expect((await first).copilot?.authenticationCheckedOnOpen).toBe(true);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect((await probe.probe(refresh)).copilot?.authenticationCheckedOnOpen).toBe(true);
+      expect(transportFactory).toHaveBeenCalledTimes(1);
+      const disposed = jest.fn();
+      const disposal = binding.dispose().then(disposed);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(disposed).not.toHaveBeenCalled();
+      await transport.exit(0);
+      await disposal;
+      expect(disposed).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.exit(0);
+      jest.useRealTimers();
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('releases the refresh slot after a typed teardown failure while the child is still alive', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    let rejectOpen: (error: Error) => void = () => undefined;
+    let markExited: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => { markExited = resolve; });
+    const open = jest.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectOpen = reject;
+    })).mockResolvedValue({ close: jest.fn() });
+    jest.mocked(createAcpProviderSessionRuntime).mockReturnValueOnce({ open });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS);
+      const refresh = { refreshProfile: 'copilot' } as const;
+      const first = probe.probe(refresh);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect((await first).copilot?.authenticationCheckedOnOpen).toBe(true);
+      rejectOpen(new ProcessTerminationError(exited, new Error('kill denied')));
+      await jest.advanceTimersByTimeAsync(0);
+      expect((await probe.probe(refresh)).copilot?.authenticated).toBe(true);
+      expect(open).toHaveBeenCalledTimes(2);
+      await binding.dispose();
+    } finally {
+      markExited();
+      jest.useRealTimers();
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('aborts an in-flight initialize when the binding is disposed before the deadline', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    const agent = createFakeAcpAgent();
+    agent.handle('initialize', () => ({ hold: true }));
+    const transport = createFakeAcpTransport(agent);
+    const { createAcpProviderSessionRuntime: actualRuntime } =
+      jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+    jest.mocked(createAcpProviderSessionRuntime).mockImplementationOnce(
+      (deps) => actualRuntime({ ...deps, transportFactory: () => transport }),
+    );
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS);
+      const refresh = probe.probe({ refreshProfile: 'copilot' });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(agent.received.map(({ method }) => method)).toEqual(['initialize']);
+      await binding.dispose();
+      expect(transport.killCount).toBe(1);
+      expect((await refresh).copilot?.authenticationCheckedOnOpen).toBe(true);
+    } finally {
+      jest.useRealTimers();
+      await binding.dispose();
+      await h.scope.dispose();
+      await agent.close();
+    }
+  });
+
+  it('reports deferred when the Copilot ACP exchange times out', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    type Open = ReturnType<typeof createAcpProviderSessionRuntime>['open'];
+    const open = jest.fn<ReturnType<Open>, Parameters<Open>>((_request, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }),
+    );
+    jest.mocked(createAcpProviderSessionRuntime).mockReturnValueOnce({ open });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+      );
+      const refresh = probe.probe({ refreshProfile: 'copilot' });
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect((await refresh).copilot).toMatchObject({
+        installed: true, authenticated: false, authenticationCheckedOnOpen: true,
+      });
+      expect(open.mock.calls[0]?.[1]?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('directs users to install a missing Copilot CLI without a credential check', async () => {
+    const h = harness();
+    h.getDetection.mockResolvedValue({ installed: false });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+      );
+      expect((await probe.probe()).copilot).toEqual({
+        installed: false,
+        authenticated: false,
+        signInHint: 'Install the Copilot CLI, then try again.',
+      });
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('records a structured Copilot prompt rate limit on the chat session owner', async () => {
+    const h = harness();
+    const recordCooldown = jest.fn();
+    const recordOwnerEvidence = jest.fn();
+    h.scope.registerInstance(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, {
+      recordCooldown,
+      recordOwnerEvidence,
+    });
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    try {
+      const deps = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1)?.[0];
+      if (!deps?.onPromptError) throw new Error('Expected the prompt error observer');
+      const reset = Math.floor(Date.now() / 1000) + 60;
+      deps.onPromptError(
+        { profile: 'copilot', runId: 'chat-1' },
+        { code: 429, message: 'Synthetic rate limit', data: { resetAt: reset } },
+      );
+      expect(recordCooldown).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'copilot-cli', identityKind: 'unknown' }),
+        { observedAt: expect.any(Number), until: reset * 1000 },
+      );
+      expect(recordOwnerEvidence).not.toHaveBeenCalled();
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
+  });
+
+  it('leaves the Antigravity sign-in check to ACP on open', async () => {
+    const h = harness();
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+      CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+    );
+    const ensureTokensFresh = jest.fn(async () => true);
+    Object.assign(h.adapter, { ensureTokensFresh });
+    expect((await probe.probe()).antigravity).toMatchObject({
+      installed: true,
+      authenticated: false,
+      authenticationCheckedOnOpen: true,
+    });
+    expect(ensureTokensFresh).not.toHaveBeenCalled();
+    await binding.dispose();
+    await h.scope.dispose();
+  });
+
+  it('session delete closes an owned session through the adapter, then releases the pool entry', async () => {
+    const h = harness();
+    const release = jest
+      .spyOn(ProviderSessionPool.prototype, 'release')
+      .mockResolvedValue(undefined);
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    binding.register();
+    const owner = { owns: jest.fn(() => true), closeSession: jest.fn(async () => undefined) };
+    h.scope.registerInstance(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, owner);
+    const port = h.scope.resolve<ProviderSessionDeleteRelease>(
+      SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE,
+    );
+
+    await port.release(SESSION);
+    expect(owner.closeSession).toHaveBeenCalledWith(SESSION);
+    expect(release).toHaveBeenCalledWith(SESSION, 'deleted');
+
+    owner.owns.mockReturnValue(false);
+    owner.closeSession.mockClear();
+    await port.release(SESSION);
+    // A history-only entry has no adapter record; the pool still closes it.
+    expect(owner.closeSession).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(2);
+    await binding.dispose();
+    await h.scope.dispose();
+  });
+
+  it('dispose before register closes the pool once and tracks nothing', async () => {
+    const h = harness();
+    const dispose = jest.spyOn(ProviderSessionPool.prototype, 'dispose');
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
+    await Promise.all([binding.dispose(), binding.dispose()]);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(hasElectronProviderSessionBindings()).toBe(false);
+    await h.scope.dispose();
+  });
+});
+
+describe('Antigravity usage prewarm on open', () => {
+  const request = {} as never;
+  const session = {} as never;
+
+  beforeEach(() => jest.mocked(prewarmAntigravityCliUsage).mockClear());
+
+  it('passes the per-open signal to the prewarm, then opens', async () => {
+    const open = jest.fn(async () => session);
+    const logger = createMockLogger() as unknown as Logger;
+    const wrapped = withAntigravityUsagePrewarm({ open }, logger);
+    const signal = new AbortController().signal;
+
+    await expect(wrapped.open(request, signal)).resolves.toBe(session);
+    expect(prewarmAntigravityCliUsage).toHaveBeenCalledWith(logger, signal);
+    expect(open).toHaveBeenCalledWith(request, signal);
+  });
+
+  it('starts no prewarm for an open that is already aborted', async () => {
+    const open = jest.fn(async () => session);
+    const wrapped = withAntigravityUsagePrewarm(
+      { open },
+      createMockLogger() as unknown as Logger,
+    );
+    const abort = new AbortController();
+    abort.abort();
+
+    await wrapped.open(request, abort.signal);
+    expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith(request, abort.signal);
+  });
+});
+
+describe('provider-session context deps', () => {
+  it('omits absent services and resolves memory and harness sync on use', async () => {
+    const scope = container.createChildContainer();
+    expect(createProviderSessionContextDeps(scope)).toEqual({});
+    const memory = {
+      buildSessionStartBlock: jest.fn(async () => 'start'),
+      buildBlock: jest.fn(async () => 'block'),
+    };
+    const harness = { apply: jest.fn(async () => undefined) };
+    const capabilities = { resolve: jest.fn() };
+    const memoryFactory = jest.fn(() => memory);
+    scope.register(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR, { useFactory: memoryFactory });
+    scope.registerInstance(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC, harness);
+    scope.registerInstance(SDK_TOKENS.SDK_CAPABILITY_RESOLVER, capabilities);
+    const deps = createProviderSessionContextDeps(scope);
+    expect(deps.capabilityResolver).toBe(capabilities);
+    expect(memoryFactory).not.toHaveBeenCalled();
+    const call = (fn: unknown) => (fn as () => Promise<unknown>)();
+    await call(deps.memory?.buildBlock);
+    expect(memory.buildBlock).toHaveBeenCalledTimes(1);
+    await call(deps.harnessPolicySync?.apply);
+    expect(harness.apply).toHaveBeenCalledTimes(1);
+    await scope.dispose();
+  });
+});
+
+describe('provider-session control settings', () => {
+  const identity = {
+    version: 1 as const,
+    sessionId: SESSION,
+    providerId: 'antigravity-cli',
+    workspaceId: '/work',
+    runtime: 'provider-session' as const,
+    providerSession: { profile: 'antigravity' as const },
+  };
+
+  it('reads model, effort and permission under the provider namespace', () => {
+    const values: Record<string, unknown> = {
+      'provider.thirdParty.antigravity-cli.selectedModel': 'gemini-4-hydrogen-low',
+      'autopilot.enabled': true,
+      'autopilot.permissionLevel': 'auto-edit',
+    };
+    const readForPath = jest.fn((key: string) => values[key]);
+    const settings = createProviderSessionControlSettings(
+      { lookup: () => ({ persisted: identity, workspacePath: '/Work' }) },
+      { readForPath },
+    );
+    const result = settings(SESSION);
+    expect(result).toEqual(
+      expect.objectContaining({
+        workspacePath: '/Work',
+        authKey: 'thirdParty.antigravity-cli',
+        model: 'gemini-4-hydrogen-low',
+        permissionLevel: 'auto-edit',
+      }),
+    );
+    expect(readForPath).toHaveBeenCalledWith(
+      expect.any(String),
+      '/Work',
+      true,
+    );
+  });
+
+  it('refuses a session that is not a provider session or has no workspace', () => {
+    const settings = createProviderSessionControlSettings(
+      {
+        lookup: (id) =>
+          id === SESSION
+            ? { persisted: { ...identity, runtime: 'claude-sdk' } as never }
+            : undefined,
+      },
+      { readForPath: () => undefined },
+    );
+    expect(() => settings(SESSION)).toThrow(
+      expect.objectContaining({ code: 'unavailable' }),
+    );
+    const noWorkspace = createProviderSessionControlSettings(
+      { lookup: () => ({ persisted: identity }) },
+      { readForPath: () => undefined },
+    );
+    expect(() => noWorkspace(SESSION)).toThrow(
+      expect.objectContaining({ code: 'unavailable' }),
+    );
+  });
+
+  it('refuses an invalid saved permission level', () => {
+    const settings = createProviderSessionControlSettings(
+      { lookup: () => ({ persisted: identity, workspacePath: '/Work' }) },
+      {
+        readForPath: (key: string) =>
+          key === 'autopilot.enabled'
+            ? true
+            : key === 'autopilot.permissionLevel'
+              ? 'root'
+              : undefined,
+      },
+    );
+    expect(() => settings(SESSION)).toThrow(
+      expect.objectContaining({ code: 'runtime-failed' }),
+    );
+  });
+});

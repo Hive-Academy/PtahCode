@@ -28,13 +28,14 @@
  *     byte-for-byte intact.
  */
 import * as path from 'path';
-import {
-  createMockFileSystemProvider,
-  type MockFileSystemProvider,
-} from '@ptah-extension/platform-core/testing';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { NoOpTaskIndexNotifier } from './task-index.port';
+import {
+  NoOpTaskFolderVisibility,
+  type ITaskFolderVisibility,
+} from './task-folder-visibility.port';
 import { parseTaskFile } from './task-frontmatter';
 import { TaskWriterService } from './task-writer.service';
 
@@ -58,12 +59,15 @@ function carrierPath(id: string): string {
   return path.join(specsDir(), id, 'task.md');
 }
 
-function makeWriter() {
+function makeWriter(
+  visibility: ITaskFolderVisibility = new NoOpTaskFolderVisibility(),
+) {
   const fs = createMockFileSystemProvider();
   const writer = new TaskWriterService(
     fs,
     makeLogger(),
     new NoOpTaskIndexNotifier(),
+    visibility,
   );
   return { fs, writer };
 }
@@ -90,10 +94,8 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
     // THE property criterion 1 demands: two ids, not one.
     expect(a.task.id).not.toBe(b.task.id);
     expect(new Set([a.task.id, b.task.id]).size).toBe(2);
-    expect([a.task.id, b.task.id].sort()).toEqual([
-      `TASK_${YEAR}_001`,
-      `TASK_${YEAR}_002`,
-    ]);
+    expect(a.task.id).toMatch(/^TASK_\d{4}_\d{3,}_[0-9a-f]{4}$/);
+    expect(b.task.id).toMatch(/^TASK_\d{4}_\d{3,}_[0-9a-f]{4}$/);
 
     // Both carriers exist on disk and round-trip cleanly — neither create left a
     // half-written or clobbered folder behind.
@@ -113,22 +115,23 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
     expect(rawB).toContain('session B');
   });
 
-  it('a stale scan that re-proposes an already-claimed id retries to the next id and leaves the winner untouched', async () => {
+  it('a stale scan still produces a distinct id and leaves the winner untouched', async () => {
     const { fs, writer } = makeWriter();
 
     // Session A wins _001 first, the honest way.
     const a = await writer.create(ROOT, { title: 'winner A', type: 'FEATURE' });
     expect(a.success).toBe(true);
     if (!a.success) return;
-    expect(a.task.id).toBe(`TASK_${YEAR}_001`);
+    expect(a.task.id).toMatch(/^TASK_\d{4}_\d{3,}_[0-9a-f]{4}$/);
+    expect(a.task.id).toMatch(new RegExp(`^TASK_${YEAR}_001_`));
 
     // Snapshot A's carrier so we can prove B never writes over it.
     const aCarrierBefore = await fs.readFile(carrierPath(a.task.id));
 
     // Session B scans a STALE listing: its first `readDirectory` returns empty,
     // as if B read `.ptah/specs` before A's folder was visible (a network share,
-    // an FS cache). So B proposes `_001` too — the exact interleaving that lost
-    // 188/189. Every later scan is real, so B's retry sees A's folder.
+    // an FS cache). B therefore proposes numeric sequence `_001` too, while its
+    // independently drawn suffix keeps the full id distinct.
     const realReadDirectory = fs.readDirectory.getMockImplementation();
     if (!realReadDirectory) throw new Error('mock readDirectory missing');
     let stale = true;
@@ -142,17 +145,16 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
 
     const b = await writer.create(ROOT, { title: 'loser B', type: 'BUGFIX' });
 
-    // B did NOT clobber and did NOT fail: it walked past A's folder to the next
-    // free id. That is the whole fix — a lost race is a retry, not a loss.
+    // B did NOT clobber and did NOT fail: the discriminator makes its full id
+    // distinct even though the stale scan selected the same numeric sequence.
     expect(b.success).toBe(true);
     if (!b.success) return;
-    expect(b.task.id).toBe(`TASK_${YEAR}_002`);
+    expect(b.task.id).toMatch(/^TASK_\d{4}_\d{3,}_[0-9a-f]{4}$/);
     expect(b.task.id).not.toBe(a.task.id);
 
-    // B tried to claim _001 and was rejected by the exclusive create before it
-    // could touch A's folder.
+    // B claimed only its own suffixed folder and never touched A's folder.
     expect(fs.createDirectoryExclusive).toHaveBeenCalledWith(
-      path.join(specsDir(), `TASK_${YEAR}_001`),
+      path.join(specsDir(), b.task.id),
     );
 
     // Criterion 2: A's carrier is byte-for-byte what A wrote. No overwrite.
@@ -160,5 +162,115 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
     expect(aCarrierAfter).toBe(aCarrierBefore);
     expect(aCarrierAfter).toContain('winner A');
     expect(aCarrierAfter).not.toContain('loser B');
+  });
+
+  /**
+   * The cross-CHECKOUT half of the same race (TASK_2026_403).
+   *
+   * `.ptah/**` is gitignored, so a sibling worktree's task folders are visible
+   * only through `git worktree list` + a directory read, and a branch pushed to
+   * `origin/main` only through `git ls-tree`. Without either, this checkout's
+   * local scan is empty and it happily re-proposes a NUMBER another checkout
+   * already owns — the exclusive `mkdir` cannot save it, because the two
+   * folders live on different paths and both claims succeed.
+   */
+  it('does not re-propose a number that only another checkout can see', async () => {
+    const elsewhere: ITaskFolderVisibility = {
+      async listBeyondWorkspace() {
+        return [`TASK_${YEAR}_001_aaaa`];
+      },
+    };
+    const { writer } = makeWriter(elsewhere);
+
+    const created = await writer.create(ROOT, {
+      title: 'second checkout',
+      type: 'FEATURE',
+    });
+
+    expect(created.success).toBe(true);
+    if (!created.success) return;
+    expect(created.task.id).toMatch(
+      new RegExp(`^TASK_${YEAR}_002_[0-9a-f]{4}$`),
+    );
+  });
+});
+
+
+describe('TaskWriterService.create deadlines and request identity', () => {
+  const input = { title: 'Retryable create', type: 'FEATURE' } as const;
+  const options = (requestId: string) => ({
+    requestId,
+    preClaimDeadlineMs: Date.now() + 100,
+    responseDeadlineMs: Date.now() + 200,
+  });
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('times out a stalled visibility read before claiming and can retry the same request', async () => {
+    const listBeyondWorkspace = jest.fn()
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockResolvedValue([]);
+    const { writer, fs } = makeWriter({ listBeyondWorkspace });
+
+    const pending = writer.create(ROOT, input, options('visibility-retry'));
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(pending).resolves.toMatchObject({
+      success: false,
+      requestId: 'visibility-retry',
+      error: { code: 'TASK_CREATE_TIMEOUT', phase: 'visibility', outcome: 'no-claim' },
+    });
+    expect(fs.createDirectoryExclusive).not.toHaveBeenCalled();
+
+    await expect(writer.create(ROOT, input, options('visibility-retry')))
+      .resolves.toMatchObject({ success: true, requestId: 'visibility-retry' });
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the original claim phase to a retry and reconciles one carrier', async () => {
+    const { writer, fs } = makeWriter();
+    const claim = fs.createDirectoryExclusive.getMockImplementation();
+    if (!claim) throw new Error('Missing exclusive claim implementation');
+    fs.createDirectoryExclusive.mockImplementationOnce(async (folder) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      await claim(folder);
+    });
+
+    const first = writer.create(ROOT, input, options('claim-retry'));
+    await jest.advanceTimersByTimeAsync(200);
+    const unknown = {
+      success: false,
+      requestId: 'claim-retry',
+      error: { code: 'TASK_CREATE_OUTCOME_UNKNOWN', phase: 'claim', outcome: 'unknown' },
+    };
+    await expect(first).resolves.toMatchObject(unknown);
+    const second = writer.create(ROOT, input, options('claim-retry'));
+    await jest.advanceTimersByTimeAsync(200);
+    await expect(second).resolves.toMatchObject(unknown);
+    await jest.advanceTimersByTimeAsync(100);
+
+    await expect(writer.create(ROOT, input, options('claim-retry')))
+      .resolves.toMatchObject({ success: true, requestId: 'claim-retry' });
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(1);
+    expect(fs.writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a settled request at capacity and admits new requests after expiry', async () => {
+    const { writer, fs } = makeWriter();
+    const first = await writer.create(ROOT, input, options('retained'));
+    expect(first.success).toBe(true);
+    for (let index = 0; index < 127; index += 1) {
+      await expect(writer.create(ROOT, input, options(`fill-${index}`)))
+        .resolves.toMatchObject({ success: true });
+    }
+
+    await expect(writer.create(ROOT, input, options('new-request')))
+      .resolves.toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+    await expect(writer.create(ROOT, input, options('retained'))).resolves.toEqual(first);
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(128);
+
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    await expect(writer.create(ROOT, input, options('new-request')))
+      .resolves.toMatchObject({ success: true });
   });
 });

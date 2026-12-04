@@ -10,14 +10,17 @@
  *   3. `apply()` → `undo()` restores the tree byte-for-byte, deletions included.
  *   4. An unreadable contract stamp refuses to run rather than guessing.
  */
+import 'reflect-metadata';
 import * as path from 'path';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { NoOpTaskIndexNotifier } from './task-index.port';
+import { NoOpTaskFolderVisibility } from './task-folder-visibility.port';
 import { parseTaskFile } from './task-frontmatter';
 import { TaskWriterService } from './task-writer.service';
 import { TaskDoctorService } from './task-doctor.service';
+import { TASK_SPECS_TOKENS } from './di/tokens';
 
 function makeLogger(): Logger {
   return {
@@ -37,6 +40,7 @@ function makeDoctor() {
     fs,
     makeLogger(),
     new NoOpTaskIndexNotifier(),
+    new NoOpTaskFolderVisibility(),
   );
   const doctor = new TaskDoctorService(fs, makeLogger(), writer);
   return { fs, writer, doctor };
@@ -69,6 +73,23 @@ describe('TaskDoctorService.plan', () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
     expect(fs.writeFileBytes).not.toHaveBeenCalled();
     expect(fs.delete).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A removed task leaves its git-ignored `.harvested.json` behind. Adopting
+   * that folder would put a finished task back on the board as new `backlog`.
+   */
+  it('never adopts a folder that holds only hidden residue', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(specPath('TASK_2026_165', '.harvested.json'), '{}');
+
+    const result = await doctor.plan(ROOT);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(
+      result.plan.actions.some((a) => a.folderName === 'TASK_2026_165'),
+    ).toBe(false);
   });
 
   it('infers `done` — NOT `backlog` — for a folder carrying a test report', async () => {
@@ -642,6 +663,34 @@ describe('TaskDoctorService.undo', () => {
     const result = await doctor.undo(ROOT);
     expect(result.ok).toBe(false);
     expect(result.error?.code).toBe('JOURNAL_NOT_FOUND');
+  });
+});
+
+/**
+ * Mirrors the same assertion in `registry-generator.service.spec.ts`.
+ *
+ * esbuild does not implement `emitDecoratorMetadata`, so the bundled
+ * Electron/VS Code hosts carry NO `design:paramtypes`. Every test above
+ * constructs the doctor by hand and would keep passing with the decorator
+ * removed, while the shipped bundle would build it with `writer === undefined`
+ * and `apply()` would throw on the first `this.writer` access. Only the
+ * explicit token survives bundling, so assert the token itself.
+ */
+describe('TaskDoctorService DI metadata', () => {
+  it('declares an explicit writer token for metadata-stripped bundles', () => {
+    const tokens = Reflect.getOwnMetadata(
+      'injectionTokens',
+      TaskDoctorService,
+    ) as Record<number, unknown> | undefined;
+
+    expect(tokens).toBeDefined();
+    const third = tokens?.[2] as { token?: unknown } | undefined;
+    const resolved =
+      third && typeof third === 'object' && 'token' in third
+        ? third.token
+        : third;
+
+    expect(resolved).toBe(TASK_SPECS_TOKENS.TASK_WRITER);
   });
 });
 

@@ -1,4 +1,6 @@
+import { SURFACE_ACTIVE } from '@ptah-extension/core';
 import {
+  inject,
   Component,
   input,
   computed,
@@ -6,6 +8,8 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
+import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
+import { PtahBadgeDirective } from '@ptah-extension/ui';
 import {
   LucideAngularModule,
   Brain,
@@ -40,7 +44,7 @@ export type ParsedBlock =
 @Component({
   selector: 'ptah-agent-summary',
   standalone: true,
-  imports: [MarkdownModule, LucideAngularModule],
+  imports: [SurfaceMarkdownPipe, MarkdownModule, LucideAngularModule, PtahBadgeDirective],
   template: `
     <div class="space-y-1.5">
       @for (block of parsedBlocks(); track $index) {
@@ -72,7 +76,9 @@ export type ParsedBlock =
                   <div
                     class="prose prose-xs prose-invert max-w-none text-[11px] text-base-content-muted pt-1.5"
                   >
-                    <markdown [data]="block.content" />
+                    <markdown
+                      [data]="block.content | surfaceMarkdown: surfaceActive()"
+                    />
                   </div>
                 </div>
               }
@@ -85,9 +91,9 @@ export type ParsedBlock =
                 class="w-3.5 h-3.5 text-info mt-0.5 flex-shrink-0"
               />
               <div class="flex-1 min-w-0">
-                <span class="badge badge-xs badge-ghost font-mono">{{
-                  block.name
-                }}</span>
+                <span ptahBadge size="xs" class="font-mono"
+                  ><span class="ptah-badge-text">{{ block.name }}</span></span
+                >
                 @if (getMainParam(block)) {
                   <span class="text-base-content-muted ml-1 truncate">{{
                     getMainParam(block)
@@ -99,7 +105,9 @@ export type ParsedBlock =
           @case ('text') {
             @if (block.content.trim()) {
               <div class="prose prose-xs prose-invert max-w-none text-[12px]">
-                <markdown [data]="block.content" />
+                <markdown
+                  [data]="block.content | surfaceMarkdown: surfaceActive()"
+                />
               </div>
             }
           }
@@ -110,6 +118,8 @@ export type ParsedBlock =
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AgentSummaryComponent {
+  protected readonly surfaceActive = inject(SURFACE_ACTIVE);
+
   readonly content = input.required<string>();
   readonly BrainIcon = Brain;
   readonly WrenchIcon = Wrench;

@@ -1,3 +1,4 @@
+const plugin = require('tailwindcss/plugin');
 const { createGlobPatternsForDependencies } = require('@nx/angular/tailwind');
 const { join } = require('path');
 
@@ -29,17 +30,108 @@ module.exports = {
          * "fails contrast".
          */
         'base-content-muted': 'oklch(var(--bcm, var(--bc)) / <alpha-value>)',
+        'state-run': 'var(--state-ink-run, oklch(var(--in)))',
+        'state-need': 'var(--state-ink-need, oklch(var(--wa)))',
+        'state-err': 'var(--state-ink-err, oklch(var(--er)))',
+        'state-done': 'var(--state-ink-done, oklch(var(--su)))',
+        'state-idle': 'var(--state-ink-idle, oklch(var(--bc)))',
+        'surface-0': 'var(--surface-0)',
+        'surface-1': 'var(--surface-1)',
+        'surface-2': 'var(--surface-2)',
+        'surface-3': 'var(--surface-3)',
+        'surface-border': 'var(--surface-border)',
       },
+      // Design tokens: values live in libs/frontend/ui/src/lib/tokens/ptah-tokens.css
+      fontSize: Object.fromEntries(
+        [
+          'page-title',
+          'section-title',
+          'group-title',
+          'body',
+          'label',
+          'hint',
+          'caption',
+          'code',
+        ].map((role) => [
+          `ptah-${role}`,
+          [
+            `var(--ptah-text-${role}-size)`,
+            {
+              lineHeight: `var(--ptah-text-${role}-leading)`,
+              fontWeight: `var(--ptah-text-${role}-weight)`,
+            },
+          ],
+        ]),
+      ),
+      height: {
+        'ptah-control-xs': 'var(--ptah-control-h-xs)',
+        'ptah-control-sm': 'var(--ptah-control-h-sm)',
+        'ptah-control-md': 'var(--ptah-control-h-md)',
+        'ptah-control-field': 'var(--ptah-control-h-field)',
+      },
+      minHeight: {
+        'ptah-control-xs': 'var(--ptah-control-h-xs)',
+        'ptah-control-sm': 'var(--ptah-control-h-sm)',
+        'ptah-control-md': 'var(--ptah-control-h-md)',
+        'ptah-control-field': 'var(--ptah-control-h-field)',
+      },
+      spacing: {
+        'ptah-inline': 'var(--ptah-gap-inline)',
+        'ptah-label': 'var(--ptah-gap-label)',
+        'ptah-controls': 'var(--ptah-gap-controls)',
+        'ptah-field': 'var(--ptah-gap-field)',
+        'ptah-group': 'var(--ptah-gap-group)',
+        'ptah-section': 'var(--ptah-gap-section)',
+        'ptah-gutter': 'var(--ptah-page-gutter)',
+        'ptah-surface': 'var(--ptah-surface-pad)',
+        'ptah-dialog': 'var(--ptah-dialog-pad)',
+        'ptah-heading': 'var(--ptah-gap-heading)',
+        'ptah-control-x-xs': 'var(--ptah-control-px-xs)',
+        'ptah-control-x': 'var(--ptah-control-px)',
+        'ptah-control-x-md': 'var(--ptah-control-px-md)',
+        'ptah-icon-xs': 'var(--ptah-icon-xs)',
+        'ptah-icon-sm': 'var(--ptah-icon-sm)',
+        'ptah-icon-md': 'var(--ptah-icon-md)',
+      },
+      borderRadius: {
+        'ptah-control': 'var(--ptah-radius-control)',
+        'ptah-surface': 'var(--ptah-radius-surface)',
+        'ptah-chip': 'var(--ptah-radius-chip)',
+      },
+      boxShadow: {
+        'ptah-1': 'var(--ptah-elevation-1)',
+        'ptah-2': 'var(--ptah-elevation-2)',
+        'ptah-3': 'var(--ptah-elevation-3)',
+      },
+      transitionDuration: {
+        'ptah-fast': 'var(--ptah-duration-fast)',
+        'ptah-base': 'var(--ptah-duration-base)',
+        'ptah-slow': 'var(--ptah-duration-slow)',
+      },
+      transitionTimingFunction: {
+        'ptah-standard': 'var(--ptah-ease-standard)',
+        'ptah-emphasis': 'var(--ptah-ease-emphasis)',
+      },
+      outlineColor: { 'ptah-focus': 'var(--ptah-focus-ring-color)' },
+      outlineWidth: { 'ptah-focus-width': 'var(--ptah-focus-ring-width)' },
+      outlineOffset: { 'ptah-focus': 'var(--ptah-focus-ring-offset)' },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['JetBrains Mono', 'Fira Code', 'Menlo', 'monospace'],
         display: ['Cinzel', 'Playfair Display', 'serif'],
       },
       animation: {
+        // Loaders pulse instead of rotate: `animate-spin` call sites (icons,
+        // ring loaders) breathe with the same keyframes as `.loading-spinner`.
+        spin: 'ptah-pulse 1.4s ease-in-out infinite',
         glow: 'glow 2s ease-in-out infinite',
         'glow-urgent': 'glow-urgent 1s ease-in-out infinite',
       },
       keyframes: {
+        'ptah-pulse': {
+          '0%, 100%': { transform: 'scale(0.8)', opacity: '0.45' },
+          '50%': { transform: 'scale(1)', opacity: '1' },
+        },
         glow: {
           '0%, 100%': {
             boxShadow:
@@ -63,7 +155,16 @@ module.exports = {
       },
     },
   },
-  plugins: [require('daisyui')],
+  plugins: [
+    require('daisyui'),
+    // `row-split:` is the one container width from which ptah-setting-row and
+    // ptah-description-list put the label beside the control. A ptah-form-section field column is
+    // about 35rem at a 1168 px window, so the old 640 px split stacked every row there. Below 26rem
+    // a row stays stacked, so a long label and a compact control do not collide.
+    plugin(({ addVariant }) => {
+      addVariant('row-split', '@container (min-width: 26rem)');
+    }),
+  ],
   daisyui: {
     themes: [
       {
@@ -93,9 +194,20 @@ module.exports = {
           'base-200': '#1a1a20',
           'base-300': '#242430',
           'base-content': '#e8e6e1',
-          // Secondary text tier. 40% toward base-100 in OKLCH → 5.29:1. See
-          // the `colors` block above and base-content-muted.spec.ts.
-          '--bcm': '63.048152% 0.00745 23.427972',
+          // Secondary text tier. 35.3% toward base-100 in OKLCH → 6.06:1 on
+          // base-100, 5.66:1 on base-200, 5.01:1 on base-300 (the 40% value
+          // was 4.37:1 on base-300). See the `colors` block above and
+          // base-content-muted.spec.ts.
+          '--bcm': '66.509856% 0.007403 31.090978',
+          '--state-ink-run': '#3b82f6',
+          '--state-ink-need': '#f97316',
+          '--state-ink-err': '#ef4444',
+          '--state-ink-done': '#16a34a',
+          '--state-ink-idle': '#9ca3af',
+          // Pending-todo checkbox outline: base-content at this alpha
+          // (5.05:1 here, 3.68:1 on anubis-light; UI minimum 3:1). The stock
+          // themes use 70% from styles.css (TASK_2026_677 design-spec 8.2).
+          '--ptah-check-edge': '55%',
 
           // SEMANTIC COLORS
           info: '#3b82f6',
@@ -132,7 +244,11 @@ module.exports = {
           // PRIMARY: Cupcake teal (exact match)
           primary: 'oklch(85% 0.138 181.071)',
           'primary-focus': 'oklch(80% 0.15 181)',
-          'primary-content': 'oklch(43% 0.078 188.216)', // Dark text on light primary
+          // Dark text on light primary. 36% lightness, not Cupcake's 43%:
+          // daisyUI 4's `btn-primary:hover` fill is primary mixed 10% toward
+          // black in OKLab (#3accb7), where 43% measured 3.87:1 (Batch 68
+          // axe). 36% is 5.23:1 on that hover fill and 6.99:1 on primary.
+          'primary-content': 'oklch(36% 0.078 188.216)',
 
           // SECONDARY: Anubis gold — darkened for readable contrast on the
           // cream base (brand anchor). The dark theme keeps bright #d4af37;
@@ -156,9 +272,17 @@ module.exports = {
           'base-200': 'oklch(93.982% 0.007 61.449)', // Slightly darker cream
           'base-300': 'oklch(91.586% 0.006 53.44)', // Card/panel background
           'base-content': 'oklch(23.574% 0.066 313.189)', // Dark purple-gray text
-          // Secondary text tier. 40% toward base-100 in OKLCH → 5.01:1. See
-          // the `colors` block above and base-content-muted.spec.ts.
-          '--bcm': '53.2596% 0.0412 354.4634',
+          // Secondary text tier. 34.2% toward base-100 in OKLCH → 6.03:1 on
+          // base-100, 5.39:1 on base-200, 5.01:1 on base-300 (the 40% value
+          // was 4.47:1 on base-200). See the `colors` block above and
+          // base-content-muted.spec.ts.
+          '--bcm': '48.955188% 0.044796 348.478612',
+          '--state-ink-run': '#2a56c6',
+          '--state-ink-need': '#8f5200',
+          '--state-ink-err': '#b4232a',
+          '--state-ink-done': '#13713a',
+          '--state-ink-idle': '#6b6570',
+          '--ptah-check-edge': '55%', // pending-todo checkbox outline, see `anubis`
 
           // SEMANTIC COLORS (cupcake exact match)
           info: 'oklch(68% 0.169 237.323)',
@@ -188,6 +312,96 @@ module.exports = {
           '--tab-radius': '0.5rem',
         },
       },
+      {
+        "ptah-glass": {
+          "color-scheme": "dark",
+          "primary": "#e4b94a",
+          "primary-focus": "#f2cd6b",
+          "primary-content": "#1b1403",
+          "secondary": "#efd48c",
+          "secondary-focus": "#f6e2ab",
+          "secondary-content": "#1b1403",
+          "accent": "#45d0be",
+          "accent-focus": "#6ce0d1",
+          "accent-content": "#04201c",
+          "neutral": "#30343a",
+          "neutral-focus": "#3a3f47",
+          "neutral-content": "#e6e8ec",
+          "base-100": "#17191d",
+          "base-200": "#202329",
+          "base-300": "#2a2e35",
+          "base-content": "#f2f2f1",
+          "--bcm": "90.050% 0.0071 268.54",
+          "--state-ink-run": "#93bdff",
+          "--state-ink-need": "#ffb066",
+          "--state-ink-err": "#ff9696",
+          "--state-ink-done": "#5fe0a0",
+          "--state-ink-idle": "#dcdee3",
+          "--ptah-check-edge": "70%",
+          "info": "#6aa6ff",
+          "info-content": "#04122b",
+          "success": "#3fd08a",
+          "success-content": "#03180d",
+          "warning": "#ff9f45",
+          "warning-content": "#231000",
+          "error": "#ff6b6b",
+          "error-content": "#2a0505",
+          "--rounded-box": "1.5rem",
+          "--rounded-btn": "9999px",
+          "--rounded-badge": "9999px",
+          "--animation-btn": "0.18s",
+          "--animation-input": "0.2s",
+          "--btn-focus-scale": "1.02",
+          "--border-btn": "1px",
+          "--tab-border": "1px",
+          "--tab-radius": "9999px"
+        }
+      },
+      {
+        "ptah-glass-light": {
+          "color-scheme": "light",
+          "primary": "#7c5700",
+          "primary-focus": "#624300",
+          "primary-content": "#fff8e6",
+          "secondary": "#9a6b12",
+          "secondary-focus": "#7a5300",
+          "secondary-content": "#fff8e6",
+          "accent": "#0b7f77",
+          "accent-focus": "#08655f",
+          "accent-content": "#effffd",
+          "neutral": "#2b2650",
+          "neutral-focus": "#1f1b3d",
+          "neutral-content": "#f1eefc",
+          "base-100": "#f7f3fd",
+          "base-200": "#eee8f8",
+          "base-300": "#e2daf1",
+          "base-content": "#1e1936",
+          "--bcm": "46.559% 0.0614 293.53",
+          "--state-ink-run": "#2449b0",
+          "--state-ink-need": "#8f5200",
+          "--state-ink-err": "#a31f26",
+          "--state-ink-done": "#0f6434",
+          "--state-ink-idle": "#5f5878",
+          "--ptah-check-edge": "55%",
+          "info": "#2a5fd0",
+          "info-content": "#ffffff",
+          "success": "#167a45",
+          "success-content": "#ffffff",
+          "warning": "#f59a3a",
+          "warning-content": "#2a1300",
+          "error": "#cf3a3a",
+          "error-content": "#ffffff",
+          "--rounded-box": "1.5rem",
+          "--rounded-btn": "9999px",
+          "--rounded-badge": "9999px",
+          "--animation-btn": "0.18s",
+          "--animation-input": "0.2s",
+          "--btn-focus-scale": "1.02",
+          "--border-btn": "1px",
+          "--tab-border": "1px",
+          "--tab-radius": "9999px"
+        }
+      },
       // The 32 daisyUI v4 prebuilt themes are DELIBERATELY ABSENT here.
       //
       // They are NOT deleted — `DAISYUI_THEMES` in
@@ -205,7 +419,7 @@ module.exports = {
       // by ~800 B of raw CSS per theme and duplicates it against the deferred
       // sheet. Don't.
     ],
-    darkTheme: 'anubis',
+    darkTheme: 'ptah-glass',
     // Keep the eager themes OFF bare `:root`.
     //
     // daisyUI copies the first theme to `themeRoot` (default `:root`) as an
@@ -223,7 +437,7 @@ module.exports = {
     // `data-theme` is actually `anubis`. `<html data-theme="anubis">` is
     // hardcoded in index.html and ThemeService always writes the attribute, so
     // nothing relies on the bare-`:root` fallback.
-    themeRoot: '[data-theme=anubis]',
+    themeRoot: '[data-theme=ptah-glass]',
     base: true,
     styled: true,
     utils: true,

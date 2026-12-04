@@ -3,7 +3,7 @@
  *
  * Filesystem + configuration persistence for the harness wizard:
  *   - Writes CLAUDE.md to the workspace .claude/ directory (with backup).
- *   - Merges agent config into `~/.ptah/settings.json`.
+ *   - Merges agent config into the active Ptah settings file.
  *   - Normalises partial configs coming from the conversational builder.
  *   - Persists/loads harness presets in `~/.ptah/harnesses/*.json`.
  *
@@ -17,6 +17,7 @@ import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { HarnessConfig, HarnessPreset } from '@ptah-extension/shared';
 import { normalizeHarnessSkillSelection } from '@ptah-extension/shared/schemas';
+import { resolvePtahSettingsDir } from '@ptah-extension/platform-core';
 import { HARNESS_TOKENS } from '../tokens';
 import { HarnessPromptBuilderService } from './harness-prompt-builder.service';
 import { BUILTIN_HARNESS_PRESETS } from './builtin-presets';
@@ -42,9 +43,9 @@ export class HarnessConfigStore {
     private readonly promptBuilder: HarnessPromptBuilderService,
   ) {}
 
-  /** Absolute path to `~/.ptah/settings.json` (used by callers for reporting). */
+  /** Absolute path to the active settings.json (used by callers for reporting). */
   get settingsPath(): string {
-    return path.join(getPtahHome(), 'settings.json');
+    return path.join(resolvePtahSettingsDir(), 'settings.json');
   }
 
   /**
@@ -62,10 +63,18 @@ export class HarnessConfigStore {
 
     const claudeMdPath = path.join(claudeDir, 'CLAUDE.md');
 
-    await fs.access(claudeMdPath);
-    const backupPath = claudeMdPath + '.bak';
-    await fs.copyFile(claudeMdPath, backupPath);
-    this.logger.info('Backed up existing CLAUDE.md', { backupPath });
+    let backupPath: string | undefined;
+    try {
+      await fs.access(claudeMdPath);
+      const candidateBackupPath = claudeMdPath + '.bak';
+      await fs.copyFile(claudeMdPath, candidateBackupPath);
+      backupPath = candidateBackupPath;
+      this.logger.info('Backed up existing CLAUDE.md', { backupPath });
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
     const content = config.claudeMd.previewContent
       ? config.claudeMd.previewContent
       : this.promptBuilder.buildClaudeMdContent(config);
@@ -75,25 +84,34 @@ export class HarnessConfigStore {
     this.logger.debug('Wrote CLAUDE.md to workspace', {
       path: claudeMdPath,
       contentLength: content.length,
-      backedUp: !!backupPath,
+      backedUp: Boolean(backupPath),
     });
 
-    return { claudeMdPath, backupPath };
+    return {
+      claudeMdPath,
+      ...(backupPath ? { backupPath } : {}),
+    };
   }
 
   /**
-   * Update ~/.ptah/settings.json with agent configuration from the harness config.
+   * Update the active settings.json with agent configuration from the harness config.
    *
    * Merges agent overrides into the existing settings file,
    * preserving any unrelated settings.
    */
   async updatePtahSettings(config: HarnessConfig): Promise<void> {
-    const settingsPath = path.join(getPtahHome(), 'settings.json');
+    const settingsPath = this.settingsPath;
 
     let existingSettings: Record<string, unknown> = {};
 
-    const raw = await fs.readFile(settingsPath, 'utf-8');
-    existingSettings = JSON.parse(raw) as Record<string, unknown>;
+    try {
+      const raw = await fs.readFile(settingsPath, 'utf-8');
+      existingSettings = JSON.parse(raw) as Record<string, unknown>;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
     const agentConfig: Record<string, unknown> = {};
     for (const [agentId, override] of Object.entries(
       config.agents.enabledAgents,

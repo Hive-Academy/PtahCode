@@ -23,6 +23,7 @@ export {
 export {
   HarnessPropagationService,
   type HarnessPropagateOptions,
+  type HarnessPropagationReport,
 } from './lib/propagation/harness-propagation.service';
 export {
   HarnessPreflightService,
@@ -35,6 +36,7 @@ export {
 export {
   NO_USER_LAYER_REFRESH,
   type IUserLayerRefresher,
+  type UserLayerRefreshStatus,
 } from './lib/sources/user-layer-refresher.port';
 
 // The consent-gated repair of a blocked path, and the quarantine convention it
@@ -48,6 +50,16 @@ export {
   REPAIR_REASON,
   type HarnessBlockedRepairReport,
 } from './lib/repair/blocked-repair.service';
+// The read-only destination scanner (TASK_2026_701 B9): what sits at each
+// detected target's path for a slug, with its current content digest. Exported
+// for the callers that offer a replace and record that digest for approval.
+export {
+  HarnessDestinationScanner,
+  type HarnessDestination,
+  type HarnessDestinationItem,
+  type HarnessDestinationKind,
+  type HarnessDestinationState,
+} from './lib/health/harness-destination-scanner';
 export {
   formatQuarantineTimestamp,
   isQuarantineEntry,
@@ -61,12 +73,12 @@ export {
 // Desired state.
 export {
   HarnessManifestBuilder,
+  isAgentSelectedForSync,
   type HarnessManifestBuildOptions,
 } from './lib/manifest/harness-manifest.builder';
 export type {
   HarnessDesiredAgent,
   HarnessDesiredCommand,
-  HarnessDesiredMcpServer,
   HarnessDesiredSkill,
   HarnessDesiredState,
 } from './lib/manifest/desired-state.types';
@@ -86,6 +98,10 @@ export {
   resolveHarnessWorkspaceRoot,
   WORKSPACE_ROOT_MARKERS,
 } from './lib/workspace/workspace-root';
+
+// Linked git worktree detection (#1469): harness sync keeps tracked copies in a
+// linked worktree, and the retired `ptah` sweep leaves its config files alone.
+export { isLinkedWorktreeRoot } from './lib/workspace/linked-worktree';
 
 // Manifest store.
 export {
@@ -139,9 +155,8 @@ export {
   createCodexTarget,
   createCopilotTarget,
   createCursorTarget,
+  createOpencodeTarget,
   createRivalTargets,
-  createVscodeMcpTarget,
-  LEGACY_HOME_PREFIXES,
   type RivalTargetDeps,
 } from './lib/targets/rival-targets';
 
@@ -153,6 +168,7 @@ export type {
 export { CodexAgentTransformer } from './lib/targets/transformers/codex-agent-transformer';
 export { CopilotAgentTransformer } from './lib/targets/transformers/copilot-agent-transformer';
 export { CursorAgentTransformer } from './lib/targets/transformers/cursor-agent-transformer';
+export { OpencodeAgentTransformer } from './lib/targets/transformers/opencode-agent-transformer';
 export {
   extractFrontmatterDescription,
   resolveAgentDescription,
@@ -170,12 +186,15 @@ export {
   transformSkillMarkdown,
 } from './lib/targets/skill-transform';
 
-// MCP facets — the per-target config-file adapters.
+// MCP facets — per-target config-file readers. No harness target writes them
+// (TASK_2026_979); the read API stays for the install listing and lane readers.
 export {
   isMcpFragmentKey,
   mcpEntryKey,
   PTAH_SPAWN_MCP_KEY,
   type IHarnessMcpFacet,
+  type McpFacetInspection,
+  type McpSourceStatus,
 } from './lib/targets/mcp/mcp-facet.port';
 export {
   mcpConfigLockPath,
@@ -213,9 +232,14 @@ export {
   jsonToConfig,
   ANTIGRAVITY_URL_KEY,
   DEFAULT_URL_KEY,
+  type McpJsonDialect,
 } from './lib/targets/mcp/mcp-json-format';
 
 // Sources.
+export {
+  createOrchestrationPhaseSources,
+  type OrchestrationPhaseSourceOptions,
+} from './lib/sources/orchestration-phase-sources';
 export type {
   HarnessSourceLayout,
   HarnessSourceState,
@@ -227,13 +251,23 @@ export {
   McpIntentStore,
   MCP_INTENT_VERSION,
   defaultMcpIntentPath,
+  isMcpIntentServable,
   type HarnessMcpIntent,
+  type McpIntentApprovalInput,
+  type McpIntentRecordInput,
+} from './lib/sources/mcp-intent-store';
+export {
+  McpIntentPersistError,
+  McpIntentScopeError,
+  type McpIntentPersistErrorCode,
+  type McpIntentScopeErrorCode,
 } from './lib/sources/mcp-intent-store';
 export {
   PluginConfigSourceResolver,
   createPluginConfigSourceResolver,
   createStaticSourceResolver,
   defaultHarnessSourceLayout,
+  type AgentModelsFactory,
   type HarnessPluginConfigReader,
 } from './lib/sources/plugin-config-source-resolver';
 
@@ -320,6 +354,17 @@ export {
 } from './lib/abort/pass-abort';
 
 // DI.
+export { isRetiredPtahAgent } from './lib/targets/retired-agent-origin';
+export {
+  WIZARD_STATE_DIR,
+  AGENT_ORIGINS_FILE,
+  AGENT_ORIGINS_VERSION,
+  AgentOriginEntrySchema,
+  AgentOriginsFileSchema,
+  type AgentOriginEntry,
+  type AgentOriginsFile,
+  type AgentOrigins,
+} from './lib/targets/agent-origins-file';
 export { HARNESS_SYNC_TOKENS, type HarnessSyncDIToken } from './lib/di/tokens';
 export {
   registerHarnessSyncServices,
@@ -328,7 +373,7 @@ export {
   copilotTargetFactory,
   cursorTargetFactory,
   antigravityTargetFactory,
-  vscodeMcpTargetFactory,
+  opencodeTargetFactory,
   ALL_HARNESS_TARGET_FACTORIES,
   type HarnessSyncRegistrationOptions,
   type HarnessTargetFactory,

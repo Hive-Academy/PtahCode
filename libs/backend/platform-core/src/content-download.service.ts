@@ -14,7 +14,7 @@
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
-import { homedir } from 'os';
+import { resolvePtahHomeDir } from './file-settings-manager';
 import * as https from 'https';
 import * as http from 'http';
 
@@ -92,10 +92,11 @@ export class ContentDownloadService {
 
   /** GitHub manifest URL (main branch) */
   private static readonly MANIFEST_URL =
-    'https://raw.githubusercontent.com/Hive-Academy/ptah-extension/main/content-manifest.json';
+    'https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/content-manifest.json';
 
   constructor() {
-    this.ptahDir = path.join(homedir(), '.ptah');
+    // Same directory as settings: `~/.ptah-dev` for the dev Electron instance.
+    this.ptahDir = resolvePtahHomeDir();
     this.pluginsDir = path.join(this.ptahDir, 'plugins');
     this.templatesDir = path.join(this.ptahDir, 'templates', 'agents');
     this.cacheMetadataPath = path.join(this.ptahDir, '.content-cache.json');
@@ -150,6 +151,8 @@ export class ContentDownloadService {
     try {
       return fs.existsSync(this.pluginsDir) || fs.existsSync(this.templatesDir);
     } catch {
+      // degradation-audit: optional-capability - false means "no local
+      // content yet"; callers then load nothing or wait for a download.
       return false;
     }
   }
@@ -433,6 +436,77 @@ export class ContentDownloadService {
         );
       }
     }
+
+    // Unlinking files leaves their directories behind. A skill removed
+    // upstream then stays on disk as an empty `skills/<id>/` folder, and
+    // skill discovery treats every folder there as a skill. Sweep the empty
+    // directories, but only inside the same manifest-owned roots.
+    for (const root of manifestRoots) {
+      // Accept only a plain directory name. A manifest path such as
+      // `./ptah-core/...` yields root `.`, and `..` would leave `localDir`:
+      // either would sweep far more than the manifest owns.
+      if (
+        RESERVED_PRUNE_ROOTS.has(root) ||
+        root === '' ||
+        root === '.' ||
+        root === '..' ||
+        /[\\/:]/.test(root)
+      ) {
+        continue;
+      }
+      this.removeEmptyDirs(path.join(localDir, root));
+    }
+  }
+
+  /**
+   * Remove every empty directory below `dir`, deepest first. `dir` itself is
+   * kept. A directory that still holds a file is never touched, so this can
+   * only delete structure the prune emptied. Failures are logged and skipped.
+   *
+   * @returns true when `dir` is empty after the sweep
+   */
+  private removeEmptyDirs(dir: string): boolean {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing root has nothing
+      // to sweep, so false ("not empty, keep it") is the answer; other read
+      // failures are logged at warn and also return false.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT') {
+        console.warn(
+          `[ContentDownloadService] Failed to read directory ${dir} for empty-dir sweep`,
+          { code },
+        );
+      }
+      return false;
+    }
+
+    let remaining = entries.length;
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry);
+      let isDirectory: boolean;
+      try {
+        isDirectory = fs.lstatSync(fullPath).isDirectory();
+      } catch {
+        continue;
+      }
+      if (!isDirectory || !this.removeEmptyDirs(fullPath)) {
+        continue;
+      }
+      try {
+        fs.rmdirSync(fullPath);
+        remaining--;
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `[ContentDownloadService] Failed to remove empty directory ${fullPath}: ${message}`,
+        );
+      }
+    }
+
+    return remaining === 0;
   }
 
   /**
@@ -468,7 +542,7 @@ export class ContentDownloadService {
    *
    * @param files - Relative file paths (e.g., "ptah-core/.claude-plugin/plugin.json")
    * @param baseUrl - GitHub raw base URL
-   * @param basePath - Source path in the repo (e.g., "apps/ptah-extension-vscode/assets/plugins")
+   * @param basePath - Source path in the repo (e.g., "plugins")
    * @param localDir - Local destination directory (e.g., ~/.ptah/plugins/)
    * @param onFileComplete - Callback with count of completed files
    */
@@ -576,7 +650,7 @@ export class ContentDownloadService {
       });
 
       req.on('error', reject);
-      req.setTimeout(30_000, () => {
+      req.setTimeout(60_000, () => {
         req.destroy(new Error(`Request timeout for ${url}`));
       });
     });
@@ -598,7 +672,16 @@ export class ContentDownloadService {
       }
 
       return null;
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing or malformed cache
+      // file means "no cache" (null) and the content is downloaded again;
+      // I/O failures other than ENOENT are logged at warn and also return null.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (typeof code === 'string' && code !== 'ENOENT') {
+        console.warn('[ContentDownloadService] Failed to read cache metadata', {
+          code,
+        });
+      }
       return null;
     }
   }

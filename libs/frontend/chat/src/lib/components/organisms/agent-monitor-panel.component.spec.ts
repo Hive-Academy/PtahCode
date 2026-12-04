@@ -12,6 +12,23 @@ import type {
   MonitoredAgent,
   SubagentRecord,
 } from '@ptah-extension/chat-streaming';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  input,
+  signal,
+} from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
+import { By } from '@angular/platform-browser';
+import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
+import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
+import { TabManagerService } from '@ptah-extension/chat-state';
+import { VSCodeService } from '@ptah-extension/core';
+import { PanelResizeService } from '../../services/panel-resize.service';
+import { AgentMonitorPanelComponent } from './agent-monitor-panel.component';
+import { AgentPermissionResponder } from '../../services/agent-permission-responder';
+import { SubagentLaneComponent } from './subagent-lane/subagent-lane.component';
 import { groupAgentsByWorkflowRun } from './agent-monitor-panel.grouping';
 
 /** Minimal MonitoredAgent factory — the grouping only reads a few fields. */
@@ -121,6 +138,16 @@ describe('groupAgentsByWorkflowRun', () => {
     expect(groups[0].failed).toBe(1);
   });
 
+  it('rolls up an SDK kill (normalized to stopped) as failed, as killed was', () => {
+    const { groups } = groupAgentsByWorkflowRun([
+      agent({ agentId: 'a', workflowRunId: 'r', status: 'stopped' } as never),
+    ]);
+
+    expect(groups[0].status).toBe('failed');
+    expect(groups[0].failed).toBe(1);
+    expect(groups[0].completed).toBe(0);
+  });
+
   it('sums tokens across a run when agents report a token count', () => {
     const { groups } = groupAgentsByWorkflowRun([
       // MonitoredAgent has no token field today; the grouping reads it
@@ -148,6 +175,17 @@ function subagent(overrides: Partial<SubagentRecord>): SubagentRecord {
     status: 'running',
     ...overrides,
   } as SubagentRecord;
+}
+
+@Component({
+  selector: 'ptah-subagent-lane',
+  standalone: true,
+  template: '',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+class SubagentLaneStub {
+  readonly record = input.required<SubagentRecord>();
+  readonly sessionId = input<string | null>(null);
 }
 
 describe('groupAgentsByWorkflowRun — SubagentRecords', () => {
@@ -219,5 +257,681 @@ describe('groupAgentsByWorkflowRun — SubagentRecords', () => {
 
     expect(groups).toHaveLength(1);
     expect(standalone.map((r) => r.parentToolUseId)).toEqual(['t1']);
+  });
+});
+
+describe('AgentMonitorPanelComponent — overlay focus', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [AgentMonitorPanelComponent],
+      providers: [
+        { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+        { provide: AgentPermissionResponder, useValue: { respondLane: jest.fn() } },
+        {
+          provide: AgentMonitorStore,
+          useValue: {
+            activeWorkflowSubagents: signal([]),
+            workflowSubagentsForSession: jest.fn(() => []),
+            activeSessionSubagents: signal([]),
+            sessionSubagentsForSession: jest.fn(() => []),
+            activeTabAgents: signal([]),
+            pendingPermissions: signal([]),
+            panelOpen: signal(false),
+            closePanel: jest.fn(),
+            clearCompleted: jest.fn(),
+            clearCompletedInSession: jest.fn(),
+            getSubagent: jest.fn(),
+          },
+        },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: signal({ panelId: '', workspaceRoot: '/tmp' }),
+            postMessage: jest.fn(),
+          },
+        },
+        {
+          provide: TabManagerService,
+          useValue: {
+            findTabBySessionIdAcrossWorkspaces: jest.fn(() => null),
+            activeTabSessionId: signal(null),
+          },
+        },
+        {
+          provide: PanelResizeService,
+          useValue: {
+            customWidth: signal<number | null>(320),
+            dragging: signal(false),
+          },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function createPanel(isOverlay: boolean) {
+    const fixture = TestBed.createComponent(AgentMonitorPanelComponent);
+    fixture.componentRef.setInput('embeddedAgents', []);
+    fixture.componentRef.setInput('embeddedOpen', false);
+    fixture.componentRef.setInput('sessionId', 'session-1');
+    fixture.componentRef.setInput('isOverlay', isOverlay);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('moves focus to the close control when the overlay opens', () => {
+    const fixture = createPanel(true);
+    const closeButton = fixture.nativeElement.querySelector(
+      'button[aria-label="Close panel"]',
+    ) as HTMLButtonElement;
+
+    fixture.componentRef.setInput('embeddedOpen', true);
+    fixture.detectChanges();
+
+    expect(document.activeElement).toBe(closeButton);
+  });
+
+  it('does not move focus when the panel opens in wide mode', () => {
+    const fixture = createPanel(false);
+    const closeButton = fixture.nativeElement.querySelector(
+      'button[aria-label="Close panel"]',
+    ) as HTMLButtonElement;
+    const focusSpy = jest.spyOn(closeButton, 'focus');
+
+    fixture.componentRef.setInput('embeddedOpen', true);
+    fixture.detectChanges();
+
+    expect(focusSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgentMonitorPanelComponent — sticky-to-bottom scrolling', () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCancelRaf = globalThis.cancelAnimationFrame;
+  let resizeCallbacks: (() => void)[];
+  let scheduledFrames: Map<number, FrameRequestCallback>;
+  let cancelCalls: number[];
+  let nextHandle: number;
+
+  beforeEach(() => {
+    resizeCallbacks = [];
+    scheduledFrames = new Map();
+    cancelCalls = [];
+    nextHandle = 1;
+    globalThis.ResizeObserver = class {
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(() => callback([], this));
+      }
+    };
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      const handle = nextHandle++;
+      scheduledFrames.set(handle, cb);
+      return handle;
+    };
+    globalThis.cancelAnimationFrame = (handle: number): void => {
+      cancelCalls.push(handle);
+      scheduledFrames.delete(handle);
+    };
+
+    TestBed.configureTestingModule({
+      imports: [AgentMonitorPanelComponent],
+      providers: [
+        { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+        { provide: AgentPermissionResponder, useValue: { respondLane: jest.fn() } },
+        {
+          provide: AgentMonitorStore,
+          useValue: {
+            activeWorkflowSubagents: signal([]),
+            workflowSubagentsForSession: jest.fn(() => []),
+            activeSessionSubagents: signal([]),
+            sessionSubagentsForSession: jest.fn(() => []),
+            activeTabAgents: signal([]),
+            pendingPermissions: signal([]),
+            panelOpen: signal(false),
+            closePanel: jest.fn(),
+            clearCompleted: jest.fn(),
+            clearCompletedInSession: jest.fn(),
+            getSubagent: jest.fn(),
+          },
+        },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: signal({ panelId: '', workspaceRoot: '/tmp' }),
+            postMessage: jest.fn(),
+          },
+        },
+        {
+          provide: TabManagerService,
+          useValue: {
+            findTabBySessionIdAcrossWorkspaces: jest.fn(() => null),
+            activeTabSessionId: signal(null),
+          },
+        },
+        {
+          provide: PanelResizeService,
+          useValue: {
+            customWidth: signal<number | null>(320),
+            dragging: signal(false),
+          },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    globalThis.ResizeObserver = originalResizeObserver;
+    globalThis.requestAnimationFrame = originalRaf;
+    globalThis.cancelAnimationFrame = originalCancelRaf;
+  });
+
+  function createPanel(): ComponentFixture<AgentMonitorPanelComponent> {
+    const fixture = TestBed.createComponent(AgentMonitorPanelComponent);
+    fixture.componentRef.setInput('embeddedAgents', []);
+    fixture.componentRef.setInput('embeddedOpen', true);
+    fixture.componentRef.setInput('sessionId', 'session-1');
+    fixture.detectChanges();
+    // Drop any framework-internal rAF scheduled during setup so the
+    // per-frame scheduling assertions below count only the pin measurement.
+    scheduledFrames.clear();
+    return fixture;
+  }
+
+  /**
+   * The `#agentScroll` viewChild (private) — the panel's detail scroll
+   * container. `viewChild()` returns a signal, so it is invoked to resolve
+   * the ElementRef. Read through a structural cast, the same way the
+   * chat-input spec reaches `_currentMessage`; there is no DOM marker on the
+   * container.
+   */
+  function scrollContainerOf(
+    fixture: ComponentFixture<AgentMonitorPanelComponent>,
+  ): HTMLElement {
+    const panel = fixture.componentInstance as unknown as {
+      _scroll: () => { nativeElement: HTMLElement } | undefined;
+    };
+    const container = panel._scroll()?.nativeElement;
+    if (!container) {
+      throw new Error('#agentScroll container did not render');
+    }
+    return container;
+  }
+
+  /** Run the coalesced pin measurement for the frames scheduled so far. */
+  function flushFrames(): void {
+    const pending = [...scheduledFrames.values()];
+    scheduledFrames.clear();
+    for (const callback of pending) callback(0);
+  }
+
+  it('follows while pinned, stops when the reader scrolls up, and re-pins at the bottom', () => {
+    const fixture = createPanel();
+    const container = scrollContainerOf(fixture);
+    Object.defineProperty(container, 'scrollHeight', {
+      value: 1000,
+      configurable: true,
+    });
+    Object.defineProperty(container, 'clientHeight', { value: 200 });
+
+    // Content grows while pinned: the ResizeObserver writes the follow.
+    resizeCallbacks.forEach((callback) => callback());
+    expect(container.scrollTop).toBe(1000);
+
+    // Reader scrolls 700px up. The pin state updates in the next animation
+    // frame, not synchronously in the scroll handler (a synchronous read
+    // forces a full-document reflow while a turn streams).
+    container.scrollTop = 100;
+    container.dispatchEvent(new Event('scroll'));
+    flushFrames();
+    Object.defineProperty(container, 'scrollHeight', {
+      value: 1500,
+      configurable: true,
+    });
+    resizeCallbacks.forEach((callback) => callback());
+    expect(container.scrollTop).toBe(100);
+
+    // Reader returns to within NEAR_BOTTOM_PX of the end: follow resumes.
+    container.scrollTop = 1300;
+    container.dispatchEvent(new Event('scroll'));
+    flushFrames();
+    resizeCallbacks.forEach((callback) => callback());
+    expect(container.scrollTop).toBe(1500);
+  });
+
+  it('coalesces a burst of scroll events into one measurement and cancels it on destroy', () => {
+    const fixture = createPanel();
+    const container = scrollContainerOf(fixture);
+
+    container.scrollTop = 100;
+    container.dispatchEvent(new Event('scroll'));
+    container.dispatchEvent(new Event('scroll'));
+    expect(scheduledFrames.size).toBe(1);
+
+    const pendingHandle = [...scheduledFrames.keys()][0];
+    fixture.destroy();
+    // The pending pin measurement is canceled through its own handle. The
+    // framework may schedule its own rAFs during teardown — those are not
+    // this test's concern.
+    expect(cancelCalls).toContain(pendingHandle);
+  });
+});
+
+describe('AgentMonitorPanelComponent — session subagents', () => {
+  let activeWorkflowSubagentsSig: ReturnType<typeof signal<SubagentRecord[]>>;
+  let activeSessionSubagentsSig: ReturnType<typeof signal<SubagentRecord[]>>;
+  let activeTabAgentsSig: ReturnType<typeof signal<MonitoredAgent[]>>;
+  let sessionSubagentsForSessionMock: jest.Mock;
+  let workflowSubagentsForSessionMock: jest.Mock;
+  let allSubagentsMap: Map<string, SubagentRecord>;
+  let getSubagentMock: jest.Mock;
+  let loadSubagentCacheInfoMock: jest.Mock;
+
+  beforeEach(() => {
+    loadSubagentCacheInfoMock = jest.fn().mockResolvedValue(undefined);
+    activeWorkflowSubagentsSig = signal<SubagentRecord[]>([]);
+    activeSessionSubagentsSig = signal<SubagentRecord[]>([]);
+    activeTabAgentsSig = signal<MonitoredAgent[]>([]);
+    sessionSubagentsForSessionMock = jest.fn(() => []);
+    workflowSubagentsForSessionMock = jest.fn(() => []);
+    allSubagentsMap = new Map<string, SubagentRecord>();
+    getSubagentMock = jest.fn((id: string) => {
+      return (
+        allSubagentsMap.get(id) ??
+        activeSessionSubagentsSig().find((r) => r.parentToolUseId === id) ??
+        activeWorkflowSubagentsSig().find((r) => r.parentToolUseId === id)
+      );
+    });
+
+    TestBed.configureTestingModule({
+      imports: [AgentMonitorPanelComponent],
+      providers: [
+        { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+        { provide: AgentPermissionResponder, useValue: { respondLane: jest.fn() } },
+        provideSurfaceActiveTesting(),
+        {
+          provide: AgentMonitorStore,
+          useValue: {
+            activeWorkflowSubagents: activeWorkflowSubagentsSig,
+            workflowSubagentsForSession: workflowSubagentsForSessionMock,
+            activeSessionSubagents: activeSessionSubagentsSig,
+            sessionSubagentsForSession: sessionSubagentsForSessionMock,
+            activeTabAgents: activeTabAgentsSig,
+            agents: activeTabAgentsSig,
+            receipts: signal(new Map()),
+            agentsById: signal(new Map()),
+            pendingPermissions: signal([]),
+            panelOpen: signal(true),
+            closePanel: jest.fn(),
+            clearCompleted: jest.fn(),
+            clearCompletedInSession: jest.fn(),
+            toggleAgentExpanded: jest.fn(),
+            tick: signal(0),
+            getSubagent: getSubagentMock,
+            loadSubagentCacheInfo: loadSubagentCacheInfoMock,
+          },
+        },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: signal({ panelId: '', workspaceRoot: '/tmp' }),
+            postMessage: jest.fn(),
+          },
+        },
+        {
+          provide: TabManagerService,
+          useValue: {
+            findTabBySessionIdAcrossWorkspaces: jest.fn(() => null),
+            activeTabSessionId: signal(null),
+          },
+        },
+        {
+          provide: PanelResizeService,
+          useValue: {
+            customWidth: signal<number | null>(320),
+            dragging: signal(false),
+          },
+        },
+      ],
+    }).overrideComponent(AgentMonitorPanelComponent, {
+      remove: { imports: [SubagentLaneComponent] },
+      add: { imports: [SubagentLaneStub] },
+    });
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function createPanel(sessionId: string | null = null) {
+    const fixture = TestBed.createComponent(AgentMonitorPanelComponent);
+    fixture.componentRef.setInput('embeddedAgents', undefined);
+    fixture.componentRef.setInput('embeddedOpen', true);
+    fixture.componentRef.setInput('sessionId', sessionId);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('includes session subagents in totalCount and header badge', () => {
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_1',
+        teammateName: 'Worker 1',
+        status: 'background',
+      }),
+    ]);
+    const fixture = createPanel(null);
+
+    expect(fixture.componentInstance.totalCount()).toBe(1);
+    const badge = fixture.nativeElement.querySelector(
+      '[data-ptah-badge][data-size="sm"][data-tone="neutral"]',
+    );
+    expect(badge?.textContent?.trim()).toBe('1');
+  });
+
+  it('prevents empty state from showing when session subagents exist', () => {
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_1',
+        teammateName: 'Worker 1',
+        status: 'background',
+      }),
+    ]);
+    const fixture = createPanel(null);
+
+    expect(fixture.nativeElement.textContent).not.toContain('No agents');
+  });
+
+  it('reflects selector-provided session subagents in the panel list and count', () => {
+    activeTabAgentsSig.set([
+      agent({ agentId: 'cli_1', displayName: 'CLI Agent' }),
+    ]);
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_background',
+        teammateName: 'Background worker',
+        status: 'running',
+      }),
+    ]);
+
+    const fixture = createPanel(null);
+
+    expect(fixture.componentInstance.sessionSubagents()).toEqual([
+      expect.objectContaining({ parentToolUseId: 'toolu_background' }),
+    ]);
+    expect(fixture.componentInstance.standaloneAgents()).toHaveLength(1);
+    expect(fixture.componentInstance.workflowGroups()).toHaveLength(0);
+    expect(fixture.componentInstance.totalCount()).toBe(2);
+  });
+
+  it('shows empty state when no agents or subagents exist', () => {
+    const fixture = createPanel(null);
+
+    expect(fixture.componentInstance.totalCount()).toBe(0);
+    expect(fixture.nativeElement.textContent).toContain('No agents');
+  });
+
+  it('renders a tile and lane for the selected session subagent', () => {
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_1',
+        teammateName: 'Worker 1',
+        status: 'running',
+        agentId: 'short_agent_1',
+        parentSessionId: 'sess_1',
+      }),
+    ]);
+    const fixture = createPanel(null);
+
+    // Session subagent is NOT auto-selected
+    expect(fixture.componentInstance.selectedAgentId()).toBeNull();
+
+    // The tile should be rendered
+    const tile = fixture.nativeElement.querySelector(
+      'button[title="Worker 1"]',
+    ) as HTMLButtonElement;
+    expect(tile).toBeTruthy();
+    expect(tile?.textContent).toContain('Worker 1');
+
+    // Explicitly click the tile to select it
+    tile.click();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedAgentId()).toBe('toolu_task_1');
+    expect(
+      fixture.componentInstance.selectedWorkflowSubagent()?.teammateName,
+    ).toBe('Worker 1');
+
+    const lane = fixture.debugElement.query(By.directive(SubagentLaneStub))
+      .componentInstance as SubagentLaneStub;
+    expect(lane.record().parentToolUseId).toBe('toolu_task_1');
+    expect(lane.record().teammateName).toBe('Worker 1');
+    expect(lane.record().status).toBe('running');
+    expect(lane.sessionId()).toBe('sess_1');
+  });
+
+  it('shows the subagent lane only once a subagent row is opened', () => {
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_1',
+        teammateName: 'Worker 1',
+        status: 'running',
+      }),
+    ]);
+    const fixture = createPanel(null);
+    expect(
+      fixture.debugElement.query(By.directive(SubagentLaneStub)),
+    ).toBeNull();
+
+    (
+      fixture.nativeElement.querySelector(
+        'button[title="Worker 1"]',
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+
+    const lane = fixture.debugElement.query(By.directive(SubagentLaneStub))
+      .componentInstance as SubagentLaneStub;
+    expect(lane.record().parentToolUseId).toBe('toolu_task_1');
+  });
+
+  it('does not auto-select session subagents when a CLI agent is selected', () => {
+    activeTabAgentsSig.set([
+      agent({ agentId: 'cli_1', displayName: 'CLI Agent' }),
+    ]);
+    const fixture = createPanel(null);
+    expect(fixture.componentInstance.selectedAgentId()).toBe('cli_1');
+
+    // Spawning a new session subagent must not steal selection
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_1',
+        teammateName: 'Worker 1',
+        status: 'running',
+      }),
+    ]);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedAgentId()).toBe('cli_1');
+  });
+
+  it('preserves the currently selected session subagent (tile + detail) after it becomes terminal until another is selected or clear completed', () => {
+    const worker1 = subagent({
+      parentToolUseId: 'toolu_task_1',
+      teammateName: 'Worker 1',
+      status: 'running',
+      agentId: 'short_agent_1',
+      parentSessionId: 'sess_1',
+    });
+    allSubagentsMap.set('toolu_task_1', worker1);
+    activeSessionSubagentsSig.set([worker1]);
+    const fixture = createPanel(null);
+
+    // Select the session subagent by clicking its tile
+    const tile = fixture.nativeElement.querySelector(
+      'button[title="Worker 1"]',
+    ) as HTMLButtonElement;
+    tile.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedAgentId()).toBe('toolu_task_1');
+
+    // Subagent finishes and drops out of activeSessionSubagents
+    const completedWorker = { ...worker1, status: 'completed' as const };
+    allSubagentsMap.set('toolu_task_1', completedWorker);
+    activeSessionSubagentsSig.set([]);
+    fixture.detectChanges();
+
+    // Tile and detail remain visible while selected
+    expect(fixture.componentInstance.selectedAgentId()).toBe('toolu_task_1');
+    expect(fixture.componentInstance.sessionSubagents()).toHaveLength(1);
+    expect(fixture.componentInstance.selectedWorkflowSubagent()?.status).toBe(
+      'completed',
+    );
+    expect(
+      fixture.nativeElement.querySelector('ptah-subagent-lane'),
+    ).toBeTruthy();
+
+    // Clicking clear completed deselects and removes it
+    fixture.componentInstance.onClearCompleted();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedAgentId()).toBeNull();
+    expect(fixture.componentInstance.sessionSubagents()).toHaveLength(0);
+  });
+
+  it('renders a pending subagent lane before agent identity is known', () => {
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_task_no_id',
+        teammateName: 'Pending Agent',
+        status: 'running',
+        agentId: undefined,
+        parentSessionId: undefined,
+      }),
+    ]);
+    const fixture = createPanel(null);
+    (
+      fixture.nativeElement.querySelector(
+        'button[title="Pending Agent"]',
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+
+    const lane = fixture.debugElement.query(By.directive(SubagentLaneStub))
+      .componentInstance as SubagentLaneStub;
+    expect(lane.record().parentToolUseId).toBe('toolu_task_no_id');
+    expect(lane.sessionId()).toBeNull();
+  });
+
+  function selectTile(
+    fixture: ReturnType<typeof createPanel>,
+    title: string,
+  ): void {
+    (
+      fixture.nativeElement.querySelector(
+        `button[title="${title}"]`,
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+  }
+
+  it('passes the background subagent record and session to its lane without transcript RPC', () => {
+    const record = subagent({
+      parentToolUseId: 'toolu_bg_named',
+      teammateName: 'reviewer-pr2',
+      status: 'running',
+      agentId: 'a1b2c3',
+      parentSessionId: 'sess_bg',
+      startedAt: 100,
+      completedAt: 200,
+      toolUses: 3,
+      totalTokens: 120,
+    });
+    activeSessionSubagentsSig.set([record]);
+    const fixture = createPanel(null);
+    selectTile(fixture, 'reviewer-pr2');
+
+    const lane = fixture.debugElement.query(By.directive(SubagentLaneStub))
+      .componentInstance as SubagentLaneStub;
+    expect(lane.record()).toBe(record);
+    expect(lane.sessionId()).toBe('sess_bg');
+    expect(lane.record()).toEqual(
+      expect.objectContaining({
+        teammateName: 'reviewer-pr2',
+        status: 'running',
+        startedAt: 100,
+        completedAt: 200,
+        toolUses: 3,
+        totalTokens: 120,
+      }),
+    );
+  });
+
+  it('leaves an ownerless subagent without a session action target', () => {
+    (
+      TestBed.inject(TabManagerService).activeTabSessionId as ReturnType<
+        typeof signal<string | null>
+      >
+    ).set('sess_active');
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_bg_no_session',
+        teammateName: 'No Session',
+        status: 'running',
+        agentId: 'd4e5f6',
+        parentSessionId: undefined,
+      }),
+    ]);
+    const fixture = createPanel(null);
+
+    selectTile(fixture, 'No Session');
+
+    const lane = fixture.debugElement.query(By.directive(SubagentLaneStub))
+      .componentInstance as SubagentLaneStub;
+    expect(lane.sessionId()).toBeNull();
+  });
+
+  it('ensures a record is never shown twice even if present in workflow and session subagents', () => {
+    activeWorkflowSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_dup',
+        workflowRunId: 'run-1',
+        teammateName: 'Duplicate Subagent',
+        status: 'running',
+      }),
+    ]);
+    activeSessionSubagentsSig.set([
+      subagent({
+        parentToolUseId: 'toolu_dup',
+        teammateName: 'Duplicate Subagent',
+        status: 'running',
+      }),
+    ]);
+    const fixture = createPanel(null);
+
+    // Should only be counted once (totalCount = 1)
+    expect(fixture.componentInstance.totalCount()).toBe(1);
+    expect(fixture.componentInstance.sessionSubagents()).toHaveLength(0);
+  });
+
+  it('scopes session subagents when sessionId is provided', () => {
+    sessionSubagentsForSessionMock.mockReturnValue([
+      subagent({
+        parentToolUseId: 'toolu_scoped',
+        teammateName: 'Scoped Subagent',
+        status: 'running',
+      }),
+    ]);
+    const fixture = createPanel('sess-xyz');
+
+    expect(sessionSubagentsForSessionMock).toHaveBeenCalledWith('sess-xyz');
+    expect(fixture.componentInstance.totalCount()).toBe(1);
   });
 });

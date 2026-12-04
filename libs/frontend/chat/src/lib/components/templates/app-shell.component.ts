@@ -4,114 +4,141 @@ import {
   inject,
   signal,
   effect,
+  untracked,
   viewChild,
   ElementRef,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { NgComponentOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { filter, map } from 'rxjs';
 import {
   LucideAngularModule,
-  CalendarDays,
   Check,
-  ChevronDown,
   ClipboardList,
   ExternalLink,
-  LayoutGrid,
-  MessageSquare,
-  Pencil,
   Plus,
   RadioTower,
-  Scale,
-  Search,
   Settings,
   Store,
-  Trash2,
   X,
   BarChart3,
 } from 'lucide-angular';
-import { ChatViewComponent } from './chat-view.component';
-import { TabBarComponent } from '../organisms/tab-bar.component';
 import { ConfirmationDialogComponent } from '../molecules/confirmation-dialog.component';
-import { SubagentTranscriptOverlayComponent } from '../organisms/subagent-transcript-overlay.component';
+import { SessionOrganizationEditorComponent } from '../molecules/session-organization-editor/session-organization-editor.component';
+import { PreviousSessionsModalComponent } from '../organisms/previous-sessions/previous-sessions-modal.component';
+import { PreviousSessionsLoadStateComponent } from '../organisms/previous-sessions/previous-sessions-load-state.component';
 import {
-  SidebarTabComponent,
+  SkeletonBlockComponent,
   ThemeToggleComponent,
 } from '@ptah-extension/chat-ui';
-import { SettingsComponent } from '../../settings/settings.component';
-import { NativePopoverComponent } from '@ptah-extension/ui';
-import { DashboardGridComponent } from '@ptah-extension/dashboard';
-import { ThothShellComponent } from '@ptah-extension/thoth-shell';
-import { ChatStore } from '../../services/chat.store';
+import {
+  NativePopoverComponent,
+  PtahButtonDirective,
+  PtahFieldComponent,
+  PtahIconButtonDirective,
+  PtahInputDirective,
+} from '@ptah-extension/ui';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import { KeyboardShortcutsService } from '../../services/keyboard-shortcuts.service';
 import {
   ConfirmationDialogService,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import { SessionDisplayUtils } from '../../services/session-display-utils.service';
+import { PreviousSessionsDialogService } from '../../services/session-list/previous-sessions-dialog.service';
+import { SessionOrganizerService } from '../../services/session-list/session-organizer.service';
 import {
   AppStateManager,
+  RetainedViewDirective,
+  SurfaceActiveDirective,
   AuthStateService,
+  BootStatusService,
+  defaultSessionName,
   VSCodeService,
   ClaudeRpcService,
-  LazyViewService,
-  WIZARD_VIEW_COMPONENT,
+  DEFAULT_SURFACE_ID,
   ORCHESTRA_CANVAS_COMPONENT,
-  HARNESS_BUILDER_COMPONENT,
-  SETUP_HUB_COMPONENT,
-  MARKETPLACE_COMPONENT,
-  TRIBUNAL_COMPONENT,
-  TASKS_VIEW_COMPONENT,
+  NOTIFICATION_FOCUS_ROUTER,
+  SurfaceRouterService,
+  ThemeService,
 } from '@ptah-extension/core';
-import type { ChatSessionSummary, SessionId } from '@ptah-extension/shared';
-import type { ViewType } from '@ptah-extension/core';
+import {
+  NotificationAnnouncerComponent,
+  NotificationCenterComponent,
+  NotificationSnackbarComponent,
+  NotificationSoundService,
+} from '@ptah-extension/notification-center';
+import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
+import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
+import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { AgentFollowUpQueueService } from '../../services/agent-follow-up-queue.service';
 
 /**
- * AppShellComponent - Main application layout with collapsible sidebar
+ * AppShellComponent - Main application layout: navbar and the orchestra canvas
  *
- * Complexity Level: 2 (Template with flexbox sidebar)
- * Patterns: Signal-based sidebar state, Session list
+ * Optimized for VS Code sidebar panel width constraints. In Electron the
+ * navbar is hidden (the global navbar carries its controls) and only the
+ * canvas shows.
  *
- * Uses simple flexbox layout with toggleable sidebar (no drawer overlay).
- * Optimized for VS Code sidebar panel width constraints.
- *
- * Displays session list in sidebar with active session highlighting.
+ * The session list is not part of the shell (TASK_2026_679). It lives in the
+ * previous-sessions modal, which the shell only hosts (deferred, created per
+ * open) next to the organization editor. The modal opens from the canvas Rail
+ * footer; `PreviousSessionsDialogService` owns its open state and focus
+ * return, and `SessionOrganizerService` owns which session the editor shows.
  *
  * **View Switching Architecture**:
- * - Renders ONE view at a time via @switch directive
- * - View determined by AppStateManager.currentView() signal
- * - Supported views: 'chat' (default), 'settings', 'setup-wizard'
- * - Component lifecycle managed automatically (ngOnInit/ngOnDestroy)
- * - View state persists in respective state services
+ * - Every standalone surface is a ROUTE. `<router-outlet />` at the top of the
+ *   template renders it, and the route table lives in
+ *   `apps/ptah-extension-webview/src/app/app.routes.ts` — not here, and not in
+ *   a library, because half the route components live in libraries that
+ *   `@ptah-extension/core` is imported by.
+ * - `currentView()` still answers "which surface", but it now reads the Router
+ *   through `SurfaceRouterService` instead of a signal write.
+ * - The canvas content area is deliberately NOT routed: the shell row
+ *   is retained by `*ptahRetainWhile` (`RetainedViewDirective`), detached from
+ *   the DOM and change detection on a standalone surface but never destroyed,
+ *   so `CanvasStore` and the gridstack instance survive navigation.
  *
  * **Signal Dependencies**:
- * - currentView: AppStateManager.currentView (determines active view)
- * - sidebarOpen: Local signal for sidebar visibility
- * - chatStore.sessions: Session list for sidebar
+ * - currentView: AppStateManager.currentView (Router-derived)
+ * - previousSessions.isOpen: the modal is open (shell row inert)
+ * - organizer.session: the session the organization editor shows
  *
  * @see AppStateManager
- * @see ChatViewComponent
- * @see SettingsComponent
- * @see WizardViewComponent
  */
+
 @Component({
   selector: 'ptah-app-shell',
   standalone: true,
   imports: [
-    ChatViewComponent,
-    SettingsComponent,
+    RetainedViewDirective,
+    SurfaceActiveDirective,
+    RouterOutlet,
     NgComponentOutlet,
-    TabBarComponent,
     ConfirmationDialogComponent,
-    SubagentTranscriptOverlayComponent,
     ThemeToggleComponent,
     LucideAngularModule,
     FormsModule,
     NativePopoverComponent,
-    SidebarTabComponent,
-    DashboardGridComponent,
-    ThothShellComponent,
+    SkeletonBlockComponent,
+    NotificationCenterComponent,
+    NotificationSnackbarComponent,
+    NotificationAnnouncerComponent,
+    SessionOrganizationEditorComponent,
+    PreviousSessionsModalComponent,
+    PreviousSessionsLoadStateComponent,
+    PtahButtonDirective,
+    PtahFieldComponent,
+    PtahIconButtonDirective,
+    PtahInputDirective,
+  ],
+  providers: [
+    {
+      provide: NOTIFICATION_FOCUS_ROUTER,
+      useExisting: NotificationFocusCoordinator,
+    },
   ],
   templateUrl: './app-shell.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -120,52 +147,79 @@ export class AppShellComponent {
   private readonly keyboardShortcuts = inject(KeyboardShortcutsService);
 
   /**
-   * Views that render full-screen ON TOP of the shared chrome (sidebar, header, agent panel).
-   * Must be kept in sync with the @switch cases in app-shell.component.html.
+   * Boot progress, for the two skeleton sites (TASK_2026_380). Reports `ready`
+   * under VS Code, so both skeletons are unreachable there by construction.
    */
-  private static readonly STANDALONE_VIEWS: readonly ViewType[] = [
-    'setup-wizard',
-    'settings',
-    'analytics',
-    'harness-builder',
-    'setup-hub',
-    'thoth',
-    'marketplace',
-    'tribunal',
-    'tasks',
-  ] as const;
-
-  readonly chatStore = inject(ChatStore);
+  readonly bootStatus = inject(BootStatusService);
   readonly agentMonitorStore = inject(AgentMonitorStore);
-  private readonly tabManager = inject(TabManagerService);
+  readonly tabManager = inject(TabManagerService);
   private readonly appState = inject(AppStateManager);
   private readonly vscodeService = inject(VSCodeService);
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly authState = inject(AuthStateService);
-  private readonly confirmDialog = inject(ConfirmationDialogService);
-  private readonly sessionDisplayUtils = inject(SessionDisplayUtils);
-  readonly currentView = this.appState.currentView;
-  readonly layoutMode = this.appState.layoutMode;
-
-  /** Computed: true when the current view is a standalone view (no shared chrome) */
-  readonly isStandaloneView = computed(() =>
-    AppShellComponent.STANDALONE_VIEWS.includes(this.currentView()),
+  /** Read by the template to create the deferred dialog on first open. */
+  protected readonly confirmDialog = inject(ConfirmationDialogService);
+  /**
+   * Read by the template: creates the deferred modal per open and makes the
+   * shell row inert while it is open.
+   */
+  protected readonly previousSessions = inject(PreviousSessionsDialogService);
+  /** Read by the template to render the organization editor it shows. */
+  protected readonly organizer = inject(SessionOrganizerService);
+  /**
+   * Read ONLY for `pendingSurface()` in the post-auth guard below. Every
+   * navigation this component starts still goes through
+   * `AppStateManager.setCurrentView`, so there is one write path.
+   */
+  private readonly surfaceRouter = inject(SurfaceRouterService);
+  private readonly router = inject(Router);
+  private readonly routedStandalone = toSignal(
+    this.router.events.pipe(
+      filter((event): event is NavigationEnd => event instanceof NavigationEnd),
+      map(() => this.router.routerState.snapshot.root.firstChild?.data['standalone'] === true),
+    ),
+    { initialValue: this.router.routerState.snapshot.root.firstChild?.data['standalone'] === true },
   );
+  // Injected only to instantiate the root singleton eagerly: it ends the backend session of a closed tab.
+  private readonly _closedTabSessionEnder = inject(
+    ClosedTabSessionEnderService,
+  );
+  // Same reason: agent follow-ups queued in the retained row must still be
+  // sent when the run ends while a standalone surface is showing.
+  private readonly _agentFollowUps = inject(AgentFollowUpQueueService);
+  // Same reason: in the VS Code webview only `<ptah-theme-toggle>` in the
+  // retained row injects ThemeService, so a standalone-first boot would delay
+  // the theme fallback and recovery until the first visit to chat.
+  private readonly _theme = inject(ThemeService);
+  protected readonly notificationPanelOpen = signal(false);
+  private readonly _failedTurns = inject(ChatFailedTurnAttentionService);
+  private readonly _notificationSound = inject(NotificationSoundService);
+  private readonly pendingNotificationOpen = signal(false);
+  private readonly notificationCenter = viewChild(NotificationCenterComponent);
+
+  protected openNotifications(): void {
+    const bell = this.notificationCenter();
+    if (bell) {
+      bell.openPanel();
+      return;
+    }
+    this.pendingNotificationOpen.set(true);
+    this.appState.setCurrentView('chat');
+  }
+  readonly currentView = this.appState.currentView;
 
   /**
-   * Resolver for the deferred view tokens (TASK_2026_187).
+   * True when a standalone surface is showing, so the shared chrome is hidden.
    *
-   * **Must stay declared above every field that calls `this.lazyViews`** —
-   * Angular initialises class fields top-to-bottom (R11).
+   * This used to be a hand-maintained `STANDALONE_VIEWS` list that the class
+   * doc required be "kept in sync with the @switch cases" — a fourth copy of
+   * the surface list, next to the three `initialView` allow-lists. It is now
+   * Surface routes derive from `currentView()`. A route outside the surface
+   * contract opts in through route data after its navigation settles.
    */
-  private readonly lazyViews = inject(LazyViewService);
-
-  /**
-   * WizardViewComponent provided via DI token — breaks circular dependency between chat and setup-wizard.
-   * Provided by the application bootstrapper (app.config.ts) so chat never imports setup-wizard directly.
-   */
-  readonly wizardComponent =
-    inject(WIZARD_VIEW_COMPONENT, { optional: true }) ?? null;
+  readonly isStandaloneView = computed(
+    () => this.currentView() !== DEFAULT_SURFACE_ID || this.routedStandalone(),
+  );
 
   /**
    * OrchestraCanvasComponent provided via DI token — breaks circular dependency between chat and canvas.
@@ -173,156 +227,39 @@ export class AppShellComponent {
    * Provided by the application bootstrapper (app.config.ts).
    *
    * **Eager on purpose.** This was deferred during TASK_2026_187 and reverted on
-   * measured evidence: `ElectronShellComponent` (which embeds this component)
-   * forces grid mode in its constructor, so the canvas is the Electron launch
-   * surface and deferring it cost 50-70 ms of startup TTI with no path on which
-   * it helped. Marketplace and tribunal remain deferred — they are not launch
-   * surfaces.
+   * measured evidence: the canvas is the launch surface of every host (the
+   * shell's only chat content), so deferring it cost 50-70 ms of startup TTI
+   * with no path on which it helped.
+   *
+   * This is the LAST remaining `*ngComponentOutlet` surface in this template.
+   * The four deferred ones (harness builder, setup hub, marketplace,
+   * tasks) became `loadComponent` routes in TASK_2026_524; the canvas did not,
+   * because it is retained detached while the user is elsewhere: it lives in
+   * the `*ptahRetainWhile` shell row, so its instance and component-scoped
+   * `CanvasStore` outlive every standalone visit. It is constructed on the
+   * first visit to chat, not at shell construction.
    */
   readonly orchestraCanvasComponent =
     inject(ORCHESTRA_CANVAS_COMPONENT, { optional: true }) ?? null;
 
-  /**
-   * HarnessBuilderViewComponent, resolved from a deferred loader token — breaks
-   * the circular dependency between @ptah-extension/harness-builder and
-   * @ptah-extension/chat. Loads when the harness-builder view is opened.
-   */
-  readonly harnessBuilderComponent = this.lazyViews.resolveWhen(
-    HARNESS_BUILDER_COMPONENT,
-    () => this.currentView() === 'harness-builder',
-  );
-
-  /**
-   * SetupHubComponent, resolved from a deferred loader token — breaks the
-   * circular dependency between @ptah-extension/harness-builder and
-   * @ptah-extension/chat. Loads when the setup-hub view is opened.
-   *
-   * Shares its lazy chunk with {@link harnessBuilderComponent} — both components
-   * live in the same library, so opening either view fetches the same chunk.
-   */
-  readonly setupHubComponent = this.lazyViews.resolveWhen(
-    SETUP_HUB_COMPONENT,
-    () => this.currentView() === 'setup-hub',
-  );
-
-  /**
-   * MarketplaceHubComponent, resolved from a deferred loader token — breaks the
-   * circular dependency between @ptah-extension/marketplace and
-   * @ptah-extension/chat. Loads when the marketplace view is opened.
-   */
-  readonly marketplaceComponent = this.lazyViews.resolveWhen(
-    MARKETPLACE_COMPONENT,
-    () => this.currentView() === 'marketplace',
-  );
-
-  /**
-   * TribunalPageComponent, resolved from a deferred loader token — breaks the
-   * circular dependency between @ptah-extension/tribunal-panel and
-   * @ptah-extension/chat. Loads when the tribunal view is opened.
-   */
-  readonly tribunalComponent = this.lazyViews.resolveWhen(
-    TRIBUNAL_COMPONENT,
-    () => this.currentView() === 'tribunal',
-  );
-
-  /**
-   * TasksViewComponent, resolved from a deferred loader token — breaks the
-   * circular dependency between @ptah-extension/tasks-ui and
-   * @ptah-extension/chat. Loads when the tasks view is opened.
-   */
-  readonly tasksComponent = this.lazyViews.resolveWhen(
-    TASKS_VIEW_COMPONENT,
-    () => this.currentView() === 'tasks',
-  );
-  private readonly _sidebarOpen = signal(this.vscodeService.isElectron);
-  readonly sidebarOpen = this._sidebarOpen.asReadonly();
-  readonly CalendarDaysIcon = CalendarDays;
   readonly CheckIcon = Check;
-  readonly ChevronDownIcon = ChevronDown;
-  readonly MessageSquareIcon = MessageSquare;
   readonly PlusIcon = Plus;
-  readonly SearchIcon = Search;
   readonly SettingsIcon = Settings;
-  readonly PencilIcon = Pencil;
-  readonly Trash2Icon = Trash2;
   readonly XIcon = X;
   readonly ExternalLinkIcon = ExternalLink;
   readonly BarChart3Icon = BarChart3;
-  readonly LayoutGridIcon = LayoutGrid;
   readonly RadioTowerIcon = RadioTower;
   readonly StoreIcon = Store;
-  readonly ScaleIcon = Scale;
   readonly ClipboardListIcon = ClipboardList;
   readonly thothFirstRunDismissed = this.appState.thothFirstRunDismissed;
-  /**
-   * Tooltip for sessions whose SDK transcript was pruned by the Claude CLI's
-   * `cleanupPeriodDays` retention (default 30 days). The metadata row survives,
-   * so the session still lists — it just opens with no history.
-   */
-  readonly expiredTranscriptHint =
-    'Claude removed this session’s transcript after its retention period, so it will open empty. Raise "cleanupPeriodDays" in ~/.claude/settings.json to keep transcripts longer.';
-  readonly editingSessionId = signal<string | null>(null);
-  readonly editingSessionName = signal('');
   readonly isElectron = this.vscodeService.isElectron;
-  readonly ptahIconUri = this.vscodeService.getPtahIconUri();
   private readonly _sessionNamePopoverOpen = signal(false);
   readonly sessionNamePopoverOpen = this._sessionNamePopoverOpen.asReadonly();
   readonly sessionNameInput = signal('');
-  private readonly _searchQuery = signal('');
-  private readonly _dateFrom = signal('');
-  private readonly _dateTo = signal('');
-  private readonly _dateFilterOpen = signal(false);
-  readonly searchQuery = this._searchQuery.asReadonly();
-  readonly dateFrom = this._dateFrom.asReadonly();
-  readonly dateTo = this._dateTo.asReadonly();
-  readonly dateFilterOpen = this._dateFilterOpen.asReadonly();
 
-  readonly hasActiveFilters = computed(
-    () =>
-      this._searchQuery().length > 0 ||
-      this._dateFrom().length > 0 ||
-      this._dateTo().length > 0,
-  );
-
-  readonly filteredSessions = computed(() => {
-    const sessions = this.chatStore.sessions();
-    const query = this._searchQuery().toLowerCase().trim();
-    const fromStr = this._dateFrom();
-    const toStr = this._dateTo();
-
-    if (!query && !fromStr && !toStr) {
-      return sessions;
-    }
-    let fromMs = 0;
-    let toMs = 0;
-    if (fromStr) {
-      const [y, m, d] = fromStr.split('-').map(Number);
-      fromMs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
-    }
-    if (toStr) {
-      const [y, m, d] = toStr.split('-').map(Number);
-      toMs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
-    }
-
-    return sessions.filter((session) => {
-      if (query && !(session.name || '').toLowerCase().includes(query)) {
-        return false;
-      }
-      if (fromMs && session.lastActivityAt < fromMs) {
-        return false;
-      }
-      if (toMs && session.lastActivityAt > toMs) {
-        return false;
-      }
-
-      return true;
-    });
-  });
   readonly sessionNameInputRef = viewChild<ElementRef<HTMLInputElement>>(
     'sessionNameInputRef',
   );
-  readonly editSessionInput =
-    viewChild<ElementRef<HTMLInputElement>>('editSessionInput');
 
   /**
    * Flag to ensure auth redirect check runs only once.
@@ -331,6 +268,22 @@ export class AppShellComponent {
   private authCheckDone = false;
 
   constructor() {
+    effect(() => {
+      const bell = this.notificationCenter();
+      if (!bell) return;
+      this.notificationPanelOpen.set(bell.panelOpen());
+      if (this.pendingNotificationOpen()) {
+        this.pendingNotificationOpen.set(false);
+        bell.openPanel();
+      }
+    });
+    // A standalone surface (e.g. a notification route) replaces the chat
+    // view while the modal is open: close it without moving focus, since the
+    // opener is in the row that just left the document (DP-9).
+    effect(() => {
+      if (!this.isStandaloneView() || !this.previousSessions.isOpen()) return;
+      untracked(() => this.previousSessions.close({ restoreFocus: false }));
+    });
     effect(() => {
       if (this.sessionNamePopoverOpen()) {
         setTimeout(() => {
@@ -348,24 +301,35 @@ export class AppShellComponent {
       // direct call was one of three independent boot callers of a 2-5s
       // handler, and the service's single-flight guard could not see it
       // (TASK_2026_342). `loadAuthStatus()` is a no-op once loaded.
+      // degradation-audit: reported - logged at warn here; the user stays on
+      // chat instead of being sent to Settings.
       this.authState
         .loadAuthStatus()
         .then(() => {
           if (!this.authState.isLoaded()) return;
-          if (this.currentView() !== 'chat') return;
+          if (this.currentView() !== DEFAULT_SURFACE_ID) return;
+          if (this.isStandaloneView()) return;
+          // `currentView()` follows NavigationEnd, so it still reads `chat`
+          // for as long as a lazy route's chunk is loading. Click Thoth, let
+          // `loadAuthStatus()` resolve with no credentials before that chunk
+          // arrives, and the line below used to cancel the click and land the
+          // user on Settings (TASK_2026_524 revision 1, F2).
+          //
+          // The fix belongs here, at the consumer, NOT as an optimistic mirror
+          // of the view in `AppStateManager` — that mirror is the TASK_2026_317
+          // bug. `pendingSurface()` is the Router's own in-flight intent.
+          const pending = this.surfaceRouter.pendingSurface();
+          if (pending !== null && pending !== DEFAULT_SURFACE_ID) return;
           if (!this.authState.hasAnyAuth()) {
             this.appState.setCurrentView('settings');
           }
         })
-        .catch(() => {});
+        .catch((error: unknown) => {
+          console.warn('[AppShell] Boot auth check failed', {
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        });
     });
-  }
-
-  /**
-   * Toggle sidebar visibility
-   */
-  toggleSidebar(): void {
-    this._sidebarOpen.update((open) => !open);
   }
 
   /**
@@ -401,10 +365,6 @@ export class AppShellComponent {
     this.appState.setCurrentView('marketplace');
   }
 
-  openTribunal(): void {
-    this.appState.setCurrentView('tribunal');
-  }
-
   openTasks(): void {
     this.appState.setCurrentView('tasks');
   }
@@ -415,14 +375,6 @@ export class AppShellComponent {
    */
   dismissThothFirstRun(): void {
     this.appState.dismissThothFirstRun();
-  }
-
-  /**
-   * Toggle between single-chat and canvas-grid layout modes.
-   * Replaces the old openCanvas() which navigated to a separate view.
-   */
-  toggleLayoutMode(): void {
-    this.appState.toggleLayoutMode();
   }
 
   /** Guard to prevent double-click opening multiple panels */
@@ -468,19 +420,6 @@ export class AppShellComponent {
   }
 
   /**
-   * Generate slugified default session name from current timestamp
-   * Format: session-MM-DD-HH-mm (e.g., "session-12-11-14-45")
-   */
-  private generateDefaultSessionName(): string {
-    const now = new Date();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    return `session-${month}-${day}-${hours}-${minutes}`;
-  }
-
-  /**
    * Open session name popover
    */
   createNewSession(): void {
@@ -489,18 +428,11 @@ export class AppShellComponent {
   }
 
   /**
-   * Handle session creation from popover.
-   * Layout-mode-aware: in grid mode, requests a new canvas tile instead of a tab.
+   * Handle session creation from popover: requests a new canvas tile.
    */
   handleCreateSession(): void {
     const name = this.sessionNameInput().trim();
-    const sessionName = name || this.generateDefaultSessionName();
-
-    if (this.layoutMode() === 'grid') {
-      this.appState.requestNewCanvasSession(sessionName);
-    } else {
-      this.tabManager.createTab(sessionName);
-    }
+    this.appState.requestNewCanvasSession(name || defaultSessionName());
     this._sessionNamePopoverOpen.set(false);
   }
 
@@ -510,174 +442,5 @@ export class AppShellComponent {
   handleCancelSession(): void {
     this._sessionNamePopoverOpen.set(false);
     this.sessionNameInput.set('');
-  }
-
-  /**
-   * Clear all session search/filter inputs
-   */
-  clearFilters(): void {
-    this._searchQuery.set('');
-    this._dateFrom.set('');
-    this._dateTo.set('');
-    this._dateFilterOpen.set(false);
-  }
-
-  /**
-   * Toggle date filter visibility
-   */
-  toggleDateFilter(): void {
-    this._dateFilterOpen.update((open) => !open);
-  }
-  setSearchQuery(value: string): void {
-    this._searchQuery.set(value);
-  }
-
-  setDateFrom(value: string): void {
-    this._dateFrom.set(value);
-  }
-
-  setDateTo(value: string): void {
-    this._dateTo.set(value);
-  }
-
-  /**
-   * Format timestamp as relative date for sidebar display.
-   * Delegates to SessionDisplayUtils shared service.
-   */
-  formatRelativeDate(date: Date | string | number): string {
-    return this.sessionDisplayUtils.formatRelativeDate(date);
-  }
-
-  /**
-   * Get display name for session.
-   * Delegates to SessionDisplayUtils shared service.
-   */
-  getSessionDisplayName(session: ChatSessionSummary): string {
-    return this.sessionDisplayUtils.getSessionDisplayName(session);
-  }
-
-  /**
-   * Layout-mode-aware session click handler for sidebar.
-   * In grid mode: requests canvas to open/focus a tile for the session.
-   * In single mode: switches to the session's tab (existing behavior).
-   */
-  onSessionClick(session: ChatSessionSummary): void {
-    if (this.layoutMode() === 'grid') {
-      this.appState.requestCanvasSession(session.id, session.name);
-    } else {
-      this.chatStore.switchSession(session.id);
-    }
-  }
-
-  /**
-   * Check if a session has an open tab
-   * Used to highlight sessions in the sidebar
-   */
-  isSessionOpen(sessionId: string): boolean {
-    return this.tabManager.findTabBySessionId(sessionId) !== null;
-  }
-
-  /**
-   * Delete session from storage.
-   * Shows confirmation dialog before deleting
-   */
-  /**
-   * Start inline editing of a session name
-   */
-  startEditingSession(event: Event, session: ChatSessionSummary): void {
-    event.stopPropagation();
-    this.editingSessionId.set(session.id);
-    this.editingSessionName.set(session.name || '');
-    setTimeout(() => this.editSessionInput()?.nativeElement.focus(), 0);
-  }
-
-  /**
-   * Cancel inline editing
-   */
-  cancelEditingSession(): void {
-    this.editingSessionId.set(null);
-    this.editingSessionName.set('');
-  }
-
-  /**
-   * Save the edited session name via RPC.
-   * Guarded against double-fire (Enter + blur).
-   */
-  async saveSessionName(
-    event: Event,
-    session: ChatSessionSummary,
-  ): Promise<void> {
-    event.stopPropagation();
-    if (this.editingSessionId() !== session.id) {
-      return;
-    }
-
-    const newName = this.editingSessionName().trim();
-    if (!newName || newName === (session.name || '')) {
-      this.cancelEditingSession();
-      return;
-    }
-    this.cancelEditingSession();
-
-    try {
-      const result = await this.rpcService.renameSession(session.id, newName);
-
-      if (result.isSuccess() && result.data?.success) {
-        this.chatStore.updateSessionName(session.id, newName);
-        const tab = this.tabManager.findTabBySessionId(session.id);
-        if (tab) {
-          this.tabManager.setNameAndTitle(tab.id, newName, newName);
-        }
-      } else {
-        console.error(
-          '[AppShell] Failed to rename session:',
-          result.error || result.data?.error,
-        );
-      }
-    } catch (error) {
-      console.error('[AppShell] Error renaming session:', error);
-    }
-  }
-
-  async deleteSession(
-    event: Event,
-    session: ChatSessionSummary,
-  ): Promise<void> {
-    event.stopPropagation();
-
-    const sessionName = this.getSessionDisplayName(session);
-    const confirmed = await this.confirmDialog.confirm({
-      title: 'Delete Session',
-      message: `Are you sure you want to delete "${sessionName}"? This action cannot be undone.`,
-      confirmLabel: 'Delete',
-      cancelLabel: 'Cancel',
-      confirmStyle: 'error',
-    });
-
-    if (!confirmed) {
-      return;
-    }
-
-    try {
-      const result = await this.rpcService.deleteSession(session.id);
-
-      if (result.isSuccess() && result.data?.success) {
-        this.chatStore.removeSessionFromList(session.id);
-        if (this.chatStore.currentSession()?.id === session.id) {
-          this.chatStore.clearCurrentSession();
-        }
-        const tab = this.tabManager.findTabBySessionId(session.id);
-        if (tab) {
-          this.tabManager.closeTab(tab.id);
-        }
-      } else {
-        console.error(
-          '[AppShell] Failed to delete session:',
-          result.error || result.data?.error,
-        );
-      }
-    } catch (error) {
-      console.error('[AppShell] Error deleting session:', error);
-    }
   }
 }

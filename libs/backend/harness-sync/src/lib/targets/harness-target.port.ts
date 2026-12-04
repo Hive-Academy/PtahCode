@@ -22,9 +22,12 @@ import type {
   HarnessCollision,
   HarnessEntryKind,
   HarnessFacetMatrix,
+  HarnessKeptRetiredPath,
+  HarnessRetiredItemId,
+  HarnessRetiredPath,
   HarnessTargetHealth,
   HarnessTargetId,
-  McpServerConfig,
+  HarnessWriteFailure,
 } from '@ptah-extension/shared';
 import type { HarnessDesiredState } from '../manifest/desired-state.types';
 import type {
@@ -37,16 +40,14 @@ export interface HarnessPlanWrite {
   /**
    * Workspace-relative POSIX path, e.g. `.claude/skills/orchestration`.
    *
-   * For `kind: 'mcp'` this is a FRAGMENT key — `<configRelPath>#<serverKey>`,
-   * e.g. `.mcp.json#github` — because many servers share one config file. A
-   * leading `~/` marks a user-global config. See `mcp/mcp-facet.port.ts`.
+   * No target plans a `kind: 'mcp'` write: Ptah writes no native MCP config
+   * file (TASK_2026_979, decision row 10).
    */
   relPath: string;
   kind: HarnessEntryKind;
   /**
-   * Absolute source directory (skills) or file (commands/agents). For
-   * `kind: 'mcp'` there is no source path, so this carries the registry name;
-   * the field is diagnostic-only either way.
+   * Absolute source directory (skills) or file (commands/agents). Diagnostic
+   * only.
    */
   source: string;
   /** Desired content hash after the write. */
@@ -57,20 +58,15 @@ export interface HarnessPlanWrite {
    * changed source from a hand-edited copy. Omitted by byte-copy targets.
    */
   sourceHash?: string;
+  /** Agents only: the model the transformed copy carries. */
+  model?: string;
   isDirectory: boolean;
+  /**
+   * `update` replaces an owned copy that still holds exactly what Ptah wrote,
+   * or an adopted one. A hand-edited owned copy is never planned as a write:
+   * it is listed in {@link HarnessPlan.keptLocalEdit} instead (D8).
+   */
   reason: 'create' | 'update';
-  /**
-   * True when the on-disk content differs from what the manifest says Ptah
-   * wrote — i.e. someone hand-edited a managed copy. The write still proceeds
-   * (source wins; edits belong in the user layer) but it is reported so the
-   * user finds out where their change went (E10).
-   */
-  overwritesLocalEdit: boolean;
-  /**
-   * `kind: 'mcp'` only: the server entry to install, and under which key.
-   * Absent for every other kind, whose content is read from {@link source}.
-   */
-  mcp?: { serverKey: string; config: McpServerConfig };
 }
 
 /** A manifest-owned artifact whose source disappeared. */
@@ -78,8 +74,26 @@ export interface HarnessPlanRemove {
   relPath: string;
   kind: HarnessEntryKind;
   isDirectory: boolean;
-  /** `kind: 'mcp'` only: the key to delete from the config file. */
-  mcpServerKey?: string;
+  /**
+   * Set when the entry is a copy of a RETIRED source: its manifest `source`
+   * lies under one of {@link HarnessRetiredSources.skillSourceRoots}. Such a
+   * removal runs the D-2 proof policy and reports into
+   * {@link HarnessApplyResult.removedRetired} / `keptRetired`; it is never
+   * snapshot-removed. Absent for every ordinary removal.
+   */
+  retiredItemId?: HarnessRetiredItemId;
+}
+
+/**
+ * Retired sources the reconciler hands to a pass, rebuilt from the registries
+ * on every pass (D-2).
+ */
+export interface HarnessRetiredSources {
+  /**
+   * Absolute directories of retired skills.sh roots. The item id of a copy
+   * under one is `skillsShRetiredItemId(basename(root))`.
+   */
+  skillSourceRoots: readonly string[];
 }
 
 /** A one-time repair of state left by the pre-reconciler implementation. */
@@ -94,13 +108,8 @@ export interface HarnessMigration {
    * - `drop-legacy-manifest` — a `.ptah-managed.json` written inside a target
    *   directory by `SkillJunctionService` or by the rival-CLI installers, whose
    *   entries have already been adopted into the new manifest.
-   * - `reap-home-entry` — a leftover in a CLI's HOME directory that carries the
-   *   legacy Ptah writer signature, or whose name is `<prefix><known agent id>`.
-   *   Copilot resolves agents home-first, so a stale home copy silently shadows
-   *   the workspace copy Ptah just wrote (E19). The prefix ALONE is not proof of
-   *   ownership — see `WorkspaceHarnessTarget.planHomeReap`.
    */
-  kind: 'unlink-junction' | 'drop-legacy-manifest' | 'reap-home-entry';
+  kind: 'unlink-junction' | 'drop-legacy-manifest';
   /** Absolute path of the artifact being migrated. */
   path: string;
 }
@@ -138,6 +147,17 @@ export interface HarnessPlan {
    */
   adopted: string[];
   /**
+   * DESIRED, manifest-owned paths whose on-disk copy no longer matches the hash
+   * Ptah recorded — a hand edit, of any facet. They are KEPT: never written,
+   * and their manifest entry keeps the old hash, so every later pass finds the
+   * same edit and keeps it again until the user chooses to replace it (D8).
+   *
+   * Counted neither as `unchanged` nor as a write, so health reports them in
+   * neither `found` nor `missing`. Read off the plan by health, so a read-only
+   * verify and a reconcile name the same paths.
+   */
+  keptLocalEdit: string[];
+  /**
    * Manifest entries as they stand AFTER migration adoption but BEFORE apply.
    * The reconciler starts from this map so adopted legacy entries survive even
    * when nothing else changed.
@@ -145,6 +165,15 @@ export interface HarnessPlan {
   baseEntries: ManagedEntries;
   /** Desired entries already correct on disk. */
   unchanged: number;
+  /**
+   * The `kind: 'agent'` subset of {@link unchanged}, as workspace-relative
+   * paths. Feeds `agentsInSync` in health (TASK_2026_609).
+   *
+   * Optional because only `WorkspaceHarnessTarget` writes agent copies; the
+   * Claude target's agents directory is the source itself, and every other
+   * producer of this type keeps compiling unchanged.
+   */
+  unchangedAgents?: string[];
   /** Total desired entries this target is responsible for. */
   expected: number;
 }
@@ -154,8 +183,38 @@ export interface HarnessApplyResult {
   written: ManagedEntries;
   /** Relative paths successfully removed. */
   removed: string[];
-  writeFailed: Array<{ relPath: string; reason: string }>;
-  overwrittenLocalEdit: string[];
+  /** Routine claims released while the git-tracked command stayed on disk. */
+  releasedTracked?: string[];
+  writeFailed: HarnessWriteFailure[];
+  /**
+   * Paths this APPLY kept although the plan scheduled a write: the copy was
+   * found hand-edited only when the write was about to replace it (a save
+   * landing between plan and apply) and was put back untouched. The plan's own
+   * {@link HarnessPlan.keptLocalEdit} is not repeated here; health merges both.
+   */
+  keptLocalEdit: string[];
+  /**
+   * Manifest-owned paths that had been hand-edited, were snapshotted to
+   * `{ws}/.ptah/harness/.history/<slug>/<ts>/<relPath>`, and only then removed
+   * (TASK_2026_609). Every path here ALSO appears in {@link removed}, so manifest
+   * pruning and removal counts need no second list.
+   *
+   * Optional because only `WorkspaceHarnessTarget` retires hand-editable copies;
+   * every other producer of this type keeps compiling unchanged.
+   */
+  removedLocalEdit?: string[];
+  /**
+   * Copies of retired items deleted on proof. Every `relPath` here ALSO
+   * appears in {@link removed}, so manifest pruning needs no second list.
+   * Optional for the same reason as {@link removedLocalEdit}.
+   */
+  removedRetired?: HarnessRetiredPath[];
+  /**
+   * Copies of retired items kept on disk and disowned. NOT in {@link removed};
+   * the reconciler must still drop their manifest entries. A failed removal is
+   * a `writeFailed` entry carrying `itemId` instead, and stays owned.
+   */
+  keptRetired?: HarnessKeptRetiredPath[];
 }
 
 export interface IHarnessTarget {
@@ -191,12 +250,17 @@ export interface IHarnessTarget {
    * @param signal cancels the hashing between whole files. Rejecting with
    *   `HarnessPassAbortedError` is the contract; the reconciler detaches the
    *   signal before the first `apply`, so a cancelled plan has never written.
+   * @param retired the pass's retired sources (D-2). A removal of a copy of
+   *   one is marked with `retiredItemId`, so apply runs the proof policy and
+   *   reports it in `removedRetired` / `keptRetired` / `writeFailed` instead of
+   *   deleting it outright. Absent means nothing is retired.
    */
   plan(
     desired: HarnessDesiredState,
     workspaceRoot: string,
     manifest: ManagedManifest,
     signal?: AbortSignal,
+    retired?: HarnessRetiredSources,
   ): Promise<HarnessPlan>;
 
   apply(plan: HarnessPlan, workspaceRoot: string): Promise<HarnessApplyResult>;
@@ -226,13 +290,11 @@ export interface IHarnessTarget {
    * COPIES, for the `.gitignore` managed block (E23).
    *
    * Directories only, and only ones whose whole contents are derived. MCP
-   * config files are excluded on purpose: `.mcp.json`, `.cursor/mcp.json` and
-   * `.vscode/mcp.json` are project configuration teams commit, which happen to
-   * carry a Ptah-owned fragment — not build output.
+   * config files (`.mcp.json`, `.cursor/mcp.json`) are never listed: they are
+   * project configuration teams commit, and Ptah does not write them.
    *
    * Optional because a legitimate implementation of this port may have nothing
-   * to ignore (the `vscode` target writes one config file and no directory),
-   * and because a test double is a legitimate implementation too. The
+   * to ignore, and because a test double is a legitimate implementation too. The
    * reconciler treats an absent method as an empty list.
    */
   managedDirs?(): readonly string[];

@@ -122,11 +122,11 @@ describe('buildOrchestrationNamespace — state persistence', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildOrchestrationNamespace — getNextAction', () => {
-  it('recommends project-manager when state does not exist', async () => {
+  it('recommends the plan phase when state does not exist', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
     const action = await ns.getNextAction('TASK_NEW');
-    expect(action.action).toBe('invoke-agent');
-    expect(action.agent).toBe('project-manager');
+    expect(action.action).toBe('invoke-phase');
+    expect(action.phaseKind).toBe('plan');
     expect(action.context).toEqual(
       expect.objectContaining({ isNewTask: true }),
     );
@@ -165,7 +165,7 @@ describe('buildOrchestrationNamespace — getNextAction', () => {
     expect(action.checkpointType).toBe('requirements');
   });
 
-  it('re-invokes the current phase agent when last checkpoint is rejected', async () => {
+  it('re-invokes the current phase when last checkpoint is rejected', async () => {
     await writeState('TASK_REJ', {
       taskId: 'TASK_REJ',
       phase: 'design',
@@ -182,8 +182,8 @@ describe('buildOrchestrationNamespace — getNextAction', () => {
 
     const ns = buildOrchestrationNamespace(makeDeps());
     const action = await ns.getNextAction('TASK_REJ');
-    expect(action.action).toBe('invoke-agent');
-    expect(action.agent).toBe('software-architect');
+    expect(action.action).toBe('invoke-phase');
+    expect(action.phaseKind).toBe('architecture');
   });
 
   it('advances to the next phase when checkpoint approved and required docs exist', async () => {
@@ -206,12 +206,12 @@ describe('buildOrchestrationNamespace — getNextAction', () => {
 
     const ns = buildOrchestrationNamespace(makeDeps());
     const action = await ns.getNextAction(taskId);
-    expect(action.action).toBe('invoke-agent');
-    expect(action.agent).toBe('software-architect');
+    expect(action.action).toBe('invoke-phase');
+    expect(action.phaseKind).toBe('architecture');
     expect(action.context?.['nextPhase']).toBe('design');
   });
 
-  it('re-invokes current-phase agent when required docs are missing', async () => {
+  it('re-invokes current phase when required docs are missing', async () => {
     await writeState('TASK_MISS', {
       taskId: 'TASK_MISS',
       phase: 'planning',
@@ -228,8 +228,8 @@ describe('buildOrchestrationNamespace — getNextAction', () => {
 
     const ns = buildOrchestrationNamespace(makeDeps());
     const action = await ns.getNextAction('TASK_MISS');
-    expect(action.action).toBe('invoke-agent');
-    expect(action.agent).toBe('project-manager');
+    expect(action.action).toBe('invoke-phase');
+    expect(action.phaseKind).toBe('plan');
     expect(action.requiredInputs).toEqual(['task-context']);
   });
 });
@@ -251,7 +251,7 @@ describe('buildOrchestrationNamespace — .ptah/specs resolution', () => {
   });
 
   /**
-   * The implementation phase is gated on the team-leader batch breakdown. That
+   * The implementation phase is gated on the batch phase breakdown. That
    * file was renamed `tasks.md` → `batches.md`; both names must satisfy the
    * gate, or a task folder created under either name alone stalls forever.
    */
@@ -279,6 +279,9 @@ describe('buildOrchestrationNamespace — .ptah/specs resolution', () => {
 
       // BUGFIX sequence: implementation → qa.
       expect(action.context?.['nextPhase']).toBe('qa');
+      expect(action.action).toBe('invoke-phase');
+      expect(action.phaseKind).toBe('tests');
+      expect(action.agent).toBeUndefined();
     },
   );
 
@@ -301,7 +304,116 @@ describe('buildOrchestrationNamespace — .ptah/specs resolution', () => {
     const ns = buildOrchestrationNamespace(makeDeps());
     const action = await ns.getNextAction(taskId);
 
-    expect(action.action).toBe('invoke-agent');
-    expect(action.agent).toBe('team-leader');
+    expect(action.action).toBe('invoke-phase');
+    expect(action.phaseKind).toBe('batch');
+    expect(action.agent).toBeUndefined();
+  });
+
+  it('routes an approved final batch to completion', async () => {
+    const taskId = 'TASK_FINAL_BATCH';
+    await writeState(taskId, {
+      taskId,
+      phase: 'implementation',
+      currentAgent: null,
+      lastCheckpoint: {
+        type: 'batch-complete',
+        status: 'approved',
+        timestamp: '',
+      },
+      pendingActions: [],
+      strategy: 'DOCUMENTATION',
+      metadata: {},
+    });
+    await writeDoc(taskId, 'batches.md');
+
+    const action =
+      await buildOrchestrationNamespace(makeDeps()).getNextAction(taskId);
+    expect(action).toMatchObject({
+      action: 'invoke-phase',
+      phaseKind: 'completion',
+      context: {
+        taskId,
+        previousPhase: 'implementation',
+        nextPhase: 'complete',
+      },
+    });
+    expect(action.agent).toBeUndefined();
+  });
+
+  it('reads a legacy currentAgent without routing through its retired role', async () => {
+    const taskId = 'TASK_LEGACY_AGENT';
+    await writeState(taskId, {
+      taskId,
+      phase: 'implementation',
+      currentAgent: 'team-leader',
+      lastCheckpoint: {
+        type: 'batch-complete',
+        status: 'rejected',
+        timestamp: '',
+      },
+      pendingActions: [],
+      strategy: 'BUGFIX',
+      metadata: {},
+    });
+
+    const namespace = buildOrchestrationNamespace(makeDeps());
+    expect((await namespace.getState(taskId))?.currentAgent).toBe(
+      'team-leader',
+    );
+    const action = await namespace.getNextAction(taskId);
+    expect(action).toMatchObject({
+      action: 'invoke-phase',
+      phaseKind: 'batch',
+    });
+    expect(action.agent).toBeUndefined();
+  });
+
+  it('invokes the tests phase after a rejected qa checkpoint', async () => {
+    const taskId = 'TASK_QA_REJECTED';
+    await writeState(taskId, {
+      taskId,
+      phase: 'qa',
+      currentAgent: null,
+      lastCheckpoint: { type: null, status: 'rejected', timestamp: '' },
+      pendingActions: [],
+      strategy: 'BUGFIX',
+      metadata: {},
+    });
+
+    const action =
+      await buildOrchestrationNamespace(makeDeps()).getNextAction(taskId);
+    expect(action).toMatchObject({
+      action: 'invoke-phase',
+      phaseKind: 'tests',
+      context: {
+        taskId,
+        phase: 'qa',
+        feedback: 'Checkpoint rejected, please revise',
+      },
+    });
+    expect(action.agent).toBeUndefined();
+  });
+
+  it('invokes the tests phase when qa documents are missing', async () => {
+    const taskId = 'TASK_QA_MISSING';
+    await writeState(taskId, {
+      taskId,
+      phase: 'qa',
+      currentAgent: null,
+      lastCheckpoint: { type: null, status: 'pending', timestamp: '' },
+      pendingActions: [],
+      strategy: 'BUGFIX',
+      metadata: {},
+    });
+
+    const action =
+      await buildOrchestrationNamespace(makeDeps()).getNextAction(taskId);
+    expect(action).toMatchObject({
+      action: 'invoke-phase',
+      phaseKind: 'tests',
+      context: { taskId, phase: 'qa' },
+      requiredInputs: ['task-context'],
+    });
+    expect(action.agent).toBeUndefined();
   });
 });

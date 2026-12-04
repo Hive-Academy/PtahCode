@@ -1,28 +1,42 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  LOCALE_ID,
   OnDestroy,
   OnInit,
   computed,
   inject,
 } from '@angular/core';
+import { formatDate } from '@angular/common';
+import type {
+  MemoryCuratorEventWire,
+  MemoryCuratorRunOutcome,
+} from '@ptah-extension/shared';
 import {
-  PROVIDER_MODELS_LOADER,
-  ProviderModelPickerComponent,
-  type ProviderModelSelection,
+  AppStateManager,
+  ProvidersSettingsStateService,
+  injectWallClock,
+} from '@ptah-extension/core';
+import {
+  SurfaceCardComponent,
+  PtahButtonDirective,
+  PtahFieldComponent,
+  PtahTextareaDirective,
 } from '@ptah-extension/ui';
 
 import {
+  MEMORY_PAUSED_REASON,
   MemoryDiagnosticsStateService,
   type LastRunSnapshot,
+  type ManualRunResult,
 } from '../../services/memory-diagnostics-state.service';
-import { MemoryDiagnosticsRpcService } from '../../services/memory-diagnostics-rpc.service';
 
 import {
   MemoryTriggerToggleComponent,
   type TriggerToggleChange,
 } from './memory-trigger-toggle.component';
 import { DbHealthPanelComponent } from './db-health-panel.component';
+import { StorageHealthPanelComponent } from './storage-health-panel.component';
 import { EventFeedComponent } from './event-feed.component';
 
 @Component({
@@ -30,53 +44,36 @@ import { EventFeedComponent } from './event-feed.component';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PtahButtonDirective,
     MemoryTriggerToggleComponent,
     DbHealthPanelComponent,
+    StorageHealthPanelComponent,
     EventFeedComponent,
-    ProviderModelPickerComponent,
-  ],
-  /**
-   * The picker is domain-free and takes its transport as a port, so the Memory
-   * tab supplies its OWN RPC service here. `MemoryDiagnosticsRpcService.listModels`
-   * already calls the generic `provider:listModels`, so it satisfies
-   * `ProviderModelsLoader` structurally with no adapter.
-   */
-  providers: [
-    {
-      provide: PROVIDER_MODELS_LOADER,
-      useExisting: MemoryDiagnosticsRpcService,
-    },
+    SurfaceCardComponent,
+    PtahFieldComponent,
+    PtahTextareaDirective,
   ],
   template: `
-    <div class="flex flex-col gap-3">
-      <section class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div class="rounded-xl border border-base-300 bg-base-200/40 px-4 py-3">
-          <div class="text-xs text-base-content-muted">Last curator run</div>
-          <div class="mt-1 text-sm" data-testid="last-curator-run">
-            {{ lastRunLabel() }}
-          </div>
-        </div>
-        <div class="rounded-xl border border-base-300 bg-base-200/40 px-4 py-3">
-          <div class="text-xs text-base-content-muted">Last decay sweep</div>
-          <div class="mt-1 text-sm" data-testid="last-decay-run">
-            {{ lastDecayLabel() }}
-          </div>
+    <div
+      class="flex flex-col gap-5 rounded-xl border border-surface-border bg-base-100 p-4"
+      data-testid="thoth-section-memory-diagnostics"
+    >
+      <section class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold">Curator</h2>
+          <p
+            class="text-sm text-base-content-muted"
+            data-testid="last-curator-run"
+          >
+            Last run: {{ lastRunLabel() }}
+          </p>
         </div>
       </section>
 
-      <section class="rounded-xl border border-base-300 bg-base-200/40">
-        <header
-          class="border-b border-base-300 px-4 py-2.5 text-sm font-medium text-base-content-muted"
-        >
-          Triggers
-        </header>
+      <section class="border-b border-surface-border pb-4">
+        <h3 class="sr-only">Triggers</h3>
         @if (triggers(); as t) {
-          <div class="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2">
-            <ptah-memory-trigger-toggle
-              label="PreCompact hook"
-              [enabled]="t.preCompact"
-              (triggerChange)="onPreCompactChange($event)"
-            />
+          <div class="divide-y divide-surface-border">
             <ptah-memory-trigger-toggle
               label="Idle timer"
               [enabled]="t.idleMs > 0"
@@ -136,20 +133,18 @@ import { EventFeedComponent } from './event-feed.component';
             />
           </div>
           <div class="border-t border-base-300 px-4 py-2.5">
-            <label
-              class="text-xs text-base-content-muted"
-              for="memory-cue-list"
-            >
-              Cue list (read-only)
-            </label>
-            <textarea
-              id="memory-cue-list"
-              class="textarea textarea-bordered textarea-xs mt-1 w-full font-mono text-xs"
-              readonly
-              rows="3"
-              data-testid="memory-cue-list"
-              [value]="cueListText()"
-            ></textarea>
+            <ptah-field label="Cue list (read-only)" appearance="stacked">
+              <textarea
+                ptahTextarea
+                tone="mono"
+                id="memory-cue-list"
+                class="w-full font-mono text-xs"
+                readonly
+                rows="3"
+                data-testid="memory-cue-list"
+                [value]="cueListText()"
+              ></textarea>
+            </ptah-field>
           </div>
         } @else {
           <div class="px-3 py-3 text-xs text-base-content-muted">
@@ -159,17 +154,63 @@ import { EventFeedComponent } from './event-feed.component';
       </section>
 
       @if (triggers(); as t) {
-        <ptah-provider-model-picker
-          label="Curator model"
-          [provider]="t.curatorProvider ?? ''"
-          [model]="t.curatorModel ?? ''"
-          (selectionChange)="onCuratorModelChange($event)"
-        />
+        <ptah-surface-card
+          variant="legacy"
+          aria-label="Curator model"
+          class="block"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold">Curator model</h3>
+              <p class="mt-1 text-sm text-base-content">
+                {{ t.curatorProvider || 'Follows main agent' }} →
+                {{
+                  t.curatorModel ||
+                    (t.curatorProvider
+                      ? 'Provider haiku tier'
+                      : resolvedCuratorModel())
+                }}
+              </p>
+            </div>
+            <button
+              type="button"
+              ptahButton
+              variant="link"
+              size="xs"
+              (click)="manageCurator()"
+            >
+              Change
+            </button>
+          </div>
+        </ptah-surface-card>
+      }
+
+      @if (curatorError(); as ce) {
+        <div
+          class="alert alert-error flex flex-wrap items-center gap-2 py-2 text-xs"
+          role="alert"
+          data-testid="curator-error"
+        >
+          <span class="flex-1">{{ ce.text }}</span>
+          @if (ce.showSettings) {
+            <button
+              type="button"
+              ptahButton
+              size="xs"
+              (click)="manageCurator()"
+              data-testid="curator-error-open-settings"
+            >
+              Open model settings
+            </button>
+          }
+        </div>
       }
 
       <ptah-event-feed [events]="recentEvents()" [now]="now()" />
 
       <ptah-db-health-panel [health]="dbHealth()" />
+
+      <ptah-storage-health-panel [storage]="storage()" [now]="now()" />
 
       @if (error(); as err) {
         <div class="alert alert-error py-2 text-xs" role="alert">
@@ -177,23 +218,43 @@ import { EventFeedComponent } from './event-feed.component';
         </div>
       }
 
+      @if (pausedNotice(); as notice) {
+        <p
+          class="rounded border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-base-content"
+          role="status"
+          data-testid="memory-paused-notice"
+        >
+          {{ notice }}
+        </p>
+      }
+
       <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          class="btn btn-sm btn-primary"
-          [disabled]="loading() || !hasActiveSession()"
-          [title]="
-            !hasActiveSession() ? 'Open a session to run curator manually' : ''
-          "
+          ptahButton
+          variant="primary"
+          [disabled]="curatorRunning() || !hasActiveSession() || paused()"
+          [busy]="curatorRunning()"
+          [title]="runNowTitle()"
           (click)="onRunCuratorNow()"
           data-testid="run-curator-now"
         >
-          @if (loading()) {
-            <span class="loading loading-spinner loading-xs"></span>
+          @if (curatorRunning()) {
+            <span
+              class="loading loading-spinner loading-xs"
+              aria-hidden="true"
+            ></span>
           }
           Run curator now
         </button>
-        @if (!hasActiveSession()) {
+        @if (paused()) {
+          <span
+            class="text-xs text-base-content-muted"
+            data-testid="run-curator-paused-hint"
+          >
+            {{ pausedReason }}
+          </span>
+        } @else if (!hasActiveSession()) {
           <span
             class="text-xs text-base-content-muted"
             data-testid="no-active-session-hint"
@@ -203,7 +264,8 @@ import { EventFeedComponent } from './event-feed.component';
         }
         <button
           type="button"
-          class="btn btn-sm btn-ghost"
+          ptahButton
+          variant="ghost"
           [disabled]="loading()"
           (click)="onRefresh()"
           data-testid="refresh-diagnostics"
@@ -211,6 +273,42 @@ import { EventFeedComponent } from './event-feed.component';
           Refresh
         </button>
       </div>
+
+      @if (manualRunStatus(); as status) {
+        @if (status.alert) {
+          <p
+            class="text-xs text-error"
+            role="alert"
+            data-testid="manual-run-status"
+          >
+            {{ status.text }}
+          </p>
+        } @else {
+          <p
+            class="text-xs text-base-content"
+            role="status"
+            data-testid="manual-run-status"
+          >
+            {{ status.text }}
+          </p>
+        }
+      }
+
+      <details class="text-xs">
+        <summary class="cursor-pointer font-medium">How this works</summary>
+        <p
+          class="mt-1 text-base-content-muted"
+          data-testid="curator-how-it-works"
+        >
+          The curator reads a chat session's transcript and the observations
+          hooks captured, asks the Memory curator model to extract durable
+          facts, and merges them with similar memories. It runs on the triggers
+          below, at most the hourly limit; Run curator now curates the active
+          session once. If the provider is rate-limited, unreachable or
+          unsupported, the pass is skipped and its observations are kept for the
+          next pass.
+        </p>
+      </details>
     </div>
   `,
 })
@@ -219,25 +317,72 @@ export class MemoryDiagnosticsAccordionComponent implements OnInit, OnDestroy {
 
   protected readonly triggers = this.state.triggers;
   protected readonly lastRun = this.state.lastRun;
-  protected readonly lastDecay = this.state.lastDecay;
   protected readonly recentEvents = this.state.recentEvents;
   protected readonly dbHealth = this.state.dbHealth;
+  protected readonly storage = this.state.storage;
   protected readonly loading = this.state.loading;
+  /** Manual run in flight; a poll or Refresh never changes it. */
+  protected readonly curatorRunning = this.state.curatorRunning;
   protected readonly error = this.state.error;
   protected readonly hasActiveSession = this.state.hasActiveSession;
+  protected readonly paused = this.state.memoryPaused;
+  protected readonly pausedNotice = this.state.pausedNotice;
+  protected readonly pausedReason = MEMORY_PAUSED_REASON;
 
-  protected readonly now = computed(() => {
-    this.recentEvents();
-    return Date.now();
+  protected readonly runNowTitle = computed(() => {
+    if (this.paused()) return MEMORY_PAUSED_REASON;
+    return this.hasActiveSession()
+      ? ''
+      : 'Open a session to run curator manually';
   });
 
+  protected readonly now = injectWallClock('coarse');
+
+  private readonly locale = inject(LOCALE_ID);
+
   protected readonly lastRunLabel = computed(() =>
-    formatSnapshot(this.lastRun()),
-  );
-  protected readonly lastDecayLabel = computed(() =>
-    formatSnapshot(this.lastDecay()),
+    formatSnapshot(this.lastRun(), this.locale),
   );
 
+  /** Status line under "Run curator now" for the last manual run. */
+  protected readonly manualRunStatus = computed<{
+    readonly text: string;
+    readonly alert: boolean;
+  } | null>(() => {
+    const run = this.state.lastManualRun();
+    if (!run) return null;
+    return {
+      text: describeRun(run, formatDate(run.at, 'shortTime', this.locale)),
+      alert: !run.success,
+    };
+  });
+
+  /**
+   * The newest `curator-error` event, when it is newer than the last pass
+   * that ran. "Open model settings" appears only when a setting can fix it.
+   */
+  protected readonly curatorError = computed<{
+    readonly text: string;
+    readonly showSettings: boolean;
+  } | null>(() => {
+    const events = this.recentEvents();
+    const newestError = newestOf(events, (ev) => ev.kind === 'curator-error');
+    if (!newestError) return null;
+    if (newestError.timestamp <= lastRanAt(events, this.lastRun())) {
+      return null;
+    }
+    const reasons = [
+      newestError.stats?.['reason'],
+      this.lastRun()?.stats?.['reason'],
+      this.state.lastManualRun()?.reason,
+    ];
+    return {
+      text: newestError.error || CURATOR_ERROR_FALLBACK,
+      showSettings: reasons.some(
+        (r) => typeof r === 'string' && SETTINGS_FIXABLE_REASONS.has(r),
+      ),
+    };
+  });
   protected readonly cueListText = computed<string>(() => {
     const cues = this.triggers()?.userPromptSubmit?.cueList ?? [];
     return cues.join('\n');
@@ -245,6 +390,7 @@ export class MemoryDiagnosticsAccordionComponent implements OnInit, OnDestroy {
 
   public ngOnInit(): void {
     this.state.startPolling();
+    void this.providers.refreshRoute();
   }
 
   public ngOnDestroy(): void {
@@ -257,10 +403,6 @@ export class MemoryDiagnosticsAccordionComponent implements OnInit, OnDestroy {
 
   protected onRefresh(): void {
     void this.state.refresh();
-  }
-
-  protected onPreCompactChange(c: TriggerToggleChange): void {
-    void this.state.setTriggers({ preCompact: c.enabled });
   }
 
   protected onIdleChange(c: TriggerToggleChange): void {
@@ -315,28 +457,114 @@ export class MemoryDiagnosticsAccordionComponent implements OnInit, OnDestroy {
     void this.state.setTriggers({ maxCuratesPerHour: value });
   }
 
-  protected onCuratorModelChange(change: ProviderModelSelection): void {
-    void this.state.setTriggers({
-      curatorProvider: change.provider,
-      curatorModel: change.model,
+  private readonly appState = inject(AppStateManager);
+  private readonly providers = inject(ProvidersSettingsStateService);
+  protected readonly resolvedCuratorModel = computed(() => {
+    const route = this.providers.route();
+    if (route.status !== 'ready') return 'Main agent route not checked';
+    const model = route.data?.resolvedModel;
+    return model?.kind === 'model'
+      ? model.id
+      : model?.kind === 'tier'
+        ? `${model.tier} tier`
+        : 'Model unresolved';
+  });
+  protected manageCurator(): void {
+    this.appState.requestSettingsTab({
+      tab: 'orchestration',
+      section: 'background-models',
     });
+    this.appState.setCurrentView('settings');
   }
 }
 
-function formatSnapshot(snapshot: LastRunSnapshot | null): string {
-  if (!snapshot) return 'never';
-  let when: string;
-  try {
-    when = new Date(snapshot.at).toLocaleString();
-  } catch {
-    when = String(snapshot.at);
+const LOGS_FALLBACK = 'See the logs for details.';
+const CURATOR_ERROR_FALLBACK =
+  'The curator run failed. See the logs for details.';
+/** Reasons a change in Settings > Background model roles can fix. */
+const SETTINGS_FIXABLE_REASONS: ReadonlySet<string> = new Set([
+  'provider-unsupported',
+  'auth-required',
+]);
+
+/** The fields the run wording reads, from a manual run or `lastRunStats`. */
+type RunSummary = Pick<
+  ManualRunResult,
+  'outcome' | 'extracted' | 'merged' | 'created' | 'error'
+>;
+
+/**
+ * One wording for a pass: ran with or without new memories, did not run, or
+ * failed. `error` is the backend's fixed sentence; it is never provider text.
+ */
+function describeRun(run: RunSummary, when: string): string {
+  switch (run.outcome) {
+    case 'stalled':
+      return `Did not run · ${run.error || LOGS_FALLBACK}`;
+    case 'failed':
+      return `Failed · ${run.error || LOGS_FALLBACK}`;
+    case 'ran':
+      return run.created + run.merged > 0
+        ? `Learned ${run.created} new, merged ${run.merged} (extracted ${run.extracted}) · ${when}`
+        : `Ran · nothing new to learn · ${when}`;
   }
+}
+
+function formatSnapshot(
+  snapshot: LastRunSnapshot | null,
+  locale: string,
+): string {
+  if (!snapshot) return 'never';
+  const when = formatDate(snapshot.at, 'short', locale);
   const stats = snapshot.stats;
   if (!stats) return when;
-  const summary = Object.entries(stats)
-    .filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k}=${String(v)}`)
-    .slice(0, 3)
-    .join(', ');
-  return summary.length > 0 ? `${when} · ${summary}` : when;
+  return describeRun(
+    {
+      outcome: toOutcome(stats['outcome']),
+      extracted: toCount(stats['extracted']),
+      merged: toCount(stats['merged']),
+      created: toCount(stats['created']),
+      error: typeof stats['error'] === 'string' ? stats['error'] : null,
+    },
+    when,
+  );
+}
+
+function toOutcome(value: unknown): MemoryCuratorRunOutcome {
+  return value === 'stalled' || value === 'failed' ? value : 'ran';
+}
+
+function toCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function newestOf(
+  events: readonly MemoryCuratorEventWire[],
+  match: (ev: MemoryCuratorEventWire) => boolean,
+): MemoryCuratorEventWire | null {
+  let newest: MemoryCuratorEventWire | null = null;
+  for (const ev of events) {
+    if (match(ev) && (newest === null || ev.timestamp > newest.timestamp)) {
+      newest = ev;
+    }
+  }
+  return newest;
+}
+
+/** Timestamp of the newest pass that ran (events or the last-run snapshot). */
+function lastRanAt(
+  events: readonly MemoryCuratorEventWire[],
+  lastRun: LastRunSnapshot | null,
+): number {
+  const ran = newestOf(
+    events,
+    (ev) =>
+      ev.kind === 'curator-run' ||
+      (ev.kind === 'manual-run' && ev.stats?.['outcome'] === 'ran'),
+  );
+  const snapshotRan =
+    lastRun !== null && toOutcome(lastRun.stats?.['outcome']) === 'ran'
+      ? lastRun.at
+      : 0;
+  return Math.max(ran?.timestamp ?? 0, snapshotRan);
 }

@@ -8,6 +8,7 @@ import {
   MEMORY_CONTRACT_TOKENS,
   NullMemoryLister,
   NullMemoryReader,
+  NullMemoryUsageRecorder,
   NullSymbolSink,
 } from '@ptah-extension/memory-contracts';
 import { registerCuratorAuthServices } from '@ptah-extension/auth-providers';
@@ -18,17 +19,26 @@ import {
   type SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import {
+  isMemoryOwnershipComplete,
   registerMemoryCuratorServices,
+  registerUnavailableMemoryOwnership,
   MEMORY_TOKENS,
 } from '@ptah-extension/memory-curator';
 import {
   registerSkillSynthesisServices,
   SKILL_REPROPAGATION_TOKEN,
+  SKILL_FILE_WRITER_TOKEN,
+  type SkillFileWriterPort,
 } from '@ptah-extension/skill-synthesis';
+import { USER_LAYER_COMPOSITION_TOKENS, type UserLayerMirrorService } from '@ptah-extension/user-layer-composition';
 import {
   registerTaskSpecsServices,
   startTaskSpecsIndex,
 } from '@ptah-extension/task-specs';
+import {
+  registerSessionOrganizationServices,
+  startSessionOrganization,
+} from '@ptah-extension/session-organization';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import {
   registerCronSchedulerServices,
@@ -46,6 +56,7 @@ import { createCliVecPathResolver } from './cli-vec-path-resolver';
 import { CliTokenVault } from './cli-token-vault';
 import { CliSkillRepropagation } from './cli-skill-repropagation';
 import { CliEmbedderWorkerFactory } from './cli-embedder-worker-factory';
+import { CliIntegrityWorkerFactory } from './cli-integrity-worker-factory';
 
 export function registerThothLibraries(
   container: DependencyContainer,
@@ -78,6 +89,24 @@ export function registerThothLibraries(
       useValue: new CliEmbedderWorkerFactory(workerEntry, modelCacheDir),
     });
 
+    // Integrity worker factory — the CLI's answer to
+    // `IIntegrityWorkerProcessFactory`, registered before
+    // `registerPersistenceSqliteServices` so `SqliteIntegrityService` resolves a
+    // factory instead of its optional `null`. NOTE: THE CLI HAS NO DISPATCH
+    // SITE TODAY — `startThothCron`, which arms the nightly job and the boot
+    // dispatch, is called only by `thoth-runtime` hosts (Electron / VS Code),
+    // never from `cli-engine`. This is not dead code and not a wiring bug: the
+    // port has exactly one implementation per host by contract, and a
+    // short-lived CLI process legitimately never reaches the check
+    // (TASK_2026_380, assumption A-2).
+    const integrityWorkerEntry = path.join(__dirname, 'integrity-worker.mjs');
+    container.register(PERSISTENCE_TOKENS.INTEGRITY_WORKER_PATH, {
+      useValue: integrityWorkerEntry,
+    });
+    container.register(PERSISTENCE_TOKENS.INTEGRITY_WORKER_PROCESS_FACTORY, {
+      useValue: new CliIntegrityWorkerFactory(integrityWorkerEntry),
+    });
+
     registerPersistenceSqliteServices(container, logger);
     try {
       const sqliteConnection = container.resolve<SqliteConnectionService>(
@@ -108,7 +137,12 @@ export function registerThothLibraries(
   ensureMemoryContractFallbacks(container, logger);
 
   try {
+    // RPC handlers still require the shared registration, including its
+    // Library stores, trigger, harvester, and foreground activity tracker.
     registerSkillSynthesisServices(container, logger);
+    container.register<SkillFileWriterPort>(SKILL_FILE_WRITER_TOKEN, {
+      useFactory: (c) => c.resolve<UserLayerMirrorService>(USER_LAYER_COMPOSITION_TOKENS.USER_LAYER_MIRROR_SERVICE),
+    });
     container.registerInstance(
       SKILL_REPROPAGATION_TOKEN,
       new CliSkillRepropagation(container),
@@ -128,6 +162,15 @@ export function registerThothLibraries(
   // README.md` lands even in a headless run that never touches the Tasks RPCs.
   // Non-blocking and failure-swallowing by contract — see startTaskSpecsIndex.
   startTaskSpecsIndex(container, logger);
+
+  // Session organization (TASK_2026_580). Binds nothing when the SQLite block
+  // above was skipped, and `start` only subscribes, never aborting activation.
+  // The caller runs this after `registerSdkServices` (the callback registries
+  // it subscribes to) and before phase 4, so the producers holding the
+  // optional recorder (WorktreeHookHandler, SessionForkService,
+  // PtahAPIBuilder) are first resolved with the recorder already bound.
+  registerSessionOrganizationServices(container);
+  startSessionOrganization(container);
 
   // output-styles registered independently for the same reason as task-specs:
   // OutputStyleRpcHandlers is a `requires: []` manifest entry fanned to every
@@ -185,6 +228,13 @@ function ensureMemoryContractFallbacks(
     missing.push('MEMORY_LISTER');
   }
 
+  if (!container.isRegistered(MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER)) {
+    container.register(MEMORY_CONTRACT_TOKENS.MEMORY_USAGE_RECORDER, {
+      useValue: NullMemoryUsageRecorder,
+    });
+    missing.push('MEMORY_USAGE_RECORDER');
+  }
+
   if (!container.isRegistered(MEMORY_CONTRACT_TOKENS.SYMBOL_SINK)) {
     container.register(MEMORY_CONTRACT_TOKENS.SYMBOL_SINK, {
       useValue: NullSymbolSink,
@@ -196,6 +246,19 @@ function ensureMemoryContractFallbacks(
     logger.warn(
       '[CLI DI] Memory-contract tokens unregistered after Track 1; installed no-op fallbacks so MemoryPromptInjector can resolve',
       { tokens: missing },
+    );
+  }
+
+  // Bot-private memory ownership is gated, not trusted by presence: a Track 1
+  // throw can leave real reader/lister bindings and some owner bindings in
+  // place. Unlike the fill-absent rule above, the refusing owner services are
+  // registered over any existing binding (last registration wins), so owned
+  // access, admission and session resolution refuse MEMORY_UNAVAILABLE and
+  // bot delete refuses instead of skipping memory.
+  if (!isMemoryOwnershipComplete(container)) {
+    registerUnavailableMemoryOwnership(container);
+    logger.warn(
+      '[CLI DI] Memory ownership registration incomplete after Track 1; bot-private memory refuses MEMORY_UNAVAILABLE',
     );
   }
 }

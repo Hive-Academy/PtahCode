@@ -5,7 +5,7 @@
  *   - `loadAuthStatus` calls `auth:getAuthStatus`, populates hasApiKey +
  *     authMethod + providers, and is idempotent via `_isLoaded` guard.
  *   - `loadAuthStatus` deduplicates concurrent calls.
- *   - `refreshAuthStatus` always re-fetches.
+ *   - `refreshAuthStatus` always re-fetches and returns the applied read result.
  *   - `checkProviderKeyStatus` updates the single-provider entry in
  *     `_providerKeyMap`.
  *   - `setAuthMethod` / `setSelectedProviderId` reset status messages.
@@ -13,8 +13,6 @@
  *     each failure mode (save fails, test fails, thrown).
  *   - `saveAndTest` concurrent-guard via `_isSaving`.
  *   - `deleteApiKey` / `deleteProviderKey` propagate errors.
- *   - `copilotLogin` / `copilotLogout` toggle Copilot auth signals.
- *   - `codexLogin` triggers the RPC.
  *   - `clearStatus` resets status + error + success signals.
  *   - Computed derivations: `selectedProvider`, `persistedTileId`,
  *     `hasProviderKey`, `hasAnyCredential`, `showProviderModels`,
@@ -30,11 +28,13 @@ import type {
   AuthMethod,
   CustomProviderEntry,
   EffortLevel,
+  SessionId,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
 import { AuthStateService } from './auth-state.service';
+import { PlanLimitsStore } from './plan-limits.store';
 import {
   createMockRpcService,
   rpcError,
@@ -75,6 +75,7 @@ describe('AuthStateService', () => {
   let rpc: MockRpcService;
   let modelState: jest.Mocked<Pick<ModelStateService, 'refreshModels'>>;
   let effortState: jest.Mocked<Pick<EffortStateService, 'refreshEffort'>>;
+  let planLimits: jest.Mocked<Pick<PlanLimitsStore, 'load'>>;
   let consoleError: jest.SpyInstance;
   let consoleWarn: jest.SpyInstance;
 
@@ -85,6 +86,7 @@ describe('AuthStateService', () => {
         { provide: ClaudeRpcService, useValue: rpc },
         { provide: ModelStateService, useValue: modelState },
         { provide: EffortStateService, useValue: effortState },
+        { provide: PlanLimitsStore, useValue: planLimits },
       ],
     });
     return TestBed.inject(AuthStateService);
@@ -98,6 +100,9 @@ describe('AuthStateService', () => {
     effortState = {
       refreshEffort: jest.fn(async () => undefined),
     } as jest.Mocked<Pick<EffortStateService, 'refreshEffort'>>;
+    planLimits = {
+      load: jest.fn(async () => undefined),
+    } as jest.Mocked<Pick<PlanLimitsStore, 'load'>>;
     consoleError = jest.spyOn(console, 'error').mockImplementation();
     consoleWarn = jest.spyOn(console, 'warn').mockImplementation();
   });
@@ -129,8 +134,7 @@ describe('AuthStateService', () => {
             anthropicProviderId: 'openrouter',
             hasOpenRouterKey: true,
             availableProviders: [makeProvider({ id: 'openrouter' })],
-            copilotAuthenticated: true,
-            copilotUsername: 'octocat',
+            providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
             codexAuthenticated: false,
             codexTokenStale: true,
             claudeCliInstalled: true,
@@ -144,8 +148,7 @@ describe('AuthStateService', () => {
       expect(rpc.call).toHaveBeenCalledWith('auth:getAuthStatus', {});
       expect(service.hasApiKey()).toBe(true);
       expect(service.authMethod()).toBe('thirdParty');
-      expect(service.copilotAuthenticated()).toBe(true);
-      expect(service.copilotUsername()).toBe('octocat');
+      expect(service.providerSessionRow('copilot-cli')?.authenticated).toBe(true);
       expect(service.codexTokenStale()).toBe(true);
       expect(service.claudeCliInstalled()).toBe(true);
       expect(service.persistedAuthMethod()).toBe('thirdParty');
@@ -214,6 +217,67 @@ describe('AuthStateService', () => {
       );
       expect(calls).toHaveLength(3);
     });
+
+    it('refreshAuthStatus resolves true after a successful read', async () => {
+      rpc.call.mockResolvedValue(rpcSuccess(makeAuthStatusResponse()));
+      const service = createService();
+
+      await expect(service.refreshAuthStatus()).resolves.toBe(true);
+    });
+
+    it('refreshAuthStatus resolves false after a failed read', async () => {
+      rpc.call.mockResolvedValue(rpcError('backend offline'));
+      const service = createService();
+
+      await expect(service.refreshAuthStatus()).resolves.toBe(false);
+    });
+  });
+
+  describe('provider-session status rows', () => {
+    it('keeps each admitted row and resolves it by provider id', async () => {
+      const row = {
+        installed: true,
+        authenticated: false,
+        signInHint: 'run `agy` once to sign in',
+      };
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess(
+          makeAuthStatusResponse({
+            providerSessionStatus: { antigravity: row },
+          }),
+        ),
+      );
+      const service = createService();
+      await service.loadAuthStatus();
+
+      expect(service.providerSessionStatus()).toEqual({ antigravity: row });
+      expect(service.providerSessionRow('antigravity-cli')).toEqual(row);
+      expect(service.providerSessionRow('openai-codex')).toBeNull();
+      expect(service.providerSessionRow(null)).toBeNull();
+    });
+
+    it('drops rows the host no longer reports', async () => {
+      rpc.call
+        .mockResolvedValueOnce(
+          rpcSuccess(
+            makeAuthStatusResponse({
+              providerSessionStatus: {
+                antigravity: {
+                  installed: true,
+                  authenticated: true,
+                  signInHint: 'run `agy`',
+                },
+              },
+            }),
+          ),
+        )
+        .mockResolvedValue(rpcSuccess(makeAuthStatusResponse({})));
+      const service = createService();
+      await service.loadAuthStatus();
+      await service.refreshAuthStatus();
+
+      expect(service.providerSessionRow('antigravity-cli')).toBeNull();
+    });
   });
 
   describe('auth-required banner', () => {
@@ -223,8 +287,56 @@ describe('AuthStateService', () => {
       expect(service.authRequiredBanner()).toEqual({
         providerId: 'openai-codex',
         message: 'token expired',
+        generation: 1,
+        origin: null,
       });
       expect(service.codexTokenStale()).toBe(true);
+    });
+
+    it('flagAuthRequired returns an incrementing generation', () => {
+      const service = createService();
+      const first = service.flagAuthRequired(null, 'first');
+      const second = service.flagAuthRequired('anthropic', 'second');
+      expect(second).toBe(first + 1);
+      expect(service.authRequiredBanner()?.generation).toBe(second);
+      service.clearAuthRequiredBanner();
+      const third = service.flagAuthRequired(null, 'third');
+      expect(third).toBe(second + 1);
+    });
+
+    it('flagAuthRequired stores the refusal origin', () => {
+      const service = createService();
+      const origin = {
+        sessionId: '11111111-1111-4111-8111-111111111111' as SessionId,
+        tabId: 'tab-1',
+        workspacePath: '/ws',
+      };
+      service.flagAuthRequired('anthropic', 'sign in', origin);
+      expect(service.authRequiredBanner()?.origin).toEqual(origin);
+      expect(service.codexTokenStale()).toBe(false);
+    });
+
+    it('a guarded clear with a stale generation leaves the newer banner (AC 7.5)', () => {
+      const service = createService();
+      const stale = service.flagAuthRequired(null, 'old refusal');
+      const current = service.flagAuthRequired(null, 'new refusal');
+      service.clearAuthRequiredBanner(stale);
+      expect(service.authRequiredBanner()).toEqual(
+        expect.objectContaining({ generation: current, message: 'new refusal' }),
+      );
+    });
+
+    it('a guarded clear with the current generation clears the banner', () => {
+      const service = createService();
+      const current = service.flagAuthRequired(null, 'refusal');
+      service.clearAuthRequiredBanner(current);
+      expect(service.authRequiredBanner()).toBeNull();
+    });
+
+    it('a guarded clear with no banner showing is a no-op', () => {
+      const service = createService();
+      service.clearAuthRequiredBanner(3);
+      expect(service.authRequiredBanner()).toBeNull();
     });
 
     it('clearAuthRequiredBanner removes the banner', () => {
@@ -250,6 +362,44 @@ describe('AuthStateService', () => {
 
       expect(service.authRequiredBanner()).toBeNull();
     });
+
+    it('clears a codex banner that carries an origin once auth refresh reports healthy', async () => {
+      const service = createService();
+      service.flagAuthRequired('openai-codex', 'token expired', {
+        sessionId: '11111111-1111-4111-8111-111111111111' as SessionId,
+        tabId: 'tab-1',
+        workspacePath: '/ws',
+      });
+
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess(
+          makeAuthStatusResponse({
+            codexAuthenticated: true,
+            codexTokenStale: false,
+          }),
+        ),
+      );
+      await service.refreshAuthStatus();
+
+      expect(service.authRequiredBanner()).toBeNull();
+    });
+
+    it('keeps a non-codex banner on a healthy codex auth refresh', async () => {
+      const service = createService();
+      const generation = service.flagAuthRequired('anthropic', 'sign in');
+
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess(
+          makeAuthStatusResponse({
+            codexAuthenticated: true,
+            codexTokenStale: false,
+          }),
+        ),
+      );
+      await service.refreshAuthStatus();
+
+      expect(service.authRequiredBanner()?.generation).toBe(generation);
+    });
   });
 
   describe('checkProviderKeyStatus()', () => {
@@ -258,13 +408,13 @@ describe('AuthStateService', () => {
       rpc.call.mockResolvedValueOnce(
         rpcSuccess(makeAuthStatusResponse({ hasOpenRouterKey: true })),
       );
-      const hasKey = await service.checkProviderKeyStatus('moonshot');
+      const hasKey = await service.checkProviderKeyStatus('z-ai');
 
       expect(rpc.call).toHaveBeenCalledWith('auth:getAuthStatus', {
-        providerId: 'moonshot',
+        providerId: 'z-ai',
       });
       expect(hasKey).toBe(true);
-      expect(service.hasKeyForProvider('moonshot')).toBe(true);
+      expect(service.hasKeyForProvider('z-ai')).toBe(true);
       expect(service.hasKeyForProvider('openrouter')).toBe(false);
     });
 
@@ -272,7 +422,7 @@ describe('AuthStateService', () => {
       rpc.call.mockRejectedValueOnce(new Error('net'));
       const service = createService();
 
-      const result = await service.checkProviderKeyStatus('moonshot');
+      const result = await service.checkProviderKeyStatus('z-ai');
       expect(result).toBe(false);
     });
   });
@@ -289,8 +439,8 @@ describe('AuthStateService', () => {
 
     it('setSelectedProviderId updates the signal and resets status messages', () => {
       const service = createService();
-      service.setSelectedProviderId('moonshot');
-      expect(service.selectedProviderId()).toBe('moonshot');
+      service.setSelectedProviderId('z-ai');
+      expect(service.selectedProviderId()).toBe('z-ai');
       expect(service.connectionStatus()).toBe('idle');
     });
   });
@@ -858,81 +1008,6 @@ describe('AuthStateService', () => {
     });
   });
 
-  describe('copilotLogin / copilotLogout / codexLogin', () => {
-    it('copilotLogin flips authenticated + username + success status', async () => {
-      const service = createService();
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true })); // post-login saveSettings
-
-      await service.copilotLogin();
-
-      expect(service.copilotAuthenticated()).toBe(true);
-      expect(service.copilotUsername()).toBe('octocat');
-      expect(service.connectionStatus()).toBe('success');
-      expect(service.persistedProviderId()).toBe('github-copilot');
-    });
-
-    it('copilotLogin surfaces an error when the RPC reports failure', async () => {
-      const service = createService();
-      rpc.call.mockResolvedValueOnce(
-        rpcSuccess({ success: false, error: 'cancelled' }),
-      );
-
-      await service.copilotLogin();
-
-      expect(service.copilotAuthenticated()).toBe(false);
-      expect(service.connectionStatus()).toBe('error');
-      expect(service.errorMessage()).toBe('cancelled');
-    });
-
-    it('copilotLogin is guarded by copilotLoggingIn state', async () => {
-      const service = createService();
-
-      let resolveInflight: ((v: unknown) => void) | undefined;
-      rpc.call.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveInflight = resolve;
-          }),
-      );
-
-      const first = service.copilotLogin();
-      expect(service.copilotLoggingIn()).toBe(true);
-      await service.copilotLogin(); // no-op
-
-      resolveInflight?.(rpcSuccess({ success: false, error: 'stop' }));
-      await first;
-      expect(service.copilotLoggingIn()).toBe(false);
-    });
-
-    it('copilotLogout clears local state even when the RPC fails', async () => {
-      const service = createService();
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true })); // post-login save
-      await service.copilotLogin();
-      expect(service.copilotAuthenticated()).toBe(true);
-
-      rpc.call.mockRejectedValueOnce(new Error('rpc down'));
-      await service.copilotLogout();
-
-      expect(service.copilotAuthenticated()).toBe(false);
-      expect(service.copilotUsername()).toBeNull();
-    });
-
-    it('codexLogin invokes the auth:codexLogin RPC', async () => {
-      const service = createService();
-      rpc.call.mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      await service.codexLogin();
-      expect(rpc.call).toHaveBeenCalledWith('auth:codexLogin', {});
-    });
-  });
 
   // ---------------------------------------------------------------------------
   // Gap D — Promise.all([modelState.refreshModels(), effortState.refreshEffort()])
@@ -940,8 +1015,202 @@ describe('AuthStateService', () => {
   //
   // The existing saveAndTest test asserts only that refreshModels was called.
   // These tests verify BOTH sides of the Promise.all wiring and cover the
-  // second Promise.all in copilotLogin (lines 617-619 of auth-state.service.ts).
   // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // Provider switch from any path (routing reassign, workspace switch) must
+  // re-sync the model list, effort and plan limits for the new provider.
+  // ---------------------------------------------------------------------------
+
+  describe('provider change re-sync', () => {
+    function statusOnce(authMethod: AuthMethod, anthropicProviderId: string) {
+      rpc.call.mockImplementation(async (method: string) =>
+        method === 'auth:getAuthStatus'
+          ? rpcSuccess(
+              makeAuthStatusResponse({ authMethod, anthropicProviderId }),
+            )
+          : rpcError('unused'),
+      );
+    }
+
+    it('does not re-sync on the first load', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+
+      expect(modelState.refreshModels).not.toHaveBeenCalled();
+      expect(planLimits.load).not.toHaveBeenCalled();
+    });
+
+    it('does not re-sync when the provider is unchanged', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+      await service.refreshAuthStatus();
+
+      expect(modelState.refreshModels).not.toHaveBeenCalled();
+    });
+
+    it('re-syncs models, effort and plan limits when a refresh reveals a new provider', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+
+      // Routing reassign: Codex -> Claude CLI; the stale anthropicProviderId
+      // still names Codex, but the active provider is Anthropic.
+      statusOnce('claudeCli', 'openai-codex');
+      await service.refreshAuthStatus();
+
+      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
+      expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'anthropic' });
+      expect(service.activeProviderId()).toBe('anthropic');
+
+      // And back to Codex.
+      statusOnce('thirdParty', 'openai-codex');
+      await service.refreshAuthStatus();
+
+      expect(modelState.refreshModels).toHaveBeenCalledTimes(2);
+      expect(planLimits.load).toHaveBeenLastCalledWith({
+        providerId: 'openai-codex',
+      });
+    });
+
+    it('clears the loading state without waiting for the re-sync', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+      modelState.refreshModels.mockImplementationOnce(
+        () => new Promise<void>(() => undefined),
+      );
+
+      statusOnce('claudeCli', 'openai-codex');
+      await service.refreshAuthStatus();
+
+      expect(modelState.refreshModels).toHaveBeenCalledWith({ fresh: true });
+      expect(service.isLoading()).toBe(false);
+    });
+
+    it('re-syncs on the first successful read after a failed first read', async () => {
+      rpc.call.mockResolvedValueOnce(rpcError('backend offline'));
+      const service = createService();
+      await service.loadAuthStatus();
+
+      statusOnce('thirdParty', 'openai-codex');
+      await service.refreshAuthStatus();
+
+      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
+      expect(planLimits.load).toHaveBeenCalledWith({
+        providerId: 'openai-codex',
+      });
+    });
+
+    it('discards an older auth response that resolves after a newer one', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+
+      let releaseOlder!: () => void;
+      const olderGate = new Promise<void>((r) => (releaseOlder = r));
+      rpc.call.mockImplementationOnce(async () => {
+        await olderGate;
+        return rpcSuccess(
+          makeAuthStatusResponse({
+            authMethod: 'claudeCli',
+            anthropicProviderId: 'openai-codex',
+          }),
+        );
+      });
+      const older = service.refreshAuthStatus();
+
+      statusOnce('thirdParty', 'z-ai');
+      await expect(service.refreshAuthStatus()).resolves.toBe(true);
+      releaseOlder();
+      await expect(older).resolves.toBe(true);
+
+      expect(service.persistedProviderId()).toBe('z-ai');
+      expect(service.activeProviderId()).toBe('z-ai');
+      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
+      expect(planLimits.load).toHaveBeenCalledTimes(1);
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'z-ai' });
+      expect(service.isLoading()).toBe(false);
+    });
+
+    it('re-syncs for a superseded read that applied a provider when the newer read fails', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+
+      let releaseScope!: () => void;
+      const scopeGate = new Promise<void>((r) => (releaseScope = r));
+      let authCalls = 0;
+      rpc.call.mockImplementation(async (method: string) => {
+        if (method === 'auth:getScope') {
+          await scopeGate;
+          return rpcError('unused');
+        }
+        authCalls++;
+        return authCalls === 1
+          ? rpcSuccess(
+              makeAuthStatusResponse({
+                authMethod: 'thirdParty',
+                anthropicProviderId: 'z-ai',
+              }),
+            )
+          : rpcError('backend offline');
+      });
+      const older = service.refreshAuthStatus();
+      await new Promise((r) => setTimeout(r, 0)); // older applied, awaits scope
+
+      await expect(service.refreshAuthStatus()).resolves.toBe(false);
+      releaseScope();
+      await expect(older).resolves.toBe(false);
+
+      expect(service.persistedProviderId()).toBe('z-ai');
+      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'z-ai' });
+      expect(service.isLoading()).toBe(false);
+    });
+
+    it('resolves a superseded load only after the newer read applied its state', async () => {
+      const gates: Array<() => void> = [];
+      rpc.call.mockImplementation(async (method: string) => {
+        if (method !== 'auth:getAuthStatus') return rpcError('unused');
+        const provider = gates.length === 0 ? 'openai-codex' : 'z-ai';
+        await new Promise<void>((r) => gates.push(r));
+        return rpcSuccess(
+          makeAuthStatusResponse({
+            authMethod: 'thirdParty',
+            anthropicProviderId: provider,
+          }),
+        );
+      });
+      const service = createService();
+      let loadDone = false;
+      const load = service.loadAuthStatus().then(() => (loadDone = true));
+      const refresh = service.refreshAuthStatus();
+
+      gates[0]();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(loadDone).toBe(false);
+
+      gates[1]();
+      await Promise.all([load, refresh]);
+      expect(service.isLoaded()).toBe(true);
+      expect(service.persistedProviderId()).toBe('z-ai');
+    });
+
+    it('keeps the auth refresh successful when the re-sync fails', async () => {
+      statusOnce('thirdParty', 'openai-codex');
+      const service = createService();
+      await service.loadAuthStatus();
+      modelState.refreshModels.mockRejectedValueOnce(new Error('offline'));
+
+      statusOnce('thirdParty', 'z-ai');
+      await expect(service.refreshAuthStatus()).resolves.toBe(true);
+      expect(service.persistedProviderId()).toBe('z-ai');
+    });
+  });
 
   describe('Gap D — Promise.all signal propagation after auth save', () => {
     it('D1a — saveAndTest: both refreshModels AND refreshEffort are called on success', async () => {
@@ -1016,54 +1285,6 @@ describe('AuthStateService', () => {
       expect(service.successMessage()).toContain('Connection successful');
     });
 
-    it('D2a — copilotLogin: both refreshModels AND refreshEffort are called after successful login', async () => {
-      const service = createService();
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      await service.copilotLogin();
-
-      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
-      expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
-    });
-
-    it('D2b — copilotLogin: neither refreshModels nor refreshEffort is called on login failure', async () => {
-      const service = createService();
-
-      rpc.call.mockResolvedValueOnce(
-        rpcSuccess({ success: false, error: 'cancelled' }),
-      );
-
-      await service.copilotLogin();
-
-      expect(modelState.refreshModels).not.toHaveBeenCalled();
-      expect(effortState.refreshEffort).not.toHaveBeenCalled();
-    });
-
-    it('D2c — copilotLogin: Promise.all failure in post-login refresh is swallowed gracefully', async () => {
-      const service = createService();
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      (modelState.refreshModels as jest.Mock).mockRejectedValueOnce(
-        new Error('model refresh boom'),
-      );
-      (effortState.refreshEffort as jest.Mock).mockRejectedValueOnce(
-        new Error('effort refresh boom'),
-      );
-
-      await expect(service.copilotLogin()).resolves.toBeUndefined();
-      expect(service.connectionStatus()).toBe('success');
-    });
-
     // -------------------------------------------------------------------------
     // Behavioral variants: the mock effortState actually mutates a signal
     // so the test asserts the UI-observable state changed, not just call count.
@@ -1116,38 +1337,6 @@ describe('AuthStateService', () => {
       expect(effortSignal()).toBe('high');
     });
 
-    it('D2d (behavioral) — copilotLogin: refreshEffort result is observable — effort signal updates after login', async () => {
-      const effortSignal = signal<EffortLevel | undefined>(undefined);
-      const behavioralEffortState = {
-        currentEffort: effortSignal.asReadonly(),
-        refreshEffort: jest.fn(async () => {
-          effortSignal.set('low');
-        }),
-      };
-
-      TestBed.configureTestingModule({
-        providers: [
-          AuthStateService,
-          { provide: ClaudeRpcService, useValue: rpc },
-          { provide: ModelStateService, useValue: modelState },
-          { provide: EffortStateService, useValue: behavioralEffortState },
-        ],
-      });
-      const service = TestBed.inject(AuthStateService);
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      expect(effortSignal()).toBeUndefined();
-
-      await service.copilotLogin();
-
-      // Effort signal must have been updated by the refreshEffort impl.
-      expect(effortSignal()).toBe('low');
-    });
   });
 
   describe('clearStatus()', () => {
@@ -1220,10 +1409,10 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'moonshot',
+          anthropicProviderId: 'z-ai',
         }),
       );
-      expect(service.persistedTileId()).toBe('moonshot');
+      expect(service.persistedTileId()).toBe('z-ai');
     });
 
     it('hasAnyCredential covers apiKey, claudeCli, provider key, and copilot', async () => {
@@ -1235,7 +1424,7 @@ describe('AuthStateService', () => {
       TestBed.resetTestingModule();
       rpc = createMockRpcService();
       const copilot = await loadedWith(
-        makeAuthStatusResponse({ copilotAuthenticated: true }),
+        makeAuthStatusResponse({ providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }),
       );
       expect(copilot.hasAnyCredential()).toBe(true);
     });
@@ -1247,29 +1436,29 @@ describe('AuthStateService', () => {
       expect(apiKey.showProviderModels()).toBe(false);
     });
 
-    it('showProviderModels requires an OAuth flag for OAuth providers', async () => {
+    it('showProviderModels requires a signed-in provider session', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'github-copilot',
+          anthropicProviderId: 'copilot-cli',
           availableProviders: [
-            makeProvider({ id: 'github-copilot', authType: 'oauth' }),
+            makeProvider({ id: 'copilot-cli', authType: 'oauth' }),
           ],
-          copilotAuthenticated: false,
+          providerSessionStatus: { copilot: { installed: true, authenticated: false, signInHint: 'Run copilot then /login.' } },
         }),
       );
       expect(service.showProviderModels()).toBe(false);
     });
 
-    it('showProviderModels is true for OAuth providers once authenticated', async () => {
+    it('showProviderModels is true for a signed-in provider session', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'github-copilot',
+          anthropicProviderId: 'copilot-cli',
           availableProviders: [
-            makeProvider({ id: 'github-copilot', authType: 'oauth' }),
+            makeProvider({ id: 'copilot-cli', authType: 'oauth' }),
           ],
-          copilotAuthenticated: true,
+          providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
         }),
       );
       expect(service.showProviderModels()).toBe(true);
@@ -1293,8 +1482,8 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'moonshot',
-          availableProviders: [makeProvider({ id: 'moonshot' })],
+          anthropicProviderId: 'z-ai',
+          availableProviders: [makeProvider({ id: 'z-ai' })],
           hasOpenRouterKey: true,
         }),
       );
@@ -1312,10 +1501,10 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'moonshot',
+          anthropicProviderId: 'z-ai',
         }),
       );
-      expect(service.effectiveProviderId()).toBe('moonshot');
+      expect(service.effectiveProviderId()).toBe('z-ai');
     });
 
     it('hasProviderCredential respects auth method + provider authType', async () => {
@@ -1711,7 +1900,7 @@ describe('AuthStateService', () => {
       ['an Anthropic API key', { hasApiKey: true }],
       ['a key on the selected provider', { hasOpenRouterKey: true }],
       ['a key on some other provider', { hasAnyProviderKey: true }],
-      ['an authenticated Copilot', { copilotAuthenticated: true }],
+      ['an authenticated Copilot', { providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }],
       ['an authenticated Codex', { codexAuthenticated: true }],
       ['an installed Claude CLI', { claudeCliInstalled: true }],
     ];

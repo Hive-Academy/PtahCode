@@ -25,8 +25,10 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { ITracer } from '@ptah-extension/platform-core';
 import { TOKENS } from '../di/tokens';
 import type { Logger } from '../logging/logger';
+import { RepeatedWarningLimiter } from '../logging/repeated-warning-limiter';
 import type { SentryService } from '../services/sentry.service';
 import { readMsEnv, roundMs } from '../diagnostics/env-thresholds';
+import { hangBreadcrumbs } from '../diagnostics/hang-breadcrumbs';
 import {
   RpcUserError,
   type RpcMessage,
@@ -42,9 +44,15 @@ import {
  * Security: Prevents unauthorized method registration and injection attacks
  */
 export const ALLOWED_METHOD_PREFIXES = [
+  'artifacts:',
+  'attention:',
+  'usage:',
+  'displayWindow:',
+  'gitWindow:',
   'session:',
   'chat:',
   'file:',
+  'editor:',
   'workspace:',
   'analytics:',
   'provider:',
@@ -54,39 +62,42 @@ export const ALLOWED_METHOD_PREFIXES = [
   'permission:',
   'auth:',
   'setup-status:',
-  'setup-wizard:',
   'llm:', // LLM provider management (API keys, provider status)
-  'license:', // Ptah Builders membership status and key entry
-  'wizard:', // Setup wizard deep analysis and agent recommendations
+  'wizard:', // Setup wizard analysis and skill selection
   'command:', // Webview command execution (ptah.* commands only)
   'enhancedPrompts:', // Enhanced Prompts system (status, wizard, regenerate)
   'quality:', // Quality Dashboard (assessment, history, export)
   'plugins:', // Plugin configuration (list, get-config, save-config)
   'agent:', // Agent orchestration (getConfig, setConfig, detectClis)
+  'bots:', // Bot management
   'ptahCli:', // Ptah CLI agent management (list, create, update, delete, testConnection, listModels)
-  'editor:', // Editor operations (openFile, etc.) for Electron Monaco editor
-  'layout:', // Electron desktop layout persistence (sidebar/editor panel widths)
   'skillsSh:', // Skills.sh marketplace (search, install, recommend)
   'settings:', // Settings export/import (Electron desktop)
   'git:', // Git info and worktree management
-  'terminal:', // Terminal PTY session management
   'webSearch:', // Web search provider configuration (API key status)
   'harness:', // Harness setup builder (initialize, suggest-config, apply, presets, chat)
   'mcpDirectory:', // MCP Server Directory (search, getDetails, install, uninstall, listInstalled, getPopular)
+  'capabilities:', // Capability toggles for MCP servers, skills and plugins (getState, getEffective, setEnabled)
   'outputStyle:', // Claude Code output styles (list, get, activate, save, delete, diagnose)
   'cron:', // Scheduled cron jobs (list, get, create, update, delete, toggle, runNow, runs, nextFire)
+  'review:', // Local PR review runs and settings
   'gateway:', // MCP gateway status, bindings, and messages
   'voice:', // Voice input transcription (chat input mic → Whisper)
   'memory:', // Memory curator (list, search, get, pin, unpin, forget, rebuildIndex, stats)
   'mem:', // Progressive disclosure memory search (searchIndex, timeline, getObservations)
   'corpus:', // Knowledge corpus (list, get, build, prime, query, reprime, rebuild, delete)
-  'skillSynthesis:', // Skills synthesis pipeline (listCandidates, getCandidate, promote, reject, invocations, stats)
+  'skillSynthesis:', // Skills Library (listClones, getClone, saveCloneBody, invocationStats, scorecards, models, telemetry)
   'db:', // DB health + reset — maintenance commands
   'embedder:', // Embedder status + retry (lazy ONNX download recovery)
   'subagent:', // Bidirectional subagent messaging (send-message, stop, interrupt)
   'indexing:', // Workspace indexing control
   'update:', // Desktop update dialog (get-state, check-now, mark-downloaded)
   'tasks:', // Task specs board (list, get, create, updateStatus, generateRegistry, board, reindex)
+  'boot:', // Boot readiness probe (getReadiness) — the renderer's first read
+  'peerSession:', // Other Claude Code sessions on this machine (list, send)
+  'surface:', // TASK_2026_538 surface state RPC
+  'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
+  'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
 ] as const;
 
 export const RPC_SLOW_WARN_MS_ENV = 'PTAH_RPC_SLOW_WARN_MS';
@@ -117,6 +128,13 @@ export class RpcHandler {
    */
   private readonly slowWarnMs =
     readMsEnv(RPC_SLOW_WARN_MS_ENV) ?? DEFAULT_RPC_SLOW_WARN_MS;
+
+  /**
+   * Repeats of the same refusal — an unknown method, or one method returning
+   * the same user error — are written once per minute with a count. A caller
+   * retrying a stale request every second otherwise floods the log (fix-13).
+   */
+  private readonly repeatedWarnings = new RepeatedWarningLimiter();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -199,7 +217,13 @@ export class RpcHandler {
 
     const handler = this.handlers.get(method);
     if (!handler) {
-      this.logger.warn(`RpcHandler: Method not found: "${method}"`);
+      const suppressed = this.repeatedWarnings.admit(`not-found|${method}`);
+      const message = `RpcHandler: Method not found: "${method}"`;
+      if (suppressed !== null && suppressed > 0) {
+        this.logger.warn(message, { suppressedRepeats: suppressed });
+      } else if (suppressed !== null) {
+        this.logger.warn(message);
+      }
       return {
         success: false,
         error: `Method not found: ${method}`,
@@ -211,6 +235,9 @@ export class RpcHandler {
     // throws after 40 seconds is the MOST interesting case, and an error return
     // gives no hint that the failure was preceded by a long block.
     const startedAt = performance.now();
+    // Before the handler's synchronous part runs: a block that starts in this
+    // very tick must already name its method in the hang log.
+    const breadcrumb = hangBreadcrumbs.begin('rpc', method);
     try {
       const data = await handler(params);
       this.logger.debug(`RpcHandler: Method "${method}" succeeded`, {
@@ -223,11 +250,19 @@ export class RpcHandler {
         // — "session not active", "task already completed", "invalid params" —
         // and debug is off in a shipping log. A user reporting "the button did
         // nothing" then produced a log with no record that the call was ever
-        // made, let alone why it was refused (TASK_2026_331).
-        this.logger.warn(
-          `RpcHandler: Method "${method}" returned user error (${error.errorCode}): ${error.message}`,
-          { correlationId },
+        // made, let alone why it was refused (TASK_2026_331). An identical
+        // refusal repeated within a minute is counted instead of re-written.
+        const suppressed = this.repeatedWarnings.admit(
+          `user-error|${method}|${error.errorCode}|${error.message}`,
         );
+        if (suppressed !== null) {
+          this.logger.warn(
+            `RpcHandler: Method "${method}" returned user error (${error.errorCode}): ${error.message}`,
+            suppressed > 0
+              ? { correlationId, suppressedRepeats: suppressed }
+              : { correlationId },
+          );
+        }
         return {
           success: false,
           error: error.message,
@@ -248,6 +283,7 @@ export class RpcHandler {
         correlationId,
       };
     } finally {
+      hangBreadcrumbs.end(breadcrumb);
       this.warnIfSlow(method, performance.now() - startedAt, correlationId);
     }
   }

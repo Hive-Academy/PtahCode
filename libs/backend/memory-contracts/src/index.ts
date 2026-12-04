@@ -6,8 +6,10 @@ export type {
   IMemoryReader,
   IMemoryLister,
 } from './lib/memory-reader.port';
+export type { IMemoryUsageRecorder } from './lib/memory-usage-recorder.port';
 export type {
   ICuratorLLM,
+  CuratorCallOptions,
   ExtractedMemoryDraft,
   ResolvedMemoryDraft,
   CuratorExtraction,
@@ -15,6 +17,7 @@ export type {
   MemoryType,
 } from './lib/curator-llm.port';
 export type {
+  CodeIndexFreshness,
   CodeSymbolHit,
   CodeSymbolHitPage,
   ICodeSymbolReader,
@@ -38,5 +41,31 @@ export { MEMORY_CONTRACT_TOKENS, KNOWLEDGE_AGENT_TOKEN } from './lib/tokens';
 export {
   NullMemoryReader,
   NullMemoryLister,
+  NullMemoryUsageRecorder,
   NullSymbolSink,
+  NullBotMemoryAccess,
 } from './lib/null-implementations';
+export type {
+  MemoryOwnerContext,
+  MemoryPartition,
+  MemoryOwnershipErrorCode,
+  AdmittedBotAccess,
+  BotMemoryAdmissionRequest,
+  IBotMemoryAdmission,
+  IMemoryOwnerLiveness,
+  BotMemoryAccessTypes,
+  QuarantineRestoreSelector,
+  IBotMemoryAccess,
+  BotSessionRole,
+  BotSessionProvenance,
+  IBotSessionAssociation,
+  CaptureOwnerResolution,
+  IMemoryOwnerResolver,
+} from './lib/memory-owner';
+export {
+  MemoryOwnershipError,
+  resolveMemoryPartition,
+  createAdmittedBotAccess,
+  isAdmittedBotAccess,
+  assertAdmitted,
+} from './lib/memory-owner';

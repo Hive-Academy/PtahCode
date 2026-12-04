@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   isOptOutPluginSource,
+  type PluginConfigHomeStatus,
   type PluginConfigState,
   type PluginInfo,
 } from '@ptah-extension/shared';
@@ -19,10 +20,11 @@ import { WorkspaceScopeService } from './workspace-scope.service';
  * quick succession per view (`tmp/logs/log.log:978-993, 1907-1924, 1949-1968`),
  * because:
  *
- * - `PluginStatusWidgetComponent` fetches both on `ngOnInit`, and
- *   `PluginBrowserModalComponent` fetches both again when it opens — and both
- *   are mounted in the SAME view, twice over (the chat empty state and the
- *   Marketplace plugins surface);
+ * - the plugin status widget fetched both on `ngOnInit`, and the plugin
+ *   browser modal fetched both again when it opened — and both were mounted
+ *   in the SAME view, twice over (the chat empty state and the Marketplace
+ *   plugins surface). Both are gone (TASK_2026_524): the inline
+ *   `PluginCatalogPanelComponent` and the Connected view now read this store;
  * - the chat empty state is rendered PER TRANSCRIPT, so N idle tabs mounted N
  *   widgets and issued N pairs on boot;
  * - `ChatEmptyStateComponent` issued a third bare `plugins:get-config` for its
@@ -101,6 +103,18 @@ export class PluginCatalogService {
   readonly config = computed<PluginConfigState | null>(
     () => this.current()?.config ?? null,
   );
+  /**
+   * Where the current harness root's plugin settings live, and whether a choice
+   * is needed (D14), from the same `plugins:get-config` read.
+   *
+   * Read-only and scoped exactly like {@link config}: `null` before this scope's
+   * read lands, from the instant the workspace switches, after a failed read, and
+   * whenever the host sent no notice. Only the Electron host ever sends one, so
+   * VS Code and the CLI always read `null` here.
+   */
+  readonly configHome = computed<PluginConfigHomeStatus | null>(
+    () => this.current()?.configHome ?? null,
+  );
   /** True while a read is in flight — including one someone else started. */
   readonly isLoading = this._isLoading.asReadonly();
   /** The last read's failure, cleared when a read starts. */
@@ -109,32 +123,52 @@ export class PluginCatalogService {
   readonly isLoaded = computed(() => this.current() !== null);
 
   /**
-   * The plugins that are actually ACTIVE.
+   * The plugins that are actually ACTIVE, not just how many.
    *
-   * Not `enabledPluginIds.length`: bundled and external plugins are opt-IN,
-   * while harness-authored and skills.sh ones are opt-OUT, so a user-authored
-   * skill is live without ever appearing in `enabledPluginIds`. The rule comes
-   * from `isOptOutPluginSource` in `shared` rather than a literal comparison
-   * here, because this count silently disagreeing with what the reconciler
-   * propagates is invisible until someone toggles a plugin and the number does
-   * not move.
+   * Not `enabledPluginIds`: bundled and external plugins are opt-IN, while
+   * harness-authored and skills.sh ones are opt-OUT, so a user-authored skill
+   * is live without ever appearing in `enabledPluginIds`. The rule comes from
+   * `isOptOutPluginSource` in `shared` rather than a literal comparison here,
+   * because this list silently disagreeing with what the reconciler propagates
+   * is invisible until someone toggles a plugin and nothing moves.
+   *
+   * Empty — not stale, and not the whole catalog — while `config()` is `null`.
    */
-  readonly enabledCount = computed(() => {
+  readonly enabledPlugins = computed<readonly PluginInfo[]>(() => {
     const config = this.config();
-    if (config === null) return 0;
-    return countEnabledPlugins(
+    if (config === null) return [];
+    return filterEnabledPlugins(
       this.plugins(),
       config.enabledPluginIds,
       config.disabledPluginIds ?? [],
     );
   });
 
+  /**
+   * How many plugins are active.
+   *
+   * Derived from {@link enabledPlugins} rather than counted separately, so the
+   * Connected view's row list and the Skills header's `{enabled}/{total}` can
+   * never disagree — the exact drift the old private counter warned about.
+   */
+  readonly enabledCount = computed(() => this.enabledPlugins().length);
+
   /** How many plugins the host offers, enabled or not. */
   readonly pluginTotal = computed(() => this.plugins().length);
 
-  /** Whether the user has opted any plugin in at all. */
+  /**
+   * Whether the user has opted any plugin in at all.
+   *
+   * `enabledPluginIds` is optional-chained as well as `config()`: a host that
+   * answers `plugins:get-config` with a partial record (the e2e harness does)
+   * must read as "nothing opted in", never throw. This computed is evaluated
+   * inside change detection on every chat welcome screen (TASK_2026_524), and
+   * a throw there aborts the render cycle of whatever else is being created
+   * in the same pass — on the canvas that left a new tile unregistered with
+   * the grid and stacked on top of its neighbour.
+   */
   readonly hasEnabledPlugins = computed(
-    () => (this.config()?.enabledPluginIds.length ?? 0) > 0,
+    () => (this.config()?.enabledPluginIds?.length ?? 0) > 0,
   );
 
   /**
@@ -196,16 +230,35 @@ export class PluginCatalogService {
         listResult.isSuccess() && listResult.data
           ? listResult.data.plugins
           : [];
-      const config =
+      const withHome =
         configResult.isSuccess() && configResult.data
           ? configResult.data
           : null;
 
-      if (config === null) {
+      if (withHome === null) {
         this._error.set(configResult.error ?? 'Failed to load plugin config');
+        this._snapshot.set({
+          scopeKey,
+          plugins,
+          config: null,
+          configHome: null,
+        });
+        return;
       }
-      this._snapshot.set({ scopeKey, plugins, config });
+      // The notice travels on the config read but is not part of the saved
+      // state, so it is split off: `config()` stays exactly what was saved.
+      const { configHome, ...config } = withHome;
+      this._snapshot.set({
+        scopeKey,
+        plugins,
+        config,
+        configHome: configHome ?? null,
+      });
     } catch (error: unknown) {
+      // degradation-audit: reported - the thrown message is published on the
+      // `error()` signal, which the plugin status widget, the browser modal
+      // and the chat empty state each render beside a Retry button, so the
+      // failed config/list pair is visible and re-askable rather than silent.
       // Never rethrow: every caller is a lifecycle hook or a view effect, and
       // a rejected `ensureLoaded` there is an unhandled rejection in the
       // renderer. The failure is reported through `error()` instead.
@@ -216,7 +269,12 @@ export class PluginCatalogService {
       // Stamped as loaded-for-this-scope even though it failed, so `isLoaded`
       // means "we asked" and the Retry button is what asks again. Without this
       // every re-mounting widget would re-issue the failing pair.
-      this._snapshot.set({ scopeKey, plugins: [], config: null });
+      this._snapshot.set({
+        scopeKey,
+        plugins: [],
+        config: null,
+        configHome: null,
+      });
     }
   }
 }
@@ -226,20 +284,24 @@ interface CatalogSnapshot {
   scopeKey: string;
   plugins: readonly PluginInfo[];
   config: PluginConfigState | null;
+  /** The D14 notice from the same read; `null` when the host sent none. */
+  configHome: PluginConfigHomeStatus | null;
 }
 
 /**
- * Count the plugins that are actually active.
+ * The plugins that are actually active.
  *
  * Kept beside the store rather than exported: it is the store's own derivation,
  * and a second copy is exactly how the widget's count and the modal's selection
- * drifted apart before they shared a source.
+ * drifted apart before they shared a source. It returns the ARRAY and the count
+ * is `.length` of it, so the "how many" and the "which ones" cannot drift
+ * either.
  */
-function countEnabledPlugins(
+function filterEnabledPlugins(
   plugins: readonly PluginInfo[],
   enabledPluginIds: readonly string[],
   disabledPluginIds: readonly string[],
-): number {
+): readonly PluginInfo[] {
   const enabled = new Set(enabledPluginIds);
   const disabled = new Set(disabledPluginIds);
 
@@ -247,5 +309,5 @@ function countEnabledPlugins(
     isOptOutPluginSource(plugin.source)
       ? !disabled.has(plugin.id)
       : enabled.has(plugin.id) && !disabled.has(plugin.id),
-  ).length;
+  );
 }

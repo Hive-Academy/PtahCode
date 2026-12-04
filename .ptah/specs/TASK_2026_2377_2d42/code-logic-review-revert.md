@@ -1,0 +1,13 @@
+# Code-logic re-review of the reduced diff
+
+**APPROVE (10/10).** No code-logic defects found in the revert at `5106143bde`.
+
+## Verification
+
+- Ran `git diff origin/main...HEAD` and compared `1555c5c25b..HEAD` to isolate the drop. The local comparison contains 11 commits. The direct three-file `git diff origin/main -- …` requested for the notifier, its unit spec, and its durability integration spec exited successfully with empty output.
+- Searched the repository for the removed option and helper names. The feature-specific matches are in the task history and dropped-work record, including `decisions.md:14`, `decisions.md:16`, and `followup-dropped-work.md:19` and `:58`. The `path.PlatformPath` use in `libs/backend/agent-sdk/src/lib/helpers/worktree-hook-handler.ts:78` is a worktree hook type already present on `origin/main`. Found no active retirement option or deliverable path-prefix implementation, test, tool description, or user-facing guidance.
+- Traced HTTP dispatch (`protocol-dispatcher.ts:1951`) and stdio dispatch (`agent-tool.dispatcher.ts:981`) through `agent-namespace.builder.ts:972` and the one-argument `AgentNamespace.stop` signature (`types.ts:474`). Both pass only `agentId`. The shared advertised definition requires only `agentId`, and the stdio tool reuses that definition under its own name. The restored HTTP handler extracts `agentId`; the stdio parser validates it and rejects unknown keys. The manager retains its existing internal `'deadline'` reason for the review gateway.
+- Executed the actual `buildAgentStopTool` and snapshot `canonicalJson` functions in isolation. SHA-256 over the canonical input schema, truncated to 16 hex characters, yielded `7358bedb71f6a7cb`, matching all three stop entries. The snapshot hashes the input schema, including the parameter description. The top-level tool description is outside the hash and was checked in the builder.
+- Checked that the drop preserved removal of the standalone wait tool in HTTP and stdio registrations and dispatch, prompts, docs, and schemas. The shared spawn schema still rejects plan permission with a nonempty deliverables list (`agent-spawn-args.schema.ts:156`). `failSpawn` still suppresses the completion envelope for a direct or cause-wrapped `CodexLaneResumeIdentityError` and signals completion for other failures (`agent-process-manager.service.ts:881`). The corresponding regression coverage remains in the diff.
+
+No Jest suite or workspace-wide checks ran. `git diff --check origin/main...HEAD` flagged a trailing blank line in the archived prior review at `code-logic-review-commit-1555c5c25b.md:24`.

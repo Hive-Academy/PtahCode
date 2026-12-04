@@ -1,0 +1,132 @@
+/*
+ * Where the light lands: `.dl-landing` is the Lightfall layer's positioning
+ * context, and its first in-flow content (the latest-release card, or a
+ * fallback state) starts exactly where the layer ends. `bottom: 100%`
+ * resolves against `.dl-landing`'s own box, so the beam's landing point
+ * (always the layer's bottom edge) sits on the card's top border at any
+ * width or content height, with no hardcoded offset. `height` only needs to
+ * comfortably clear the copy above it, not reach an exact edge, so a
+ * viewport-relative value (not a width-based one) keeps it generous without
+ * depending on `.dl-copy`'s rendered height.
+ */
+/* No z-index on .dl-stack: a stacking context would stop the light screening onto the temple scene. */
+.dl-landing {
+  position: relative;
+  width: 100%;
+  margin-bottom: clamp(1.5rem, 6vh, 4rem);
+}
+
+.dl-light {
+  position: absolute;
+  z-index: 0;
+  bottom: 100%;
+  height: min(70vh, 48rem);
+  left: -15%;
+  right: -15%;
+  /* Dimmer than the raw render, so the beam and the card's glow read as accent, not glare. */
+  opacity: 0.55;
+}
+
+.dl-cards {
+  position: relative;
+  z-index: 1;
+}
+
+.dl-landing-state {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  color: #c5cad3;
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.dl-landing-state p { margin: 0; }
+
+.dl-landing-spinner {
+  width: 2rem;
+  height: 2rem;
+  border: 2px solid rgb(245 165 36 / 25%);
+  border-top-color: #f5a524;
+  border-radius: 50%;
+  animation: dl-landing-spin 0.9s linear infinite;
+}
+
+@keyframes dl-landing-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dl-notes {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.25rem;
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.dl-notes span { color: #ffbb4d; }
+.dl-notes:hover { color: #ffbb4d; }
+.dl-notes:focus-visible { outline: 3px solid #ffbb4d; outline-offset: 2px; }
+
+/* Real destinations while loading, erroring, or with no release data: a prerendered page has no other way in. */
+.dl-landing-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.6rem;
+}
+
+.dl-landing-links a {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  padding: 0 0.25rem;
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.dl-landing-links a:hover { color: #ffbb4d; }
+.dl-landing-links a:focus-visible { outline: 3px solid #ffbb4d; outline-offset: 2px; }
+
+.dl-landing-stale {
+  position: relative;
+  z-index: 1;
+  margin: 0.75rem 0 0;
+  color: #a9adb5;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.dl-landing-stale a {
+  color: #ffbb4d;
+  text-decoration: none;
+}
+
+.dl-landing-stale a:hover { text-decoration: underline; }
+
+@media (max-width: 767px) {
+  /* Stacked columns inside the card: the beam still lands centred on its top edge. */
+  .dl-light {
+    left: -45%;
+    right: -45%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-landing-spinner {
+    animation: none;
+    border-color: rgb(245 165 36 / 55%);
+    border-top-color: #f5a524;
+  }
+}

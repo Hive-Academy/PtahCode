@@ -62,8 +62,18 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   MonorepoDetectorService: jest.fn(),
 }));
 
+// settings-core is mocked like the sibling specs do: only the DI token is read
+// at runtime, and the repository itself is a hand-built stub per test.
+jest.mock('@ptah-extension/settings-core', () => ({
+  SETTINGS_TOKENS: { AGENT_MODEL_SETTINGS: Symbol.for('AgentModelSettings') },
+}));
+
 import { existsSync } from 'fs';
+import * as path from 'path';
+import type { AgentModelSettings } from '@ptah-extension/settings-core';
+import type { AgentModelLayers } from '@ptah-extension/shared';
 import { Result } from '@ptah-extension/shared';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import {
   ProjectType,
   Framework,
@@ -172,7 +182,7 @@ interface OrchestratorMocks {
   outputValidation: jest.Mocked<IOutputValidationService>;
 }
 
-function createOrchestrator(): {
+function createOrchestrator(agentModelSettings?: AgentModelSettings): {
   service: AgentGenerationOrchestratorService;
   mocks: OrchestratorMocks;
 } {
@@ -194,7 +204,6 @@ function createOrchestrator(): {
 
   const fileWriter = {
     writeAgent: jest.fn(),
-    writeAgentsBatch: jest.fn(),
   } as unknown as jest.Mocked<IAgentFileWriterService>;
 
   const logger = {
@@ -243,6 +252,7 @@ function createOrchestrator(): {
     monorepoDetector,
     sentryService,
     outputValidation,
+    agentModelSettings,
   );
 
   return {
@@ -542,6 +552,37 @@ describe('AgentGenerationOrchestratorService', () => {
       expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['missing', 'stale'])(
+      'passes gathered %s workspace context into the content prompt input',
+      async () => {
+        const { service, mocks } = createOrchestrator();
+        wireHappyPath(mocks);
+
+        const result = await service.generateAgents({
+          workspacePath: '/workspace/test-project',
+        });
+
+        expect(result.isOk()).toBe(true);
+        expect(mocks.workspaceAnalyzer.getProjectInfo).toHaveBeenCalledTimes(1);
+        expect(mocks.contentGenerator.generateContent).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            projectType: ProjectType.Node,
+            frameworks: [Framework.Express],
+            techStack: expect.objectContaining({
+              languages: expect.arrayContaining(['TypeScript']),
+              frameworks: ['express'],
+            }),
+          }),
+          expect.anything(),
+        );
+        const promptContext =
+          mocks.contentGenerator.generateContent.mock.calls[0]![1];
+        expect(promptContext.fullAnalysis).toBeUndefined();
+        expect(promptContext.analysisDir).toBeUndefined();
+      },
+    );
+
     it('reports progress through every phase boundary', async () => {
       const { service, mocks } = createOrchestrator();
       wireHappyPath(mocks);
@@ -692,19 +733,12 @@ describe('AgentGenerationOrchestratorService', () => {
       expect(writtenAgent.content).toContain('Real body content');
     });
 
-    /**
-     * The cap was 120, which is narrower than any real agent description.
-     *
-     * A description's job is WHAT the agent does AND WHEN to reach for it, and
-     * the WHEN half is what makes it selectable. Measured across the 15 shipped
-     * templates, the shortest description is 417 characters and the longest
-     * 647 — so a 120-char cap truncated every one of them mid-sentence, always
-     * inside the WHEN clause, and the agent files went out advertising half a
-     * trigger. 1,024 is the ceiling the harness targets themselves impose.
-     */
-    it('leaves a real description intact and caps only a runaway one', async () => {
+    it('caps long descriptions at a sentence boundary within 200 chars', async () => {
       const { service, mocks } = createOrchestrator();
-      const realistic = 'A'.repeat(647);
+      const realistic =
+        'Reviews changes for correctness. Use for behavioral defects. Not for style review. '.repeat(
+          5,
+        );
       wireHappyPath(mocks, createMockTemplate({ description: realistic }));
 
       await service.generateAgents({
@@ -712,15 +746,35 @@ describe('AgentGenerationOrchestratorService', () => {
       });
 
       const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
-      expect(writtenAgent.content).toContain(realistic);
-      expect(writtenAgent.content).not.toContain('...');
+      const emittedDescription =
+        writtenAgent.content.match(/^description: "(.*)"$/m)?.[1] ?? '';
+      expect(emittedDescription.length).toBeLessThanOrEqual(200);
+      expect(emittedDescription).toMatch(/[.!?]$/);
+      expect(emittedDescription).toContain('Use for behavioral defects.');
+      expect(emittedDescription).toContain('Not for style review.');
     });
 
-    it('caps description at 1024 characters with ellipsis', async () => {
+    it('falls back to a whole-word boundary when no sentence fits', async () => {
+      const { service, mocks } = createOrchestrator();
+      const description = 'role trigger boundary '.repeat(20);
+      wireHappyPath(mocks, createMockTemplate({ description }));
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+      });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      const emittedDescription =
+        writtenAgent.content.match(/^description: "(.*)"$/m)?.[1] ?? '';
+      expect(emittedDescription.length).toBeLessThanOrEqual(200);
+      expect(description[emittedDescription.length]).toBe(' ');
+    });
+
+    it('does not split a single overlong word', async () => {
       const { service, mocks } = createOrchestrator();
       wireHappyPath(
         mocks,
-        createMockTemplate({ description: 'A'.repeat(2000) }),
+        createMockTemplate({ description: 'A'.repeat(201) }),
       );
 
       await service.generateAgents({
@@ -728,7 +782,53 @@ describe('AgentGenerationOrchestratorService', () => {
       });
 
       const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
-      expect(writtenAgent.content).toMatch(/A{1021}\.\.\./);
+      expect(writtenAgent.content).toContain(`description: "${'A'.repeat(200)}"`);
+    });
+
+    it('uses a fallback for whitespace-only descriptions', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ name: 'backend-developer', description: '   \n  ' }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      expect(mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content ?? '').toContain(
+        'description: "Backend Developer agent"',
+      );
+    });
+
+    it('counts code points and keeps surrogate pairs intact', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'x'.repeat(199)}🚀tail` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const output = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content ?? '';
+      const emitted = output.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(JSON.parse(emitted) as string)).toHaveLength(200);
+      expect(emitted).toContain('🚀');
+    });
+
+    it('does not split dotted tokens at the budget boundary', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'A'.repeat(196)} v1.2.3 tail` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(JSON.parse(emitted) as string).not.toContain('v1.');
+    });
+
+    it('keeps a complete word that ends exactly at the budget', async () => {
+      const { service, mocks } = createOrchestrator();
+      const description = `${'a'.repeat(195)} four more`;
+      wireHappyPath(mocks, createMockTemplate({ description }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(JSON.parse(emitted) as string)).toHaveLength(200);
+      expect(JSON.parse(emitted) as string).toBe(description.slice(0, 200));
+    });
+
+    it('counts YAML escaping within the description budget', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'say "x" \\ '.repeat(30)}end` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(emitted.slice(1, -1)).length).toBeLessThanOrEqual(200);
+      expect(JSON.parse(emitted)).toContain('say "x" \\');
     });
 
     /**
@@ -1354,6 +1454,141 @@ describe('AgentGenerationOrchestratorService', () => {
         onStreamEvent,
       });
     });
+
+    it('Set fixture: threads setupSnapshot to every agent and drops conflicting legacy options.model', async () => {
+      const { service, mocks } = createOrchestrator();
+      const agentA = createMockTemplate({ id: 'agent-a', name: 'Agent A' });
+      const agentB = createMockTemplate({ id: 'agent-b', name: 'Agent B' });
+      wireHappyPath(mocks, agentA);
+      mocks.agentSelector.selectAgents.mockResolvedValue(
+        Result.ok([
+          { template: agentA, relevanceScore: 100, matchedCriteria: [] },
+          { template: agentB, relevanceScore: 95, matchedCriteria: [] },
+        ]),
+      );
+      mocks.templateStorage.loadTemplate.mockImplementation(async (id) =>
+        Result.ok(id === 'agent-a' ? agentA : agentB),
+      );
+
+      const setupSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-setup',
+        auth: {
+          env: {
+            ANTHROPIC_AUTH_TOKEN: 'setup-secret-never-logged',
+            ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+          },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+
+      const result = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        model: 'claude-opus-4-conflicting-picker',
+        setupSnapshot,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(mocks.contentGenerator.generateContent).toHaveBeenCalledTimes(2);
+      for (const call of mocks.contentGenerator.generateContent.mock.calls) {
+        const sdkConfig = call[2];
+        expect(sdkConfig?.setupSnapshot).toBe(setupSnapshot);
+        expect(sdkConfig?.model).toBeUndefined();
+      }
+
+      // Auth and snapshot must never leak into summary, written files, or logs.
+      const serialized = JSON.stringify([
+        result.value,
+        mocks.fileWriter.writeAgent.mock.calls,
+        mocks.logger.debug.mock.calls,
+        mocks.logger.info.mock.calls,
+        mocks.logger.warn.mock.calls,
+        mocks.logger.error.mock.calls,
+      ]);
+      expect(serialized).not.toContain('setup-secret-never-logged');
+    });
+
+    it('Unset fixture (TD 2.5): threads concrete workspace setupSnapshot and drops conflicting chat-picker and tab-override models', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks);
+
+      const wsModel = 'claude-sonnet-4-20250514';
+      const pickerModel = 'claude-opus-4-picker';
+      const tabOverrideModel = 'claude-haiku-4-tab-override';
+
+      expect(pickerModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(pickerModel);
+
+      const unsetSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: wsModel,
+        auth: {
+          env: {
+            ANTHROPIC_API_KEY: 'ws-isolated-secret',
+            ANTHROPIC_AUTH_TOKEN: '',
+            ANTHROPIC_BASE_URL: '',
+          },
+        },
+      };
+
+      for (const conflictingModel of [pickerModel, tabOverrideModel]) {
+        mocks.contentGenerator.generateContent.mockClear();
+        const result = await service.generateAgents({
+          workspacePath: '/workspace/test-project',
+          model: conflictingModel,
+          setupSnapshot: unsetSnapshot,
+        });
+
+        expect(result.isOk()).toBe(true);
+        const sdkConfig =
+          mocks.contentGenerator.generateContent.mock.calls[0]?.[2];
+        expect(sdkConfig?.setupSnapshot).toEqual(unsetSnapshot);
+        expect(sdkConfig?.model).toBeUndefined();
+      }
+    });
+
+    it('isolates setupSnapshot per launch and names launch pair on run failure without leaking auth', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks);
+
+      const snapshotA: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-a',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'secret-launch-a' } },
+      };
+      const snapshotB: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: 'claude-opus-4-b',
+        auth: { env: { ANTHROPIC_API_KEY: 'secret-launch-b' } },
+      };
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupSnapshot: snapshotA,
+      });
+      expect(
+        mocks.contentGenerator.generateContent.mock.calls[0]?.[2]?.setupSnapshot,
+      ).toBe(snapshotA);
+
+      mocks.fileWriter.writeAgent.mockResolvedValueOnce(
+        Result.err(new Error('Disk full')),
+      );
+      const failedResult = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupSnapshot: snapshotB,
+      });
+
+      expect(
+        mocks.contentGenerator.generateContent.mock.calls[1]?.[2]?.setupSnapshot,
+      ).toBe(snapshotB);
+      expect(failedResult.isErr()).toBe(true);
+      expect(failedResult.error?.message).toContain(
+        `${snapshotB.providerId}/${snapshotB.model}`,
+      );
+      expect(failedResult.error?.message).not.toContain('secret-launch-b');
+      expect(failedResult.error?.message).not.toContain('secret-launch-a');
+    });
   });
 
   // ===========================================================================
@@ -1438,8 +1673,8 @@ describe('AgentGenerationOrchestratorService', () => {
     it('emits a `model:` frontmatter field when the template declares one', async () => {
       const { service, mocks } = createOrchestrator();
       const template = createMockTemplate({
-        id: 'video-director',
-        name: 'video-director',
+        id: 'technical-content-writer',
+        name: 'technical-content-writer',
         model: 'opus',
       });
       wireHappyPath(mocks, template);
@@ -1462,6 +1697,389 @@ describe('AgentGenerationOrchestratorService', () => {
 
       const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
       expect(writtenAgent.content).not.toContain('model:');
+    });
+
+    it('does not add a built-in tool policy to a custom agent', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(
+        mocks,
+        createMockTemplate({
+          id: 'reviewer',
+          name: 'reviewer',
+          model: 'opus',
+        }),
+      );
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+      });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      const frontmatter = writtenAgent.content.split('\n---\n')[0];
+      expect(frontmatter).toContain('model: opus');
+      expect(frontmatter).not.toContain('disallowedTools:');
+    });
+
+    it('omits `disallowedTools:` for a type that keeps every tool', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(
+        mocks,
+        createMockTemplate({
+          id: 'researcher-expert',
+          name: 'researcher-expert',
+        }),
+      );
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+      });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      expect(writtenAgent.content).not.toContain('disallowedTools');
+    });
+
+    it('writes the line once when the generated content already carries frontmatter (re-generation)', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(
+        mocks,
+        createMockTemplate({
+          id: 'reviewer',
+          name: 'reviewer',
+        }),
+      );
+      // The content pass echoes a previous generation's frontmatter.
+      mocks.contentGenerator.generateContent.mockResolvedValue(
+        Result.ok({
+          content: [
+            '---',
+            'name: reviewer',
+            'disallowedTools: mcp__firecrawl',
+            '---',
+            '# Team Leader',
+          ].join('\n'),
+          warnings: [],
+          rejectedSections: 0,
+          tailoredSections: 0,
+        }),
+      );
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+      });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      expect(writtenAgent.content).not.toContain('disallowedTools:');
+    });
+  });
+
+  // ===========================================================================
+  // 7. CLAUDE MODEL OVERRIDE (agentGeneration.models, TASK_2026_609 C6 / R8)
+  //    The user's per-agent Claude model replaces the template's `model:` only
+  //    when Claude Code would accept it; anything else keeps the template's.
+  // ===========================================================================
+  describe('Claude model override from agentGeneration.models', () => {
+    const WS = '/workspace/test-project';
+
+    function settingsReturning(
+      layers: unknown,
+    ): jest.Mocked<Pick<AgentModelSettings, 'layersForPath'>> {
+      return {
+        layersForPath: jest.fn(() => layers as AgentModelLayers),
+      } as unknown as jest.Mocked<Pick<AgentModelSettings, 'layersForPath'>>;
+    }
+
+    async function frontmatterFor(
+      settings: Pick<AgentModelSettings, 'layersForPath'> | undefined,
+      template: AgentTemplate = createMockTemplate({
+        id: 'backend-developer',
+        name: 'backend-developer',
+        model: 'opus',
+      }),
+    ): Promise<{ frontmatter: string; mocks: OrchestratorMocks }> {
+      const { service, mocks } = createOrchestrator(
+        settings as AgentModelSettings | undefined,
+      );
+      wireHappyPath(mocks, template);
+      await service.generateAgents({ workspacePath: WS });
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      return {
+        frontmatter: writtenAgent.content.split('\n---\n')[0],
+        mocks,
+      };
+    }
+
+    it('uses the workspace per-agent value', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: 'haiku' } },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: haiku');
+      expect(frontmatter).not.toContain('model: opus');
+      // No `.ptah`/`.git` marker exists (fs is mocked), so the harness root is
+      // the resolved workspace path itself.
+      expect(settings.layersForPath).toHaveBeenCalledWith(path.resolve(WS));
+    });
+
+    it('reads the override saved for the .git root when opened in a subfolder', async () => {
+      const root = path.resolve('/workspace/mono');
+      const sub = path.join(root, 'apps', 'web');
+      existsSyncMock.mockImplementation((p) => p === path.join(root, '.git'));
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: 'haiku' } },
+      });
+      const { service, mocks } = createOrchestrator(
+        settings as unknown as AgentModelSettings,
+      );
+      wireHappyPath(
+        mocks,
+        createMockTemplate({
+          id: 'backend-developer',
+          name: 'backend-developer',
+          model: 'opus',
+        }),
+      );
+
+      await service.generateAgents({ workspacePath: sub });
+
+      expect(settings.layersForPath).toHaveBeenCalledWith(root);
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      expect(writtenAgent.content.split('\n---\n')[0]).toContain(
+        'model: haiku',
+      );
+    });
+
+    it('looks the override up by the agent file slug (template id), not its name', async () => {
+      const settings = settingsReturning({
+        workspace: {
+          'backend-developer': { claude: 'haiku' },
+          'Backend Developer': { claude: 'sonnet' },
+        },
+      });
+      const { frontmatter } = await frontmatterFor(
+        settings,
+        createMockTemplate({
+          id: 'backend-developer',
+          name: 'Backend Developer',
+          model: 'opus',
+        }),
+      );
+      expect(frontmatter).toContain('model: haiku');
+      expect(frontmatter).not.toContain('model: sonnet');
+    });
+
+    it("uses the workspace '*' value for an agent with no entry of its own", async () => {
+      const settings = settingsReturning({
+        workspace: {
+          '*': { claude: 'sonnet' },
+          'other-agent': { claude: 'haiku' },
+        },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: sonnet');
+    });
+
+    it('falls back to the machine value when the workspace layer is empty', async () => {
+      const settings = settingsReturning({
+        workspace: {},
+        machine: { 'backend-developer': { claude: 'inherit' } },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: inherit');
+    });
+
+    it('lets the workspace value beat the machine value', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: 'haiku' } },
+        machine: { 'backend-developer': { claude: 'sonnet' } },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: haiku');
+      expect(frontmatter).not.toContain('model: sonnet');
+    });
+
+    it('emits the trimmed value when the stored one carries whitespace', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: '  sonnet \t' } },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toMatch(/^model: sonnet$/m);
+    });
+
+    it.each([
+      ['an unknown alias', 'claude-sonnet-4-7'],
+      ['a value with a control character', 'opus\nevil: true'],
+      ['an internal space', 'son net'],
+    ])(
+      'ignores %s, warns, and keeps the template model (R8)',
+      async (_label, value) => {
+        const settings = settingsReturning({
+          workspace: { 'backend-developer': { claude: value } },
+        });
+        const { frontmatter, mocks } = await frontmatterFor(settings);
+        expect(frontmatter).toContain('model: opus');
+        expect(frontmatter).not.toContain('evil');
+        expect(frontmatter.match(/^model:/gm)).toHaveLength(1);
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('Ignoring the Claude model override'),
+          expect.objectContaining({ value: JSON.stringify(value) }),
+        );
+      },
+    );
+
+    it('emits no model: for an invalid override on a template without one', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: 'gpt-5' } },
+      });
+      const { frontmatter } = await frontmatterFor(
+        settings,
+        createMockTemplate({
+          id: 'backend-developer',
+          name: 'backend-developer',
+        }),
+      );
+      expect(frontmatter).not.toContain('model:');
+    });
+
+    it('never reads another provider value', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { codex: 'gpt-5' } },
+      });
+      const { frontmatter } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: opus');
+    });
+
+    it('keeps the template model when the token is absent', async () => {
+      const { frontmatter, mocks } = await frontmatterFor(undefined);
+      expect(frontmatter).toContain('model: opus');
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('keeps the template model and still writes when the read throws', async () => {
+      const settings = {
+        layersForPath: jest.fn(() => {
+          throw new Error('A workspace path is required');
+        }),
+      };
+      const { frontmatter, mocks } = await frontmatterFor(settings);
+      expect(frontmatter).toContain('model: opus');
+      expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not read agentGeneration.models'),
+        { error: 'A workspace path is required' },
+      );
+    });
+
+    it.each([
+      ['a string', 'garbage'],
+      ['null', null],
+      ['array layers', { workspace: [], machine: ['opus'] }],
+      [
+        'a non-object slug entry',
+        { workspace: { 'backend-developer': 'haiku' } },
+      ],
+      [
+        'a non-string leaf',
+        { machine: { 'backend-developer': { claude: 7 } } },
+      ],
+    ])(
+      'keeps the template model when the layers are malformed (%s)',
+      async (_label, layers) => {
+        const { frontmatter, mocks } = await frontmatterFor(
+          settingsReturning(layers),
+        );
+        expect(frontmatter).toContain('model: opus');
+        expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('emits model: from the override when the template declares none', async () => {
+      const settings = settingsReturning({
+        machine: { '*': { claude: 'sonnet' } },
+      });
+      const { frontmatter } = await frontmatterFor(
+        settings,
+        createMockTemplate({
+          id: 'backend-developer',
+          name: 'backend-developer',
+        }),
+      );
+      expect(frontmatter).toContain('model: sonnet');
+    });
+
+    it('keeps the custom agent unrestricted after a model override', async () => {
+      const settings = settingsReturning({
+        workspace: { reviewer: { claude: 'haiku' } },
+      });
+      const { frontmatter } = await frontmatterFor(
+        settings,
+        createMockTemplate({
+          id: 'reviewer',
+          name: 'reviewer',
+          model: 'opus',
+        }),
+      );
+      expect(frontmatter).toContain('model: haiku');
+      expect(frontmatter).not.toContain('disallowedTools:');
+    });
+
+    it('applies the same override on the authored-fallback path', async () => {
+      const settings = settingsReturning({
+        workspace: { 'backend-developer': { claude: 'haiku' } },
+      });
+      const { service, mocks } = createOrchestrator(
+        settings as unknown as AgentModelSettings,
+      );
+      wireHappyPath(
+        mocks,
+        createMockTemplate({
+          id: 'backend-developer',
+          name: 'backend-developer',
+          model: 'opus',
+        }),
+      );
+      mocks.contentGenerator.generateContent.mockResolvedValue(
+        Result.err(new Error('SDK unavailable')),
+      );
+
+      await service.generateAgents({ workspacePath: WS });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      expect(writtenAgent.content.split('\n---\n')[0]).toContain(
+        'model: haiku',
+      );
+    });
+
+    it('reads the settings once per run and resolves each agent by name', async () => {
+      const settings = settingsReturning({
+        workspace: {
+          'agent-a': { claude: 'haiku' },
+          '*': { claude: 'sonnet' },
+        },
+      });
+      const { service, mocks } = createOrchestrator(
+        settings as unknown as AgentModelSettings,
+      );
+      wireHappyPath(mocks);
+      const tplA = createMockTemplate({ id: 'agent-a', name: 'agent-a' });
+      const tplB = createMockTemplate({ id: 'agent-b', name: 'agent-b' });
+      mocks.agentSelector.selectAgents.mockResolvedValue(
+        Result.ok([
+          { template: tplA, relevanceScore: 100, matchedCriteria: [] },
+          { template: tplB, relevanceScore: 100, matchedCriteria: [] },
+        ]),
+      );
+      mocks.templateStorage.loadTemplate.mockImplementation(async (id) =>
+        Result.ok(id === 'agent-a' ? tplA : tplB),
+      );
+
+      await service.generateAgents({ workspacePath: WS });
+
+      expect(settings.layersForPath).toHaveBeenCalledTimes(1);
+      const [first, second] = mocks.fileWriter.writeAgent.mock.calls.map(
+        (call) => call[0].content.split('\n---\n')[0],
+      );
+      expect(first).toContain('model: haiku');
+      expect(second).toContain('model: sonnet');
     });
   });
 });
@@ -1635,9 +2253,9 @@ describe('stripCompositionMarkers', () => {
       'delegation rules',
       '<!-- /STATIC:CLI_DELEGATION -->',
       '',
-      '<!-- LLM:REVIEW_FOCUS -->',
+      '<!-- LLM:CUSTOM_SECTION -->',
       '## Review focus',
-      '<!-- /LLM:REVIEW_FOCUS -->',
+      '<!-- /LLM:CUSTOM_SECTION -->',
     ].join('\n');
 
     const out = stripCompositionMarkers(content);
@@ -1873,5 +2491,235 @@ describe('AgentGenerationOrchestratorService — abortable, outcome-honest gener
       }),
     );
     expect(result.value!.writtenCount).toBe(1);
+  });
+});
+
+describe('AgentGenerationOrchestratorService — file decisions and output root', () => {
+  const WS = '/workspace/test-project';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    existsSyncMock.mockReturnValue(false);
+  });
+
+  function wireAgents(mocks: OrchestratorMocks, ids: string[]): void {
+    wireHappyPath(mocks);
+    const templates: Record<string, AgentTemplate> = {};
+    for (const id of ids) templates[id] = createMockTemplate({ id });
+    mocks.agentSelector.selectAgents.mockResolvedValue(
+      Result.ok(
+        ids.map((id) => ({
+          template: templates[id],
+          relevanceScore: 100,
+          matchedCriteria: [],
+        })),
+      ),
+    );
+    mocks.templateStorage.loadTemplate.mockImplementation(async (id) =>
+      Result.ok(templates[id]),
+    );
+    mocks.fileWriter.writeAgent.mockImplementation(async (agent) =>
+      Result.ok({ filePath: agent.filePath, status: 'written' as const }),
+    );
+  }
+
+  it('skips rendering and writing for a keep decision and records it as kept', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a', 'agent-b']);
+    const onAgentOutcome = jest.fn<(outcome: AgentOutcome) => void>();
+
+    const result = await service.generateAgents({
+      workspacePath: WS,
+      fileGuards: { 'agent-a': { mode: 'keep' } },
+      onAgentOutcome,
+    });
+
+    expect(result.isOk()).toBe(true);
+    const summary = result.value!;
+    expect(mocks.templateStorage.loadTemplate).not.toHaveBeenCalledWith(
+      'agent-a',
+    );
+    expect(mocks.contentGenerator.generateContent).toHaveBeenCalledTimes(1);
+    expect(mocks.contentGenerator.generateContent.mock.calls[0]![0].id).toBe(
+      'agent-b',
+    );
+    expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+    const kept = {
+      agentId: 'agent-a',
+      filePath: path.join(WS, '.claude', 'agents', 'agent-a.md'),
+      status: 'kept' as const,
+      rejectedSections: 0,
+      tailoredSections: 0,
+    };
+    expect(summary.outcomes[0]).toEqual(kept);
+    expect(summary.keptCount).toBe(1);
+    expect(summary.totalAgents).toBe(2);
+    expect(summary.outcomes.map((o) => o.agentId)).toEqual([
+      'agent-a',
+      'agent-b',
+    ]);
+    // The kept agent is checkpointed like every other terminal outcome.
+    expect(onAgentOutcome).toHaveBeenCalledTimes(2);
+    expect(onAgentOutcome).toHaveBeenCalledWith(kept);
+  });
+
+  it('completes a run in which every agent was kept, with no LLM call', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a', 'agent-b']);
+
+    const result = await service.generateAgents({
+      workspacePath: WS,
+      fileGuards: {
+        'agent-a': { mode: 'keep' },
+        'agent-b': { mode: 'keep' },
+      },
+    });
+
+    expect(result.isOk()).toBe(true);
+    expect(result.value!.lifecycle).toBe('completed');
+    expect(result.value!.keptCount).toBe(2);
+    expect(result.value!.successful).toBe(0);
+    expect(result.value!.failedCount).toBe(0);
+    expect(mocks.contentGenerator.generateContent).not.toHaveBeenCalled();
+    expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+  });
+
+  it('writes an agent without a decision create-only and passes a decision guard through', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a', 'agent-b']);
+    const replace = {
+      mode: 'replace-allowed' as const,
+      baseline: { state: 'present' as const, hash: 'abc' },
+    };
+
+    await service.generateAgents({
+      workspacePath: WS,
+      fileGuards: { 'agent-b': replace },
+    });
+
+    const guards = mocks.fileWriter.writeAgent.mock.calls.map((c) => c[1]);
+    expect(guards).toEqual([{ mode: 'create-only' }, replace]);
+  });
+
+  it('never resolves a guard from an inherited property', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['constructor']);
+
+    await service.generateAgents({ workspacePath: WS, fileGuards: {} });
+
+    expect(mocks.fileWriter.writeAgent.mock.calls[0]![1]).toEqual({
+      mode: 'create-only',
+    });
+  });
+
+  it('reports writer kept and changed-since-preview results as settled, not failed', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a', 'agent-b']);
+    mocks.fileWriter.writeAgent.mockImplementation(async (agent) =>
+      Result.ok({
+        filePath: agent.filePath,
+        status:
+          agent.sourceTemplateId === 'agent-a'
+            ? ('kept' as const)
+            : ('changed-since-preview' as const),
+      }),
+    );
+    const onAgentOutcome = jest.fn<(outcome: AgentOutcome) => void>();
+
+    const result = await service.generateAgents({
+      workspacePath: WS,
+      onAgentOutcome,
+    });
+
+    expect(result.isOk()).toBe(true);
+    const summary = result.value!;
+    expect(summary.lifecycle).toBe('completed');
+    expect(summary.keptCount).toBe(1);
+    expect(summary.changedSincePreviewCount).toBe(1);
+    expect(summary.failedCount).toBe(0);
+    expect(summary.outcomes.map((o) => o.status)).toEqual([
+      'kept',
+      'changed-since-preview',
+    ]);
+    // A file left alone carries none of the render's sections.
+    expect(
+      summary.outcomes.every(
+        (o) => o.rejectedSections === 0 && o.tailoredSections === 0,
+      ),
+    ).toBe(true);
+    expect(onAgentOutcome).toHaveBeenCalledTimes(2);
+  });
+
+  it('still fails a run in which every write failed', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a']);
+    mocks.fileWriter.writeAgent.mockResolvedValue(
+      Result.err(new Error('Disk full')),
+    );
+
+    const result = await service.generateAgents({ workspacePath: WS });
+
+    expect(result.isErr()).toBe(true);
+    expect(result.error!.message).toBe('All agent file writes failed');
+  });
+
+  it('writes under outputRoot while analysis keeps the workspace path', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a']);
+    const outputRoot = '/harness-root';
+
+    const result = await service.generateAgents({
+      workspacePath: WS,
+      outputRoot,
+    });
+
+    const expectedDir = path.join(outputRoot, '.claude', 'agents');
+    expect(result.value!.outputDirectory).toBe(expectedDir);
+    expect(mocks.fileWriter.writeAgent.mock.calls[0]![0].filePath).toBe(
+      path.join(expectedDir, 'agent-a.md'),
+    );
+    expect(mocks.workspaceAnalyzer.getProjectInfo).toHaveBeenCalled();
+    expect(result.value!.outcomes[0].filePath).toBe(
+      path.join(expectedDir, 'agent-a.md'),
+    );
+  });
+
+  it('calls onAgentWritten for written agents only, and survives a failing hook', async () => {
+    const { service, mocks } = createOrchestrator();
+    wireAgents(mocks, ['agent-a', 'agent-b']);
+    mocks.fileWriter.writeAgent.mockImplementation(async (agent) =>
+      Result.ok({
+        filePath: agent.filePath,
+        status:
+          agent.sourceTemplateId === 'agent-a'
+            ? ('written' as const)
+            : ('unchanged' as const),
+      }),
+    );
+    const onAgentWritten = jest.fn<
+      NonNullable<OrchestratorGenerationOptions['onAgentWritten']>
+    >(async () => {
+      throw new Error('origin store unavailable');
+    });
+
+    const result = await service.generateAgents({
+      workspacePath: WS,
+      onAgentWritten,
+    });
+
+    expect(result.isOk()).toBe(true);
+    expect(onAgentWritten).toHaveBeenCalledTimes(1);
+    expect(onAgentWritten).toHaveBeenCalledWith({
+      agentId: 'agent-a',
+      filePath: path.join(WS, '.claude', 'agents', 'agent-a.md'),
+    });
+    expect(result.value!.outcomes.map((o) => o.status)).toEqual([
+      'written',
+      'unchanged',
+    ]);
+    expect(mocks.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('onAgentWritten failed for agent-a'),
+      expect.any(Error),
+    );
   });
 });

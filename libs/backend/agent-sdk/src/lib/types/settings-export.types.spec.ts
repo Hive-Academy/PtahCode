@@ -12,7 +12,11 @@
  * That is what made a dead key non-inert: membership of this list is not
  * passive documentation, it is a write into a user-facing artifact.
  */
+import 'reflect-metadata';
+import { DEFAULT_SPAWN_ROUTING_POLICY } from '@ptah-extension/lane-routing';
+import { FILE_BASED_SETTINGS_DEFAULTS } from '@ptah-extension/platform-core';
 import { KNOWN_CONFIG_KEYS } from './settings-export.types';
+import { ADVANCED_SETTINGS } from '@ptah-extension/shared';
 
 describe('KNOWN_CONFIG_KEYS', () => {
   describe('llm.vscode.model — removed dead key (TASK_2026_250 follow-up B)', () => {
@@ -43,6 +47,17 @@ describe('KNOWN_CONFIG_KEYS', () => {
   });
 
   describe('list hygiene', () => {
+    it('exports the spawn routing policy key with the lane-routing default', () => {
+      const key = 'agentOrchestration.spawnRoutingPolicy';
+      expect(KNOWN_CONFIG_KEYS).toContain(key);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(DEFAULT_SPAWN_ROUTING_POLICY);
+    });
+
+    it('exports every agent budget setting', () => {
+      const keys = ADVANCED_SETTINGS.filter(({ key }) => key.startsWith('agentBudget.')).map(({ key }) => key);
+      expect(keys).toHaveLength(4);
+      expect(KNOWN_CONFIG_KEYS).toEqual(expect.arrayContaining(keys));
+    });
     it('contains no duplicate keys', () => {
       expect([...new Set(KNOWN_CONFIG_KEYS)]).toHaveLength(
         KNOWN_CONFIG_KEYS.length,
@@ -57,6 +72,58 @@ describe('KNOWN_CONFIG_KEYS', () => {
     it('still carries the auth routing pair', () => {
       expect(KNOWN_CONFIG_KEYS).toContain('authMethod');
       expect(KNOWN_CONFIG_KEYS).toContain('anthropicProviderId');
+    });
+
+    it('exports the Codex lane budget keys (TASK_2026_597)', () => {
+      expect(KNOWN_CONFIG_KEYS).toEqual(
+        expect.arrayContaining([
+          'agentOrchestration.codexWebSearch',
+        ]),
+      );
+    });
+
+    it('exports the compaction budget and lane guard keys, and keeps compaction.threshold (TASK_2026_597 Wave D)', () => {
+      expect(KNOWN_CONFIG_KEYS).toEqual(
+        expect.arrayContaining([
+          'compaction.threshold',
+          'compaction.toolOutputBudgetTokens',
+          'compaction.rotationSuggestTokens',
+          'agentOrchestration.laneRepeatCallStopAt',
+        ]),
+      );
+    });
+
+    it('does not export the removed subagent compaction keys', () => {
+      expect(KNOWN_CONFIG_KEYS).not.toContain('compaction.subagentHandoffTokens');
+      expect(KNOWN_CONFIG_KEYS).not.toContain('compaction.subagentStopWeightedTokens');
+    });
+
+    it('exports both idle compaction settings', () => {
+      expect(KNOWN_CONFIG_KEYS).toEqual(
+        expect.arrayContaining([
+          'compaction.idleCompactionEnabled',
+          'compaction.idleCompactionMinTokens',
+        ]),
+      );
+    });
+
+    it('exports the lane rotation key', () => {
+      expect(KNOWN_CONFIG_KEYS).toContain('agentOrchestration.laneRotation');
+    });
+
+    it('exports routingRules and decisionModelPrefillTokensPerSecond', () => {
+      expect(KNOWN_CONFIG_KEYS).toEqual(
+        expect.arrayContaining([
+          'agentOrchestration.routingRules',
+          'agentOrchestration.decisionModelPrefillTokensPerSecond',
+        ]),
+      );
+    });
+
+    it('exports the subagent prompt-cache TTL key (TASK_2026_597 N1)', () => {
+      expect(KNOWN_CONFIG_KEYS).toContain(
+        'agentOrchestration.subagentPromptCacheTtl',
+      );
     });
   });
 });

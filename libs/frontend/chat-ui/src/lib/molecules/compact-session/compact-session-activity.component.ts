@@ -1,973 +1,1330 @@
 import {
-  Component,
   ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
   input,
   output,
-  computed,
   signal,
-  inject,
   viewChild,
-  ElementRef,
   afterRenderEffect,
+  NgZone,
+  type ElementRef,
 } from '@angular/core';
-import { DecimalPipe } from '@angular/common';
+import { LucideAngularModule, CheckCircle, XCircle } from 'lucide-angular';
+import { MarkdownBlockComponent } from '@ptah-extension/markdown';
+import { PtahButtonDirective, PtahMeterComponent } from '@ptah-extension/ui';
+import { CompactSessionStatsComponent } from './compact-session-stats.component';
 import {
-  LucideAngularModule,
-  Check,
-  AlertCircle,
-  ChevronDown as ChevronDownIcon2,
-  ChevronRight as ChevronRightIcon2,
-  Copy,
-  Brain,
-} from 'lucide-angular';
-import { Clipboard } from '@angular/cdk/clipboard';
-import { MarkdownModule } from 'ngx-markdown';
-import { TypingCursorComponent } from '../../atoms/typing-cursor.component';
-import { PermissionRequestCardComponent } from '../permissions/permission-request-card.component';
-import { QuestionCardComponent } from '../question-card.component';
+  CompactSessionLanesComponent,
+  formatBoardDuration,
+} from './compact-session-lanes.component';
+import { stripMarkdownToPlainText } from './compact-plain-text';
 import {
-  CompactToolRowComponent,
-  type CompactToolRow,
-} from './compact-tool-row.component';
-import { generateAgentColor } from '../../utils/agent-color.utils';
+  feedKindLabel,
+  feedRow,
+  feedToneGlyph,
+  wireBadgeClass,
+  type CompactFeedRow,
+} from './compact-feed-rows';
+import {
+  SplitHandleComponent,
+  type SplitHandleOrientation,
+} from '../../atoms/split-handle.component';
+import { ToolIconComponent } from '../../atoms/tool-icon.component';
+import { CompactSessionCalloutComponent } from './compact-session-callout.component';
 import type {
-  StreamingState,
-  AgentContentBlock,
-} from '@ptah-extension/chat-types';
-import { AccumulatorKeys } from '@ptah-extension/chat-types';
-import type {
-  ExecutionChatMessage,
-  ExecutionNode,
-  TextDeltaEvent,
-  ThinkingDeltaEvent,
-  ToolStartEvent,
-  ToolResultEvent,
-  AgentStartEvent,
-  PermissionRequest,
-  PermissionResponse,
-  AskUserQuestionRequest,
-  AskUserQuestionResponse,
-} from '@ptah-extension/shared';
+  CompactGitState,
+  CompactLinkedTask,
+  CompactTodoState,
+} from './compact-session-metrics';
 import {
-  isReadToolInput,
-  isWriteToolInput,
-  isEditToolInput,
-  isBashToolInput,
-  isGrepToolInput,
-  isGlobToolInput,
-  isWebFetchToolInput,
-  isWebSearchToolInput,
-} from '@ptah-extension/shared';
+  todoTitle,
+  gitTitle,
+  linkedTaskTitle,
+} from './compact-session-metrics';
+import type {
+  CompactSemanticMark,
+  CompactSemanticMarkKind,
+  CompactSessionSummary,
+  CompactSummaryStatusTone,
+} from './compact-session-summary';
+import type {
+  CompactCallout,
+  CompactLaneSummary,
+  CompactPermissionCallout,
+  CompactPermissionDecision,
+} from './compact-lane.types';
 
-interface AgentEntry {
-  type: 'agent';
-  name: string;
-  description?: string;
-  status: 'running' | 'complete' | 'error';
-  agentId?: string;
-  toolCallId: string;
-  textContent?: string;
-  toolCount?: number;
-  agentType?: string;
-  tokenUsage?: { input: number; output: number };
-  cost?: number;
-  duration?: number;
+export type FeedFilter = 'all' | 'error' | 'warn';
+
+interface PaneSize {
+  readonly width: number;
+  readonly height: number;
 }
 
-interface ToolGroupEntry {
-  type: 'tool-group';
-  total: number;
-  running: number;
-  errors: number;
-  tools: CompactToolRow[];
-}
-
-interface TextEntry {
-  type: 'text';
-  textContent: string;
-  isStreaming?: boolean;
-}
-
-interface ThinkingEntry {
-  type: 'thinking';
-  textContent: string;
-  isStreaming?: boolean;
-}
-
-interface PermissionEntry {
-  type: 'permission';
-  request: PermissionRequest;
-}
-
-interface QuestionEntry {
-  type: 'question';
-  request: AskUserQuestionRequest;
-}
-
-type FeedEntry =
-  | AgentEntry
-  | ToolGroupEntry
-  | TextEntry
-  | ThinkingEntry
-  | PermissionEntry
-  | QuestionEntry;
+/** Same threshold as the CSS `@container (max-width: 600px)` stacked tier. */
+const STACKED_BREAKPOINT_PX = 600;
+const SIDE_MIN_RECAP_WIDTH = 200;
+const SIDE_MIN_FEED_WIDTH = 280;
+const SIDE_HANDLE_MIN_BODY_WIDTH = 480;
+const STACKED_MIN_RECAP_HEIGHT = 72;
+const STACKED_MIN_FEED_HEIGHT = 96;
+const STACKED_HANDLE_MIN_BODY_HEIGHT = 200;
+const FALLBACK_BODY_WIDTH = 640;
+const FALLBACK_BODY_HEIGHT = 400;
+const FALLBACK_RECAP_WIDTH = 320;
+const FALLBACK_RECAP_HEIGHT = 180;
 
 /**
- * CompactSessionActivityComponent - Agent-focused compacted feed.
+ * Bounded, dual-pane wire console body for compact sessions:
+ * - Left pane: Executive assistant recap, rendered by `content.format`:
+ *   MarkdownBlockComponent for assistant prose and agent summaries, a plain
+ *   monospace snippet for an unanswered tool or agent error, plain text otherwise.
+ * - Right pane: Real-time teletype activity feed. Tool rows read like the
+ *   normal view's tool header (icon, status-coloured name badge, target,
+ *   check/cross); other rows keep kind-coded badges. Live auto-scroll,
+ *   expandable detail rows, filter chips, and terminal prompt footer.
+ * - The recap/feed split is resizable through a drag handle; sizes flow through
+ *   the --cs-recap-w / --cs-recap-h custom properties, so the CSS defaults
+ *   apply until the user resizes.
  *
- * Shows agent messages prominently with their descriptions and text output.
- * Groups tool calls into summary counts. Displays the latest assistant text.
- * Fills all available vertical space from the parent.
- *
- * Two data paths:
- * 1. Live streaming: builds from StreamingState events
- * 2. Completed sessions: builds from finalized ExecutionNode trees in messages
- *
- * Complexity Level: 2 (Molecule with event parsing logic)
- * Patterns: Signal inputs, computed signals, OnPush, auto-scroll
+ * Uses size container queries on the body host to adapt progressively across tile sizes.
  */
 @Component({
   selector: 'ptah-compact-session-activity',
   standalone: true,
   imports: [
+    CompactSessionStatsComponent,
+    CompactSessionLanesComponent,
     LucideAngularModule,
-    MarkdownModule,
-    TypingCursorComponent,
-    DecimalPipe,
-    PermissionRequestCardComponent,
-    QuestionCardComponent,
-    CompactToolRowComponent,
+    MarkdownBlockComponent,
+    SplitHandleComponent,
+    ToolIconComponent,
+    CompactSessionCalloutComponent,
+    PtahButtonDirective,
+    PtahMeterComponent,
   ],
-  host: { class: 'flex flex-col min-h-0' },
+  host: {
+    class: 'block h-full min-h-0 overflow-hidden',
+  },
   styles: [
     `
-      :host ::ng-deep .compact-markdown .markdown-body,
-      :host ::ng-deep .compact-markdown markdown {
-        font-size: 0.75rem;
-        line-height: 1.5;
+      .cs-body-host {
+        container-type: size;
       }
-      :host ::ng-deep .compact-markdown pre {
-        font-size: 0.65rem;
-        padding: 0.5rem;
-        margin: 0.25rem 0;
-        border-radius: 0.25rem;
+      .cs-body {
+        --cs-recap-w: clamp(240px, 34%, 420px);
+        --cs-recap-h: fit-content(45%);
+        display: grid;
+        grid-template-columns: var(--cs-recap-w) auto 1fr;
+        min-height: 0;
+        height: 100%;
       }
-      :host ::ng-deep .compact-markdown code:not(pre code) {
-        font-size: 0.7rem;
-        padding: 0.1rem 0.25rem;
-        border-radius: 0.125rem;
+      .cs-body.cs-no-handle {
+        grid-template-columns: var(--cs-recap-w) 1fr;
       }
-      :host ::ng-deep .compact-markdown p {
-        margin: 0.25rem 0;
+      .cs-recap-pane {
+        border-right: 1px solid oklch(var(--bc) / 0.1);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
       }
-      :host ::ng-deep .compact-markdown h1,
-      :host ::ng-deep .compact-markdown h2,
-      :host ::ng-deep .compact-markdown h3 {
-        font-size: 0.8rem;
-        margin: 0.35rem 0 0.15rem;
-      }
-      :host ::ng-deep .compact-markdown ul,
-      :host ::ng-deep .compact-markdown ol {
-        padding-left: 1rem;
-        margin: 0.25rem 0;
-      }
-      /* Retro terminal aesthetic for the thinking block body */
-      :host ::ng-deep .thinking-terminal .compact-markdown .markdown-body,
-      :host ::ng-deep .thinking-terminal .compact-markdown markdown,
-      :host ::ng-deep .thinking-terminal .compact-markdown p,
-      :host ::ng-deep .thinking-terminal .compact-markdown li {
-        font-family:
-          ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
-        color: oklch(var(--su) / 0.85);
-        letter-spacing: 0.01em;
-      }
-      :host .thinking-terminal {
-        background-image: repeating-linear-gradient(
-          oklch(var(--su) / 0.05) 0px,
-          oklch(var(--su) / 0.05) 1px,
-          transparent 1px,
-          transparent 3px
+      .cs-recap-scroll {
+        flex: 1 1 0%;
+        min-height: 0;
+        overflow-y: auto;
+        mask-image: linear-gradient(
+          to bottom,
+          black calc(100% - 16px),
+          transparent 100%
         );
+        -webkit-mask-image: linear-gradient(
+          to bottom,
+          black calc(100% - 16px),
+          transparent 100%
+        );
+      }
+      .cs-feed-pane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+        background-color: oklch(0 0 0 / 0.16);
+      }
+      /* Static scanline overlay, under the content, never intercepting input. */
+      .cs-feed-pane::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        background: repeating-linear-gradient(
+          0deg,
+          rgba(0, 0, 0, 0.16) 0px,
+          rgba(0, 0, 0, 0.16) 1px,
+          transparent 1px,
+          transparent 2px
+        );
+        pointer-events: none;
+      }
+      .cs-feed-pane > * {
+        position: relative;
+        z-index: 3;
+      }
+      .cs-row-detail {
+        max-height: 12em;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .cs-agent-context {
+        display: none;
+      }
+      .cs-filter-chips {
+        display: none;
+      }
+      .cs-feed-counter {
+        display: inline-block;
+      }
+      .cs-terminal-footer {
+        display: none;
+      }
+      .blinking-cursor {
+        display: inline-block;
+        width: 6px;
+        height: 11px;
+        background-color: oklch(var(--p));
+        margin-left: 4px;
+        vertical-align: middle;
+        animation: cs-blink 1s step-start infinite;
+      }
+      @keyframes cs-blink {
+        50% {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .blinking-cursor {
+          animation: none;
+          opacity: 1;
+        }
+      }
+
+      @container (min-height: 300px) {
+        .cs-agent-context {
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+        }
+        .cs-filter-chips {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .cs-feed-counter {
+          display: none;
+        }
+      }
+
+      @container (min-height: 500px) {
+        .cs-terminal-footer {
+          display: flex;
+        }
+      }
+
+      @container (max-width: 600px) {
+        .cs-body {
+          grid-template-columns: 1fr;
+          /* The cap lives on the track: a percentage max-height on the item is
+             ignored while an auto track sizes, which gave the feed 0px. */
+          grid-template-rows: var(--cs-recap-h) auto minmax(0, 1fr);
+        }
+        .cs-body.cs-no-handle {
+          grid-template-rows: var(--cs-recap-h) minmax(0, 1fr);
+          /* Override the two-column base rule: a stacked body without a
+             handle must stay single-column. */
+          grid-template-columns: 1fr;
+        }
+        .cs-recap-pane {
+          border-right: 0;
+          border-bottom: 1px solid oklch(var(--bc) / 0.1);
+        }
+      }
+
+      :host ::ng-deep .cs-recap-md {
+        font-size: 0.75rem;
+        line-height: 1.45;
+        color: oklch(var(--bc));
+      }
+      :host ::ng-deep .cs-recap-md h1,
+      :host ::ng-deep .cs-recap-md h2,
+      :host ::ng-deep .cs-recap-md h3,
+      :host ::ng-deep .cs-recap-md h4,
+      :host ::ng-deep .cs-recap-md h5,
+      :host ::ng-deep .cs-recap-md h6 {
+        font-size: 0.8125rem;
+        font-weight: 700;
+        line-height: 1.3;
+        margin-top: 0.5rem;
+        margin-bottom: 0.25rem;
+        border: 0;
+        padding-bottom: 0;
+        color: oklch(var(--bc));
+      }
+      :host ::ng-deep .cs-recap-md p {
+        margin-top: 0.25rem;
+        margin-bottom: 0.25rem;
+        font-size: 0.75rem;
+        line-height: 1.45;
+      }
+      :host ::ng-deep .cs-recap-md code {
+        font-size: 0.6875rem;
+        padding: 0.1rem 0.25rem;
+        border-radius: 0.2rem;
+        background-color: oklch(var(--b3) / 0.5);
+      }
+      /* The recap scroll is the only vertical scroll area: code blocks wrap
+         instead of scrolling on their own. */
+      :host ::ng-deep .cs-recap-md pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow: visible;
+        margin: 0.375rem 0;
+        padding: 0.375rem 0.5rem;
+        border-radius: 0.25rem;
+        background-color: oklch(var(--b3) / 0.4);
+        border: 1px solid oklch(var(--bc) / 0.1);
+      }
+      :host ::ng-deep .cs-recap-md pre code {
+        padding: 0;
+        background-color: transparent;
+      }
+      :host ::ng-deep .cs-recap-md table {
+        display: block;
+        overflow-x: auto;
+        max-width: 100%;
+        border-collapse: collapse;
+        margin: 0.375rem 0;
+        font-size: 0.6875rem;
+      }
+      :host ::ng-deep .cs-recap-md th,
+      :host ::ng-deep .cs-recap-md td {
+        border: 1px solid oklch(var(--bc) / 0.15);
+        padding: 0.2rem 0.4rem;
+      }
+      :host ::ng-deep .cs-recap-md th {
+        background-color: oklch(var(--b3) / 0.4);
+        font-weight: 600;
+      }
+      :host ::ng-deep .cs-recap-md a {
+        color: oklch(var(--p));
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      :host ::ng-deep .cs-recap-md ul,
+      :host ::ng-deep .cs-recap-md ol {
+        margin: 0.25rem 0;
+        padding-left: 1.25rem;
+      }
+      :host ::ng-deep .cs-recap-md li {
+        margin: 0.125rem 0;
+      }
+      /* The markdown lib boxes every list in a card; in the recap, nested
+         lists must read as plain lists, not nested boxes. */
+      :host ::ng-deep .cs-recap-md .prose-list-card {
+        background: none;
+        border: 0;
+        padding: 0;
+        margin: 0.25rem 0;
+        font-size: inherit;
+      }
+      .cs-recap-snippet {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin: 0;
+      }
+      :host ::ng-deep .cs-recap-md blockquote {
+        margin: 0.25rem 0;
+        padding-left: 0.5rem;
+        border-left: 2px solid oklch(var(--bc) / 0.2);
+        font-style: italic;
+      }
+
+      /* Board layout: header, sub line, Now, Lanes, metrics. The sub line and
+         the Lanes zone have fixed heights, so each zone starts at the same
+         offset on every card of the same size. */
+      .cs-board {
+        grid-template-rows: auto 1.625rem 2rem minmax(7.5rem, 1fr) auto;
+      }
+      .cs-zone-label {
+        display: inline-block;
+        width: 40px;
+        flex: none;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .cs-lanes {
+        min-height: 7.5rem;
       }
     `,
   ],
   template: `
-    <div
-      #feedContainer
-      class="flex-1 flex flex-col gap-1 px-3 py-2 overflow-y-auto min-h-0"
+    <section
+      class="grid h-full min-h-0 grid-rows-[auto_1fr_auto] overflow-hidden"
+      [class.cs-board]="boardLayout()"
+      aria-label="Compact session status"
+      data-testid="compact-session-summary"
     >
-      @if (feedEntries().length > 0) {
-        @for (entry of feedEntries(); track $index) {
-          @switch (entry.type) {
-            @case ('agent') {
+      <div
+        class="flex min-w-0 items-center gap-2 border-b border-base-content/10 px-3 py-2"
+        data-zone="status"
+      >
+        <span
+          class="session-dot h-2.5 w-2.5 shrink-0 rounded-full"
+          [style.background-color]="summary().status.sessionColor"
+          [style.box-shadow]="'0 0 6px ' + summary().status.sessionColor"
+          aria-hidden="true"
+        ></span>
+        <span class="shrink-0 text-xs" aria-hidden="true">{{
+          summary().status.icon
+        }}</span>
+        <span class="truncate text-xs font-semibold">{{
+          summary().status.text
+        }}</span>
+        <span
+          class="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px font-mono text-[10px] font-bold"
+          [class.border-primary/30]="summary().status.tone === 'live'"
+          [class.bg-primary/10]="summary().status.tone === 'live'"
+          [class.text-primary]="summary().status.tone === 'live'"
+          [class.border-success/30]="summary().status.tone === 'success'"
+          [class.bg-success/10]="summary().status.tone === 'success'"
+          [class.text-success]="summary().status.tone === 'success'"
+          [class.border-warning/30]="summary().status.tone === 'warning'"
+          [class.bg-warning/10]="summary().status.tone === 'warning'"
+          [class.text-warning]="summary().status.tone === 'warning'"
+          [class.border-error/30]="summary().status.tone === 'error'"
+          [class.bg-error/10]="summary().status.tone === 'error'"
+          [class.text-error]="summary().status.tone === 'error'"
+          [class.border-base-content/20]="summary().status.tone === 'idle'"
+          [class.text-base-content-muted]="summary().status.tone === 'idle'"
+        >
+          <span aria-hidden="true">{{ statusToneBadge().glyph }}</span>
+          {{ statusToneBadge().label }}
+        </span>
+        <span
+          class="ml-auto truncate font-mono text-[10px] text-base-content-muted"
+        >
+          {{ summary().status.workspaceLabel }}
+        </span>
+      </div>
+
+      @if (boardLayout()) {
+        <div
+          class="flex min-w-0 items-center gap-1.5 border-b border-base-content/10 px-3 font-mono text-[11px] text-base-content-muted"
+          data-zone="sub"
+        >
+          <span class="truncate" title="Branch">{{ branch() ?? '—' }}</span>
+          <span aria-hidden="true">·</span>
+          <span class="truncate text-secondary" title="Model">{{
+            summary().metrics.model ?? '—'
+          }}</span>
+          <span aria-hidden="true">·</span>
+          <span class="shrink-0 tabular-nums" title="Elapsed">{{
+            sessionElapsedLabel()
+          }}</span>
+          @if (linkedTask(); as task) {
+            <span aria-hidden="true">·</span>
+            <span
+              class="truncate"
+              data-testid="compact-linked-task"
+              [class.line-through]="task.missing"
+              [title]="linkedTaskTitle(task)"
+              [attr.aria-label]="linkedTaskTitle(task)"
+              >{{ task.taskId }}</span
+            >
+          }
+        </div>
+      }
+
+      @if (boardLayout()) {
+        <div
+          class="flex min-w-0 items-center gap-2 overflow-hidden px-3 text-xs text-base-content-muted"
+          data-zone="now"
+        >
+          <span class="cs-zone-label">Now</span>
+          <span class="truncate" [title]="nowActivity()">{{
+            nowActivity()
+          }}</span>
+        </div>
+      } @else {
+        <div class="cs-body-host min-h-0 overflow-hidden" #bodyHost>
+          <div
+            class="cs-body h-full min-h-0"
+            [class.cs-no-handle]="!handleVisible()"
+            [style.--cs-recap-w]="recapWidthStyle()"
+            [style.--cs-recap-h]="recapHeightStyle()"
+          >
+            <div
+              #recapPane
+              class="cs-recap-pane bg-base-200/20 p-3"
+              data-zone="recap"
+            >
               <div
-                class="flex flex-col gap-1 py-1.5 px-2 rounded-md bg-base-300/40 border border-base-content/5"
+                class="flex shrink-0 items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wide text-base-content-muted"
               >
-                <div class="flex items-center gap-1.5 text-xs">
-                  @if (entry.status === 'running') {
-                    <span
-                      class="loading loading-spinner loading-xs text-primary flex-shrink-0"
-                    ></span>
-                  } @else if (entry.status === 'error') {
-                    <lucide-angular
-                      [img]="AlertCircleIcon"
-                      class="w-3.5 h-3.5 text-error flex-shrink-0"
-                    />
-                  } @else {
-                    <lucide-angular
-                      [img]="CheckIcon"
-                      class="w-3.5 h-3.5 text-success/60 flex-shrink-0"
-                    />
-                  }
-                  <span
-                    class="w-2 h-2 rounded-full flex-shrink-0"
-                    [style.background-color]="getAgentColor(entry.agentType)"
-                  ></span>
-                  <span class="font-semibold text-base-content-muted text-xs">{{
-                    entry.name
-                  }}</span>
-                  @if (entry.description) {
-                    <span
-                      class="truncate text-base-content-muted text-[10px]"
-                      [title]="entry.description"
-                    >
-                      — {{ entry.description }}
-                    </span>
-                  }
-                  @if (entry.toolCount) {
-                    <span
-                      class="ml-auto text-[9px] font-mono text-base-content-muted flex-shrink-0"
-                    >
-                      {{ entry.toolCount }} tool{{
-                        entry.toolCount !== 1 ? 's' : ''
-                      }}
-                    </span>
-                  }
-                </div>
-                @if (entry.textContent) {
-                  <div
-                    class="text-xs text-base-content-muted leading-relaxed line-clamp-6 pl-5 compact-markdown"
-                  >
-                    <markdown [data]="entry.textContent" />
+                <span>Assistant recap</span>
+                <span
+                  class="shrink-0 rounded border px-1.5 py-px font-mono text-[9px] font-bold uppercase"
+                  [class.border-primary/30]="summary().status.tone === 'live'"
+                  [class.bg-primary/10]="summary().status.tone === 'live'"
+                  [class.text-primary]="summary().status.tone === 'live'"
+                  [class.border-success/30]="
+                    summary().status.tone === 'success'
+                  "
+                  [class.bg-success/10]="summary().status.tone === 'success'"
+                  [class.text-success]="summary().status.tone === 'success'"
+                  [class.border-warning/30]="
+                    summary().status.tone === 'warning'
+                  "
+                  [class.bg-warning/10]="summary().status.tone === 'warning'"
+                  [class.text-warning]="summary().status.tone === 'warning'"
+                  [class.border-error/30]="summary().status.tone === 'error'"
+                  [class.bg-error/10]="summary().status.tone === 'error'"
+                  [class.text-error]="summary().status.tone === 'error'"
+                  [class.border-base-content/20]="
+                    summary().status.tone === 'idle'
+                  "
+                  [class.bg-base-content/5]="summary().status.tone === 'idle'"
+                  [class.text-base-content-muted]="
+                    summary().status.tone === 'idle'
+                  "
+                >
+                  {{ outcomeTag() }}
+                </span>
+              </div>
+
+              <div class="cs-recap-scroll my-2 pr-1">
+                @if (summary().content.format === 'markdown') {
+                  <div class="cs-recap-md">
+                    <ptah-markdown-block [content]="summary().content.text" />
                   </div>
+                } @else if (summary().content.format === 'snippet') {
+                  <pre
+                    class="cs-recap-snippet font-mono text-[11px] leading-snug text-error"
+                    data-testid="cs-recap-snippet"
+                    >{{ summary().content.text }}</pre>
+                } @else {
+                  <p
+                    class="whitespace-pre-line text-xs leading-relaxed"
+                    [class.text-error]="summary().content.kind === 'error'"
+                    [class.text-base-content]="
+                      summary().content.kind !== 'error'
+                    "
+                  >
+                    {{ summary().content.text }}
+                  </p>
                 }
-                @if (entry.cost || entry.duration || entry.tokenUsage) {
-                  <div
-                    class="flex items-center gap-1.5 pl-5 text-[9px] font-mono text-base-content-muted"
+                @if (summary().content.additionalPromptCount > 0) {
+                  <span
+                    class="mt-1 inline-block text-[11px] font-semibold text-warning"
                   >
-                    @if (entry.tokenUsage) {
-                      <span
-                        >{{
-                          entry.tokenUsage.input + entry.tokenUsage.output
-                            | number
-                        }}
-                        tok</span
-                      >
-                    }
-                    @if (entry.cost) {
-                      <span>\${{ entry.cost | number: '1.4-4' }}</span>
-                    }
-                    @if (entry.duration) {
-                      <span
-                        >{{ entry.duration / 1000 | number: '1.1-1' }}s</span
-                      >
-                    }
-                  </div>
+                    +{{ summary().content.additionalPromptCount }} more
+                  </span>
                 }
               </div>
-            }
-            @case ('tool-group') {
-              <div
-                class="flex flex-col rounded-md bg-base-300/30 border border-base-content/5 px-2 py-1"
-              >
-                @if (entry.tools.length <= toolCollapseThreshold) {
-                  @for (row of entry.tools; track $index) {
-                    <ptah-compact-tool-row [row]="row" />
+
+              <div class="flex shrink-0 flex-col gap-2 pt-1">
+                <div
+                  class="cs-agent-context rounded border border-base-content/10 bg-base-300/20 p-2 font-mono text-[10px] text-base-content-muted"
+                >
+                  <div>
+                    Agent:
+                    <span class="font-semibold text-base-content">{{
+                      activeAgentName()
+                    }}</span>
+                  </div>
+                  <div>
+                    Events:
+                    <span class="font-semibold text-base-content">{{
+                      feedCounts().all
+                    }}</span>
+                  </div>
+                  @if (lastErrorLabel(); as lastError) {
+                    <div class="truncate text-error" [title]="lastError">
+                      Last error: {{ lastError }}
+                    </div>
                   }
-                } @else {
-                  @for (row of visibleToolRows(entry, $index); track $index) {
-                    <ptah-compact-tool-row [row]="row" />
-                  }
+                </div>
+                @if (summary().content.actionable) {
                   <button
                     type="button"
-                    class="flex items-center gap-1.5 py-0.5 text-[10px] font-mono text-base-content-muted hover:text-base-content transition-colors cursor-pointer"
-                    (click)="toggleToolGroup($index)"
+                    ptahButton
+                    variant="primary"
+                    size="xs"
+                    class="w-full"
+                    (click)="openFullView.emit()"
                   >
-                    <lucide-angular
-                      [img]="
-                        expandedToolGroups().has($index)
-                          ? ChevronDownIcon2
-                          : ChevronRightIcon2
-                      "
-                      class="w-2.5 h-2.5 flex-shrink-0"
-                    />
-                    @if (expandedToolGroups().has($index)) {
-                      <span>Show fewer</span>
-                    } @else {
-                      <span
-                        >{{ entry.tools.length - toolPreviewCount }} more tool{{
-                          entry.tools.length - toolPreviewCount !== 1 ? 's' : ''
-                        }}</span
-                      >
-                    }
-                    @if (entry.errors > 0) {
-                      <span class="text-error/60"
-                        >· {{ entry.errors }} failed</span
-                      >
-                    }
+                    Open full view
                   </button>
                 }
               </div>
+            </div>
+
+            @if (handleVisible()) {
+              <ptah-split-handle
+                data-testid="cs-split-handle"
+                [orientation]="handleOrientation()"
+                [size]="handleSize()"
+                [min]="handleMin()"
+                [max]="handleMax()"
+                [label]="splitHandleLabel()"
+                (sizeChange)="onSplitSizeChange($event)"
+                (sizeReset)="onSplitReset()"
+              />
             }
-            @case ('thinking') {
+
+            <div class="cs-feed-pane" data-zone="feed">
               <div
-                class="thinking-terminal flex flex-col rounded-md bg-base-300/50 border border-success/20 overflow-hidden"
+                class="flex shrink-0 items-center justify-between border-b border-base-content/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wide text-base-content-muted"
               >
-                <button
-                  type="button"
-                  class="flex items-center gap-1.5 py-1 px-2 text-[10px] font-mono text-success/70 hover:bg-success/5 transition-colors cursor-pointer w-full text-left"
-                  (click)="toggleThinking($index)"
+                <span>Teletype wire stream</span>
+                <span class="cs-feed-counter"
+                  >{{ summary().marks.length }} EVENTS</span
                 >
-                  <lucide-angular
-                    [img]="BrainIcon"
-                    class="w-3 h-3 flex-shrink-0"
-                    [class.animate-pulse]="
-                      entry.isStreaming && isSessionStreaming()
-                    "
-                  />
-                  <span class="uppercase tracking-wider">Thinking</span>
-                  @if (entry.isStreaming && isSessionStreaming()) {
-                    <span class="text-success/50 normal-case tracking-normal"
-                      >· reasoning…</span
-                    >
-                  }
-                  <lucide-angular
-                    [img]="
-                      expandedThinking().has($index)
-                        ? ChevronDownIcon2
-                        : ChevronRightIcon2
-                    "
-                    class="w-2.5 h-2.5 flex-shrink-0 ml-auto"
-                  />
-                </button>
-                @if (expandedThinking().has($index)) {
-                  <div class="px-2 pb-1.5 compact-markdown">
-                    <markdown [data]="entry.textContent" />
-                    @if (entry.isStreaming && isSessionStreaming()) {
-                      <ptah-typing-cursor colorClass="text-success/50" />
-                    }
-                  </div>
-                }
-              </div>
-            }
-            @case ('text') {
-              <div class="group relative py-1.5">
                 <div
-                  class="text-xs text-base-content-muted leading-relaxed compact-markdown"
+                  class="cs-filter-chips items-center gap-1 font-mono text-[10px]"
                 >
-                  <markdown [data]="entry.textContent" />
-                  @if (entry.isStreaming && isSessionStreaming()) {
-                    <ptah-typing-cursor colorClass="text-base-content-muted" />
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded px-1.5 py-0.5 transition-colors"
+                    [class.bg-base-300]="activeFilter() === 'all'"
+                    [class.text-base-content]="activeFilter() === 'all'"
+                    [class.font-bold]="activeFilter() === 'all'"
+                    [class.text-base-content-muted]="activeFilter() !== 'all'"
+                    [class.hover:text-base-content]="activeFilter() !== 'all'"
+                    [attr.aria-pressed]="activeFilter() === 'all'"
+                    (click)="setFilter('all')"
+                  >
+                    ALL ({{ feedCounts().all }})
+                  </button>
+                  <span class="text-base-content-muted" aria-hidden="true"
+                    >&bull;</span
+                  >
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded px-1.5 py-0.5 transition-colors"
+                    [class.bg-error/20]="activeFilter() === 'error'"
+                    [class.text-error]="
+                      activeFilter() === 'error' || feedCounts().error > 0
+                    "
+                    [class.font-bold]="activeFilter() === 'error'"
+                    [class.text-base-content-muted]="
+                      activeFilter() !== 'error' && feedCounts().error === 0
+                    "
+                    [attr.aria-pressed]="activeFilter() === 'error'"
+                    (click)="setFilter('error')"
+                  >
+                    ERR ({{ feedCounts().error }})
+                  </button>
+                  <span class="text-base-content-muted" aria-hidden="true"
+                    >&bull;</span
+                  >
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded px-1.5 py-0.5 transition-colors"
+                    [class.bg-warning/20]="activeFilter() === 'warn'"
+                    [class.text-warning]="
+                      activeFilter() === 'warn' || feedCounts().warn > 0
+                    "
+                    [class.font-bold]="activeFilter() === 'warn'"
+                    [class.text-base-content-muted]="
+                      activeFilter() !== 'warn' && feedCounts().warn === 0
+                    "
+                    [attr.aria-pressed]="activeFilter() === 'warn'"
+                    (click)="setFilter('warn')"
+                  >
+                    WARN ({{ feedCounts().warn }})
+                  </button>
+                </div>
+              </div>
+
+              <ul
+                #feedList
+                class="min-h-0 flex-1 overflow-y-auto"
+                role="list"
+                aria-label="Session activity feed"
+              >
+                @for (row of feedRows(); track row.mark.id) {
+                  <li
+                    class="flex flex-col border-l-2 border-transparent transition-colors hover:bg-base-content/5"
+                    [class.border-error]="row.mark.tone === 'error'"
+                    [class.bg-error/5]="row.mark.tone === 'error'"
+                    [class.border-warning]="row.mark.tone === 'warning'"
+                    [class.bg-warning/5]="row.mark.tone === 'warning'"
+                    [class.border-primary]="row.mark.tone === 'live'"
+                    [class.bg-primary/5]="row.mark.tone === 'live'"
+                    role="listitem"
+                  >
+                    <div
+                      class="cs-row-line flex items-center gap-2 rounded px-2.5 py-1 font-mono text-[11px] leading-snug outline-none focus-visible:bg-primary/10"
+                      [class.cursor-pointer]="row.detail !== null"
+                      [attr.role]="row.detail !== null ? 'button' : null"
+                      [attr.tabindex]="row.detail !== null ? 0 : null"
+                      [attr.aria-expanded]="
+                        row.detail !== null
+                          ? activeExpandedMarkId() === row.mark.id
+                          : null
+                      "
+                      [attr.aria-controls]="
+                        row.detail !== null ? row.mark.id + '-detail' : null
+                      "
+                      [attr.title]="row.title"
+                      (click)="toggleExpanded(row)"
+                      (keydown)="onRowKeydown($event, row)"
+                    >
+                      <span
+                        class="w-[50px] shrink-0 text-[10px] tabular-nums text-base-content-muted"
+                      >
+                        {{ formatWireTime(row.mark.timestamp) }}
+                      </span>
+                      @if (row.tool; as tool) {
+                        <ptah-tool-icon
+                          class="inline-flex shrink-0"
+                          aria-hidden="true"
+                          [toolName]="tool.name"
+                        />
+                        <span
+                          [class]="tool.badgeClass"
+                          data-testid="cs-tool-badge"
+                        >
+                          <span class="truncate">{{ tool.displayName }}</span>
+                        </span>
+                      } @else {
+                        <span [class]="wireBadgeClass(row.mark)">
+                          <span aria-hidden="true">{{
+                            toneGlyph(row.mark.tone)
+                          }}</span>
+                          {{ kindLabel(row.mark.kind) }}
+                        </span>
+                      }
+                      <span class="min-w-0 flex-1 truncate">
+                        {{ row.text }}
+                        @if (newestLiveMarkId() === row.mark.id) {
+                          <span
+                            class="blinking-cursor"
+                            aria-hidden="true"
+                          ></span>
+                        }
+                      </span>
+                      @if (
+                        row.tool &&
+                        (row.mark.tone === 'success' ||
+                          row.mark.tone === 'error')
+                      ) {
+                        <lucide-angular
+                          [img]="
+                            row.mark.tone === 'success' ? CheckIcon : XIcon
+                          "
+                          class="h-3 w-3 shrink-0"
+                          [class.text-success]="row.mark.tone === 'success'"
+                          [class.text-error]="row.mark.tone === 'error'"
+                          aria-hidden="true"
+                        />
+                      }
+                    </div>
+                    @if (
+                      row.detail !== null &&
+                      activeExpandedMarkId() === row.mark.id
+                    ) {
+                      <div
+                        class="cs-row-detail mb-1 ml-2.5 mr-2.5 rounded border border-base-content/10 bg-base-content/5 px-2 py-1.5 font-mono text-[10px] leading-normal text-base-content-muted"
+                        [attr.id]="row.mark.id + '-detail'"
+                      >
+                        {{ row.detail }}
+                      </div>
+                    }
+                  </li>
+                } @empty {
+                  <li
+                    class="px-3 py-2 font-mono text-[10px] text-base-content-muted"
+                    role="listitem"
+                  >
+                    No matching events
+                  </li>
+                }
+              </ul>
+
+              <div
+                class="cs-terminal-footer shrink-0 items-center justify-between border-t border-dashed border-base-content/15 bg-base-300/20 px-3 py-1.5 font-mono text-[10px] text-base-content-muted"
+              >
+                <div class="flex items-center gap-1 truncate">
+                  <span class="font-semibold text-primary">ptah</span>:<span
+                    class="text-info"
+                    >{{ summary().status.workspaceLabel }}</span
+                  >$
+                  <span class="font-medium text-base-content">{{
+                    terminalPromptStatus()
+                  }}</span>
+                  @if (summary().status.tone === 'live') {
+                    <span class="blinking-cursor" aria-hidden="true"></span>
                   }
                 </div>
-                <button
-                  type="button"
-                  class="absolute top-1 right-1 btn btn-xs btn-ghost btn-square opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                  [class.text-success]="copiedIndex() === $index"
-                  (click)="copyText(entry.textContent, $index)"
-                  [title]="copiedIndex() === $index ? 'Copied!' : 'Copy'"
+                <span class="shrink-0 text-[10px] tabular-nums"
+                  >{{ summary().marks.length }} events</span
                 >
-                  <lucide-angular
-                    [img]="copiedIndex() === $index ? CheckIcon : CopyIcon"
-                    class="w-3 h-3"
-                  />
-                </button>
               </div>
-            }
-            @case ('permission') {
-              <div class="py-1">
-                <ptah-permission-request-card
-                  [request]="entry.request"
-                  (responded)="permissionResponded.emit($event)"
-                />
-              </div>
-            }
-            @case ('question') {
-              <div class="py-1">
-                <ptah-question-card
-                  [request]="entry.request"
-                  (answered)="questionAnswered.emit($event)"
-                />
-              </div>
-            }
-          }
-        }
-      } @else {
-        <div
-          class="flex-1 flex items-center justify-center text-xs text-base-content-muted italic"
-        >
-          Waiting for activity...
+            </div>
+          </div>
         </div>
       }
-    </div>
+
+      @if (lanes(); as laneData) {
+        <div
+          class="cs-lanes flex min-w-0 flex-col gap-0.5 overflow-y-auto overflow-x-hidden border-t border-base-content/10 px-3 py-1"
+          data-zone="lanes"
+        >
+          <ptah-compact-session-lanes
+            [lanes]="laneData"
+            [now]="now()"
+            [showRows]="callout() === null"
+            (laneSelected)="laneSelected.emit($event)"
+          />
+
+          @if (callout()) {
+            <ptah-compact-session-callout
+              [callout]="callout()"
+              (decide)="decide.emit($event)"
+              (answer)="answer.emit()"
+              (openRequest)="openRequest.emit($event)"
+              (retry)="retry.emit()"
+              (showOutput)="showOutput.emit()"
+            />
+          }
+        </div>
+      }
+
+      <div
+        data-zone="metrics"
+        class="flex min-w-0 items-center overflow-hidden"
+      >
+        <ptah-compact-session-stats
+          class="min-w-0 flex-1"
+          [metrics]="boardLayout() ? boardMetrics() : summary().metrics"
+        />
+        @if (boardLayout()) {
+          @let todo = todos();
+          @let git = gitStats();
+          <span
+            class="flex shrink-0 items-center gap-1 font-mono text-[10px]"
+            aria-label="Todos"
+            [title]="todoTitle(todo)"
+          >
+            @if (todo?.kind === 'known') {
+              <span>☑ {{ todo.done }}/{{ todo.total }}</span>
+              <ptah-meter
+                class="w-8"
+                [value]="todo.done"
+                [max]="todo.total"
+                label="Todos"
+                size="xs"
+                tone="ok"
+                [hideLabel]="true"
+                [showValue]="false"
+                barRole="progressbar"
+              />
+            } @else {
+              <span>—</span>
+              @if (todo?.kind !== 'none') {
+                <ptah-meter
+                  class="w-8"
+                  [value]="0"
+                  [max]="1"
+                  label="Todos"
+                  size="xs"
+                  tone="ok"
+                  [hideLabel]="true"
+                  [showValue]="false"
+                  [indeterminate]="true"
+                  barRole="progressbar"
+                />
+              }
+            }
+          </span>
+          <span
+            class="shrink-0 px-2 font-mono text-[10px] text-base-content-muted"
+            aria-label="Context usage"
+            [title]="
+              contextPercent() === null ? 'Context unknown' : 'Context usage'
+            "
+            >Context
+            {{
+              contextPercent() === null ? '—' : roundedContextPercent() + '%'
+            }}</span
+          >
+          <!-- An entry into the git dock, scoped to this session
+               (TASK_2026_855). Always a button: the dock opens even while the
+               line counts are unknown. -->
+          <button
+            type="button"
+            class="shrink-0 cursor-pointer rounded pr-3 font-mono text-[10px] hover:bg-base-content/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[oklch(var(--s))]"
+            aria-label="Show this session's changes in the git panel"
+            data-testid="compact-session-git-cell"
+            [title]="gitTitle(git)"
+            (click)="$event.stopPropagation(); openGit.emit()"
+          >
+            @if (git?.kind === 'known') {
+              <span class="text-success">+{{ git.additions }}</span>
+              <span class="text-error"> −{{ git.deletions }}</span>
+              @if (git.partial) {
+                <span>+</span>
+              }
+            } @else {
+              —
+            }
+          </button>
+        }
+      </div>
+    </section>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CompactSessionActivityComponent {
-  readonly streamingState = input<StreamingState | null>(null);
-  readonly messages = input<ExecutionChatMessage[]>([]);
-  readonly maxEntries = input<number>(50);
-  readonly isSessionStreaming = input<boolean>(false);
-  readonly permissionRequests = input<PermissionRequest[]>([]);
-  readonly questionRequests = input<AskUserQuestionRequest[]>([]);
+  readonly todoTitle = todoTitle;
+  readonly gitTitle = gitTitle;
+  readonly linkedTaskTitle = linkedTaskTitle;
+  readonly summary = input.required<CompactSessionSummary>();
+  readonly openFullView = output<void>();
+  /** The board git cell was activated: show this session in the git dock. */
+  readonly openGit = output<void>();
 
-  readonly permissionResponded = output<PermissionResponse>();
-  readonly questionAnswered = output<AskUserQuestionResponse>();
+  /**
+   * Lane data for the board layout. `null` keeps the original four-zone body;
+   * a value (even with no lanes) adds the sub line and the Lanes zone.
+   */
+  readonly lanes = input<CompactLaneSummary | null>(null);
+  /** A callout replaces the lane rows; the lane summary line stays. */
+  readonly callout = input<CompactCallout>(null);
+  /** Clock (ms since epoch) for lane elapsed times; 0 means no clock. */
+  readonly now = input<number>(0);
+  readonly branch = input<string | null>(null);
+  /** Session elapsed time in ms; `null` shows the placeholder. */
+  readonly elapsed = input<number | null>(null);
+  readonly contextPercent = input<number | null>(null);
+  readonly todos = input<CompactTodoState | null>(null);
+  readonly gitStats = input<CompactGitState | null>(null);
+  /** The session's primary linked task; shown on the board sub line. */
+  readonly linkedTask = input<CompactLinkedTask | null>(null);
+  readonly roundedContextPercent = computed(() =>
+    Math.round(this.contextPercent() ?? 0),
+  );
 
-  protected readonly CheckIcon = Check;
-  protected readonly AlertCircleIcon = AlertCircle;
-  protected readonly ChevronDownIcon2 = ChevronDownIcon2;
-  protected readonly ChevronRightIcon2 = ChevronRightIcon2;
-  protected readonly CopyIcon = Copy;
-  protected readonly BrainIcon = Brain;
+  readonly decide = output<CompactPermissionDecision>();
+  readonly answer = output<void>();
+  readonly openRequest = output<CompactPermissionCallout>();
+  readonly showOutput = output<void>();
+  readonly retry = output<void>();
+  /** Emits the lane key (`CompactLaneRow.id`) of the selected row. */
+  readonly laneSelected = output<string>();
 
-  /** Groups larger than this collapse their tail behind a "show more" toggle. */
-  protected readonly toolCollapseThreshold = 6;
-  /** How many tool rows stay visible when a large group is collapsed. */
-  protected readonly toolPreviewCount = 5;
+  readonly boardLayout = computed(() => this.lanes() !== null);
+  readonly boardMetrics = computed(() => ({
+    ...this.summary().metrics,
+    model: null,
+  }));
 
-  private readonly clipboard = inject(Clipboard);
+  readonly nowActivity = computed(
+    () => stripMarkdownToPlainText(this.summary().content.text) || '—',
+  );
 
-  /** Tracks which large tool groups are fully expanded, by feed index */
-  protected readonly expandedToolGroups = signal<Set<number>>(new Set());
-
-  /** Tracks which thinking blocks are expanded, by feed index */
-  protected readonly expandedThinking = signal<Set<number>>(new Set());
-
-  /** Tracks which text entry just had its content copied (for visual feedback) */
-  protected readonly copiedIndex = signal<number | null>(null);
-
-  protected toggleToolGroup(index: number): void {
-    this.expandedToolGroups.update((set) => {
-      const next = new Set(set);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      return next;
-    });
-  }
-
-  protected toggleThinking(index: number): void {
-    this.expandedThinking.update((set) => {
-      const next = new Set(set);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      return next;
-    });
-  }
-
-  /** Visible rows for a large (collapsible) tool group at a given feed index. */
-  protected visibleToolRows(
-    entry: ToolGroupEntry,
-    index: number,
-  ): CompactToolRow[] {
-    if (this.expandedToolGroups().has(index)) return entry.tools;
-    return entry.tools.slice(0, this.toolPreviewCount);
-  }
-
-  protected copyText(text: string, index: number): void {
-    const success = this.clipboard.copy(text);
-    if (success) {
-      this.copiedIndex.set(index);
-      setTimeout(() => this.copiedIndex.set(null), 2000);
-    }
-  }
-
-  /** Get agent color from shared utility */
-  protected getAgentColor(agentType?: string): string {
-    return generateAgentColor(agentType || '');
-  }
-
-  private readonly feedContainer =
-    viewChild<ElementRef<HTMLDivElement>>('feedContainer');
-
-  constructor() {
-    afterRenderEffect(() => {
-      this.feedEntries();
-      const container = this.feedContainer()?.nativeElement;
-      if (!container) return;
-
-      const isNearBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight <
-        50;
-      if (isNearBottom) {
-        container.scrollTop = container.scrollHeight;
-      }
-    });
-  }
-
-  readonly feedEntries = computed((): FeedEntry[] => {
-    const state = this.streamingState();
-    let entries: FeedEntry[];
-    if (state && state.events.size > 0) {
-      entries = this.buildFeedFromEvents(state);
-    } else {
-      entries = this.buildFeedFromMessages();
-    }
-
-    for (const req of this.permissionRequests()) {
-      entries.push({ type: 'permission', request: req });
-    }
-    for (const req of this.questionRequests()) {
-      entries.push({ type: 'question', request: req });
-    }
-
-    return entries;
+  readonly sessionElapsedLabel = computed(() => {
+    const elapsed = this.elapsed();
+    return elapsed === null ? '\u2014' : formatBoardDuration(elapsed);
   });
 
-  /**
-   * Build feed from finalized ExecutionNode trees in messages.
-   * Used for completed sessions where streamingState is cleared.
-   */
-  private buildFeedFromMessages(): FeedEntry[] {
-    const msgs = this.messages();
-    if (!msgs || msgs.length === 0) return [];
+  protected readonly CheckIcon = CheckCircle;
+  protected readonly XIcon = XCircle;
 
-    const entries: FeedEntry[] = [];
+  readonly activeFilter = signal<FeedFilter>('all');
+  readonly feedListRef = viewChild<ElementRef<HTMLElement>>('feedList');
+  readonly bodyHostRef = viewChild<ElementRef<HTMLElement>>('bodyHost');
+  readonly recapPaneRef = viewChild<ElementRef<HTMLElement>>('recapPane');
+  private isUserScrolledUp = false;
 
-    for (const msg of msgs) {
-      if (msg.role !== 'assistant' || !msg.streamingState) continue;
-      this.walkExecutionTree(msg.streamingState, entries);
+  /** Id of the single feed row whose detail block is expanded, if any. */
+  readonly expandedMarkId = signal<string | null>(null);
+
+  /** Body host size, from a ResizeObserver (null before the first callback). */
+  readonly bodySize = signal<PaneSize | null>(null);
+  /** Recap pane size, measured so the handle can drag from the live default. */
+  readonly paneSize = signal<PaneSize | null>(null);
+  /** User-set recap width/height in px; null means the CSS default applies. */
+  readonly recapWidth = signal<number | null>(null);
+  readonly recapHeight = signal<number | null>(null);
+
+  readonly feedCounts = computed(() => {
+    const marks = this.summary().marks;
+    let errors = 0;
+    let warnings = 0;
+    for (const mark of marks) {
+      if (mark.tone === 'error') errors += 1;
+      else if (mark.tone === 'warning') warnings += 1;
     }
-
-    return entries.slice(-this.maxEntries());
-  }
-
-  private walkExecutionTree(node: ExecutionNode, entries: FeedEntry[]): void {
-    if (node.type === 'agent') {
-      const textParts: string[] = [];
-      let toolCount = 0;
-
-      for (const child of node.children) {
-        if (child.type === 'text' && child.content) {
-          textParts.push(child.content);
-        } else if (child.type === 'tool') {
-          toolCount++;
-        }
-      }
-
-      const textContent =
-        node.summaryContent?.trim() || textParts.join('\n').trim() || undefined;
-
-      entries.push({
-        type: 'agent',
-        name: node.agentType || 'agent',
-        description: node.agentDescription,
-        status:
-          node.status === 'error'
-            ? 'error'
-            : node.status === 'streaming'
-              ? 'running'
-              : 'complete',
-        toolCallId: node.toolCallId || '',
-        agentId: node.agentId,
-        textContent: textContent ? this.truncate(textContent, 500) : undefined,
-        toolCount: toolCount || undefined,
-        agentType: node.agentType,
-        tokenUsage: node.tokenUsage
-          ? { input: node.tokenUsage.input, output: node.tokenUsage.output }
-          : undefined,
-        cost: node.cost,
-        duration: node.duration,
-      });
-      return;
-    }
-
-    if (node.type === 'text' && node.content?.trim()) {
-      entries.push({
-        type: 'text',
-        textContent: this.truncate(node.content, 1000),
-      });
-      return;
-    }
-
-    if (node.type === 'thinking' && node.content?.trim()) {
-      entries.push({
-        type: 'thinking',
-        textContent: this.truncate(node.content, 4000),
-      });
-      return;
-    }
-    if (
-      node.type === 'message' ||
-      node.type === 'system' ||
-      node.children.length > 0
-    ) {
-      let pendingTools: CompactToolRow[] = [];
-
-      const flushTools = () => {
-        if (pendingTools.length === 0) return;
-        entries.push(this.makeToolGroup(pendingTools));
-        pendingTools = [];
-      };
-
-      for (const child of node.children) {
-        if (child.type === 'tool') {
-          const status: CompactToolRow['status'] =
-            child.status === 'error'
-              ? 'error'
-              : child.status === 'streaming' || child.status === 'pending'
-                ? 'running'
-                : 'complete';
-          pendingTools.push(
-            this.deriveToolRow(
-              child.toolName || 'tool',
-              child.toolInput,
-              status,
-            ),
-          );
-        } else {
-          flushTools();
-          this.walkExecutionTree(child, entries);
-        }
-      }
-
-      flushTools();
-    }
-  }
-
-  /** Assemble a ToolGroupEntry from a run of derived rows (with tallies). */
-  private makeToolGroup(tools: CompactToolRow[]): ToolGroupEntry {
-    const running = tools.filter((t) => t.status === 'running').length;
-    const errors = tools.filter((t) => t.status === 'error').length;
     return {
-      type: 'tool-group',
-      total: tools.length,
-      running,
-      errors,
-      tools,
+      all: marks.length,
+      error: errors,
+      warn: warnings,
     };
-  }
+  });
+
+  readonly filteredMarks = computed<readonly CompactSemanticMark[]>(() => {
+    const marks = this.summary().marks;
+    const filter = this.activeFilter();
+    if (filter === 'error') {
+      return marks.filter((mark) => mark.tone === 'error');
+    }
+    if (filter === 'warn') {
+      return marks.filter((mark) => mark.tone === 'warning');
+    }
+    return marks;
+  });
+
+  readonly feedRows = computed<readonly CompactFeedRow[]>(() =>
+    this.filteredMarks().map(feedRow),
+  );
 
   /**
-   * Build the feed from live streaming events.
-   *
-   * Iterates `state.events` in insertion order — which is the true arrival
-   * order of content blocks — so assistant text is interleaved inline with
-   * tool and agent activity, exactly like the finalized tree walk. Text
-   * blocks are keyed by messageId+blockIndex and emitted once (at the
-   * position of their first delta) with the full accumulated content, so the
-   * prose grows chunk-by-chunk on every RAF flush instead of only appearing
-   * as a single trailing blob once the turn completes.
+   * The expanded id as long as its row is actually rendered with a detail:
+   * a filter change or a marks change can remove the row, and a stale id
+   * must not keep the auto-follow guard or the aria state latched.
    */
-  private buildFeedFromEvents(state: StreamingState): FeedEntry[] {
-    const entries: FeedEntry[] = [];
-    const toolResults = new Map<string, ToolResultEvent>();
+  readonly activeExpandedMarkId = computed<string | null>(() => {
+    const id = this.expandedMarkId();
+    if (id === null) return null;
+    const row = this.feedRows().find((candidate) => candidate.mark.id === id);
+    return row && row.detail !== null ? id : null;
+  });
 
-    for (const event of state.events.values()) {
-      if (event.eventType === 'tool_result') {
-        const result = event as ToolResultEvent;
-        toolResults.set(result.toolCallId, result);
+  /** Newest agent-kind mark, read from the full mark set. */
+  readonly latestAgentMark = computed<CompactSemanticMark | null>(() => {
+    const marks = this.summary().marks;
+    for (let index = marks.length - 1; index >= 0; index -= 1) {
+      if (marks[index].kind === 'agent') return marks[index];
+    }
+    return null;
+  });
+
+  readonly activeAgentName = computed<string>(() => {
+    const mark = this.latestAgentMark();
+    if (!mark) return 'assistant';
+    const label = stripMarkdownToPlainText(mark.label);
+    const match = label.match(/Agent (?:started|completed):\s*(.+)/i);
+    if (match) return match[1].trim();
+    return label || 'assistant';
+  });
+
+  readonly lastErrorLabel = computed<string | null>(() => {
+    const marks = this.summary().marks;
+    for (let i = marks.length - 1; i >= 0; i -= 1) {
+      if (marks[i].tone === 'error') {
+        return stripMarkdownToPlainText(marks[i].label);
       }
     }
+    return null;
+  });
 
-    let pendingTools: CompactToolRow[] = [];
-
-    const flushTools = () => {
-      if (pendingTools.length === 0) return;
-      entries.push(this.makeToolGroup(pendingTools));
-      pendingTools = [];
-    };
-
-    const seenTextBlocks = new Set<string>();
-    const seenThinkingBlocks = new Set<string>();
-
-    for (const event of state.events.values()) {
-      if (event.eventType === 'text_delta') {
-        const delta = event as TextDeltaEvent;
-        const blockKey = AccumulatorKeys.textBlock(
-          delta.messageId,
-          delta.blockIndex ?? 0,
-        );
-        if (seenTextBlocks.has(blockKey)) continue;
-        seenTextBlocks.add(blockKey);
-
-        const content = state.textAccumulators.get(blockKey);
-        if (!content || !content.trim()) continue;
-
-        flushTools();
-        entries.push({
-          type: 'text',
-          textContent: this.truncate(content, 1000),
-          isStreaming: false,
-        });
-      } else if (
-        event.eventType === 'thinking_start' ||
-        event.eventType === 'thinking_delta'
-      ) {
-        // Interleave thinking in arrival order. Emitted once, at the position
-        // of its first thinking event, with the full accumulated reasoning so
-        // it grows chunk-by-chunk on each RAF flush (mirrors text handling).
-        const blockIndex = (event as ThinkingDeltaEvent).blockIndex ?? 0;
-        const blockKey = AccumulatorKeys.thinkingBlock(
-          event.messageId,
-          blockIndex,
-        );
-        if (seenThinkingBlocks.has(blockKey)) continue;
-        seenThinkingBlocks.add(blockKey);
-
-        const content = state.textAccumulators.get(blockKey);
-        if (!content || !content.trim()) continue;
-
-        flushTools();
-        entries.push({
-          type: 'thinking',
-          textContent: this.truncate(content, 4000),
-          isStreaming: false,
-        });
-      } else if (event.eventType === 'tool_start') {
-        const tool = event as ToolStartEvent;
-        if (tool.isTaskTool) continue;
-
-        const result = toolResults.get(tool.toolCallId);
-        const status: CompactToolRow['status'] = result
-          ? result.isError
-            ? 'error'
-            : 'complete'
-          : 'running';
-        const toolInput = this.resolveStreamingToolInput(state, tool);
-        pendingTools.push(this.deriveToolRow(tool.toolName, toolInput, status));
-      } else if (event.eventType === 'agent_start') {
-        flushTools();
-        const agent = event as AgentStartEvent;
-        const result = toolResults.get(agent.toolCallId);
-        const textContent = this.getAgentText(state, agent);
-        entries.push({
-          type: 'agent',
-          name: agent.agentType,
-          description: agent.agentDescription,
-          status: result ? (result.isError ? 'error' : 'complete') : 'running',
-          agentId: agent.agentId,
-          toolCallId: agent.toolCallId,
-          textContent,
-          agentType: agent.agentType,
-        });
-      }
+  readonly newestLiveMarkId = computed<string | null>(() => {
+    const marks = this.filteredMarks();
+    for (let i = marks.length - 1; i >= 0; i -= 1) {
+      if (marks[i].tone === 'live') return marks[i].id;
     }
+    return null;
+  });
 
-    flushTools();
+  /** Same 600px threshold as the CSS stacked container-query tier. */
+  readonly isStacked = computed(() => {
+    const size = this.bodySize();
+    return size !== null && size.width <= STACKED_BREAKPOINT_PX;
+  });
 
-    // Attach the "live" flag to the last streamable block (text or thinking)
-    // while the session is still streaming, so the newest content reads as
-    // live (cursor on text, pulsing label on the collapsed thinking header).
-    if (this.isSessionStreaming()) {
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const entry = entries[i];
-        if (entry.type === 'text' || entry.type === 'thinking') {
-          entry.isStreaming = true;
-          break;
-        }
-      }
+  readonly handleVisible = computed(() => {
+    const size = this.bodySize();
+    if (size === null) return true;
+    if (size.width <= STACKED_BREAKPOINT_PX) {
+      return size.height >= STACKED_HANDLE_MIN_BODY_HEIGHT;
     }
+    return size.width >= SIDE_HANDLE_MIN_BODY_WIDTH;
+  });
 
-    return entries.slice(-this.maxEntries());
-  }
+  readonly handleOrientation = computed<SplitHandleOrientation>(() =>
+    this.isStacked() ? 'horizontal' : 'vertical',
+  );
 
-  /**
-   * Resolve the tool input for a live tool_start event. The event may already
-   * carry the parsed input; otherwise the streamed JSON is accumulated in
-   * `state.toolInputAccumulators` keyed by `${toolCallId}-input`. Parse it
-   * defensively since it can be partial mid-stream.
-   */
-  private resolveStreamingToolInput(
-    state: StreamingState,
-    tool: ToolStartEvent,
-  ): Record<string, unknown> | undefined {
-    if (tool.toolInput && Object.keys(tool.toolInput).length > 0) {
-      return tool.toolInput;
-    }
-    const raw = state.toolInputAccumulators.get(
-      AccumulatorKeys.toolInput(tool.toolCallId),
+  private readonly sideMaxRecapWidth = computed(() =>
+    Math.max(
+      SIDE_MIN_RECAP_WIDTH,
+      (this.bodySize()?.width ?? FALLBACK_BODY_WIDTH) - SIDE_MIN_FEED_WIDTH,
+    ),
+  );
+
+  private readonly stackedMaxRecapHeight = computed(() =>
+    Math.max(
+      STACKED_MIN_RECAP_HEIGHT,
+      (this.bodySize()?.height ?? FALLBACK_BODY_HEIGHT) -
+        STACKED_MIN_FEED_HEIGHT,
+    ),
+  );
+
+  readonly handleMin = computed(() =>
+    this.isStacked() ? STACKED_MIN_RECAP_HEIGHT : SIDE_MIN_RECAP_WIDTH,
+  );
+
+  readonly handleMax = computed(() =>
+    this.isStacked() ? this.stackedMaxRecapHeight() : this.sideMaxRecapWidth(),
+  );
+
+  /** Re-clamps the stored size whenever the tile shrinks. */
+  private readonly clampedRecapWidth = computed(() => {
+    const size = this.recapWidth();
+    if (size === null) return null;
+    return Math.min(
+      Math.max(size, SIDE_MIN_RECAP_WIDTH),
+      this.sideMaxRecapWidth(),
     );
-    if (raw) {
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          return parsed as Record<string, unknown>;
-        }
-      } catch (error: unknown) {
-        // Partial JSON mid-stream — fall back to whatever the event carries.
-        void error;
-      }
-    }
-    return tool.toolInput;
-  }
+  });
 
-  /**
-   * Derive a render-ready tool row from a tool name + input.
-   *
-   * Verb map: Read→"Read", Write→"Wrote", Edit/MultiEdit/NotebookEdit→
-   * "Updated", Bash→"Ran", Grep/WebSearch→"Searched", Glob→"Explored",
-   * WebFetch→"Fetched", Task/Agent→"Delegated", TodoWrite→"Planned".
-   *
-   * File badges come from `file_path` basenames. Diff stats are only emitted
-   * when honestly derivable: Write → `+<lines in content>`; Edit → a real
-   * line-level LCS diff of old_string vs new_string. Never fabricated.
-   */
-  private deriveToolRow(
-    toolName: string,
-    toolInput: Record<string, unknown> | undefined,
-    status: CompactToolRow['status'],
-  ): CompactToolRow {
-    const row: CompactToolRow = {
-      toolName,
-      verb: this.toolVerb(toolName),
-      status,
-      files: [],
-    };
+  private readonly clampedRecapHeight = computed(() => {
+    const size = this.recapHeight();
+    if (size === null) return null;
+    return Math.min(
+      Math.max(size, STACKED_MIN_RECAP_HEIGHT),
+      this.stackedMaxRecapHeight(),
+    );
+  });
 
-    if (isWriteToolInput(toolInput)) {
-      row.files = [this.basename(toolInput.file_path)];
-      const added = toolInput.content
-        ? toolInput.content.split('\n').length
-        : 0;
-      if (added > 0) row.added = added;
-    } else if (isEditToolInput(toolInput)) {
-      row.files = [this.basename(toolInput.file_path)];
-      const diff = this.lineDiff(toolInput.old_string, toolInput.new_string);
-      if (diff) {
-        if (diff.added > 0) row.added = diff.added;
-        if (diff.removed > 0) row.removed = diff.removed;
-      }
-    } else if (isReadToolInput(toolInput)) {
-      row.files = [this.basename(toolInput.file_path)];
-    } else if (isBashToolInput(toolInput)) {
-      row.command = this.truncate(
-        toolInput.description || toolInput.command,
-        60,
+  protected readonly recapWidthStyle = computed(() => {
+    const size = this.clampedRecapWidth();
+    return size === null ? null : `${Math.round(size)}px`;
+  });
+
+  protected readonly recapHeightStyle = computed(() => {
+    const size = this.clampedRecapHeight();
+    return size === null ? null : `${Math.round(size)}px`;
+  });
+
+  protected readonly handleSize = computed(() =>
+    this.isStacked()
+      ? (this.clampedRecapHeight() ??
+        this.paneSize()?.height ??
+        FALLBACK_RECAP_HEIGHT)
+      : (this.clampedRecapWidth() ??
+        this.paneSize()?.width ??
+        FALLBACK_RECAP_WIDTH),
+  );
+
+  protected readonly splitHandleLabel = computed(() =>
+    this.isStacked() ? 'Resize recap pane height' : 'Resize recap pane width',
+  );
+
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeObserverStarted = false;
+  private feedScrollElement: HTMLElement | null = null;
+  private readonly feedScrollHandler = (event: Event): void =>
+    this.onFeedScroll(event);
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      this.feedScrollElement?.removeEventListener(
+        'scroll',
+        this.feedScrollHandler,
       );
-    } else if (isGrepToolInput(toolInput)) {
-      row.detail = this.truncate(toolInput.pattern, 40);
-    } else if (isGlobToolInput(toolInput)) {
-      row.detail = this.truncate(toolInput.pattern, 40);
-    } else if (isWebFetchToolInput(toolInput)) {
-      row.detail = this.truncate(toolInput.url, 48);
-    } else if (isWebSearchToolInput(toolInput)) {
-      row.detail = this.truncate(toolInput.query, 40);
-    } else {
-      // Generic fallback: surface a file_path badge if one exists.
-      const filePath = this.readStringField(toolInput, 'file_path');
-      if (filePath) row.files = [this.basename(filePath)];
-    }
+      this.feedScrollElement = null;
+    });
 
-    return row;
-  }
-
-  /** Map a tool name to a human verb. */
-  private toolVerb(toolName: string): string {
-    switch (toolName) {
-      case 'Read':
-        return 'Read';
-      case 'Write':
-        return 'Wrote';
-      case 'Edit':
-      case 'MultiEdit':
-      case 'NotebookEdit':
-        return 'Updated';
-      case 'Bash':
-        return 'Ran';
-      case 'Grep':
-      case 'WebSearch':
-        return 'Searched';
-      case 'Glob':
-        return 'Explored';
-      case 'WebFetch':
-        return 'Fetched';
-      case 'Task':
-      case 'Agent':
-        return 'Delegated';
-      case 'TodoWrite':
-        return 'Planned';
-      default: {
-        // Clean up Ptah MCP tool names (mcp__ptah__x / ptah-ptah_x) → "x".
-        const mcp = toolName.match(/^mcp__[^_]+__(.+)$/);
-        if (mcp) return mcp[1].replace(/_/g, ' ');
-        return toolName;
+    afterRenderEffect(() => {
+      this.filteredMarks();
+      const el = this.feedListRef()?.nativeElement;
+      this.setupFeedScrollListener(el);
+      // Never auto-scroll while an expanded row is on screen: the user is
+      // reading it. A row hidden by the filter must not hold the feed.
+      if (this.activeExpandedMarkId() !== null) return;
+      if (el && !this.isUserScrolledUp) {
+        el.scrollTop = el.scrollHeight;
       }
-    }
+    });
+
+    afterRenderEffect(() => {
+      if (this.resizeObserverStarted) return;
+      const host = this.bodyHostRef()?.nativeElement;
+      const pane = this.recapPaneRef()?.nativeElement;
+      if (!host || !pane) return;
+      this.resizeObserverStarted = true;
+      if (typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target === host) {
+            this.bodySize.set({
+              width: Math.round(entry.contentRect.width),
+              height: Math.round(entry.contentRect.height),
+            });
+            continue;
+          }
+          // The recap pane's contentRect excludes its p-3 padding, but the
+          // handle drags the grid track, so measure the pane's border box.
+          const borderBox = entry.borderBoxSize?.[0];
+          const rect = borderBox
+            ? { width: borderBox.inlineSize, height: borderBox.blockSize }
+            : entry.target.getBoundingClientRect();
+          this.paneSize.set({
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          });
+        }
+      });
+      observer.observe(host);
+      observer.observe(pane);
+      this.resizeObserver = observer;
+    });
   }
 
-  /** Read a string field from an unknown tool-input record. */
-  private readStringField(
-    input: Record<string, unknown> | undefined,
-    field: string,
-  ): string | undefined {
-    if (input && typeof input[field] === 'string') {
-      return input[field] as string;
-    }
-    return undefined;
-  }
-
-  /** Last path segment (basename) from a Windows or POSIX path. */
-  private basename(path: string): string {
-    const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-    const idx = normalized.lastIndexOf('/');
-    return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-  }
-
-  /**
-   * Honest line-level added/removed counts via an LCS diff of two strings.
-   * Bounded to keep it cheap; returns undefined for oversized inputs.
-   */
-  private lineDiff(
-    oldStr: string,
-    newStr: string,
-  ): { added: number; removed: number } | undefined {
-    const a = oldStr.split('\n');
-    const b = newStr.split('\n');
-    const m = a.length;
-    const n = b.length;
-    if (m * n > 250_000) return undefined;
-
-    const dp: number[][] = Array.from({ length: m + 1 }, () =>
-      new Array<number>(n + 1).fill(0),
+  private setupFeedScrollListener(element: HTMLElement | undefined): void {
+    if (!element || element === this.feedScrollElement) return;
+    this.feedScrollElement?.removeEventListener(
+      'scroll',
+      this.feedScrollHandler,
     );
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        dp[i][j] =
-          a[i] === b[j]
-            ? dp[i + 1][j + 1] + 1
-            : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-    const lcs = dp[0][0];
-    return { added: n - lcs, removed: m - lcs };
+    this.ngZone.runOutsideAngular(() => {
+      element.addEventListener('scroll', this.feedScrollHandler, {
+        passive: true,
+      });
+    });
+    this.feedScrollElement = element;
   }
 
-  private getAgentText(
-    state: StreamingState,
-    agent: AgentStartEvent,
-  ): string | undefined {
-    if (agent.agentId && state.agentContentBlocksMap.size > 0) {
-      const blocks = state.agentContentBlocksMap.get(agent.agentId);
-      if (blocks) {
-        const text = blocks
-          .filter((b: AgentContentBlock) => b.type === 'text' && b.text)
-          .map((b: AgentContentBlock) => b.text!)
-          .join('\n');
-        if (text.trim()) return this.truncate(text, 500);
-      }
-    }
-
-    if (state.agentSummaryAccumulators.size > 0) {
-      const summary = state.agentSummaryAccumulators.get(agent.toolCallId);
-      if (summary?.trim()) return this.truncate(summary, 500);
-    }
-
-    return undefined;
+  protected onFeedScroll(event: Event): void {
+    const el = event.target as HTMLElement | null;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    this.isUserScrolledUp = distanceToBottom > 20;
   }
 
-  private truncate(str: string, maxLen: number): string {
-    if (str.length <= maxLen) return str;
-    return str.substring(0, maxLen - 3) + '...';
+  protected setFilter(filter: FeedFilter): void {
+    this.activeFilter.set(filter);
+    // A filter switch navigates away from whatever was expanded.
+    this.expandedMarkId.set(null);
+    this.isUserScrolledUp = false;
+    const el = this.feedListRef()?.nativeElement;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  protected toggleExpanded(row: CompactFeedRow): void {
+    if (row.detail === null) return;
+    this.expandedMarkId.update((id) =>
+      id === row.mark.id ? null : row.mark.id,
+    );
+  }
+
+  protected onRowKeydown(event: KeyboardEvent, row: CompactFeedRow): void {
+    if (row.detail === null) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    this.toggleExpanded(row);
+  }
+
+  onSplitSizeChange(size: number): void {
+    const rounded = Math.round(size);
+    if (this.isStacked()) {
+      this.recapHeight.set(
+        Math.min(
+          Math.max(rounded, STACKED_MIN_RECAP_HEIGHT),
+          this.stackedMaxRecapHeight(),
+        ),
+      );
+    } else {
+      this.recapWidth.set(
+        Math.min(
+          Math.max(rounded, SIDE_MIN_RECAP_WIDTH),
+          this.sideMaxRecapWidth(),
+        ),
+      );
+    }
+  }
+
+  onSplitReset(): void {
+    this.recapWidth.set(null);
+    this.recapHeight.set(null);
+  }
+
+  protected kindLabel(kind: CompactSemanticMarkKind): string {
+    return feedKindLabel(kind);
+  }
+
+  protected toneGlyph(tone: CompactSummaryStatusTone): string {
+    return feedToneGlyph(tone);
+  }
+
+  protected wireBadgeClass(mark: CompactSemanticMark): string {
+    return wireBadgeClass(mark);
+  }
+
+  protected statusToneBadge(): { glyph: string; label: string } {
+    const tone = this.summary().status.tone;
+    switch (tone) {
+      case 'live':
+        return { glyph: '▶', label: 'RUN' };
+      case 'success':
+        return { glyph: '✓', label: 'DONE' };
+      case 'warning':
+        return { glyph: '▲', label: 'WARN' };
+      case 'error':
+        return { glyph: '✖', label: 'ERR' };
+      case 'idle':
+      default:
+        return { glyph: '○', label: 'IDLE' };
+    }
+  }
+
+  protected outcomeTag(): string {
+    const tone = this.summary().status.tone;
+    switch (tone) {
+      case 'success':
+        return 'FINISHED';
+      case 'error':
+        return 'FAILED';
+      case 'warning':
+        return 'ATTENTION';
+      case 'live':
+        return 'ACTIVE';
+      case 'idle':
+      default:
+        return 'IDLE';
+    }
+  }
+
+  protected terminalPromptStatus(): string {
+    const tone = this.summary().status.tone;
+    if (tone === 'live') return 'running...';
+    if (tone === 'error') return 'failed';
+    if (tone === 'warning') return 'waiting';
+    return 'ready';
+  }
+
+  protected formatWireTime(timestamp: number): string {
+    const date = new Date(timestamp);
+    const pad = (value: number) => value.toString().padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
 }

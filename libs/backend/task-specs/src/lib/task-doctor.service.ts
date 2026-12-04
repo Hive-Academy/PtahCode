@@ -63,7 +63,9 @@ import {
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { toTaskType } from './task-enum-narrowing';
 import { parseTaskFile } from './task-frontmatter';
+import { isResidueFolder } from './task-folder-residue';
 import { TaskWriterService } from './task-writer.service';
+import { TASK_SPECS_TOKENS } from './di/tokens';
 
 /** Doctor-private bookkeeping files. Nothing outside this service reads them. */
 const JOURNAL_FILE = '.doctor-journal.json';
@@ -346,6 +348,10 @@ export class TaskDoctorService {
     private readonly fs: IFileSystemProvider,
     @inject(TOKENS.LOGGER)
     private readonly logger: Logger,
+    // Same reason as `RegistryGeneratorService.scanner`: esbuild emits no
+    // `design:paramtypes`, so an undecorated class parameter is `undefined`
+    // in the bundled hosts.
+    @inject(TASK_SPECS_TOKENS.TASK_WRITER)
     private readonly writer: TaskWriterService,
   ) {}
 
@@ -411,7 +417,7 @@ export class TaskDoctorService {
           );
           if (contradiction) warnings.push(contradiction);
         }
-      } else {
+      } else if (!(await this.isResidue(folderPath))) {
         actions.push(await this.planAdoption(folderPath, folderName, docs));
       }
 
@@ -704,11 +710,31 @@ export class TaskDoctorService {
       .sort();
   }
 
+  /** Residue of a removed task is not adopted — see {@link isResidueFolder}. */
+  private async isResidue(folderPath: string): Promise<boolean> {
+    try {
+      const entries = await this.fs.readDirectory(folderPath);
+      return isResidueFolder(entries.map((e) => e.name));
+    } catch {
+      // degradation-audit: optional-capability - an unreadable folder is not
+      // residue, so the doctor still plans its adoption as before. Nothing is
+      // skipped because of this failure.
+      return false;
+    }
+  }
+
   private async listFileNames(folderPath: string): Promise<string[]> {
     try {
       const entries = await this.fs.readDirectory(folderPath);
       return entries.filter((e) => e.type === FileType.File).map((e) => e.name);
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; an unreadable
+      // folder lists no documents, so callers see none in it.
+      this.logger.warn('[task-specs] doctor could not list a task folder', {
+        folderName: path.basename(folderPath),
+        code: (error as NodeJS.ErrnoException | null)?.code,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return [];
     }
   }
@@ -832,7 +858,19 @@ export class TaskDoctorService {
     let raw: string;
     try {
       raw = await this.fs.readFile(path.join(folderPath, CONTEXT_FILE));
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a folder without context.md
+      // declares no metadata ({}); other read failures are logged at warn and
+      // also return {}.
+      // Node uses ENOENT; vscode.workspace.fs uses FileNotFound.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'FileNotFound') {
+        this.logger.warn('[task-specs] doctor could not read context.md', {
+          folderName: path.basename(folderPath),
+          code,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       return {};
     }
 

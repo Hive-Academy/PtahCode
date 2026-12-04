@@ -1,3 +1,6 @@
+import { signal } from '@angular/core';
+import { TabManagerService } from '@ptah-extension/chat-state';
+import bgSequence from './__fixtures__/lane-order/bg-agent-events-sequence.json';
 /**
  * StreamingAccumulatorCore specs.
  *
@@ -32,6 +35,7 @@ import type {
   BackgroundAgentCompletedEvent,
   BackgroundAgentStartedEvent,
   BackgroundAgentStoppedEvent,
+  BackgroundTasksSnapshotEvent,
   CompactionCompleteEvent,
   CompactionStartEvent,
   FlatStreamEventUnion,
@@ -54,6 +58,7 @@ import {
 import { EventDeduplicationService } from './event-deduplication.service';
 import { BatchedUpdateService } from './batched-update.service';
 import { BackgroundAgentStore } from './background-agent.store';
+import { BackgroundTaskStore } from './background-task.store';
 import { AgentMonitorStore } from './agent-monitor.store';
 import { SessionManager } from './session-manager.service';
 
@@ -314,7 +319,11 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
   let backgroundAgentStore: jest.Mocked<
     Pick<
       BackgroundAgentStore,
-      'onStarted' | 'onCompleted' | 'onStopped' | 'isBackgroundAgent'
+      | 'onStarted'
+      | 'onCompleted'
+      | 'onStopped'
+      | 'onAgentCompleted'
+      | 'isBackgroundAgent'
     >
   >;
   let agentMonitorStore: jest.Mocked<
@@ -328,6 +337,10 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       | 'onAgentCompleted'
       | 'getSubagent'
       | 'onTaskToolResult'
+      | 'onSubagentMessageComplete'
+      | 'onBackgroundAgentStarted'
+      | 'onBackgroundAgentCompleted'
+      | 'onBackgroundAgentStopped'
     >
   >;
   let state: StreamingState;
@@ -364,6 +377,7 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       onStarted: jest.fn(),
       onCompleted: jest.fn(),
       onStopped: jest.fn(),
+      onAgentCompleted: jest.fn(),
       isBackgroundAgent: jest.fn().mockReturnValue(false),
     } as jest.Mocked<
       Pick<
@@ -372,6 +386,7 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
         | 'onProgress'
         | 'onCompleted'
         | 'onStopped'
+        | 'onAgentCompleted'
         | 'isBackgroundAgent'
       >
     >;
@@ -384,6 +399,10 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       onAgentCompleted: jest.fn(),
       getSubagent: jest.fn().mockReturnValue(undefined),
       onTaskToolResult: jest.fn(),
+      onSubagentMessageComplete: jest.fn(),
+      onBackgroundAgentStarted: jest.fn(),
+      onBackgroundAgentCompleted: jest.fn(),
+      onBackgroundAgentStopped: jest.fn(),
     } as jest.Mocked<
       Pick<
         AgentMonitorStore,
@@ -395,12 +414,20 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
         | 'onAgentCompleted'
         | 'getSubagent'
         | 'onTaskToolResult'
+        | 'onSubagentMessageComplete'
+        | 'onBackgroundAgentStarted'
+        | 'onBackgroundAgentCompleted'
+        | 'onBackgroundAgentStopped'
       >
     >;
 
     TestBed.configureTestingModule({
       providers: [
         StreamingAccumulatorCore,
+        {
+          provide: TabManagerService,
+          useValue: { tabs: signal([]), activeTabSessionId: signal(null) },
+        },
         EventDeduplicationService, // real — exercises source-priority logic
         { provide: SessionManager, useValue: sessionManager },
         { provide: BatchedUpdateService, useValue: batchedUpdate },
@@ -414,6 +441,27 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it('replaces task rows without writing a tree node and respects skipStoreEffects', () => {
+    const store = TestBed.inject(BackgroundTaskStore);
+    const snapshot: BackgroundTasksSnapshotEvent = {
+      id: 'snapshot-1',
+      eventType: 'background_tasks_snapshot',
+      timestamp: 1,
+      sessionId: SESSION_ID,
+      messageId: 'background-tasks-' + SESSION_ID,
+      tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+    };
+    const result = core.process(state, snapshot, makeCtx());
+    expect(result.stateMutated).toBe(false);
+    expect(state.events.size).toBe(0);
+    expect(store.tasksForSession(SESSION_ID)).toEqual(snapshot.tasks);
+
+    core.process(state, { ...snapshot, id: 'snapshot-2', tasks: [] }, makeCtx({ skipStoreEffects: true }));
+    expect(store.tasksForSession(SESSION_ID)).toEqual(snapshot.tasks);
+    core.process(state, { ...snapshot, id: 'snapshot-3', tasks: [] }, makeCtx());
+    expect(store.tasksForSession(SESSION_ID)).toEqual([]);
   });
 
   // ---- Event-type matrix (parametrized over a bare list of events) -------
@@ -571,6 +619,79 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       expect(onAgentStart).not.toHaveBeenCalled();
     });
 
+    it('forwards a resumed start with the same agentId and a new toolCallId', () => {
+      core.process(state, agentStart({ source: 'history' }), makeCtx());
+      agentMonitorStore.onAgentStart.mockClear();
+
+      const resumed = agentStart({
+        id: 'evt-resumed',
+        toolCallId: 'toolu_agent_2',
+        timestamp: 20,
+        source: 'stream',
+      });
+      const result = core.process(state, resumed, makeCtx());
+
+      expect(result.stateMutated).toBe(true);
+      expect(agentMonitorStore.onAgentStart).toHaveBeenCalledWith(resumed);
+      expect(state.events.has('evt-resumed')).toBe(true);
+    });
+
+    it('forwards a new taskId on a reused toolCallId', () => {
+      core.process(state, agentStart({ taskId: 'task-1', source: 'history' }), makeCtx());
+      agentMonitorStore.onAgentStart.mockClear();
+
+      const resumed = agentStart({
+        id: 'evt-task-2',
+        taskId: 'task-2',
+        timestamp: 20,
+        source: 'stream',
+      });
+      const result = core.process(state, resumed, makeCtx());
+
+      expect(result.stateMutated).toBe(true);
+      expect(agentMonitorStore.onAgentStart).toHaveBeenCalledWith(resumed);
+      expect([...state.events.values()].filter((event) =>
+        event.eventType === 'agent_start' && event.toolCallId === resumed.toolCallId,
+      )).toEqual([resumed]);
+    });
+
+    it('replaces the stored start when a new agentId reuses a toolCallId', () => {
+      core.process(state, agentStart({ agentId: 'old-agent', source: 'history' }), makeCtx());
+      agentMonitorStore.onAgentStart.mockClear();
+
+      const resumed = agentStart({
+        id: 'evt-new-agent',
+        agentId: 'new-agent',
+        timestamp: 20,
+        source: 'stream',
+      });
+      core.process(state, resumed, makeCtx());
+
+      expect(agentMonitorStore.onAgentStart).toHaveBeenCalledWith(resumed);
+      expect([...state.events.values()].filter((event) =>
+        event.eventType === 'agent_start' && event.toolCallId === resumed.toolCallId,
+      )).toEqual([resumed]);
+      expect(state.eventsByMessage.get(MESSAGE_ID)?.filter((event) =>
+        event.eventType === 'agent_start' && event.toolCallId === resumed.toolCallId,
+      )).toEqual([resumed]);
+    });
+
+    it('deduplicates hook and stream starts for the same execution key', () => {
+      core.process(state, agentStart({ taskId: 'task-1' }), makeCtx());
+      agentMonitorStore.onAgentStart.mockClear();
+
+      const duplicate = agentStart({
+        id: 'evt-duplicate',
+        taskId: 'task-1',
+        source: 'stream',
+      });
+      const result = core.process(state, duplicate, makeCtx());
+
+      expect(result.stateMutated).toBe(false);
+      expect(agentMonitorStore.onAgentStart).not.toHaveBeenCalled();
+      expect(state.events.has('evt-duplicate')).toBe(false);
+    });
+
     // TASK_2026_327: a same-id write replaced the object in `events` only, so
     // the two maps disagreed about the same event id. Every builder reads the
     // per-message bucket, which meant the backfilled `toolu_*` id — the whole
@@ -650,7 +771,223 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
     });
   });
 
+  // ---- Inbound peer label survives the write path (TASK_2026_402) --------
+
+  describe('inbound peer label on message_start', () => {
+    it('keeps the label on the stored event', () => {
+      core.process(
+        state,
+        msgStart({ role: 'user', inboundPeer: { label: 'reviewer' } }),
+        makeCtx(),
+      );
+
+      const stored = state.events.get('evt-msg-start') as
+        MessageStartEvent | undefined;
+      expect(stored?.inboundPeer).toEqual({ label: 'reviewer' });
+    });
+
+    it('keeps the label on the event in the eventsByMessage bucket', () => {
+      core.process(
+        state,
+        msgStart({ role: 'user', inboundPeer: { label: 'planner' } }),
+        makeCtx(),
+      );
+
+      const bucket = state.eventsByMessage.get(MESSAGE_ID) ?? [];
+      const indexed = bucket.find(
+        (e) => e.eventType === 'message_start',
+      ) as MessageStartEvent;
+      expect(indexed.inboundPeer).toEqual({ label: 'planner' });
+    });
+
+    it('leaves the field absent on an ordinary user turn', () => {
+      core.process(state, msgStart({ role: 'user' }), makeCtx());
+
+      const stored = state.events.get('evt-msg-start') as MessageStartEvent;
+      expect(stored).not.toHaveProperty('inboundPeer');
+    });
+  });
+
   // ---- Dedup-source-replay: the wizard/harness regression cases ----------
+
+  describe('captured background sequence', () => {
+    it.each(['sdk', 'background', 'late-status'])(
+      'settles completion through %s after the early placeholder',
+      (variant) => {
+        // The live capture is an event envelope projection: restore omitted required
+        // payload fields while retaining its actual order, timestamps and identity.
+        const monitor = TestBed.runInInjectionContext(
+          () => new AgentMonitorStore(),
+        );
+        const ctx = makeCtx({ agentMonitorStore: monitor });
+        const key = bgSequence[0].toolCallId;
+        if (!key) throw new Error('capture has no tool key');
+        for (const [index, row] of bgSequence.entries()) {
+          if (row.toolCallId !== key && row.parentToolUseId !== key) continue;
+          if (
+            variant === 'background' &&
+            (row.eventType === 'agent_completed' ||
+              row.eventType === 'agent_status')
+          )
+            continue;
+          const event = {
+            ...row,
+            id: `capture-${index}`,
+            timestamp: Date.parse(row.t),
+            source: 'complete',
+            output:
+              'Agent running in the background. agentId: a6942d6496519ada4',
+            isError: false,
+            toolName: 'Task',
+            agentType: 'general-purpose',
+            summary: 'done',
+            outputFile: '',
+          } as FlatStreamEventUnion;
+          core.process(state, event, ctx);
+          if (row.eventType === 'tool_result')
+            expect(monitor.getSubagent(key)?.status).toBe('running');
+        }
+        if (variant === 'background')
+          core.process(state, { ...bgAgentCompleted(), toolCallId: key }, ctx);
+        if (variant === 'late-status')
+          core.process(
+            state,
+            {
+              id: 'late',
+              eventType: 'agent_status',
+              timestamp: Date.now(),
+              sessionId: SESSION_ID,
+              messageId: MESSAGE_ID,
+              parentToolUseId: key,
+              taskId: monitor.getSubagent(key)?.taskId ?? 'task',
+              status: 'running',
+            },
+            ctx,
+          );
+        expect(monitor.getSubagent(key)?.status).toBe('completed');
+      },
+    );
+  });
+
+  describe('background shell agent_completed guard', () => {
+    function shellCompleted(toolCallId: string): FlatStreamEventUnion {
+      return {
+        id: `completed-${toolCallId}`,
+        eventType: 'agent_completed',
+        timestamp: 20,
+        sessionId: SESSION_ID,
+        messageId: MESSAGE_ID,
+        parentToolUseId: toolCallId,
+        taskId: 'task-shell',
+        status: 'stopped',
+        summary: 'Background command stopped',
+        outputFile: '',
+      };
+    }
+
+    it.each(['Bash', 'PowerShell'])(
+      '(a) agent_completed for a background %s node creates no subagent record',
+      (toolName) => {
+        const monitor = TestBed.runInInjectionContext(
+          () => new AgentMonitorStore(),
+        );
+        const ctx = makeCtx({ agentMonitorStore: monitor });
+        core.process(
+          state,
+          toolStart({ toolCallId: 'toolu_shell', toolName }),
+          ctx,
+        );
+        core.process(state, shellCompleted('toolu_shell'), ctx);
+
+        expect(monitor.getSubagent('toolu_shell')).toBeUndefined();
+        expect(monitor.subagents().size).toBe(0);
+      },
+    );
+
+    it.each(['Bash', 'PowerShell'])(
+      '(a) agent_progress for a background %s node creates no subagent record',
+      (toolName) => {
+        const monitor = TestBed.runInInjectionContext(
+          () => new AgentMonitorStore(),
+        );
+        const ctx = makeCtx({ agentMonitorStore: monitor });
+        core.process(
+          state,
+          toolStart({ toolCallId: 'toolu_shell_prog', toolName }),
+          ctx,
+        );
+        core.process(
+          state,
+          {
+            id: 'progress-shell',
+            eventType: 'agent_progress',
+            timestamp: 15,
+            sessionId: SESSION_ID,
+            messageId: MESSAGE_ID,
+            parentToolUseId: 'toolu_shell_prog',
+            taskId: 'task-shell',
+            summary: 'still running',
+          },
+          ctx,
+        );
+
+        expect(monitor.getSubagent('toolu_shell_prog')).toBeUndefined();
+        expect(monitor.subagents().size).toBe(0);
+      },
+    );
+
+    it.each(['Bash', 'PowerShell'])(
+      '(a) agent_status for a background %s node creates no subagent record',
+      (toolName) => {
+        const monitor = TestBed.runInInjectionContext(
+          () => new AgentMonitorStore(),
+        );
+        const ctx = makeCtx({ agentMonitorStore: monitor });
+        core.process(
+          state,
+          toolStart({ toolCallId: 'toolu_shell_status', toolName }),
+          ctx,
+        );
+        core.process(
+          state,
+          {
+            id: 'status-shell',
+            eventType: 'agent_status',
+            timestamp: 16,
+            sessionId: SESSION_ID,
+            messageId: MESSAGE_ID,
+            parentToolUseId: 'toolu_shell_status',
+            taskId: 'task-shell',
+            status: 'running',
+          },
+          ctx,
+        );
+
+        expect(monitor.getSubagent('toolu_shell_status')).toBeUndefined();
+        expect(monitor.subagents().size).toBe(0);
+      },
+    );
+
+    it('(c) agent_completed for an Agent node still creates its record', () => {
+      const monitor = TestBed.runInInjectionContext(
+        () => new AgentMonitorStore(),
+      );
+      const ctx = makeCtx({ agentMonitorStore: monitor });
+      core.process(
+        state,
+        toolStart({
+          id: 'evt-agent-start-tool',
+          toolCallId: 'toolu_agent',
+          toolName: 'Agent',
+          isTaskTool: true,
+        }),
+        ctx,
+      );
+      core.process(state, shellCompleted('toolu_agent'), ctx);
+
+      expect(monitor.getSubagent('toolu_agent')?.status).toBe('stopped');
+    });
+  });
 
   describe('dedup-source-replay (wizard/harness regression coverage)', () => {
     it('duplicate message_start with `complete` source REPLACES the prior stream message_start (no duplicate messageEventIds)', () => {
@@ -814,7 +1151,35 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
 
   // ---- Compaction lifecycle ---------------------------------------------
 
+  it('forwards the compact-boundary measurement unchanged', () => {
+    const measurement = {
+      source: 'sdk-compact-metadata' as const,
+      boundaryId: 'A',
+      preTokens: 1000,
+      postTokens: 600,
+    };
+    const result = core.process(
+      state,
+      compactionComplete({ boundaryId: 'A', measurement }),
+      makeCtx(),
+    );
+    expect(result.measurement).toBe(measurement);
+    expect(result.boundaryId).toBe('A');
+  });
+
   describe('compaction lifecycle', () => {
+    it('passes the idle notice only from a matching completion event', () => {
+      const notice = { preTokens: 12345 };
+      const result = core.process(
+        state,
+        compactionComplete({ idleCompaction: notice }),
+        makeCtx(),
+      );
+      expect(result.idleCompaction).toEqual(notice);
+      expect(
+        core.process(state, compactionComplete(), makeCtx()).idleCompaction,
+      ).toBeUndefined();
+    });
     it('compaction_start does NOT mutate state but returns compactionStart=true', () => {
       // Prime with a few events so we can verify state is untouched.
       core.process(state, msgStart(), makeCtx());
@@ -846,6 +1211,17 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       expect(result.replacementState?.messageEventIds).toHaveLength(0);
     });
 
+    it('retains the live TodoWrite marker across compaction', () => {
+      state.latestTodoWrite = { toolCallId: 'todo-live', timestamp: 5 };
+      const result = core.process(state, compactionComplete(), makeCtx());
+      expect(result.replacementState?.latestTodoWrite).toEqual({
+        toolCallId: 'todo-live',
+        timestamp: 5,
+      });
+      expect(result.replacementState?.events.size).toBe(0);
+      expect(state.latestTodoWrite?.toolCallId).toBe('todo-live');
+    });
+
     it('compaction_complete clears dedup state for the session', () => {
       // Ingest a stream message_start so dedup tracks the messageId.
       core.process(state, msgStart({ source: 'stream' }), makeCtx());
@@ -869,6 +1245,13 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       core.process(state, bgAgentStarted(), makeCtx());
       expect(backgroundAgentStore.onStarted).toHaveBeenCalled();
     });
+    it('background_agent_started also merges identity into the monitor record', () => {
+      const event = bgAgentStarted();
+      core.process(state, event, makeCtx());
+      expect(agentMonitorStore.onBackgroundAgentStarted).toHaveBeenCalledWith(
+        event,
+      );
+    });
     it('background_agent_completed → onCompleted', () => {
       core.process(state, bgAgentCompleted(), makeCtx());
       expect(backgroundAgentStore.onCompleted).toHaveBeenCalled();
@@ -876,6 +1259,144 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
     it('background_agent_stopped → onStopped', () => {
       core.process(state, bgAgentStopped(), makeCtx());
       expect(backgroundAgentStore.onStopped).toHaveBeenCalled();
+    });
+    it('agent_completed also settles the background store entry', () => {
+      // Most background spawns get no background_agent_completed, so the
+      // tray entry stayed running while the monitor record finished.
+      const event: FlatStreamEventUnion = {
+        id: 'completed-bg',
+        eventType: 'agent_completed',
+        timestamp: 17,
+        sessionId: SESSION_ID,
+        messageId: MESSAGE_ID,
+        parentToolUseId: 'toolu_agent_1',
+        taskId: 'task-1',
+        status: 'completed',
+        summary: 'Done',
+        outputFile: '',
+      };
+      core.process(state, event, makeCtx());
+      expect(agentMonitorStore.onAgentCompleted).toHaveBeenCalledWith(
+        event,
+        undefined,
+      );
+      expect(backgroundAgentStore.onAgentCompleted).toHaveBeenCalledWith(event);
+    });
+  });
+
+  // ---- Subagent usage via message_complete (TASK_2026_597 N6) -------------
+
+  describe('message_complete feeds subagent usage', () => {
+    it('forwards a subagent message to onSubagentMessageComplete', () => {
+      const event = messageComplete({ parentToolUseId: 'tool-1' });
+      core.process(state, event, makeCtx());
+      expect(agentMonitorStore.onSubagentMessageComplete).toHaveBeenCalledWith(
+        event,
+      );
+    });
+
+    it('does not forward a main-session message', () => {
+      core.process(state, messageComplete(), makeCtx());
+      expect(
+        agentMonitorStore.onSubagentMessageComplete,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('skipStoreEffects', () => {
+    it('retains agent events without registering or notifying the agent monitor or hook', () => {
+      const onAgentStart = jest.fn();
+      const onStateChanged = jest.fn();
+      const result = core.process(
+        state,
+        agentStart(),
+        makeCtx({ skipStoreEffects: true, onAgentStart, onStateChanged }),
+      );
+
+      expect(result.stateMutated).toBe(true);
+      expect(state.events.has('evt-agent-start')).toBe(true);
+      expect(sessionManager.registerAgent).not.toHaveBeenCalled();
+      expect(onStateChanged).toHaveBeenCalledWith(state);
+      expect(onAgentStart).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onAgentStart).not.toHaveBeenCalled();
+    });
+
+    it('does not drain live pending deltas during a replay', () => {
+      sessionManager.registerAgent.mockReturnValueOnce(['live pending delta']);
+      core.process(state, agentStart(), makeCtx({ skipStoreEffects: true }));
+      expect(sessionManager.registerAgent).not.toHaveBeenCalled();
+    });
+
+    it('leaves background and agent lifecycle stores untouched during replay', () => {
+      const ctx = makeCtx({ skipStoreEffects: true });
+      const lifecycleEvents: FlatStreamEventUnion[] = [
+        bgAgentStarted(),
+        bgAgentCompleted(),
+        bgAgentStopped(),
+        {
+          id: 'progress',
+          eventType: 'agent_progress',
+          timestamp: 15,
+          sessionId: SESSION_ID,
+          messageId: MESSAGE_ID,
+          parentToolUseId: 'toolu_agent_1',
+          taskId: 'task-1',
+          description: 'Working',
+          totalTokens: 10,
+          toolUses: 1,
+          durationMs: 100,
+        },
+        {
+          id: 'status',
+          eventType: 'agent_status',
+          timestamp: 16,
+          sessionId: SESSION_ID,
+          messageId: MESSAGE_ID,
+          parentToolUseId: 'toolu_agent_1',
+          taskId: 'task-1',
+          status: 'running',
+        },
+        {
+          id: 'completed',
+          eventType: 'agent_completed',
+          timestamp: 17,
+          sessionId: SESSION_ID,
+          messageId: MESSAGE_ID,
+          parentToolUseId: 'toolu_agent_1',
+          taskId: 'task-1',
+          status: 'completed',
+          summary: 'Done',
+          outputFile: '',
+        },
+      ];
+      for (const event of lifecycleEvents) core.process(state, event, ctx);
+      expect(backgroundAgentStore.onStarted).not.toHaveBeenCalled();
+      expect(backgroundAgentStore.onCompleted).not.toHaveBeenCalled();
+      expect(
+        agentMonitorStore.onBackgroundAgentCompleted,
+      ).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onBackgroundAgentStopped).not.toHaveBeenCalled();
+      expect(backgroundAgentStore.onStopped).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onBackgroundAgentStarted).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onAgentProgress).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onAgentStatus).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onAgentCompleted).not.toHaveBeenCalled();
+      expect(backgroundAgentStore.onAgentCompleted).not.toHaveBeenCalled();
+      expect(sessionManager.registerAgent).not.toHaveBeenCalled();
+    });
+
+    it('does not read or update the agent monitor for a Task result or subagent completion', () => {
+      const ctx = makeCtx({ skipStoreEffects: true });
+      core.process(state, toolResult(), ctx);
+      core.process(state, messageComplete({ parentToolUseId: 'tool-1' }), ctx);
+
+      expect(state.events.has('evt-tool-result')).toBe(true);
+      expect(state.events.has('evt-msg-complete')).toBe(true);
+      expect(agentMonitorStore.getSubagent).not.toHaveBeenCalled();
+      expect(agentMonitorStore.onTaskToolResult).not.toHaveBeenCalled();
+      expect(
+        agentMonitorStore.onSubagentMessageComplete,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -893,6 +1414,7 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       expect(agentMonitorStore.onTaskToolResult).toHaveBeenCalledWith(
         'tool-1',
         false,
+        5,
       );
     });
 
@@ -902,6 +1424,7 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       expect(agentMonitorStore.onTaskToolResult).toHaveBeenCalledWith(
         'tool-1',
         true,
+        5,
       );
     });
 
@@ -923,6 +1446,27 @@ describe('StreamingAccumulatorCore (TASK_2026_107 Phase 2)', () => {
       core.process(
         state,
         toolResult({ output: 'Task is now running in the background.' }),
+        makeCtx(),
+      );
+      expect(agentMonitorStore.onTaskToolResult).not.toHaveBeenCalled();
+    });
+
+    it('skips the Claude Code 2.1.259 "working in the background" placeholder (default background spawn)', () => {
+      agentMonitorStore.getSubagent.mockReturnValue(RUNNING_RECORD);
+      backgroundAgentStore.isBackgroundAgent.mockReturnValue(false);
+      core.process(
+        state,
+        toolResult({
+          output: [
+            {
+              type: 'text',
+              text:
+                'Async agent launched successfully. (This tool result is internal metadata)\n' +
+                'agentId: a26543235eb9de974 (internal ID)\n' +
+                'The agent is working in the background. You will be notified automatically when it completes.',
+            },
+          ],
+        }),
         makeCtx(),
       );
       expect(agentMonitorStore.onTaskToolResult).not.toHaveBeenCalled();

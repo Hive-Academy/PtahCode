@@ -3,7 +3,9 @@ import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
+  KEEP_BY_KIND,
   PERSISTENCE_TOKENS,
   type SqliteConnectionService,
   type VecLoadDiagnostic,
@@ -17,17 +19,18 @@ import {
 } from '@ptah-extension/memory-curator';
 import {
   SKILL_SYNTHESIS_TOKENS,
-  type DrainTier,
-  type SkillDrainService,
-  type SkillSynthesisService,
   type SkillTriggerService,
 } from '@ptah-extension/skill-synthesis';
+import {
+  MEMORY_RETENTION_JOB,
+  createMemoryRetentionHandler,
+  disableRetiredSkillPipelineJobs,
+} from '@ptah-extension/thoth-runtime';
 import {
   CRON_TOKENS,
   type CronScheduler,
   type IJobStore,
   type IHandlerRegistry,
-  type IPowerMonitor,
 } from '@ptah-extension/cron-scheduler';
 import {
   GATEWAY_TOKENS,
@@ -39,7 +42,13 @@ import {
 } from '@ptah-extension/gateway-chat-bridge';
 
 import type { CliWebviewManagerAdapter } from '../transport/cli-webview-manager-adapter.js';
+import {
+  attachWorkspaceIndex,
+  resolveWorkspaceRoot,
+} from './cli-workspace-index.js';
 import { wireThothPushBridges } from './wire-thoth-push-bridges.js';
+
+export { startWorkspaceIndexLifecycle } from './cli-workspace-index.js';
 
 export type ThothTier = 'oneshot' | 'runtime';
 export type ThothTierOption = ThothTier | 'off';
@@ -52,62 +61,21 @@ export interface ThothRefs {
   sqliteConnection: SqliteConnectionService | null;
   memoryCurator: MemoryCuratorService | null;
   memoryTrigger: MemoryTriggerService | null;
-  skillSynthesis: SkillSynthesisService | null;
   skillTrigger: SkillTriggerService | null;
   cronScheduler: CronScheduler | null;
   gateway: GatewayService | null;
   chatBridge: GatewayChatBridge | null;
   embedderClient: EmbedderDisposable | null;
   pushDisposables: { dispose: () => void }[];
+  /**
+   * Boot-time code-symbol index. Set only for the runtime tier. Optional so
+   * refs built before this field existed still dispose.
+   */
+  workspaceIndex?: { dispose(): void } | null;
 }
 
 const BACKUP_HANDLER_NAME = 'backup:daily';
 let vecDiagnosticEmitted = false;
-
-/**
- * The three skill-synthesis drain tiers, as cron jobs. Same table, same seam
- * and same reasoning as `thoth-runtime/src/lib/start-thoth-cron.ts`: this file
- * is the CLI tier's copy of the boundary where `cron-scheduler` and
- * `skill-synthesis` are allowed to meet, which is why `drain()` takes
- * `onBattery` as a parameter instead of injecting `IPowerMonitor`.
- *
- * The two hosts are deliberately not merged — `cli-engine` runs its own
- * `activateThoth`/`disposeThoth` tier model, and converging them is a separate
- * task. Keep the two tables in step by hand until then.
- */
-const SKILL_DRAIN_JOBS: ReadonlyArray<{
-  readonly tier: DrainTier;
-  readonly jobId: string;
-  readonly name: string;
-  readonly handlerName: string;
-  readonly cronExprKey: string;
-  readonly defaultCronExpr: string;
-}> = [
-  {
-    tier: 'frequent',
-    jobId: '@ptah/skills-drain-frequent',
-    name: 'Skill Synthesis Drain (frequent)',
-    handlerName: 'skills:drain:frequent',
-    cronExprKey: 'skillSynthesis.drain.cronExpr',
-    defaultCronExpr: '*/15 * * * *',
-  },
-  {
-    tier: 'nightly',
-    jobId: '@ptah/skills-drain-nightly',
-    name: 'Skill Synthesis Drain (nightly)',
-    handlerName: 'skills:drain:nightly',
-    cronExprKey: 'skillSynthesis.drain.nightlyCronExpr',
-    defaultCronExpr: '0 3 * * *',
-  },
-  {
-    tier: 'weekly',
-    jobId: '@ptah/skills-drain-weekly',
-    name: 'Skill Synthesis Drain (weekly)',
-    handlerName: 'skills:drain:weekly',
-    cronExprKey: 'skillSynthesis.drain.weeklyCronExpr',
-    defaultCronExpr: '0 4 * * 0',
-  },
-];
 
 export function resetVecDiagnosticForTest(): void {
   vecDiagnosticEmitted = false;
@@ -118,20 +86,30 @@ function emptyRefs(): ThothRefs {
     sqliteConnection: null,
     memoryCurator: null,
     memoryTrigger: null,
-    skillSynthesis: null,
     skillTrigger: null,
     cronScheduler: null,
     gateway: null,
     chatBridge: null,
     embedderClient: null,
     pushDisposables: [],
+    workspaceIndex: null,
   };
+}
+
+export interface ActivateThothOptions {
+  /**
+   * Start the code-symbol index on the runtime tier. Default true.
+   * `withEngine` passes false and starts the index itself, so a host cannot
+   * start it twice.
+   */
+  workspaceIndex?: boolean;
 }
 
 export async function activateThoth(
   container: DependencyContainer,
   tier: ThothTier,
   logger: Logger,
+  options?: ActivateThothOptions,
 ): Promise<ThothRefs> {
   const refs = emptyRefs();
 
@@ -168,10 +146,16 @@ export async function activateThoth(
     return refs;
   }
 
-  const workspaceRoot = resolveWorkspaceRoot(container);
+  const workspaceRoot = resolveWorkspaceRoot(container, logger);
+  // Direct runtime callers (and the existing tier spec) start here.
+  // `withEngine` passes `workspaceIndex: false` and is the only start for
+  // every engine host, including runtime, so the scan cannot run twice.
+  if (options?.workspaceIndex !== false) {
+    startWorkspaceIndex(container, refs, workspaceRoot, logger);
+  }
 
   await startMemory(container, refs, workspaceRoot, logger);
-  await startSkillSynthesis(container, refs, logger);
+  startSkillTrigger(container, refs, logger);
   await startCron(container, refs, logger);
   await startGateway(container, refs, logger);
 
@@ -195,14 +179,17 @@ export async function disposeThoth(
 ): Promise<void> {
   if (!refs) return;
 
+  await guard('workspaceIndex.dispose', logger, () =>
+    Promise.resolve().then(() => refs.workspaceIndex?.dispose()),
+  );
   for (const disposable of refs.pushDisposables) {
-    await guard('pushBridge.dispose', logger, async () => {
-      disposable.dispose();
-    });
+    await guard('pushBridge.dispose', logger, () =>
+      Promise.resolve().then(() => disposable.dispose()),
+    );
   }
-  await guard('chatBridge.stop', logger, async () => {
-    refs.chatBridge?.stop();
-  });
+  await guard('chatBridge.stop', logger, () =>
+    Promise.resolve().then(() => refs.chatBridge?.stop()),
+  );
   await guard('gateway.stop', logger, async () => {
     await refs.gateway?.stop();
   });
@@ -211,9 +198,6 @@ export async function disposeThoth(
   });
   await guard('skillTrigger.stop', logger, async () => {
     refs.skillTrigger?.stop();
-  });
-  await guard('skillSynthesis.stop', logger, async () => {
-    refs.skillSynthesis?.stop();
   });
   await guard('memoryTrigger.stop', logger, async () => {
     refs.memoryTrigger?.stop();
@@ -224,9 +208,9 @@ export async function disposeThoth(
   await guard('embedderClient.dispose', logger, async () => {
     await refs.embedderClient?.dispose();
   });
-  await guard('sqliteConnection.close', logger, async () => {
-    refs.sqliteConnection?.close();
-  });
+  await guard('sqliteConnection.close', logger, () =>
+    Promise.resolve().then(() => refs.sqliteConnection?.close()),
+  );
 }
 
 async function guard(
@@ -243,17 +227,15 @@ async function guard(
   }
 }
 
-function resolveWorkspaceRoot(
+function startWorkspaceIndex(
   container: DependencyContainer,
-): string | undefined {
-  try {
-    const workspaceProvider = container.resolve<IWorkspaceProvider>(
-      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
-    );
-    return workspaceProvider.getWorkspaceRoot();
-  } catch {
-    return undefined;
-  }
+  refs: ThothRefs,
+  workspaceRoot: string | undefined,
+  logger: Logger,
+): void {
+  if (!workspaceRoot || !refs.sqliteConnection?.isOpen) return;
+  if (!container.isRegistered(CODE_SYMBOL_INDEXER)) return;
+  refs.workspaceIndex = attachWorkspaceIndex(container, workspaceRoot, logger);
 }
 
 async function startMemory(
@@ -312,33 +294,14 @@ async function startMemory(
   }
 }
 
-async function startSkillSynthesis(
+function startSkillTrigger(
   container: DependencyContainer,
   refs: ThothRefs,
   logger: Logger,
-): Promise<void> {
+): void {
+  if (refs.skillTrigger !== null) return;
   try {
-    if (
-      container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE)
-    ) {
-      const skillSynthesis = container.resolve<SkillSynthesisService>(
-        SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-      );
-      await skillSynthesis.start();
-      refs.skillSynthesis = skillSynthesis;
-    }
-  } catch (error: unknown) {
-    logger.warn('[CLI Thoth] Skill synthesis start skipped (non-fatal)', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    refs.skillSynthesis = null;
-  }
-
-  try {
-    if (
-      refs.skillSynthesis !== null &&
-      container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE)
-    ) {
+    if (container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE)) {
       const skillTrigger = container.resolve<SkillTriggerService>(
         SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE,
       );
@@ -365,8 +328,8 @@ async function startCron(
     ) {
       return;
     }
-    registerBackupJob(container, refs, logger);
-    registerSkillDrainJobs(container, logger);
+    registerBackupJob(container, logger);
+    registerMemoryRetentionJob(container, logger);
 
     const workspaceProvider = container.resolve<IWorkspaceProvider>(
       PLATFORM_TOKENS.WORKSPACE_PROVIDER,
@@ -390,6 +353,24 @@ async function startCron(
     const cronScheduler = container.resolve<CronScheduler>(
       CRON_TOKENS.CRON_SCHEDULER,
     );
+    if (container.isRegistered(CRON_TOKENS.CRON_JOB_STORE)) {
+      try {
+        const result = disableRetiredSkillPipelineJobs(
+          container.resolve<IJobStore>(CRON_TOKENS.CRON_JOB_STORE),
+        );
+        if (result.disabled > 0) {
+          logger.info('[CLI Thoth] Disabled retired skill pipeline jobs', { count: result.disabled });
+        }
+        if (result.failed.length > 0) {
+          logger.warn('[CLI Thoth] Failed to disable retired skill pipeline jobs', { ids: result.failed });
+        }
+      } catch (error: unknown) {
+        // degradation-audit: reported - cron still starts; the failed retirement is warned.
+        logger.warn('[CLI Thoth] Retired skill pipeline job disable failed (non-fatal)', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     await cronScheduler.start({
       enabled: enabled ?? true,
       maxConcurrentJobs: maxConcurrentJobs ?? 3,
@@ -406,7 +387,6 @@ async function startCron(
 
 function registerBackupJob(
   container: DependencyContainer,
-  refs: ThothRefs,
   logger: Logger,
 ): void {
   try {
@@ -422,16 +402,19 @@ function registerBackupJob(
     );
     if (!handlerRegistry.has(BACKUP_HANDLER_NAME)) {
       handlerRegistry.register(BACKUP_HANDLER_NAME, async () => {
-        const connection = refs.sqliteConnection;
-        if (!connection) {
-          return { summary: 'skipped: no sqlite connection' };
-        }
+        // No connection check in front of the backup (TASK_2026_383): the copy
+        // runs in the integrity worker, which opens the database file itself
+        // read-only. The old guard here returned 'skipped: no sqlite
+        // connection' and so skipped the daily backup entirely on a host with
+        // no live connection — the host that most needs one. Unlike the
+        // Electron tier this handler runs no post-backup pragmas, so nothing
+        // in it needs the handle and the guard is gone rather than moved.
         const backupService = container.resolve<IBackupService>(
           PERSISTENCE_TOKENS.BACKUP_SERVICE,
         );
-        const backupPath = await backupService.backup(connection.db, 'daily');
+        const backupPath = await backupService.backup('daily');
         try {
-          backupService.rotate('daily', 7);
+          await backupService.rotate('daily', KEEP_BY_KIND.daily);
         } catch (rotateError: unknown) {
           logger.warn('[CLI Thoth] Daily backup rotation failed (non-fatal)', {
             error:
@@ -443,7 +426,7 @@ function registerBackupJob(
         return {
           summary: backupPath
             ? `backup written to ${backupPath}`
-            : 'backup skipped (db.backup unavailable)',
+            : 'backup not taken; see the database.backup degradation report',
         };
       });
     }
@@ -455,6 +438,12 @@ function registerBackupJob(
       prompt: `handler:${BACKUP_HANDLER_NAME}`,
       enabled: true,
     });
+    // A daily backup a previous run started but never finished already
+    // consumed its cron slot, so catch-up cannot replay it; the service
+    // resumes it, waits for a quiet host, logs its outcome and never rejects.
+    void container
+      .resolve<IBackupService>(PERSISTENCE_TOKENS.BACKUP_SERVICE)
+      .resumeInterruptedDaily?.();
   } catch (error: unknown) {
     logger.warn(
       '[CLI Thoth] Daily backup cron registration failed (non-fatal)',
@@ -466,14 +455,16 @@ function registerBackupJob(
 }
 
 /**
- * Register the three drain handlers and upsert their jobs for the CLI tier.
+ * Register the memory retention handler and upsert its hourly job for the CLI
+ * tier (TASK_2026_440).
  *
- * `has()` guards registration because `HandlerRegistry.register` THROWS on a
- * duplicate name and `activateThoth` can run more than once in a long-lived
- * CLI process. `upsert` is idempotent, so it is not guarded. Non-fatal by
- * construction: a CLI host without skill-synthesis simply gets no drain jobs.
+ * The job spec and the per-run handler are `thoth-runtime`'s, so the id,
+ * schedule and report mapping cannot drift from the Electron host. Only the
+ * registration is the CLI tier's own: no activity emitter and a `Logger`
+ * rather than `console`. `has()` avoids duplicate handler registration, while
+ * `upsert` is idempotent. Hosts without `MEMORY_RETENTION_SERVICE` get no job.
  */
-function registerSkillDrainJobs(
+function registerMemoryRetentionJob(
   container: DependencyContainer,
   logger: Logger,
 ): void {
@@ -481,7 +472,7 @@ function registerSkillDrainJobs(
     if (
       !container.isRegistered(CRON_TOKENS.CRON_JOB_STORE) ||
       !container.isRegistered(CRON_TOKENS.CRON_HANDLER_REGISTRY) ||
-      !container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_DRAIN_SERVICE)
+      !container.isRegistered(MEMORY_TOKENS.MEMORY_RETENTION_SERVICE)
     ) {
       return;
     }
@@ -489,53 +480,23 @@ function registerSkillDrainJobs(
     const handlerRegistry = container.resolve<IHandlerRegistry>(
       CRON_TOKENS.CRON_HANDLER_REGISTRY,
     );
-    const workspaceProvider = container.resolve<IWorkspaceProvider>(
-      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
-    );
-    for (const job of SKILL_DRAIN_JOBS) {
-      if (!handlerRegistry.has(job.handlerName)) {
-        handlerRegistry.register(job.handlerName, async (ctx) => {
-          const drain = container.resolve<SkillDrainService>(
-            SKILL_SYNTHESIS_TOKENS.SKILL_DRAIN_SERVICE,
-          );
-          // Resolved per run, not captured: a laptop can move on and off mains
-          // between two ticks.
-          const monitor = container.resolve<IPowerMonitor>(
-            CRON_TOKENS.CRON_POWER_MONITOR,
-          );
-          const summary = await drain.drain({
-            tier: job.tier,
-            signal: ctx.signal,
-            onBattery: monitor.isOnBattery(),
-          });
-          // Same rule as the Electron/VS Code seam in
-          // `thoth-runtime/start-thoth-cron.ts`: a gated tick did no work, so
-          // it records as `skipped` with the drain's own reason token, not as
-          // a success (TASK_2026_315 / C2).
-          return summary.skipped
-            ? { outcome: 'skipped', reason: summary.reason ?? 'unknown' }
-            : {
-                summary: `claimed ${summary.claimed}, done ${summary.done}, failed ${summary.failed}`,
-              };
-        });
-      }
-      jobStore.upsert({
-        id: job.jobId,
-        name: job.name,
-        cronExpr:
-          workspaceProvider.getConfiguration<string>(
-            'ptah',
-            job.cronExprKey,
-            job.defaultCronExpr,
-          ) || job.defaultCronExpr,
-        timezone: 'UTC',
-        prompt: `handler:${job.handlerName}`,
-        enabled: true,
-      });
+    if (!handlerRegistry.has(MEMORY_RETENTION_JOB.handlerName)) {
+      handlerRegistry.register(
+        MEMORY_RETENTION_JOB.handlerName,
+        createMemoryRetentionHandler(container),
+      );
     }
+    jobStore.upsert({
+      id: MEMORY_RETENTION_JOB.jobId,
+      name: MEMORY_RETENTION_JOB.name,
+      cronExpr: MEMORY_RETENTION_JOB.cronExpr,
+      timezone: MEMORY_RETENTION_JOB.timezone,
+      prompt: `handler:${MEMORY_RETENTION_JOB.handlerName}`,
+      enabled: true,
+    });
   } catch (error: unknown) {
     logger.warn(
-      '[CLI Thoth] Skill drain cron registration failed (non-fatal)',
+      '[CLI Thoth] Memory retention cron registration failed (non-fatal)',
       {
         error: error instanceof Error ? error.message : String(error),
       },

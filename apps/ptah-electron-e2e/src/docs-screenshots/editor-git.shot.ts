@@ -7,14 +7,14 @@ import { shoot } from './_harness/shooter';
  *
  * Captured against a throwaway sample repo, never a real project: the app
  * rewrites `.codex/agents/*.toml` in whatever workspace it opens, and the
- * Source Control panel's row actions stage files for real.
+ * review shell's changed-file tree row actions stage files for real.
  */
 test.use({ workspace: SAMPLE_REPO });
 
 /**
  * Drag the editor dock's resize handle left so the diff gets most of the
  * window. The handle is the rightmost `ptah-electron-resize-handle` (the
- * workspace and session rails own the others).
+ * workspace rail owns the other).
  */
 async function widenEditorPanel(page: Page): Promise<void> {
   const handles = page.locator('ptah-electron-resize-handle');
@@ -34,10 +34,12 @@ async function widenEditorPanel(page: Page): Promise<void> {
   await page.waitForTimeout(600);
 }
 
-/** Collapse the workspace and session rails so a shot is all editor. */
+/** Collapse the workspace rail so a shot is all editor. */
 async function collapseRails(page: Page): Promise<void> {
-  for (const rail of ['Toggle Workspaces panel', 'Toggle Sessions panel']) {
-    const toggle = page.locator(`[title="${rail}"], [aria-label="${rail}"]`);
+  for (const rail of ['Toggle Workspaces panel']) {
+    const toggle = page.locator(
+      `[title="${rail}"][aria-expanded="true"], [aria-label="${rail}"][aria-expanded="true"]`,
+    );
     if (
       await toggle
         .first()
@@ -51,82 +53,44 @@ async function collapseRails(page: Page): Promise<void> {
 }
 
 test.describe('docs screenshots — editor & git', () => {
-  test('file tree, git status bar, source control and diff', async ({
-    ui,
-    page,
-  }) => {
+  test('git status, commit composer and diff', async ({ ui, page }) => {
     test.setTimeout(300_000);
-    await ui.goto('editor');
+    await ui.goto('git');
 
-    await expect(page.locator('ptah-editor-panel')).toBeVisible();
+    // ── Git dock header ──────────────────────────────────────────────────────
+    const dockHeader = page.locator('ptah-git-dock-header');
+    await expect(dockHeader).toBeVisible();
+    await shoot(page, 'git-dock-header', { crop: dockHeader });
 
-    // ── File tree ────────────────────────────────────────────────────────────
-    await expect(page.locator('ptah-file-tree')).toBeVisible();
-    // The panel mounts before the backend has walked the workspace, and its
-    // one-shot fetch can land on an empty root. Re-poke it until rows appear.
-    const nodes = page.locator('[data-testid="editor-file-node"]');
-    for (
-      let attempt = 0;
-      attempt < 10 && (await nodes.count()) === 0;
-      attempt++
-    ) {
-      await ui.pushEvent({ type: 'file:tree-changed', payload: {} });
-      await page.waitForTimeout(2_000);
-    }
-    await expect(nodes.first()).toBeVisible();
-    for (const folder of ['src', 'api']) {
-      const node = page
-        .locator('[data-testid="editor-file-node"]', { hasText: folder })
-        .first();
-      if (await node.isVisible().catch(() => false)) {
-        await node.click();
-        await page.waitForTimeout(500);
-      }
-    }
-    await shoot(page, 'file-tree-panel', {
-      crop: page.locator('ptah-sidebar'),
-    });
-
-    // ── Git status bar ───────────────────────────────────────────────────────
-    const statusBar = page.locator('ptah-git-status-bar');
-    await expect(statusBar).toBeVisible();
-    await shoot(page, 'git-status-bar', { crop: statusBar });
-
-    // ── Source control, with a commit message typed in ────────────────────────
-    // The tab's accessible name carries its change count ("Git 4"), so match on
-    // the prefix rather than the bare word.
-    await page
-      .getByRole('tab', { name: /^Git\b/ })
-      .first()
-      .click();
-    const sourceControl = page.locator('ptah-source-control-panel');
-    await expect(sourceControl).toBeVisible();
+    // ── Commit tab, with a commit message typed in ────────────────────────────
+    await ui.reviewTab(/^Commit/).click();
+    const composer = page.locator('[data-testid="commit-composer"]');
+    await expect(composer).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(1_500);
 
-    const message = sourceControl.locator('textarea').first();
+    const message = composer.locator('textarea').first();
     if (await message.isVisible().catch(() => false)) {
       await message.fill('Apply the annual billing discount');
       await page.waitForTimeout(300);
     }
-    await shoot(page, 'commit-composer', { crop: sourceControl });
+    await shoot(page, 'commit-composer', { crop: composer });
 
     // ── Diff ─────────────────────────────────────────────────────────────────
     // Click the file NAME, not the row: the row carries stage/discard actions
     // and a stray hit on one of those mutates the repository.
-    const fileRow = page.locator('ptah-source-control-file', {
-      hasText: 'pricing.ts',
-    });
+    await ui.reviewTab(/^Changes/).click();
+    const fileRow = page
+      .getByRole('tree', { name: 'Changed files' })
+      .locator('[data-testid="tree-row-file"]', { hasText: 'pricing.ts' });
     await expect(fileRow.first()).toBeVisible();
-    await fileRow.first().getByText('pricing.ts').first().click();
+    await fileRow.first().getByText('pricing.ts', { exact: true }).click();
 
-    await expect(page.locator('ptah-diff-view')).toBeVisible();
+    await expect(ui.reviewFileSection('src/pricing.ts')).toBeVisible();
     // A side-by-side diff squeezed into a third of the window truncates every
     // line it is meant to show.
     await collapseRails(page);
     await widenEditorPanel(page);
     await page.waitForTimeout(3_000);
-    await shoot(page, 'diff-side-by-side', {
-      crop: page.locator('ptah-editor-panel'),
-    });
+    await shoot(page, 'diff-side-by-side', { crop: ui.reviewShell() });
   });
 });

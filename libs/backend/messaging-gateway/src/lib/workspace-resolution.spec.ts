@@ -64,13 +64,15 @@ describe('isAllowlistedWorkspaceRoot', () => {
   });
 
   it('rejects a SUBPATH of an allowlisted root', () => {
-    expect(isAllowlistedWorkspaceRoot(path.join(ROOT, 'nested'), [ROOT])).toBe(
-      false,
-    );
+    expect(
+      isAllowlistedWorkspaceRoot(path.join(ROOT, 'nested'), [ROOT]),
+    ).toBe(false);
   });
 
   it('rejects a PARENT of an allowlisted root', () => {
-    expect(isAllowlistedWorkspaceRoot(path.dirname(ROOT), [ROOT])).toBe(false);
+    expect(
+      isAllowlistedWorkspaceRoot(path.dirname(ROOT), [ROOT]),
+    ).toBe(false);
   });
 
   it('rejects a non-member root', () => {
@@ -89,7 +91,10 @@ describe('isAllowlistedWorkspaceRoot', () => {
 
   it('accepts dot-dot traversal that resolves back INTO the set', () => {
     expect(
-      isAllowlistedWorkspaceRoot(path.join(ROOT, 'nested', '..'), [ROOT]),
+      isAllowlistedWorkspaceRoot(
+        path.join(ROOT, 'nested', '..'),
+        [ROOT],
+      ),
     ).toBe(true);
   });
 });

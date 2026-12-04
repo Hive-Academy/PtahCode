@@ -12,10 +12,18 @@
  * logged and swallowed.
  */
 import { inject, injectable } from 'tsyringe';
-import { TOKENS, NoopTracer, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  NoopTracer,
+  type BackgroundWorkAdmission,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import {
   MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  type AdmittedBotAccess,
   type ICompactionCallbackRegistry,
+  type IMemoryOwnerResolver,
   type ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
 import {
@@ -25,15 +33,29 @@ import {
 } from '@ptah-extension/platform-core';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { MEMORY_TOKENS } from './di/tokens';
+import {
+  MEMORY_TRIGGER_DEFAULTS,
+  MEMORY_TRIGGER_KEYS,
+  MEMORY_TRIGGER_SECTION,
+} from './triggers/memory-trigger-config';
 import { MemoryStore } from './memory.store';
-import { SalienceScorer } from './salience-scorer';
+import { baseSalience } from './salience-ranking';
 import type {
   ICuratorLLM,
-  CuratorExtraction,
+  CuratorCallOptions,
   ExtractedMemoryDraft,
   ResolvedMemoryDraft,
 } from './curator-llm/curator-llm.interface';
 import { CuratorWindowRunner } from './curator-llm/curator-window-runner';
+import { MergeCandidateCollector } from './curator-llm/merge-candidate-collector';
+import type { MemorySearchService } from './memory-search.service';
+import {
+  CuratorActivityLog,
+  curatorRunMessage,
+  type CuratorRunStats,
+  type MemoryCuratorEventListener,
+} from './curator-llm/curator-activity-log';
+import { CuratorPassAdmission } from './curator-llm/curator-pass-admission';
 import {
   CuratorJobQueue,
   CuratorQueueWaitTimeoutError,
@@ -43,8 +65,16 @@ import {
   QueueSlotRetryBudget,
 } from './curator-llm/queue-slot-timeout';
 import type { CuratorWindow } from './curator-llm/transcript-windows';
-import { memoryId, type MemoryTier } from './memory.types';
-import type { MemoryCuratorEvent, MemoryDecayStats } from './diagnostics.types';
+import type { MemoryTier } from './memory.types';
+import {
+  bindToPartition,
+  curateCoalesceKey,
+  eligibleMergeTarget,
+  resolveCaptureOwner,
+  sameCaptureOwner,
+} from './curator-bot-access';
+import { PreCompactThrottle } from './precompact-throttle';
+import type { MemoryCuratorEvent } from './diagnostics.types';
 import type { CorpusStore } from './knowledge-agents/corpus.store';
 import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
 
@@ -95,76 +125,76 @@ const MANUAL_COMPACTION_MAX_WINDOWS = 1;
  */
 const INTERNAL_QUERY_SESSION_PREFIX = 'internal-query-';
 
-/**
- * Which mechanism deferred a pass, as the diagnostics event reports it.
- *
- * The `reason` already names the event; `source` names the thing that produced
- * it, which is what an operator needs to know where to look. The three are
- * different subsystems: the internal-query concurrency gate, this service's own
- * pass queue, and the caller itself.
- */
-const DEFERRAL_SOURCES = {
-  'concurrency-slot-timeout': 'internal-query-gate',
-  'curator-queue-wait-timeout': 'curator-job-queue',
-  'caller-aborted': 'caller',
+export { CURATOR_PRECOMPACT_MIN_INTERVAL_MS } from './precompact-throttle';
+
+export type {
+  CuratorRunOutcome,
+  CuratorRunStats,
+  MemoryCuratorEventListener,
+} from './curator-llm/curator-activity-log';
+
+/** Everything one curation pass is asked to do. */
+type CurateInput = CuratorCallOptions & {
+  sessionId: string;
+  workspaceRoot?: string | null;
+  transcript?: string;
+  tier?: MemoryTier;
+  salienceBoost?: number;
+  signal?: AbortSignal;
+  /**
+   * Narrow this pass's window budget. Clamped into
+   * `[1, CURATOR_MAX_WINDOWS]` downstream, so it can only LOWER the ceiling.
+   * Omit it — every caller but the manual PreCompact path does — to keep the
+   * full budget.
+   */
+  maxWindows?: number;
+  /**
+   * The admitted bot access of a bot-owned session (the capture resolver's
+   * `{ kind: 'bot', access }`), passed through unchanged so a workspace-memory
+   * bot keeps its own `principalBotId` as the liveness principal. Every merge
+   * lookup, append and insert of the pass runs in `access.partition`, and the
+   * store rechecks the principal's liveness inside each write transaction.
+   * `workspaceRoot`, when given, must equal the partition root. Omitted: the
+   * ordinary (unowned) pass, unchanged.
+   */
+  access?: AdmittedBotAccess;
+  /**
+   * PreCompact only: whether the capture owner this pass was queued under
+   * still holds (no re-key hold, same owner). Re-checked when the pass leaves
+   * the governor wait and its queue position, before any provider call; a
+   * `false` defers the pass as `stalled`.
+   */
+  captureOwnerHolds?: () => boolean;
+};
+
+/** The deferral detail of a pass stopped before its first window. */
+const NOT_DISPATCHED = {
+  stage: 'extract',
+  completedWindows: 0,
+  windows: 0,
+  retriesSpent: 0,
 } as const;
 
-/**
- * Whether the pass reached the model at all — TASK_2026_306 Batch 10 (F1).
- *
- * `'ran'` covers every pass that dialled the curator LLM, including one that
- * found nothing and one whose call failed: in both cases the input was consumed
- * and the caller may advance its state. `'stalled'` means a gate stopped the
- * pass before it could dispatch, so the input is untouched and the caller must
- * leave it exactly where it found it.
- *
- * Several gates produce `'stalled'`, and the caller treats them identically
- * because the fact it acts on is the same one: nothing was curated and nothing
- * was consumed. The provider quota gate stops a pass that would dial a
- * rate-limited provider (TASK_2026_306). The internal-query concurrency gate
- * stops a pass that could not win a slot within
- * `ptah.internalQuery.queueTimeoutMs` (TASK_2026_376 F4) — that one used to be
- * reported as `'ran'` with `extracted: 0`, which is how two sessions had their
- * observation rows marked processed for a curation that never happened. R1 adds
- * three more with the same property: a pass that waited past
- * `CURATOR_QUEUE_WAIT_CEILING_MS` for its turn in `CuratorJobQueue`, a pass
- * whose caller had already aborted, and a pass whose model spent its turns and
- * returned no JSON (`recordCuratorNoOutput`).
- *
- * Note what is NOT on this list: a pass that dispatched and whose call FAILED
- * still reports `'ran'` (`recordCuratorError`). Every `'stalled'` member is a
- * pass whose input was demonstrably never read.
- *
- * Required, not optional, so every construction site has to answer. The zero
- * counts on the two arms are identical, which is precisely why the counts
- * cannot carry this distinction themselves.
- */
-export type CuratorRunOutcome = 'ran' | 'stalled';
-
-export interface CuratorRunStats {
-  readonly outcome: CuratorRunOutcome;
-  readonly extracted: number;
-  readonly merged: number;
-  readonly created: number;
-  readonly skipped: number;
-}
-
-export type MemoryCuratorEventListener = (event: MemoryCuratorEvent) => void;
+/** A pass that ran and stored nothing. */
+const EMPTY_RUN: CuratorRunStats = {
+  outcome: 'ran',
+  extracted: 0,
+  merged: 0,
+  created: 0,
+  skipped: 0,
+};
 
 @injectable()
 export class MemoryCuratorService {
-  private static readonly RING_CAPACITY = 200;
   private disposer: (() => void) | null = null;
   private running: Promise<unknown> | null = null;
-  private readonly events: MemoryCuratorEvent[] = [];
-  private lastRunAtMs: number | null = null;
-  private lastRunStatsCache: CuratorRunStats | null = null;
   private readonly inFlight = new Map<string, Promise<CuratorRunStats>>();
-  private readonly eventListeners = new Set<MemoryCuratorEventListener>();
   private readonly autoRebuildState = new Map<
     string,
     { lastRebuildAt: number }
   >();
+  /** Per-session PreCompact reservation and watermark (TASK_2026_597 A7). */
+  private readonly preCompact: PreCompactThrottle;
   /** The window-and-extract collaborator. See its own file for why it is not injected. */
   private readonly windowRunner: CuratorWindowRunner;
   /**
@@ -174,14 +204,20 @@ export class MemoryCuratorService {
    * SINGLETON service is what makes "one pass at a time" a host-wide property.
    */
   private readonly jobQueue = new CuratorJobQueue();
+  /** The event ring buffer, the last-run cache and the pass-outcome recorders. */
+  private readonly activity: CuratorActivityLog;
+  /** Governor clearance before the queue, and the network back-off (C14 f). */
+  private readonly admission: CuratorPassAdmission;
+  /** Tier-1 plus tier-2 resolve candidates; constructed like {@link windowRunner}. */
+  private readonly mergeCandidates: MergeCandidateCollector;
+  /** Whether a session id is under a pending re-key hold. Default: none is. */
+  private captureHeld: (sessionId: string) => boolean = () => false;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(MEMORY_CONTRACT_TOKENS.COMPACTION_CALLBACK_REGISTRY)
     private readonly registry: ICompactionCallbackRegistry,
     @inject(MEMORY_TOKENS.MEMORY_STORE) private readonly store: MemoryStore,
-    @inject(MEMORY_TOKENS.MEMORY_SALIENCE_SCORER)
-    private readonly scorer: SalienceScorer,
     @inject(MEMORY_CONTRACT_TOKENS.TRANSCRIPT_READER)
     private readonly transcriptReader: ITranscriptReader,
     @inject(MEMORY_TOKENS.CURATOR_LLM) private readonly llm: ICuratorLLM,
@@ -193,14 +229,50 @@ export class MemoryCuratorService {
     private readonly workspace: IWorkspaceProvider | null = null,
     @inject(PLATFORM_TOKENS.TRACER)
     private readonly tracer: ITracer = new NoopTracer(),
+    /**
+     * Optional and after every required parameter: specs construct this
+     * service positionally, and a host without a governor admits every pass
+     * at once.
+     */
+    @inject(TOKENS.BACKGROUND_WORK_GOVERNOR, { isOptional: true })
+    governor: BackgroundWorkAdmission | null = null,
+    /**
+     * Optional and after `governor` for the same reason: positional spec
+     * construction stays valid, and without search the resolve candidates are
+     * tier 1 only.
+     */
+    @inject(MEMORY_TOKENS.MEMORY_SEARCH, { isOptional: true })
+    search: MemorySearchService | null = null,
+    /**
+     * Optional and last for the same reason. Absent (a host without bot
+     * memory): every PreCompact session is ordinary, as before.
+     */
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
+    private readonly ownerResolver: IMemoryOwnerResolver | null = null,
   ) {
+    this.preCompact = new PreCompactThrottle(this.logger);
     this.windowRunner = new CuratorWindowRunner(this.logger, this.llm);
+    this.activity = new CuratorActivityLog(this.logger);
+    this.admission = new CuratorPassAdmission(this.logger, governor);
+    this.mergeCandidates = new MergeCandidateCollector(
+      this.logger,
+      this.store,
+      search,
+    );
   }
 
   /** Begin listening for PreCompact events. Idempotent. */
   start(): void {
     if (this.disposer) return;
     this.disposer = this.registry.register((data) => {
+      if (
+        this.workspace?.getConfiguration<boolean>(
+          MEMORY_TRIGGER_SECTION,
+          MEMORY_TRIGGER_KEYS.enabled,
+          MEMORY_TRIGGER_DEFAULTS.enabled,
+        ) === false
+      )
+        return;
       if (data.sessionId.startsWith(INTERNAL_QUERY_SESSION_PREFIX)) {
         this.logger.debug(
           '[memory-curator] ignoring a PreCompact fan-out for an internal one-shot query; it names no session',
@@ -208,9 +280,26 @@ export class MemoryCuratorService {
         );
         return;
       }
+      if (this.preCompact.shouldSkip(data.sessionId, data.trigger)) return;
+      const reservation = this.preCompact.reserve(data.sessionId, data.trigger);
       this.running = (async () => {
         const cwd =
           typeof data.cwd === 'string' && data.cwd.length > 0 ? data.cwd : null;
+        // Check the re-key hold, then resolve the owner, before the transcript
+        // read. Either refusal defers the pass: `stalled` releases the
+        // reservation without a watermark.
+        const resolveOwner = () =>
+          this.captureHeld(data.sessionId)
+            ? null
+            : resolveCaptureOwner(
+                this.ownerResolver,
+                data.sessionId,
+                cwd,
+                this.logger,
+                'precompact',
+              );
+        const owner = resolveOwner();
+        if (owner === null) return { ...EMPTY_RUN, outcome: 'stalled' as const };
         let transcript = '';
         if (cwd) {
           try {
@@ -223,6 +312,23 @@ export class MemoryCuratorService {
             });
           }
         }
+        // A re-key hold or an ownership change can land during the read:
+        // re-check both before any pass is queued.
+        if (!sameCaptureOwner(owner, resolveOwner())) {
+          this.logger.warn(
+            '[memory-curator] PreCompact capture deferred; session held or owner changed during the read',
+            { sessionId: data.sessionId },
+          );
+          return { ...EMPTY_RUN, outcome: 'stalled' as const };
+        }
+        if (transcript.trim() === '' && owner.kind === 'bot') {
+          // A bot partition never gets a placeholder memory: defer instead.
+          this.logger.warn(
+            '[memory-curator] bot PreCompact transcript unavailable; capture deferred',
+            { sessionId: data.sessionId, hasCwd: !!cwd },
+          );
+          return { ...EMPTY_RUN, outcome: 'stalled' as const };
+        }
         if (!transcript) {
           this.logger.warn(
             '[memory-curator] PreCompact transcript unavailable — falling back to placeholder',
@@ -232,8 +338,15 @@ export class MemoryCuratorService {
         }
         return this.curate({
           sessionId: data.sessionId,
-          workspaceRoot: cwd,
+          // A bot pass names no root: the partition root is bound in curate.
+          // The resolver already matched the canonical cwd to it.
+          ...(owner.kind === 'bot'
+            ? { access: owner.access }
+            : { workspaceRoot: cwd }),
           transcript,
+          // The pass may wait for the governor and a queue position; a re-key
+          // that commits meanwhile must not reach extraction (doCurate).
+          captureOwnerHolds: () => sameCaptureOwner(owner, resolveOwner()),
           // The ONLY narrowing call site. `trigger` is carried on the
           // PreCompact fan-out payload precisely so a subscriber can tell "the
           // user asked for this" from "a threshold tripped".
@@ -242,67 +355,91 @@ export class MemoryCuratorService {
               ? MANUAL_COMPACTION_MAX_WINDOWS
               : undefined,
         });
-      })().catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        this.pushEvent({
-          kind: 'error',
-          timestamp: Date.now(),
-          error: message,
+      })()
+        .then(
+          // Stamp an auto pass that dispatched. A thrown or stalled/deferred
+          // pass releases its reservation and leaves the watermark alone so
+          // the next PreCompact can retry. A `'failed'` pass stamps, as it did
+          // while it was reported as `'ran'`: TASK_2026_621 bounds failed-pass
+          // retries in the trigger's observation queue, not here.
+          (stats) =>
+            this.preCompact.settle(reservation, stats.outcome !== 'stalled'),
+          (err: unknown) => {
+            this.preCompact.settle(reservation, false);
+            throw err;
+          },
+        )
+        .catch((err: unknown) => {
+          if (err instanceof MemoryOwnershipError) {
+            // The bot's ownership ended mid-pass (e.g. OWNER_NOT_LIVE): a
+            // deferral, not a curator failure.
+            this.logger.warn(
+              '[memory-curator] PreCompact capture deferred; session owner refused mid-pass',
+              { sessionId: data.sessionId, code: err.code },
+            );
+            return;
+          }
+          // The event gets the fixed sentence; the raw error, which can hold
+          // provider text, goes to the log line below only (TASK_2026_878).
+          this.pushEvent({
+            kind: 'error',
+            timestamp: Date.now(),
+            error: curatorRunMessage('curator-error'),
+          });
+          this.logger.error(
+            '[memory-curator] curate() failed',
+            err instanceof Error ? err : new Error(String(err)),
+          );
         });
-        this.logger.error(
-          '[memory-curator] curate() failed',
-          err instanceof Error ? err : new Error(String(err)),
-        );
-      });
     });
     this.logger.info('[memory-curator] started — subscribed to PreCompact');
   }
 
+  /**
+   * Install the pending re-key hold check. `MemoryTriggerService` passes its
+   * hold's `isHeld`, so a PreCompact under a held id defers like an owner
+   * refusal: no transcript read, no pass, no watermark.
+   */
+  setCaptureHoldCheck(check: (sessionId: string) => boolean): void {
+    this.captureHeld = check;
+  }
+
+  /**
+   * Drop the PreCompact watermark and any pending reservation of a session
+   * that has ended. Called by `MemoryTriggerService` on session end, so the
+   * maps hold live sessions only and an outstanding pass cannot restore one.
+   */
+  forgetSession(sessionId: string): void {
+    this.preCompact.forget(sessionId);
+  }
+
   pushEvent(ev: MemoryCuratorEvent): void {
-    this.events.push(ev);
-    if (this.events.length > MemoryCuratorService.RING_CAPACITY) {
-      this.events.shift();
-    }
-    for (const listener of this.eventListeners) {
-      try {
-        listener(ev);
-      } catch (err: unknown) {
-        this.logger.warn('[memory-curator] event listener threw', {
-          kind: ev.kind,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    this.activity.push(ev);
   }
 
   onEvent(listener: MemoryCuratorEventListener): { dispose: () => void } {
-    this.eventListeners.add(listener);
-    return {
-      dispose: () => {
-        this.eventListeners.delete(listener);
-      },
-    };
+    return this.activity.onEvent(listener);
   }
 
   recentEvents(limit = 10): readonly MemoryCuratorEvent[] {
-    const safe = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
-    return this.events.slice(-safe);
+    return this.activity.recent(limit);
   }
 
   lastRunInfo(): {
     readonly at: number | null;
     readonly stats: CuratorRunStats | null;
   } {
-    return { at: this.lastRunAtMs, stats: this.lastRunStatsCache };
+    return this.activity.lastRunInfo();
   }
 
   /**
-   * Public hook for {@link MemoryDecayJob} to push a `decay-run` event into
-   * this service's ring buffer. Kept narrow so callers cannot forge other
-   * event kinds via the public surface.
+   * Milliseconds the network back-off still holds a BACKGROUND pass; `0` when
+   * one may dispatch. Read by `MemoryTriggerService` before it spends an hourly
+   * curate slot, so a pass that would only be deferred costs no budget
+   * (TASK_2026_437 C14 f).
    */
-  recordDecayEvent(stats: MemoryDecayStats, timestamp = Date.now()): void {
-    this.pushEvent({ kind: 'decay-run', timestamp, stats: { ...stats } });
+  networkDeferralMs(): number {
+    return this.admission.networkDeferralMs(false);
   }
 
   /** Stop listening. Safe to call multiple times. */
@@ -319,31 +456,77 @@ export class MemoryCuratorService {
    * publicly for the `memory:rebuildIndex` flow and for direct callers
    * that want to feed a transcript without waiting for compaction.
    */
-  async curate(input: {
-    sessionId: string;
-    workspaceRoot?: string | null;
-    transcript?: string;
-    tier?: MemoryTier;
-    salienceBoost?: number;
-    signal?: AbortSignal;
-    /**
-     * Narrow this pass's window budget. Clamped into
-     * `[1, CURATOR_MAX_WINDOWS]` downstream, so it can only LOWER the ceiling.
-     * Omit it — every caller but the manual PreCompact path does — to keep the
-     * full budget.
-     */
-    maxWindows?: number;
-  }): Promise<CuratorRunStats> {
-    const key = this.coalesceKey(input);
+  async curate(input: CurateInput): Promise<CuratorRunStats> {
+    input = bindToPartition(input);
+    const key = curateCoalesceKey(input);
     const existing = key === null ? undefined : this.inFlight.get(key);
-    if (existing) return existing;
-    // Queued, not spawned. Coalescing is checked FIRST, so a second trigger for
-    // a session already in the queue joins that entry instead of adding one —
-    // the queue holds distinct passes only. See `CuratorJobQueue` for why
-    // serialising here is free: the `memory-curator` internal-query lane admits
-    // one query at a time already, and this is where that wait becomes ordered
-    // instead of a 60 s ceiling each of a pass's windows must win separately.
-    const work = this.jobQueue
+    if (existing) {
+      if (input.userInitiated === true) this.joinAsUser(key, input.sessionId);
+      return existing;
+    }
+    // A BACKGROUND pass waits for the governor before it claims a queue
+    // position, so a pass held behind a generating turn never blocks
+    // `memory:runNow` (FU-16b-a, see `CuratorPassAdmission`). `null` means no
+    // wait, and keeps the submission synchronous.
+    const clearance = this.admission.clearance(
+      key,
+      input.userInitiated === true,
+      input.signal,
+    );
+    const admitted =
+      clearance === null
+        ? this.enqueue(input)
+        : clearance.then((outcome) => {
+            if (outcome === 'cancelled') {
+              return this.activity.recordDeferral(input.sessionId, {
+                reason: 'host-shutdown',
+                ...NOT_DISPATCHED,
+              });
+            }
+            return this.enqueue(
+              outcome === 'promoted'
+                ? { ...input, userInitiated: true }
+                : input,
+            );
+          });
+    const work = admitted.finally(() => {
+      if (key !== null) this.inFlight.delete(key);
+    });
+    if (key !== null) this.inFlight.set(key, work);
+    return work;
+  }
+
+  /**
+   * A user-initiated call coalesced onto a pass for the same session. A pass
+   * still waiting for governor clearance is promoted to the `user-action`
+   * lane; one already past it keeps its lane — its queries are already
+   * dispatched on it.
+   */
+  private joinAsUser(key: string | null, sessionId: string): void {
+    if (this.admission.promote(key)) {
+      this.logger.info(
+        '[memory-curator] user-initiated curate promoted a pass waiting for background-work clearance; it runs on the user-action lane',
+        { sessionId },
+      );
+      return;
+    }
+    this.logger.info(
+      "[memory-curator] user-initiated curate joined an in-flight pass; it keeps that pass's lane",
+      { sessionId },
+    );
+  }
+
+  /**
+   * Queued, not spawned. Coalescing is checked FIRST in {@link curate}, so a
+   * second trigger for a session already in the queue joins that entry instead
+   * of adding one — the queue holds distinct passes only. See `CuratorJobQueue`
+   * for why serialising here is free: the `memory-curator` internal-query lane
+   * admits one query at a time already, and this is where that wait becomes
+   * ordered instead of a 60 s ceiling each of a pass's windows must win
+   * separately.
+   */
+  private enqueue(input: CurateInput): Promise<CuratorRunStats> {
+    return this.jobQueue
       .run(() =>
         this.tracer.startSpan(
           'memory.curate',
@@ -358,45 +541,13 @@ export class MemoryCuratorService {
         // RPC and, worse, let the trigger service's error path decide what to
         // do with observations that were never read (TASK_2026_376 R1).
         if (error instanceof CuratorQueueWaitTimeoutError) {
-          return this.recordCuratorDeferral(input.sessionId, {
+          return this.activity.recordDeferral(input.sessionId, {
             reason: 'curator-queue-wait-timeout',
-            stage: 'extract',
-            completedWindows: 0,
-            windows: 0,
-            retriesSpent: 0,
+            ...NOT_DISPATCHED,
           });
         }
         throw error;
-      })
-      .finally(() => {
-        if (key !== null) this.inFlight.delete(key);
       });
-    if (key !== null) this.inFlight.set(key, work);
-    return work;
-  }
-
-  /**
-   * The in-flight coalescing key, or `null` when this run must NOT coalesce.
-   *
-   * Coalescing is keyed on identity, and an empty session id is not one. Two
-   * unrelated sessions in the same workspace both arriving with `''` produced
-   * the identical key `"/ws::"`, so the second caller was handed the FIRST
-   * session's promise: session B's transcript was never curated, while its
-   * caller received A's `CuratorRunStats` and reported success. Silent
-   * cross-session curation loss, indistinguishable from a clean run.
-   *
-   * Returning `null` lets both runs proceed independently. It is deliberately
-   * not a rejection — the transcript is still real work, and the memories it
-   * produces are stored with a NULL session (see {@link MemoryStore}), which is
-   * the honest record of "we do not know which session this came from".
-   */
-  private coalesceKey(input: {
-    sessionId: string;
-    workspaceRoot?: string | null;
-  }): string | null {
-    const sessionId = blankToUndefined(input.sessionId);
-    if (sessionId === undefined) return null;
-    return `${input.workspaceRoot ?? ''}::${sessionId}`;
   }
 
   /**
@@ -438,6 +589,8 @@ export class MemoryCuratorService {
     const from = blankToUndefined(fromId);
     const to = blankToUndefined(toId);
     if (from === undefined || to === undefined || from === to) return;
+
+    this.preCompact.rekey(from, to);
 
     for (const [key, work] of [...this.inFlight]) {
       const split = key.lastIndexOf('::');
@@ -489,15 +642,13 @@ export class MemoryCuratorService {
   }
 
   /** Internal worker. Public callers must use {@link curate}, which dedupes. */
-  private async doCurate(input: {
-    sessionId: string;
-    workspaceRoot?: string | null;
-    transcript?: string;
-    tier?: MemoryTier;
-    salienceBoost?: number;
-    signal?: AbortSignal;
-    maxWindows?: number;
-  }): Promise<CuratorRunStats> {
+  private async doCurate(input: CurateInput): Promise<CuratorRunStats> {
+    const callOptions: CuratorCallOptions = {
+      userInitiated: input.userInitiated,
+      // The adapter resolves provider, model and cwd for the session's own
+      // workspace, not the active one (the pass may run much later).
+      workspaceRoot: input.workspaceRoot ?? null,
+    };
     // A pass can sit in the job queue for minutes, and the caller that queued it
     // may have withdrawn in that time. Running the pipeline for it would spend a
     // provider call and a lane slot on a result nobody reads, and would consume
@@ -505,34 +656,42 @@ export class MemoryCuratorService {
     // checked again between windows by `CuratorWindowRunner`; this is the one
     // check that happens before any work at all.
     if (input.signal?.aborted) {
-      return this.recordCuratorDeferral(input.sessionId, {
+      return this.activity.recordDeferral(input.sessionId, {
         reason: 'caller-aborted',
-        stage: 'extract',
-        completedWindows: 0,
-        windows: 0,
-        retriesSpent: 0,
+        ...NOT_DISPATCHED,
       });
+    }
+    // A PreCompact pass resolved its owner before the governor wait and the
+    // queue: re-check it here, before extraction, so content read under one
+    // owner is never curated under another. `stalled` releases the
+    // reservation without a watermark.
+    if (input.captureOwnerHolds && !input.captureOwnerHolds()) {
+      this.logger.warn(
+        '[memory-curator] curation pass deferred; session held or owner changed while queued',
+        { sessionId: input.sessionId },
+      );
+      return { ...EMPTY_RUN, outcome: 'stalled' };
     }
     const transcript =
       (input.transcript ?? '').trim() || TRANSCRIPT_PLACEHOLDER;
     const tier: MemoryTier = input.tier ?? 'recall';
 
     if (transcript === TRANSCRIPT_PLACEHOLDER) {
-      const emptyStats: CuratorRunStats = {
-        outcome: 'ran',
-        extracted: 0,
-        merged: 0,
-        created: 0,
-        skipped: 0,
-      };
-      this.lastRunAtMs = Date.now();
-      this.lastRunStatsCache = emptyStats;
-      this.pushEvent({
-        kind: 'curator-skipped-no-data',
-        timestamp: this.lastRunAtMs,
-        sessionId: input.sessionId,
+      return this.activity.recordRun(
+        input.sessionId,
+        input.workspaceRoot ?? null,
+        { ...EMPTY_RUN },
+        true,
+      );
+    }
+    // The provider was unreachable moments ago: a background pass waits out
+    // the back-off window with its input untouched. Checked here, at dispatch,
+    // so a pass queued behind the one that failed is held too (C14 f).
+    if (this.admission.networkDeferralMs(input.userInitiated === true) > 0) {
+      return this.activity.recordDeferral(input.sessionId, {
+        reason: 'network-backoff',
+        ...NOT_DISPATCHED,
       });
-      return emptyStats;
     }
 
     const windows = this.windowForModel(
@@ -547,9 +706,11 @@ export class MemoryCuratorService {
       windows,
       input.signal,
       retryBudget,
+      callOptions,
     );
+    this.admission.recordExtraction(extraction);
     if (extraction.status === 'deferred') {
-      return this.recordCuratorDeferral(input.sessionId, {
+      return this.activity.recordDeferral(input.sessionId, {
         reason: 'concurrency-slot-timeout',
         stage: 'extract',
         completedWindows: extraction.completedWindows,
@@ -558,14 +719,14 @@ export class MemoryCuratorService {
       });
     }
     if (extraction.status === 'failed') {
-      return this.recordCuratorError(
+      return this.activity.recordError(
         input.sessionId,
         extraction.error,
         'extract',
       );
     }
     if (extraction.status === 'aborted') {
-      return this.recordCuratorError(
+      return this.activity.recordError(
         input.sessionId,
         new Error(
           `aborted after ${extraction.completedWindows} of ${windows.length} windows`,
@@ -574,40 +735,33 @@ export class MemoryCuratorService {
       );
     }
     if (extraction.status === 'stalled') {
-      return this.recordCuratorStall(input.sessionId, extraction);
+      return this.activity.recordStall(input.sessionId, extraction);
     }
     if (extraction.status === 'no-output') {
-      return this.recordCuratorNoOutput(input.sessionId, extraction);
+      return this.activity.recordNoOutput(input.sessionId, extraction);
     }
     const drafts = extraction.drafts;
     if (drafts.length === 0) {
-      const emptyStats: CuratorRunStats = {
-        outcome: 'ran',
-        extracted: 0,
-        merged: 0,
-        created: 0,
-        skipped: 0,
-      };
-      this.lastRunAtMs = Date.now();
-      this.lastRunStatsCache = emptyStats;
-      this.pushEvent({
-        kind: 'curator-run',
-        timestamp: this.lastRunAtMs,
-        sessionId: input.sessionId,
-        stats: { extracted: 0, merged: 0, created: 0, skipped: 0 },
-      });
-      return emptyStats;
+      return this.activity.recordRun(
+        input.sessionId,
+        input.workspaceRoot ?? null,
+        { ...EMPTY_RUN },
+      );
     }
-    const subjects = new Set(
-      drafts.map((d) => d.subject).filter((s): s is string => !!s),
-    );
-    const related =
-      subjects.size > 0
-        ? this.store
-            .list({ workspaceRoot: input.workspaceRoot ?? null, limit: 200 })
-            .memories.filter((m) => m.subject && subjects.has(m.subject))
-            .map((m) => ({ id: m.id, subject: m.subject, content: m.content }))
-        : [];
+    // A bot pass reads and writes only its own partition. The trailing access
+    // argument is absent on the ordinary path, so those calls keep their arity.
+    const accessArg = input.access === undefined ? [] : [input.access];
+    const { candidates: related, ...candidateDiagnostics } =
+      await this.mergeCandidates.collect(
+        drafts,
+        input.workspaceRoot,
+        input.signal,
+        ...accessArg,
+      );
+    this.logger.debug('[memory-curator] resolve merge candidates collected', {
+      sessionId: input.sessionId,
+      ...candidateDiagnostics,
+    });
 
     let resolved: readonly ResolvedMemoryDraft[];
     try {
@@ -616,6 +770,7 @@ export class MemoryCuratorService {
         related,
         retryBudget,
         input.signal,
+        callOptions,
       );
     } catch (error: unknown) {
       // The resolve call queues for a slot exactly as the extract windows do,
@@ -624,7 +779,7 @@ export class MemoryCuratorService {
       // pass, which costs the extracts again but loses nothing. Recording a run
       // here would mark the observation rows processed and lose the session.
       if (isQueueSlotTimeout(error) && !input.signal?.aborted) {
-        return this.recordCuratorDeferral(input.sessionId, {
+        return this.activity.recordDeferral(input.sessionId, {
           reason: 'concurrency-slot-timeout',
           stage: 'resolve',
           completedWindows: windows.length,
@@ -632,7 +787,7 @@ export class MemoryCuratorService {
           retriesSpent: retryBudget.spent,
         });
       }
-      return this.recordCuratorError(
+      return this.activity.recordError(
         input.sessionId,
         error,
         'resolve',
@@ -640,48 +795,59 @@ export class MemoryCuratorService {
       );
     }
 
+    // A merge target must be one the resolver was actually shown, and still be
+    // an active row in this pass's exact workspace. Anything else is inserted
+    // as new rather than appended to a row the pass had no business touching.
+    const candidateIds = new Set(related.map((c) => c.id));
     let merged = 0;
     let created = 0;
     let skipped = 0;
-    const now = Date.now();
-
     for (const r of resolved) {
       try {
         if (r.mergeTargetId) {
-          const target = this.store.getById(memoryId(r.mergeTargetId));
+          const target = eligibleMergeTarget(
+            this.store,
+            this.logger,
+            r.mergeTargetId,
+            candidateIds,
+            input.workspaceRoot ?? null,
+            input.access,
+          );
           if (target) {
-            await this.store.appendChunks(target.id, [
+            // The store re-checks eligibility inside its write transaction:
+            // the row can be quarantined or moved while the chunk is embedded.
+            const appended = await this.store.appendChunks(
+              target,
+              [
+                {
+                  ord: 0,
+                  text: r.content,
+                  tokenCount: this.estimateTokens(r.content),
+                },
+              ],
               {
-                ord: 0,
-                text: r.content,
-                tokenCount: this.estimateTokens(r.content),
+                workspaceRoot: input.workspaceRoot ?? null,
+                sessionId: input.sessionId,
               },
-            ]);
-            const newSalience = this.scorer.score({
-              base: Math.max(target.salience, r.salienceHint),
-              tier: target.tier,
-              pinned: target.pinned,
-              hits: target.hits,
-              lastUsedAt: now,
-              now,
-            });
-            this.store.updateSalience(target.id, newSalience);
-            merged++;
-            continue;
+              ...accessArg,
+            );
+            if (appended === 'appended') {
+              merged++;
+              continue;
+            }
+            this.logger.info(
+              '[memory-curator] resolver merge target refused; inserting the draft as new',
+              {
+                mergeTargetId: r.mergeTargetId,
+                reason: 'ineligible-at-commit',
+              },
+            );
           }
         }
-        const baseSalience = Math.min(
-          1,
-          r.salienceHint + (input.salienceBoost ?? 0),
+        const memorySalience = baseSalience(
+          r.salienceHint,
+          input.salienceBoost,
         );
-        const memorySalience = this.scorer.score({
-          base: baseSalience,
-          tier,
-          pinned: false,
-          hits: 0,
-          lastUsedAt: now,
-          now,
-        });
         await this.store.insertMemoryWithChunks(
           {
             sessionId: input.sessionId,
@@ -707,9 +873,15 @@ export class MemoryCuratorService {
               tokenCount: this.estimateTokens(r.content),
             },
           ],
+          ...accessArg,
         );
         created++;
       } catch (err) {
+        // An ownership refusal (owner no longer live, root rule) is not a
+        // per-draft failure: it stops the pass and propagates, so the caller
+        // defers instead of marking the session processed. Rows committed
+        // before it stay; nothing commits after it.
+        if (err instanceof MemoryOwnershipError) throw err;
         skipped++;
         this.logger.warn('[memory-curator] failed to persist resolved draft', {
           subject: r.subject,
@@ -718,133 +890,17 @@ export class MemoryCuratorService {
       }
     }
 
-    const stats: CuratorRunStats = {
-      outcome: 'ran',
-      extracted: drafts.length,
-      merged,
-      created,
-      skipped,
-    };
-    this.lastRunAtMs = Date.now();
-    this.lastRunStatsCache = stats;
-    this.pushEvent({
-      kind: 'curator-run',
-      timestamp: this.lastRunAtMs,
-      sessionId: input.sessionId,
-      stats: {
-        extracted: stats.extracted,
-        merged: stats.merged,
-        created: stats.created,
-        skipped: stats.skipped,
-      },
-    });
-    this.triggerCorpusAutoRebuild(stats.created, input.workspaceRoot ?? null);
+    const stats = this.activity.recordRun(
+      input.sessionId,
+      input.workspaceRoot ?? null,
+      { outcome: 'ran', extracted: drafts.length, merged, created, skipped },
+    );
+    // Corpora hold unowned rows only, so a private bot pass adds nothing a
+    // corpus rebuild could pick up.
+    if (input.access?.partition.kind !== 'owned') {
+      this.triggerCorpusAutoRebuild(stats.created, input.workspaceRoot ?? null);
+    }
     return stats;
-  }
-
-  /**
-   * The provider quota gate stopped this pass before it reached the model.
-   *
-   * Three things this deliberately does NOT do, each of which would re-open F1
-   * through a different route:
-   *
-   *  - it does not touch `lastRunAtMs` / `lastRunStatsCache`. "Last run" means
-   *    the last pass that ran; a stall would otherwise overwrite a real run's
-   *    stats with zeroes and make the diagnostics panel report a clean empty
-   *    pass while nothing had happened.
-   *  - it does not push `curator-run`. That event is the Activity surface's
-   *    record of work performed. `rate-limited` already exists in the event
-   *    union, already renders as a warning, and already means exactly this.
-   *  - it does not persist anything, so the auto-rebuild hook never fires.
-   *
-   * The returned `outcome: 'stalled'` is the whole product of this method. Its
-   * only consumer that matters is `MemoryTriggerService.invokeCurate`, which
-   * uses it to keep the drained `observation_queue` rows unprocessed.
-   */
-  private recordCuratorStall(
-    sessionId: string,
-    extraction: Extract<CuratorExtraction, { status: 'stalled' }>,
-  ): CuratorRunStats {
-    this.pushEvent({
-      kind: 'rate-limited',
-      timestamp: Date.now(),
-      sessionId,
-      stats: {
-        source: 'curator-llm',
-        reason: extraction.reason,
-        providerId: extraction.providerId,
-      },
-    });
-    this.logger.info(
-      '[memory-curator] curation pass stalled before dispatch; input left untouched',
-      {
-        sessionId,
-        reason: extraction.reason,
-        providerId: extraction.providerId,
-      },
-    );
-    return {
-      outcome: 'stalled',
-      extracted: 0,
-      merged: 0,
-      created: 0,
-      skipped: 0,
-    };
-  }
-
-  /**
-   * The curator ran and never wrote its answer — TASK_2026_376 R1.
-   *
-   * The curator reached the model, spent turns, and got no JSON back: it filled
-   * its budget with tool calls, or it said nothing at all. The pass therefore
-   * extracted nothing from a transcript it never reported on, which is NOT the
-   * same event as a pass that read the transcript and honestly found nothing
-   * durable in it — and the caller acts on the difference.
-   * `MemoryTriggerService.invokeCurate` marks the drained `observation_queue`
-   * rows processed for a run, so reporting `'ran'` here consumed the very
-   * observations that were never curated, and the session could never be
-   * curated again. Six turns (F8) made this the ordinary shape of a tool-using
-   * run rather than a theoretical one.
-   *
-   * `'stalled'` is therefore the honest outcome, for the same reason it is the
-   * honest outcome of a quota stop: nothing usable came back, so leave the input
-   * where it is. Same shape as {@link recordCuratorStall} — no `lastRunAtMs`, no
-   * `curator-run`, nothing persisted.
-   *
-   * The cost of being wrong is bounded and asymmetric. A model that answers this
-   * way on every pass re-curates the same session each drain, which spends
-   * prompts; consuming the input instead loses the session's memories for good.
-   */
-  private recordCuratorNoOutput(
-    sessionId: string,
-    extraction: Extract<CuratorExtraction, { status: 'no-output' }>,
-  ): CuratorRunStats {
-    this.pushEvent({
-      kind: 'rate-limited',
-      timestamp: Date.now(),
-      sessionId,
-      stats: {
-        source: 'curator-llm',
-        reason: 'no-output',
-        usedTools: extraction.usedTools,
-        toolNames: extraction.toolNames.join(','),
-      },
-    });
-    this.logger.warn(
-      '[memory-curator] curation pass returned no JSON; input left untouched for the next pass',
-      {
-        sessionId,
-        usedTools: extraction.usedTools,
-        toolNames: extraction.toolNames,
-      },
-    );
-    return {
-      outcome: 'stalled',
-      extracted: 0,
-      merged: 0,
-      created: 0,
-      skipped: 0,
-    };
   }
 
   /**
@@ -859,11 +915,12 @@ export class MemoryCuratorService {
     drafts: readonly ExtractedMemoryDraft[],
     related: readonly { id: string; subject: string | null; content: string }[],
     budget: QueueSlotRetryBudget,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    options: CuratorCallOptions,
   ): Promise<readonly ResolvedMemoryDraft[]> {
     for (;;) {
       try {
-        return await this.llm.resolve(drafts, related, signal);
+        return await this.llm.resolve(drafts, related, signal, options);
       } catch (error: unknown) {
         if (!isQueueSlotTimeout(error)) throw error;
         if (signal?.aborted) throw error;
@@ -874,109 +931,6 @@ export class MemoryCuratorService {
         );
       }
     }
-  }
-
-  /**
-   * A gate stopped this pass before it could dispatch — TASK_2026_376 F4, and
-   * two more gates in R1.
-   *
-   * Deliberately the same shape as {@link recordCuratorStall}, because the
-   * caller's decision is the same one: the input was not consumed, so leave it
-   * where it is and curate it on the next drain. It therefore touches neither
-   * `lastRunAtMs` nor `lastRunStatsCache`, pushes no `curator-run`, and
-   * persists nothing.
-   *
-   * The event is `rate-limited` rather than a new kind. `MemoryCuratorEventKind`
-   * is consumed by the Activity surface, which already renders that kind as a
-   * warning meaning "a gate stopped this"; the `reason` in `stats` is what tells
-   * the gates apart, and `stats` is a free-form record. A new kind would be a
-   * frontend change for a distinction the frontend does not draw.
-   */
-  private recordCuratorDeferral(
-    sessionId: string,
-    detail: {
-      /**
-       * Which gate stopped the pass. All three share this method because the
-       * caller's decision is identical — the input was never read — and they
-       * are named apart because an operator diagnosing a quiet curator needs
-       * to know whether the host is congested, the queue is backed up, or the
-       * caller simply withdrew.
-       */
-      readonly reason:
-        | 'concurrency-slot-timeout'
-        | 'curator-queue-wait-timeout'
-        | 'caller-aborted';
-      readonly stage: 'extract' | 'resolve';
-      readonly completedWindows: number;
-      readonly windows: number;
-      readonly retriesSpent: number;
-    },
-  ): CuratorRunStats {
-    this.pushEvent({
-      kind: 'rate-limited',
-      timestamp: Date.now(),
-      sessionId,
-      stats: {
-        source: DEFERRAL_SOURCES[detail.reason],
-        reason: detail.reason,
-        stage: detail.stage,
-        completedWindows: detail.completedWindows,
-        windows: detail.windows,
-        retriesSpent: detail.retriesSpent,
-      },
-    });
-    this.logger.warn(
-      '[memory-curator] curation pass never dispatched; input left untouched for the next pass',
-      { sessionId, ...detail },
-    );
-    return {
-      outcome: 'stalled',
-      extracted: 0,
-      merged: 0,
-      created: 0,
-      skipped: 0,
-    };
-  }
-
-  private recordCuratorError(
-    sessionId: string,
-    error: unknown,
-    stage: 'extract' | 'resolve',
-    extractedCount = 0,
-  ): CuratorRunStats {
-    const detail = error instanceof Error ? error.message : String(error);
-    const message =
-      stage === 'extract'
-        ? `memory extraction failed: ${detail}`
-        : `memory resolution failed (${extractedCount} extracted): ${detail}`;
-    // `'ran'`, not `'stalled'`: the call was dispatched and failed. Whether a
-    // FAILED pass should also preserve its input is a separate question from
-    // F1 (which is about a pass that never ran) and is deliberately left at its
-    // pre-existing behaviour here. The one failure that no longer reaches this
-    // method is the concurrency-slot timeout — it never dispatched either, so
-    // it belongs with the stalls (`recordCuratorDeferral`, TASK_2026_376 F4).
-    const zeroedStats: CuratorRunStats = {
-      outcome: 'ran',
-      extracted: 0,
-      merged: 0,
-      created: 0,
-      skipped: 0,
-    };
-    this.lastRunAtMs = Date.now();
-    this.lastRunStatsCache = zeroedStats;
-    this.pushEvent({
-      kind: 'curator-error',
-      timestamp: this.lastRunAtMs,
-      sessionId,
-      error: message,
-    });
-    this.logger.warn('[memory-curator] curator LLM run failed', {
-      sessionId,
-      stage,
-      extracted: extractedCount,
-      error: detail,
-    });
-    return zeroedStats;
   }
 
   /**
@@ -1003,6 +957,8 @@ export class MemoryCuratorService {
     try {
       corpora = this.corpusStore.list({ workspaceRoot });
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn here; no corpus is
+      // auto-rebuilt on this pass, and the next trigger tries again.
       this.logger.warn('[memory-curator] auto-rebuild corpus listing failed', {
         error: err instanceof Error ? err.message : String(err),
       });

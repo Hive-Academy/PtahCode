@@ -7,6 +7,8 @@
  */
 
 import type { SessionId } from '../branded.types';
+import type { SessionOrganizationSummary } from '../session-organization.types';
+import type { SessionTurnPhase } from './stream-background';
 
 /**
  * ExecutionNodeType - Discriminated union for node classification
@@ -67,6 +69,57 @@ export interface MessageTokenUsage {
 }
 
 /**
+ * Payloads a retention pass is allowed to bound on an ExecutionNode.
+ *
+ * `content` is deliberately absent: for `text` and `thinking` nodes it is the
+ * assistant's prose, which is the thing the transcript exists to show.
+ */
+export type NodeRetentionField = 'toolInput' | 'toolOutput';
+
+/**
+ * NodeRetentionNotice - "this node's tool payload was bounded, and here is what
+ * went".
+ *
+ * **Written by** `capFinalizedTree` in
+ * `libs/frontend/chat-streaming/src/lib/execution-tree-retention.ts`.
+ * **Read by** `ToolInputDisplayComponent` and `ToolOutputDisplayComponent` in
+ * `libs/frontend/chat-ui/src/lib/molecules/tool-execution/`.
+ *
+ * It exists as a typed field rather than an in-band string marker (the shape
+ * `agent-output-retention.ts` is forced into for a flat `string`) so that two
+ * properties come for free: the marker cannot be eaten by a later trim, and
+ * re-applying the pass accumulates counts by READING A NUMBER instead of
+ * re-parsing its own prose. An in-band marker is written into the payload as
+ * well, so a user who copies the tool output out of the transcript takes the
+ * fact with them.
+ *
+ * Optional, and absent on every node written before this field existed — a
+ * restored `localStorage` tab or a `chat:resume` replay reads `undefined` and
+ * renders exactly as it always did.
+ */
+export interface NodeRetentionNotice {
+  /**
+   * Total characters dropped from this node, CUMULATIVE over every application
+   * of the pass. Never derived by re-parsing an in-band marker.
+   */
+  readonly droppedChars: number;
+  /**
+   * Which payloads were bounded. Emitted in the fixed order
+   * `['toolInput', 'toolOutput']` so the field is deterministic.
+   */
+  readonly capped: readonly NodeRetentionField[];
+  /**
+   * True when the payload could not be turned into text at all (a cycle, a
+   * `BigInt`, a throwing getter) and nothing was preserved. The notice is
+   * emitted either way — a cap the user cannot see is indistinguishable from
+   * data corruption.
+   */
+  readonly foldFailed: boolean;
+  /** Why the fold failed, when it did. Absent on a successful fold. */
+  readonly reason?: string;
+}
+
+/**
  * ExecutionNode - The core recursive data structure
  *
  * This interface enables true nested UI rendering where agents display
@@ -99,6 +152,8 @@ export interface ExecutionNode {
   readonly toolInput?: Record<string, unknown>;
   /** Tool execution output/result */
   readonly toolOutput?: unknown;
+  /** The tool result's error flag. */
+  readonly isError?: boolean;
   /** Tool call ID (for linking tool_use to tool_result) */
   readonly toolCallId?: string;
   /**
@@ -126,12 +181,6 @@ export interface ExecutionNode {
    * between hook (UUID format) and complete message (toolu_* format).
    */
   readonly agentId?: string;
-  /**
-   * Summary content for agent nodes - Real-time text updates from agent session.
-   * This is populated during streaming by the AgentSessionWatcherService,
-   * which tails the agent's JSONL file for text blocks.
-   */
-  readonly summaryContent?: string;
   /** Execution start timestamp (Unix epoch ms) */
   readonly startTime?: number;
   /** Execution end timestamp (Unix epoch ms) */
@@ -140,8 +189,8 @@ export interface ExecutionNode {
   readonly duration?: number;
   /** Token usage for this node (aligned with Claude SDK) */
   readonly tokenUsage?: MessageTokenUsage;
-  /** Cost in USD calculated from token usage */
-  readonly cost?: number;
+  /** Cost in USD calculated from token usage, or null when pricing is unknown */
+  readonly cost?: number | null;
   /** Model ID used for this execution (e.g., 'claude-opus-4-5-20251101') */
   readonly model?: string;
   /** Tool execution count (for agents) */
@@ -160,6 +209,12 @@ export interface ExecutionNode {
   readonly isHighlighted?: boolean;
   /** Whether this is a background agent (continues executing independently of main turn) */
   readonly isBackground?: boolean;
+  /**
+   * Present only when this node's `toolInput` / `toolOutput` were bounded by
+   * the finalized-tree retention pass. See {@link NodeRetentionNotice} for who
+   * writes it and who reads it.
+   */
+  readonly retention?: NodeRetentionNotice;
 }
 
 /**
@@ -168,6 +223,8 @@ export interface ExecutionNode {
 export interface ChatSessionSummary {
   /** Session identifier */
   readonly id: SessionId;
+  /** Stored canonical provider of the latest root turn, when known. */
+  readonly providerId?: string;
   /** Session display name */
   readonly name: string;
   /** Number of messages in session */
@@ -193,6 +250,18 @@ export interface ChatSessionSummary {
    * be resolved). Consumers must treat only an explicit `false` as expired.
    */
   readonly hasTranscript?: boolean;
+  /**
+   * Organization record (TASK_2026_580). Set by `session:list` only when the
+   * host serves organization; absent otherwise.
+   */
+  readonly organization?: SessionOrganizationSummary;
+  /** Live turn phase when the session is loaded in this host; absent otherwise. */
+  readonly livePhase?: SessionTurnPhase;
+  /**
+   * Opaque id of the named account profile bound to this session. Absent
+   * means the default (ambient) route or that no binding is known.
+   */
+  readonly accountProfileId?: string;
 }
 
 /**

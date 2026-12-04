@@ -10,9 +10,16 @@ import { injectable } from 'tsyringe';
  *
  * Batch A registers the `NoOp` default so DI resolves before the index lands;
  * Batch B re-points `TASK_INDEX_NOTIFIER_TOKEN` at the real `TaskIndexService`.
+ *
+ * The promise resolves with `false` when the notifier accepted the change but
+ * did not persist it (index store offline), so the folder is not visible in
+ * the index yet. Any other resolution means the change is visible.
  */
 export interface ITaskIndexNotifier {
-  applyFolderChange(workspaceRoot: string, folderName: string): Promise<void>;
+  applyFolderChange(
+    workspaceRoot: string,
+    folderName: string,
+  ): Promise<false | void>;
 }
 
 /** DI token — defined beside the port (skill-synthesis SPEC_FINDINGS_TOKEN pattern). */

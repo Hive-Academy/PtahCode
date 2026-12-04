@@ -1,0 +1,114 @@
+:host {
+  display: block;
+  --ptah-focus-ring-color: var(--ptah-link);
+}
+.skills-container {
+  container: skills / inline-size;
+}
+.skills-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ptah-gap-field);
+  margin-inline: auto;
+  padding: var(--ptah-surface-pad);
+  max-width: 1040px;
+}
+.skills-selection {
+  min-width: 0;
+}
+.skills-main {
+  padding-bottom: 140px;
+}
+@container skills (min-width: 960px) {
+  .skills-layout {
+    max-width: 1240px;
+    gap: var(--ptah-gap-group);
+    grid-template-columns: minmax(0, 1fr) 256px;
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas: 'header rail' 'coverage rail' 'main rail';
+    align-items: start;
+  }
+  .skills-header {
+    grid-area: header;
+  }
+  .skills-coverage {
+    grid-area: coverage;
+  }
+  .skills-main {
+    grid-area: main;
+    padding-bottom: 0;
+  }
+  .skills-selection {
+    grid-area: rail;
+  }
+}
+@container skills (min-width: 1440px) {
+  .skills-layout {
+    max-width: 1440px;
+    padding: var(--ptah-space-6);
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+}
+
+.skills-container {
+  overflow: visible;
+}
+
+.skills-layout.skills-layout--judged {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding: var(--ptah-space-4) 0;
+  overflow: visible;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  grid-template-areas: 'header' 'coverage' 'main' 'rail';
+  align-items: stretch;
+}
+
+.skills-layout--judged > .skills-header {
+  grid-area: header;
+}
+
+.skills-layout--judged > .skills-coverage {
+  grid-area: coverage;
+}
+
+.skills-layout--judged > .skills-main {
+  grid-area: main;
+  padding-bottom: var(--ptah-space-4);
+}
+
+.skills-layout--judged > .skills-selection {
+  grid-area: rail;
+  align-self: end;
+  width: 100%;
+}
+
+.skills-filter,
+.skills-item-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ptah-gap-controls);
+}
+.skills-filter {
+  justify-content: space-between;
+}
+.skills-item-filter select {
+  width: min(18rem, 100%);
+  min-width: 0;
+}
+@container skills (max-width: 640px) {
+  .skills-item-filter {
+    width: 100%;
+  }
+  .skills-item-filter select {
+    flex: 1;
+  }
+}
+
+.discard-draft-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}

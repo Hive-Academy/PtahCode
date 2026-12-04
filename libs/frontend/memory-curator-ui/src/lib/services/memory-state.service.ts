@@ -10,6 +10,22 @@ import type {
 
 import { MemoryRpcService } from './memory-rpc.service';
 
+/** Outcome of the last successful memory search index rebuild. */
+export interface MemoryRebuildOutcome {
+  /** Epoch-ms when the rebuild finished. */
+  readonly at: number;
+  readonly rebuiltFts: boolean;
+  readonly rebuiltVec: boolean;
+}
+
+/**
+ * Fixed sentence for a failed rebuild. Matches the backend's user error; it is
+ * used for every failure (including transport timeouts) so no raw error text
+ * reaches the tab.
+ */
+export const MEMORY_REBUILD_FAILED_MESSAGE =
+  'Could not rebuild the memory search index. See the logs for details.';
+
 /** UI-side filter for the tier selector (adds an "all" sentinel). */
 export type MemoryTierFilter = 'all' | MemoryTierWire;
 
@@ -44,6 +60,12 @@ export interface MemoryTierTotals {
  * - `filteredEntries`   — entries filtered by current tier filter.
  * - `totalsByTier`      — derived per-tier totals.
  */
+export interface MemoryPurgeStatus {
+  readonly running: boolean;
+  readonly error: string | null;
+  readonly info: string | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class MemoryStateService {
   private readonly rpcService = inject(MemoryRpcService);
@@ -54,7 +76,12 @@ export class MemoryStateService {
   private readonly _scopeFilter = signal<MemoryScopeFilter>('workspace');
   private readonly _stats = signal<MemoryStatsResult | null>(null);
   private readonly _loading = signal<boolean>(false);
+  private readonly _loadingMore = signal<boolean>(false);
+  private readonly _total = signal<number>(0);
   private readonly _error = signal<string | null>(null);
+  private readonly _rebuilding = signal<boolean>(false);
+  private readonly _rebuildResult = signal<MemoryRebuildOutcome | null>(null);
+  private readonly _rebuildError = signal<string | null>(null);
   private readonly _symbolQuery = signal<string>('');
   private readonly _symbolItems = signal<readonly CodeSymbolListItem[]>([]);
   private readonly _symbolTotal = signal<number>(0);
@@ -75,6 +102,8 @@ export class MemoryStateService {
    * `_entries` — a late refresh must not clobber a newer search and vice versa.
    */
   private entriesReqSeq = 0;
+  /** Workspace and tier of the list rows on the screen; null for none or a search. */
+  private entriesContext: string | null = null;
   private statsReqSeq = 0;
   private symbolsReqSeq = 0;
   public readonly entries = this._entries.asReadonly();
@@ -83,7 +112,34 @@ export class MemoryStateService {
   public readonly scopeFilter = this._scopeFilter.asReadonly();
   public readonly stats = this._stats.asReadonly();
   public readonly loading = this._loading.asReadonly();
+  public readonly loadingMore = this._loadingMore.asReadonly();
+  public readonly total = this._total.asReadonly();
+  /** Paging applies to the list only: it is off while a search is active. */
+  public readonly hasMore = computed(
+    () =>
+      this._query().trim().length === 0 &&
+      this._entries().length < this._total(),
+  );
   public readonly error = this._error.asReadonly();
+  /** Purge status. It is here so that it stays when the Health view closes. */
+  private readonly _purge = signal<MemoryPurgeStatus>({
+    running: false,
+    error: null,
+    info: null,
+  });
+  public readonly purge = this._purge.asReadonly();
+  public patchPurge(patch: Partial<MemoryPurgeStatus>): void {
+    this._purge.update((status) => ({ ...status, ...patch }));
+  }
+  /** True while `memory:rebuildIndex` is in flight (separate from `loading`). */
+  public readonly rebuilding = this._rebuilding.asReadonly();
+  /** Result of the last successful rebuild (or `null`). */
+  public readonly rebuildResult = this._rebuildResult.asReadonly();
+  /**
+   * Fixed failure sentence of the last rebuild (or `null`). Kept apart from
+   * `error()`, which list and stats loads clear and rewrite.
+   */
+  public readonly rebuildError = this._rebuildError.asReadonly();
   public readonly symbolQuery = this._symbolQuery.asReadonly();
   public readonly symbolItems = this._symbolItems.asReadonly();
   public readonly symbolTotal = this._symbolTotal.asReadonly();
@@ -169,18 +225,25 @@ export class MemoryStateService {
 
   /** Refresh the entry list from `memory:list`, optionally restricted to a tier. */
   public async refresh(): Promise<void> {
+    // A search is on the screen: run it again, so that the result and the
+    // search field agree and paging stays off.
+    if (this._query().trim()) {
+      await this.search(this._query());
+      return;
+    }
     const scoped = this.resolveScopedWorkspaceRoot();
     if (!scoped.ok) {
-      this._entries.set([]);
-      this._error.set(scoped.error);
+      this.clearEntries(scoped.error);
       return;
     }
     const seq = ++this.entriesReqSeq;
+    this._loadingMore.set(false);
     this._loading.set(true);
     this._error.set(null);
+    const tier = this._tierFilter();
+    const { workspaceRoot } = scoped;
+    const context = JSON.stringify([workspaceRoot ?? null, tier]);
     try {
-      const tier = this._tierFilter();
-      const { workspaceRoot } = scoped;
       const result = await this.rpcService.list({
         ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
         ...(tier !== 'all' ? { tier } : {}),
@@ -189,11 +252,74 @@ export class MemoryStateService {
       });
       if (seq !== this.entriesReqSeq) return;
       this._entries.set(result.memories);
+      this._total.set(result.total ?? result.memories.length);
+      this.entriesContext = context;
     } catch (err) {
+      // degradation-audit: reported - shown to the user through _error; a stale
+      // response's error is dropped because a newer request owns the list.
       if (seq !== this.entriesReqSeq) return;
-      this._error.set(toErrorMessage(err));
+      // Rows of another workspace or tier must not stay: the next page would
+      // use their count as its offset.
+      if (this.entriesContext !== context) {
+        this._entries.set([]);
+        this._total.set(0);
+        this.entriesContext = null;
+      }
+      this._error.set(failureMessage('list', err));
     } finally {
       if (seq === this.entriesReqSeq) this._loading.set(false);
+    }
+  }
+
+  /** No scope can be resolved: drop the rows and each pending request. */
+  private clearEntries(error: string): void {
+    ++this.entriesReqSeq;
+    this._loading.set(false);
+    this._loadingMore.set(false);
+    this._entries.set([]);
+    this._total.set(0);
+    this.entriesContext = null;
+    this._error.set(error);
+  }
+
+  /** Append the next page of the current list, ignoring stale responses. */
+  public async loadMore(): Promise<void> {
+    if (this._loading() || this._loadingMore() || !this.hasMore()) return;
+    const scoped = this.resolveScopedWorkspaceRoot();
+    if (!scoped.ok) {
+      this._error.set(scoped.error);
+      return;
+    }
+    const seq = ++this.entriesReqSeq;
+    const offset = this._entries().length;
+    this._loadingMore.set(true);
+    this._error.set(null);
+    try {
+      const tier = this._tierFilter();
+      const { workspaceRoot } = scoped;
+      const result = await this.rpcService.list({
+        ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+        ...(tier !== 'all' ? { tier } : {}),
+        limit: 200,
+        offset,
+      });
+      if (seq !== this.entriesReqSeq) return;
+      const ids = new Set(this._entries().map((entry) => entry.id));
+      this._entries.update((entries) => [
+        ...entries,
+        ...result.memories.filter((entry) => {
+          if (ids.has(entry.id)) return false;
+          ids.add(entry.id);
+          return true;
+        }),
+      ]);
+      this._total.set(result.total ?? this._entries().length);
+    } catch (err) {
+      // degradation-audit: reported - the list error alert shows the failure
+      if (seq !== this.entriesReqSeq) return;
+      this._error.set(failureMessage('list', err));
+    } finally {
+      if (seq === this.entriesReqSeq) this._loadingMore.set(false);
     }
   }
 
@@ -211,11 +337,11 @@ export class MemoryStateService {
     }
     const scoped = this.resolveScopedWorkspaceRoot();
     if (!scoped.ok) {
-      this._entries.set([]);
-      this._error.set(scoped.error);
+      this.clearEntries(scoped.error);
       return;
     }
     const seq = ++this.entriesReqSeq;
+    this._loadingMore.set(false);
     this._loading.set(true);
     this._error.set(null);
     try {
@@ -226,15 +352,19 @@ export class MemoryStateService {
       );
       if (seq !== this.entriesReqSeq) return;
       this._entries.set(result.hits.map((hit) => hit.memory));
+      this._total.set(result.hits.length);
+      this.entriesContext = null;
     } catch (err) {
+      // degradation-audit: reported - shown to the user through _error; a stale
+      // response's error is dropped because a newer request owns the list.
       if (seq !== this.entriesReqSeq) return;
-      this._error.set(toErrorMessage(err));
+      this._error.set(failureMessage('search', err));
     } finally {
       if (seq === this.entriesReqSeq) this._loading.set(false);
     }
   }
 
-  public async pin(id: string): Promise<void> {
+  public async pin(id: string): Promise<boolean> {
     this._error.set(null);
     try {
       const res = await this.rpcService.pin(id);
@@ -243,12 +373,17 @@ export class MemoryStateService {
           list.map((m) => (m.id === id ? { ...m, pinned: res.pinned } : m)),
         );
       }
+      if (!res.success) this._error.set(memoryFailureMessage('pin'));
+      return res.success;
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through _error; the
+      // caller gets false and the row keeps its pin state.
+      this._error.set(failureMessage('pin', err));
+      return false;
     }
   }
 
-  public async unpin(id: string): Promise<void> {
+  public async unpin(id: string): Promise<boolean> {
     this._error.set(null);
     try {
       const res = await this.rpcService.unpin(id);
@@ -257,32 +392,53 @@ export class MemoryStateService {
           list.map((m) => (m.id === id ? { ...m, pinned: res.pinned } : m)),
         );
       }
+      if (!res.success) this._error.set(memoryFailureMessage('pin'));
+      return res.success;
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through _error; the
+      // caller gets false and the row keeps its pin state.
+      this._error.set(failureMessage('pin', err));
+      return false;
     }
   }
 
-  public async forget(id: string): Promise<void> {
+  public async forget(id: string): Promise<boolean> {
     this._error.set(null);
     try {
       const res = await this.rpcService.forget(id);
-      if (res.success) {
+      // The rows can be another result set by now: change the total only
+      // when the forgotten memory is one of them.
+      if (res.success && this._entries().some((m) => m.id === id)) {
         this._entries.update((list) => list.filter((m) => m.id !== id));
+        this._total.update((total) => Math.max(0, total - 1));
       }
+      if (!res.success) this._error.set(memoryFailureMessage('forget'));
+      return res.success;
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through _error; the
+      // caller gets false and the memory stays listed.
+      this._error.set(failureMessage('forget', err));
+      return false;
     }
   }
 
   public async rebuildIndex(): Promise<void> {
-    this._loading.set(true);
-    this._error.set(null);
+    if (this._rebuilding()) return;
+    this._rebuilding.set(true);
+    this._rebuildResult.set(null);
+    this._rebuildError.set(null);
     try {
-      await this.rpcService.rebuildIndex('both');
+      const result = await this.rpcService.rebuildIndex('both');
+      this._rebuildResult.set({
+        at: Date.now(),
+        rebuiltFts: result.rebuiltFts,
+        rebuiltVec: result.rebuiltVec,
+      });
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      console.warn('[memory-state] rebuildIndex failed', err);
+      this._rebuildError.set(MEMORY_REBUILD_FAILED_MESSAGE);
     } finally {
-      this._loading.set(false);
+      this._rebuilding.set(false);
     }
   }
 
@@ -303,8 +459,10 @@ export class MemoryStateService {
       if (seq !== this.statsReqSeq) return;
       this._stats.set(stats);
     } catch (err) {
+      // degradation-audit: reported - shown to the user through _error; the
+      // stats strip keeps its previous counts. A stale response is dropped.
       if (seq !== this.statsReqSeq) return;
-      this._error.set(toErrorMessage(err));
+      this._error.set(failureMessage('stats', err));
     }
   }
 
@@ -358,8 +516,10 @@ export class MemoryStateService {
       this._symbolItems.set(result.items);
       this._symbolTotal.set(result.total);
     } catch (err) {
+      // degradation-audit: reported - shown to the user through _symbolError;
+      // a stale response's error is dropped.
       if (seq !== this.symbolsReqSeq) return;
-      this._symbolError.set(toErrorMessage(err));
+      this._symbolError.set(failureMessage('symbols', err));
     } finally {
       if (seq === this.symbolsReqSeq) this._symbolLoading.set(false);
     }
@@ -375,8 +535,27 @@ export class MemoryStateService {
 const NO_WORKSPACE_FOR_SCOPED_RPC =
   'No workspace is open — switch to "All workspaces" to see cross-workspace memories.';
 
-function toErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === 'string') return err;
-  return 'Unknown memory error';
+/**
+ * One fixed sentence per failed action. Rendered errors never carry backend
+ * or transport text; that detail goes to the console log only.
+ */
+const FAILURE_MESSAGES = {
+  list: 'Could not load memories. Try again.',
+  search: 'Could not search memories. Try again.',
+  pin: 'Could not change the memory pin. Try again.',
+  forget: 'Could not forget the memory. Try again.',
+  stats: 'Could not load memory stats. Try again.',
+  symbols: 'Could not load the indexed code symbols. Try again.',
+} as const;
+
+export type MemoryStateFailure = keyof typeof FAILURE_MESSAGES;
+
+function failureMessage(action: MemoryStateFailure, err: unknown): string {
+  console.warn(`[memory-state] ${action} failed`, err);
+  return FAILURE_MESSAGES[action];
+}
+
+/** The fixed sentence a failed action shows (exported for specs). */
+export function memoryFailureMessage(action: MemoryStateFailure): string {
+  return FAILURE_MESSAGES[action];
 }

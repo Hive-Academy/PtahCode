@@ -1,9 +1,11 @@
 export {
   generateEventId,
+  isHiddenTranscriptRecord,
   isSkillOrMetaContent,
   userMessageHasToolResult,
 } from './message-transform-helpers';
 export type {
+  BackgroundAnnounceOrigin,
   BackgroundTaskInfo,
   TransformerState,
   TransformerSessionId,

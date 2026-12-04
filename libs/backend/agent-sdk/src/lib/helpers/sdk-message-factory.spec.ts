@@ -73,3 +73,32 @@ describe('SdkMessageFactory.createUserMessage — origin stamping', () => {
     expect(msg.origin).toEqual(origin);
   });
 });
+
+describe('SdkMessageFactory.withText', () => {
+  it('replaces plain text content', async () => {
+    const factory = makeFactory();
+    const msg = await factory.createUserMessage({
+      content: 'old',
+      sessionId: SESSION_ID,
+    });
+    const next = factory.withText(msg, 'new');
+    expect(next.message.content).toBe('new');
+    expect(next.uuid).toBe(msg.uuid);
+    expect(msg.message.content).toBe('old');
+  });
+
+  it('replaces only the leading text block when attachments are present', async () => {
+    const factory = makeFactory();
+    const msg = await factory.createUserMessage({
+      content: 'old',
+      sessionId: SESSION_ID,
+      images: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }],
+    });
+    const next = factory.withText(msg, 'new');
+    const blocks = next.message.content as Array<{ type: string; text?: string }>;
+    expect(blocks[0]).toEqual({ type: 'text', text: 'new' });
+    expect(blocks.slice(1)).toEqual(
+      (msg.message.content as unknown[]).slice(1),
+    );
+  });
+});

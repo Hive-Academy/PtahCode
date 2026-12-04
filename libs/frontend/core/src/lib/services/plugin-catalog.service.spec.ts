@@ -9,7 +9,10 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import type { PluginInfo } from '@ptah-extension/shared';
+import type {
+  PluginConfigHomeStatus,
+  PluginInfo,
+} from '@ptah-extension/shared';
 
 import { ClaudeRpcService } from './claude-rpc.service';
 import { PluginCatalogService } from './plugin-catalog.service';
@@ -162,6 +165,29 @@ describe('PluginCatalogService — one read per view', () => {
     expect(service.hasEnabledPlugins()).toBe(true);
   });
 
+  it('reads a partial config record as "nothing opted in" instead of throwing', async () => {
+    // The e2e harness answers `plugins:get-config` with `{}`. This computed
+    // runs inside change detection on every chat welcome screen, and a throw
+    // there aborted the render pass that was registering a new canvas tile
+    // with the grid (PR #569 electron-e2e failures).
+    const call = jest.fn(async (method: string) => {
+      if (method === 'plugins:list-available') {
+        return rpcSuccess({ plugins: PLUGINS });
+      }
+      if (method === 'plugins:get-config') {
+        return rpcSuccess({} as never);
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    const service = makeService({ call });
+
+    await service.ensureLoaded();
+
+    expect(() => service.hasEnabledPlugins()).not.toThrow();
+    expect(service.hasEnabledPlugins()).toBe(false);
+    expect(() => service.enabledCount()).not.toThrow();
+  });
+
   it('drops an opt-out plugin from the count once it is denied', async () => {
     const rpc = makeRpc({
       enabledPluginIds: ['ptah-core'],
@@ -172,6 +198,57 @@ describe('PluginCatalogService — one read per view', () => {
     await service.ensureLoaded();
 
     expect(service.enabledCount()).toBe(1);
+  });
+
+  /**
+   * TASK_2026_524 — the Connected view needs the NAMES, not just the number.
+   *
+   * The count is now `enabledPlugins().length`, so these cases also pin that
+   * the two can no longer drift apart.
+   */
+  it('lists an opt-out plugin absent from enabledPluginIds', async () => {
+    const rpc = makeRpc({ enabledPluginIds: ['ptah-core'] });
+    const service = makeService(rpc);
+
+    await service.ensureLoaded();
+
+    expect(service.enabledPlugins().map((p) => p.id)).toEqual([
+      'ptah-core',
+      'ptah-harness-notes',
+    ]);
+  });
+
+  it('omits a plugin named in disabledPluginIds, opt-out or not', async () => {
+    const rpc = makeRpc({
+      enabledPluginIds: ['ptah-core', 'ptah-angular'],
+      disabledPluginIds: ['ptah-harness-notes', 'ptah-angular'],
+    });
+    const service = makeService(rpc);
+
+    await service.ensureLoaded();
+
+    expect(service.enabledPlugins().map((p) => p.id)).toEqual(['ptah-core']);
+  });
+
+  it('keeps enabledCount equal to the length of enabledPlugins', async () => {
+    const rpc = makeRpc({
+      enabledPluginIds: ['ptah-core', 'ptah-angular'],
+      disabledPluginIds: ['ptah-harness-notes'],
+    });
+    const service = makeService(rpc);
+
+    await service.ensureLoaded();
+
+    expect(service.enabledCount()).toBe(service.enabledPlugins().length);
+    expect(service.enabledCount()).toBe(2);
+  });
+
+  it('reports no enabled plugins before a read lands', () => {
+    const rpc = makeRpc({ manual: true });
+    const service = makeService(rpc);
+
+    expect(service.enabledPlugins()).toEqual([]);
+    expect(service.enabledCount()).toBe(0);
   });
 
   it('reports loading while a read someone else started is in flight', async () => {
@@ -226,6 +303,8 @@ describe('PluginCatalogService — failure', () => {
     expect(service.config()).toBeNull();
     expect(service.error()).toBe('handler exploded');
     expect(service.enabledCount()).toBe(0);
+    // Not the whole catalog: with no config, nothing is known to be on.
+    expect(service.enabledPlugins()).toEqual([]);
     // The list still landed, so the total is real.
     expect(service.pluginTotal()).toBe(3);
   });
@@ -499,5 +578,138 @@ describe('PluginCatalogService — workspace scope', () => {
     expect(rpc.countOf('plugins:list-available')).toBe(2);
     expect(service.pluginTotal()).toBe(2);
     expect(service.enabledCount()).toBe(2);
+  });
+});
+
+/**
+ * TASK_2026_701 (D14) — the plugin settings notice rides on `plugins:get-config`.
+ *
+ * `configHome` is published from the same read as `config`, kept out of
+ * `config()` itself, and scoped and cleared exactly like it.
+ */
+describe('PluginCatalogService — configHome', () => {
+  const QA = 'D:/projects/qa3elhamor';
+  const HUB = 'D:/projects/property-hub';
+
+  const CONFLICT: PluginConfigHomeStatus = {
+    harnessRoot: QA,
+    state: 'conflict',
+    governingFolder: `${QA}/apps/web`,
+    candidates: [
+      {
+        folder: `${QA}/apps/web`,
+        lastUpdated: '2026-10-20T10:00:00.000Z',
+        enabledCount: 2,
+        disabledCount: 0,
+        differsFromHome: true,
+      },
+      {
+        folder: `${QA}/apps/api`,
+        enabledCount: 1,
+        disabledCount: 1,
+        differsFromHome: true,
+      },
+    ],
+  };
+
+  function makeHomeRpc(homes: Record<string, PluginConfigHomeStatus | null>): {
+    call: jest.Mock;
+    setHostWorkspace: (path: string) => void;
+  } {
+    let hostWorkspace = QA;
+    const call = jest.fn(async (method: string) => {
+      if (method === 'plugins:list-available') {
+        return rpcSuccess({ plugins: PLUGINS });
+      }
+      if (method === 'plugins:get-config') {
+        const home = homes[hostWorkspace];
+        return rpcSuccess({
+          enabledPluginIds: ['ptah-core'],
+          disabledPluginIds: [],
+          disabledSkillIds: [],
+          ...(home ? { configHome: home } : {}),
+        });
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    return {
+      call,
+      setHostWorkspace: (path: string) => {
+        hostWorkspace = path;
+      },
+    };
+  }
+
+  it('is null before the read lands', () => {
+    const service = makeService(makeHomeRpc({ [QA]: CONFLICT }));
+    scopeOf().switchTo(QA);
+    expect(service.configHome()).toBeNull();
+  });
+
+  it('exposes the notice from plugins:get-config and keeps it out of config()', async () => {
+    const service = makeService(makeHomeRpc({ [QA]: CONFLICT }));
+    scopeOf().switchTo(QA);
+    await service.ensureLoaded();
+
+    expect(service.configHome()).toEqual(CONFLICT);
+    expect(service.config()).toEqual({
+      enabledPluginIds: ['ptah-core'],
+      disabledPluginIds: [],
+      disabledSkillIds: [],
+    });
+  });
+
+  it('is null when the host sends no notice (VS Code, CLI, or nothing to choose)', async () => {
+    const service = makeService(makeHomeRpc({ [QA]: null }));
+    scopeOf().switchTo(QA);
+    await service.ensureLoaded();
+
+    expect(service.config()).not.toBeNull();
+    expect(service.configHome()).toBeNull();
+  });
+
+  it('clears on a workspace switch and reads the new workspace notice', async () => {
+    const rpc = makeHomeRpc({ [QA]: CONFLICT, [HUB]: null });
+    const service = makeService(rpc);
+    const scope = scopeOf();
+
+    scope.switchTo(QA);
+    await service.ensureLoaded();
+    expect(service.configHome()).toEqual(CONFLICT);
+
+    scope.switchTo(HUB);
+    expect(service.configHome()).toBeNull();
+
+    rpc.setHostWorkspace(HUB);
+    await service.ensureLoaded();
+    expect(service.configHome()).toBeNull();
+  });
+
+  it('is null after a failed config read', async () => {
+    const service = makeService(makeRpc({ configFails: true }));
+    scopeOf().switchTo(QA);
+    await service.ensureLoaded();
+    expect(service.configHome()).toBeNull();
+  });
+
+  it('is null after a thrown read', async () => {
+    const service = makeService(makeRpc({ throws: true }));
+    scopeOf().switchTo(QA);
+    await service.ensureLoaded();
+    expect(service.configHome()).toBeNull();
+  });
+
+  it('follows a refresh that resolves the notice', async () => {
+    const homes: Record<string, PluginConfigHomeStatus | null> = {
+      [QA]: CONFLICT,
+    };
+    const service = makeService(makeHomeRpc(homes));
+    scopeOf().switchTo(QA);
+    await service.ensureLoaded();
+    expect(service.configHome()?.state).toBe('conflict');
+
+    homes[QA] = null;
+    await service.refresh();
+    expect(service.configHome()).toBeNull();
   });
 });

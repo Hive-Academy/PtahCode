@@ -1,9 +1,13 @@
 import type { DependencyContainer } from 'tsyringe';
 
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
+import {
+  MEMORY_TOKENS,
+  type IndexingRunDeps,
+} from '@ptah-extension/memory-curator';
 import { SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import { IndexingRpcHandlers } from '@ptah-extension/rpc-handlers';
@@ -52,15 +56,7 @@ function makeWebviewManager() {
   return { broadcastMessage: jest.fn().mockResolvedValue(undefined) };
 }
 
-/**
- * Let the deferred starts settle.
- *
- * Since TASK_2026_331 B1.T4 the memory-enabled lookup and the skill-synthesis
- * start are STARTED rather than awaited, so `await bootThothRuntime(...)` no
- * longer implies they have run. A handful of microtask turns is enough for the
- * immediately-resolving stubs these specs use — real work is naturally still
- * in flight, which is the point of the change.
- */
+/** Let deferred memory starts settle. */
 async function flushDeferredStarts(): Promise<void> {
   for (let i = 0; i < 8; i++) {
     await Promise.resolve();
@@ -174,7 +170,7 @@ describe('bootThothRuntime', () => {
     expect(memoryTrigger.start).toHaveBeenCalledTimes(1);
   });
 
-  it('broadcasts MEMORY_EXTRACTED only for curator runs that created memories', async () => {
+  it('broadcasts MEMORY_EXTRACTED only for curator runs that changed stored memories', async () => {
     const webviewManager = makeWebviewManager();
     let onEventCb: ((ev: Record<string, unknown>) => void) | null = null;
     const memoryCurator = {
@@ -194,9 +190,29 @@ describe('bootThothRuntime', () => {
     expect(onEventCb).not.toBeNull();
     const emit = onEventCb as unknown as (ev: Record<string, unknown>) => void;
 
-    emit({ kind: 'curator-run', stats: { created: 0 }, timestamp: 1 });
+    emit({
+      kind: 'curator-run',
+      stats: { created: 0, merged: 0 },
+      timestamp: 1,
+    });
     expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
 
+    emit({
+      kind: 'curator-run',
+      sessionId: 'merge-only',
+      stats: { created: 0, extracted: 2, merged: 2 },
+      timestamp: 2,
+    });
+    expect(webviewManager.broadcastMessage).toHaveBeenCalledWith(
+      MESSAGE_TYPES.MEMORY_EXTRACTED,
+      expect.objectContaining({
+        sessionId: 'merge-only',
+        created: 0,
+        merged: 2,
+      }),
+    );
+
+    webviewManager.broadcastMessage.mockClear();
     emit({
       kind: 'curator-run',
       sessionId: 's1',
@@ -214,6 +230,119 @@ describe('bootThothRuntime', () => {
         timestamp: 42,
       },
     );
+  });
+
+  it.each([1, 6, 9])(
+    'keeps one owned memory bridge across %i workspace boots and emits once',
+    async (bootCount) => {
+      const webviewManager = makeWebviewManager();
+      const listeners = new Set<(ev: Record<string, unknown>) => void>();
+      const subscriptionDispose = jest.fn();
+      const memoryCurator = {
+        start: jest.fn(),
+        onEvent: jest.fn((cb: (ev: Record<string, unknown>) => void) => {
+          listeners.add(cb);
+          return {
+            dispose: () => {
+              listeners.delete(cb);
+              subscriptionDispose();
+            },
+          };
+        }),
+      };
+      const observationQueue = { onCapture: jest.fn() };
+      const container = makeContainer([
+        [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+        [MEMORY_TOKENS.MEMORY_CURATOR, memoryCurator],
+        [MEMORY_TOKENS.OBSERVATION_QUEUE_STORE, observationQueue],
+        [TOKENS.WEBVIEW_MANAGER, webviewManager],
+      ]);
+      const refs = [];
+
+      for (let i = 0; i < bootCount; i++) {
+        refs.push(
+          await bootThothRuntime(container, { workspaceRoot: `/ws-${i}` }),
+        );
+      }
+
+      expect(listeners.size).toBe(1);
+      expect(subscriptionDispose).toHaveBeenCalledTimes(bootCount - 1);
+      expect(observationQueue.onCapture).not.toHaveBeenCalled();
+
+      webviewManager.broadcastMessage.mockClear();
+      for (const listener of listeners) {
+        listener({
+          kind: 'curator-run',
+          sessionId: 'session-a',
+          workspaceRoot: '/ws-origin',
+          stats: { created: 1, extracted: 2, merged: 0 },
+          timestamp: 42,
+        });
+      }
+      expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(1);
+      expect(webviewManager.broadcastMessage).toHaveBeenCalledWith(
+        MESSAGE_TYPES.MEMORY_EXTRACTED,
+        expect.objectContaining({ workspaceRoot: '/ws-origin' }),
+      );
+
+      refs[0].statusBridgeDisposables?.forEach((d) => d.dispose());
+      expect(listeners.size).toBe(bootCount === 1 ? 0 : 1);
+      refs.at(-1)?.statusBridgeDisposables?.forEach((d) => d.dispose());
+      expect(listeners.size).toBe(0);
+    },
+  );
+
+  it('keeps the healthy memory bridge when replacement subscription fails', async () => {
+    const webviewManager = makeWebviewManager();
+    const listeners = new Set<(ev: Record<string, unknown>) => void>();
+    const firstDispose = jest.fn();
+    let subscriptionAttempt = 0;
+    const memoryCurator = {
+      start: jest.fn(),
+      onEvent: jest.fn((cb: (ev: Record<string, unknown>) => void) => {
+        subscriptionAttempt += 1;
+        if (subscriptionAttempt === 2) {
+          throw new Error('replacement failed');
+        }
+        listeners.add(cb);
+        return {
+          dispose: () => {
+            listeners.delete(cb);
+            firstDispose();
+          },
+        };
+      }),
+    };
+    const container = makeContainer([
+      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+      [MEMORY_TOKENS.MEMORY_CURATOR, memoryCurator],
+      [TOKENS.WEBVIEW_MANAGER, webviewManager],
+    ]);
+
+    const firstRefs = await bootThothRuntime(container, {
+      workspaceRoot: '/ws-a',
+    });
+    await bootThothRuntime(container, { workspaceRoot: '/ws-b' });
+
+    expect(memoryCurator.onEvent).toHaveBeenCalledTimes(2);
+    expect(firstDispose).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(1);
+
+    for (const listener of listeners) {
+      listener({
+        kind: 'curator-run',
+        workspaceRoot: '/ws-a',
+        stats: { created: 1, extracted: 1, merged: 0 },
+        timestamp: 42,
+      });
+    }
+    expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(1);
+
+    firstRefs.statusBridgeDisposables?.forEach((disposable) =>
+      disposable.dispose(),
+    );
+    expect(firstDispose).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
   });
 
   // TASK_2026_296 item 1 — `CuratorEvent.sessionId` is optional at the source
@@ -285,54 +414,61 @@ describe('bootThothRuntime', () => {
     expect(embedderDispose).toHaveBeenCalledTimes(1);
   });
 
-  it('starts skill synthesis then the skill trigger', async () => {
-    const skillSynthesis = { start: jest.fn().mockResolvedValue(undefined) };
+  it('starts the skill trigger independently and gives the host its handle', async () => {
     const skillTrigger = { start: jest.fn() };
+    const onSkillTriggerStarted = jest.fn();
     const container = makeContainer([
       [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE, skillSynthesis],
       [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
       [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
     ]);
 
-    const refs = await bootThothRuntime(container, { workspaceRoot: '/ws' });
-    await flushDeferredStarts();
+    const refs = await bootThothRuntime(container, {
+      workspaceRoot: '/ws',
+      onSkillTriggerStarted,
+    });
 
-    expect(skillSynthesis.start).toHaveBeenCalledTimes(1);
     expect(skillTrigger.start).toHaveBeenCalledTimes(1);
-    expect(refs.skillSynthesis).toBe(skillSynthesis);
     expect(refs.skillTrigger).toBe(skillTrigger);
+    expect(onSkillTriggerStarted).toHaveBeenCalledWith(skillTrigger);
   });
 
-  it('leaves the skill trigger unstarted when skill synthesis fails to start', async () => {
-    const skillTrigger = { start: jest.fn() };
-    const container = makeContainer([
-      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
-      [
-        SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-        { start: jest.fn().mockRejectedValue(new Error('boom')) },
-      ],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
-      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
-    ]);
+  it('leaves the skill trigger ref null when starting it fails', async () => {
+    const skillTrigger = {
+      start: jest.fn(() => {
+        throw new Error('boom');
+      }),
+    };
+    const onSkillTriggerStarted = jest.fn();
+    const refs = await bootThothRuntime(
+      makeContainer([
+        [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+        [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
+        [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
+      ]),
+      { workspaceRoot: '/ws', onSkillTriggerStarted },
+    );
 
-    const refs = await bootThothRuntime(container, { workspaceRoot: '/ws' });
-    await flushDeferredStarts();
-
-    expect(refs.skillSynthesis).toBeNull();
     expect(refs.skillTrigger).toBeNull();
-    expect(skillTrigger.start).not.toHaveBeenCalled();
+    expect(onSkillTriggerStarted).not.toHaveBeenCalled();
   });
 
-  it('injects symbol run-deps into IndexingRpcHandlers and broadcasts indexing progress', async () => {
+  it('injects symbol run-deps that resolve the indexer stats and report progress through onProgress', async () => {
     const webviewManager = makeWebviewManager();
+    const stats = {
+      filesScanned: 10,
+      symbolsIndexed: 80,
+      errors: 0,
+      durationMs: 12,
+    };
     const symbolIndexer = {
       indexWorkspace: jest.fn(
         async (
           _root: string,
-          opts: { onProgress: (p: unknown) => void },
-        ): Promise<void> => {
-          opts.onProgress({ filesScanned: 5, totalFiles: 10 });
+          opts?: { onProgress?: (p: unknown) => void; userInitiated?: boolean },
+        ) => {
+          opts?.onProgress?.({ filesScanned: 5, totalFiles: 10 });
+          return stats;
         },
       ),
     };
@@ -347,32 +483,52 @@ describe('bootThothRuntime', () => {
     await bootThothRuntime(container, { workspaceRoot: '/ws' });
 
     expect(setRunDeps).toHaveBeenCalledTimes(1);
-    const runDeps = setRunDeps.mock.calls[0][0] as {
-      runSymbols: (root: string) => Promise<void>;
-    };
-    await runDeps.runSymbols('/ws');
+    const runDeps = setRunDeps.mock.calls[0][0] as IndexingRunDeps;
+    const onProgress = jest.fn();
+    await expect(runDeps.runSymbols('/ws', { onProgress })).resolves.toBe(
+      stats,
+    );
 
-    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledTimes(1);
-    expect(webviewManager.broadcastMessage).toHaveBeenCalledWith(
+    expect(onProgress).toHaveBeenCalledWith({
+      filesScanned: 5,
+      totalFiles: 10,
+    });
+    // Boot starts one governed run (no userInitiated). The click is the second.
+    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledTimes(2);
+    // These deps only serve `indexing:start` / `indexing:resume` — a click —
+    // so the run never waits on the background-work governor (TASK_2026_437).
+    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledWith(
+      '/ws',
+      expect.objectContaining({ userInitiated: true, onProgress }),
+    );
+    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledWith(
+      '/ws',
+      expect.not.objectContaining({ userInitiated: true }),
+    );
+    // Progress pushes belong to the indexing control service now.
+    expect(webviewManager.broadcastMessage).not.toHaveBeenCalledWith(
       MESSAGE_TYPES.INDEXING_PROGRESS,
-      expect.objectContaining({
-        pipeline: 'symbols',
-        percent: 50,
-        currentLabel: '5/10 files',
-        totalKnown: true,
-      }),
+      expect.anything(),
     );
   });
 
-  it('swallows AbortError from the symbol indexer but rethrows other failures', async () => {
+  it('passes AbortError and other failures through unchanged for the control service to classify', async () => {
     const setRunDeps = jest.fn();
     const abortError = new Error('aborted');
     abortError.name = 'AbortError';
+    const realFailure = new Error('real failure');
+    const scripted = [abortError, realFailure];
     const symbolIndexer = {
-      indexWorkspace: jest
-        .fn()
-        .mockRejectedValueOnce(abortError)
-        .mockRejectedValueOnce(new Error('real failure')),
+      indexWorkspace: jest.fn(
+        async (
+          _root: string,
+          opts?: { userInitiated?: boolean },
+        ): Promise<void> => {
+          if (!opts?.userInitiated) return;
+          const next = scripted.shift();
+          if (next) throw next;
+        },
+      ),
     };
     const container = makeContainer([
       [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
@@ -382,19 +538,129 @@ describe('bootThothRuntime', () => {
     ]);
 
     await bootThothRuntime(container, { workspaceRoot: '/ws' });
-    const runDeps = setRunDeps.mock.calls[0][0] as {
-      runSymbols: (root: string) => Promise<void>;
-    };
+    const runDeps = setRunDeps.mock.calls[0][0] as IndexingRunDeps;
 
-    await expect(runDeps.runSymbols('/ws')).resolves.toBeUndefined();
-    await expect(runDeps.runSymbols('/ws')).rejects.toThrow('real failure');
+    await expect(runDeps.runSymbols('/ws')).rejects.toBe(abortError);
+    await expect(runDeps.runSymbols('/ws')).rejects.toBe(realFailure);
+  });
+
+  it('passes the joined census marker through the RPC runSymbols bridge', async () => {
+    const setRunDeps = jest.fn();
+    const joined = Object.assign(Promise.resolve(undefined), {
+      joinedActiveCensus: true,
+    });
+    const symbolIndexer = {
+      indexWorkspace: jest.fn().mockImplementation(
+        (_root: string, opts?: { userInitiated?: boolean }) =>
+          opts?.userInitiated ? joined : Promise.resolve(undefined),
+      ),
+    };
+    const container = makeContainer([
+      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+      [CODE_SYMBOL_INDEXER, symbolIndexer],
+      [IndexingRpcHandlers, { setRunDeps }],
+      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
+    ]);
+
+    await bootThothRuntime(container, { workspaceRoot: '/ws' });
+    const runDeps = setRunDeps.mock.calls[0][0] as IndexingRunDeps;
+    const result = runDeps.runSymbols('/ws');
+    expect(result).toBe(joined);
+    expect(result.joinedActiveCensus).toBe(true);
+    await result;
+  });
+
+  it('routes the lifecycle full run through trackBackgroundRun and passes reindexFile through', async () => {
+    const progress = { filesScanned: 1, totalFiles: 2 };
+    const symbolIndexer = {
+      indexWorkspace: jest.fn(
+        async (
+          _root: string,
+          opts?: { onProgress?: (p: unknown) => void; signal?: AbortSignal },
+        ) => {
+          opts?.onProgress?.(progress);
+          return undefined;
+        },
+      ),
+      reindexFile: jest.fn().mockResolvedValue(undefined),
+      deleteFileSymbols: jest.fn().mockReturnValue(0),
+    };
+    const recordProgress = jest.fn();
+    let joinedSynchronously = false;
+    const indexingControl = {
+      getStatus: jest.fn().mockResolvedValue({ memoryEnabled: true }),
+      trackBackgroundRun: jest.fn(
+        async (
+          _root: string,
+          run: (onProgress: (p: unknown) => void) => Promise<unknown>,
+        ) => {
+          const before = symbolIndexer.indexWorkspace.mock.calls.length;
+          const pending = run(recordProgress);
+          joinedSynchronously =
+            symbolIndexer.indexWorkspace.mock.calls.length === before + 1;
+          return pending;
+        },
+      ),
+    };
+    let emit: ((batch: unknown) => void) | undefined;
+    const watcher = {
+      watch: jest.fn(
+        (_root: string, _opts: unknown, cb: (batch: unknown) => void) => {
+          emit = cb;
+          return { dispose: jest.fn() };
+        },
+      ),
+    };
+    const memoryCurator = { start: jest.fn(), onEvent: jest.fn() };
+    const container = makeContainer([
+      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+      [MEMORY_TOKENS.MEMORY_CURATOR, memoryCurator],
+      [MEMORY_TOKENS.INDEXING_CONTROL, indexingControl],
+      [CODE_SYMBOL_INDEXER, symbolIndexer],
+      [PLATFORM_TOKENS.WORKSPACE_WATCHER, watcher],
+      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
+    ]);
+
+    const refs = await bootThothRuntime(container, { workspaceRoot: '/ws' });
+    await flushDeferredStarts();
+
+    expect(indexingControl.trackBackgroundRun).toHaveBeenCalledTimes(1);
+    expect(indexingControl.trackBackgroundRun).toHaveBeenCalledWith(
+      '/ws',
+      expect.any(Function),
+    );
+    expect(joinedSynchronously).toBe(true);
+    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledWith(
+      '/ws',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        onProgress: recordProgress,
+      }),
+    );
+    expect(recordProgress).toHaveBeenCalledWith(progress);
+
+    emit?.({
+      root: '/ws',
+      changes: [{ path: '/ws/src/a.ts', kind: 'update' }],
+      overflow: false,
+      truncated: false,
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+
+    expect(symbolIndexer.reindexFile).toHaveBeenCalledWith(
+      '/ws/src/a.ts',
+      '/ws',
+    );
+    expect(indexingControl.trackBackgroundRun).toHaveBeenCalledTimes(1);
+    await refs.symbolWatcher?.close();
   });
 
   it('does not wire the symbol indexer when the connection is closed', async () => {
     const setRunDeps = jest.fn();
+    const indexWorkspace = jest.fn();
     const container = makeContainer([
       [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite({ isOpen: false })],
-      [CODE_SYMBOL_INDEXER, { indexWorkspace: jest.fn() }],
+      [CODE_SYMBOL_INDEXER, { indexWorkspace }],
       [IndexingRpcHandlers, { setRunDeps }],
       [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
     ]);
@@ -402,6 +668,58 @@ describe('bootThothRuntime', () => {
     await bootThothRuntime(container, { workspaceRoot: '/ws' });
 
     expect(setRunDeps).not.toHaveBeenCalled();
+    expect(indexWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('does not await the background symbol index', async () => {
+    let settled = false;
+    let release: (() => void) | undefined;
+    const symbolIndexer = {
+      indexWorkspace: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            release = () => {
+              settled = true;
+              resolve();
+            };
+          }),
+      ),
+    };
+    const container = makeContainer([
+      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+      [CODE_SYMBOL_INDEXER, symbolIndexer],
+      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
+    ]);
+
+    const refs = await bootThothRuntime(container, { workspaceRoot: '/ws' });
+    await flushDeferredStarts();
+
+    expect(symbolIndexer.indexWorkspace).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    expect(refs.symbolWatcher).not.toBeNull();
+    await refs.symbolWatcher?.close();
+    await refs.symbolWatcher?.close();
+    release?.();
+  });
+
+  it('logs one non-fatal warning when the background symbol index fails', async () => {
+    const symbolIndexer = {
+      indexWorkspace: jest.fn().mockRejectedValue(new Error('disk')),
+    };
+    const container = makeContainer([
+      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
+      [CODE_SYMBOL_INDEXER, symbolIndexer],
+      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
+    ]);
+
+    await bootThothRuntime(container, { workspaceRoot: '/ws' });
+    await flushDeferredStarts();
+
+    const warnings = (console.warn as jest.Mock).mock.calls.filter((call) =>
+      String(call[0]).includes('indexWorkspace failed'),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.[1]).toBe('disk');
   });
 
   it('starts the workspace file index for the active workspace root', async () => {
@@ -442,7 +760,6 @@ describe('bootThothRuntime', () => {
       sqliteConnection: null,
       memoryCurator: null,
       memoryTrigger: null,
-      skillSynthesis: null,
       skillTrigger: null,
       cronScheduler: null,
       symbolWatcher: null,
@@ -453,36 +770,6 @@ describe('bootThothRuntime', () => {
   // -------------------------------------------------------------------------
   // TASK_2026_331 B1.T4 — what the boot awaits, and what it merely starts.
   // -------------------------------------------------------------------------
-
-  it('resolves while a slow skill-synthesis start is still pending', async () => {
-    let releaseStart!: () => void;
-    const skillSynthesis = {
-      start: jest.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseStart = resolve;
-          }),
-      ),
-    };
-    const skillTrigger = { start: jest.fn() };
-    const container = makeContainer([
-      [PERSISTENCE_TOKENS.SQLITE_CONNECTION, makeSqlite()],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE, skillSynthesis],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
-      [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
-    ]);
-
-    const refs = await bootThothRuntime(container, { workspaceRoot: '/ws' });
-
-    // The boot is DONE while the scan behind it has not even resolved.
-    expect(skillSynthesis.start).toHaveBeenCalledTimes(1);
-    expect(skillTrigger.start).not.toHaveBeenCalled();
-    expect(refs.skillSynthesis).toBe(skillSynthesis);
-
-    releaseStart();
-    await flushDeferredStarts();
-    expect(skillTrigger.start).toHaveBeenCalledTimes(1);
-  });
 
   it('resolves while the memoryEnabled probe is still pending', async () => {
     let releaseStatus!: (v: { memoryEnabled: boolean }) => void;
@@ -542,14 +829,6 @@ describe('bootThothRuntime', () => {
         },
       ],
       [
-        SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-        {
-          start: jest.fn(async () => {
-            order.push('skillSynthesis.start');
-          }),
-        },
-      ],
-      [
         TOKENS.WORKSPACE_FILE_INDEX_SERVICE,
         {
           start: jest.fn(async () => {
@@ -565,7 +844,6 @@ describe('bootThothRuntime', () => {
 
     expect(order[0]).toBe('openAndMigrate');
     expect(order).toContain('memoryTrigger.start');
-    expect(order).toContain('skillSynthesis.start');
     expect(order).toContain('fileIndex.start');
   });
 
@@ -573,13 +851,13 @@ describe('bootThothRuntime', () => {
     const sqlite = makeSqlite();
     const memoryCurator = { start: jest.fn(), onEvent: jest.fn() };
     const memoryTrigger = { start: jest.fn() };
-    const skillSynthesis = { start: jest.fn().mockResolvedValue(undefined) };
+    const skillTrigger = { start: jest.fn() };
     const fileIndex = { start: jest.fn().mockResolvedValue(undefined) };
     const container = makeContainer([
       [PERSISTENCE_TOKENS.SQLITE_CONNECTION, sqlite],
       [MEMORY_TOKENS.MEMORY_CURATOR, memoryCurator],
       [MEMORY_TOKENS.MEMORY_TRIGGER_SERVICE, memoryTrigger],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE, skillSynthesis],
+      [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
       [TOKENS.WORKSPACE_FILE_INDEX_SERVICE, fileIndex],
       [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
     ]);
@@ -595,7 +873,7 @@ describe('bootThothRuntime', () => {
     expect(sqlite.openAndMigrate).not.toHaveBeenCalled();
     expect(memoryCurator.start).not.toHaveBeenCalled();
     expect(memoryTrigger.start).not.toHaveBeenCalled();
-    expect(skillSynthesis.start).not.toHaveBeenCalled();
+    expect(skillTrigger.start).not.toHaveBeenCalled();
     expect(fileIndex.start).not.toHaveBeenCalled();
     expect(refs.sqliteConnection).toBeNull();
   });
@@ -610,12 +888,12 @@ describe('bootThothRuntime', () => {
       }),
     });
     const memoryTrigger = { start: jest.fn() };
-    const skillSynthesis = { start: jest.fn().mockResolvedValue(undefined) };
+    const skillTrigger = { start: jest.fn() };
     const container = makeContainer([
       [PERSISTENCE_TOKENS.SQLITE_CONNECTION, sqlite],
       [MEMORY_TOKENS.MEMORY_CURATOR, { start: jest.fn(), onEvent: jest.fn() }],
       [MEMORY_TOKENS.MEMORY_TRIGGER_SERVICE, memoryTrigger],
-      [SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE, skillSynthesis],
+      [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
       [TOKENS.WEBVIEW_MANAGER, makeWebviewManager()],
     ]);
 
@@ -628,7 +906,7 @@ describe('bootThothRuntime', () => {
     expect(sqlite.openAndMigrate).toHaveBeenCalledTimes(1);
     expect(refs.sqliteConnection).toBe(sqlite);
     expect(memoryTrigger.start).not.toHaveBeenCalled();
-    expect(skillSynthesis.start).not.toHaveBeenCalled();
+    expect(skillTrigger.start).not.toHaveBeenCalled();
   });
 
   it('uses the host-supplied log prefix verbatim', async () => {

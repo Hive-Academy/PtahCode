@@ -21,6 +21,7 @@
  */
 
 import { copyFileSync, existsSync, readFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type {
@@ -28,11 +29,25 @@ import type {
   McpInstallTarget,
   McpServerConfig,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 import { atomicWriteWithRetry } from '../../fs/atomic-write';
-import { withWindowsRetrySync } from '../../fs/windows-retry';
+import {
+  describeError,
+  errorCode,
+  withWindowsRetrySync,
+} from '../../fs/windows-retry';
 import { withMcpConfigLock } from './mcp-config-lock';
-import type { IHarnessMcpFacet } from './mcp-facet.port';
-import { configToJson, DEFAULT_URL_KEY, jsonToConfig } from './mcp-json-format';
+import type {
+  IHarnessMcpFacet,
+  McpFacetInspection,
+  McpSourceStatus,
+} from './mcp-facet.port';
+import {
+  configToJson,
+  DEFAULT_URL_KEY,
+  jsonToConfig,
+  type McpJsonDialect,
+} from './mcp-json-format';
 
 export interface JsonMcpFacetOptions {
   target: HarnessTargetId;
@@ -54,9 +69,29 @@ export interface JsonMcpFacetOptions {
    * Antigravity, which reads `serverUrl` and ignores `url` entirely.
    */
   urlKey?: string;
+  /**
+   * How entry fields are spelled. `opencode` renames the transport, the command
+   * and the environment all at once — see {@link McpJsonDialect}.
+   */
+  dialect?: McpJsonDialect;
   /** Overridable so specs can point `home` at a temp directory. */
   homeDir?: string;
+  /**
+   * How {@link JsonMcpFacet.inspect} waits before re-reading an empty file
+   * (see {@link readJsonStatus}). Defaults to a timer for the given
+   * milliseconds, which never blocks the event loop. Overridable so specs can
+   * change the file between the two reads without a real delay.
+   */
+  waitBeforeEmptyReread?: (ms: number) => Promise<void>;
+  /**
+   * Receives a warning when the legacy read fails for a reason other than a
+   * missing file. Optional, so callers without a logger keep working.
+   */
+  logger?: Pick<Logger, 'warn'>;
 }
+
+/** How long `inspect` waits before re-reading a config file that read empty. */
+export const EMPTY_CONFIG_REREAD_DELAY_MS = 50;
 
 export class JsonMcpFacet implements IHarnessMcpFacet {
   readonly target: HarnessTargetId;
@@ -80,17 +115,56 @@ export class JsonMcpFacet implements IHarnessMcpFacet {
     return join(workspaceRoot, ...this.options.segments);
   }
 
-  readAll(workspaceRoot: string): Map<string, McpServerConfig> {
-    const servers = new Map<string, McpServerConfig>();
-    const path = this.configPath(workspaceRoot);
-    if (path === null) return servers;
+  canonicalize(config: McpServerConfig): McpServerConfig {
+    return jsonToConfig(
+      configToJson(
+        config,
+        this.options.includeType,
+        this.options.urlKey ?? DEFAULT_URL_KEY,
+        this.options.dialect ?? 'standard',
+      ),
+    );
+  }
 
-    const root = this.readServersObject(path);
-    for (const [key, value] of Object.entries(root)) {
-      if (typeof value !== 'object' || value === null) continue;
-      servers.set(key, jsonToConfig(value as Record<string, unknown>));
+  readAll(workspaceRoot: string): Map<string, McpServerConfig> {
+    const path = this.configPath(workspaceRoot);
+    if (path === null) return new Map();
+    return toServerMap(this.readServersObject(path));
+  }
+
+  async inspect(workspaceRoot: string): Promise<McpFacetInspection> {
+    const path = this.configPath(workspaceRoot);
+    if (path === null) return { status: 'missing', servers: new Map() };
+
+    const read = await readJsonStatus(
+      path,
+      this.options.waitBeforeEmptyReread ?? delay,
+    );
+    if (read.status !== 'ok') {
+      return {
+        status: read.status,
+        ...(read.error === undefined ? {} : { error: read.error }),
+        servers: new Map(),
+      };
     }
-    return servers;
+
+    const declared = read.json[this.options.rootKey];
+    if (declared === undefined) return { status: 'ok', servers: new Map() };
+    if (
+      typeof declared !== 'object' ||
+      declared === null ||
+      Array.isArray(declared)
+    ) {
+      return {
+        status: 'error',
+        error: `"${this.options.rootKey}" in ${path} is not an object`,
+        servers: new Map(),
+      };
+    }
+    return {
+      status: 'ok',
+      servers: toServerMap(declared as Record<string, unknown>),
+    };
   }
 
   write(
@@ -103,6 +177,7 @@ export class JsonMcpFacet implements IHarnessMcpFacet {
         config,
         this.options.includeType,
         this.options.urlKey ?? DEFAULT_URL_KEY,
+        this.options.dialect ?? 'standard',
       );
       return true;
     });
@@ -140,20 +215,97 @@ export class JsonMcpFacet implements IHarnessMcpFacet {
       );
     }
 
-    return withMcpConfigLock(path, () => {
-      const fileConfig = this.readJson(path);
+    return withMcpConfigLock(path, async () => {
+      const fileConfig = this.readJsonForWrite(path);
       const existing = fileConfig[this.options.rootKey];
+      if (existing !== undefined && !isPlainObject(existing)) {
+        throw new Error(
+          `Refusing to change ${this.configRelPath()}: "${this.options.rootKey}" is not an object. Fix the file, then retry.`,
+        );
+      }
       const servers: Record<string, unknown> =
-        typeof existing === 'object' && existing !== null
-          ? { ...(existing as Record<string, unknown>) }
-          : {};
+        existing === undefined ? {} : { ...existing };
 
-      if (!change(servers)) return Promise.resolve();
+      if (!change(servers)) return;
 
       fileConfig[this.options.rootKey] = servers;
       this.writeJson(path, fileConfig);
-      return Promise.resolve();
     });
+  }
+
+  /**
+   * The read the write path uses: strict where {@link readJson} is lenient.
+   *
+   * Only an absent file (ENOENT) or an empty one reads as `{}`, so the write
+   * creates or fills it. A file that exists but cannot be read, does not
+   * parse, or is not a JSON object is REFUSED: writing `{}` plus one server
+   * back over it would drop every other server the user declared. The thrown
+   * message names the file and the failure kind only, never its contents — a
+   * JSON parse error echoes the text it choked on, and MCP env and headers
+   * hold secrets.
+   */
+  private readJsonForWrite(path: string): Record<string, unknown> {
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(path);
+    } catch (error: unknown) {
+      if (errorCode(error) === 'ENOENT') return {};
+      this.options.logger?.warn(
+        '[harness-sync] MCP config unreadable; write refused',
+        {
+          target: this.target,
+          code: errorCode(error),
+          errorName: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      throw new Error(
+        `Refusing to change ${this.configRelPath()}: the file exists but could not be read (${errorCode(error) ?? 'unknown error'}). Fix the file, then retry.`,
+        { cause: error },
+      );
+    }
+
+    // Strict decode: a lenient one turns invalid bytes into U+FFFD, the text
+    // still parses, and the rewrite would save the replacement characters.
+    let text: string;
+    try {
+      text = stripBom(STRICT_UTF8.decode(bytes));
+    } catch (error: unknown) {
+      this.options.logger?.warn(
+        '[harness-sync] MCP config is not valid UTF-8; write refused',
+        {
+          target: this.target,
+          errorName: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      throw new Error(
+        `Refusing to change ${this.configRelPath()}: the file is not valid UTF-8 text. Fix the file, then retry.`,
+        { cause: error },
+      );
+    }
+    if (text.trim() === '') return {};
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error: unknown) {
+      this.options.logger?.warn(
+        '[harness-sync] MCP config malformed; write refused',
+        {
+          target: this.target,
+          errorName: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      throw new Error(
+        `Refusing to change ${this.configRelPath()}: the file is not valid JSON. Fix the file, then retry.`,
+        { cause: error },
+      );
+    }
+    if (!isPlainObject(parsed)) {
+      throw new Error(
+        `Refusing to change ${this.configRelPath()}: the file does not contain a JSON object. Fix the file, then retry.`,
+      );
+    }
+    return parsed;
   }
 
   private readServersObject(path: string): Record<string, unknown> {
@@ -163,13 +315,31 @@ export class JsonMcpFacet implements IHarnessMcpFacet {
       : {};
   }
 
+  /**
+   * The legacy read, for listing only: every failure — absent, unreadable,
+   * malformed — is `{}`. {@link readAll} depends on that. {@link inspect}
+   * needs to tell them apart and reads through {@link readJsonStatus}; the
+   * write path must refuse a damaged file and reads through
+   * {@link readJsonForWrite}.
+   */
   private readJson(path: string): Record<string, unknown> {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed: unknown = JSON.parse(stripBom(readFileSync(path, 'utf-8')));
       return typeof parsed === 'object' && parsed !== null
         ? (parsed as Record<string, unknown>)
         : {};
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - a missing config file reads
+      // as {} by contract (see above); an unreadable or malformed file is
+      // logged at warn when a logger is passed and also reads as {}. `inspect`
+      // reports it through `readJsonStatus` as status 'error'.
+      if (errorCode(error) !== 'ENOENT') {
+        this.options.logger?.warn('[harness-sync] MCP config unreadable', {
+          target: this.target,
+          code: errorCode(error),
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
       return {};
     }
   }
@@ -193,4 +363,111 @@ export class JsonMcpFacet implements IHarnessMcpFacet {
     }
     atomicWriteWithRetry(path, `${JSON.stringify(config, null, 2)}\n`);
   }
+}
+
+interface JsonConfigRead {
+  status: McpSourceStatus;
+  /** The parsed top-level object; `{}` unless `status` is `ok`. */
+  json: Record<string, unknown>;
+  error?: string;
+}
+
+/**
+ * Read and parse one JSON config file, keeping the reason a read failed.
+ *
+ * Only ENOENT on the first read is `missing`. Anything that does not parse to
+ * an object is `error`.
+ *
+ * **An empty file is read twice.** A non-atomic writer (an editor, a sync
+ * client, opencode itself) truncates before it writes, so an empty read may be
+ * a torn write rather than an empty config. The capability-toggle store calls
+ * any 0-byte item file `error` outright (implementation-plan.md C2), because
+ * Ptah writes those files itself, atomically, so an empty one can only be
+ * damage. These MCP files belong to third-party tools, and an empty one is also
+ * what a user's freshly created config looks like. Failing it closed forever
+ * would mark a legitimate "declares nothing" as unknown. So after
+ * {@link EMPTY_CONFIG_REREAD_DELAY_MS} the file is read again:
+ *
+ * - still empty → `ok` with no servers (a persistently empty file really does
+ *   declare nothing);
+ * - content now → that content is parsed like any first read;
+ * - the re-read fails, ENOENT included → `error` (the file changed under us,
+ *   so its contents are unknown).
+ *
+ * Whitespace-only counts as empty.
+ */
+async function readJsonStatus(
+  path: string,
+  wait: (ms: number) => Promise<void>,
+): Promise<JsonConfigRead> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf-8');
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { status: 'missing', json: {} };
+    return { status: 'error', json: {}, error: describeError(error) };
+  }
+
+  if (text.trim() === '') {
+    await wait(EMPTY_CONFIG_REREAD_DELAY_MS);
+    try {
+      text = await readFile(path, 'utf-8');
+    } catch (error) {
+      return { status: 'error', json: {}, error: describeError(error) };
+    }
+    if (text.trim() === '') return { status: 'ok', json: {} };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripBom(text));
+  } catch {
+    // degradation-audit: reported - returned as status 'error'. The parser
+    // message is dropped: it can quote the file, and MCP env holds secrets.
+    return { status: 'error', json: {}, error: `${path} is not valid JSON` };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return {
+      status: 'error',
+      json: {},
+      error: `${path} does not contain a JSON object`,
+    };
+  }
+  return { status: 'ok', json: parsed as Record<string, unknown> };
+}
+
+/**
+ * Resolve after `ms`. `inspect` runs on the extension host and Electron main
+ * thread, so the re-read wait is a timer and never blocks the event loop.
+ */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Throws on invalid UTF-8 instead of substituting U+FFFD. `ignoreBOM` keeps
+ * the BOM in the output so {@link stripBom} stays the one place it is removed.
+ */
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** Drop a leading UTF-8 byte order mark: valid in a file, rejected by JSON.parse. */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/** A non-null, non-array object. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Every entry of a server map that is an object, as a config. */
+function toServerMap(
+  declared: Record<string, unknown>,
+): Map<string, McpServerConfig> {
+  const servers = new Map<string, McpServerConfig>();
+  for (const [key, value] of Object.entries(declared)) {
+    if (typeof value !== 'object' || value === null) continue;
+    servers.set(key, jsonToConfig(value as Record<string, unknown>));
+  }
+  return servers;
 }

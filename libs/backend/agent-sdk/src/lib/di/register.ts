@@ -10,16 +10,80 @@
  * Registration uses singleton pattern to ensure consistent state across consumers.
  */
 
-import { DependencyContainer, Lifecycle } from 'tsyringe';
+import { SubagentToolStartCallbackRegistry } from '../helpers/subagent-tool-start-callback-registry';
+import {
+  DependencyContainer,
+  instanceCachingFactory,
+  Lifecycle,
+} from 'tsyringe';
+import { readDevOverrides, type DevOverrides } from './dev-overrides';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { TOKENS } from '@ptah-extension/vscode-core';
-import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  PLATFORM_TOKENS,
+  type IMcpGateway,
+  type IWorkspaceProvider,
+  type IWindowsJobAssigner,
+} from '@ptah-extension/platform-core';
+import type {
+  BackgroundWorkGovernor,
+  Logger,
+  SubagentRegistryService,
+} from '@ptah-extension/vscode-core';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
+import type { CodeOutliner } from '@ptah-extension/tool-output-reducers';
 import { SdkAgentAdapter } from '../sdk-agent-adapter';
+import {
+  SessionId,
+  type RuntimeHostCapabilities,
+  type IAgentAdapter,
+} from '@ptah-extension/shared';
+import {
+  RoutingAgentAdapter,
+  type RuntimeAdmissionPort,
+  type NativeChatAdapter,
+} from '../codex-app-server/routing-agent-adapter';
+import { createCodexChatMetadataPort } from '../wiring/codex-chat-metadata-port';
+import type { InitializedSessionRuntimeIdentityLookup } from '../wiring/session-runtime-identity-cache';
+import {
+  createLegacySessionControls,
+  type LegacySessionControlPorts,
+} from '../wiring/legacy-session-controls-composition';
+import {
+  guardRuntimeComposition,
+  defaultRuntimeHostCapabilitiesProvider,
+} from '../wiring/codex-runtime-composition';
+import { LegacySessionControls } from '../codex-app-server/legacy-session-controls';
+import {
+  SessionRuntimeRouter,
+  type NativeSessionControls,
+} from '../codex-app-server/session-runtime-router';
+import {
+  CodexChatAdapter,
+  type CodexChatAdapterPorts,
+} from '../codex-app-server/codex-chat-adapter';
+import { SessionApprovalRouter } from '../codex-app-server/session-approval-router';
+import { ProviderSessionChatAdapter } from '../provider-session/provider-session-chat-adapter';
+import type { ProviderSessionChatPorts } from '../provider-session/provider-session-chat-ports';
+import {
+  SESSION_USAGE_SINK,
+  type SessionUsageSink,
+} from '../session-stats/session-usage-sink';
+import type { IPricingProvider } from '../pricing.port';
 import { SdkTranscriptReaderAdapter } from '../sdk-transcript-reader.adapter';
 import { SessionMetadataStore } from '../session-metadata-store';
-import { SessionImporterService } from '../session-importer.service';
+import {
+  SDK_SESSION_IMPORT_BINDING_LOOKUP,
+  SessionImporterService,
+} from '../session-importer.service';
+import { SDK_NAMED_ACCOUNT_PERSISTENCE } from '../helpers/sdk-query-runner.service';
 import { SessionHistoryReaderService } from '../session-history-reader.service';
+import { SessionStatsReaderService } from '../session-stats';
+import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import { SessionToolDispositionRegistry } from '../helpers/session-tool-disposition.port';
+import { HostAttentionCoordinator } from '../permission/host-attention-coordinator';
 import { SdkMessageTransformer } from '../sdk-message-transformer';
 import { ClaudeCliDetector } from '../detector/claude-cli-detector';
 import {
@@ -45,8 +109,11 @@ import {
   CompactionConfigProvider,
   CompactionHookHandler,
   CompactionCallbackRegistry,
+  CompactionBoundaryGenerationRegistry,
   SessionIdResolvedCallbackRegistry,
+  AgentNoticeCallbackRegistry,
   SessionMcpStatusCallbackRegistry,
+  McpServerBackoffService,
   SessionTurnStateRegistry,
   SessionEndCallbackRegistry,
   SessionActivityRegistry,
@@ -73,14 +140,105 @@ import {
   WorktreeHookHandler,
   SlashCommandInterceptor,
   SessionForkService,
+  SessionTitleService,
   SdkRuntimeStateService,
   SdkAdapterEvents,
 } from '../helpers';
+import { NextTurnReminderQueue } from '../helpers/next-turn-reminder.queue';
+import { PlanApprovedCallbackRegistry } from '../helpers/plan-approved-callback-registry';
 import { InternalQueryService } from '../internal-query';
+import { StructuredDecisionAdapter } from '../lane-routing/structured-decision.adapter';
+import { CommitMessageGenerator } from '../commit-message/commit-message-generator.service';
+import { PeerSessionDirectory, PeerSessionMessenger } from '../peer-sessions';
 import { PluginLoaderService } from '../helpers/plugin-loader.service';
+import { HarnessPolicySync } from '../harness/harness-policy-sync';
+import { TurnStateForegroundSource } from '../helpers/turn-state-foreground-source';
+import { SessionPlanLimitCallbackRegistry } from '../helpers/plan-limits/session-plan-limit-callback-registry';
+import { SessionQuotaProbeService } from '../helpers/plan-limits/session-quota-probe.service';
+import { ClaudeIdleUsageProbeService } from '../helpers/plan-limits/claude-idle-usage-probe.service';
 import { SettingsExportService } from '../settings-export.service';
 import { SettingsImportService } from '../settings-import.service';
+import { SessionBudgetConfigProvider } from '../helpers/session-budget/session-budget-config.provider';
+import {
+  SessionBudgetService,
+  type SessionBudgetSessionControl,
+} from '../helpers/session-budget/session-budget.service';
+import { SessionRotationAdvisor } from '../helpers/compaction/session-rotation-advisor';
+import { MainThreadNoticeQueue } from '../helpers/main-thread-notice-queue';
+import { SubagentNoticeQueue } from '../helpers/subagent-notice-queue';
+import { ToolOutputCapper } from '../helpers/compaction/tool-output-capper';
+import { CompactionCoordinator } from '../helpers/compaction/compaction-coordinator';
+import { IdleCompactionService } from '../helpers/compaction/idle/idle-compaction.service';
+import { createUnrefScheduler } from '../helpers/compaction/idle/unref-scheduler';
+import { ContextUsagePort } from '../helpers/compaction/context-usage.port';
+import { SubagentBudgetMonitor } from '../helpers/compaction/subagent-budget-monitor';
+import { SubagentStopNotices } from '../helpers/compaction/subagent-stop-notices';
+import { SubagentBudgetStopCallbackRegistry } from '../helpers/subagent-budget-stop-callback-registry';
+import { SubagentHandoffFiles } from '../helpers/compaction/subagent-handoff-files';
+import { SubagentHandoffRecords } from '../helpers/compaction/subagent-handoff-record';
+import { SubagentHandoffIndex } from '../helpers/compaction/subagent-handoff-index';
+import {
+  MODEL_DISPATCH_PROVENANCE_TAP,
+  type ModelDispatchProvenanceTap,
+} from '../curator-llm-adapter/model-dispatch-provenance';
 import { SDK_TOKENS } from './tokens';
+import {
+  SessionHistoryRouter,
+  type NativeSessionHistoryPort,
+  type ProviderSessionHistoryPort,
+} from '../codex-app-server/session-history-router';
+
+const noOpModelDispatchProvenanceTap: ModelDispatchProvenanceTap = {
+  onModelDispatched: () => undefined,
+};
+
+function createIdleCompactionService(
+  c: DependencyContainer,
+  logger: Logger,
+  overrides: DevOverrides,
+): IdleCompactionService {
+  const workspace = c.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER, true)
+    ? c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    : undefined;
+  const events = c.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS, true)
+    ? c.resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
+    : undefined;
+  if (!workspace || !events) {
+    logger.debug('[IdleCompaction] Optional host signals unavailable', {
+      workspace: Boolean(workspace),
+      events: Boolean(events),
+    });
+  }
+  return new IdleCompactionService(
+    logger,
+    c.resolve<CompactionCoordinator>(SDK_TOKENS.SDK_COMPACTION_COORDINATOR),
+    c.resolve<CompactionConfigProvider>(
+      SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER,
+    ),
+    c.resolve<SessionTurnStateRegistry>(
+      SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    ),
+    {
+      sendIdleCompact: (sessionId, beforeEnqueue) =>
+        c
+          .resolve<SessionLifecycleManager>(
+            SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+          )
+          .sendIdleCompact(sessionId, beforeEnqueue),
+    },
+    c.resolve<CompactionCallbackRegistry>(
+      SDK_TOKENS.SDK_COMPACTION_CALLBACK_REGISTRY,
+    ),
+    events,
+    workspace,
+    {
+      scheduler: createUnrefScheduler(),
+      now: () => Date.now(),
+      cacheTtlMs: overrides.idleCacheTtlMs,
+    },
+    c.resolve<SessionStatsOwnerService>(SDK_TOKENS.SDK_SESSION_STATS_OWNER),
+  );
+}
 
 /**
  * Register all agent-sdk services in DI container
@@ -102,11 +260,46 @@ import { SDK_TOKENS } from './tokens';
 export function registerSdkServices(
   container: DependencyContainer,
   logger: Logger,
+  options: {
+    readonly devHost?: boolean;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly windowsJobs?: {
+      assigner: IWindowsJobAssigner;
+      binaryPath: string;
+      setting: () => boolean;
+    };
+  } = {},
 ): void {
+  const overrides = readDevOverrides(
+    options.devHost === true,
+    options.env ?? process.env,
+    logger,
+  );
   logger.info('[AgentSDK] Registering SDK services...');
+  registerCodexChatServices(container);
+  // Product hosts do not consume model-dispatch provenance. Benchmark record
+  // mode replaces this default with its collector after the container boots.
+  container.registerInstance(
+    MODEL_DISPATCH_PROVENANCE_TAP,
+    noOpModelDispatchProvenanceTap,
+  );
+  // Named Claude accounts stay release-held (TASK_2026_712 D7/D21): no host
+  // has a certified persistence or import-lookup adapter yet, so both resolve
+  // to null and every named admission or import refuses. A host replaces these
+  // defaults when it registers the certified adapters. A factory is required:
+  // tsyringe rejects `{ useValue: null }` (its check is `useValue != undefined`).
+  container.register(SDK_NAMED_ACCOUNT_PERSISTENCE, { useFactory: () => null });
+  container.register(SDK_SESSION_IMPORT_BINDING_LOOKUP, {
+    useFactory: () => null,
+  });
   container.register(
     SDK_TOKENS.SDK_SESSION_METADATA_STORE,
     { useClass: SessionMetadataStore },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    SDK_TOKENS.HOST_ATTENTION_COORDINATOR,
+    { useClass: HostAttentionCoordinator },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
@@ -138,9 +331,67 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  // Before the history reader, the stream transformer, the subagent hook
+  // handler and the adapter — all four inject it.
+  container.register(
+    SDK_TOKENS.SDK_SESSION_STATS_OWNER,
+    { useClass: SessionStatsOwnerService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
   container.register(
     SDK_TOKENS.SDK_SESSION_HISTORY_READER,
     { useClass: SessionHistoryReaderService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(SDK_TOKENS.SESSION_HISTORY_ROUTER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new SessionHistoryRouter(
+          () =>
+            c.resolve<SessionMetadataStore>(
+              SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+            ),
+          () =>
+            c.resolve<SessionHistoryReaderService>(
+              SDK_TOKENS.SDK_SESSION_HISTORY_READER,
+            ),
+          () =>
+            c.isRegistered(SDK_TOKENS.NATIVE_SESSION_HISTORY_PORT, true)
+              ? c.resolve<NativeSessionHistoryPort | null>(
+                  SDK_TOKENS.NATIVE_SESSION_HISTORY_PORT,
+                )
+              : undefined,
+          () =>
+            c.isRegistered(SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT, true)
+              ? c.resolve<ProviderSessionHistoryPort | null>(
+                  SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT,
+                )
+              : undefined,
+        ),
+    ),
+  });
+
+  container.register(
+    SDK_TOKENS.SDK_SESSION_STATS_READER,
+    { useClass: SessionStatsReaderService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Before the permission handler: it injects the registry as an OPTIONAL
+  // dependency, and tsyringe resolves that once, when the singleton handler is
+  // built — a later registration would leave the handler without it.
+  container.register(
+    SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+    { useClass: UnattendedSessionPolicyRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Resolved optionally by the permission handler, so it must be registered first.
+  container.register(
+    SDK_TOKENS.SDK_SESSION_TOOL_DISPOSITION,
+    { useClass: SessionToolDispositionRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -159,6 +410,12 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_MESSAGE_TRANSFORMER,
     { useClass: SdkMessageTransformer },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_SUBAGENT_STOP_NOTICES,
+    { useClass: SubagentStopNotices },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -191,12 +448,33 @@ export function registerSdkServices(
     { useClass: SubagentStopCallbackRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
+  container.register(
+    SDK_TOKENS.SDK_SUBAGENT_BUDGET_STOP_CALLBACK_REGISTRY,
+    { useClass: SubagentBudgetStopCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
 
+  container.register(
+    SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY,
+    { useClass: SubagentToolStartCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY,
     { useClass: PostToolUseCallbackRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
+  container.register(
+    SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY,
+    { useClass: PlanApprovedCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // One shared queue each: producers post host notices and the PostToolUse
+  // hook handler drains them. Registered first so the handler never gets an
+  // auto-constructed private instance.
+  container.registerSingleton(MainThreadNoticeQueue);
+  container.registerSingleton(SubagentNoticeQueue);
 
   container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_HOOK_HANDLER,
@@ -219,6 +497,12 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_USER_PROMPT_SUBMIT_CALLBACK_REGISTRY,
     { useClass: UserPromptSubmitCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_NEXT_TURN_REMINDER_QUEUE,
+    { useClass: NextTurnReminderQueue },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -312,11 +596,18 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
-  container.register(
-    SDK_TOKENS.SDK_PROCESS_SPAWNER,
-    { useClass: OffThreadProcessSpawner },
-    { lifecycle: Lifecycle.Singleton },
-  );
+  container.register(SDK_TOKENS.SDK_PROCESS_SPAWNER, {
+    useFactory: instanceCachingFactory((c: DependencyContainer) => {
+      const spawner = c.resolve(OffThreadProcessSpawner);
+      if (options.windowsJobs)
+        spawner.configureWindowsJobs(
+          options.windowsJobs.assigner,
+          options.windowsJobs.binaryPath,
+          options.windowsJobs.setting,
+        );
+      return spawner;
+    }),
+  });
 
   container.register(
     SDK_TOKENS.SDK_QUERY_RUNNER,
@@ -354,11 +645,153 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  container.register(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new CompactionConfigProvider(
+          c.resolve(TOKENS.CONFIG_MANAGER),
+          logger,
+          overrides.idleMinTokens,
+        ),
+    ),
+  });
+
+  // A factory rather than `useClass`: `SDK_CODE_OUTLINER` is optional and is
+  // bound by the hosts, not here. It is looked up when the capper is first
+  // resolved; when no host bound it, the capper gets none and Read reduction
+  // takes the log reducer plus the file path pointer. `MCP_GATEWAY` is
+  // optional the same way: with a gateway bound, the third-party tools it
+  // serves through `ptah` are capped like any other MCP tool.
+  container.register(SDK_TOKENS.SDK_TOOL_OUTPUT_CAPPER, {
+    useFactory: instanceCachingFactory((c) => {
+      const gateway = c.isRegistered(PLATFORM_TOKENS.MCP_GATEWAY, true)
+        ? c.resolve<IMcpGateway>(PLATFORM_TOKENS.MCP_GATEWAY)
+        : undefined;
+      return new ToolOutputCapper(
+        c.resolve<Logger>(TOKENS.LOGGER),
+        c.resolve<CompactionConfigProvider>(
+          SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER,
+        ),
+        c.isRegistered(SDK_TOKENS.SDK_CODE_OUTLINER, true)
+          ? c.resolve<CodeOutliner>(SDK_TOKENS.SDK_CODE_OUTLINER)
+          : undefined,
+        gateway ? (toolName) => gateway.isGatewayTool(toolName) : undefined,
+      );
+    }),
+  });
+
+  // A factory rather than `useClass`: the coordinator is a plain class (no
+  // tsyringe decorator) whose optional `timers` seam is for specs only; the
+  // container builds it with the default unref'd Node timers and routes a
+  // throwing state subscriber to the SDK logger.
+  container.register(SDK_TOKENS.SDK_COMPACTION_COORDINATOR, {
+    useFactory: instanceCachingFactory((c) => {
+      const logger = c.resolve<Logger>(TOKENS.LOGGER);
+      return new CompactionCoordinator(undefined, (error, change) =>
+        logger.warn('[CompactionCoordinator] State subscriber failed', {
+          sessionId: change.sessionId,
+          from: change.from,
+          to: change.to,
+          trigger: change.trigger,
+          errorType: error instanceof Error ? error.name : typeof error,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }),
+  });
+
+  let idleCompactionFailed = false;
+  container.register(SDK_TOKENS.SDK_IDLE_COMPACTION, {
+    useFactory: instanceCachingFactory((c) => {
+      if (idleCompactionFailed) return undefined;
+      try {
+        return createIdleCompactionService(c, logger, overrides);
+      } catch (cause) {
+        idleCompactionFailed = true;
+        logger.error(
+          '[IdleCompaction] Optional service unavailable',
+          cause instanceof Error ? cause : new Error(String(cause)),
+        );
+        return undefined;
+      }
+    }),
+  });
+
   container.register(
-    SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER,
-    { useClass: CompactionConfigProvider },
+    SDK_TOKENS.SDK_CONTEXT_USAGE_PORT,
+    { useClass: ContextUsagePort },
     { lifecycle: Lifecycle.Singleton },
   );
+
+  // A factory rather than `useClass`: `SessionLifecycleManager` injects the
+  // monitor, and the monitor needs the dispatcher, which injects the manager.
+  // The dispatcher is resolved on first use, after the manager exists, so
+  // constructing the manager does not recurse.
+  // The monitor picks the handoff's route. A foreground subagent's `Agent`
+  // tool result is still due, so the handoff goes to the main-thread notice
+  // queue and its PostToolUse drains it. A background subagent's tool result
+  // came back at spawn ("Async agent launched"), and the session budget
+  // clears pending notices at turn end, so the handoff is streamed to the
+  // parent as a user turn through the dispatcher.
+  container.register(SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR, {
+    useFactory: instanceCachingFactory((c) => {
+      const dispatcher = () =>
+        c.resolve<SubagentMessageDispatcher>(
+          SDK_TOKENS.SDK_SUBAGENT_MESSAGE_DISPATCHER,
+        );
+      const notices = c.resolve(MainThreadNoticeQueue);
+      const subagentNotices = c.resolve(SubagentNoticeQueue);
+      const agentNotices = c.resolve<AgentNoticeCallbackRegistry>(
+        SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY,
+      );
+      const logger = c.resolve<Logger>(TOKENS.LOGGER);
+      // Resolved on first use, like the dispatcher: the lifecycle manager
+      // injects this monitor.
+      const workspaceOf = (sessionId: string) =>
+        c
+          .resolve<SessionLifecycleManager>(
+            SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+          )
+          .getSessionWorkspace(sessionId);
+      const handoffFiles = new SubagentHandoffFiles(logger, workspaceOf);
+      return new SubagentBudgetMonitor(
+        logger,
+        c.resolve<CompactionConfigProvider>(
+          SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER,
+        ),
+        {
+          pushParentMessage: (sessionId, content) =>
+            dispatcher().pushParentMessage(sessionId, content),
+          postMainThreadNotice: (sessionId, text, onDropped) =>
+            notices.post(sessionId, text, onDropped),
+          withdrawMainThreadNotice: (sessionId, text) =>
+            notices.withdraw(sessionId, text),
+          postSubagentNotice: (agentId, text) =>
+            subagentNotices.post(agentId, text),
+          withdrawSubagentNotice: (agentId) =>
+            subagentNotices.withdraw(agentId),
+          announceSubagentNotice: (sessionId, agentId, notice, text) =>
+            agentNotices.notifyAll({
+              kind: 'subagent-notice',
+              sessionId,
+              agentId,
+              notice,
+              text,
+            }),
+        },
+        c.resolve<SubagentRegistryService>(TOKENS.SUBAGENT_REGISTRY_SERVICE),
+        handoffFiles,
+        // The durable handoff records and the index that names pending ones
+        // on main-thread prompts (UserPromptSubmit hook).
+        new SubagentHandoffRecords(logger, workspaceOf),
+        new SubagentHandoffIndex(logger),
+        c.resolve<SubagentBudgetStopCallbackRegistry>(
+          SDK_TOKENS.SDK_SUBAGENT_BUDGET_STOP_CALLBACK_REGISTRY,
+        ),
+        c.resolve<SubagentStopNotices>(SDK_TOKENS.SDK_SUBAGENT_STOP_NOTICES),
+      );
+    }),
+  });
 
   container.register(
     SDK_TOKENS.SDK_COMPACTION_CALLBACK_REGISTRY,
@@ -366,9 +799,32 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  // `instanceCachingFactory` rather than `useClass`: the registry's only
+  // constructor parameter is a defaulted primitive (`maxEntries = 256`) with
+  // no explicit type annotation, so TypeScript emits `Object` for its
+  // `design:paramtypes` entry and tsyringe's constructor auto-wiring tries
+  // (and fails) to resolve a dependency named "Object" — surfaced as
+  // "TypeInfo not known for \"Object\"" through every consumer's DI chain
+  // (`SdkMessageTransformer`, `SessionHistoryReaderService`, `PtahCliRegistry`
+  // in cli-agent-runtime). A factory sidesteps tsyringe's parameter
+  // resolution entirely and just calls the constructor directly, keeping the
+  // default-parameter API every existing spec constructs with `new
+  // CompactionBoundaryGenerationRegistry()` / `(n)`.
+  container.register(SDK_TOKENS.SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY, {
+    useFactory: instanceCachingFactory(
+      () => new CompactionBoundaryGenerationRegistry(),
+    ),
+  });
+
   container.register(
     SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
     { useClass: SessionIdResolvedCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY,
+    { useClass: AgentNoticeCallbackRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -380,6 +836,61 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  // Required by StreamTransformer; the plan-limit ledger subscribes.
+  container.register(
+    SDK_TOKENS.SDK_SESSION_PLAN_LIMIT_REGISTRY,
+    { useClass: SessionPlanLimitCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Resolved lazily by its consumers; it subscribes to the plan-limit registry
+  // and `turnFailed` when first constructed, before which it holds no cache.
+  container.register(
+    SDK_TOKENS.SDK_SESSION_QUOTA_PROBE,
+    { useClass: SessionQuotaProbeService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Singleton: the zero-turn guard must persist for the process, not per call.
+  container.register(
+    SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE,
+    { useClass: ClaudeIdleUsageProbeService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // `instanceCachingFactory` rather than `useClass`, for the same reason as
+  // the compaction registry above: the untokened `options?:
+  // McpServerBackoffOptions` parameter (an interface) emits `Object` in
+  // `design:paramtypes`, so tsyringe's auto-wiring throws "TypeInfo not known
+  // for \"Object\"" through every consumer (`SdkQueryOptionsBuilder`,
+  // `CapabilityResolverService` in cli-agent-runtime). The optional callback
+  // registries keep their `isOptional` semantics: passed only when registered.
+  container.register(SDK_TOKENS.SDK_MCP_SERVER_BACKOFF_SERVICE, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new McpServerBackoffService(
+          c.resolve<Logger>(TOKENS.LOGGER),
+          c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_MCP_STATUS_CALLBACK_REGISTRY,
+            true,
+          )
+            ? c.resolve<SessionMcpStatusCallbackRegistry>(
+                SDK_TOKENS.SDK_SESSION_MCP_STATUS_CALLBACK_REGISTRY,
+              )
+            : undefined,
+          undefined,
+          c.isRegistered(
+            SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+            true,
+          )
+            ? c.resolve<SessionIdResolvedCallbackRegistry>(
+                SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+              )
+            : undefined,
+        ),
+    ),
+  });
+
   container.registerSingleton(
     SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
     SessionTurnStateRegistry,
@@ -390,6 +901,38 @@ export function registerSdkServices(
   const turnStateRegistry = container.resolve<SessionTurnStateRegistry>(
     SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
   );
+  // Foreground source for the background-work governor (TASK_2026_437 C14):
+  // background lanes yield while any session is generating (a record stuck in
+  // `generating` past the stale ceiling, or one blocked on a permission /
+  // AskUserQuestion prompt, stops counting). The governor lives in
+  // vscode-core, which this lib already depends on; vscode-core cannot see the
+  // registry, so the source implements the structural `ForegroundActivitySource`.
+  // Every host registers the governor in `registerVsCodeCorePlatformAgnostic`
+  // before this runs; a container without it (a test host) simply has no
+  // foreground signal, and `InternalQueryService` reports that degradation.
+  if (container.isRegistered(TOKENS.BACKGROUND_WORK_GOVERNOR, true)) {
+    container
+      .resolve<BackgroundWorkGovernor>(TOKENS.BACKGROUND_WORK_GOVERNOR)
+      .addForegroundSource(
+        new TurnStateForegroundSource(
+          turnStateRegistry,
+          logger,
+          undefined,
+          undefined,
+          // A session blocked on a permission or AskUserQuestion prompt is
+          // not foreground work. Resolved lazily and retried by the source on
+          // every read: in Electron the webview manager the handler needs is
+          // registered AFTER these services, so resolving at subscription
+          // time fails; the first turn transition (a read) succeeds.
+          () =>
+            container.isRegistered(SDK_TOKENS.SDK_PERMISSION_HANDLER, true)
+              ? container.resolve<SdkPermissionHandler>(
+                  SDK_TOKENS.SDK_PERMISSION_HANDLER,
+                )
+              : undefined,
+        ),
+      );
+  }
   container
     .resolve<SessionIdResolvedCallbackRegistry>(
       SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
@@ -397,6 +940,17 @@ export function registerSdkServices(
     .register(({ tabId, realSessionId }) => {
       if (tabId) {
         turnStateRegistry.rekey(tabId, realSessionId);
+        // A PreCompact whose payload lacked `session_id` recorded its
+        // expectation under the tab id; move it onto the real id so
+        // chat:resume verifies it. Resolved LAZILY, at the first binding: an
+        // eager resolve here would make registration itself fail on any host
+        // where the registry cannot be constructed, instead of only the
+        // consumers that need it.
+        container
+          .resolve<CompactionBoundaryGenerationRegistry>(
+            SDK_TOKENS.SDK_COMPACTION_BOUNDARY_GENERATION_REGISTRY,
+          )
+          .rekey(tabId, realSessionId);
       }
     });
 
@@ -463,9 +1017,33 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  // Structured decision model (lane-routing port). One registration; every
+  // host that calls registerSdkServices binds the optional port.
+  container.register(
+    LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
+    { useClass: StructuredDecisionAdapter },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Stateless; resolved lazily by the `git:generateCommitMessage` handler, so
+  // its `TOKENS.GIT_INFO_SERVICE` dependency is the host's registration.
+  container.register(
+    SDK_TOKENS.SDK_COMMIT_MESSAGE_GENERATOR,
+    { useClass: CommitMessageGenerator },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
   container.register(
     SDK_TOKENS.SDK_PLUGIN_LOADER,
     { useClass: PluginLoaderService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Singleton: it remembers, per workspace root, the last policy fingerprint a
+  // harness pass acknowledged (TASK_2026_560, N4).
+  container.register(
+    SDK_TOKENS.SDK_HARNESS_POLICY_SYNC,
+    { useClass: HarnessPolicySync },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -494,8 +1072,63 @@ export function registerSdkServices(
   );
 
   container.register(
+    SDK_TOKENS.SDK_SESSION_TITLE_SERVICE,
+    { useClass: SessionTitleService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Session budget (TASK_2026_597 N7), advisory only. The service injects its
+  // provider by class token. Before the adapter, which injects the service.
+  container.register(SessionBudgetConfigProvider, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new SessionBudgetConfigProvider(
+          c.resolve(TOKENS.CONFIG_MANAGER),
+          logger,
+          overrides.sessionBudgetTokens,
+        ),
+    ),
+  });
+  container.registerSingleton(SessionRotationAdvisor);
+  // The lifecycle manager reads the budget at turn-end and the budget applies
+  // compact windows through lifecycle. Resolve the latter only when budget work
+  // needs it, matching the lazy factory used for other reciprocal SDK services.
+  container.register(SDK_TOKENS.SDK_SESSION_BUDGET, {
+    useFactory: instanceCachingFactory((c) => {
+      const lifecycle: SessionBudgetSessionControl = {
+        applySessionAutoCompactWindow: (...args) =>
+          c
+            .resolve<SessionLifecycleManager>(
+              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+            )
+            .applySessionAutoCompactWindow(...args),
+      };
+      return new SessionBudgetService(
+        c.resolve<Logger>(TOKENS.LOGGER),
+        c.resolve(SessionBudgetConfigProvider),
+        c.resolve(SDK_TOKENS.SDK_SESSION_STATS_OWNER),
+        lifecycle,
+        c.resolve(SessionRotationAdvisor),
+        c.resolve(MainThreadNoticeQueue),
+      );
+    }),
+  });
+
+  container.register(
     SDK_TOKENS.SDK_AGENT_ADAPTER,
     { useClass: SdkAgentAdapter },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_PEER_SESSION_DIRECTORY,
+    { useClass: PeerSessionDirectory },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_PEER_SESSION_MESSENGER,
+    { useClass: PeerSessionMessenger },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -506,8 +1139,218 @@ export function registerSdkServices(
   });
 }
 
+/** SDK-owned services below are registered once by registerSdkServices.
+ * Hosts override only the guarded nullable port tokens before first resolution. */
+export function registerCodexChatServices(
+  container: DependencyContainer,
+): void {
+  if (!container.isRegistered(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, true)) {
+    container.register(
+      SDK_TOKENS.RUNTIME_HOST_CAPABILITIES,
+      defaultRuntimeHostCapabilitiesProvider(),
+    );
+  }
+  if (!container.isRegistered(SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS, true)) {
+    container.register(SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS, {
+      useFactory: () => null,
+    });
+  }
+  for (const token of [
+    SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
+    SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS,
+    SDK_TOKENS.NATIVE_SESSION_CONTROLS,
+    SDK_TOKENS.NATIVE_SESSION_HISTORY_PORT,
+    SDK_TOKENS.RUNTIME_ADMISSION_PORT,
+    SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+    SDK_TOKENS.PROVIDER_SESSION_CONTROLS,
+    SDK_TOKENS.PROVIDER_SESSION_HISTORY_PORT,
+  ]) {
+    if (!container.isRegistered(token, true))
+      container.register(token, { useFactory: () => null });
+  }
+  container.register(SDK_TOKENS.LEGACY_SESSION_CONTROLS, {
+    useFactory: instanceCachingFactory((c) => {
+      const ports = c.resolve<LegacySessionControlPorts | null>(
+        SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS,
+      );
+      return ports ? createLegacySessionControls(ports) : null;
+    }),
+  });
+  container.register(SDK_TOKENS.SESSION_RUNTIME_ROUTER, {
+    useFactory: instanceCachingFactory((c) => {
+      const identities =
+        c.resolve<InitializedSessionRuntimeIdentityLookup | null>(
+          SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
+        );
+      const legacy = c.resolve<LegacySessionControls | null>(
+        SDK_TOKENS.LEGACY_SESSION_CONTROLS,
+      );
+      const native = c.resolve<NativeSessionControls | null>(
+        SDK_TOKENS.NATIVE_SESSION_CONTROLS,
+      );
+      const providerSessions = c.resolve<NativeSessionControls | null>(
+        SDK_TOKENS.PROVIDER_SESSION_CONTROLS,
+      );
+      return identities && legacy && (native || providerSessions)
+        ? new SessionRuntimeRouter(identities, legacy, native, providerSessions)
+        : null;
+    }),
+  });
+  const assertComposition = guardRuntimeComposition(container);
+  container.register(SDK_TOKENS.ROUTING_AGENT_ADAPTER, {
+    useFactory: instanceCachingFactory((c) => {
+      const identities =
+        c.resolve<InitializedSessionRuntimeIdentityLookup | null>(
+          SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
+        );
+      const native = c.resolve<NativeChatAdapter | null>(
+        SDK_TOKENS.CODEX_CHAT_ADAPTER,
+      );
+      const providerSessions = c.resolve<NativeChatAdapter | null>(
+        SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+      );
+      const admission = c.resolve<RuntimeAdmissionPort | null>(
+        SDK_TOKENS.RUNTIME_ADMISSION_PORT,
+      );
+      return identities && admission && (native || providerSessions)
+        ? new RoutingAgentAdapter(
+            identities,
+            c.resolve<IAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER),
+            native,
+            admission,
+            c.resolve<RuntimeHostCapabilities>(
+              SDK_TOKENS.RUNTIME_HOST_CAPABILITIES,
+            ),
+            providerSessions,
+          )
+        : null;
+    }),
+  });
+  container.beforeResolution(
+    SDK_TOKENS.ROUTING_AGENT_ADAPTER,
+    assertComposition,
+  );
+  container.register(SDK_TOKENS.SESSION_APPROVAL_ROUTER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new SessionApprovalRouter(
+          c.resolve<SdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER),
+          (payload) => {
+            // Exactly one host presents each cancellation: the provider-session
+            // host for its own sessions, else Codex (which also presents Claude
+            // prompts), else the provider-session host on a host without Codex.
+            const providerSessionPorts =
+              c.resolve<ProviderSessionChatPorts | null>(
+                SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+              );
+            const codexPorts = c.resolve<CodexChatAdapterPorts | null>(
+              SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
+            );
+            const providerSessionOwned =
+              !!providerSessionPorts &&
+              SessionId.validate(payload.sessionId) &&
+              c
+                .resolve<NativeChatAdapter | null>(
+                  SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+                )
+                ?.owns(payload.sessionId) === true;
+            const presentation = providerSessionOwned
+              ? providerSessionPorts?.presentation
+              : (codexPorts?.presentation ??
+                providerSessionPorts?.presentation);
+            presentation?.cancelPrompt(payload);
+          },
+        ),
+    ),
+  });
+  // Null when the host bound no provider-session ports (Claude/Codex-only hosts).
+  container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, {
+    useFactory: instanceCachingFactory((c) => {
+      const ports = c.resolve<ProviderSessionChatPorts | null>(
+        SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS,
+      );
+      if (!ports) return null;
+      return new ProviderSessionChatAdapter(
+        {
+          ...ports,
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
+          approvals: c.resolve<SessionApprovalRouter>(
+            SDK_TOKENS.SESSION_APPROVAL_ROUTER,
+          ),
+          // Optional: a host without the session store keeps usage in memory.
+          usageSink: c.isRegistered(SESSION_USAGE_SINK, true)
+            ? c.resolve<SessionUsageSink | null>(SESSION_USAGE_SINK)
+            : null,
+          pricing: c.isRegistered(SDK_TOKENS.PRICING_PROVIDER, true)
+            ? c.resolve<IPricingProvider | null>(SDK_TOKENS.PRICING_PROVIDER)
+            : null,
+        },
+        c.resolve<SessionTurnStateRegistry>(
+          SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+        ),
+        c.isRegistered(
+          SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+          true,
+        )
+          ? c.resolve<SessionIdResolvedCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+            )
+          : undefined,
+      );
+    }),
+  });
+  container.register(SDK_TOKENS.CODEX_CHAT_ADAPTER, {
+    useFactory: instanceCachingFactory((c) => {
+      const ports = c.resolve<CodexChatAdapterPorts | null>(
+        SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS,
+      );
+      if (!ports) return null;
+      const identities =
+        c.resolve<InitializedSessionRuntimeIdentityLookup | null>(
+          SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP,
+        );
+      if (!identities) return null;
+      return new CodexChatAdapter(
+        {
+          ...ports,
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
+          approvals: c.resolve<SessionApprovalRouter>(
+            SDK_TOKENS.SESSION_APPROVAL_ROUTER,
+          ),
+          metadata: {
+            ...createCodexChatMetadataPort(identities),
+            readUsage: ports.metadata.readUsage,
+            persistUsage: ports.metadata.persistUsage,
+            persistDuration: ports.metadata.persistDuration,
+          },
+        },
+        c.resolve<SessionTurnStateRegistry>(
+          SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+        ),
+        c.isRegistered(
+          SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+          true,
+        )
+          ? c.resolve<SessionIdResolvedCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
+            )
+          : undefined,
+      );
+    }),
+  });
+}
+
 export function wireAgentAdapterAliases(container: DependencyContainer): void {
   container.register(TOKENS.AGENT_ADAPTER, {
-    useFactory: (c) => c.resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER),
+    useFactory: (c) => {
+      const routing = c.isRegistered(SDK_TOKENS.ROUTING_AGENT_ADAPTER, true)
+        ? c.resolve<RoutingAgentAdapter | null>(
+            SDK_TOKENS.ROUTING_AGENT_ADAPTER,
+          )
+        : null;
+      return (
+        routing ?? c.resolve<SdkAgentAdapter>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      );
+    },
   });
 }

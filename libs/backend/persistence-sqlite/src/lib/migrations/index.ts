@@ -67,6 +67,55 @@ import { sql as sql0038GatewayMessageTurnState } from './0038_gateway_message_tu
 import { sql as sql0039ReapOrphanedQueueRows } from './0039_reap_orphaned_queue_rows';
 import { sql as sql0040SkillCandidateWorkspaceRoot } from './0040_skill_candidate_workspace_root';
 import { sql as sql0041SkillMdMigrationState } from './0041_skill_md_migration_state';
+import { sql as sql0042DbIntegrityCheckState } from './0042_db_integrity_check_state';
+import { sql as sql0043MemoryRetention } from './0043_memory_retention';
+import { sql as sql0044MemoryLifecycle } from './0044_memory_lifecycle';
+import { sql as sql0045SkillBacklogCleanup } from './0045_skill_backlog_cleanup';
+import { sql as sql0046MemoryMergeSubjectIndex } from './0046_memory_merge_subject_index';
+import { sql as sql0047MemoryRetentionHealth } from './0047_memory_retention_health';
+import { sql as sql0048MemoryQuarantine } from './0048_memory_quarantine';
+import { sql as sql0049MemorySedimentQuarantine } from './0049_memory_sediment_quarantine';
+import { sql as sql0050SessionOrganization } from './0050_session_organization';
+import { sql as sql0051SkillLifecycle } from './0051_skill_lifecycle';
+import { sql as sql0052MemoryBootScanFailures } from './0052_memory_boot_scan_failures';
+import { sql as sql0053MemoryBootScanFailureGeneration } from './0053_memory_boot_scan_failure_generation';
+import { sql as sql0054LaneOutcomeRecords } from './0054_lane_outcome_records';
+import { sql as sql0055SkillInvocationRunId } from './0055_skill_invocation_run_id';
+import { sql as sql0056SkillNullableGrades } from './0056_skill_nullable_grades';
+import {
+  sql as sql0057DropSkillPipeline,
+  vecSql as vecSql0057DropSkillPipeline,
+} from './0057_drop_skill_pipeline';
+import { sql as sql0058ProviderAccounts } from './0058_provider_accounts';
+import { sql as sql0059ProviderAccountSessionLinks } from './0059_provider_account_session_links';
+import { sql as sql0060ProviderAccountLeaseEpoch } from './0060_provider_account_lease_epoch';
+import { sql as sql0061ProviderAccountLeaseHost } from './0061_provider_account_lease_host';
+import { sql as sql0062ProviderAccountOperationHost } from './0062_provider_account_operation_host';
+import { sql as sql0063SessionAutoLinks } from './0063_session_auto_links';
+import { sql as sql0064LaneOutcomeTaskKindSource } from './0064_lane_outcome_task_kind_source';
+import { sql as sql0065PtahReview } from './0065_ptah_review';
+import { sql as sql0066ReviewPublication } from './0066_review_publication';
+import { sql as sql0067ReviewFailureRecords } from './0067_review_failure_records';
+import { sql as sql0068ReviewHeadBackoff } from './0068_review_head_backoff';
+import { sql as sql0069ReviewAttemptDryRun } from './0069_review_attempt_dry_run';
+import { sql as sql0070IndexingLastRun } from './0070_indexing_last_run';
+import { sql as sql0071SkillInvEventsTaskUnreconciled } from './0071_skill_inv_events_task_unreconciled';
+import { sql as sql0072TaskEndHook } from './0072_task_end_hook';
+import { sql as sql0073TaskCloseOut } from './0073_task_close_out';
+import { sql as sql0074ReviewStatusSync } from './0074_review_status_sync';
+import { sql as sql0075PhaseGradeKeys } from './0075_phase_grade_keys';
+import { sql as sql0076CronJobCreator } from './0076_cron_job_creator';
+import { sql as sql0077CodeSymbolFiles } from './0077_code_symbol_files';
+import { sql as sql0078LaneOutcomeChoiceKeys } from './0078_lane_outcome_choice_keys';
+import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibration';
+import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
+import { sql as sql0082CronJobBudget } from './0082_cron_job_budget';
+import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
+import { sql as sql0084Bots } from './0084_bots';
+import { sql as sql0085LaneOutcomeRouteIdentity } from './0085_lane_outcome_route_identity';
+import { sql as sql0086RoutingBypassEvents } from './0086_routing_bypass_events';
+import { sql as sql0087TaskCloseOutLearning } from './0087_task_close_out_learning';
+import { sql as sql0088MemoryOwner } from './0088_memory_owner';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -316,5 +365,216 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 41,
     name: '0041_skill_md_migration_state',
     sql: sql0041SkillMdMigrationState,
+  },
+  {
+    version: 42,
+    name: '0042_db_integrity_check_state',
+    sql: sql0042DbIntegrityCheckState,
+  },
+  {
+    version: 43,
+    name: '0043_memory_retention',
+    sql: sql0043MemoryRetention,
+  },
+  {
+    version: 44,
+    name: '0044_memory_lifecycle',
+    sql: sql0044MemoryLifecycle,
+  },
+  {
+    version: 45,
+    name: '0045_skill_backlog_cleanup',
+    sql: sql0045SkillBacklogCleanup,
+  },
+  {
+    version: 46,
+    name: '0046_memory_merge_subject_index',
+    sql: sql0046MemoryMergeSubjectIndex,
+  },
+  {
+    version: 47,
+    name: '0047_memory_retention_health',
+    sql: sql0047MemoryRetentionHealth,
+  },
+  {
+    version: 48,
+    name: '0048_memory_quarantine',
+    sql: sql0048MemoryQuarantine,
+  },
+  {
+    version: 49,
+    name: '0049_memory_sediment_quarantine',
+    sql: sql0049MemorySedimentQuarantine,
+  },
+  {
+    version: 50,
+    name: '0050_session_organization',
+    sql: sql0050SessionOrganization,
+  },
+  {
+    version: 51,
+    name: '0051_skill_lifecycle',
+    sql: sql0051SkillLifecycle,
+  },
+  {
+    version: 52,
+    name: '0052_memory_boot_scan_failures',
+    sql: sql0052MemoryBootScanFailures,
+  },
+  {
+    version: 53,
+    name: '0053_memory_boot_scan_failure_generation',
+    sql: sql0053MemoryBootScanFailureGeneration,
+  },
+  {
+    version: 54,
+    name: '0054_lane_outcome_records',
+    sql: sql0054LaneOutcomeRecords,
+  },
+  {
+    version: 55,
+    name: '0055_skill_invocation_run_id',
+    sql: sql0055SkillInvocationRunId,
+  },
+  {
+    version: 56,
+    name: '0056_skill_nullable_grades',
+    sql: sql0056SkillNullableGrades,
+  },
+  {
+    version: 57,
+    name: '0057_drop_skill_pipeline',
+    sql: sql0057DropSkillPipeline,
+    vecSql: vecSql0057DropSkillPipeline,
+  },
+  {
+    version: 58,
+    name: '0058_provider_accounts',
+    sql: sql0058ProviderAccounts,
+  },
+  {
+    version: 59,
+    name: '0059_provider_account_session_links',
+    sql: sql0059ProviderAccountSessionLinks,
+  },
+  {
+    version: 60,
+    name: '0060_provider_account_lease_epoch',
+    sql: sql0060ProviderAccountLeaseEpoch,
+  },
+  {
+    version: 61,
+    name: '0061_provider_account_lease_host',
+    sql: sql0061ProviderAccountLeaseHost,
+  },
+  {
+    version: 62,
+    name: '0062_provider_account_operation_host',
+    sql: sql0062ProviderAccountOperationHost,
+  },
+  {
+    version: 63,
+    name: '0063_session_auto_links',
+    sql: sql0063SessionAutoLinks,
+  },
+  {
+    version: 64,
+    name: '0064_lane_outcome_task_kind_source',
+    sql: sql0064LaneOutcomeTaskKindSource,
+  },
+  {
+    version: 65,
+    name: '0065_ptah_review',
+    sql: sql0065PtahReview,
+  },
+  {
+    version: 66,
+    name: '0066_review_publication',
+    sql: sql0066ReviewPublication,
+  },
+  {
+    version: 67,
+    name: '0067_review_failure_records',
+    sql: sql0067ReviewFailureRecords,
+  },
+  {
+    version: 68,
+    name: '0068_review_head_backoff',
+    sql: sql0068ReviewHeadBackoff,
+  },
+  {
+    version: 69,
+    name: '0069_review_attempt_dry_run',
+    sql: sql0069ReviewAttemptDryRun,
+  },
+  {
+    version: 70,
+    name: '0070_indexing_last_run',
+    sql: sql0070IndexingLastRun,
+  },
+  {
+    version: 71,
+    name: '0071_skill_inv_events_task_unreconciled',
+    sql: sql0071SkillInvEventsTaskUnreconciled,
+  },
+  {
+    version: 72,
+    name: '0072_task_end_hook',
+    sql: sql0072TaskEndHook,
+  },
+  {
+    version: 73,
+    name: '0073_task_close_out',
+    sql: sql0073TaskCloseOut,
+  },
+  {
+    version: 74,
+    name: '0074_review_status_sync',
+    sql: sql0074ReviewStatusSync,
+  },
+  { version: 75, name: '0075_phase_grade_keys', sql: sql0075PhaseGradeKeys },
+  { version: 76, name: '0076_cron_job_creator', sql: sql0076CronJobCreator },
+  { version: 77, name: '0077_code_symbol_files', sql: sql0077CodeSymbolFiles },
+  {
+    version: 78,
+    name: '0078_lane_outcome_choice_keys',
+    sql: sql0078LaneOutcomeChoiceKeys,
+  },
+  {
+    version: 79,
+    name: '0079_lane_outcome_calibration',
+    sql: sql0079LaneOutcomeCalibration,
+  },
+  {
+    version: 81,
+    name: '0081_cron_run_terminal_detail',
+    sql: sql0081CronRunTerminalDetail,
+  },
+  {
+    version: 82,
+    name: '0082_cron_job_budget',
+    sql: sql0082CronJobBudget,
+  },
+  { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
+  { version: 84, name: '0084_bots', sql: sql0084Bots },
+  {
+    version: 85,
+    name: '0085_lane_outcome_route_identity',
+    sql: sql0085LaneOutcomeRouteIdentity,
+  },
+  {
+    version: 86,
+    name: '0086_routing_bypass_events',
+    sql: sql0086RoutingBypassEvents,
+  },
+  {
+    version: 87,
+    name: '0087_task_close_out_learning',
+    sql: sql0087TaskCloseOutLearning,
+  },
+  {
+    version: 88,
+    name: '0088_memory_owner',
+    sql: sql0088MemoryOwner,
   },
 ];

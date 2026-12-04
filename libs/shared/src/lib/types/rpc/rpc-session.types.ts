@@ -1,3 +1,4 @@
+import type { ContextCapacity } from '../../utils/pricing.utils';
 /**
  * Session RPC Type Definitions
  *
@@ -6,7 +7,25 @@
  */
 
 import type { SessionId } from '../branded.types';
-import type { ChatSessionSummary, SessionTurnState } from '../execution';
+import type {
+  ChatSessionSummary,
+  FlatStreamEventUnion,
+  SessionTurnPhase,
+  SessionTurnState,
+} from '../execution';
+import type {
+  SessionListGroup,
+  SessionListSort,
+  SessionOrganizationSummary,
+  SessionPrLinkSummary,
+  SessionTodoProgress,
+  SessionPrState,
+  SessionPriority,
+  SessionTaskLinkRole,
+  SessionTaskLinkSource,
+  SessionWorkflowStatus,
+} from '../session-organization.types';
+import type { CliOutputSegment } from '../agent-process.types';
 import type {
   SdkCompactionCompletePayload,
   SdkSubagentEndedPayload,
@@ -71,6 +90,30 @@ export interface SessionListParams {
    * at or after this timestamp are returned. Applied before pagination.
    */
   since?: number;
+
+  /*
+   * Organization query (TASK_2026_580). A request carrying at least one of
+   * the fields below is in query mode: archived rows are excluded unless
+   * `status` lists `archived`, and pinned rows sort first. A request with
+   * none of them returns today's rows, order and total unchanged.
+   */
+
+  /** Keep rows whose workflow status is one of these (no stored row = `active`). */
+  status?: SessionWorkflowStatus[];
+  /** Keep rows whose priority is one of these (no stored row = `normal`). */
+  priority?: SessionPriority[];
+  /** Keep rows linked to this task id (any role). */
+  taskId?: string;
+  /** Keep only pinned (`true`) or only unpinned (`false`) rows. */
+  pinned?: boolean;
+  /** Keep only rows with (`true`) or without (`false`) a PR link. */
+  hasPr?: boolean;
+  /** Case-insensitive substring of the session name. */
+  text?: string;
+  /** Sort key; defaults to `lastActive`. Ties break on last activity, newest first. */
+  sort?: SessionListSort;
+  /** Group key applied before `sort`; defaults to `none`. */
+  groupBy?: SessionListGroup;
 }
 
 /** Response from session:list RPC method */
@@ -78,7 +121,160 @@ export interface SessionListResult {
   sessions: ChatSessionSummary[];
   total: number;
   hasMore: boolean;
+  /**
+   * Whether the host serves session organization (TASK_2026_580). Absent
+   * means false: a producer that predates the field, or a host without the
+   * organization store (VS Code), is read as unavailable.
+   */
+  organizationAvailable?: boolean;
 }
+
+/**
+ * Result of every session organization mutation
+ * (`session:setOrganization`, `session:linkTask`, `session:unlinkTask`,
+ * `session:addPrLink`, `session:removePrLink`).
+ */
+export type SessionOrganizationMutationResult =
+  | { ok: true; organization: SessionOrganizationSummary }
+  | {
+      ok: false;
+      reason: 'organization-unavailable' | 'session-not-found';
+      message: string;
+    };
+
+/** Parameters for session:setOrganization. At least one field besides `sessionId`. */
+export interface SessionSetOrganizationParams {
+  /** SDK session UUID. */
+  sessionId: string;
+  priority?: SessionPriority;
+  status?: SessionWorkflowStatus;
+  pinned?: boolean;
+}
+
+/** Response from session:setOrganization */
+export type SessionSetOrganizationResult = SessionOrganizationMutationResult;
+
+/**
+ * Parameters for session:getOrganization: the organization summary of one
+ * persisted session, for a session whose row is not in the loaded list.
+ */
+export interface SessionGetOrganizationParams {
+  /** SDK session UUID. */
+  sessionId: string;
+}
+
+/**
+ * Response from session:getOrganization. Same shape as a mutation result:
+ * `session-not-found` when the session has no metadata (not persisted yet),
+ * `organization-unavailable` on a host without the organization store.
+ */
+export type SessionGetOrganizationResult = SessionOrganizationMutationResult;
+
+/**
+ * Parameters for session:handoffChain. The expanded inspector's only read of
+ * the durable handoff chain for one session (TASK_2026_876).
+ */
+export interface SessionHandoffChainParams {
+  /** SDK session UUID. */
+  sessionId: string;
+}
+
+/** One session in a handoff chain. `label` is null when metadata has no name. */
+export interface SessionHandoffChainEntry {
+  sessionId: string;
+  label: string | null;
+}
+
+/**
+ * Response from session:handoffChain. Root first. An empty chain, a missing
+ * store, or an unreadable document is `{ sessions: [] }`, not an error.
+ */
+export interface SessionHandoffChainResult {
+  sessions: readonly SessionHandoffChainEntry[];
+}
+
+/**
+ * Parameters for session:linkTask. Linking a `primary` task demotes an
+ * existing different primary to `related`.
+ */
+export interface SessionLinkTaskParams {
+  /** SDK session UUID. */
+  sessionId: string;
+  /** Task folder id, e.g. `TASK_2026_580_9f77`. */
+  taskId: string;
+  role: SessionTaskLinkRole;
+  /**
+   * Defaults to `user`. The webview may claim only the explicit sources:
+   * `agent` links come only from the MCP tool, and `orchestrate`, `worktree`
+   * and `inherited` only from the host auto-link rules.
+   */
+  source?: Extract<SessionTaskLinkSource, 'user' | 'board-start'>;
+}
+
+/** Response from session:linkTask */
+export type SessionLinkTaskResult = SessionOrganizationMutationResult;
+
+/** Parameters for session:unlinkTask */
+export interface SessionUnlinkTaskParams {
+  /** SDK session UUID. */
+  sessionId: string;
+  taskId: string;
+}
+
+/** Response from session:unlinkTask */
+export type SessionUnlinkTaskResult = SessionOrganizationMutationResult;
+
+/** Parameters for session:addPrLink. Re-adding an existing url updates it. */
+export interface SessionAddPrLinkParams {
+  /** SDK session UUID. */
+  sessionId: string;
+  /** `https:` URL of the pull request, at most 2048 characters. */
+  url: string;
+  state?: SessionPrState;
+}
+
+/** Response from session:addPrLink */
+export type SessionAddPrLinkResult = SessionOrganizationMutationResult;
+
+/** Parameters for session:removePrLink */
+export interface SessionRemovePrLinkParams {
+  /** SDK session UUID. */
+  sessionId: string;
+  url: string;
+}
+
+/** Response from session:removePrLink */
+export type SessionRemovePrLinkResult = SessionOrganizationMutationResult;
+
+/** A session linked to a task, as shown on the task card and detail. */
+export interface TaskLinkedSession {
+  sessionId: string;
+  /** Session display name from its metadata. */
+  name: string;
+  role: SessionTaskLinkRole;
+  source: SessionTaskLinkSource;
+  /** Live turn phase; null when the session is not loaded in this host. */
+  livePhase: SessionTurnPhase | null;
+  prLinks: SessionPrLinkSummary[];
+  /** The session's latest todo progress; null when none was recorded. */
+  todos: SessionTodoProgress | null;
+}
+
+/** Parameters for session:listForTasks */
+export interface SessionListForTasksParams {
+  /** Workspace whose links are listed. */
+  workspacePath: string;
+  /** Restrict to these task ids; absent means every linked task. */
+  taskIds?: string[];
+}
+
+/**
+ * Response from session:listForTasks. `links` is keyed by task id; a task
+ * with no linked session has no key.
+ */
+export type SessionListForTasksResult =
+  | { available: true; links: Record<string, TaskLinkedSession[]> }
+  | { available: false };
 
 /** Parameters for session:load RPC method */
 export interface SessionLoadParams {
@@ -89,13 +285,15 @@ export interface SessionLoadParams {
 /**
  * Response from session:load RPC method
  *
- * NOTE: This is metadata-only validation. Actual conversation messages
- * are loaded via chat:resume, which triggers SDK to replay history.
- * The empty messages array is intentional.
+ * NOTE: This is metadata-only validation. The conversation transcript is
+ * loaded via chat:resume, whose `events` (FlatStreamEventUnion[]) are the
+ * only transcript any RPC returns (TASK_2026_437 C15). There is no text
+ * `{ id, role, content }` projection over RPC. The empty arrays are intentional
+ * and have been since the handler was written.
  */
 export interface SessionLoadResult {
   sessionId: SessionId;
-  /** Always empty - messages come from chat:resume RPC call */
+  /** Always empty. A reader that needs the transcript replays `ChatResumeResult.events`. */
   messages: [];
   /** Always empty - SDK handles all session data */
   agentSessions: [];
@@ -151,54 +349,240 @@ export interface SessionCliSessionsParams {
 
 /** Response from session:cli-sessions RPC method */
 export interface SessionCliSessionsResult {
-  /** CLI session references from session metadata */
+  /** Lean references only. Historical output is fetched page-by-page. */
   cliSessions: import('../agent-process.types').CliSessionReference[];
 }
 
-/** Per-session stats returned from JSONL reading */
+export interface SessionCliOutputPageParams {
+  readonly sessionId: string;
+  readonly agentId: string;
+  readonly cursor?: string;
+  readonly maxBytes?: number;
+}
+
+export type SessionCliOutputPageItem =
+  | { readonly tag: 'segment'; readonly value: CliOutputSegment }
+  | { readonly tag: 'streamEvent'; readonly value: FlatStreamEventUnion };
+
+export interface SessionCliOutputPageResult {
+  readonly items: readonly SessionCliOutputPageItem[];
+  readonly nextCursor: string | null;
+  readonly done: boolean;
+}
+
+/**
+ * Per-session accounting snapshot.
+ *
+ * One DTO for every stats surface: the sessions list (`session:stats-batch`),
+ * the resume reply (`chat:resume` → `stats`) and the live `session:stats`
+ * broadcast (`ResultStatsPayload.sessionStats`). The backend is the only
+ * producer of these figures; a consumer displays them and never recomputes a
+ * total from messages, execution trees or model rows (TASK_2026_533).
+ *
+ * Fields added by TASK_2026_533 are optional at this boundary so older
+ * producers and fixtures still type-check. A missing field means "unavailable",
+ * never "recompute it".
+ */
 export interface SessionStatsEntry {
   /** Session ID */
   readonly sessionId: string;
-  /** Detected model from JSONL init message */
+  /** Primary model of the counted usage (highest cost, then most tokens). */
   readonly model: string | null;
-  /** Total cost in USD (calculated with model-aware pricing) */
+  /**
+   * Total cost in USD for the counted usage. `null` when ANY counted
+   * contribution has an unknown price: a partial sum is never a total. A
+   * provider-reported `0` is a known zero.
+   */
   readonly totalCost: number | null;
-  /** Token breakdown */
+  /** Absent on legacy snapshots; a covered value or estimate is never an invoice. */
+  readonly costBasis?: SessionCostBasis;
+  /** Catalog evidence for each model contributing to an exact-rate value. */
+  readonly priceProvenance?: ReadonlyArray<PriceProvenance>;
+  /**
+   * Sum of the contributions whose price IS known. Equal to `totalCost` when
+   * pricing is full; a labeled subtotal when pricing is partial; `null` when
+   * nothing is priced. Never a substitute for `totalCost`.
+   */
+  readonly knownCost?: number | null;
+  /** Token breakdown: four disjoint classes. */
   readonly tokens: {
     readonly input: number;
     readonly output: number;
     readonly cacheRead: number;
     readonly cacheCreation: number;
   };
+  /** Sum of all four token classes. */
+  readonly tokenCount?: number;
   /** Number of assistant messages */
   readonly messageCount: number;
-  /** Number of agent/subagent JSONL files found for this session */
+  /**
+   * User turns in the counted scope: a run of consecutive user prompts with no
+   * main assistant record between them is one turn. Tool results, meta and
+   * compact-summary records are not prompts. Absent when the producer cannot
+   * count every turn (older hosts; a live run without per-model attribution).
+   */
+  readonly turnCount?: number;
+  /**
+   * Unique subagent identities that belong to this session (all statuses,
+   * descendants included, the root excluded). Repeated hooks, tool-use aliases
+   * and repeated transcript files do not increase it.
+   */
   readonly agentSessionCount?: number;
   /** CLI agent types used in this session (e.g., ['codex', 'copilot']) */
   readonly cliAgents?: readonly string[];
-  /** Per-model usage breakdown (model, input/output tokens, cost) */
+  /** Per-model usage breakdown: the four token classes and cost per model. */
   readonly modelUsageList?: ReadonlyArray<{
     readonly model: string;
+    /** Uncached input tokens. */
     readonly inputTokens: number;
     readonly outputTokens: number;
+    readonly cacheRead?: number;
+    readonly cacheCreation?: number;
+    /** `null` when this model's price is unknown. */
     readonly costUSD: number | null;
+    /** Capacity projection; zero or absent when unknown. See contextCapacity for evidence. */
+    readonly contextWindow?: number;
+    readonly contextCapacity?: ContextCapacity;
   }>;
   /** Whether stats were successfully read from JSONL */
   readonly status: 'ok' | 'error' | 'empty';
+  /**
+   * `'partial'` when some usage could not be counted: an untimestamped record
+   * under `scope: 'range'`, a subagent transcript that could not be read, a
+   * history prefix that could not be read, or a live result without per-model
+   * attribution. Absent on entries produced before TASK_2026_411 B4.
+   */
+  readonly coverage?: SessionStatsCoverage;
+  /**
+   * Usage records omitted from a `'range'` total because they carry no
+   * timestamp. Always `0` for `'current-context'` and `'session'`.
+   */
+  readonly untimestampedCount?: number;
+  /**
+   * How much of the counted usage has a known price (reported by the provider
+   * or priced from the rate card). `'full'` is the only value for which
+   * `totalCost` is non-null.
+   */
+  readonly pricingCoverage?: SessionStatsPricingCoverage;
+  /**
+   * Why `totalCost` is null, when the backend knows one narrow cause. Absent
+   * on priced snapshots and on legacy ones. `rate-missing` means a model ran
+   * with no published rate ("not priced"), never an unknown billing mode or
+   * usage that cannot be valued.
+   */
+  readonly costUnavailableReason?: SessionCostUnavailableReason;
+  /**
+   * Which records were counted: the whole session lifetime (`'session'`, the
+   * resume and live snapshots), the current context, or a time range.
+   */
+  readonly scope?: 'session' | 'current-context' | 'range';
+  /**
+   * Monotonic within ONE backend process lifetime. Comparable only between
+   * snapshots published by the same attached backend; never persisted.
+   */
+  readonly revision?: number;
+  /** Estimated expiry from the last main request with a confirmed cache TTL. */
+  readonly cache?: {
+    readonly ttl: '1h' | '5m';
+    readonly lastRequestAt: number;
+    readonly expiresAt: number;
+    readonly idleCompactAt?: number;
+  };
+  /**
+   * `true` only on a `session:stats-live` snapshot that includes an in-turn
+   * estimate; a later snapshot with a higher revision replaces it. Absent on
+   * every authoritative snapshot, including authoritative snapshots sent on
+   * `session:stats-live`.
+   */
+  readonly provisional?: boolean;
+  /** Session duration in ms when the backend knows it; absent otherwise. */
+  readonly durationMs?: number | null;
+  /** Latest valid main-session context frame after the last compaction. */
+  readonly contextSnapshot?: {
+    readonly model: string;
+    readonly contextTokens: number;
+    /** Capacity projection; zero or absent when unknown. See contextCapacity for evidence. */
+    readonly contextWindow?: number;
+    readonly contextCapacity?: ContextCapacity;
+  };
 }
+
+/** Whether every usage record in the requested scope was counted. */
+export type SessionStatsCoverage = 'complete' | 'partial';
+
+/** Share of counted tokens whose model has a known rate. */
+export type SessionStatsPricingCoverage = 'full' | 'partial' | 'none';
+
+/**
+ * Meaning of a displayed cost. Absent preserves existing Claude behavior.
+ * New valuations use 'unknown' whenever totalCost is null.
+ */
+export type SessionCostBasis =
+  | 'reported'
+  | 'estimated'
+  | 'covered-by-subscription'
+  | 'unknown';
+
+/**
+ * Narrow cause of a null cost. `rate-missing` labels a model that ran with
+ * no published rate at all ("not priced"); `billing-unknown` labels a session
+ * whose billing mode is unresolved; `usage-incomplete` labels usage that
+ * cannot be valued (invalid or missing counters, ambiguous cache semantics).
+ */
+export type SessionCostUnavailableReason =
+  | 'billing-unknown'
+  | 'rate-missing'
+  | 'usage-incomplete';
+
+/**
+ * Non-secret evidence for the model rate used in a cost calculation.
+ * A null catalog field means the rate supplier did not provide it. Hydrated
+ * OpenRouter entries currently have no source, version, or effective date.
+ */
+export interface PriceProvenance {
+  readonly modelIdUsed: string;
+  readonly catalogSource?: string | null;
+  readonly catalogVersion?: string | null;
+  readonly effectiveDate?: string | null;
+}
+
+/**
+ * Accounting scope for `session:stats-batch`.
+ *
+ * - `'current-context'`: the parent transcript after its last compact boundary,
+ *   plus every subagent transcript. Compatibility default.
+ * - `'range'`: every timestamped parent and subagent usage record whose
+ *   timestamp is in `[since, until)` (epoch ms). Compact boundaries are ignored.
+ */
+export type SessionStatsScope = 'current-context' | 'range';
+
+/** Most session ids one `session:stats-batch` request may carry. */
+export const SESSION_STATS_BATCH_MAX_IDS = 20;
 
 /** Parameters for session:stats-batch RPC method */
 export interface SessionStatsBatchParams {
-  /** Session IDs to fetch stats for */
+  /** Session UUIDs to fetch stats for (1..{@link SESSION_STATS_BATCH_MAX_IDS}) */
   readonly sessionIds: string[];
   /** Workspace path (for locating JSONL files) */
   readonly workspacePath: string;
+  /** Defaults to `'current-context'`. */
+  readonly scope?: SessionStatsScope;
+  /** Inclusive lower bound, epoch ms. Required when `scope` is `'range'`. */
+  readonly since?: number;
+  /** Exclusive upper bound, epoch ms. Required when `scope` is `'range'`. */
+  readonly until?: number;
 }
 
 /** Response from session:stats-batch RPC method */
 export interface SessionStatsBatchResult {
   /** Stats for each requested session (order matches sessionIds) */
   readonly sessionStats: SessionStatsEntry[];
+  /** Scope the page was computed for. Absent before TASK_2026_411 B4. */
+  readonly scope?: SessionStatsScope;
+  /** Echo of the request's `since` for `'range'` pages. */
+  readonly since?: number;
+  /** Echo of the request's `until` for `'range'` pages. */
+  readonly until?: number;
 }
 
 /**
@@ -221,6 +605,11 @@ export interface MessageAnchorHint {
    * Defaults to `0`.
    */
   occurrence?: number;
+  /**
+   * Number of identical user prompts after the anchor. When present, this
+   * from-the-end count is preferred over `occurrence`.
+   */
+  occurrenceFromEnd?: number;
 }
 
 /** Parameters for session:forkSession RPC method */
@@ -258,6 +647,8 @@ export interface SessionForkResult {
 
 /** Parameters for session:rewindFiles RPC method */
 export interface SessionRewindParams {
+  /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
+  systemPrompt?: string;
   /** Active session whose tracked files should be rewound */
   sessionId: SessionId;
   /** UUID of the user message to rewind file state to */

@@ -4,6 +4,8 @@
 
 import { z } from 'zod';
 
+import { AgentId, LANE_STOP_REASONS } from '../agent-process.types';
+
 import {
   SessionIdSchema,
   MessageIdSchema,
@@ -11,6 +13,129 @@ import {
 } from '../branded.schemas';
 
 import type { StrictMessageType } from './message-type';
+
+// Routing identifiers are opaque. Filesystem paths and source request text are
+// never accepted as routing fields on the attention wire.
+const AttentionIdSchema = z.string().min(1).max(256).regex(/^[A-Za-z0-9._:-]+$/);
+
+export const AttentionTargetSchema = z.object({
+  workspaceId: AttentionIdSchema,
+  sessionId: AttentionIdSchema,
+  tabId: AttentionIdSchema.optional(),
+  surfaceMode: z.boolean().optional(),
+  surfaceKind: z.enum(['setup-wizard', 'harness-builder', 'mcp-apps']).optional(),
+}).strict();
+
+export const AttentionNoticeSchema = z.object({
+  key: AttentionIdSchema,
+  generation: z.number().int().nonnegative(),
+  kind: z.enum(['permission', 'question', 'lane-permission']),
+  // Decision #21 permits the session title. The host truncates it before push.
+  title: z.string().min(1).transform(title => title.slice(0, 120)),
+  occurredAt: z.number().int().nonnegative(),
+  target: AttentionTargetSchema.nullable(),
+}).strict();
+
+export const AttentionChangedPayloadSchema = z.discriminatedUnion('change', [
+  z.object({ change: z.literal('upsert'), notice: AttentionNoticeSchema }).strict(),
+  z.object({ change: z.literal('resolve'), key: AttentionIdSchema,
+    generation: z.number().int().nonnegative() }).strict(),
+]);
+
+export const AttentionOpenTargetPayloadSchema = z.object({
+  key: AttentionIdSchema,
+  generation: z.number().int().nonnegative(),
+  target: AttentionTargetSchema,
+}).strict();
+
+const AgentIdStringSchema = z
+  .string()
+  .refine((id): id is AgentId => AgentId.validate(id), {
+    message: 'Invalid AgentId format',
+  });
+
+export const AgentDeliveryReceiptSchema = z.object({
+  id: z.string().min(1),
+  agentId: AgentIdStringSchema,
+  actualAgentId: AgentIdStringSchema.optional(),
+  state: z.enum([
+    'accepted',
+    'dispatching',
+    'started',
+    'settled',
+    'failed',
+    'expired',
+    'interrupted-undelivered',
+    'blocked-retryable',
+    'outcome-unknown',
+    'cancelled',
+  ]),
+  mode: z.enum([
+    'steer',
+    'queue-next-turn',
+    'interrupt-resume',
+    'start-turn',
+    'unsupported',
+  ]),
+  delivery: z.enum(['queue', 'now']),
+  sender: z.enum(['user', 'parent', 'lane']).optional(),
+  senderAgentId: AgentIdStringSchema.optional(),
+  senderSessionId: z.string().min(1).optional(),
+  senderVerified: z.boolean().optional(),
+  parentSessionId: z.string().min(1).optional(),
+  preview: z.string().max(160).optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  turnSeq: z.number().int().nonnegative().optional(),
+  cliSessionId: z.string().min(1).optional(),
+  reason: z.string().min(1).optional(),
+  partialTurnLost: z.boolean().optional(),
+  turnOutcome: z.enum(['completed', 'failed', 'stopped']).optional(),
+  attemptCount: z.number().int().nonnegative().optional(),
+  everDispatched: z.boolean().optional(),
+  lastError: z.string().max(200).optional(),
+  nextRetryAt: z.number().int().nonnegative().optional(),
+  limit: z.object({
+    known: z.boolean(),
+    resetAt: z.number().int().nonnegative().optional(),
+  }).strict().optional(),
+  hasRecoverableBody: z.boolean().optional(),
+  ackState: z.enum(['pending', 'read', 'acted', 'rejected', 'unavailable']).optional(),
+  ackAt: z.number().int().nonnegative().optional(),
+  ackNote: z.string().max(500).optional(),
+  rawDelivery: z.boolean().optional(),
+}).strict();
+
+export const AgentMonitorMessageReceiptPayloadSchema = z.object({
+  receipt: AgentDeliveryReceiptSchema,
+}).strict();
+
+export const AgentMonitorParentDeliveryPayloadSchema = z.object({
+  agentId: AgentIdStringSchema,
+  kind: z.enum(['completion', 'report']),
+  state: z.enum([
+    'pending',
+    'sending',
+    'delivered',
+    'blocked-retryable',
+    'outcome-unknown',
+    'cancelled',
+    'not-saved',
+  ]),
+  deliveryId: z.string().regex(/^lane-delivery:\S{1,480}$/).optional(),
+  parentSessionId: z.string().min(1).max(200).optional(),
+  createdAt: z.number().int().nonnegative().optional(),
+  updatedAt: z.number().int().nonnegative().optional(),
+  attempts: z.number().int().nonnegative().optional(),
+  lastError: z.string().max(200).optional(),
+  nextRetryAt: z.number().int().nonnegative().optional(),
+  waitingReason: z.enum(['parent-offline']).optional(),
+  everDispatched: z.boolean().optional(),
+  removed: z.literal(true).optional(),
+  preview: z.string().max(160).optional(),
+  verdict: z.enum(['delivered', 'no-deliverable', 'failed', 'unverified', 'stopped']).optional(),
+  stopReason: z.enum(LANE_STOP_REASONS).optional(),
+}).strict();
 
 /**
  * Zod Schemas for Runtime Validation
@@ -196,6 +321,56 @@ export const IpcBatchEnvelopeSchema = z
 
 export type IpcBatchEnvelope = z.infer<typeof IpcBatchEnvelopeSchema>;
 
+/**
+ * The v2 hidden-stream recovery envelope. Keep its runtime decoder separate
+ * from the root barrel so loading the shared contract does not load Zod into
+ * every webview bundle.
+ */
+export const ChatStreamSnapshotPayloadSchema = z
+  .object({
+    protocolVersion: z.literal(2),
+    tabId: z.string().min(1),
+    sessionId: z.string().min(1).optional(),
+    fromSequence: z.number().int().nonnegative(),
+    toSequence: z.number().int().nonnegative(),
+    events: z.array(z.unknown()).optional(),
+    resyncRequired: z.literal(true).optional(),
+    liveSeed: z.array(z.unknown()).optional(),
+    liveSeedBlocks: z
+      .record(z.string().min(1), z.number().int().nonnegative())
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.toSequence < value.fromSequence) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'toSequence must not precede fromSequence',
+      });
+    }
+    if (value.resyncRequired === true && value.events !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'resync snapshots must not include events',
+      });
+    }
+    if (value.resyncRequired !== true && value.events === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'snapshots without resyncRequired must include events',
+      });
+    }
+    if (
+      value.resyncRequired !== true &&
+      (value.liveSeed !== undefined || value.liveSeedBlocks !== undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'live seed fields require resyncRequired',
+      });
+    }
+  });
+
 export const StrictChatSessionSchema = z
   .object({
     id: SessionIdSchema,
@@ -249,7 +424,10 @@ export const SessionMcpStatusPayloadSchema = z
     notices: z.array(
       z
         .object({
-          code: z.literal('claude-ai-connectors-disabled'),
+          code: z.enum([
+            'claude-ai-connectors-disabled',
+            'capability-policy-unverified',
+          ]),
           message: z.string().min(1),
         })
         .strict(),

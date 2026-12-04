@@ -6,8 +6,6 @@
  *
  * All functions are stateless and exported individually for testability.
  * No classes, no side effects, no external dependencies beyond types.
- *
- * Extracted from copilot-request-translator.ts with parameterized model prefix.
  */
 
 import { resolveImageMediaType } from '@ptah-extension/shared';
@@ -33,7 +31,7 @@ import type {
 export interface TranslateOptions {
   /**
    * Optional prefix to add to model IDs during translation.
-   * For example, Copilot requires 'capi:' prefix (e.g., 'capi:claude-sonnet-4.6').
+   * A provider can configure a prefix for its model identifiers.
    * Codex uses no prefix (model IDs passed as-is).
    * Default: no prefix.
    */
@@ -131,6 +129,16 @@ export function translateMessages(
       result.push(...translateUserMessage(msg));
     } else if (msg.role === 'assistant') {
       result.push(...translateAssistantMessage(msg));
+    } else if (msg.role === 'system') {
+      // Keep SDK api_system instructions at their original conversation position.
+      const content =
+        typeof msg.content === 'string'
+          ? msg.content
+          : msg.content.filter(
+              (block): block is AnthropicTextBlock => block.type === 'text',
+            );
+      const systemMessage = translateSystemPrompt(content);
+      if (systemMessage) result.push(systemMessage);
     }
   }
 

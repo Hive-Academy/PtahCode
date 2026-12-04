@@ -1,0 +1,1 @@
+- Deferred: apps/ptah-electron/electron-builder.yml cleanup (drop the @github/copilot-sdk and vscode-jsonrpc asarUnpack entries). Held back during the Electron v2.0.0 release freeze; do it in a later PR.

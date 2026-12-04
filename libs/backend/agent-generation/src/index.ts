@@ -28,8 +28,19 @@ export {
   type SetupStatus,
 } from './lib/services/setup-status.service';
 export { AnalysisStorageService } from './lib/services/analysis-storage.service';
+export { AnalysisFreshnessService } from './lib/services/analysis-freshness.service';
+export { AnalysisClaudeMdLinker } from './lib/services/analysis-claude-md-linker';
+export { migrateWorkspaceAnalysisIndex } from './lib/services/migrate-workspace-analysis-index';
 export type { ResumableRun } from './lib/services/analysis-storage.service';
 export type { OrchestratorGenerationOptions } from './lib/services/orchestrator.service';
+export type { AgentFileGuard, WrittenAgentFile } from './lib/types/core.types';
+export type {
+  AgentWriteBaseline,
+  AgentWriteGuard,
+  AgentWriteResult,
+  AgentWriteStatus,
+} from './lib/interfaces/agent-file-writer.interface';
+export { resolveClaudeAgentModel } from './lib/services/agent-model-resolution';
 export {
   WizardWebviewLifecycleService,
   AgenticAnalysisService,
@@ -86,6 +97,7 @@ export type {
 } from './lib/services/prompt-designer';
 export {
   EnhancedPromptsService,
+  ENHANCED_PROMPTS_RUN_CEILING_MS,
   DEFAULT_ENHANCED_PROMPTS_CONFIG,
   createInitialEnhancedPromptsState,
 } from './lib/services/enhanced-prompts';
@@ -101,35 +113,10 @@ export type {
   RegeneratePromptsResponse,
   IMultiPhaseAnalysisReader,
 } from './lib/services/enhanced-prompts';
-export { UserLayerMirrorService } from './lib/services/user-layer/user-layer-mirror.service';
+export { WizardAgentOriginStore } from './lib/services/wizard-agent-origin.store';
+export { UserLayerMirrorService, userLayerPassFailures, UserLayerFsOps, UserLayerOrphanReaper, collectUpstreamLiveness, classifyUpstream, HARNESS_PLUGIN_ID_PREFIX } from '@ptah-extension/user-layer-composition';
+export type { UserLayerRoots, MirrorSources, MirrorResult, CloneEntry, ReconcileResult, DivergedClone, RebaseCloneArgs, RebaseResult, KeepCloneArgs, KeepResult, WriteEnhancedSkillArgs, WriteEnhancedFileCloneArgs, WriteEnhancedResult, RevertCloneArgs, RevertResult, HistoryEntry, OrphanedClone, ReapResult, UpstreamLiveness, QuarantinedAgentItem, QuarantinedAgentState, QuarantinedAgentsListing, QuarantineRestoreOutcome, QuarantineRestoreResult, MirrorPluginDescriptor, MirrorPluginDescriptors, CloneEditState, OriginSidecar, OriginKind, ReapKeptReason, ReapClonePath, ReapedClonePath, KeptClonePath, FailedClonePath } from '@ptah-extension/user-layer-composition';
 export type {
-  UserLayerRoots,
-  MirrorSources,
-  MirrorResult,
-  CloneEntry,
-  ReconcileResult,
-  DivergedClone,
-  RebaseCloneArgs,
-  RebaseResult,
-  KeepCloneArgs,
-  KeepResult,
-  WriteEnhancedSkillArgs,
-  WriteEnhancedFileCloneArgs,
-  WriteEnhancedResult,
-  RevertCloneArgs,
-  RevertResult,
-  HistoryEntry,
-  OrphanedClone,
-  ReapResult,
-  UpstreamLiveness,
-} from './lib/services/user-layer/user-layer-mirror.service';
-export type {
-  OriginSidecar,
-  OriginKind,
-} from './lib/services/user-layer/origin-sidecar.types';
-export { HARNESS_PLUGIN_ID_PREFIX } from './lib/services/user-layer/origin-sidecar.types';
-export {
-  classifyUpstream,
-  collectUpstreamLiveness,
-} from './lib/services/user-layer/user-layer-orphan-reaper';
-export { UserLayerFsOps } from './lib/services/user-layer/user-layer-fs-ops';
+  AgentOriginEntry,
+  AgentOrigins,
+} from '@ptah-extension/harness-sync';

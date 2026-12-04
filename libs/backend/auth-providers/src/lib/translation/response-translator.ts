@@ -11,9 +11,6 @@
  * - Token usage counters
  *
  * Create a new instance per request (stateful, not reusable).
- *
- * Extracted from CopilotResponseTranslator with class rename only.
- * Zero logic changes from the original.
  */
 
 import type {

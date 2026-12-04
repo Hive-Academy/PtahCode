@@ -161,7 +161,7 @@ export class KnowledgeAgentService implements IKnowledgeAgent {
     }
     for (const sid of rec.primedSessionIds) {
       try {
-        await this.sessions.endSession(toSessionId(sid));
+        await this.sessions.endSession(toSessionId(sid), 'parent-stop');
       } catch (err: unknown) {
         this.logger.warn('[knowledge-agent] reprime endSession failed', {
           sessionId: sid,
@@ -209,6 +209,8 @@ export class KnowledgeAgentService implements IKnowledgeAgent {
   private async runFilter(
     params: BuildCorpusParams,
   ): Promise<readonly string[]> {
+    // No partition argument: the ordinary unowned listing. Corpora are
+    // unowned-only, so a bot-owned memory never becomes a corpus member.
     const response = await this.search.searchIndex({
       query: params.query,
       workspaceRoot: params.workspaceRoot ?? undefined,

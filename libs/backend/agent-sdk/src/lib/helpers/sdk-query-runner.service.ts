@@ -6,12 +6,14 @@
  * single `run({ mode })` discriminator.
  *
  * Modes:
- *   - `oneShot`   — single-string prompt, bypassPermissions, no canUseTool,
+ *   - `oneShot`   — single-string prompt, bypassPermissions, no canUseTool
+ *                   (unless `toolAccess: 'none'` denies every tool),
  *                   maxTurns explicit, persistSession=false, subagent hooks
  *                   wired, identity prompt + PTAH_CORE appended. Used by
  *                   `InternalQueryService`.
  *   - `interactive` — caller pre-builds `Options` via `SdkQueryOptionsBuilder`
- *                   and hands them in along with the iterable/string prompt.
+ *                   and hands them in along with the iterable prompt (never a
+ *                   string — see `InteractiveRunInput.prompt`).
  *                   The runner only owns `moduleLoader.getQueryFunction()` +
  *                   `queryFn(...)`. Session-registry / streamInput /
  *                   slash-command orchestration stays on `SessionQueryExecutor`.
@@ -30,29 +32,62 @@
  */
 
 import * as os from 'os';
+import { randomUUID } from 'node:crypto';
 import { injectable, inject } from 'tsyringe';
+import {
+  MODEL_DISPATCH_PROVENANCE_TAP,
+  type ModelDispatchProvenance,
+  type ModelDispatchProvenanceTap,
+  type ModelDispatchRoute,
+} from '../curator-llm-adapter/model-dispatch-provenance';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
+import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
+  type AuthEnv,
+  type EffectiveCapabilitySet,
+  type ICapabilityResolver,
+  type ModelPair,
+} from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
   isUnsafeWorkspacePath,
   type IPlatformInfo,
+  type IMcpCallerCredentials,
+  type IMcpGateway,
+  internalQueryGatewayScope,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '../di/tokens';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
-import { SdkError } from '../errors';
+import { oneShotGatewayDenyHookFor } from '../permission/one-shot-gateway-deny-hook';
+import { gatewayServesPtah } from './gateway-session-wiring';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ProviderAccountAdmissionPort,
+} from '@ptah-extension/auth-providers-tokens';
+import {
+  AuthRequiredError,
+  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+  SdkError,
+} from '../errors';
 import { SdkModuleLoader } from './sdk-module-loader';
 import { SdkModelService, buildTierEnvDefaults } from './sdk-model-service';
 import { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import { SubagentHookHandler } from './subagent-hook-handler';
 import { CompactionConfigProvider } from './compaction-config-provider';
 import { OffThreadProcessSpawner } from './off-thread-process-spawner';
+import { secureMcpServersDelivery } from './mcp-servers-delivery';
 import {
+  buildFlagSettings,
   buildModelIdentityPrompt,
+  capabilityFlagsFor,
+  capabilityIsolationOptions,
+  filterMcpServersByPolicy,
   getActiveProviderId,
+  resolveSessionCapabilityPolicy,
 } from './sdk-query-options-builder';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
 import {
+  CanUseTool,
   Options as SdkQueryOptions,
   HookEvent,
   HookCallbackMatcher,
@@ -63,7 +98,22 @@ import {
   QueryFunction,
 } from '../types/sdk-types/claude-sdk.types';
 import type { Query } from './session-lifecycle-manager';
-import { PTAH_MCP_PORT, PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
+import type { NamedAccountPersistencePort } from './session-lifecycle/session-query-executor.service';
+import { isChildExitProved, spawnedChildPid } from './child-exit-proof';
+
+/** Host adapter over the account registry and SessionMetadataStore. */
+export const SDK_NAMED_ACCOUNT_PERSISTENCE = Symbol.for(
+  'SdkNamedAccountPersistence',
+);
+
+export interface NamedAccountQueryHandle {
+  readonly sdkQuery: ReturnType<QueryFunction>;
+  /** Resolves only on the spawned child's exit event, never on query.close(). */
+  readonly terminated: Promise<void>;
+  /** The spawned child's OS pid once known; null when it never started. Pending until spawn. */
+  readonly childPid: Promise<number | null>;
+}
+import { PTAH_MCP_PORT } from '../constants';
 
 const SERVICE_TAG = '[SdkQueryRunner]';
 const DEFAULT_ONE_SHOT_MAX_TURNS = 25;
@@ -99,7 +149,7 @@ const PROVIDER_IDENTITY_ENV_KEYS = [
  *
  * `options.env` starts from `process.env`, and the interactive chat session
  * writes its own credentials there — `OAuthProxyStrategy` assigns
- * `process.env.ANTHROPIC_AUTH_TOKEN` when Codex or Copilot is active. Without
+ * `process.env.ANTHROPIC_AUTH_TOKEN` when a proxy-backed provider is active. Without
  * this, a one-shot that overrides to an API-key provider still receives the
  * chat session's proxy token and can be routed to the wrong backend entirely.
  *
@@ -123,7 +173,21 @@ function clearLeakedProviderIdentity(
 export interface OneShotAuthOverride {
   readonly env: AuthEnv;
   readonly baseUrl?: string;
+  /** Canonical provider ID for the isolated credentials, when known. */
+  readonly providerId?: string;
 }
+
+/**
+ * Which tools a one-shot's model may call.
+ *
+ * - `'claude-code'` (the default): the Claude Code tool preset plus the MCP
+ *   servers the capability policy allows, auto-approved
+ *   (`bypassPermissions`) because there is no user to ask.
+ * - `'none'`: no tool at all, for a query whose prompt carries untrusted
+ *   content (a staged diff can be written to steer the model). See
+ *   {@link toolAccessOptions} for how that is enforced.
+ */
+export type OneShotToolAccess = 'claude-code' | 'none';
 
 export interface OneShotRunInput {
   mode: 'oneShot';
@@ -137,6 +201,67 @@ export interface OneShotRunInput {
   outputFormat?: OutputFormat;
   abortController?: AbortController;
   auth?: OneShotAuthOverride;
+  /** Defaults to `'claude-code'`. */
+  toolAccess?: OneShotToolAccess;
+  /**
+   * Set by the curator and the skill lane runner after they choose the
+   * provider. Absent for every other one-shot. The concrete model is
+   * filled in this runner, from `resolveModelId`, not from `input.model`.
+   */
+  dispatch?: ModelDispatchRoute;
+  /** Called synchronously immediately before invoking the SDK query. */
+  onProviderSubmit?: (submitted: ModelPair) => void;
+  /** Opt in to the user's own MCP servers served by `ptah` (unattended, never asked). */
+  includeConnectors?: boolean;
+}
+
+/** The `canUseTool` of a `'none'` one-shot: every request is refused. */
+const denyEveryTool: CanUseTool = (toolName) =>
+  Promise.resolve({
+    behavior: 'deny',
+    message: `Tools are disabled for this query; ${toolName} was not run.`,
+  });
+
+type ToolAccessOptionKeys =
+  | 'tools'
+  | 'allowedTools'
+  | 'strictMcpConfig'
+  | 'skills'
+  | 'permissionMode'
+  | 'allowDangerouslySkipPermissions'
+  | 'canUseTool';
+
+/**
+ * The SDK options that decide which tools a one-shot can run.
+ *
+ * `'none'` closes every route, each on its own so no single one is load
+ * bearing: `tools: []` removes every built-in tool from the model's context;
+ * `strictMcpConfig` ignores MCP servers from project, user and plugin config
+ * (the caller passes no `mcpServers` either); `skills: []` loads no skill;
+ * `permissionMode: 'dontAsk'` with no `allowedTools` denies any call that
+ * still reached the CLI, and `canUseTool` denies whatever it is asked about.
+ * Spread AFTER `capabilityIsolationOptions` so its `strictMcpConfig`/`skills`
+ * cannot loosen this.
+ */
+function toolAccessOptions(
+  access: OneShotToolAccess,
+): Pick<SdkQueryOptions, ToolAccessOptionKeys> {
+  if (access === 'none') {
+    return {
+      tools: [],
+      allowedTools: [],
+      strictMcpConfig: true,
+      skills: [],
+      permissionMode: 'dontAsk',
+      allowDangerouslySkipPermissions: false,
+      canUseTool: denyEveryTool,
+    };
+  }
+  return {
+    tools: { type: 'preset', preset: 'claude_code' },
+    permissionMode: 'bypassPermissions',
+    allowDangerouslySkipPermissions: true,
+  };
 }
 
 export interface OneShotRunResult {
@@ -147,7 +272,15 @@ export interface OneShotRunResult {
 
 export interface InteractiveRunInput {
   mode: 'interactive';
-  prompt: string | AsyncIterable<SDKUserMessage>;
+  /**
+   * Never a string. `typeof prompt === 'string'` is what makes the SDK mark a
+   * query single-turn and close its transport input on the first `result`,
+   * which killed every background subagent of a slash-command turn
+   * (TASK_2026_472). The interactive path has no legitimate string caller — the
+   * one-shot path that does is `OneShotRunInput`, which never comes through
+   * here — so the union is closed rather than merely unused.
+   */
+  prompt: AsyncIterable<SDKUserMessage>;
   options: SdkQueryOptions;
 }
 
@@ -155,8 +288,14 @@ export interface InteractiveRunResult {
   sdkQuery: Query;
 }
 
+function logProvenanceTapFailure(logger: Logger, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  logger.warn('[model-dispatch] provenance tap failed', { error: message });
+}
+
 @injectable()
 export class SdkQueryRunner {
+  private readonly warnedUnsafeCwds = new Set<string>();
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_RUNTIME_STATE)
@@ -175,6 +314,31 @@ export class SdkQueryRunner {
     private readonly platformInfo: IPlatformInfo,
     @inject(SDK_TOKENS.SDK_PROCESS_SPAWNER)
     private readonly processSpawner: OffThreadProcessSpawner,
+    /**
+     * The capability policy one-shots are built under (TASK_2026_560, C5).
+     * Registered by `cli-agent-runtime`. Optional so a container without it
+     * still constructs — and a one-shot there runs fail-closed: strict MCP with
+     * ptah only and no skills.
+     */
+    @inject(SDK_TOKENS.SDK_CAPABILITY_RESOLVER, { isOptional: true })
+    private readonly capabilityResolver: ICapabilityResolver | null = null,
+    /**
+     * Optional. Notified with the concrete model on `options.model` after
+     * this method returns to the caller, so a slow subscriber cannot delay
+     * the SDK launch.
+     */
+    @inject(MODEL_DISPATCH_PROVENANCE_TAP, { isOptional: true })
+    private readonly provenanceTap: ModelDispatchProvenanceTap | null = null,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION, {
+      isOptional: true,
+    })
+    readonly accountAdmission: ProviderAccountAdmissionPort | null = null,
+    @inject(SDK_NAMED_ACCOUNT_PERSISTENCE, { isOptional: true })
+    readonly accountPersistence: NamedAccountPersistencePort | null = null,
+    @inject(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { isOptional: true })
+    private readonly mcpCallerCredentials?: IMcpCallerCredentials,
+    @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
+    private readonly mcpGateway?: IMcpGateway,
   ) {}
 
   /**
@@ -193,11 +357,32 @@ export class SdkQueryRunner {
    * forwards stderr inside its own `spawnLocalProcess`; supplying a custom
    * spawner skips that wiring entirely.
    */
-  private useOffThreadSpawner(options: SdkQueryOptions): void {
+  private useOffThreadSpawner(
+    options: SdkQueryOptions,
+    envLocked = false,
+  ): void {
+    // Before the spawner wraps anything: this may replace `options.env`.
+    secureMcpServersDelivery(options, {
+      claudeVersion: this.claudeVersionFor(options.pathToClaudeCodeExecutable),
+      envLocked,
+    });
     if (options.spawnClaudeCodeProcess) return;
     const onStderr = options.stderr;
     options.spawnClaudeCodeProcess = (spawnOptions) =>
       this.processSpawner.spawn(spawnOptions, onStderr ? { onStderr } : {});
+  }
+
+  /**
+   * Version of the Claude Code at `executable`, when this process detected it.
+   * Another path (a provider profile, a caller's own build) has no known
+   * version, so its MCP headers take the env-reference fallback.
+   */
+  private claudeVersionFor(executable: string | undefined): string | undefined {
+    if (executable === undefined) return undefined;
+    if (executable === this.runtimeState.getCliJsPath()) {
+      return this.runtimeState.getCliVersion();
+    }
+    return this.moduleLoader.cachedCliVersionFor(executable);
   }
 
   /**
@@ -207,7 +392,19 @@ export class SdkQueryRunner {
    * because there is nothing async about it — whatever it costs, it costs on
    * this thread.
    */
-  private launch<T>(mode: 'oneShot' | 'interactive', invoke: () => T): T {
+  private launch<T>(
+    mode: 'oneShot' | 'interactive',
+    options: SdkQueryOptions,
+    invoke: () => T,
+  ): T {
+    if (
+      (options.env ?? process.env)['ANTHROPIC_AUTH_TOKEN'] ===
+      CODEX_PROXY_TOKEN_PLACEHOLDER
+    ) {
+      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+        providerId: 'openai-codex',
+      });
+    }
     const startedAt = Date.now();
     const result = invoke();
     const blockedMs = Date.now() - startedAt;
@@ -227,10 +424,17 @@ export class SdkQueryRunner {
     const fallback = isUnsafeWorkspacePath(home, this.platformInfo).ok
       ? home
       : os.tmpdir();
-    this.logger.warn(
-      `${SERVICE_TAG} Unsafe one-shot cwd rewritten to ${fallback} — ${safety.reason}`,
-      { requested, fallback },
-    );
+    if (!this.warnedUnsafeCwds.has(requested)) {
+      this.warnedUnsafeCwds.add(requested);
+      if (this.warnedUnsafeCwds.size > 128) {
+        const oldest = this.warnedUnsafeCwds.values().next().value;
+        if (oldest !== undefined) this.warnedUnsafeCwds.delete(oldest);
+      }
+      this.logger.warn(
+        `${SERVICE_TAG} Unsafe one-shot cwd rewritten to ${fallback} — ${safety.reason}`,
+        { requested, fallback },
+      );
+    }
     return fallback;
   }
 
@@ -239,6 +443,9 @@ export class SdkQueryRunner {
       ...rawInput,
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
+
+    this.verifyHealth(input.auth);
+
     const cliJsPath =
       this.runtimeState.getCliJsPath() ??
       (await this.moduleLoader.getCliJsPath());
@@ -253,59 +460,103 @@ export class SdkQueryRunner {
       cliJsPath: cliJsPath ?? 'NOT_RESOLVED',
     });
 
-    this.verifyHealth();
-
     const queryFn = await this.moduleLoader.getQueryFunction();
     const abortController = input.abortController ?? new AbortController();
-    const options = this.buildOneShotOptions(input, abortController, cliJsPath);
-
-    const systemPromptObj =
-      typeof options.systemPrompt === 'object' &&
-      !Array.isArray(options.systemPrompt)
-        ? options.systemPrompt
-        : undefined;
-
-    this.logger.info(`${SERVICE_TAG} SDK options built — launching query`, {
-      model: input.model,
-      permissionMode: 'bypassPermissions',
-      maxTurns: options.maxTurns,
-      hasMcpServers: Object.keys(options.mcpServers ?? {}).length > 0,
-      mcpServerUrls: Object.entries(options.mcpServers ?? {}).map(
-        ([name, cfg]) => `${name}=${(cfg as { url?: string }).url ?? 'N/A'}`,
-      ),
-      hasSystemPromptAppend: !!systemPromptObj?.append,
-      systemPromptAppendLength: systemPromptObj?.append?.length ?? 0,
-      hasPathToExecutable: !!options.pathToClaudeCodeExecutable,
-      pathToExecutable: options.pathToClaudeCodeExecutable ?? 'SDK_DEFAULT',
-      pluginCount: options.plugins?.length ?? 0,
-      promptLength: input.prompt.length,
-    });
-
-    const queryStartMs = Date.now();
-    const conversation = this.launch('oneShot', () =>
-      queryFn({
-        prompt: input.prompt,
-        options,
-      }),
+    const policy = await resolveSessionCapabilityPolicy(
+      this.capabilityResolver,
+      input.cwd,
+      this.logger,
     );
+    const credentialSubject = `claude-internal-query:${randomUUID()}`;
+    try {
+      const options = this.buildOneShotOptions(
+        input,
+        abortController,
+        cliJsPath,
+        policy,
+        credentialSubject,
+      );
+      if (abortController.signal.aborted) {
+        throw new DOMException(
+          'Internal query aborted before launch.',
+          'AbortError',
+        );
+      }
 
-    this.logger.info(
-      `${SERVICE_TAG} SDK query() returned conversation handle in ${Date.now() - queryStartMs}ms`,
-    );
+      const systemPromptObj =
+        typeof options.systemPrompt === 'object' &&
+        !Array.isArray(options.systemPrompt)
+          ? options.systemPrompt
+          : undefined;
+      const systemPromptAppend =
+        systemPromptObj?.type === 'preset' ? systemPromptObj.append : undefined;
 
-    return {
-      stream: conversation,
-      abort: () => abortController.abort(),
-      close: () => {
-        try {
-          conversation.close();
-        } catch (e) {
-          this.logger.debug(`${SERVICE_TAG} Failed to close conversation`, {
-            error: e instanceof Error ? e.message : String(e),
-          });
-        }
-      },
-    };
+      this.logger.info(`${SERVICE_TAG} SDK options built — launching query`, {
+        model: input.model,
+        permissionMode: options.permissionMode,
+        toolAccess: input.toolAccess ?? 'claude-code',
+        maxTurns: options.maxTurns,
+        hasMcpServers: Object.keys(options.mcpServers ?? {}).length > 0,
+        mcpServerUrls: Object.entries(options.mcpServers ?? {}).map(
+          ([name, cfg]) => `${name}=${(cfg as { url?: string }).url ?? 'N/A'}`,
+        ),
+        // SDK 0.3.278 made `systemPrompt` a union: only the `preset` branch
+        // carries `append`. The `custom` branch has a `prompt` instead.
+        hasSystemPromptAppend: !!systemPromptAppend,
+        systemPromptAppendLength: systemPromptAppend?.length ?? 0,
+        hasPathToExecutable: !!options.pathToClaudeCodeExecutable,
+        pathToExecutable: options.pathToClaudeCodeExecutable ?? 'SDK_DEFAULT',
+        pluginCount: options.plugins?.length ?? 0,
+        promptLength: input.prompt.length,
+      });
+
+      const queryStartMs = Date.now();
+      const conversation = this.launch('oneShot', options, () => {
+        input.onProviderSubmit?.({
+          provider:
+            input.auth?.providerId ??
+            getActiveProviderId(options.env ?? {}) ??
+            ANTHROPIC_DIRECT_PROVIDER_ID,
+          model: options.model,
+        });
+        return queryFn({
+          prompt: input.prompt,
+          options,
+        });
+      });
+
+      this.logger.info(
+        `${SERVICE_TAG} SDK query() returned conversation handle in ${Date.now() - queryStartMs}ms`,
+      );
+
+      return {
+        stream: (async function* (credentials?: IMcpCallerCredentials) {
+          try {
+            yield* conversation;
+          } finally {
+            credentials?.revokeSubject(credentialSubject);
+          }
+        })(this.mcpCallerCredentials),
+        abort: () => {
+          abortController.abort();
+          this.mcpCallerCredentials?.revokeSubject(credentialSubject);
+        },
+        close: () => {
+          try {
+            conversation.close();
+          } catch (e) {
+            this.logger.debug(`${SERVICE_TAG} Failed to close conversation`, {
+              error: e instanceof Error ? e.message : String(e),
+            });
+          } finally {
+            this.mcpCallerCredentials?.revokeSubject(credentialSubject);
+          }
+        },
+      };
+    } catch (error) {
+      this.mcpCallerCredentials?.revokeSubject(credentialSubject);
+      throw error;
+    }
   }
 
   async runInteractive(
@@ -317,14 +568,56 @@ export class SdkQueryRunner {
 
   invokeWithLoadedQuery(
     queryFn: QueryFunction,
-    prompt: string | AsyncIterable<SDKUserMessage>,
+    prompt: AsyncIterable<SDKUserMessage>,
     options: SdkQueryOptions,
   ): InteractiveRunResult {
     this.useOffThreadSpawner(options);
-    const sdkQuery = this.launch('interactive', () =>
+    const sdkQuery = this.launch('interactive', options, () =>
       queryFn({ prompt, options }),
     );
     return { sdkQuery };
+  }
+
+  /** Observe termination at the launch funnel; policy remains with the executor. */
+  invokeNamedQuery(
+    queryFn: QueryFunction,
+    prompt: AsyncIterable<SDKUserMessage>,
+    options: SdkQueryOptions,
+    observeTermination?: (termination: Promise<void>) => void,
+  ): NamedAccountQueryHandle {
+    // The certified env is digest-checked: refuse rather than add to it.
+    this.useOffThreadSpawner(options, true);
+    const spawn = options.spawnClaudeCodeProcess;
+    if (!spawn)
+      throw new SdkError('Named account process observer unavailable.');
+    let terminated!: () => void;
+    const termination = new Promise<void>((resolve) => {
+      terminated = resolve;
+    });
+    observeTermination?.(termination);
+    let spawned!: (pid: Promise<number | null>) => void;
+    const childPid = new Promise<number | null>((resolve) => {
+      spawned = resolve;
+    });
+    const observedOptions: SdkQueryOptions = {
+      ...options,
+      spawnClaudeCodeProcess: (input) => {
+        const child = spawn(input);
+        // A numeric exit status is proof. A signal-only exit (the SDK's close
+        // and every abort end the child with kill()) is proof only when the
+        // spawner observed the child's own exit; the exit the worker shim
+        // synthesizes after losing its worker stays held.
+        child.once('exit', (code) => {
+          if (isChildExitProved(child, code)) terminated();
+        });
+        spawned(spawnedChildPid(child));
+        return child;
+      },
+    };
+    const sdkQuery = this.launch('interactive', observedOptions, () =>
+      queryFn({ prompt, options: observedOptions }),
+    );
+    return { sdkQuery, terminated: termination, childPid };
   }
 
   /**
@@ -342,8 +635,18 @@ export class SdkQueryRunner {
     return this.runtimeState.hasInitialized();
   }
 
-  private verifyHealth(): void {
+  private verifyHealth(auth: OneShotRunInput['auth']): void {
     const health = this.runtimeState.getHealth();
+    // Adapter initialization records this failure for the active chat's auth.
+    // An explicit one-shot uses its own credentials and still checks SDK launch.
+    if (
+      auth &&
+      health.status === 'error' &&
+      health.errorMessage === CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE
+    ) {
+      return;
+    }
+
     if (health.status !== 'available') {
       throw new SdkError(
         `SDK not available (status: ${health.status}). ${
@@ -353,11 +656,55 @@ export class SdkQueryRunner {
     }
   }
 
+  /**
+   * Snapshot the route and the concrete model, then notify after this turn
+   * yields. A throw or a rejected promise is logged. Neither reaches the
+   * SDK launch, and neither becomes an unhandled rejection.
+   */
+  private scheduleProvenance(
+    route: ModelDispatchRoute | undefined,
+    resolvedModelId: string,
+    authEnv: AuthEnv,
+  ): void {
+    const tap = this.provenanceTap;
+    if (!tap || !route) return;
+    let resolvedProviderId = '';
+    try {
+      resolvedProviderId =
+        route.providerSource === 'override'
+          ? (route.overrideProviderId ?? '').trim()
+          : (getActiveProviderId(authEnv) ?? ANTHROPIC_DIRECT_PROVIDER_ID);
+    } catch (error: unknown) {
+      logProvenanceTapFailure(this.logger, error);
+    }
+    const snapshot: ModelDispatchProvenance = {
+      resolvedProviderId,
+      resolvedModelId,
+      component: route.component,
+      laneId: route.laneId,
+    };
+    const logger = this.logger;
+    queueMicrotask(() => {
+      try {
+        const result = tap.onModelDispatched(snapshot);
+        if (result instanceof Promise) {
+          void result.then(undefined, (error: unknown) => {
+            logProvenanceTapFailure(logger, error);
+          });
+        }
+      } catch (error: unknown) {
+        logProvenanceTapFailure(logger, error);
+      }
+    });
+  }
+
   private buildOneShotOptions(
     input: OneShotRunInput,
     abortController: AbortController,
     cliJsPath: string | null,
-  ): SdkQueryOptions {
+    policy: EffectiveCapabilitySet,
+    credentialSubject: string,
+  ): SdkQueryOptions & { model: string } {
     const authEnv = input.auth?.env ?? this.authEnv;
     const effectiveBaseUrl =
       input.auth?.baseUrl ??
@@ -378,31 +725,55 @@ export class SdkQueryRunner {
       resolvedModel,
     );
 
-    const mcpServers = this.buildOneShotMcpServers(
-      input.mcpServerRunning,
-      input.mcpPort,
-    );
+    // The same capability flags an interactive session gets, or strict MCP
+    // with ptah only and `skills: []` when the policy is unverified. One-shots
+    // track no back-off, so the flag lists come from the policy alone.
+    const capabilityFlags = capabilityFlagsFor(policy, []);
+    if (policy.status !== 'verified') {
+      this.logger.warn(
+        `${SERVICE_TAG} Capability policy is unverified — one-shot runs with Ptah tools only and no skills`,
+        { cwd: input.cwd, reasons: policy.reasons },
+      );
+    }
+    const toolAccess = input.toolAccess ?? 'claude-code';
+    const includeConnectors = input.includeConnectors === true;
+    const mcpServers =
+      toolAccess === 'none'
+        ? {}
+        : filterMcpServersByPolicy(
+            this.buildOneShotMcpServers(
+              input.mcpServerRunning,
+              input.mcpPort,
+              input.cwd,
+              credentialSubject,
+              includeConnectors,
+            ),
+            policy,
+            capabilityFlags.deniedMcpServers,
+          );
 
-    const hooks = this.buildOneShotHooks(input.cwd);
+    const hooks = this.buildOneShotHooks(input.cwd, includeConnectors);
 
     const compactionConfig = this.compactionConfigProvider.getConfig();
     this.logger.debug(
-      `${SERVICE_TAG} Compaction config: enabled=${compactionConfig.enabled}, threshold=${compactionConfig.contextTokenThreshold} (managed via hooks)`,
+      `${SERVICE_TAG} Compaction config: enabled=${compactionConfig.enabled}, threshold=${compactionConfig.contextTokenThreshold ?? 'unset'} (not applied to one-shot queries)`,
     );
 
-    const options: SdkQueryOptions = {
+    const options: SdkQueryOptions & { model: string } = {
       abortController,
       cwd: input.cwd,
       model: resolvedModel,
       systemPrompt,
-      settings: PTAH_DISABLE_SDK_AUTO_MEMORY,
-      tools: {
-        type: 'preset',
-        preset: 'claude_code',
-      },
+      // `PTAH_DISABLE_SDK_AUTO_MEMORY` by identity when the policy adds no key.
+      settings: buildFlagSettings(undefined, undefined, capabilityFlags),
       mcpServers,
-      permissionMode: 'bypassPermissions',
-      allowDangerouslySkipPermissions: true,
+      // Strict MCP (C11) only for a run that opted in to connectors and gets
+      // them through `ptah`; any other run keeps the CLI's own MCP sources.
+      ...capabilityIsolationOptions(
+        policy,
+        includeConnectors && gatewayServesPtah(this.mcpGateway, mcpServers),
+      ),
+      ...toolAccessOptions(toolAccess),
       maxTurns: input.maxTurns ?? DEFAULT_ONE_SHOT_MAX_TURNS,
       includePartialMessages: true,
       persistSession: false,
@@ -443,6 +814,13 @@ export class SdkQueryRunner {
     }
 
     this.useOffThreadSpawner(options);
+
+    // A retired Codex proxy env is observable, but its query launch is refused.
+    if (
+      options.env?.['ANTHROPIC_AUTH_TOKEN'] !== CODEX_PROXY_TOKEN_PLACEHOLDER
+    ) {
+      this.scheduleProvenance(input.dispatch, resolvedModel, authEnv);
+    }
 
     return options;
   }
@@ -485,9 +863,39 @@ export class SdkQueryRunner {
     };
   }
 
+  /**
+   * The one-shot query's Ptah MCP server entry.
+   *
+   * A one-shot has no Ptah session, so it cannot send the `/session/{id}`
+   * segment the interactive path sends — but it always knows the directory it
+   * runs in, and the URL states it as `/workspace/{encodeURIComponent(cwd)}`
+   * (TASK_2026_364). Two things depend on it. Path-resolving tool calls
+   * resolved against whichever folder was most recently activated instead of
+   * this query's own; and with more than one folder open,
+   * `McpCallerWorkspaceResolver` REFUSES an anonymous caller by name, so every
+   * `ptah_agent_*` call from a one-shot hard-failed — this query runs
+   * `bypassPermissions` and its `PTAH_CORE_SYSTEM_PROMPT` tells the model to
+   * spawn CLI agents.
+   *
+   * The grammar is spelled inline, as `SdkQueryOptionsBuilder.buildMcpServers`
+   * spells `/session/{id}` inline: the two helpers that own it —
+   * `ptahMcpServerUrl` (`cli-agent-runtime`) and `ptahMcpUrl`
+   * (`vscode-lm-tools`) — both live in libs that DEPEND on this one, so
+   * importing either would invert the dependency. `encodeURIComponent`, never
+   * hand-rolled escaping: a Windows root carries a colon and backslashes, and
+   * encoding every `/` as `%2F` is what keeps `inferTransportType` from
+   * reading a path containing `/sse` back as an SSE endpoint.
+   *
+   * `cwd` is `runOneShot`'s already-sanitized value (`resolveSafeCwd`, which
+   * never returns an empty string), so the URL declares the same directory the
+   * SDK is given as `options.cwd` and there is no anonymous branch to take.
+   */
   private buildOneShotMcpServers(
     mcpServerRunning: boolean,
-    mcpPort?: number,
+    mcpPort: number | undefined,
+    cwd: string,
+    credentialSubject: string,
+    includeConnectors: boolean,
   ): Record<string, McpHttpServerConfig> {
     if (!mcpServerRunning) {
       this.logger.warn(`${SERVICE_TAG} MCP disabled (server not running)`);
@@ -495,16 +903,28 @@ export class SdkQueryRunner {
     }
 
     const port = mcpPort ?? PTAH_MCP_PORT;
+    if (!this.mcpCallerCredentials) {
+      throw new SdkError(
+        'MCP caller credentials are unavailable for internal query.',
+      );
+    }
+    const token = this.mcpCallerCredentials.issue(
+      internalQueryGatewayScope(cwd, includeConnectors),
+      credentialSubject,
+      15 * 60 * 1000,
+    );
     return {
       ptah: {
         type: 'http',
-        url: `http://localhost:${port}`,
+        url: `http://localhost:${port}/workspace/${encodeURIComponent(cwd)}`,
+        headers: { Authorization: `Bearer ${token}` },
       },
     };
   }
 
   private buildOneShotHooks(
     cwd: string,
+    includeConnectors: boolean,
   ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     // One synthetic id for BOTH handlers. A one-shot query has no Ptah session
     // id at all, and passing none to the subagent handler left every subagent
@@ -541,6 +961,16 @@ export class SdkQueryRunner {
     for (const [event, matchers] of Object.entries(subagentHooks)) {
       mergedHooks[event as HookEvent] = matchers;
     }
+
+    // No connector opt-in: deny gateway tools, even under `bypassPermissions`.
+    const gatewayDeny = oneShotGatewayDenyHookFor(
+      this.mcpGateway,
+      includeConnectors,
+      this.logger,
+      SERVICE_TAG,
+    );
+    if (gatewayDeny)
+      mergedHooks.PreToolUse = [gatewayDeny, ...(mergedHooks.PreToolUse ?? [])];
 
     return mergedHooks;
   }

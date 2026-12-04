@@ -1,437 +1,139 @@
-<!-- Global confirmation dialog (replaces window.confirm) -->
-<ptah-confirmation-dialog />
+<!-- Global confirmation dialog (replaces window.confirm). Kept out of the
+     initial bundle: prefetched when idle, created on the first confirm. -->
+@defer (when confirmDialog.isOpen(); prefetch on idle) {
+  <ptah-confirmation-dialog />
+}
 
-<!-- Global on-demand subagent transcript viewer (single host; driven by the
-     root SubagentTranscriptViewerService, opened from the inline agent bubble
-     and the background-agent tray) -->
-<ptah-subagent-transcript-overlay />
-
-<!--
-  Layout Architecture:
-  - Standalone views (setup-wizard, settings, analytics) render ON TOP via @switch
-  - Shared chrome (sidebar, header, agent panel) is ALWAYS rendered but hidden when standalone view is active
-  - Canvas state persists across standalone view navigation (components are hidden, not destroyed)
-  - Content area switches between canvas grid and single chat via layoutMode signal
--->
-
-<!-- 1. Standalone views — rendered ON TOP when active -->
-@switch (currentView()) {
-  <!-- Setup Wizard: Full-width, standalone layout (injected via DI token to break circular dep) -->
-  @case ('setup-wizard') {
-    <div class="h-full w-full">
-      @if (wizardComponent) {
-        <ng-container *ngComponentOutlet="wizardComponent" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
+<!-- Previous sessions modal (TASK_2026_679), opened from the canvas Rail
+     footer through PreviousSessionsDialogService. Deferred out of
+     the initial bundle like the editor; the inner @if creates it per open, so
+     each open starts at the top of the list (DP-2). It stacks under the
+     editor and the confirm dialog. The row below is inert while it is open,
+     so a slow or failed chunk shows a stand-in surface with a reachable Close
+     (D73); the defer state outlives a close, hence the @if in each block. -->
+@defer (when previousSessions.isOpen(); prefetch on idle) {
+  @if (previousSessions.isOpen()) {
+    <ptah-previous-sessions-modal />
   }
-
-  <!-- Settings: Full-width, standalone layout -->
-  @case ('settings') {
-    <div class="h-full w-full">
-      <ptah-settings />
-    </div>
+} @loading (after 150ms) {
+  @if (previousSessions.isOpen()) {
+    <ptah-previous-sessions-load-state state="loading" />
   }
-
-  <!-- Analytics: Full-width dashboard layout (no sidebar) -->
-  @case ('analytics') {
-    <div class="h-full w-full overflow-y-auto">
-      <ptah-dashboard-grid />
-    </div>
-  }
-
-  <!-- Harness Builder: Full-width setup wizard (injected via DI token to break circular dep) -->
-  @case ('harness-builder') {
-    <div class="h-full w-full">
-      @if (harnessBuilderComponent(); as cmp) {
-        <ng-container *ngComponentOutlet="cmp" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
-  }
-
-  <!-- Setup Hub: Unified configuration dashboard (injected via DI token to break circular dep) -->
-  @case ('setup-hub') {
-    <div class="h-full w-full">
-      @if (setupHubComponent(); as cmp) {
-        <ng-container *ngComponentOutlet="cmp" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
-  }
-
-  <!-- Thoth: Memory / Skills / Cron / Gateway hub (Electron-only; VS Code shows placeholder) -->
-  <!--
-    @defer cuts the static template edge to ThothShellComponent, which in turn
-    pulls memory-curator-ui, skill-synthesis-ui, cron-scheduler-ui and
-    messaging-gateway-ui via its own imports: array. 'thoth' is NOT reachable as
-    a startup view (it is absent from the initialView allow-lists in
-    app.ts and webview-html-generator.ts), so this is never the launch surface
-    and deferring it cannot regress startup TTI (TASK_2026_187, R15).
-  -->
-  @case ('thoth') {
-    <div class="h-full w-full">
-      @defer (on immediate) {
-        <ptah-thoth-shell />
-      } @placeholder {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
-  }
-
-  <!-- Marketplace: Skills + MCP provider hub (injected via DI token to break circular dep) -->
-  @case ('marketplace') {
-    <div class="h-full w-full">
-      @if (marketplaceComponent(); as cmp) {
-        <ng-container *ngComponentOutlet="cmp" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
-  }
-
-  <!-- Tribunal: multi-vendor peer-panel view (injected via DI token to break circular dep) -->
-  @case ('tribunal') {
-    <div class="h-full w-full">
-      @if (tribunalComponent(); as cmp) {
-        <ng-container *ngComponentOutlet="cmp" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
-  }
-
-  <!-- Tasks: standalone .ptah/specs board (injected via DI token to break circular dep) -->
-  @case ('tasks') {
-    <div class="h-full w-full">
-      @if (tasksComponent(); as cmp) {
-        <ng-container *ngComponentOutlet="cmp" />
-      } @else {
-        <div class="flex items-center justify-center h-full">
-          <span class="loading loading-spinner loading-md"></span>
-        </div>
-      }
-    </div>
+} @error {
+  @if (previousSessions.isOpen()) {
+    <ptah-previous-sessions-load-state state="error" />
   }
 }
 
-<!-- 2. Shared chrome — ALWAYS rendered, hidden when standalone view is active -->
-<!-- Uses [class.hidden] (CSS display:none) so canvas tiles survive navigation to settings/analytics -->
-<div class="flex h-full" [class.hidden]="isStandaloneView()">
-  <!-- Session Sidebar (toggleable width, no border — tab provides visual edge) -->
-  <aside
-    class="flex flex-col bg-base-200 transition-all duration-300"
-    [class.w-0]="!sidebarOpen()"
-    [class.w-56]="sidebarOpen()"
-    [class.overflow-hidden]="!sidebarOpen()"
-  >
-    <!-- Sidebar header with Ptah icon -->
-    <div
-      class="p-3 border-b border-base-content/10 flex items-center justify-center"
-    >
-      <!-- Ptah icon -->
+<!-- Session organization editor (TASK_2026_580), opened through
+     SessionOrganizerService from a modal row's or a Rail card's "Organize"
+     action. Organization hosts only; closed while `null`. Deferred out of
+     the initial bundle: its chunk is prefetched when the browser is idle and
+     the editor is first created on the first open, which runs the same
+     focus-in bookkeeping as any later open. -->
+@if (organizer.available()) {
+  @defer (when organizer.isOpen(); prefetch on idle) {
+    <ptah-session-organization-editor
+      [session]="organizer.session()"
+      (closed)="organizer.close()"
+    />
+  }
+}
 
-      <img
-        [src]="ptahIconUri"
-        alt="Ptah"
-        class="w-5 h-5 flex-shrink-0 opacity-80"
-        width="20"
-        height="20"
-      />
-    </div>
+<!--
+  Layout Architecture:
+  - Standalone surfaces render ON TOP, through the router outlet below. The
+    route table lives in apps/ptah-extension-webview/src/app/app.routes.ts.
+  - Shared chrome (header, content area) is built on the first visit to
+    chat and RETAINED by `*ptahRetainWhile`: on a standalone surface it is
+    hidden at once, then detached from the DOM and from change detection, never
+    destroyed
+  - Canvas state persists across standalone navigation (the canvas lives inside
+    the retained row, so its instance and `CanvasStore` survive — see the
+    content area at the bottom of this file)
+  - The content area is the orchestra canvas; the header shows only in VS Code
+-->
 
-    <!-- Session search & filter -->
-    <div class="px-1.5 pt-1.5 pb-0.5 flex flex-col gap-1">
-      <!-- Search input -->
-      <label
-        class="input input-xs w-full flex items-center gap-1.5 bg-base-100 border-base-content/10"
-      >
-        <lucide-angular
-          [img]="SearchIcon"
-          class="w-3 h-3 text-base-content-muted flex-shrink-0"
-        />
-        <input
-          type="text"
-          class="grow text-xs min-w-0"
-          placeholder="Search sessions..."
-          [ngModel]="searchQuery()"
-          (ngModelChange)="setSearchQuery($event)"
-          aria-label="Search sessions by name"
-        />
-        @if (searchQuery()) {
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs btn-circle w-4 h-4 min-h-0 p-0"
-            (click)="setSearchQuery('')"
-            aria-label="Clear search"
-          >
-            <lucide-angular [img]="XIcon" class="w-2.5 h-2.5" />
-          </button>
-        }
-      </label>
+<!--
+  1. Standalone surfaces — rendered ON TOP when active.
 
-      <!-- Date filter toggle + clear filters row -->
-      <div class="flex items-center gap-1">
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs gap-1 text-base-content-muted hover:text-base-content flex-1 justify-start px-1"
-          (click)="toggleDateFilter()"
-          aria-label="Toggle date filter"
-        >
-          <lucide-angular [img]="CalendarDaysIcon" class="w-3 h-3" />
-          <span class="text-[10px]">Date range</span>
-          <lucide-angular
-            [img]="ChevronDownIcon"
-            class="w-2.5 h-2.5 transition-transform duration-200"
-            [class.rotate-180]="dateFilterOpen()"
-          />
-        </button>
-        @if (hasActiveFilters()) {
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs text-[10px] text-base-content-muted hover:text-error px-1"
-            (click)="clearFilters()"
-            aria-label="Clear all filters"
-          >
-            Clear
-          </button>
-        }
-      </div>
+  This replaces nine near-identical `@case` blocks, each an
+  `*ngComponentOutlet` over a DI token plus its own hand-written spinner
+  `@else` branch (TASK_2026_524). The route's `loadComponent` does the
+  deferral, the outlet does the rendering, and neither needs a spinner because
+  a lazy route swaps views only once its chunk has arrived.
 
-      <!-- Date range inputs (collapsible) -->
-      @if (dateFilterOpen()) {
-        <div class="flex flex-col gap-1 px-0.5 pb-0.5">
-          <label
-            for="session-filter-date-from"
-            class="text-[10px] text-base-content-muted"
-            >From</label
-          >
-          <input
-            id="session-filter-date-from"
-            type="date"
-            class="input input-xs w-full bg-base-100 border-base-content/10 text-xs"
-            [ngModel]="dateFrom()"
-            (ngModelChange)="setDateFrom($event)"
-          />
-          <label
-            for="session-filter-date-to"
-            class="text-[10px] text-base-content-muted"
-            >To</label
-          >
-          <input
-            id="session-filter-date-to"
-            type="date"
-            class="input input-xs w-full bg-base-100 border-base-content/10 text-xs"
-            [ngModel]="dateTo()"
-            (ngModelChange)="setDateTo($event)"
-          />
-        </div>
-      }
-    </div>
+  The `chat` route is component-less, so on chat this outlet renders nothing
+  and the shared chrome below is what shows.
 
-    <!-- Session list (scrollable) -->
-    <div class="flex-1 overflow-y-auto p-1.5 sidebar-scroll">
-      <ul class="flex flex-col gap-0.5 p-0" role="list">
-        @for (session of filteredSessions(); track session.id) {
-          <li class="group relative" role="listitem">
-            @if (editingSessionId() === session.id) {
-              <!-- Inline edit mode -->
-              <div class="flex items-center gap-1 py-2.5 px-3 w-full">
-                <input
-                  #editSessionInput
-                  type="text"
-                  class="input input-xs input-bordered flex-1 text-sm bg-base-100"
-                  maxlength="200"
-                  aria-label="Edit session name"
-                  [ngModel]="editingSessionName()"
-                  (ngModelChange)="editingSessionName.set($event)"
-                  (keydown.enter)="saveSessionName($event, session)"
-                  (keydown.escape)="cancelEditingSession()"
-                  (blur)="saveSessionName($event, session)"
-                />
-              </div>
-            } @else {
-              <button
-                type="button"
-                class="flex flex-col items-start gap-1 py-2.5 px-3 pr-16 w-full text-left rounded-md transition-all duration-200 border-l-2 border-transparent hover:bg-base-300/50"
-                [class.sidebar-item-active]="
-                  session.id === chatStore.currentSession()?.id
-                "
-                [class.sidebar-item-open-tab]="
-                  isSessionOpen(session.id) &&
-                  session.id !== chatStore.currentSession()?.id
-                "
-                [attr.aria-current]="
-                  session.id === chatStore.currentSession()?.id ? 'true' : null
-                "
-                (click)="onSessionClick(session)"
-              >
-                <!-- Session name -->
-                <span
-                  class="font-medium text-sm truncate w-full leading-snug"
-                  [class.text-primary]="
-                    session.id === chatStore.currentSession()?.id ||
-                    isSessionOpen(session.id)
-                  "
-                  [class.text-base-content]="session.hasTranscript === false"
-                  [class.opacity-50]="session.hasTranscript === false"
-                  [title]="session.name"
-                >
-                  {{ getSessionDisplayName(session) }}
-                </span>
-                <!-- Session metadata row -->
-                <span
-                  class="text-xs text-base-content-muted flex items-center gap-2 w-full"
-                >
-                  <span>{{ formatRelativeDate(session.lastActivityAt) }}</span>
-                  @if (session.messageCount > 0) {
-                    <span class="text-base-content-muted"
-                      >{{ session.messageCount }} msgs</span
-                    >
-                  }
-                  @if (session.hasTranscript === false) {
-                    <span
-                      class="text-base-content-muted italic"
-                      [title]="expiredTranscriptHint"
-                      >transcript expired</span
-                    >
-                  }
-                </span>
-              </button>
-              <!-- Action buttons (hover reveal) -->
-              <div
-                class="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
-              >
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-xs btn-square rounded text-base-content-muted hover:text-primary hover:bg-primary/10"
-                  title="Rename session"
-                  [attr.aria-label]="
-                    'Rename session: ' + getSessionDisplayName(session)
-                  "
-                  (click)="startEditingSession($event, session)"
-                >
-                  <lucide-angular [img]="PencilIcon" class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-xs btn-square rounded text-base-content-muted hover:text-error hover:bg-error/10"
-                  title="Delete session"
-                  [attr.aria-label]="
-                    'Delete session: ' + getSessionDisplayName(session)
-                  "
-                  (click)="deleteSession($event, session)"
-                >
-                  <lucide-angular [img]="Trash2Icon" class="w-3.5 h-3.5" />
-                </button>
-              </div>
-            }
-          </li>
-        } @empty {
-          <li
-            class="flex flex-col items-center justify-center p-6 text-center"
-            role="presentation"
-          >
-            @if (hasActiveFilters() && chatStore.sessions().length > 0) {
-              <lucide-angular
-                [img]="SearchIcon"
-                class="w-8 h-8 text-base-content/20 mb-2"
-              />
-              <span class="text-sm text-base-content-muted"
-                >No matching sessions</span
-              >
-              <span class="text-xs text-base-content-muted mt-1">
-                Try adjusting your search or filters
-              </span>
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs mt-2 text-primary/60 hover:text-primary"
-                (click)="clearFilters()"
-              >
-                Clear filters
-              </button>
-            } @else {
-              <lucide-angular
-                [img]="MessageSquareIcon"
-                class="w-8 h-8 text-base-content/20 mb-2"
-              />
-              <span class="text-sm text-base-content-muted">No sessions yet</span>
-              <span class="text-xs text-base-content-muted mt-1"
-                >Create one to get started</span
-              >
-            }
-          </li>
-        }
-      </ul>
+  The wrapper is the sizing box the nine `@case` blocks each carried:
+  `h-full w-full`, and NOTHING else. A routed component is inserted as a
+  SIBLING of `<router-outlet />` inside this div, so the box has to exist here
+  rather than on the outlet element. It is hidden rather than left empty on
+  chat: an empty `h-full` box would claim the whole viewport and push the
+  shared chrome out of it.
 
-      <!-- Load More button (hidden when filters produce zero results) -->
-      @if (
-        chatStore.hasMoreSessions() &&
-        (!hasActiveFilters() || filteredSessions().length > 0)
-      ) {
-        <div class="px-1.5 pt-1 pb-1">
-          <button
-            class="btn btn-ghost btn-xs w-full text-base-content-muted hover:text-base-content hover:bg-base-300/30 transition-all duration-200 gap-1"
-            [class.loading]="chatStore.isLoadingMoreSessions()"
-            [disabled]="chatStore.isLoadingMoreSessions()"
-            (click)="chatStore.loadMoreSessions()"
-          >
-            @if (chatStore.isLoadingMoreSessions()) {
-              <span class="loading loading-spinner loading-xs"></span>
-              Loading...
-            } @else {
-              @if (hasActiveFilters()) {
-                <lucide-angular [img]="ChevronDownIcon" class="w-3 h-3" />
-                Load more to expand search
-              } @else {
-                <lucide-angular [img]="ChevronDownIcon" class="w-3 h-3" />
-                Load More
-                <span class="text-base-content-muted"
-                  >({{
-                    chatStore.totalSessions() - chatStore.sessions().length
-                  }})</span
-                >
-              }
-            }
-          </button>
-        </div>
-      }
-    </div>
-  </aside>
+  Do NOT add `overflow-y-auto` here. Eight of the nine `@case` blocks were
+  `h-full w-full` with no overflow; only the dashboard's added a scroll
+  container. Batch 1 briefly put it on this shared wrapper, which handed a
+  scrollbar to eight surfaces that had never had one — a surface whose content
+  grew past `h-full` would then gain an outer scrollbar instead of being
+  designed for it. A surface that needs to scroll owns that on its own host;
+  see `DashboardGridComponent`. `app-shell.outlet-wrapper.spec.ts` pins it.
+-->
+<div class="h-full w-full" [class.hidden]="!isStandaloneView()">
+  <router-outlet />
+</div>
 
-  <!-- Sessions vertical tab (always visible — primary toggle for session panel) -->
-  <ptah-sidebar-tab
-    label="Sessions"
-    side="left"
-    [isOpen]="sidebarOpen()"
-    [size]="isElectron ? 'default' : 'sm'"
-    (toggled)="toggleSidebar()"
+<!-- Notification live region, OUTSIDE the retained row below: the bell is in
+     that row and leaves the document on a standalone surface, but a burst must
+     still be announced there. Electron's shell renders its own next to its
+     bell. -->
+@if (!isElectron) {
+  <ptah-notification-announcer />
+  <ptah-notification-snackbar
+    [panelOpen]="notificationPanelOpen()"
+    (openNotifications)="openNotifications()"
   />
+}
 
+<!-- 2. Shared chrome — retained, not re-created, across standalone surfaces.
+     `*ptahRetainWhile` hides the row in the pass that leaves chat, so the
+     activity-gated consumers inside it see SURFACE_ACTIVE go false, and
+     detaches it in the next pass. The row, the canvas and its component-scoped
+     CanvasStore are never destroyed while the shell lives; returning to chat
+     re-inserts the same view. The row is not built until the first visit to
+     chat. While the previous-sessions modal is open the row is inert: no
+     pointer, focus or assistive-tech access behind the dialog (DP-8). -->
+<div
+  *ptahRetainWhile="!isStandaloneView()"
+  class="flex h-full bg-surface-0"
+  [attr.inert]="previousSessions.isOpen() ? '' : null"
+>
   <!-- Main Content -->
   <div class="flex-1 flex flex-col min-w-0">
-    <!-- Header: hidden in Electron grid mode (global navbar provides all controls) -->
+    <!-- Header: hidden in Electron (global navbar provides all controls) -->
     <div
-      class="navbar bg-base-100 border-b border-base-300 min-h-[40px] px-2 gap-2"
-      [class.hidden]="isElectron && layoutMode() === 'grid'"
+      class="navbar bg-surface-1 border-b border-surface-border min-h-[40px] px-2 gap-2"
+      data-glass-surface="bar"
+      [class.hidden]="isElectron"
     >
-      <!-- Dashboard (gold accent, VS Code only — Electron has it in global navbar) -->
+      <!-- VS Code nav: work items first (Tasks, Dashboard), configuration
+           last (Thoth, Marketplace). Electron has these in the global navbar. -->
       @if (!isElectron) {
+        <!-- Tasks nav button (VS Code only — Electron has it in global navbar) -->
+        <button
+          class="btn btn-ghost btn-xs gap-1"
+          [class.btn-active]="currentView() === 'tasks'"
+          aria-label="Tasks"
+          title="Tasks — .ptah/specs board"
+          (click)="openTasks()"
+        >
+          <lucide-angular [img]="ClipboardListIcon" class="w-4 h-4" />
+          <span class="icon-btn-label text-xs">Tasks</span>
+        </button>
+
+        <!-- Dashboard (gold accent, VS Code only — Electron has it in global navbar) -->
         <button
           class="btn btn-gold btn-xs gap-1"
           aria-label="Dashboard"
@@ -475,10 +177,8 @@
                 </span>
                 <button
                   type="button"
-                  class="btn btn-ghost btn-xs btn-circle w-5 h-5 min-h-0 p-0 text-base-content-muted hover:text-base-content"
+                  ptahIconButton size="xs" label="Dismiss Thoth hint"
                   (click)="dismissThothFirstRun()"
-                  aria-label="Dismiss Thoth hint"
-                  title="Dismiss"
                 >
                   <lucide-angular [img]="XIcon" class="w-3 h-3" />
                 </button>
@@ -486,30 +186,6 @@
             </div>
           }
         </div>
-
-        <!-- Tribunal nav button (VS Code only — Electron has it in global navbar) -->
-        <button
-          class="btn btn-ghost btn-xs gap-1"
-          [class.btn-active]="currentView() === 'tribunal'"
-          aria-label="Tribunal"
-          title="Tribunal — multi-vendor panel"
-          (click)="openTribunal()"
-        >
-          <lucide-angular [img]="ScaleIcon" class="w-4 h-4" />
-          <span class="icon-btn-label text-xs">Tribunal</span>
-        </button>
-
-        <!-- Tasks nav button (VS Code only — Electron has it in global navbar) -->
-        <button
-          class="btn btn-ghost btn-xs gap-1"
-          [class.btn-active]="currentView() === 'tasks'"
-          aria-label="Tasks"
-          title="Tasks — .ptah/specs board"
-          (click)="openTasks()"
-        >
-          <lucide-angular [img]="ClipboardListIcon" class="w-4 h-4" />
-          <span class="icon-btn-label text-xs">Tasks</span>
-        </button>
 
         <!-- Marketplace nav button (VS Code only — Electron has it in global navbar). -->
         <button
@@ -522,32 +198,14 @@
           <lucide-angular [img]="StoreIcon" class="w-4 h-4" />
           <span class="icon-btn-label text-xs">Marketplace</span>
         </button>
+      }
 
-        <!-- Layout toggle button (replaces old Canvas navigation button) -->
-        <button
-          class="btn btn-ghost btn-xs gap-1"
-          [class.btn-active]="layoutMode() === 'grid'"
-          aria-label="Toggle canvas grid / single chat"
-          title="Toggle canvas grid / single chat"
-          (click)="toggleLayoutMode()"
+      <!-- Surface label -->
+      <div class="flex-1 min-w-0 flex items-center">
+        <span class="text-xs text-base-content-muted font-medium"
+          >Orchestra Canvas</span
         >
-          <lucide-angular [img]="LayoutGridIcon" class="w-4 h-4" />
-          <span class="icon-btn-label text-xs">Canvas</span>
-        </button>
-      }
-
-      <!-- Tab bar (single mode only) / Canvas label (grid mode) -->
-      @if (layoutMode() === 'single') {
-        <div class="flex-1 min-w-0">
-          <ptah-tab-bar />
-        </div>
-      } @else {
-        <div class="flex-1 min-w-0 flex items-center">
-          <span class="text-xs text-base-content-muted font-medium"
-            >Orchestra Canvas</span
-          >
-        </div>
-      }
+      </div>
 
       <!-- Header actions -->
       <div class="flex gap-0.5 items-center">
@@ -584,6 +242,7 @@
           [placement]="'bottom'"
           [hasBackdrop]="true"
           [backdropClass]="'transparent'"
+          [capToViewport]="false"
           (closed)="handleCancelSession()"
         >
           <!-- Trigger: New Session button (gold accent) -->
@@ -602,37 +261,41 @@
           <div
             content
             class="p-4 w-72 bg-base-200 border border-base-content/10 rounded-xl shadow-lg"
+            data-glass-surface="overlay"
           >
             <h3 class="text-sm font-semibold mb-3 text-base-content-muted">
               New Session
             </h3>
 
             <!-- Input field with Enter/ESC keyboard support -->
-            <input
-              #sessionNameInputRef
-              type="text"
-              class="input input-sm input-bordered w-full mb-3 bg-base-100 border-base-content/10 focus:border-primary"
-              placeholder="Enter session name (optional)"
-              [(ngModel)]="sessionNameInput"
-              (keydown.enter)="
-                handleCreateSession();
-                $event.preventDefault();
-                $event.stopPropagation()
-              "
-              (keydown.escape)="handleCancelSession()"
-            />
+            <ptah-field label="Session name (optional)" class="mb-3">
+              <input
+                #sessionNameInputRef
+                ptahInput
+                type="text"
+                class="w-full"
+                placeholder="Enter session name (optional)"
+                [(ngModel)]="sessionNameInput"
+                (keydown.enter)="
+                  handleCreateSession();
+                  $event.preventDefault();
+                  $event.stopPropagation()
+                "
+                (keydown.escape)="handleCancelSession()"
+              />
+            </ptah-field>
 
             <!-- Action buttons -->
             <div class="flex gap-2">
               <button
-                class="btn btn-sm btn-ghost flex-1 gap-1.5 text-base-content-muted"
+                ptahButton variant="ghost" class="flex-1"
                 (click)="handleCancelSession()"
               >
                 <lucide-angular [img]="XIcon" class="w-3 h-3" />
                 Cancel
               </button>
               <button
-                class="btn btn-sm btn-primary flex-1 gap-1.5"
+                ptahButton variant="primary" class="flex-1"
                 (click)="handleCreateSession()"
               >
                 <lucide-angular [img]="CheckIcon" class="w-3 h-3" />
@@ -650,8 +313,10 @@
           <!-- Theme toggle -->
           <ptah-theme-toggle />
 
+          <ptah-notification-center #notificationCenter />
+
           <button
-            class="btn btn-ghost btn-xs gap-1"
+            ptahButton variant="ghost" size="xs"
             aria-label="Settings"
             title="Settings"
             (click)="openSettings()"
@@ -663,21 +328,35 @@
       </div>
     </div>
 
-    <!-- Content area: both layout modes are always rendered, toggled via CSS hidden.
-         This preserves canvas tile state (CanvasStore is scoped per component instance)
-         across layout toggles. Matches the [class.hidden] pattern used for standalone views. -->
+    <!-- Content area: the orchestra canvas, the only chat surface. Its tile
+         state (CanvasStore is scoped per component instance) survives leaving
+         chat because the `*ptahRetainWhile` row above hides and detaches it on
+         a standalone surface instead of destroying it. -->
     <div class="flex-1 overflow-hidden">
-      <div class="h-full" [class.hidden]="layoutMode() !== 'grid'">
+      <div class="h-full" ptahSurfaceActive>
         @if (orchestraCanvasComponent) {
           <ng-container *ngComponentOutlet="orchestraCanvasComponent" />
+        } @else if (bootStatus.isBooting()) {
+          <!-- The canvas is the Electron launch surface, so this fallback is
+               what the user stares at during a cold boot. A skeleton says
+               "tiles are coming"; the old spinner said nothing. -->
+          <div class="flex flex-col gap-3 p-4 h-full">
+            <ptah-skeleton-block
+              [rows]="4"
+              [showAction]="true"
+              titleWidthClass="w-40"
+              subtitleWidthClass="w-64"
+            />
+          </div>
         } @else {
+          <!-- Boot-independent fallback, unchanged. If ORCHESTRA_CANVAS_COMPONENT
+               is ever left unbound by a DI regression, this must keep looking
+               like the old broken-wiring spinner and NOT like a boot in
+               progress (TASK_2026_380 logic review, moderate note 4). -->
           <div class="flex items-center justify-center h-full">
             <span class="loading loading-spinner loading-md"></span>
           </div>
         }
-      </div>
-      <div class="h-full" [class.hidden]="layoutMode() !== 'single'">
-        <ptah-chat-view />
       </div>
     </div>
   </div>

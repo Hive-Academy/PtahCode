@@ -6,20 +6,51 @@
 import { SessionId, CorrelationId } from './branded.types';
 import type { FlatStreamEventUnion } from './execution';
 
+/** Causes passed through host-neutral adapter methods. */
+export type SessionEndCause =
+  | 'user-stop'
+  | 'tab-close'
+  | 'internal-abort'
+  | 'parent-stop'
+  | 'stream-exit'
+  | 'provider-error'
+  | 'config-reinit'
+  | 'workspace-close'
+  | 'compaction-abort'
+  | 'no-activity-timeout'
+  /**
+   * The provider sent no response inside a confirmed open turn (TASK_2026_2297_920a P2).
+   * Replaces `no-activity-timeout` for new watchdog ends; the old value stays decodable.
+   */
+  | 'provider-no-response'
+  /** The provider input channel closed mid-turn; the turn was ended for recovery. */
+  | 'provider-input-closed'
+  | 'host-shutdown'
+  /** The SDK query ended on its turn cap (`result.subtype === 'error_max_turns'`). */
+  | 'max-turns'
+  | 'unknown';
+
 /**
  * Supported AI Provider IDs
+ *
+ * `codex-app-server` labels the native Codex App Server chat adapter. It
+ * matches the `runtime` value of a native Codex execution profile.
+ * `provider-session` labels the provider-session chat adapter (ACP agents such
+ * as Antigravity) the same way; the session's own provider (for example
+ * `antigravity-cli`) stays on its runtime identity and metadata.
  */
-export type ProviderId = 'claude-cli' | 'vscode-lm' | 'ptah-cli';
+export type ProviderId =
+  | 'claude-cli'
+  | 'vscode-lm'
+  | 'ptah-cli'
+  | 'codex-app-server'
+  | 'provider-session';
 
 /**
  * Provider Status Types
  */
 export type ProviderStatus =
-  | 'available'
-  | 'unavailable'
-  | 'error'
-  | 'initializing'
-  | 'disabled';
+  'available' | 'unavailable' | 'error' | 'initializing' | 'disabled';
 
 /**
  * Provider Capability Flags
@@ -61,9 +92,38 @@ export interface ProviderHealth {
 }
 
 /**
+ * Provenance of a user-role turn.
+ *
+ * Absent or `human` means keyboard input from the person at the tab. Anything
+ * else means the turn was injected on someone's behalf, which is what lets a
+ * consumer render it as a message FROM a named sender rather than as the
+ * user's own words.
+ *
+ * Structurally identical to the provider SDK's own origin union, restated here
+ * because `libs/shared` is the foundation layer and imports no provider
+ * package. Widen the two together.
+ */
+export type AIMessageOrigin =
+  | { readonly kind: 'human' }
+  | { readonly kind: 'channel'; readonly server: string }
+  | { readonly kind: 'peer'; readonly from: string; readonly name?: string }
+  | { readonly kind: 'task-notification' }
+  | { readonly kind: 'coordinator' };
+
+/** A peer turn removed from a predecessor queue before SDK delivery. */
+export interface HeldPeerMessage {
+  readonly content: string;
+  readonly origin: AIMessageOrigin;
+  readonly files?: readonly string[];
+  readonly images?: ReadonlyArray<{ data: string; mediaType: string }>;
+}
+
+/**
  * AI Message Options
  */
 export interface AIMessageOptions {
+  /** Opaque client id of the prompt bubble. */
+  readonly clientMessageId?: string;
   readonly model?: string;
   readonly temperature?: number;
   readonly maxTokens?: number;
@@ -73,6 +133,37 @@ export interface AIMessageOptions {
   readonly timeout?: number;
   readonly streaming?: boolean;
   readonly metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Who this turn is from. Omitted for an interactive human turn; the provider
+   * defaults it. A caller injecting a turn on another sender's behalf must set
+   * it, or the message renders as the user's own.
+   */
+  readonly origin?: AIMessageOrigin;
+  /**
+   * Admission rule for this message. Absent means today's behaviour for every
+   * existing caller: a message sent while a turn runs is held and runs as the
+   * next turn. `'require-idle'` admits the message only onto a live session
+   * with no turn in flight and nothing already queued, checked atomically just
+   * before the enqueue; otherwise the send throws a typed refusal (`busy` or
+   * `session-ended`) and nothing is queued.
+   */
+  readonly admission?: 'require-idle';
+  /**
+   * Backend-owned follow-up (TASK_2026_884). When set, `clientMessageId` is
+   * required. A send during a running turn is held for this exact session and
+   * admitted as the next turn; state changes are reported through
+   * `FollowUpQueueOperations.onQueuedFollowUpState`. Never folded into the
+   * running turn.
+   */
+  readonly queueIntent?: 'next-turn';
+  /**
+   * In-process only. Returns the text to admit; the adapter calls it at its
+   * admission boundary, after any asynchronous preparation, so a sender whose
+   * text can still change while the send is prepared (a session child's
+   * settle cause, TASK_2026_2378 D18) queues the current text. `content` is
+   * the text known at call time; dedupe fingerprints stay keyed on it.
+   */
+  readonly resolveContent?: () => string;
 }
 
 /**
@@ -100,7 +191,8 @@ export type ThinkingConfig =
  *
  * When undefined, SDK defaults to 'high'.
  */
-export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 /**
  * Effort levels accepted by the SDK flag-settings layer (`Settings.effortLevel`),
@@ -110,12 +202,34 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type FlagEffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | null;
 
 /**
+ * Ptah MCP tool profile: which tool set a session's MCP URL asks for.
+ * `apps` adds the dashboard and surface tools (Apps page only, TASK_2026_595).
+ */
+export const MCP_TOOL_PROFILES = ['coding', 'apps'] as const;
+export type McpToolProfile = (typeof MCP_TOOL_PROFILES)[number];
+
+/**
  * AI Session Configuration
  */
 export interface AISessionConfig {
+  /**
+   * Ptah MCP tool profile. Absent means `coding`. Only the Apps page sets
+   * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
+   */
+  readonly mcpToolProfile?: McpToolProfile;
+  /** Whether the Electron chat client can render `ptah-ui` blocks. */
+  readonly ptahUiFence?: boolean;
   readonly projectPath?: string;
   readonly workspaceId?: string;
+  /** Ordered governing plugin-config roots, nearest ancestor first. Internal session context. */
+  readonly pluginConfigAncestorRoots?: readonly string[];
   readonly maxTokens?: number;
+  /**
+   * Cap on agentic turns for one query. Absent uses the builder's default
+   * (`DEFAULT_SESSION_MAX_TURNS`). Tokens and turns are unrelated units, so
+   * `maxTokens` never feeds this cap.
+   */
+  readonly maxTurns?: number;
   readonly systemPrompt?: string;
   readonly model?: string;
   readonly temperature?: number;
@@ -126,6 +240,30 @@ export interface AISessionConfig {
    */
   readonly tabId?: string;
   /**
+   * Source for metadata and the registry `--name` a peer session reads.
+   * For a new session, `SdkAgentAdapter` uses the first nonblank value of this
+   * field or `name`, then supplies a human-readable fallback when both are
+   * absent so metadata and the registry remain consistent. This field never
+   * becomes the SDK `Options.title` unless the caller also supplies it through
+   * `sessionTitle` or `name`.
+   *
+   * The registry name is slugified through `buildSessionName` and is FIXED AT
+   * SPAWN: no documented API changes it afterwards, so a rename reaches it only
+   * when the session next resumes. Renames change the title through
+   * `renameSession()` instead.
+   *
+   * Do NOT substitute `tabId` here; it is a UUID v4 and means nothing to a
+   * human reading a session list.
+   */
+  readonly sessionName?: string;
+  /**
+   * Raw caller-supplied title for a NEW SDK session. Kept separate from
+   * `sessionName`: providing `Options.title` disables the SDK's automatic title
+   * generation. The adapter uses the first nonblank value of this field or
+   * `name`; it never copies `sessionName` or an adapter fallback here.
+   */
+  readonly sessionTitle?: string;
+  /**
    * System prompt preset selection.
    * - 'claude_code': Use default preset with minimal customization
    * - 'enhanced': Use AI-generated project-specific guidance from setup wizard
@@ -133,8 +271,8 @@ export interface AISessionConfig {
    * If not specified, defaults to 'enhanced' if enhanced prompts are generated,
    * otherwise falls back to 'claude_code'.
    *
-   * PTAH_SYSTEM_PROMPT (MCP documentation) is always injected regardless of
-   * preset selection when the MCP server is running.
+   * The core Ptah prompt is assembled by the host according to the selected
+   * preset; MCP tool documentation comes from the tool surface.
    */
   readonly preset?: 'claude_code' | 'enhanced';
   /**
@@ -277,7 +415,7 @@ export interface IAIProvider {
       images?: ReadonlyArray<{ data: string; mediaType: string }>;
     },
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
-  endSession(sessionId: SessionId): void;
+  endSession(sessionId: SessionId, cause?: SessionEndCause): void;
   sendMessageToSession(
     sessionId: SessionId,
     content: string,
@@ -385,7 +523,13 @@ export function isProviderError(error: unknown): error is ProviderError {
 }
 
 export function isValidProviderId(id: string): id is ProviderId {
-  return id === 'claude-cli' || id === 'vscode-lm' || id === 'ptah-cli';
+  return (
+    id === 'claude-cli' ||
+    id === 'vscode-lm' ||
+    id === 'ptah-cli' ||
+    id === 'codex-app-server' ||
+    id === 'provider-session'
+  );
 }
 
 /**
@@ -395,6 +539,8 @@ export const PROVIDER_IDS: readonly ProviderId[] = [
   'claude-cli',
   'vscode-lm',
   'ptah-cli',
+  'codex-app-server',
+  'provider-session',
 ] as const;
 
 export const DEFAULT_PROVIDER_CAPABILITIES: ProviderCapabilities = {

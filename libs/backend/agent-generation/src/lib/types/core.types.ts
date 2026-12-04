@@ -19,6 +19,8 @@ import type {
   GenerationStreamPayload,
   ProjectAnalysisResult,
 } from '@ptah-extension/shared';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type { AgentWriteGuard } from '../interfaces/agent-file-writer.interface';
 
 /**
  * Template definition for agent generation.
@@ -33,7 +35,7 @@ import type {
  * @example
  * ```typescript
  * const template: AgentTemplate = {
- *   id: 'backend-developer',
+ *   id: 'reviewer',
  *   name: 'Backend Developer',
  *   version: '1.0.0',
  *   content: '# Backend Developer\n\n{{projectContext}}\n\n<!-- LLM:architecture -->...',
@@ -61,7 +63,7 @@ import type {
  */
 export interface AgentTemplate {
   /**
-   * Unique template identifier (e.g., 'backend-developer', 'orchestrate').
+   * Unique template identifier (e.g., 'reviewer', 'orchestrate').
    * Must be kebab-case and match the filename without extension.
    */
   id: string;
@@ -477,7 +479,7 @@ export interface LlmCustomization {
  * @example
  * ```typescript
  * const generated: GeneratedAgent = {
- *   sourceTemplateId: 'backend-developer',
+ *   sourceTemplateId: 'reviewer',
  *   sourceTemplateVersion: '1.0.0',
  *   content: '# Backend Developer\n\n...',
  *   variables: {
@@ -492,7 +494,7 @@ export interface LlmCustomization {
  *     tokensUsed: 850
  *   }],
  *   generatedAt: new Date(),
- *   filePath: '.claude/agents/backend-developer.md'
+ *   filePath: '.claude/agents/reviewer.md'
  * };
  * ```
  */
@@ -535,7 +537,7 @@ export interface GeneratedAgent {
 
   /**
    * Target file path where this agent should be written.
-   * Relative to workspace root (e.g., '.claude/agents/backend-developer.md').
+   * Relative to workspace root (e.g., '.claude/agents/reviewer.md').
    */
   filePath: string;
 }
@@ -585,6 +587,22 @@ export interface GenerationOptions {
 }
 
 /**
+ * The decision for one agent file in a generation run.
+ *
+ * - `keep`: the user keeps the existing file; the agent is neither rendered
+ *   nor written, and its outcome is `kept`.
+ * - an `AgentWriteGuard`: render the agent, then write it under that guard.
+ */
+export type AgentFileGuard = AgentWriteGuard | { mode: 'keep' };
+
+/** An agent file the orchestrator has just written with new content. */
+export interface WrittenAgentFile {
+  agentId: string;
+  /** Absolute path of the written file. */
+  filePath: string;
+}
+
+/**
  * Options accepted by the generation orchestrator.
  *
  * The service implementation owns the execution flow; this type keeps its
@@ -600,11 +618,38 @@ export interface OrchestratorGenerationOptions {
   mcpServerRunning?: boolean;
   mcpPort?: number;
   model?: string;
+  /**
+   * Ephemeral per-launch Setup provider/model/auth snapshot resolved once at
+   * the RPC launch boundary. When supplied, every agent in this run dispatches
+   * with this snapshot's exact model and isolated auth, bypassing
+   * `workspaceLlm.resolveForPath` and ignoring `model`.
+   *
+   * Never persist this field or its `auth` payload in checkpoints, logs, or
+   * cached retry options.
+   */
+  setupSnapshot?: ResolvedSetupSnapshot;
   onStreamEvent?: (event: GenerationStreamPayload) => void;
   analysisDir?: string;
   pluginPaths?: string[];
   abortSignal?: AbortSignal;
   onAgentOutcome?: (outcome: GenerationAgentOutcome) => void | Promise<void>;
+  /**
+   * Root the agent files are written under: `{outputRoot}/.claude/agents`.
+   * Defaults to the analysed project root. Analysis always reads
+   * `workspacePath`.
+   */
+  outputRoot?: string;
+  /**
+   * Decision per agent id. An agent without an entry is written
+   * `create-only`, so an existing file is never replaced without a decision.
+   */
+  fileGuards?: Readonly<Record<string, AgentFileGuard>>;
+  /**
+   * Called once for every agent whose file was written with new content
+   * (status `written` only). A failing hook is logged and never fails the
+   * agent or the run.
+   */
+  onAgentWritten?: (written: WrittenAgentFile) => void | Promise<void>;
 }
 
 /**
@@ -618,7 +663,7 @@ export interface OrchestratorGenerationOptions {
  *   successful: 4,
  *   failed: 1,
  *   durationMs: 45000,
- *   warnings: ['LLM customization failed for backend-developer section "examples", using fallback'],
+ *   warnings: ['LLM customization failed for reviewer section "examples", using fallback'],
  *   agents: [...generatedAgents]
  * };
  * ```
@@ -662,6 +707,18 @@ export interface GenerationSummary {
   /** Number of individual agent generations that failed. */
   failedCount: number;
 
+  /**
+   * Number of agents whose existing file was kept (`kept` outcomes): the user
+   * kept it, it was create-only and already existed, or it was unreadable.
+   */
+  keptCount: number;
+
+  /**
+   * Number of agents not replaced because their file changed after the
+   * preview (`changed-since-preview` outcomes).
+   */
+  changedSincePreviewCount: number;
+
   /** Aggregate count of LLM sections rejected by output validation. */
   rejectedSections: number;
 
@@ -671,7 +728,11 @@ export interface GenerationSummary {
   /** Final generation lifecycle state. */
   lifecycle: 'paused' | 'completed' | 'timed-out' | 'failed';
 
-  /** Terminal outcome for every selected agent. */
+  /**
+   * Terminal outcome for every selected agent: written, unchanged, failed or
+   * not generated, and the agents whose existing file was left alone by their
+   * decision (`kept`, `changed-since-preview`).
+   */
   outcomes: GenerationAgentOutcome[];
 
   /**

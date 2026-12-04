@@ -1,0 +1,14 @@
+# Decisions
+
+- Preflight: BUGFIX Partial, model source, task confidence0.8631, depth confidence0.8976, fallbackCause null, modelProposal null, overallConfidence0.8631. Routing usage1 request468 input tokens, output0, cost unavailable.
+- No plan/design gate needed: bounded internal runtime correction, no surface change. Existing incident report supplies the requirement and reproducible failure. Keep unrelated new provider UI fixes from latest main without editing them.
+- Native task metadata fallback after ptah_task_create refused an outside-repository worktree. No host guard bypass or wrong-repository mutation; source writes use the explicit user-authorized native filesystem path.
+- Source must be fixed by selected-provider admission while keeping real SDK/runtime failures. Exact implementation is delegated and independently reviewed.
+
+- Implementation narrows the exception to explicit one-shot auth plus the exact legacy Codex native-runtime refusal at error health. Other health errors remain blocked, while real module/CLI launch failures propagate. Regression was red on original source and the focused runner suite passed71 tests after fix. Coordinator related tests passed (see untracked runtime logs); scoped lint/typecheck follows before commit.
+
+- Fresh worktree lacked generated .husky/_ entrypoints at initial commit. Initial commit log confirms no hook ran. Generated entrypoints with the installed Husky CLI, then ran corresponding exact-path privacy, format, ESLint, project-graph and commitlint checks under the verify lock; all passed. No hook was disabled. A formatter-only existing test assertion change is retained in the touched spec. Nx also formatted an unrelated tsconfig line; that own generated whitespace change was removed and is excluded. Further commits and pushes use actual generated hooks.
+
+- Adopted independent Gemini review eefde717-deef-4559-8003-f952c05c6a4c: REVISE, one serious packaged-CLI resolution finding and one minor pre-admission probe ordering finding. Coordinator verified adapter early return precedes configured-path/bundled fallback. One planned narrow author/reviewer pair: fresh Codex lane 5754c6ca-a517-4b7d-9f7c-c04c18d07603 followed by independent Gemini recheck. No push/build before acceptance. Source remains scoped to the same SDK project. Author review report usage unavailable.
+
+- Final independent Gemini recheck4088878d-85f2-447a-af1e-db8e70b480a5 APPROVED the complete task diff after the one correction pair. Coordinator verified all5 reviewed source/spec SHA256 digests match. Minor catch-path diagnostic/test caveat is nonblocking; broader cleanup deferred. Exact-path Prettier reformatted legacy adapter source/spec, confirmed by reviewer as formatting-only outside affected method/tests. Related and all6 scoped lint/typecheck tasks passed after formatting. Accept source for commit/push; actual packaged runtime proof remains required.

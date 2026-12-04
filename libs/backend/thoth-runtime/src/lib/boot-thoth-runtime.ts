@@ -1,6 +1,8 @@
 import type { DependencyContainer } from 'tsyringe';
 
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import type { IWorkspaceWatcher } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { WebviewManager } from '@ptah-extension/vscode-core';
 import {
@@ -16,11 +18,9 @@ import {
   type IndexingRunDeps,
   type MemoryCuratorService,
   type MemoryTriggerService,
-  type ObservationQueueStore,
 } from '@ptah-extension/memory-curator';
 import {
   SKILL_SYNTHESIS_TOKENS,
-  type SkillSynthesisService,
   type SkillTriggerService,
 } from '@ptah-extension/skill-synthesis';
 import {
@@ -41,10 +41,111 @@ import {
   type BootThothRuntimeOptions,
   type ThothRuntimeRefs,
 } from './types';
+import {
+  WorkspaceIndexLifecycleService,
+  workspaceSymbolIndexFrom,
+  type WorkspaceSymbolIndex,
+} from './workspace-index-lifecycle';
+
+interface PushBridgeDisposable {
+  dispose: () => void;
+}
+
+interface ActivePushBridge {
+  readonly owner: object;
+  readonly subscription: PushBridgeDisposable;
+}
+
+/**
+ * One live push bridge per singleton event source.
+ *
+ * Electron boots the shared Thoth container once for each newly-opened
+ * workspace. Re-subscribing to a singleton store on every boot multiplied
+ * broadcasts, while the earlier subscription was no longer reachable through
+ * the host's latest refs. Replacing by source makes repeated boots idempotent;
+ * the owner token keeps disposal of stale refs from tearing down the newest
+ * bridge.
+ */
+const activePushBridges = new WeakMap<object, ActivePushBridge>();
+
+/**
+ * File the symbol index writes. The lifecycle has no container, so the boot
+ * passes `SqliteConnectionService.dbPath` (already imported here). A missing
+ * registration leaves the filter off; it does not skip the index.
+ */
+function readSymbolDatabasePath(
+  container: DependencyContainer,
+): string | undefined {
+  try {
+    if (!container.isRegistered(PERSISTENCE_TOKENS.SQLITE_CONNECTION)) {
+      return undefined;
+    }
+    return container.resolve<SqliteConnectionService>(
+      PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+    ).dbPath;
+    // degradation-audit: optional-capability - resolving the optional SQLite service can fail; the lifecycle still runs without database artifact filtering.
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The lifecycle's indexer. With an `IndexingControlService`, every background
+ * full run joins the control's census registry, so the UI sees it running and
+ * it settles with one `lastRun` and one complete/failed push. The control
+ * joins synchronously before calling the indexer (no `await` in between).
+ * `reindexFile` and `deleteFileSymbols` pass through unchanged.
+ */
+function trackedSymbolIndex(
+  symbolIndexer: CodeSymbolIndexer,
+  indexingControl: IndexingControlService | null,
+): WorkspaceSymbolIndex {
+  const adapter = workspaceSymbolIndexFrom(symbolIndexer);
+  if (indexingControl === null) return adapter;
+  return {
+    indexWorkspace: (workspaceRoot, options) =>
+      indexingControl.trackBackgroundRun(workspaceRoot, (onProgress) =>
+        symbolIndexer.indexWorkspace(workspaceRoot, { ...options, onProgress }),
+      ),
+    reindexFile: adapter.reindexFile,
+    deleteFileSymbols: adapter.deleteFileSymbols,
+  };
+}
+
+function replacePushBridge(
+  source: object,
+  subscribe: () => PushBridgeDisposable,
+): PushBridgeDisposable {
+  const previous = activePushBridges.get(source);
+  const candidate = subscribe();
+  const subscription =
+    candidate && typeof candidate.dispose === 'function'
+      ? candidate
+      : { dispose: () => undefined };
+  const owner = {};
+  activePushBridges.set(source, { owner, subscription });
+  try {
+    previous?.subscription.dispose();
+  } catch (error: unknown) {
+    console.warn(
+      '[Ptah Thoth] Previous push bridge disposal failed during replacement:',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  return {
+    dispose: () => {
+      const active = activePushBridges.get(source);
+      if (active?.owner !== owner) return;
+      activePushBridges.delete(source);
+      subscription.dispose();
+    },
+  };
+}
 
 /**
  * Boot the Thoth channel: SQLite, memory curator + trigger, memory/status
- * push bridges, skill synthesis + trigger, code-symbol indexing deps and the
+ * push bridges, skill trigger, code-symbol indexing deps and the
  * workspace file index.
  *
  * Every block is individually guarded and non-fatal: a failure degrades the
@@ -64,11 +165,9 @@ import {
  * what keeps the window between "the renderer can call an RPC" and "SQLite is
  * open" as short as it can be.
  *
- * The three long scans behind it are STARTED and not awaited: the memory
- * trigger's boot scan, skill synthesis's SKILL.md walk plus trajectory scan,
- * and the workspace file index. Each was tens of seconds on a machine with
- * history, and none of them produces a value this function returns. Each
- * attaches its own `.catch` and each is gated on {@link
+ * The long scans behind it are STARTED and not awaited: the memory
+ * trigger's boot scan and the workspace file index. Neither produces a value
+ * this function returns. Each attaches its own `.catch` and is gated on {@link
  * BootThothRuntimeOptions.signal}.
  *
  * The `memoryEnabled` lookup is started rather than awaited for the same
@@ -83,6 +182,7 @@ export async function bootThothRuntime(
   const { workspaceRoot, signal } = options;
   const logPrefix = options.logPrefix ?? DEFAULT_THOTH_LOG_PREFIX;
   const refs = emptyThothRuntimeRefs();
+  const pushBridgeDisposables: PushBridgeDisposable[] = [];
 
   /**
    * Read the signal through a call, never inline.
@@ -244,50 +344,50 @@ export async function bootThothRuntime(
   }
   try {
     if (refs.memoryCurator !== null) {
+      const memoryCurator = refs.memoryCurator;
       const webviewManager = container.resolve<WebviewManager>(
         TOKENS.WEBVIEW_MANAGER,
       );
-      refs.memoryCurator.onEvent((ev) => {
-        if (
-          ev.kind === 'curator-run' &&
-          ev.stats &&
-          typeof ev.stats['created'] === 'number' &&
-          (ev.stats['created'] as number) > 0
-        ) {
-          const extracted = Number(ev.stats['extracted'] ?? 0);
-          const created = Number(ev.stats['created'] ?? 0);
-          const merged = Number(ev.stats['merged'] ?? 0);
-          void webviewManager.broadcastMessage(MESSAGE_TYPES.MEMORY_EXTRACTED, {
-            sessionId: ev.sessionId,
-            workspaceRoot: null,
-            extracted,
-            created,
-            merged,
-            timestamp: ev.timestamp,
-          });
-        }
-      });
-      if (container.isRegistered(MEMORY_TOKENS.OBSERVATION_QUEUE_STORE)) {
-        const queueStore = container.resolve<ObservationQueueStore>(
-          MEMORY_TOKENS.OBSERVATION_QUEUE_STORE,
-        );
-        queueStore.onCapture((evt) => {
-          void webviewManager.broadcastMessage(
-            MESSAGE_TYPES.MEMORY_OBSERVATION_CAPTURED,
-            evt,
-          );
-        });
-      }
+      pushBridgeDisposables.push(
+        replacePushBridge(memoryCurator, () =>
+          memoryCurator.onEvent((ev) => {
+            const created = Number(ev.stats?.['created'] ?? 0);
+            const merged = Number(ev.stats?.['merged'] ?? 0);
+            if (
+              ev.kind === 'curator-run' &&
+              ev.stats &&
+              (created > 0 || merged > 0)
+            ) {
+              const extracted = Number(ev.stats['extracted'] ?? 0);
+              void webviewManager.broadcastMessage(
+                MESSAGE_TYPES.MEMORY_EXTRACTED,
+                {
+                  sessionId: ev.sessionId,
+                  workspaceRoot: ev.workspaceRoot ?? null,
+                  extracted,
+                  created,
+                  merged,
+                  timestamp: ev.timestamp,
+                },
+              );
+            }
+          }),
+        ),
+      );
       if (container.isRegistered(MEMORY_TOKENS.CORPUS_STORE)) {
         const corpusStore = container.resolve<CorpusStore>(
           MEMORY_TOKENS.CORPUS_STORE,
         );
-        corpusStore.onChange((evt) => {
-          void webviewManager.broadcastMessage(
-            MESSAGE_TYPES.MEMORY_CORPUS_CHANGED,
-            evt,
-          );
-        });
+        pushBridgeDisposables.push(
+          replacePushBridge(corpusStore, () =>
+            corpusStore.onChange((evt) => {
+              void webviewManager.broadcastMessage(
+                MESSAGE_TYPES.MEMORY_CORPUS_CHANGED,
+                evt,
+              );
+            }),
+          ),
+        );
       }
       console.log(`${logPrefix} Memory push-event bridges wired`);
     }
@@ -298,7 +398,6 @@ export async function bootThothRuntime(
     );
   }
   try {
-    const bridgeDisposables: { dispose: () => void }[] = [];
     const webviewManager = container.resolve<WebviewManager>(
       TOKENS.WEBVIEW_MANAGER,
     );
@@ -306,35 +405,40 @@ export async function bootThothRuntime(
       const vecStatus = container.resolve<VecStatusService>(
         PERSISTENCE_TOKENS.VEC_STATUS,
       );
-      bridgeDisposables.push(
-        vecStatus.on('change', (snapshot) => {
-          void webviewManager.broadcastMessage(
-            MESSAGE_TYPES.VEC_STATUS_CHANGED,
-            {
-              ok: snapshot.available,
-              diagnostic: serializeVecDiagnosticForBridge(snapshot.diagnostic),
-            },
-          );
-        }),
+      pushBridgeDisposables.push(
+        replacePushBridge(vecStatus, () =>
+          vecStatus.on('change', (snapshot) => {
+            void webviewManager.broadcastMessage(
+              MESSAGE_TYPES.VEC_STATUS_CHANGED,
+              {
+                ok: snapshot.available,
+                diagnostic: serializeVecDiagnosticForBridge(
+                  snapshot.diagnostic,
+                ),
+              },
+            );
+          }),
+        ),
       );
     }
     if (container.isRegistered(MEMORY_TOKENS.EMBEDDER_STATUS)) {
       const embedderStatus = container.resolve<EmbedderStatusService>(
         MEMORY_TOKENS.EMBEDDER_STATUS,
       );
-      bridgeDisposables.push(
-        embedderStatus.on('change', (snapshot) => {
-          void webviewManager.broadcastMessage(
-            MESSAGE_TYPES.EMBEDDER_STATUS_CHANGED,
-            { status: serializeEmbedderSnapshotForBridge(snapshot) },
-          );
-        }),
+      pushBridgeDisposables.push(
+        replacePushBridge(embedderStatus, () =>
+          embedderStatus.on('change', (snapshot) => {
+            void webviewManager.broadcastMessage(
+              MESSAGE_TYPES.EMBEDDER_STATUS_CHANGED,
+              { status: serializeEmbedderSnapshotForBridge(snapshot) },
+            );
+          }),
+        ),
       );
     }
-    refs.statusBridgeDisposables = bridgeDisposables;
-    if (bridgeDisposables.length > 0) {
+    if (pushBridgeDisposables.length > 0) {
       console.log(
-        `${logPrefix} Vec/embedder status bridges wired (${bridgeDisposables.length} subscriber(s))`,
+        `${logPrefix} Thoth push bridges wired (${pushBridgeDisposables.length} subscriber(s))`,
       );
     }
   } catch (error) {
@@ -343,67 +447,28 @@ export async function bootThothRuntime(
       error instanceof Error ? error.message : String(error),
     );
   }
-  /**
-   * The skill trigger, which may only start once skill synthesis has. Kept as
-   * a named step because that ordering now happens on the continuation of an
-   * unawaited promise rather than inline.
-   */
-  const startSkillTrigger = (): void => {
-    try {
-      if (
-        refs.skillSynthesis !== null &&
-        !isAborted() &&
-        container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE)
-      ) {
-        const skillTrigger = container.resolve<SkillTriggerService>(
-          SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE,
-        );
-        skillTrigger.start();
-        refs.skillTrigger = skillTrigger;
-        console.log(`${logPrefix} Skill trigger service started`);
-      }
-    } catch (error: unknown) {
-      console.warn(
-        `${logPrefix} Skill trigger start skipped (non-fatal):`,
-        error instanceof Error ? error.message : String(error),
-      );
-      refs.skillTrigger = null;
-    }
-  };
-
+  if (pushBridgeDisposables.length > 0) {
+    refs.statusBridgeDisposables = pushBridgeDisposables;
+  }
   try {
-    refs.skillSynthesis = container.resolve<SkillSynthesisService>(
-      SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-    );
-    // STARTED, NOT AWAITED. `start()` re-opens SQLite (idempotent — already
-    // open above), walks every SKILL.md on disk and runs the boot trajectory
-    // scan. None of that produces anything this function returns, and all of it
-    // used to sit between the user's launch and the window.
-    //
-    // The trigger still starts only AFTER a SUCCESSFUL synthesis start, and a
-    // failure still nulls the ref, exactly as the awaited version did. Both
-    // now happen on the continuation instead of inline, which is safe because
-    // `refs` is the host's stable object: a late write is still disposed.
-    void refs.skillSynthesis
-      .start()
-      .then(() => {
-        if (isAborted()) return;
-        console.log(`${logPrefix} Skill synthesis started`);
-        startSkillTrigger();
-      })
-      .catch((error: unknown) => {
-        console.warn(
-          `${logPrefix} Skill synthesis start skipped (non-fatal):`,
-          error instanceof Error ? error.message : String(error),
-        );
-        refs.skillSynthesis = null;
-      });
+    if (
+      !isAborted() &&
+      container.isRegistered(SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE)
+    ) {
+      const skillTrigger = container.resolve<SkillTriggerService>(
+        SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE,
+      );
+      skillTrigger.start();
+      refs.skillTrigger = skillTrigger;
+      console.log(`${logPrefix} Skill trigger service started`);
+      options.onSkillTriggerStarted?.(skillTrigger);
+    }
   } catch (error: unknown) {
     console.warn(
-      `${logPrefix} Skill synthesis start skipped (non-fatal):`,
+      `${logPrefix} Skill trigger start skipped (non-fatal):`,
       error instanceof Error ? error.message : String(error),
     );
-    refs.skillSynthesis = null;
+    refs.skillTrigger = null;
   }
 
   try {
@@ -417,53 +482,65 @@ export async function bootThothRuntime(
         container.resolve<CodeSymbolIndexer>(CODE_SYMBOL_INDEXER);
 
       const runDeps: IndexingRunDeps = {
-        runSymbols: async (
-          wsRoot: string,
-          options?: { signal?: AbortSignal },
-        ): Promise<void> => {
-          try {
-            const startedAt = Date.now();
-            await symbolIndexer.indexWorkspace(wsRoot, {
-              ...(options?.signal ? { signal: options.signal } : {}),
-              onProgress: (p) => {
-                const percent =
-                  p.totalFiles > 0
-                    ? Math.min(
-                        100,
-                        Math.round((p.filesScanned / p.totalFiles) * 100),
-                      )
-                    : 0;
-                const webviewManager = container.resolve<WebviewManager>(
-                  TOKENS.WEBVIEW_MANAGER,
-                );
-                void webviewManager.broadcastMessage(
-                  MESSAGE_TYPES.INDEXING_PROGRESS,
-                  {
-                    pipeline: 'symbols',
-                    percent,
-                    currentLabel: `${p.filesScanned}/${p.totalFiles} files`,
-                    elapsedMs: Date.now() - startedAt,
-                    totalKnown: true,
-                  },
-                );
-              },
-            });
-          } catch (err: unknown) {
-            if (
-              err instanceof DOMException ||
-              (err instanceof Error && err.name === 'AbortError')
-            ) {
-              return;
-            }
-            throw err;
-          }
-        },
+        // The control service owns progress (one handler per census record)
+        // and abort classification, so this resolves the indexer's stats and
+        // lets an AbortError through unchanged.
+        runSymbols: (wsRoot, options) =>
+          symbolIndexer.indexWorkspace(wsRoot, {
+            ...(options?.signal ? { signal: options.signal } : {}),
+            ...(options?.onProgress ? { onProgress: options.onProgress } : {}),
+            // Spread from the control service's run options: only an explicit
+            // user-forced `indexing:start` sets it (TASK_2026_2312_c3ef D5).
+            // Boot, watcher, lazy and resume runs never do.
+            ...(options?.force ? { force: true } : {}),
+            // These deps are handed ONLY to `IndexingRpcHandlers`, whose
+            // `indexing:start` / `indexing:resume` are user clicks. A click
+            // is never held behind the background-work governor
+            // (TASK_2026_437 C14 b, Batch 16b rule).
+            userInitiated: true,
+          }),
       };
 
       if (container.isRegistered(IndexingRpcHandlers)) {
         const indexingRpcHandlers =
           container.resolve<IndexingRpcHandlers>(IndexingRpcHandlers);
         indexingRpcHandlers.setRunDeps(runDeps);
+      }
+
+      // Background full run plus the watcher subscription. Not awaited:
+      // indexWorkspace is the long scan, and it already waits on the governor
+      // because this call does not set userInitiated. Electron teardown closes
+      // refs.symbolWatcher; that close is this service's dispose.
+      if (!isAborted()) {
+        const watcher = container.isRegistered(
+          PLATFORM_TOKENS.WORKSPACE_WATCHER,
+        )
+          ? container.resolve<IWorkspaceWatcher>(
+              PLATFORM_TOKENS.WORKSPACE_WATCHER,
+            )
+          : undefined;
+        const lifecycle = new WorkspaceIndexLifecycleService({
+          indexer: trackedSymbolIndex(symbolIndexer, indexingControl),
+          watcher,
+          workspaceRoot,
+          databasePath: readSymbolDatabasePath(container),
+          onError: (message, error) => {
+            console.warn(
+              `${logPrefix} ${message}`,
+              error instanceof Error ? error.message : String(error),
+            );
+          },
+        });
+        lifecycle.start();
+        signal?.addEventListener('abort', () => lifecycle.dispose(), {
+          once: true,
+        });
+        refs.symbolWatcher = {
+          close: () => {
+            lifecycle.dispose();
+            return Promise.resolve();
+          },
+        } as NonNullable<ThothRuntimeRefs['symbolWatcher']>;
       }
     }
   } catch (error) {

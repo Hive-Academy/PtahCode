@@ -35,6 +35,33 @@ import type { ObservationQueueStore } from '../observation-queue.store';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * The REAL `setTimeout`, captured at module scope — `jest.useFakeTimers()` runs
+ * in `beforeEach`, so this binding is taken before the clock is replaced.
+ *
+ * {@link advanceUntil} needs a way to wait in WALL-CLOCK time for a libuv
+ * threadpool completion, and every other route is closed: `setTimeout` is faked
+ * (deliberately — the arming delay is the property under test) and `Date.now()`
+ * is faked with it (also deliberately — the scheduler's re-arm compares
+ * `Date.now()` against the last activity stamp, so unfaking the clock would
+ * make the backoff never expire).
+ */
+const realSetTimeout = setTimeout;
+
+/** A real millisecond, ignoring the fake clock. */
+const sleep = (ms: number): Promise<void> =>
+  new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+
+/**
+ * Real-time budget for a positive assertion, in ~1 ms polls. Comfortably under
+ * {@link TEST_TIMEOUT_MS} so an exhausted budget fails on the call-count
+ * assertion, which names what went wrong, rather than on a bare jest timeout.
+ */
+const WAIT_BUDGET_POLLS = 5_000;
+
+/** Room for the real filesystem work under `--coverage` on a loaded runner. */
+const TEST_TIMEOUT_MS = 30_000;
+
 function makeLogger(): Logger {
   return {
     info: jest.fn(),
@@ -82,13 +109,23 @@ function makeSqlite(): SqliteConnectionService {
   return { db, isOpen: true } as unknown as SqliteConnectionService;
 }
 
-function makeWorkspace(overrides: Record<string, unknown>): IWorkspaceProvider {
+interface ConfigurableWorkspace extends IWorkspaceProvider {
+  readonly config: Record<string, unknown>;
+  fireMemoryEnabledChange(): void;
+}
+
+function makeWorkspace(
+  overrides: Record<string, unknown>,
+): ConfigurableWorkspace {
   const cfg: Record<string, unknown> = {
     'memory.triggers.bootScan': true,
     'memory.triggers.idleMs': 600000,
     'memory.triggers.maxCuratesPerHour': 100,
     ...overrides,
   };
+  let configurationListener:
+    | ((event: { affectsConfiguration(key: string): boolean }) => void)
+    | undefined;
   return {
     getWorkspaceRoot: jest.fn(() => '/ws'),
     getWorkspaceFolders: jest.fn(() => ['/ws']),
@@ -96,9 +133,18 @@ function makeWorkspace(overrides: Record<string, unknown>): IWorkspaceProvider {
       (_section: string, key: string, def: unknown) => cfg[key] ?? def,
     ),
     setConfiguration: jest.fn().mockResolvedValue(undefined),
-    onDidChangeConfiguration: jest.fn(),
+    onDidChangeConfiguration: jest.fn((listener) => {
+      configurationListener = listener;
+      return { dispose: () => (configurationListener = undefined) };
+    }),
     onDidChangeWorkspaceFolders: jest.fn(),
-  } as unknown as IWorkspaceProvider;
+    config: cfg,
+    fireMemoryEnabledChange: () => {
+      configurationListener?.({
+        affectsConfiguration: (key) => key === 'ptah.memory.enabled',
+      });
+    },
+  } as unknown as ConfigurableWorkspace;
 }
 
 function buildHarness(opts: {
@@ -113,21 +159,25 @@ function buildHarness(opts: {
     skipped: 0,
   });
   const curator = {
+    setCaptureHoldCheck: jest.fn(),
     curate,
+    networkDeferralMs: jest.fn(() => 0),
     pushEvent: jest.fn(),
     recentEvents: jest.fn(() => []),
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+    forgetSession: jest.fn(),
     rekeySession: jest.fn(),
   } as unknown as MemoryCuratorService;
 
   const activity = makeCapturingRegistry();
 
+  const workspace = makeWorkspace(opts.settings ?? {});
   const service = new MemoryTriggerService(
     makeLogger(),
     curator,
     activity.registry as never,
     makeRegistry() as never,
-    makeWorkspace(opts.settings ?? {}),
+    workspace,
     {} as unknown as IFileSystemProvider,
     makeSqlite(),
     {
@@ -144,7 +194,6 @@ function buildHarness(opts: {
       flush: jest.fn(),
       drainForSession: jest.fn(() => []),
       markProcessed: jest.fn(),
-      purgeOlderThan: jest.fn(() => 0),
       countUnprocessed: jest.fn(() => 0),
       backfillSessionId: jest.fn(() => 0),
     } as unknown as ObservationQueueStore,
@@ -153,7 +202,7 @@ function buildHarness(opts: {
     makeRegistry() as never,
   );
 
-  return { service, curate, emitActivity: activity.emit };
+  return { service, curate, emitActivity: activity.emit, workspace };
 }
 
 async function makeSessionsDir(): Promise<string> {
@@ -189,16 +238,44 @@ async function advance(ms: number): Promise<void> {
   for (let i = 0; i < 60; i++) await tick();
 }
 
-/** Advance, then yield until `predicate` holds or the turn budget runs out. */
+/**
+ * Advance the fake clock, then WAIT until `predicate` holds or the budget runs
+ * out.
+ *
+ * The budget is spent in real milliseconds, not in loop turns. A turn count was
+ * the original shape and it is a flake: `await tick()` on an otherwise-idle loop
+ * costs microseconds, so 2 000 of them is a few milliseconds of wall clock — a
+ * SPIN, not a wait. The scan it waits on needs at least a `readdir` and a `stat`
+ * off the libuv threadpool, and under `--coverage` with several Nx projects in
+ * parallel those cost more than the spin lasts; the helper then reports "the
+ * scan never reached `curate`" when the truth is "the test stopped looking
+ * first". The twin of this helper in `skill-synthesis`'s
+ * `skill-trigger.boot-defer.spec.ts` failed exactly that way on CI for PR #463.
+ *
+ * A real `setTimeout` is the only clock available here — see {@link sleep}. The
+ * `tick()` beside it keeps the poll-phase yield the fake-timer advance does not
+ * give, and a saturated host stretches each poll past 1 ms, which moves the
+ * budget in the forgiving direction.
+ */
 async function advanceUntil(
   ms: number,
   predicate: () => boolean,
 ): Promise<void> {
   await jest.advanceTimersByTimeAsync(ms);
-  for (let i = 0; i < 2_000 && !predicate(); i++) await tick();
+  for (let i = 0; i < WAIT_BUDGET_POLLS && !predicate(); i++) {
+    await tick();
+    if (predicate()) return;
+    await sleep(1);
+  }
 }
 
 describe('MemoryTriggerService — boot scan deferral', () => {
+  // The positive assertions wait on REAL filesystem work through
+  // `advanceUntil`, whose budget is real milliseconds. Under `--coverage` on a
+  // loaded runner that can outlast Jest's 5 s default, and a bare timeout would
+  // report the wait rather than the call count.
+  jest.setTimeout(TEST_TIMEOUT_MS);
+
   let dir: string;
 
   beforeEach(async () => {
@@ -276,6 +353,73 @@ describe('MemoryTriggerService — boot scan deferral', () => {
 
     expect(h.curate).toHaveBeenCalledTimes(1);
 
+    h.service.stop();
+  });
+
+  it('releases and re-owes an armed scan when no workspace root is available', async () => {
+    const h = buildHarness({
+      sessionsDir: dir,
+      settings: { 'memory.triggers.bootScanDelayMs': 0 },
+    });
+    const state = h.service as unknown as {
+      bootScanArmed: boolean;
+      bootScanOwed: boolean;
+    };
+    (h.workspace.getWorkspaceRoot as jest.Mock).mockReturnValue(undefined);
+
+    h.service.start();
+    await advanceUntil(0, () => !state.bootScanArmed && state.bootScanOwed);
+    expect(state.bootScanArmed).toBe(false);
+    expect(state.bootScanOwed).toBe(true);
+
+    (h.workspace.getWorkspaceRoot as jest.Mock).mockReturnValue('/ws');
+    h.emitActivity({
+      sessionId: 'workspace-now-available',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+    });
+    await advanceUntil(0, () => h.curate.mock.calls.length === 1);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    h.service.stop();
+  });
+
+  it('re-arms exactly once after an externally paused scan stalls and chat resumes', async () => {
+    const h = buildHarness({
+      sessionsDir: dir,
+      settings: {
+        'memory.triggers.bootScanDelayMs': 0,
+        'memory.triggers.bootScanIdleBackoffMs': 0,
+      },
+    });
+    const state = h.service as unknown as {
+      bootScanArmed: boolean;
+      bootScanOwed: boolean;
+    };
+
+    h.service.start();
+    // Simulate an external settings edit: no configuration-change event fires.
+    h.workspace.config['memory.enabled'] = false;
+    await advanceUntil(0, () => !state.bootScanArmed && state.bootScanOwed);
+
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(state.bootScanOwed).toBe(true);
+
+    h.workspace.config['memory.enabled'] = true;
+    h.emitActivity({
+      sessionId: 'resume-after-external-edit',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+    });
+    await advanceUntil(0, () => h.curate.mock.calls.length === 1);
+    h.emitActivity({
+      sessionId: 'resume-again',
+      workspaceRoot: '/ws',
+      timestamp: Date.now(),
+    });
+    await advance(0);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(state.bootScanOwed).toBe(false);
     h.service.stop();
   });
 

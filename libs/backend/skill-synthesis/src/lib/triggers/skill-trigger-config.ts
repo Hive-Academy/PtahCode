@@ -1,12 +1,42 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { flattenSettingsTree } from '@ptah-extension/shared';
 import type { SkillTriggersDto } from '@ptah-extension/shared';
 
 export const SKILL_TRIGGER_SECTION = 'ptah';
 
 export const SKILL_TRIGGER_KEYS = {
-  sessionEnd: 'skillSynthesis.triggers.sessionEnd',
+  /**
+   * The skills master switch (TASK_2026_620 B-P), the same key
+   * `skillSynthesis.enabled` the drain reads as its gate 1.
+   *
+   * Deliberately NOT `skillSynthesis.triggers.enabled`: it gates the boot
+   * scan and the spec harvest here, and the enqueue body, the drain ticks,
+   * the stage handlers and the curator interval in `skill-synthesis.service`
+   * — none of which are per-trigger toggles. Deliberately absent from
+   * `SkillTriggersDto` / {@link SKILL_TRIGGER_PREFIXES} for the same reason
+   * `memory.enabled` is: the settings panel round-trips the sub-switches, and
+   * this is the switch above them. Read through `IWorkspaceProvider`,
+   * so it resolves from `~/.ptah/settings.json` on every host.
+   */
+  enabled: 'skillSynthesis.enabled',
   idleMs: 'skillSynthesis.triggers.idleMs',
   bootScan: 'skillSynthesis.triggers.bootScan',
+  /**
+   * How long after `start()` the boot scan waits before its first attempt.
+   *
+   * Deliberately absent from `SkillTriggersDto` / {@link SKILL_TRIGGER_PREFIXES}
+   * — like `memory.triggers.bootScanDelayMs`, it is a cost/latency tuning knob
+   * rather than one of the per-trigger toggles the settings panel round-trips.
+   * `0` is legal and restores the previous "scan immediately from `start()`"
+   * behaviour.
+   */
+  bootScanDelayMs: 'skillSynthesis.triggers.bootScanDelayMs',
+  /**
+   * How recent foreground chat activity has to be for a due boot scan to re-arm
+   * instead of running. See `BootScanScheduler.schedule`. `0` disables
+   * the activity gate entirely.
+   */
+  bootScanIdleBackoffMs: 'skillSynthesis.triggers.bootScanIdleBackoffMs',
   subagentStop: {
     enabled: 'skillSynthesis.triggers.subagentStop.enabled',
   },
@@ -24,9 +54,13 @@ export const SKILL_TRIGGER_KEYS = {
 } as const;
 
 export const SKILL_TRIGGER_DEFAULTS = {
-  sessionEnd: true,
+  enabled: true,
   idleMs: 600000,
   bootScan: true,
+  /** 5 min. Matches `MEMORY_TRIGGER_DEFAULTS.bootScanDelayMs`. */
+  bootScanDelayMs: 300000,
+  /** 5 min. Matches `MEMORY_TRIGGER_DEFAULTS.bootScanIdleBackoffMs`. */
+  bootScanIdleBackoffMs: 300000,
   subagentStop: {
     enabled: true,
   },
@@ -44,7 +78,6 @@ export const SKILL_TRIGGER_DEFAULTS = {
 } as const;
 
 export const SKILL_TRIGGER_PREFIXES: Record<keyof SkillTriggersDto, string> = {
-  sessionEnd: SKILL_TRIGGER_KEYS.sessionEnd,
   idleMs: SKILL_TRIGGER_KEYS.idleMs,
   bootScan: SKILL_TRIGGER_KEYS.bootScan,
   subagentStop: 'skillSynthesis.triggers.subagentStop',
@@ -54,7 +87,6 @@ export const SKILL_TRIGGER_PREFIXES: Record<keyof SkillTriggersDto, string> = {
 };
 
 export interface PopulatedSkillTriggers {
-  readonly sessionEnd: boolean;
   readonly idleMs: number;
   readonly bootScan: boolean;
   readonly subagentStop: {
@@ -73,12 +105,6 @@ export interface PopulatedSkillTriggers {
 export function readSkillTriggers(
   ws: IWorkspaceProvider,
 ): PopulatedSkillTriggers {
-  const sessionEnd =
-    ws.getConfiguration<boolean>(
-      SKILL_TRIGGER_SECTION,
-      SKILL_TRIGGER_KEYS.sessionEnd,
-      SKILL_TRIGGER_DEFAULTS.sessionEnd,
-    ) ?? SKILL_TRIGGER_DEFAULTS.sessionEnd;
   const idleMs =
     ws.getConfiguration<number>(
       SKILL_TRIGGER_SECTION,
@@ -122,7 +148,6 @@ export function readSkillTriggers(
       SKILL_TRIGGER_DEFAULTS.maxAnalyzesPerHour,
     ) ?? SKILL_TRIGGER_DEFAULTS.maxAnalyzesPerHour;
   return {
-    sessionEnd,
     idleMs,
     bootScan,
     subagentStop: {
@@ -149,18 +174,7 @@ export function flattenSkillTriggers(
   for (const [key, value] of entries) {
     if (value === undefined) continue;
     const prefix = SKILL_TRIGGER_PREFIXES[key];
-    out.push(...flatten(prefix, value));
-  }
-  return out;
-}
-
-function flatten(prefix: string, value: unknown): Array<[string, unknown]> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return [[prefix, value]];
-  }
-  const out: Array<[string, unknown]> = [];
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out.push(...flatten(`${prefix}.${k}`, v));
+    out.push(...flattenSettingsTree(prefix, value));
   }
   return out;
 }

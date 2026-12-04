@@ -17,6 +17,8 @@ export abstract class CallbackRegistryBase<TPayload> {
   protected constructor(
     private readonly logger: Logger,
     private readonly logScope: string,
+    private readonly formatError = (error: unknown): Error =>
+      error instanceof Error ? error : new Error(String(error)),
   ) {}
 
   register(callback: CallbackRegistryCallback<TPayload>): () => void {
@@ -27,14 +29,14 @@ export abstract class CallbackRegistryBase<TPayload> {
           result.catch((err: unknown) => {
             this.logger.error(
               `[${this.logScope}] async subscriber threw`,
-              err instanceof Error ? err : new Error(String(err)),
+              this.formatError(err),
             );
           });
         }
       } catch (err: unknown) {
         this.logger.error(
           `[${this.logScope}] subscriber threw`,
-          err instanceof Error ? err : new Error(String(err)),
+          this.formatError(err),
         );
       }
     };
@@ -51,4 +53,15 @@ export abstract class CallbackRegistryBase<TPayload> {
   notifyAll(payload: TPayload): void {
     this.emitter.emit('event', payload);
   }
+}
+
+/**
+ * The optional `agentId` of a hook fan-out payload: present only when the
+ * hook input carried a non-empty `agent_id` (the hook fired inside a
+ * subagent), absent otherwise, so main-thread payloads keep their shape.
+ */
+export function agentIdField(agentId: string | undefined): {
+  readonly agentId?: string;
+} {
+  return typeof agentId === 'string' && agentId.length > 0 ? { agentId } : {};
 }

@@ -69,6 +69,12 @@ export interface BackgroundAgentCompletedEvent extends FlatStreamEvent {
   readonly agentId: string;
   /** Agent type (e.g., 'software-architect', 'Explore') for display when start event was missed */
   readonly agentType?: string;
+  /**
+   * Terminal disposition of the agent. Absent means 'completed'. A 'failed'
+   * status tells the tray to render the entry as failed instead of
+   * completed; the agent's summary still travels in `result`.
+   */
+  readonly status?: 'completed' | 'failed';
   /** Final result text from the agent */
   readonly result?: string;
   /** Total cost in USD */
@@ -82,9 +88,10 @@ export interface BackgroundAgentCompletedEvent extends FlatStreamEvent {
 /**
  * Background agent stopped event
  *
- * Emitted when a background agent is explicitly stopped by the user
- * (via TaskStop tool or UI action). Distinguished from completed to
- * show appropriate UI state (stopped vs. finished).
+ * Emitted when a background agent is explicitly stopped — by the user
+ * (TaskStop tool or UI action) or by Ptah's subagent budget monitor.
+ * Distinguished from completed to show appropriate UI state (stopped vs.
+ * finished).
  */
 export interface BackgroundAgentStoppedEvent extends FlatStreamEvent {
   readonly eventType: 'background_agent_stopped';
@@ -96,6 +103,12 @@ export interface BackgroundAgentStoppedEvent extends FlatStreamEvent {
   readonly agentType?: string;
   /** Tab ID for routing */
   readonly tabId?: string;
+  /**
+   * Set when Ptah, not the user, stopped the agent. Absent for a user stop.
+   */
+  readonly stoppedBy?: 'budget-monitor';
+  /** Ptah's notice explaining the stop; set together with `stoppedBy`. */
+  readonly reason?: string;
 }
 
 /**
@@ -147,20 +160,13 @@ export interface AgentProgressEvent extends FlatStreamEvent {
  * Carries a status patch for a running subagent. Used by the frontend
  * to update the subagent panel without waiting for completion.
  */
-export interface AgentStatusEvent extends FlatStreamEvent {
+interface AgentStatusEventBase extends FlatStreamEvent {
   readonly eventType: 'agent_status';
   /** Links to the parent Task tool_use */
   readonly parentToolUseId: string;
-  /** SDK task_id for the subagent */
-  readonly taskId: string;
   /** New lifecycle status from the SDK patch */
   readonly status:
-    | 'pending'
-    | 'running'
-    | 'completed'
-    | 'failed'
-    | 'killed'
-    | 'paused';
+    'pending' | 'running' | 'completed' | 'failed' | 'killed' | 'paused';
   /** Optional description update from the SDK patch */
   readonly description?: string;
   /** Error text if status is 'failed' */
@@ -176,6 +182,31 @@ export interface AgentStatusEvent extends FlatStreamEvent {
   /** Human-legible workflow name, inherited from the workflow run root. */
   readonly workflowName?: string;
 }
+
+export interface SdkAgentStatusEvent extends AgentStatusEventBase {
+  /** SDK task_id for the subagent */
+  readonly taskId: string;
+  readonly native?: undefined;
+}
+
+export interface NativeCodexAgentStatus {
+  readonly provider: 'codex';
+  readonly agentThreadId: string;
+  readonly activityId: string;
+  readonly cycleId: string;
+  readonly cycleOrdinal: number;
+  readonly kind: 'started' | 'interacted' | 'interrupted' | 'completed';
+}
+
+export interface NativeCodexAgentStatusEvent extends AgentStatusEventBase {
+  readonly taskId?: undefined;
+  readonly agentId: string;
+  readonly native: NativeCodexAgentStatus;
+}
+
+export type AgentStatusEvent =
+  | SdkAgentStatusEvent
+  | NativeCodexAgentStatusEvent;
 
 /**
  * Agent completed event — emitted from SDK task_notification system messages.
@@ -194,6 +225,11 @@ export interface AgentCompletedEvent extends FlatStreamEvent {
   readonly status: 'completed' | 'failed' | 'stopped';
   /** Short prose summary of what the agent accomplished */
   readonly summary: string;
+  /**
+   * Set when Ptah's subagent budget monitor, not the user, stopped the agent;
+   * `summary` then carries Ptah's notice. Absent for any other end.
+   */
+  readonly stoppedBy?: 'budget-monitor';
   /** Path to the agent's output file */
   readonly outputFile: string;
   /** Final token count */
@@ -224,11 +260,7 @@ export interface AgentCompletedEvent extends FlatStreamEvent {
  * - 'failed': StopFailure observed for this turn
  */
 export type SessionTurnPhase =
-  | 'generating'
-  | 'awaiting-background'
-  | 'sleeping'
-  | 'idle'
-  | 'failed';
+  'generating' | 'awaiting-background' | 'sleeping' | 'idle' | 'failed';
 
 /** The phases that say the turn ENDED. Everything except 'generating'. */
 const TERMINAL_TURN_PHASES: ReadonlySet<SessionTurnPhase> = new Set([
@@ -257,6 +289,7 @@ export function isTerminalTurnPhase(phase: SessionTurnPhase): boolean {
  * every "is the agent busy" signal. Also returned by `session:status`.
  */
 export interface SessionTurnState {
+  readonly stopCause?: import('../sdk-hook.types').TurnStopCause;
   /** Current lifecycle phase of the turn */
   readonly phase: SessionTurnPhase;
   /** Monotonic per session. Consumers ignore an event whose revision is <= the last applied. */
@@ -265,13 +298,43 @@ export interface SessionTurnState {
   readonly backgroundTasks: readonly SdkBackgroundTaskSummary[];
   /** Session crons (ScheduleWakeup / loop) the SDK reported at the last snapshot */
   readonly sessionCrons: readonly SdkSessionCronSummary[];
-  /** Why the turn ended; null while generating or when the SDK gave no reason */
+  /**
+   * Why the turn ended; null while generating or when the SDK gave no reason.
+   *
+   * The SDK carries this on the `result` MESSAGE (`SDKResultMessage`), not on
+   * the `Stop` hook payload — `StopHookInput` has no such field and never had
+   * one. Reading it off the hook input yields `undefined` on every turn, which
+   * is how the Notification Center came to label every finished session
+   * "Failed": its success test is `phase === 'idle' && terminalReason ===
+   * 'completed'`, and the right-hand side was structurally unreachable
+   * (TASK_2026_512).
+   */
   readonly terminalReason: SdkTerminalReason | null;
+  /**
+   * Text of the last assistant message of the turn, truncated by the producer
+   * to `TURN_RECAP_MAX_CHARS`. The `Stop` hook delivers it as
+   * `last_assistant_message` so a consumer does not have to read and parse the
+   * transcript. Null while generating, and on any terminal path with no Stop
+   * snapshot (stream error, abort, `forceIdle`).
+   *
+   * Presentation only — it is a recap line on a notification card, never an
+   * input to a decision.
+   */
+  readonly lastAssistantMessage?: string | null;
   /** Set only for phase 'failed'. */
   readonly error?: SdkAssistantMessageError;
   /** When this state was derived (Unix epoch ms) */
   readonly timestamp: number;
 }
+
+/**
+ * Producer-side truncation bound for {@link SessionTurnState.lastAssistantMessage}.
+ *
+ * Applied where the Stop snapshot is taken, so an unbounded assistant message
+ * never reaches the chunk stream, the webview, or the notification ledger —
+ * which holds up to 75 entries for the life of the window.
+ */
+export const TURN_RECAP_MAX_CHARS = 280;
 
 /**
  * Turn state event — delivered IN the chunk stream so it can neither overtake
@@ -280,6 +343,25 @@ export interface SessionTurnState {
  */
 export interface TurnStateEvent extends FlatStreamEvent, SessionTurnState {
   readonly eventType: 'turn_state';
+  /** Client prompt consumed by this turn; event-only, not stored session state. */
+  readonly consumedClientMessageId?: string;
+  /** Identity-only notification; does not advance or apply turn state. */
+  readonly retirementOnly?: boolean;
+}
+
+/** Full set of non-ambient SDK tasks currently running in one session. */
+export interface BackgroundTaskSnapshotEntry {
+  readonly taskId: string;
+  readonly taskType: string;
+  readonly description: string;
+  readonly command?: string;
+  readonly status: 'running';
+}
+
+export interface BackgroundTasksSnapshotEvent extends FlatStreamEvent {
+  readonly eventType: 'background_tasks_snapshot';
+  readonly sessionId: string;
+  readonly tasks: readonly BackgroundTaskSnapshotEntry[];
 }
 
 /**
@@ -302,6 +384,7 @@ export type FlatStreamEventUnion =
   | BackgroundAgentStartedEvent
   | BackgroundAgentCompletedEvent
   | BackgroundAgentStoppedEvent
+  | BackgroundTasksSnapshotEvent
   | AgentProgressEvent
   | AgentStatusEvent
   | AgentCompletedEvent

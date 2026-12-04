@@ -98,3 +98,17 @@ export {
   type MockHttpServerProvider,
   type MockHttpServerState,
 } from './http-server-provider.mock';
+
+export {
+  createMockWorkspaceWatcher,
+  type MockWorkspaceWatcher,
+  type MockWorkspaceWatcherState,
+  type MockWorkspaceSubscription,
+} from './workspace-watcher.mock';
+
+export {
+  createMockSessionRecordRepository,
+  createMockSessionBlobStore,
+  type MockSessionRecordRepository,
+  type MockSessionBlobStore,
+} from './session-record-repository.mock';

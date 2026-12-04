@@ -9,6 +9,11 @@
  */
 
 import { z } from 'zod';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type {
+  MultiPhaseManifestV4 as SharedMultiPhaseManifestV4,
+  PhaseResultV4 as SharedPhaseResultV4,
+} from '@ptah-extension/shared';
 
 /**
  * Identifier for each phase in the multi-phase analysis pipeline.
@@ -21,11 +26,7 @@ export type MultiPhaseId =
 
 /** Lifecycle status for an individual multi-phase analysis step. */
 export type AnalysisPhaseStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'skipped';
+  'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 
 /**
  * Result of a single phase execution.
@@ -46,7 +47,7 @@ export interface PhaseResult {
  * Manifest stored as manifest.json in each multi-phase analysis slug directory.
  * Tracks metadata and per-phase results for the entire pipeline run.
  */
-export interface MultiPhaseManifest {
+export interface MultiPhaseManifestV3 {
   /** Schema version. Version 2 manifests are deliberately not resumable. */
   version: 3;
   /** Logical ID retained when a run is resumed. */
@@ -66,6 +67,19 @@ export interface MultiPhaseManifest {
   /** Per-phase execution results */
   phases: Record<MultiPhaseId, PhaseResult>;
 }
+
+/** A phase checkpoint with the SDK identity and verified input/output bytes. */
+export interface PhaseResultV4 extends SharedPhaseResultV4, PhaseResult {}
+
+/** The durable v4 manifest, assignable to the shared RPC response member. */
+export interface MultiPhaseManifestV4 extends Omit<
+  SharedMultiPhaseManifestV4,
+  'phases'
+> {
+  phases: Record<MultiPhaseId, PhaseResultV4>;
+}
+
+export type MultiPhaseManifest = MultiPhaseManifestV3 | MultiPhaseManifestV4;
 
 const MultiPhaseIdSchema = z.enum([
   'project-profile',
@@ -89,7 +103,7 @@ const PhaseResultSchema = z
   );
 
 /** Validates the version-3 analysis manifest at its file-system boundary. */
-export const MultiPhaseManifestSchema = z.object({
+export const MultiPhaseManifestV3Schema = z.object({
   version: z.literal(3),
   runId: z.string(),
   slug: z.string(),
@@ -101,21 +115,100 @@ export const MultiPhaseManifestSchema = z.object({
   phases: z.record(MultiPhaseIdSchema, PhaseResultSchema),
 });
 
+const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+
+const ModelPairSchema = z.strictObject({
+  provider: z.string().trim().min(1),
+  model: z.string().trim().min(1),
+});
+
+const PhaseResultV4Schema = z
+  .strictObject({
+    status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']),
+    file: z.string(),
+    durationMs: z.number(),
+    attempt: z.number().int().nonnegative(),
+    sessionId: z.string().trim().min(1).nullable(),
+    input: z
+      .strictObject({
+        workspaceSha256: Sha256Schema,
+        promptSha256: Sha256Schema,
+        priorPhaseSha256: Sha256Schema.nullable(),
+        model: z.string(),
+        provider: z.string().trim().min(1).optional(),
+      })
+      .nullable(),
+    verification: z.strictObject({
+      status: z.enum(['pending', 'verified', 'failed']),
+      outputSha256: Sha256Schema.nullable(),
+      checkedAt: z.string().nullable(),
+    }),
+    error: z.string().optional(),
+  })
+  .superRefine((phase, context) => {
+    if (
+      phase.status === 'completed' &&
+      (phase.sessionId === null ||
+        phase.input === null ||
+        phase.verification.status !== 'verified' ||
+        phase.verification.outputSha256 === null)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message:
+          'Completed phases require a session, input and verified output hash.',
+      });
+    }
+    if (phase.status === 'failed' && !phase.error?.trim()) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Failed phases require a non-empty error message.',
+      });
+    }
+  });
+
+export const MultiPhaseManifestV4Schema = z.strictObject({
+  version: z.literal(4),
+  runId: z.string(),
+  slug: z.string(),
+  analyzedAt: z.string(),
+  updatedAt: z.string(),
+  lifecycle: z.enum(['running', 'paused', 'completed', 'failed']),
+  model: z.string(),
+  analysisPair: ModelPairSchema.optional(),
+  totalDurationMs: z.number(),
+  workspaceFingerprint: z.strictObject({
+    algorithm: z.enum(['sha256-v1', 'sha256-v2']),
+    digest: Sha256Schema,
+    capturedAt: z.string(),
+  }),
+  phases: z.record(MultiPhaseIdSchema, PhaseResultV4Schema),
+});
+
 /**
  * Options for configuring a multi-phase analysis run.
  */
 export interface MultiPhaseAnalysisOptions {
   /** Total pipeline timeout in milliseconds (default: 3600000 = 1 hour) */
   timeout?: number;
-  /** LLM model to use for phases 1-4 */
+  /**
+   * Deprecated client model hint; ignored by Setup-resolved analysis runs.
+   * Retained as optional while callers drop the field.
+   */
   model?: string;
+  /**
+   * Ephemeral Setup snapshot resolved once at launch entry.
+   * Contains isolated provider credentials kept strictly in memory and never
+   * persisted to checkpoints or manifests.
+   */
+  setupSnapshot?: ResolvedSetupSnapshot;
   /** Whether the MCP server is running (required for file access in phases 2-4) */
   mcpServerRunning?: boolean;
   /** Port the MCP server is listening on */
   mcpPort?: number;
   /** Absolute paths to plugin directories (for SDK queries) */
   pluginPaths?: string[];
-  /** Continue an unfinished version-3 manifest instead of starting a new run. */
+  /** Continue an unfinished version-4 manifest instead of starting a new run. */
   resume?: boolean;
 }
 

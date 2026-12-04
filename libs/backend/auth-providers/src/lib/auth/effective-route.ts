@@ -19,60 +19,29 @@
  */
 
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  DEFAULT_PROVIDER_ID,
   getAnthropicProvider,
   resolveStrategy,
-  type AuthStrategyType,
+  type EffectiveRouteProvider,
+  type EffectiveRouteResult,
   type LegacyAuthMethod,
 } from '@ptah-extension/shared';
 
-/**
- * Minimal provider shape consumed by `resolveEffectiveAuthRoute`. Kept
- * structurally compatible with the CLI's `DoctorProviderEntry` so callers
- * can reuse their probe results without a translation layer.
- */
-export interface EffectiveRouteProvider {
-  id: string;
-  /**
-   * Auth modality reported by the registry. Mirrors
-   * `LlmGetProviderStatusEntry.authType` after the local-* split:
-   *   - 'apiKey'       → IAuthStrategy = 'api-key'
-   *   - 'oauth'        → IAuthStrategy = 'oauth-proxy'
-   *   - 'local-native' → IAuthStrategy = 'local-native'
-   *   - 'local-proxy'  → IAuthStrategy = 'local-proxy'
-   *   - 'cli'          → IAuthStrategy = 'cli'
-   */
-  type: 'apiKey' | 'oauth' | 'local-native' | 'local-proxy' | 'cli' | 'unknown';
-  /**
-   * Resolved connectivity verdict from a probe. Drives the `blockers[]`
-   * decision — anything other than 'connected' / 'reachable' surfaces as a
-   * blocker.
-   */
-  status:
-    | 'connected'
-    | 'needs-key'
-    | 'unauthenticated'
-    | 'reachable'
-    | 'unreachable'
-    | 'not-installed'
-    | 'missing'
-    | 'unknown'
-    | 'skipped';
-}
+export type {
+  EffectiveRouteProvider,
+  EffectiveRouteResult,
+} from '@ptah-extension/shared';
 
 /** Auth-related config slice the resolver consumes. */
 export interface EffectiveRouteConfig {
   authMethod: string | null;
+  /**
+   * `llm.defaultProvider`, reported by `ptah doctor`. NOT used for the driver
+   * identity: the main-agent runtime (ActiveProviderResolver) ignores it.
+   */
   defaultProvider: string | null;
   anthropicProviderId: string | null;
-}
-
-export interface EffectiveRouteResult {
-  /** Resolved IAuthStrategy id, or 'unresolved' when the input is unusable. */
-  route: AuthStrategyType | 'unresolved';
-  /** True when no blockers are present. */
-  ready: boolean;
-  /** Human-readable reasons the route is not ready. Empty when ready. */
-  blockers: string[];
 }
 
 /**
@@ -103,7 +72,12 @@ export function resolveEffectiveAuthRoute(
     blockers.push(
       `authMethod is unset or unrecognized ('${config.authMethod ?? ''}')`,
     );
-    return { route: 'unresolved', ready: false, blockers };
+    return {
+      route: 'unresolved',
+      ready: false,
+      blockers,
+      driverProviderId: null,
+    };
   }
 
   const normalize = (v: string | null | undefined): string | null => {
@@ -111,22 +85,19 @@ export function resolveEffectiveAuthRoute(
     return t.length > 0 ? t : null;
   };
 
-  let driverProviderId: string | null = null;
+  // Driver identity follows the runtime contract (`ActiveProviderResolver`):
+  // apiKey always drives the direct Anthropic provider and thirdParty without a
+  // selector falls back to DEFAULT_PROVIDER_ID. `config.defaultProvider`
+  // (`llm.defaultProvider`) is an unrelated LLM-panel setting the runtime never
+  // consults for the main agent, so it must not pick the driver here either.
+  let driverProviderId: string;
   if (legacy === 'claudeCli') {
     driverProviderId = 'claude-cli';
   } else if (legacy === 'thirdParty') {
     driverProviderId =
-      normalize(config.anthropicProviderId) ??
-      normalize(config.defaultProvider);
-  } else if (legacy === 'apiKey') {
-    driverProviderId = normalize(config.defaultProvider) ?? 'anthropic';
-  }
-
-  if (driverProviderId === null) {
-    blockers.push(
-      'no provider selected — choose a provider and configure its credentials',
-    );
-    return { route: 'unresolved', ready: false, blockers };
+      normalize(config.anthropicProviderId) ?? DEFAULT_PROVIDER_ID;
+  } else {
+    driverProviderId = ANTHROPIC_DIRECT_PROVIDER_ID;
   }
 
   const driver = providers.find((p) => p.id === driverProviderId);
@@ -149,9 +120,7 @@ export function resolveEffectiveAuthRoute(
   });
 
   if (!driver) {
-    blockers.push(
-      `driver provider '${driverProviderId ?? '(none)'}' not found in registry`,
-    );
+    blockers.push(`driver provider '${driverProviderId}' not found in registry`);
   } else {
     if (driver.status === 'needs-key') {
       blockers.push(`provider '${driver.id}' has no API key configured`);
@@ -166,5 +135,5 @@ export function resolveEffectiveAuthRoute(
     }
   }
 
-  return { route, ready: blockers.length === 0, blockers };
+  return { route, ready: blockers.length === 0, blockers, driverProviderId };
 }

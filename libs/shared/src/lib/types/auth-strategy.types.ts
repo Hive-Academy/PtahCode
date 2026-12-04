@@ -2,8 +2,8 @@
  * Authentication Strategy Types
  *
  * The 5 strategies map 1:1 to actual authentication flows:
- * - api-key:       Direct API key (Anthropic, OpenRouter, Moonshot, Z.AI)
- * - oauth-proxy:   OAuth token + translation proxy (Copilot, Codex)
+ * - api-key:       Direct API key (Anthropic, OpenRouter, Z.AI)
+ * - oauth-proxy:   Native OAuth routing (Codex)
  * - local-native:  Local server speaking Anthropic API (Ollama v0.14+)
  * - local-proxy:   Local server + translation proxy (LM Studio)
  * - cli:           AMBIENT credentials — the host's `~/.claude` login created by
@@ -14,11 +14,7 @@
 
 /** The 5 auth strategies, each corresponding to a distinct authentication flow */
 export type AuthStrategyType =
-  | 'api-key'
-  | 'oauth-proxy'
-  | 'local-native'
-  | 'local-proxy'
-  | 'cli';
+  'api-key' | 'oauth-proxy' | 'local-native' | 'local-proxy' | 'cli';
 
 /**
  * Legacy AuthMethod values stored in config and sent by frontend.
@@ -48,7 +44,7 @@ export type LegacyAuthMethod = 'apiKey' | 'claudeCli' | 'thirdParty';
  *     provider.authType === 'oauth' && provider.requiresProxy → 'oauth-proxy'
  *     provider.authType === 'none'  && !provider.requiresProxy→ 'local-native'
  *     provider.authType === 'none'  && provider.requiresProxy → 'local-proxy'
- *     otherwise (apiKey providers like OpenRouter/Moonshot/Z.AI)→ 'api-key'
+ *     otherwise (apiKey providers like OpenRouter/Z.AI)→ 'api-key'
  *
  * The `nativeAuth` test MUST come first. `claude-cli` ("Claude
  * (Subscription)") is declared `authType: 'none'` with no proxy, which is
@@ -86,7 +82,7 @@ export function resolveStrategy(
   if (provider.authType === 'none' && provider.requiresProxy)
     return 'local-proxy';
 
-  // Default for API-key providers (OpenRouter, Moonshot, Z.AI, Sakana).
+  // Default for API-key providers (OpenRouter, Z.AI, Sakana).
   // apiKey providers with requiresProxy:true (Sakana) also land here — the
   // ApiKeyStrategy starts the translation proxy internally; no separate route.
   return 'api-key';
@@ -94,17 +90,17 @@ export function resolveStrategy(
 
 /**
  * Normalize any persisted `authMethod` value (legacy or new spelling) to the
- * canonical `LegacyAuthMethod` triad. Defaults to `'apiKey'` on unknown input.
+ * canonical `LegacyAuthMethod` triad. Defaults to `'claudeCli'` on unknown input.
  *
- * Mapping (first match wins, default `'apiKey'`):
+ * Mapping (first match wins, default `'claudeCli'`):
  *   'apiKey'                              → 'apiKey'
  *   'claudeCli' | 'claude-cli'            → 'claudeCli'
  *   'thirdParty' | 'oauth' | 'openrouter' → 'thirdParty'
- *   anything else                         → 'apiKey'
+ *   anything else                         → 'claudeCli'
  */
 export function normalizeAuthMethod(rawValue: unknown): LegacyAuthMethod {
   if (typeof rawValue !== 'string') {
-    return 'apiKey';
+    return 'claudeCli';
   }
 
   if (rawValue === 'apiKey') return 'apiKey';
@@ -117,5 +113,5 @@ export function normalizeAuthMethod(rawValue: unknown): LegacyAuthMethod {
     return 'thirdParty';
   }
 
-  return 'apiKey';
+  return 'claudeCli';
 }

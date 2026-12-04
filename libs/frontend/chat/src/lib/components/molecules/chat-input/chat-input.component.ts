@@ -4,71 +4,92 @@ import {
   signal,
   computed,
   effect,
+  untracked,
+  afterNextRender,
+  Injector,
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   viewChild,
   ElementRef,
   OnInit,
+  OnDestroy,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import {
   LucideAngularModule,
-  Send,
-  Zap,
+  ArrowUp,
+  GitBranch,
   Square,
-  X,
   ImageIcon,
-  Paperclip,
-  ImagePlus,
-  File as FileIcon,
   Folder as FolderIcon,
-  Mic,
 } from 'lucide-angular';
-import {
-  InlineImageAttachment,
-  MAX_IMAGE_SIZE_BYTES,
-  resolveImageMediaType,
-  type EffortLevel,
-} from '@ptah-extension/shared';
+import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
-import { TabManagerService } from '@ptah-extension/chat-state';
-import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import { isTabBusyGenerating } from '../../../services/chat-store/tab-busy';
+import { ComposerRestoreService } from '../../../services/composer-restore.service';
+import {
+  CommandCenterSendLockService,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import {
+  SESSION_CONTEXT,
+  SESSION_START_GUARD,
+  SESSION_STOP_HANDLER,
+} from '../../../tokens/session-context.token';
+import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
+import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
+import {
+  ComposerDraftStore,
+  type ComposerDraft,
+} from '../../../services/composer-draft.store';
 import {
   AuthStateService,
   AutopilotStateService,
   CommandDiscoveryFacade,
-  ClaudeRpcService,
+  AppStateManager,
   VSCodeService,
 } from '@ptah-extension/core';
 import { VoiceInputService } from '../../../services/voice-input.service';
+import {
+  SessionGitStatsStore,
+  sessionBranch,
+  sessionWorkingRoot,
+} from '../../../services/session-git-stats/session-git-stats.store';
 import { ModelSelectorComponent } from './model-selector.component';
-import { AutopilotPopoverComponent } from '@ptah-extension/chat-ui';
 import {
-  FilePickerService,
-  type FileSuggestion,
-  type ChatFile,
-} from '../../../services/file-picker.service';
+  AutopilotPopoverComponent,
+  ComposerCompactBarComponent,
+  COMPOSER_CARD_BORDER_CLASS,
+  COMPOSER_CARD_CLASS,
+} from '@ptah-extension/chat-ui';
+import type { ChatFile } from '../../../services/file-picker.service';
+import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
+import { AttachmentTrayComponent } from '../attachment-tray/attachment-tray.component';
+import { ComposerAttachmentsService, type ComposerImage } from '../../../services/composer-attachments.service';
 import {
-  UnifiedSuggestionsDropdownComponent,
-  type SuggestionItem,
-} from '../../file-suggestions/unified-suggestions-dropdown.component';
-import { FileTagComponent } from '../../file-suggestions/file-tag.component';
-import {
-  AtTriggerDirective,
-  type AtTriggerEvent,
-} from '../../../directives/at-trigger.directive';
-import {
-  SlashTriggerDirective,
-  type SlashTriggerEvent,
-} from '../../../directives/slash-trigger.directive';
-import { AgentSelectorComponent } from '@ptah-extension/chat-ui';
+  ComposerInputController,
+  type ComposerCommandSource,
+  type ComposerFileMode,
+} from '../../../services/composer-input.controller';
+import { AtTriggerDirective } from '../../../directives/at-trigger.directive';
+import { SlashTriggerDirective } from '../../../directives/slash-trigger.directive';
 import { EffortSelectorComponent } from './effort-selector.component';
+import { McpStatusChipComponent } from '../mcp-status-chip.component';
+import { PeerSessionSendComponent } from '../peer-session-send';
+import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
+import { ComposerVoiceButtonComponent } from '../composer-controls/composer-voice-button.component';
 
-/** Pasted image data for UI display */
-interface PastedImage {
-  id: string;
-  data: string; // base64 (no prefix)
-  mediaType: string;
-  dataUrl: string; // for thumbnail display
-  name: string;
+/** Main chat lists the workspace command catalogue behind `/`. */
+const DISCOVERY_COMMANDS: ComposerCommandSource = { state: 'discovery' };
+
+/** Per-instance suffix for the textarea id (several composers can mount). */
+let nextComposerId = 0;
+
+/** Last path segment of a working root (`/a/b/` and `C:\a\b` -> `b`). */
+function folderName(root: string): string {
+  const parts = root.split(/[\\/]+/).filter((part) => part.length > 0);
+  return parts[parts.length - 1] ?? root;
 }
 
 /**
@@ -77,14 +98,19 @@ interface PastedImage {
  * Complexity Level: 2 (Input with model selector and autopilot toggle)
  * Patterns: Signal-based state, Composition
  *
+ * Layout ("card + status line", design-spec §6):
+ * - One `<form aria-label="Message composer">` card holds the workspace /
+ *   branch hint strip, attachments, a borderless textarea and a toolbar
+ *   (`+` attach menu, approval chip | model + effort, voice, stop, round
+ *   send). The card's 1px border carries the plan-mode / autopilot tint.
+ * - A quiet status line under the card holds MCP, peer send and the auth
+ *   method label.
+ *
  * Features:
- * - DaisyUI textarea with send button
- * - Elegant model selector dropdown with title + description
- * - Autopilot toggle switch
  * - Shift+Enter for newlines, Enter to send
  * - Clear input after send
  * - Disable during streaming
- * - Auto-resize textarea
+ * - Auto-resize textarea via CSS `field-sizing: content` (no JS height writes)
  *
  * MIGRATION NOTE:
  * - Removed CdkOverlayOrigin - now using native ElementRef for overlay positioning
@@ -102,288 +128,386 @@ interface PastedImage {
     ModelSelectorComponent,
     AutopilotPopoverComponent,
     UnifiedSuggestionsDropdownComponent,
-    FileTagComponent,
+    AttachmentTrayComponent,
     AtTriggerDirective,
     SlashTriggerDirective,
-    AgentSelectorComponent,
     EffortSelectorComponent,
+    McpStatusChipComponent,
+    PeerSessionSendComponent,
+    ComposerActivityDirective,
+    ComposerCompactBarComponent,
+    ComposerTypeToExpandDirective,
+    ComposerAttachMenuComponent,
+    ComposerVoiceButtonComponent,
   ],
-  providers: [VoiceInputService],
+  // VoiceInputService is per composer; the voice button uses this instance.
+  providers: [
+    VoiceInputService,
+    ComposerCompactStore,
+    ComposerAttachmentsService,
+    ComposerInputController,
+  ],
   template: `
     <div
-      class="flex flex-col gap-2 p-4 bg-base-100 relative"
+      class="ptah-composer relative flex flex-col px-3 pt-2 pb-2 bg-surface-0"
+      data-testid="chat-composer"
+      [ptahComposerTypeToExpand]="isCompact()"
+      (typeToExpand)="expandComposer()"
+      (pasteToExpand)="pasteIntoCompact($event)"
       (dragover)="handleDragOver($event)"
-      (dragleave)="handleDragLeave($event)"
-      (drop)="handleDrop($event)"
+      (dragleave)="composerInput.handleDragLeave($event)"
+      (drop)="composerInput.handleDrop($event)"
     >
-      <!-- Compaction overlay on input area -->
-      @if (resolvedIsCompacting()) {
-        <div
-          class="absolute inset-0 z-10 flex items-center justify-center bg-base-100/60 backdrop-blur-[1px] rounded-lg"
-        >
-          <div
-            class="flex items-center gap-2 text-base-content-muted text-sm font-medium"
-          >
-            <span class="loading loading-spinner loading-sm"></span>
-            <span>Optimizing context...</span>
-          </div>
-        </div>
-      }
-      <!-- Drop zone overlay -->
-      @if (isDraggingOver()) {
-        <div
-          class="absolute inset-0 z-10 flex items-center justify-center bg-primary/10 border-2 border-dashed border-primary rounded-lg pointer-events-none"
-        >
-          <div class="flex items-center gap-2 text-primary text-sm font-medium">
-            <lucide-angular [img]="ImageIconRef" class="w-5 h-5" />
-            <span>Drop image here</span>
-          </div>
-        </div>
-      }
-      <!-- File Tags + Image Thumbnails Row (above textarea) -->
-      @if (selectedFiles().length > 0 || pastedImages().length > 0) {
-        <div class="flex flex-wrap gap-2">
-          @for (file of selectedFiles(); track file.path) {
-            <ptah-file-tag [file]="file" (removeFile)="removeFile(file.path)" />
-          }
-          @for (img of pastedImages(); track img.id) {
-            <div class="relative group">
-              <div
-                class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
-                [style.background-image]="'url(' + img.dataUrl + ')'"
-                [attr.aria-label]="img.name"
-                role="img"
-              ></div>
-              <button
-                class="absolute -top-1.5 -right-1.5 btn btn-circle btn-xs btn-error opacity-0 group-hover:opacity-100 transition-opacity"
-                (click)="removePastedImage(img.id)"
-                type="button"
-              >
-                <lucide-angular [img]="XIcon" class="w-3 h-3" />
-              </button>
-              <div
-                class="absolute bottom-0 left-0 right-0 bg-black/50 rounded-b-lg px-1 py-0.5"
-              >
-                <span class="text-[9px] text-white truncate block">{{
-                  img.name
-                }}</span>
-              </div>
-            </div>
-          }
-        </div>
-      }
-
       <!-- Image attachment validation error (auto-clears after 4s) -->
-      @if (imageAttachmentError()) {
-        <div
-          class="flex items-center gap-1.5 text-xs text-error px-2"
-          role="alert"
-          aria-live="polite"
-        >
-          <span>{{ imageAttachmentError() }}</span>
+      @if (commandCenterHeld()) {
+        <div role="status" class="text-xs text-base-content-muted px-2 pb-1.5">
+          Command Center voice owns this session. Regular chat sends are held.
+          <button type="button" class="link" (click)="openCommandCenter()">
+            Open Command Center
+          </button>
         </div>
       }
+      <ptah-attachment-tray [showPickButtons]="false" [showChips]="false" />
+      <!-- Two-state streaming composer. Both states share one grid cell and
+           fold by animating grid-template-rows 0fr <-> 1fr, so no height is
+           measured in script. The folded state is inert (no tab stops, hidden
+           from assistive tech). ComposerCompactStore owns the rules. -->
+      <div
+        class="ptah-composer-stage"
+        [attr.data-compact]="isCompact() ? '' : null"
+        data-testid="chat-composer-stage"
+      >
+      <div class="ptah-composer-fold ptah-composer-fold--full">
+      <div
+        class="ptah-composer-fold-clip"
+        [class.is-unclipped]="compactStore.unclipped()"
+        [id]="composerFullId"
+        [attr.inert]="isCompact() ? '' : null"
+        ptahComposerActivity
+        data-testid="chat-composer-full"
+      >
+      <!-- Composer card (design-spec §6): workspace / branch hints, attachments,
+           textarea, toolbar. A form landmark; sending stays on the Send click
+           and Enter handlers, so a native submit is always prevented. The
+           border carries the mode tint (plan = info, autopilot = primary). -->
+      <form
+        [class]="cardClasses()"
+        data-glass-surface="tile"
+        aria-label="Message composer"
+        data-testid="chat-composer-form"
+        (submit)="$event.preventDefault()"
+      >
+        <!-- Compaction overlay on the card -->
+        @if (resolvedIsCompacting()) {
+          <div
+            class="absolute inset-0 z-10 flex items-center justify-center bg-base-100/60 backdrop-blur-[1px] rounded-xl"
+          >
+            <div
+              class="flex items-center gap-2 text-base-content-muted text-sm font-medium"
+            >
+              <span class="loading loading-spinner loading-sm"></span>
+              <span>Optimizing context...</span>
+            </div>
+          </div>
+        }
+        <!-- Drop zone overlay -->
+        @if (composerInput.dragging()) {
+          <div
+            class="absolute inset-0 z-10 flex items-center justify-center bg-primary/10 border border-dashed border-primary rounded-xl pointer-events-none"
+          >
+            <div
+              class="flex items-center gap-2 text-primary text-sm font-medium"
+            >
+              <lucide-angular [img]="ImageIconRef" class="w-5 h-5" />
+              <span>Drop image here</span>
+            </div>
+          </div>
+        }
 
-      <!-- Input Row with Textarea and Send Button -->
-      <div class="flex items-end gap-2">
-        <!-- Textarea + Suggestions Dropdown -->
-        <div class="relative flex-1">
-          <!-- Attachment buttons overlaid at top-right of textarea -->
-          <div class="absolute top-1.5 right-2 z-10 flex items-center gap-0.5">
-            <button
-              class="btn btn-ghost btn-xs btn-square text-base-content-muted hover:text-base-content"
-              (click)="handleAttachFiles()"
-              title="Attach files"
-              type="button"
-            >
-              <lucide-angular [img]="PaperclipIcon" class="w-3.5 h-3.5" />
-            </button>
-            <button
-              class="btn btn-ghost btn-xs btn-square text-base-content-muted hover:text-base-content"
-              (click)="handleAttachImages()"
-              title="Attach images"
-              type="button"
-            >
-              <lucide-angular [img]="ImagePlusIcon" class="w-3.5 h-3.5" />
-            </button>
-            @if (isElectron) {
-              @if (isRecording()) {
-                <span class="text-[10px] text-error tabular-nums px-0.5">{{
-                  voiceElapsedLabel()
-                }}</span>
-              }
-              <button
-                [class]="
-                  'btn btn-ghost btn-xs btn-square ' +
-                  (isRecording()
-                    ? 'text-error animate-pulse'
-                    : 'text-base-content-muted hover:text-base-content')
-                "
-                [disabled]="isTranscribing()"
-                (click)="handleVoiceButton()"
-                [title]="
-                  isRecording()
-                    ? 'Stop recording'
-                    : isTranscribing()
-                      ? 'Transcribing...'
-                      : 'Record voice'
-                "
-                type="button"
-                data-testid="chat-voice-btn"
+        <!-- Top strip: workspace and branch hints. Non-interactive (no tab
+             stops, design D8); absent when neither is known. -->
+        @if (workspaceName() || branchName()) {
+          <div
+            class="ptah-fold-fade h-[38px] flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
+            data-testid="composer-top-strip"
+          >
+            @if (workspaceName(); as name) {
+              <span
+                class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                [title]="workspaceRoot() ?? name"
+                data-testid="composer-workspace-hint"
               >
-                @if (isTranscribing()) {
-                  <span class="loading loading-spinner loading-xs"></span>
-                } @else if (isRecording()) {
-                  <lucide-angular [img]="SquareIcon" class="w-3.5 h-3.5" />
-                } @else {
-                  <lucide-angular [img]="MicIcon" class="w-3.5 h-3.5" />
-                }
-              </button>
+                <lucide-angular
+                  [img]="FolderHintIcon"
+                  class="w-3.5 h-3.5 flex-shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="ptah-composer-workspace-label truncate">{{
+                  name
+                }}</span>
+              </span>
+            }
+            @if (branchName(); as branch) {
+              <span
+                class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                [title]="'Branch ' + branch"
+                data-testid="composer-branch-hint"
+              >
+                <lucide-angular
+                  [img]="GitBranchIcon"
+                  class="w-3.5 h-3.5 flex-shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="truncate font-mono text-[11.5px]">{{
+                  branch
+                }}</span>
+              </span>
             }
           </div>
+        }
+
+        <ptah-attachment-tray [showPickButtons]="false" [showError]="false" />
+        <!-- Textarea + Suggestions Dropdown -->
+        <div class="relative">
+          <label class="sr-only" [attr.for]="inputId"
+            >Message the orchestrator</label
+          >
+          <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
+               forces a document layout. The min-height is the 60 px resting
+               field (design-spec §2.2, which field-sizing ignores); it grows
+               to 8 lines, then scrolls. -->
           <textarea
+            dir="auto"
             #inputElement
-            class="textarea textarea-bordered flex-1 min-h-[2.5rem] max-h-[10rem] resize-none transition-colors w-full pr-16"
-            [class.border-info]="
-              autopilotState.agentPlanMode() ||
-              autopilotState.permissionLevel() === 'plan'
-            "
-            [class.border-primary]="
-              !autopilotState.agentPlanMode() &&
-              autopilotState.permissionLevel() !== 'plan' &&
-              autopilotState.enabled()
-            "
-            [class.border-2]="
-              autopilotState.enabled() || autopilotState.agentPlanMode()
-            "
+            [id]="inputId"
+            style="field-sizing: content"
+            class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
             [placeholder]="
-              attachedReadOnly()
-                ? 'Session is attached to messaging — read-only'
-                : 'Ask a question or describe a task...'
+              commandCenterHeld()
+                ? 'Command Center voice owns this session — sends held'
+                : attachedReadOnly()
+                  ? 'Session is attached to messaging — read-only'
+                  : 'Ask the orchestrator to plan, build or review...'
             "
             [value]="currentMessage()"
             [readonly]="attachedReadOnly()"
             [class.opacity-60]="attachedReadOnly()"
             (input)="handleInput($event)"
-            (keydown)="handleKeyDown($event)"
-            (paste)="handlePaste($event)"
+            (keydown)="composerInput.handleKeyDown($event)"
+            (paste)="composerInput.handlePaste($event)"
             rows="2"
             role="combobox"
-            [attr.aria-expanded]="showSuggestions()"
-            [attr.aria-controls]="getListboxId()"
-            [attr.aria-activedescendant]="getActiveDescendantId()"
+            [attr.aria-expanded]="composerInput.showSuggestions()"
+            [attr.aria-controls]="composerInput.getListboxId()"
+            [attr.aria-activedescendant]="composerInput.getActiveDescendantId()"
             aria-autocomplete="list"
             ptahAtTrigger
-            (atActivated)="handleAtActivated($event)"
-            (atTriggered)="handleAtTriggered($event)"
-            (atClosed)="handleAtClosed()"
-            (atQueryChanged)="handleQueryChanged($event)"
+            (atActivated)="composerInput.handleAtActivated($event)"
+            (atTriggered)="composerInput.handleAtTriggered($event)"
+            (atClosed)="composerInput.handleAtClosed()"
+            (atQueryChanged)="composerInput.handleQueryChanged($event)"
             ptahSlashTrigger
-            (slashActivated)="handleSlashActivated($event)"
-            (slashTriggered)="handleSlashTriggered()"
-            (slashClosed)="handleSlashClosed()"
-            (slashQueryChanged)="handleQueryChanged($event)"
+            (slashActivated)="composerInput.handleSlashActivated($event)"
+            (slashTriggered)="composerInput.handleSlashTriggered()"
+            (slashClosed)="composerInput.handleSlashClosed()"
+            (slashQueryChanged)="composerInput.handleQueryChanged($event)"
           ></textarea>
 
-          <!-- File/Folder Suggestions Dropdown - positioned above textarea -->
-          @if (showSuggestions() && textareaOrigin()) {
+          <!-- File/Folder Suggestions Dropdown - positioned above textarea.
+               Rendered only once the fold has settled: while the card still
+               moves, its clip box carries a translate, which makes it the
+               containing block of this position:fixed panel. Floating UI
+               would then write box-relative left/top that land near the
+               window's top-left once the translate returns to none. -->
+          @if (
+            composerInput.showSuggestions() &&
+            textareaOrigin() &&
+            compactStore.unclipped()
+          ) {
             <ptah-unified-suggestions-dropdown
               #suggestionsDropdown
               [overlayOrigin]="textareaOrigin()!"
-              [suggestions]="filteredSuggestions()"
-              [isLoading]="isLoadingSuggestions()"
-              [errorMessage]="filePickerError()"
-              (suggestionSelected)="handleSuggestionSelected($event)"
-              (closed)="closeSuggestions()"
+              [suggestions]="composerInput.filteredSuggestions()"
+              [isLoading]="composerInput.isLoadingSuggestions()"
+              [errorMessage]="composerInput.filePickerError()"
+              (suggestionSelected)="
+                composerInput.handleSuggestionSelected($event)
+              "
+              (closed)="composerInput.closeSuggestions()"
             />
           }
         </div>
 
-        <!-- Button Stack: Stop (streaming only) + Send -->
-        <div class="flex flex-col gap-1 pb-1">
-          <!-- Stop Button (above send during streaming) -->
-          <!-- Use isActiveTabStreaming() which uses same signal as tab spinner -->
-          @if (isActiveTabStreaming()) {
-            <button
-              class="btn btn-error btn-sm btn-square"
-              (click)="handleStop()"
-              title="Stop generating"
-              type="button"
-              data-testid="chat-stop-btn"
+        <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
+             spacer -> model / effort group -> mic -> stop / send -->
+        <div class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0">
+          <div class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1">
+            <ptah-composer-attach-menu
+              (pickFiles)="handleAttachFiles()"
+              (pickImages)="handleAttachImages()"
+            />
+
+            <!-- Approval chip (moved from the status line; data unchanged:
+                 AutopilotStateService.stateFor(sessionId)) -->
+            <ptah-autopilot-popover
+              class="min-w-0"
+              [sessionId]="tabSessionId()"
+            />
+          </div>
+
+          <!-- Right: model / effort, voice, stop, send -->
+          <div class="ptah-composer-toolbar-end flex items-center gap-1 min-w-0 flex-shrink">
+            <!-- Both existing controls kept (Decision A2-5); below 640 px the
+                 effort label hides and its icon trigger stays. -->
+            <div
+              role="group"
+              aria-label="Model and effort"
+              class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted"
             >
-              <lucide-angular [img]="SquareIcon" class="w-4 h-4" />
+              <ptah-model-selector class="min-w-0" />
+              <span class="px-0.5" aria-hidden="true">·</span>
+              <ptah-effort-selector
+                class="min-w-0 flex-shrink-0"
+                (effortChanged)="onEffortChange($event)"
+              />
+            </div>
+
+            <!-- Dictation (renders only in Electron) -->
+            <ptah-composer-voice-button
+              (transcript)="composerInput.insertTranscript($event)"
+              (failed)="composerInput.showError($event)"
+            />
+
+            <!-- Stop Button (streaming only), same 28 px circle as Send.
+                 Gated on the same busy predicate the dispatcher queues on, so
+                 a queued send always has a Stop to drain it. Exactly one Stop
+                 exists at a time: while folded it lives on the compact bar,
+                 because this card is then inert and clipped to zero height,
+                 so a Stop left here keeps a layout box nothing can click. -->
+            @if (isActiveTabStreaming() && !isCompact()) {
+              <button
+                class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                (click)="handleStop()"
+                title="Stop generating"
+                aria-label="Stop generating"
+                type="button"
+                data-testid="chat-stop-btn"
+              >
+                <lucide-angular
+                  [img]="SquareIcon"
+                  class="w-3.5 h-3.5"
+                  aria-hidden="true"
+                />
+              </button>
+            }
+
+            <!-- Send Button (always functional - queues message during
+                 streaming). Neutral inverse circle, design D1. -->
+            <button
+              class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+              [disabled]="
+                !canSend() || attachedReadOnly() || commandCenterHeld()
+              "
+              (click)="handleSend()"
+              type="button"
+              title="Send message"
+              aria-label="Send message"
+              data-testid="chat-send-btn"
+            >
+              <lucide-angular
+                [img]="ArrowUpIcon"
+                class="w-4 h-4"
+                aria-hidden="true"
+              />
             </button>
-          }
-          <!-- Send Button (always functional - queues message during streaming) -->
-          <button
-            class="btn btn-primary btn-sm btn-square"
-            [disabled]="!canSend() || attachedReadOnly()"
-            (click)="handleSend()"
-            type="button"
-            data-testid="chat-send-btn"
-          >
-            <lucide-angular [img]="SendIcon" class="w-4 h-4" />
-          </button>
+          </div>
         </div>
+      </form>
+
+      <!-- Status line under the card: MCP, peer send, auth (unchanged) -->
+      <div
+        class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
+        data-glass-surface="plate"
+      >
+        <div class="flex items-center gap-0.5 min-w-0">
+          <!-- MCP status (host is display: contents; renders nothing when the
+               session reports no servers) -->
+          <ptah-mcp-status-chip
+            [sessionId]="tabSessionId()"
+            [tabId]="mcpTabId()"
+          />
+
+          <!-- Peer session send affordance (TASK_2026_402 §11) -->
+          <ptah-peer-session-send />
+        </div>
+
+        @if (authMethodLabel()) {
+          <span
+            class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+            [title]="'Authenticated via ' + authMethodLabel()"
+            >{{ authMethodLabel() }}</span
+          >
+        }
+      </div>
+      </div>
       </div>
 
-      <!-- Bottom Controls Row -->
-      <div class="flex items-center justify-between gap-1.5 min-w-0">
-        <!-- Left: Auth Method Badge + Model Selector -->
+      <!-- Compact bar: shown only while the tab streams and the composer is
+           idle; any expand request moves focus into the textarea. -->
+      <div class="ptah-composer-fold ptah-composer-fold--bar">
         <div
-          class="flex items-center gap-0.5 text-base-content-muted flex-shrink-0"
+          class="ptah-composer-fold-clip"
+          [attr.inert]="isCompact() ? null : ''"
         >
-          <!-- Auth Method Badge -->
-          @if (authMethodLabel()) {
-            <div
-              class="badge badge-ghost badge-xs gap-1 opacity-70"
-              [title]="'Authenticated via ' + authMethodLabel()"
-            >
-              <span class="text-[10px]">{{ authMethodLabel() }}</span>
-            </div>
-          }
-
-          <!-- Model Selector Component -->
-          <ptah-model-selector />
+          <ptah-composer-compact-bar
+            [statusLabel]="compactStatusLabel()"
+            [modelLabel]="compactModelLabel()"
+            [controlsId]="composerFullId"
+            [showStop]="isActiveTabStreaming() && isCompact()"
+            [collapsed]="!isCompact()"
+            (expandRequested)="expandComposer()"
+            (stopRequested)="stopFromCompact()"
+          />
         </div>
+      </div>
+      </div>
 
-        <!-- Right: Agent Selector, Effort Selector, Autopilot -->
-        <div class="flex items-center gap-0.5 min-w-0">
-          <!-- Agent Selector - dedicated button for built-in sub-agents -->
-          <ptah-agent-selector (agentSelected)="handleAgentSelected($event)" />
-
-          <!-- Effort Selector Component -->
-          <ptah-effort-selector (effortChanged)="onEffortChange($event)" />
-
-          <!-- Autopilot Popover Component -->
-          <ptah-autopilot-popover />
-        </div>
+      <!-- Announces the fold politely; empty until the first change. -->
+      <div
+        class="sr-only"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="chat-composer-fold-announcer"
+      >
+        {{ compactAnnouncement() }}
       </div>
     </div>
   `,
+  // Narrow-width container queries and the streaming fold live in the sheet.
+  styleUrl: './chat-input.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ChatInputComponent implements OnInit {
+export class ChatInputComponent implements OnInit, OnDestroy {
   readonly chatStore = inject(ChatStore);
   readonly tabManager = inject(TabManagerService);
+  private readonly commandCenterSendLock = inject(CommandCenterSendLockService);
+  private readonly appState = inject(AppStateManager);
+  private readonly draftStore = inject(ComposerDraftStore);
+  private readonly composerRestore = inject(ComposerRestoreService);
   private readonly _sessionContext = inject(SESSION_CONTEXT, {
     optional: true,
   });
-  readonly autopilotState = inject(AutopilotStateService);
-  private readonly rpcService = inject(ClaudeRpcService);
-  private readonly vscodeService = inject(VSCodeService);
-  readonly voiceInput = inject(VoiceInputService);
-  readonly filePicker = inject(FilePickerService);
-
-  readonly isElectron = this.vscodeService.isElectron;
-  readonly isRecording = this.voiceInput.isRecording;
-  readonly isTranscribing = this.voiceInput.isTranscribing;
-  readonly voiceElapsedLabel = computed(() => {
-    const total = this.voiceInput.elapsedSeconds();
-    const minutes = Math.floor(total / 60);
-    const seconds = total % 60;
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+  private readonly sessionStartGuard = inject(SESSION_START_GUARD, {
+    optional: true,
   });
+  private readonly sessionStopHandler = inject(SESSION_STOP_HANDLER, {
+    optional: true,
+  });
+  readonly autopilotState = inject(AutopilotStateService);
+  private readonly vscodeService = inject(VSCodeService);
+  private readonly gitStore = inject(SessionGitStatsStore);
+  /** Textarea behaviour: `/` and `@` suggestions, paste, drop, keys, voice. */
+  readonly composerInput = inject(ComposerInputController);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
 
@@ -398,15 +522,29 @@ export class ChatInputComponent implements OnInit {
   readonly authMethodLabel = this.authState.authMethodLabel;
 
   /**
-   * Use the same streaming indicator as tab spinner.
-   * Previously, stop button used `chatStore.isStreaming()` which checks `tab.status`,
-   * while tab spinner used `tabManager.isTabStreaming()` which uses `_streamingTabIds`.
-   * These two signals could diverge, causing stop button to not appear even when
-   * tab shows streaming spinner. Now both use the visual streaming indicator.
+   * Stop-button visibility. Reads `isTabBusyGenerating` — the SAME predicate
+   * `MessageDispatchService` uses to decide send-vs-queue.
+   *
+   * This used to read `tabManager.isTabStreaming()` (the `_streamingTabIds`
+   * spinner set) alone, which is only one of that predicate's three sources.
+   * Whenever the other two said busy and the spinner set did not, every send
+   * was queued while Stop stayed hidden — and Stop is the only drain for a
+   * queue outside a root turn-end, so the tab was a dead end until reload
+   * (TASK_2026_382 review B5). Widening the busy predicate without widening the
+   * recovery affordance that reads the same state is what made that reachable;
+   * the two now cannot disagree by construction.
    */
   readonly isActiveTabStreaming = computed(() => {
     const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
-    return tabId ? this.tabManager.isTabStreaming(tabId) : false;
+    if (!tabId) return false;
+    // Resolved across workspaces, like the dispatcher: a canvas tile or a tab
+    // parked in a background workspace is absent from `tabs()`.
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+    return isTabBusyGenerating({
+      status: tab?.status,
+      streamingState: tab?.streamingState,
+      isStreamingTab: this.tabManager.isTabStreaming(tabId),
+    });
   });
 
   /**
@@ -453,6 +591,67 @@ export class ChatInputComponent implements OnInit {
   });
 
   /**
+   * Working root of this composer's session for the top-strip workspace
+   * hint: the same `sessionWorkingRoot` call the session details use
+   * (worktree, else the tab's workspace partition, else the webview root).
+   * With no tab yet, the webview root, where a new session starts.
+   */
+  protected readonly workspaceRoot = computed<string | null>(() => {
+    const fallback = this.vscodeService.config().workspaceRoot || undefined;
+    const tab = this.resolvedTab();
+    if (!tab) return fallback ?? null;
+    return sessionWorkingRoot(
+      tab,
+      this.tabManager.findTabByIdAcrossWorkspaces(tab.id)?.workspacePath ??
+        null,
+      fallback,
+    );
+  });
+
+  protected readonly workspaceName = computed(() => {
+    const root = this.workspaceRoot();
+    return root ? folderName(root) : null;
+  });
+
+  /**
+   * Branch hint: the agent-origin branch, else the last known branch of the
+   * working root. Reads the git state only; the composer never starts git
+   * tracking, so the hint shows once another surface (the inspector) tracks
+   * the root.
+   */
+  protected readonly branchName = computed(() =>
+    sessionBranch(
+      this.resolvedTab(),
+      this.gitStore.stateFor(this.workspaceRoot()),
+    ),
+  );
+
+  /** Ties the visually hidden label to the textarea. */
+  protected readonly inputId = `ptah-composer-input-${nextComposerId++}`;
+
+  /** The full composer region; the compact bar's `aria-controls` target. */
+  protected readonly composerFullId = `${this.inputId}-full`;
+
+  /**
+   * Tab and session ids of the tab this composer belongs to, resolved exactly
+   * as `ChatViewComponent` resolves them: a canvas tile scopes to its own tab
+   * via SESSION_CONTEXT, the main panel falls back to the global active tab.
+   * The MCP status chip gets both ids because the backend pushes MCP status
+   * under the tabId until the SDK reports the session UUID. The autopilot
+   * popover gets the session id so a toggle re-gates THIS tab's session, not
+   * the backend's most recently active one.
+   */
+  protected readonly mcpTabId = computed(
+    () => this._sessionContext?.() ?? this.tabManager.activeTabId(),
+  );
+
+  protected readonly tabSessionId = computed(() =>
+    this._sessionContext
+      ? (this.resolvedTab()?.claudeSessionId ?? null)
+      : this.chatStore.currentSessionId(),
+  );
+
+  /**
    * The messaging binding this tab's session is attached to, or null. When
    * non-null the composer is READ-ONLY (the session is being driven from
    * Telegram / Discord / Slack). The "attached" indicator and the "Resolve
@@ -466,24 +665,135 @@ export class ChatInputComponent implements OnInit {
   /** True when this tab's session is attached to a messaging binding. */
   readonly attachedReadOnly = computed(() => this.attachedBinding() != null);
 
-  /**
-   * Per-tab compaction state. In canvas mode, scoped to this tile's tab.
-   * Prevents compaction overlay from showing on ALL tiles.
-   */
-  readonly resolvedIsCompacting = computed(() => {
-    const ctx = this._sessionContext;
-    if (ctx) {
-      const tabId = ctx();
-      if (!tabId) return false;
-      return (
-        this.tabManager.tabs().find((t) => t.id === tabId)?.isCompacting ??
-        false
-      );
-    }
-    return this.chatStore.isCompacting();
+  public readonly commandCenterHeld = computed(() => {
+    this.commandCenterSendLock.state();
+    const tab = this.resolvedTab();
+    return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
+
+  public openCommandCenter(): void {
+    this.appState.setCurrentView('command-center');
+  }
+
+  /**
+   * Per-tab compaction state. In canvas mode, scoped to this tile's tab
+   * (a tile whose SESSION_CONTEXT resolves null shows no overlay); otherwise
+   * the global active tab. Reads the SAME registry derivation as the
+   * chat-view banner, so the overlay and banner always agree.
+   */
+  readonly resolvedIsCompacting = computed(() =>
+    this.chatStore.isCompactingForTab(
+      this._sessionContext
+        ? this._sessionContext()
+        : this.tabManager.activeTabId(),
+    ),
+  );
   private readonly textareaRef =
     viewChild<ElementRef<HTMLTextAreaElement>>('inputElement');
+
+  // ---- Two-state streaming composer (rules in ComposerCompactStore) ----
+  protected readonly compactStore = inject(ComposerCompactStore);
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
+  private readonly composerActivity = viewChild(ComposerActivityDirective);
+  private readonly modelSelector = viewChild(ModelSelectorComponent);
+  private readonly attachMenu = viewChild(ComposerAttachMenuComponent);
+
+  /** The composer is folded into its one-row bar. */
+  readonly isCompact = this.compactStore.compact;
+
+  protected readonly compactStatusLabel = computed(() =>
+    this.resolvedIsCompacting() ? 'Optimizing context…' : 'Ptah is working…',
+  );
+
+  /** The model chip reuses the selector's own display rule. */
+  protected readonly compactModelLabel = computed(
+    () => this.modelSelector()?.effectiveModelDisplay() ?? '',
+  );
+
+  /** Polite screen-reader note for each fold change (empty at first). */
+  protected readonly compactAnnouncement = signal('');
+
+  /**
+   * Open the full composer and put focus in the textarea now, inside the
+   * triggering event. The view is checked first so the region is no longer
+   * inert; a key press that expanded it then types into the textarea.
+   */
+  expandComposer(): void {
+    this.compactStore.expand();
+    this.cdr.detectChanges();
+    this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  /**
+   * Stop from the bar. The bar turns inert when the stream ends, which drops
+   * its focus; the textarea takes it back on that expand.
+   */
+  protected stopFromCompact(): Promise<void> {
+    this.focusTextareaOnExpand = true;
+    return this.handleStop();
+  }
+  private focusTextareaOnExpand = false;
+
+  /** Paste while folded: expand, then take the clipboard text and images. */
+  protected pasteIntoCompact(event: ClipboardEvent): void {
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    event.preventDefault();
+    this.expandComposer();
+    if (text) this._currentMessage.update((current) => current + text);
+    this.composerInput.handlePaste(event);
+  }
+
+  /** Wire the store and the polite fold announcement. */
+  private setupCompactComposer(): void {
+    this.compactStore.connect({
+      scope: computed(
+        () => this._sessionContext?.() ?? this.tabManager.activeTabId(),
+      ),
+      streaming: this.isActiveTabStreaming,
+      hasContent: computed(
+        () =>
+          this._currentMessage().length > 0 ||
+          this._selectedFiles().length > 0 ||
+          this._pastedImages().length > 0,
+      ),
+      focused: computed(
+        () => this.composerActivity()?.focusWithin() ?? false,
+      ),
+      overlayOpen: computed(
+        () =>
+          this.composerInput.showSuggestions() ||
+          (this.attachMenu()?.isOpen() ?? false) ||
+          (this.composerActivity()?.popoverOpen() ?? false),
+      ),
+      dragging: this.composerInput.dragging,
+    });
+
+    let announced = false;
+    effect(() => {
+      const compact = this.isCompact();
+      if (!announced && !compact) return;
+      announced = true;
+      untracked(() => {
+        this.compactAnnouncement.set(
+          compact
+            ? 'Composer minimized while Ptah works. Start typing to expand it.'
+            : 'Composer expanded.',
+        );
+        if (compact || !this.focusTextareaOnExpand) return;
+        this.focusTextareaOnExpand = false;
+        afterNextRender(
+          () => {
+            const active = this.document.activeElement;
+            if (active && active !== this.document.body) return;
+            this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+          },
+          { injector: this.injector },
+        );
+      });
+    });
+  }
 
   /**
    * Textarea origin for Floating UI positioning.
@@ -498,52 +808,61 @@ export class ChatInputComponent implements OnInit {
   private readonly dropdownRef = viewChild<UnifiedSuggestionsDropdownComponent>(
     'suggestionsDropdown',
   );
-  readonly SendIcon = Send;
-  readonly ZapIcon = Zap;
+  readonly ArrowUpIcon = ArrowUp;
+  readonly FolderHintIcon = FolderIcon;
+  readonly GitBranchIcon = GitBranch;
   readonly SquareIcon = Square;
-  readonly XIcon = X;
   readonly ImageIconRef = ImageIcon;
-  readonly PaperclipIcon = Paperclip;
-  readonly ImagePlusIcon = ImagePlus;
-  readonly MicIcon = Mic;
-  private _lastSessionId: string | null = null;
-  private readonly _currentMessage = signal('');
-  private readonly _showSuggestions = signal(false);
-  readonly showSuggestions = this._showSuggestions.asReadonly();
 
-  private readonly _suggestionMode = signal<
-    'at-trigger' | 'slash-trigger' | null
-  >(null);
-  private readonly _triggerPosition = signal(0); // Position where trigger (@, /) starts
-  private readonly _currentQuery = signal(''); // Current search query after trigger
-  private readonly _selectedFiles = signal<ChatFile[]>([]);
-  private readonly _pastedImages = signal<PastedImage[]>([]);
-  private readonly _isDraggingOver = signal(false);
-  private readonly _isLoadingSuggestions = signal(false);
-  private readonly _isPickingFiles = signal(false);
-  private readonly _isPickingImages = signal(false);
-  private readonly _imageAttachmentError = signal<string | null>(null);
-  readonly imageAttachmentError = this._imageAttachmentError.asReadonly();
-  private _imageAttachmentErrorTimeout: ReturnType<typeof setTimeout> | null =
-    null;
+  /**
+   * Composer card classes (design-spec §6 card line: surface-1, 12 px radius,
+   * hairline, inset highlight + elevation). The 1px border doubles as the
+   * mode indicator: info while plan mode is active (agent plan mode or the
+   * `plan` permission level), primary while autopilot is on, else the
+   * neutral hairline that strengthens on focus-within.
+   */
+  readonly cardClasses = computed(() => {
+    const base = `chat-composer-column chat-composer-card ${COMPOSER_CARD_CLASS}`;
+    if (
+      this.autopilotState.agentPlanMode() ||
+      this.autopilotState.permissionLevel() === 'plan'
+    ) {
+      return `${base} chat-composer-card--plan border-info/50 focus-within:border-info/70`;
+    }
+    if (this.autopilotState.enabled()) {
+      return `${base} border-primary/40 focus-within:border-primary/60`;
+    }
+    return `${base} ${COMPOSER_CARD_BORDER_CLASS}`;
+  });
+
+  private _lastSessionId: string | null = null;
+  /** The draft text; the input controller edits it, this component owns it. */
+  private readonly _currentMessage = signal('');
+  readonly attachments = inject(ComposerAttachmentsService);
+  private readonly _selectedFiles = this.attachments.files;
+  private readonly _pastedImages = this.attachments.images;
+  private draftTabId: string | null = null;
+  /** Drafts whose send is still pending, with the tab they were sent from. */
+  private readonly sendsInFlight = new Set<{
+    tabId: string | null;
+    draft: ComposerDraft;
+  }>();
+  private lastDraft: {
+    text: string;
+    files: ChatFile[];
+    images: ComposerImage[];
+  } | null = null;
+  readonly imageAttachmentError = this.attachments.error.asReadonly();
   readonly currentMessage = this._currentMessage.asReadonly();
-  readonly suggestionMode = this._suggestionMode.asReadonly();
   readonly selectedFiles = this._selectedFiles.asReadonly();
   readonly pastedImages = this._pastedImages.asReadonly();
-  readonly isDraggingOver = this._isDraggingOver.asReadonly();
-  readonly isLoadingSuggestions = this._isLoadingSuggestions.asReadonly();
   readonly canSend = computed(
     () =>
-      this.currentMessage().trim().length > 0 ||
-      this._pastedImages().length > 0 ||
-      this._selectedFiles().length > 0,
-  );
-
-  /** Expose fetch error only when in @ mode (not stale from previous mode) */
-  readonly filePickerError = computed(() =>
-    this._suggestionMode() === 'at-trigger'
-      ? this.filePicker.fetchError()
-      : null,
+      this.attachments.pendingReads() === 0 && (
+        this.currentMessage().trim().length > 0 ||
+        this._pastedImages().length > 0 ||
+        this._selectedFiles().length > 0
+      ),
   );
 
   /**
@@ -554,153 +873,24 @@ export class ChatInputComponent implements OnInit {
     void this.authState.loadAuthStatus();
   }
 
-  /**
-   * Computed signal for filtered suggestions.
-   * Hybrid approach: merges local fuzzy results + server-side remote results.
-   * Local results appear immediately; remote results merge in when RPC completes.
-   */
-  readonly filteredSuggestions = computed(() => {
-    const mode = this._suggestionMode();
-    const query = this._currentQuery().toLowerCase().trim();
-
-    if (mode === 'at-trigger') {
-      const localResults = this.filePicker.searchFiles(query);
-      const remoteResults = this.filePicker.remoteResults();
-      const seenPaths = new Set(localResults.map((f) => f.path));
-      const merged = [...localResults];
-      for (const remote of remoteResults) {
-        if (!seenPaths.has(remote.path)) {
-          merged.push(remote);
-          seenPaths.add(remote.path);
-        }
-      }
-
-      return merged.slice(0, 40).map((f) => {
-        const isFolder = f.type === 'directory';
-        return {
-          type: 'file' as const,
-          icon: isFolder ? FolderIcon : f.isImage ? ImageIcon : FileIcon,
-          description: f.directory,
-          isFolder,
-          path: f.path,
-          name: f.name,
-          directory: f.directory,
-          extension: f.extension,
-          size: f.size,
-          lastModified: f.lastModified,
-          isImage: f.isImage,
-          isText: f.isText,
-        } as SuggestionItem;
-      });
-    }
-
-    if (mode === 'slash-trigger') {
-      const allCommands = this.commandDiscovery.searchCommands('').map((c) => ({
-        type: 'command' as const,
-        ...c,
-      })) as SuggestionItem[];
-
-      if (!query) return allCommands;
-      return allCommands.filter(
-        (c) =>
-          c.type === 'command' &&
-          (c.name.toLowerCase().includes(query) ||
-            (c.description && c.description.toLowerCase().includes(query))),
-      );
-    }
-
-    return [];
-  });
+  ngOnDestroy(): void {
+    this.saveDraft();
+  }
 
   /**
-   * Handle input change (auto-resize only, trigger detection delegated to directives)
+   * Value sync only: the textarea sizes itself via `field-sizing: content`,
+   * and trigger detection lives in the directives.
    */
   handleInput(event: Event): void {
-    const target = event.target as HTMLTextAreaElement;
-    const value = target.value;
-
-    this._currentMessage.set(value);
-    target.style.height = 'auto';
-    target.style.height = `${Math.min(target.scrollHeight, 160)}px`;
+    this._currentMessage.set((event.target as HTMLTextAreaElement).value);
   }
 
   /**
    * Show a transient, user-visible error near the input area.
-   * Mirrors the signal+timeout pattern used in editor.service.ts showError().
    * Auto-clears after 4 seconds.
    */
-  private showImageAttachmentError(message: string): void {
-    if (this._imageAttachmentErrorTimeout) {
-      clearTimeout(this._imageAttachmentErrorTimeout);
-    }
-    this._imageAttachmentError.set(message);
-    this._imageAttachmentErrorTimeout = setTimeout(() => {
-      this._imageAttachmentError.set(null);
-      this._imageAttachmentErrorTimeout = null;
-    }, 4000);
-  }
-
-  /**
-   * Handle clipboard paste - extract images from clipboard.
-   *
-   * Layer 2 defense-in-depth validation: magic-byte sniffing via
-   * resolveImageMediaType() + 5MB size cap. Unsupported/oversized images
-   * are rejected at the UI boundary before hitting the API.
-   */
-  handlePaste(event: ClipboardEvent): void {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-
-    for (const item of Array.from(items)) {
-      if (item.type.startsWith('image/')) {
-        event.preventDefault();
-        const file = item.getAsFile();
-        if (!file) continue;
-        if (file.size > MAX_IMAGE_SIZE_BYTES) {
-          this.showImageAttachmentError('Image too large — 5MB max');
-          continue;
-        }
-
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = reader.result as string;
-          const base64 = dataUrl.split(',')[1];
-          const decodedSize = Math.floor(base64.length * 0.75);
-          if (decodedSize > MAX_IMAGE_SIZE_BYTES) {
-            this.showImageAttachmentError('Image too large — 5MB max');
-            return;
-          }
-          const mediaType = resolveImageMediaType(item.type, base64);
-          if (!mediaType) {
-            this.showImageAttachmentError(
-              'Unsupported image format — use PNG, JPEG, GIF, or WebP',
-            );
-            return;
-          }
-
-          const pastedImage: PastedImage = {
-            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            data: base64,
-            mediaType,
-            dataUrl,
-            name: `pasted-image.${mediaType.split('/')[1]}`,
-          };
-
-          this._pastedImages.update((imgs) => [...imgs, pastedImage]);
-        };
-        reader.onerror = () => {
-          console.warn('[ChatInput] Failed to read image file');
-        };
-        reader.readAsDataURL(file);
-      }
-    }
-  }
-
-  /**
-   * Remove a pasted image by ID
-   */
-  removePastedImage(id: string): void {
-    this._pastedImages.update((imgs) => imgs.filter((img) => img.id !== id));
+  private showComposerError(message: string): void {
+    this.attachments.showError(message);
   }
 
   /**
@@ -708,326 +898,18 @@ export class ChatInputComponent implements OnInit {
    * Uses RPC to bypass webview sandbox limitation.
    */
   async handleAttachFiles(): Promise<void> {
-    if (this._isPickingFiles()) return;
-    this._isPickingFiles.set(true);
-    try {
-      const result = await this.rpcService.call('file:pick', {
-        multiple: true,
-      });
-      if (!result.success || !result.data?.files?.length) return;
-
-      for (const file of result.data.files) {
-        if (this._selectedFiles().some((f) => f.path === file.path)) continue;
-
-        const name =
-          file.path.replace(/\\/g, '/').split('/').pop() || file.path;
-        const isLarge = file.size > 1024 * 1024; // > 1MB
-        const isText = this.filePicker.isFileSupported(file.path);
-
-        const chatFile: ChatFile = {
-          path: file.path,
-          name,
-          size: file.size,
-          type: isText ? 'text' : 'binary',
-          isLarge,
-          tokenEstimate: isText ? Math.ceil(file.size / 4) : 0,
-        };
-
-        this._selectedFiles.update((files) => [...files, chatFile]);
-      }
-    } catch (error) {
-      console.error('[ChatInput] Failed to pick files:', error);
-    } finally {
-      this._isPickingFiles.set(false);
-    }
+    await this.attachments.pickFiles();
   }
 
-  /**
-   * Open native file picker to attach images.
-   * Uses RPC to bypass webview sandbox limitation - reads images as base64.
-   */
   async handleAttachImages(): Promise<void> {
-    if (this._isPickingImages()) return;
-    this._isPickingImages.set(true);
-    try {
-      const result = await this.rpcService.call('file:pick-images', {
-        multiple: true,
-      });
-      if (!result.success || !result.data?.images?.length) return;
-
-      for (const img of result.data.images) {
-        const mediaType = resolveImageMediaType(img.mediaType, img.data);
-        if (!mediaType) {
-          console.warn(
-            '[ChatInput] Picker returned image that failed client-side validation:',
-            img.name,
-            img.mediaType,
-          );
-          continue;
-        }
-
-        const pastedImage: PastedImage = {
-          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          data: img.data,
-          mediaType,
-          dataUrl: `data:${mediaType};base64,${img.data}`,
-          name: img.name,
-        };
-
-        this._pastedImages.update((imgs) => [...imgs, pastedImage]);
-      }
-    } catch (error) {
-      console.error('[ChatInput] Failed to pick images:', error);
-    } finally {
-      this._isPickingImages.set(false);
-    }
+    await this.attachments.pickImages();
   }
 
-  async handleVoiceButton(): Promise<void> {
-    if (this.isTranscribing()) return;
-
-    if (this.isRecording()) {
-      const result = await this.voiceInput.stopRecording();
-      if (!result) return;
-      if (result.ok && result.transcript) {
-        this.insertTranscript(result.transcript);
-      } else if (!result.ok && result.error) {
-        this.showImageAttachmentError(result.error);
-      }
-      return;
-    }
-
-    await this.voiceInput.startRecording();
-    const error = this.voiceInput.error();
-    if (error) {
-      this.showImageAttachmentError(error);
-    }
-  }
-
-  private insertTranscript(transcript: string): void {
-    const text = transcript.trim();
-    if (!text) return;
-
-    const textarea = this.textareaRef()?.nativeElement;
-    const currentValue = this._currentMessage();
-
-    if (!textarea) {
-      const needsSpace =
-        currentValue.length > 0 && !currentValue.endsWith(' ') ? ' ' : '';
-      this._currentMessage.set(currentValue + needsSpace + text);
-      return;
-    }
-
-    const cursorStart = textarea.selectionStart ?? currentValue.length;
-    const cursorEnd = textarea.selectionEnd ?? currentValue.length;
-    const before = currentValue.substring(0, cursorStart);
-    const after = currentValue.substring(cursorEnd);
-    const atEndAfterText =
-      cursorStart === currentValue.length && before.length > 0;
-    const leadingSpace = atEndAfterText && !before.endsWith(' ') ? ' ' : '';
-    const insertion = leadingSpace + text;
-    const newValue = before + insertion + after;
-
-    this._currentMessage.set(newValue);
-    textarea.value = newValue;
-    const newCursorPos = cursorStart + insertion.length;
-    textarea.focus();
-    textarea.setSelectionRange(newCursorPos, newCursorPos);
-    textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
-  }
-
-  /**
-   * Handle dragover - show drop zone for image files
-   */
+  /** Dragover with files: show the drop zone and open a folded composer. */
   handleDragOver(event: DragEvent): void {
-    const hasImages = Array.from(event.dataTransfer?.types ?? []).includes(
-      'Files',
-    );
-    if (hasImages) {
-      event.preventDefault();
-      event.stopPropagation();
-      this._isDraggingOver.set(true);
+    if (this.composerInput.handleDragOver(event) && this.isCompact()) {
+      this.compactStore.expand();
     }
-  }
-
-  /**
-   * Handle dragleave - hide drop zone
-   */
-  handleDragLeave(event: DragEvent): void {
-    const relatedTarget = event.relatedTarget as Node | null;
-    const container = event.currentTarget as HTMLElement;
-    if (!relatedTarget || !container.contains(relatedTarget)) {
-      this._isDraggingOver.set(false);
-    }
-  }
-
-  /**
-   * Handle drop - extract images from dropped files
-   */
-  handleDrop(event: DragEvent): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this._isDraggingOver.set(false);
-
-    const files = event.dataTransfer?.files;
-    if (!files) return;
-
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith('image/')) continue;
-      if (file.size > MAX_IMAGE_SIZE_BYTES) {
-        this.showImageAttachmentError('Image too large — 5MB max');
-        continue;
-      }
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result as string;
-        const base64 = dataUrl.split(',')[1];
-        const mediaType = resolveImageMediaType(file.type, base64);
-        if (!mediaType) {
-          this.showImageAttachmentError(
-            'Unsupported image format — use PNG, JPEG, GIF, or WebP',
-          );
-          return;
-        }
-
-        const droppedImage: PastedImage = {
-          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          data: base64,
-          mediaType,
-          dataUrl,
-          name: file.name,
-        };
-
-        this._pastedImages.update((imgs) => [...imgs, droppedImage]);
-      };
-      reader.onerror = () => {
-        console.warn('[ChatInput] Failed to read image file');
-      };
-      reader.readAsDataURL(file);
-    }
-  }
-
-  /**
-   * Handle @ trigger activation (IMMEDIATE - no debounce)
-   * Opens dropdown instantly when @ is first detected.
-   */
-  handleAtActivated(event: AtTriggerEvent): void {
-    this._suggestionMode.set('at-trigger');
-    this._triggerPosition.set(event.triggerPosition);
-    this._currentQuery.set(event.query);
-    this._showSuggestions.set(true);
-    this.fetchAtSuggestions();
-  }
-
-  /**
-   * Handle debounced @ trigger from AtTriggerDirective
-   * Only updates trigger position (may shift if user edits before @).
-   * Does NOT overwrite _currentQuery — handleQueryChanged already has the latest value.
-   */
-  handleAtTriggered(event: AtTriggerEvent): void {
-    this._triggerPosition.set(event.triggerPosition);
-  }
-
-  /**
-   * Handle @ trigger closed from AtTriggerDirective
-   */
-  handleAtClosed(): void {
-    if (this._suggestionMode() === 'at-trigger') {
-      this._showSuggestions.set(false);
-      this._suggestionMode.set(null);
-      this.filePicker.clearRemoteResults();
-    }
-  }
-
-  /**
-   * Handle / trigger activation (IMMEDIATE - no debounce)
-   * Opens dropdown instantly when / is first detected.
-   */
-  handleSlashActivated(event: SlashTriggerEvent): void {
-    this._suggestionMode.set('slash-trigger');
-    this._triggerPosition.set(0); // Slash always starts at position 0
-    this._currentQuery.set(event.query);
-    this._showSuggestions.set(true);
-    this.fetchCommandSuggestions();
-  }
-
-  /**
-   * Handle debounced / trigger from SlashTriggerDirective
-   * Does NOT overwrite _currentQuery — handleQueryChanged already has the latest value.
-   */
-  handleSlashTriggered(): void {
-    console.log('ChatInputComponent.handleSlashTriggered called');
-  }
-
-  /**
-   * Handle / trigger closed from SlashTriggerDirective
-   */
-  handleSlashClosed(): void {
-    if (this._suggestionMode() === 'slash-trigger') {
-      this._showSuggestions.set(false);
-      this._suggestionMode.set(null);
-    }
-  }
-
-  /**
-   * Handle immediate query changes for responsive filtering.
-   * Also triggers debounced server-side search for @ file queries.
-   */
-  handleQueryChanged(query: string): void {
-    this._currentQuery.set(query);
-    if (this._suggestionMode() === 'at-trigger') {
-      this.filePicker.searchFilesRemote(query);
-    }
-  }
-
-  /**
-   * Fetch suggestions for @ trigger (files + folders only)
-   */
-  private async fetchAtSuggestions(): Promise<void> {
-    this._isLoadingSuggestions.set(true);
-    try {
-      await this.filePicker.ensureFilesLoaded();
-    } catch (error) {
-      console.error(
-        '[ChatInputComponent] Failed to fetch @ suggestions:',
-        error,
-      );
-    } finally {
-      this._isLoadingSuggestions.set(false);
-    }
-  }
-
-  /**
-   * Fetch suggestions for / trigger (commands)
-   */
-  private async fetchCommandSuggestions(): Promise<void> {
-    this._isLoadingSuggestions.set(true);
-    try {
-      await this.commandDiscovery.fetchCommands();
-    } catch (error) {
-      console.error(
-        '[ChatInputComponent] Failed to fetch / suggestions:',
-        error,
-      );
-    } finally {
-      this._isLoadingSuggestions.set(false);
-    }
-  }
-
-  /**
-   * Handle suggestion selection (file tag vs text insertion)
-   */
-  handleSuggestionSelected(suggestion: SuggestionItem): void {
-    if (suggestion.type === 'file') {
-      this.addFileTag(suggestion);
-      this.removeTriggerText();
-    } else if (suggestion.type === 'command') {
-      this.replaceTrigger(`/${suggestion.name} `);
-    }
-
-    this.closeSuggestions();
   }
 
   /**
@@ -1040,207 +922,80 @@ export class ChatInputComponent implements OnInit {
   }
 
   /**
-   * Handle agent selection from AgentSelectorComponent
-   * Appends agent-{name} to input (agent convention)
-   */
-  handleAgentSelected(agentName: string): void {
-    const currentValue = this._currentMessage();
-    const newValue =
-      currentValue +
-      (currentValue.endsWith(' ') || currentValue === '' ? '' : ' ') +
-      `agent-${agentName} `;
-    this._currentMessage.set(newValue);
-    const textarea = this.textareaRef()?.nativeElement;
-    if (textarea) {
-      textarea.value = newValue;
-      textarea.focus();
-      textarea.setSelectionRange(newValue.length, newValue.length);
-    }
-  }
-
-  /**
-   * Add file tag above textarea (prevents duplicates)
-   */
-  private addFileTag(file: FileSuggestion): void {
-    const existingPaths = this._selectedFiles().map((f) => f.path);
-    if (existingPaths.includes(file.path)) {
-      console.log('[ChatInputComponent] File already selected:', file.path);
-      return;
-    }
-
-    const chatFile: ChatFile = {
-      path: file.path,
-      name: file.name,
-      size: file.size || 0,
-      type: file.isText ? 'text' : 'binary',
-      isLarge: (file.size || 0) > 100_000,
-      tokenEstimate: Math.ceil((file.size || 0) / 4),
-    };
-
-    this._selectedFiles.update((files) => [...files, chatFile]);
-  }
-
-  /**
-   * Remove file tag
-   */
-  removeFile(filePath: string): void {
-    this._selectedFiles.update((files) =>
-      files.filter((f) => f.path !== filePath),
-    );
-  }
-
-  /**
-   * Replace trigger text with selected suggestion
-   * Used for /command autocomplete
-   */
-  private replaceTrigger(replacement: string): void {
-    const textarea = this.textareaRef()?.nativeElement;
-    if (!textarea) return;
-
-    const currentValue = this._currentMessage();
-    const triggerStart = this._triggerPosition();
-    const cursorPos = textarea.selectionStart;
-    const newValue =
-      currentValue.substring(0, triggerStart) +
-      replacement +
-      currentValue.substring(cursorPos);
-
-    this._currentMessage.set(newValue);
-    textarea.value = newValue;
-    const newCursorPos = triggerStart + replacement.length;
-    textarea.setSelectionRange(newCursorPos, newCursorPos);
-  }
-
-  /**
-   * Remove trigger text from input (for file selection where we add tag instead)
-   */
-  private removeTriggerText(): void {
-    const textarea = this.textareaRef()?.nativeElement;
-    if (!textarea) return;
-
-    const currentValue = this._currentMessage();
-    const triggerStart = this._triggerPosition();
-    const cursorPos = textarea.selectionStart;
-    const newValue =
-      currentValue.substring(0, triggerStart) +
-      currentValue.substring(cursorPos);
-
-    this._currentMessage.set(newValue);
-    textarea.value = newValue;
-    textarea.setSelectionRange(triggerStart, triggerStart);
-  }
-
-  /**
-   * Close suggestions dropdown
-   */
-  closeSuggestions(): void {
-    this._showSuggestions.set(false);
-    this._suggestionMode.set(null);
-    this._currentQuery.set('');
-    this.filePicker.clearRemoteResults();
-  }
-
-  /**
-   * Get listbox ID for aria-controls attribute
-   * Returns the ID of the dropdown's listbox element, or null if closed.
-   *
-   * ACCESSIBILITY: aria-controls tells assistive technology which element
-   * the combobox controls (the popup listbox).
-   */
-  getListboxId(): string | null {
-    if (!this.showSuggestions()) {
-      return null;
-    }
-    return this.dropdownRef()?.listboxId ?? null;
-  }
-
-  /**
-   * Get active descendant ID for aria-activedescendant attribute
-   * Returns the ID of the currently highlighted option in the dropdown,
-   * or null if dropdown is closed or no option is active.
-   *
-   * ACCESSIBILITY: Screen readers use aria-activedescendant to announce
-   * the currently focused option without moving DOM focus from the textarea.
-   */
-  getActiveDescendantId(): string | null {
-    if (!this.showSuggestions()) {
-      return null;
-    }
-    return this.dropdownRef()?.getActiveDescendantId() ?? null;
-  }
-
-  /**
-   * Handle keyboard shortcuts
-   * - When dropdown is closed: Enter sends message, Shift+Enter for new line
-   *
-   * KEYBOARD NAVIGATION PATTERN (NEW: Batch 13):
-   * - Dropdown has its own filter input that receives focus when open
-   * - User types in filter input (NOT textarea)
-   * - Dropdown handles all keyboard navigation internally
-   * - No need to forward events from textarea to dropdown
-   *
-   * IMPORTANT: Textarea only handles Enter to send messages when dropdown is CLOSED.
-   * When dropdown is open, focus is on filter input, so textarea doesn't receive events.
-   */
-  handleKeyDown(event: KeyboardEvent): void {
-    const dropdown = this.dropdownRef();
-    if (this.showSuggestions() && dropdown) {
-      if (
-        ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape'].includes(
-          event.key,
-        )
-      ) {
-        const handled = dropdown.onKeyDown(event);
-        if (handled) {
-          event.preventDefault();
-          return;
-        }
-      }
-    }
-    if (!this.showSuggestions() && event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      // Read-only while attached to a messaging binding — Enter must not send.
-      if (this.attachedReadOnly()) return;
-      this.handleSend();
-    }
-  }
-
-  /**
    * Send message
    * FIX #8: Delegate smart routing to ChatStore (SRP violation fixed)
    */
   async handleSend(): Promise<void> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
-    if (this.attachedReadOnly()) return;
+    if (this.attachedReadOnly() || this.commandCenterHeld() || this.attachments.pendingReads() > 0) return;
     const content = this.currentMessage().trim();
     const images = this._pastedImages();
     if (!content && images.length === 0) return;
+    const blockReason = this.sessionStartGuard?.();
+    if (blockReason) return this.showComposerError(blockReason);
     const normalizedContent = content;
+    // Captured before the await: the user may switch tabs while it runs, and
+    // the draft effect then shows (and stores) another tab's draft.
+    const sendingTabId =
+      this._sessionContext?.() ?? this.tabManager.activeTabId();
+    const submitted = {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images,
+    };
+    // A double click, or Enter then a click, re-submits the unchanged draft
+    // while its send is pending. An edited or other-tab draft still sends.
+    for (const pending of this.sendsInFlight) {
+      if (
+        pending.tabId === sendingTabId &&
+        this.isSubmittedDraft(submitted, pending.draft)
+      ) {
+        return;
+      }
+    }
+    const inFlight = { tabId: sendingTabId, draft: submitted };
+    this.sendsInFlight.add(inFlight);
 
     try {
-      const filePaths = this._selectedFiles().map((f) => f.path);
-      const inlineImages: InlineImageAttachment[] = images.map((img) => ({
-        data: img.data,
-        mediaType: img.mediaType,
-      }));
+      const sendAttachments = this.attachments.toSendOptions();
       await this.chatStore.sendOrQueueMessage(
         normalizedContent || 'What is in this image?',
         {
-          files: filePaths.length > 0 ? filePaths : undefined,
-          images: inlineImages.length > 0 ? inlineImages : undefined,
+          ...sendAttachments,
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
-      this._currentMessage.set('');
-      this._selectedFiles.set([]);
-      this._pastedImages.set([]);
-      const textarea = this.textareaRef()?.nativeElement;
-      if (textarea) {
-        textarea.style.height = 'auto';
+      // A failed send also clears: the sender keeps the prompt as the user's
+      // bubble, so a kept draft would duplicate it on retry.
+      // Clear only what still holds the submitted draft: the sending tab's
+      // stored draft, and the composer while it shows that tab unchanged.
+      if (
+        sendingTabId &&
+        this.isSubmittedDraft(this.draftStore.get(sendingTabId), submitted)
+      ) {
+        this.draftStore.clear(sendingTabId);
       }
+      if (
+        this.draftTabId === sendingTabId &&
+        this.isSubmittedDraft(
+          {
+            text: this._currentMessage(),
+            files: this._selectedFiles(),
+            images: this._pastedImages(),
+          },
+          submitted,
+        )
+      ) {
+        this._currentMessage.set('');
+        this.attachments.clear();
+      }
+      // The emptied `[value]` binding plus `field-sizing: content` shrink the
+      // textarea back to its resting height — no manual height reset.
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);
+    } finally {
+      this.sendsInFlight.delete(inFlight);
     }
   }
 
@@ -1249,6 +1004,8 @@ export class ChatInputComponent implements OnInit {
    * Uses abortWithConfirmation() to warn user about running sub-agents.
    */
   async handleStop(): Promise<void> {
+    const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    if (tabId && this.sessionStopHandler?.(tabId) === 'handled') return;
     try {
       const aborted = await this.chatStore.abortWithConfirmation();
       console.log('[ChatInputComponent] Stop requested, aborted:', aborted);
@@ -1261,31 +1018,78 @@ export class ChatInputComponent implements OnInit {
    * Restore content to input textarea (called by effect when signal changes)
    * FIX #2: Check if input is empty before restoring to prevent overwriting user input
    * @param content - Content to restore to input
+   * @param options - `replace: true` overwrites a non-empty input. Used for
+   *   explicit user selections (a prompt picked from the `/` dropdown, which
+   *   replaces the trigger and the input); the queued-restore effect keeps
+   *   the default so it never clobbers typed text.
    */
-  restoreContentToInput(content: string): void {
-    if (this._currentMessage().trim()) {
+  restoreContentToInput(
+    content: string,
+    options?: { replace?: boolean },
+  ): void {
+    if (!options?.replace && this._currentMessage().trim()) {
       return;
     }
-
-    this._currentMessage.set(content);
-    const textarea = this.textareaRef()?.nativeElement;
-    if (textarea) {
-      textarea.focus();
-      textarea.style.height = 'auto';
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
-    }
+    this.composerInput.replaceText(content);
   }
 
   constructor() {
+    this.composerInput.connect({
+      text: this._currentMessage,
+      textarea: this.textareaRef,
+      dropdown: this.dropdownRef,
+      commands: signal(DISCOVERY_COMMANDS).asReadonly(),
+      fileMode: signal<ComposerFileMode>('reference').asReadonly(),
+      prompts: true,
+      // Read-only while attached to messaging or held by Command Center:
+      // Enter must not send (handleSend checks the same gates).
+      submit: () => {
+        if (this.attachedReadOnly() || this.commandCenterHeld()) return;
+        void this.handleSend();
+      },
+    });
+    this.setupCompactComposer();
+    this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    if (this.draftTabId) this.restoreDraft(this.draftTabId);
     effect(() => {
-      const restoreData = this.chatStore.queueRestoreContent();
-      if (restoreData) {
-        const activeTabId = this.tabManager.activeTabId();
-        if (activeTabId && activeTabId === restoreData.tabId) {
-          this.restoreContentToInput(restoreData.content);
-        }
-        this.chatStore.clearQueueRestoreSignal();
+      const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+      if (tabId !== this.draftTabId) {
+        untracked(() => {
+          this.saveDraft();
+          this.draftTabId = tabId;
+          if (tabId) {
+            this.restoreDraft(tabId);
+            this.applyComposerRestore(tabId);
+          } else this.clearLocalDraft();
+        });
       }
+      this._currentMessage();
+      this._selectedFiles();
+      this._pastedImages();
+      untracked(() => this.saveDraft());
+    });
+    // Follow-ups a Stop withdrew, a withdrawn queued item, a failed one
+    // (TASK_2026_884): waiting per tab until this composer shows that tab.
+    effect(() => {
+      const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+      if (!tabId || this.composerRestore.pendingFor(tabId) === null) return;
+      untracked(() => {
+        if (tabId === this.draftTabId) this.applyComposerRestore(tabId);
+      });
+    });
+    effect(() => {
+      const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+      if (!tabId || this.composerRestore.pendingAttachmentsFor(tabId) === null) return;
+      untracked(() => {
+        if (tabId !== this.draftTabId) return;
+        const restored = this.composerRestore.mergeAttachments(
+          tabId,
+          this.attachments.files(),
+          this.attachments.images(),
+        );
+        if (!restored) return;
+        this.attachments.restore(restored.files, restored.images);
+      });
     });
     effect(() => {
       const currentTabId = this.tabManager.activeTabId();
@@ -1296,5 +1100,74 @@ export class ChatInputComponent implements OnInit {
         this._lastSessionId = currentTabId;
       }
     });
+  }
+
+  private saveDraft(): void {
+    if (!this.draftTabId) return;
+    if (!this.tabManager.findTabByIdAcrossWorkspaces(this.draftTabId)) return;
+    const text = this._currentMessage();
+    const files = this._selectedFiles();
+    const images = this._pastedImages();
+    if (
+      this.lastDraft?.text === text &&
+      this.lastDraft.files === files &&
+      this.lastDraft.images === images
+    )
+      return;
+    this.lastDraft = { text, files, images };
+    if (!text && files.length === 0 && images.length === 0) {
+      this.draftStore.clear(this.draftTabId);
+      return;
+    }
+    this.draftStore.save(this.draftTabId, {
+      text,
+      files,
+      images,
+    });
+  }
+
+  /**
+   * Put the tab's restored follow-up text in front of what the composer holds
+   * (it was typed earlier), so neither is lost.
+   */
+  private applyComposerRestore(tabId: string): void {
+    const restored = this.composerRestore.consume(tabId);
+    if (restored === null) return;
+    const current = this._currentMessage();
+    this.restoreContentToInput(
+      current.trim() ? `${restored}
+${current}` : restored,
+      { replace: true },
+    );
+  }
+
+  private restoreDraft(tabId: string): void {
+    const draft = this.draftStore.get(tabId);
+    this._currentMessage.set(draft?.text ?? '');
+    this.attachments.restore(draft?.files ?? [], draft?.images ?? []);
+    this.lastDraft = {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
+  }
+
+  /** The same text and the same file and image lists (by reference). */
+  private isSubmittedDraft(
+    draft: ComposerDraft | undefined,
+    submitted: ComposerDraft,
+  ): boolean {
+    return (
+      draft !== undefined &&
+      draft.text === submitted.text &&
+      draft.files === submitted.files &&
+      draft.images === submitted.images
+    );
+  }
+
+  private clearLocalDraft(): void {
+    this._currentMessage.set('');
+    this.attachments.clear();
+    this.lastDraft = null;
   }
 }

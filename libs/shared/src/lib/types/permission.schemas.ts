@@ -34,7 +34,10 @@ export const PermissionRequestSchema = z.object({
     .string()
     .refine((v) => UUID_REGEX.test(v), { message: 'tabId must be a UUID v4' })
     .optional(),
+  canAlwaysAllow: z.boolean().optional(),
   surfaceMode: z.boolean().optional(),
+  /** Label of the child session that asked, when routed to its parent's tab. */
+  childLabel: z.string().optional(),
 });
 
 /**
@@ -47,6 +50,11 @@ export const PermissionResponseSchema = z.object({
   decision: z.enum(['allow', 'deny', 'always_allow', 'deny_with_message']),
   modifiedInput: z.record(z.string(), z.unknown()).optional(),
   reason: z.string().optional(),
+});
+
+export const PermissionClosureRequestSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['expired', 'unroutable']),
 });
 
 /**
@@ -86,4 +94,8 @@ export const AskUserQuestionRequestSchema = z.object({
     .refine((v) => UUID_REGEX.test(v), { message: 'tabId must be a UUID v4' })
     .optional(),
   surfaceMode: z.boolean().optional(),
+  /** CLI lane that asked; absent for a main chat question. */
+  agentId: z.string().optional(),
+  /** Label of the child session that asked, when routed to its parent's tab. */
+  childLabel: z.string().optional(),
 });

@@ -1,929 +1,125 @@
+/**
+ * The injectable tree-sitter parser every host resolves under
+ * `TOKENS.TREE_SITTER_PARSER_SERVICE`.
+ *
+ * All parsing logic lives in {@link TreeSitterEngine}. When the host
+ * registers a tree-sitter worker factory (Electron), `parse`, `query` (and so
+ * `queryFunctions`/`queryClasses`/`queryImports`/`queryExports`) and
+ * `queryMulti` run in that worker, because web-tree-sitter's WASM work is
+ * synchronous and a single query on a large file blocked the Electron main
+ * loop for over a second. Results keep the same shapes and `Result`
+ * contract. Without a factory (VS Code, CLI) the engine runs in-process.
+ *
+ * `options.priority` orders worker requests (`TreeSitterRequestOptions`).
+ * `isRuntimeUnavailable`/`runtimeRetryInMs` include the worker's cooldown.
+ *
+ * Inputs the engine refuses or answers without WASM (empty `queryMulti`
+ * content, sources over `MAX_PARSE_BYTES`) are answered here, so they are
+ * never copied to the worker. The incremental tree cache
+ * (`parseAndCache`/`parseIncremental`) holds live trees and stays in-process.
+ */
 import { injectable, inject } from 'tsyringe';
-import { TOKENS, Logger } from '@ptah-extension/vscode-core';
-import { Result } from '@ptah-extension/shared';
-import { SupportedLanguage, LANGUAGE_QUERIES_MAP } from './tree-sitter.config';
-import { GenericAstNode } from './ast.types';
-import { resolveWasmPath } from './wasm-bundle-dir';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import type { Result } from '@ptah-extension/shared';
+import type { SupportedLanguage } from './tree-sitter.config';
+import type { GenericAstNode } from './ast.types';
+import { exceedsParseLimit } from './parser-refusal';
+import type { TreeSitterRequestOptions } from './tree-sitter-request-options';
 import {
-  Parser,
-  Language,
-  Query,
-  Edit,
-  type Node as SyntaxNode,
-  type Tree,
-  type QueryCapture as TsQueryCapture,
-  type QueryMatch as TsQueryMatch,
-} from 'web-tree-sitter';
+  TreeSitterEngine,
+  type QueryMatch,
+  type QueryResults,
+  type TreeSitterLogger,
+} from './tree-sitter-engine';
+import { TreeSitterWorkerClient } from './worker/tree-sitter-worker.client';
+import type { ITreeSitterWorkerFactory } from './worker/tree-sitter-worker.port';
+import { WORKSPACE_INTELLIGENCE_TOKENS } from '../di/tokens';
 
-/**
- * Public interface representing an edit delta for incremental parsing.
- * Consumers (e.g., VS Code extension layer) use this to describe text changes
- * so the parser can incrementally re-parse only the affected region.
- */
-export interface EditDelta {
-  startIndex: number;
-  oldEndIndex: number;
-  newEndIndex: number;
-  startPosition: { row: number; column: number };
-  oldEndPosition: { row: number; column: number };
-  newEndPosition: { row: number; column: number };
-}
-
-/** Cache entry for storing parsed tree-sitter trees keyed by file path. */
-interface TreeCacheEntry {
-  tree: Tree;
-  language: SupportedLanguage;
-  lastAccessed: number;
-  filePath: string;
-}
-
-/**
- * Represents a capture from a tree-sitter query match.
- */
-export interface QueryCapture {
-  /** The name of the capture (e.g., 'function.name', 'class.declaration') */
-  name: string;
-  /** The captured node converted to GenericAstNode */
-  node: GenericAstNode;
-  /** The text content of the captured node */
-  text: string;
-  /** Start position */
-  startPosition: { row: number; column: number };
-  /** End position */
-  endPosition: { row: number; column: number };
-}
-
-/**
- * Represents a single match from a tree-sitter query.
- */
-export interface QueryMatch {
-  /** The pattern index that matched */
-  pattern: number;
-  /** All captures in this match */
-  captures: QueryCapture[];
-}
+export {
+  TREE_SITTER_RETRY_INITIAL_MS,
+  TREE_SITTER_RETRY_MAX_MS,
+  type EditDelta,
+  type QueryCapture,
+  type QueryMatch,
+} from './tree-sitter-engine';
 
 @injectable()
-export class TreeSitterParserService {
-  private readonly parserCache: Map<SupportedLanguage, Parser> = new Map();
-  private readonly languageGrammars: Map<SupportedLanguage, Language> =
-    new Map();
-  private readonly treeCache: Map<string, TreeCacheEntry> = new Map();
-  private readonly treeCacheMaxSize = 100;
-  private isInitialized = false;
-  private initPromise: Promise<Result<void, Error>> | null = null;
+export class TreeSitterParserService extends TreeSitterEngine {
+  private readonly worker: TreeSitterWorkerClient | null;
 
-  constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {
-    this.logger.info(
-      'TreeSitterParserService created. Initialization required.',
+  constructor(
+    // The host `Logger`, typed by the surface the engine uses.
+    @inject(TOKENS.LOGGER) logger: TreeSitterLogger,
+    @inject(WORKSPACE_INTELLIGENCE_TOKENS.TREE_SITTER_WORKER_FACTORY, {
+      isOptional: true,
+    })
+    workerFactory: ITreeSitterWorkerFactory | null = null,
+  ) {
+    super(logger);
+    this.worker = workerFactory
+      ? new TreeSitterWorkerClient(workerFactory, logger)
+      : null;
+    if (this.worker) {
+      logger.info('TreeSitterParserService parses in the tree-sitter worker.');
+    }
+  }
+
+  /**
+   * Also true while the worker client is in its fail-fast cooldown, so the
+   * code-symbol indexer and AST analysis take their skip-and-retry path
+   * during a worker outage instead of failing file after file.
+   */
+  override isRuntimeUnavailable(): boolean {
+    return (
+      super.isRuntimeUnavailable() || (this.worker?.unavailableForMs() ?? 0) > 0
     );
   }
 
-  /**
-   * Initializes the service by loading the web-tree-sitter WASM runtime and
-   * language grammars. This method is idempotent -- subsequent calls after a
-   * successful initialization return immediately.
-   *
-   * Uses a promise guard to prevent concurrent initialization: if multiple
-   * callers invoke initialize() before it completes, they all await the same
-   * Promise instead of triggering duplicate Parser.init() calls.
-   *
-   * @returns A Result indicating success or failure of initialization.
-   */
-  async initialize(): Promise<Result<void, Error>> {
-    if (this.isInitialized) {
-      return Result.ok(undefined);
-    }
-
-    if (this.initPromise) {
-      this.logger.debug(
-        'Initialization already in progress. Returning existing promise.',
-      );
-      return this.initPromise;
-    }
-
-    this.initPromise = this._doInitialize();
-    return this.initPromise;
-  }
-
-  private async _doInitialize(): Promise<Result<void, Error>> {
-    this.logger.info(
-      'Initializing web-tree-sitter WASM runtime and grammars...',
+  override runtimeRetryInMs(): number {
+    return Math.max(
+      super.runtimeRetryInMs(),
+      this.worker?.unavailableForMs() ?? 0,
     );
-    const jsWasmPath = resolveWasmPath('tree-sitter-javascript.wasm');
-    const tsWasmPath = resolveWasmPath('tree-sitter-typescript.wasm');
-    const pyWasmPath = resolveWasmPath('tree-sitter-python.wasm');
-    const goWasmPath = resolveWasmPath('tree-sitter-go.wasm');
-    const csWasmPath = resolveWasmPath('tree-sitter-c-sharp.wasm');
-    const runtimeWasmPath = resolveWasmPath('tree-sitter.wasm');
-
-    try {
-      await Parser.init({
-        locateFile: (file: string) => resolveWasmPath(file),
-      });
-      const jsLanguage = await Language.load(jsWasmPath);
-      const tsLanguage = await Language.load(tsWasmPath);
-      const pyLanguage = await Language.load(pyWasmPath);
-      const goLanguage = await Language.load(goWasmPath);
-      const csLanguage = await Language.load(csWasmPath);
-
-      this.languageGrammars.set('javascript', jsLanguage);
-      this.languageGrammars.set('typescript', tsLanguage);
-      this.languageGrammars.set('python', pyLanguage);
-      this.languageGrammars.set('go', goLanguage);
-      this.languageGrammars.set('csharp', csLanguage);
-
-      this.isInitialized = true;
-      this.logger.info(
-        'web-tree-sitter WASM runtime and grammars initialized successfully.',
-      );
-      return Result.ok(undefined);
-    } catch (error) {
-      this.isInitialized = false;
-      this.initPromise = null; // Allow retry on failure
-      const initError = this._handleAndLogError(
-        `TreeSitterParserService WASM initialization failed. Attempted paths: runtime=${runtimeWasmPath}, JS=${jsWasmPath}, TS=${tsWasmPath}, PY=${pyWasmPath}, GO=${goWasmPath}, CS=${csWasmPath}`,
-        error,
-      );
-      return Result.err(initError);
-    }
   }
 
-  /**
-   * Retrieves the pre-loaded language grammar. Ensures service is initialized.
-   * @param language The language grammar to retrieve.
-   * @returns A Result containing the Language object or an error if not initialized or not found.
-   */
-  private async _getPreloadedGrammar(
-    language: SupportedLanguage,
-  ): Promise<Result<Language, Error>> {
-    if (!this.isInitialized) {
-      this.logger.debug(
-        `_getPreloadedGrammar: Service not initialized. Triggering initialize().`,
-      );
-      const initResult = await this.initialize();
-      if (initResult.isErr()) {
-        return Result.err(
-          new Error(
-            `Initialization failed before getting preloaded grammar: ${
-              initResult.error?.message ?? 'Unknown error'
-            }`,
-          ),
-        );
-      }
-      if (!this.isInitialized) {
-        return Result.err(
-          this._handleAndLogError(
-            'Initialization race condition or unexpected error',
-            new Error(
-              'isInitialized still false after successful initialize() call',
-            ),
-          ),
-        );
-      }
-      this.logger.debug(`_getPreloadedGrammar: Initialization completed.`);
-    }
-
-    const grammar = this.languageGrammars.get(language);
-    if (!grammar) {
-      return Result.err(
-        this._handleAndLogError(
-          `Grammar for language ${language} not found in pre-loaded cache after successful initialization`,
-          new Error(`Grammar not found: ${language}`),
-        ),
-      );
-    }
-    return Result.ok(grammar);
-  }
-
-  /**
-   * Attempts to retrieve a parser from the cache.
-   * Parsers are created with their language already set in _createAndCacheParser(),
-   * and since we cache one parser per language, no re-verification is needed.
-   * @param language - The language of the parser to retrieve.
-   * @returns A Result containing the cached parser if found, or null if not cached.
-   */
-  private _getCachedParser(
-    language: SupportedLanguage,
-  ): Result<Parser | null, Error> {
-    if (!this.parserCache.has(language)) {
-      return Result.ok(null);
-    }
-
-    const cachedParser = this.parserCache.get(language) as Parser;
-    return Result.ok(cachedParser);
-  }
-
-  /**
-   * Creates a new parser instance, loads its language, and caches it.
-   * @param language - The language for the new parser.
-   * @returns A Result containing the newly created parser or an error.
-   */
-  private async _createAndCacheParser(
-    language: SupportedLanguage,
-  ): Promise<Result<Parser, Error>> {
-    this.logger.info(`Creating new parser for language: ${language}`);
-
-    const grammarResult = await this._getPreloadedGrammar(language);
-    if (grammarResult.isErr()) {
-      return Result.err(
-        grammarResult.error ?? new Error('Unknown grammar error'),
-      );
-    }
-
-    try {
-      const parser = new Parser();
-      parser.setLanguage(grammarResult.value ?? null);
-      this.parserCache.set(language, parser);
-      this.logger.info(
-        `Successfully created and cached parser for language: ${language}`,
-      );
-      return Result.ok(parser);
-    } catch (error: unknown) {
-      return Result.err(
-        this._handleAndLogError(
-          `Failed to create or set language for new parser for ${language}`,
-          error,
-        ),
-      );
-    }
-  }
-
-  /**
-   * Retrieves or creates a Tree-sitter parser instance for the specified language.
-   * Uses caching to avoid redundant loading.
-   * @param language - The language for the parser.
-   * @returns A Result containing the parser instance or an error.
-   */
-  private async getOrCreateParser(
-    language: SupportedLanguage,
-  ): Promise<Result<Parser | null, Error>> {
-    const cachedResult = this._getCachedParser(language);
-
-    if (cachedResult.isErr()) {
-      return Result.err(cachedResult.error ?? new Error('Unknown cache error'));
-    }
-
-    const cachedParser = cachedResult.value;
-    if (cachedParser) {
-      return Result.ok(cachedParser);
-    }
-
-    return this._createAndCacheParser(language);
-  }
-
-  /**
-   * Recursively converts a Tree-sitter SyntaxNode to a GenericAstNode.
-   * Includes an optional depth limit to prevent excessive recursion.
-   * @param node The Tree-sitter node to convert.
-   * @param currentDepth The current recursion depth.
-   * @param maxDepth The maximum recursion depth allowed (null for no limit).
-   * @returns The converted GenericAstNode.
-   * @private
-   */
-  private _convertNodeToGenericAst(
-    node: SyntaxNode,
-    currentDepth = 0,
-    maxDepth: number | null = null, // Optional depth limit
-  ): GenericAstNode {
-    if (maxDepth !== null && currentDepth > maxDepth) {
-      return {
-        type: node.type,
-        text: '... [Max Depth Reached]', // Indicate truncation
-        startPosition: {
-          row: node.startPosition.row,
-          column: node.startPosition.column,
-        },
-        endPosition: {
-          row: node.endPosition.row,
-          column: node.endPosition.column,
-        },
-        isNamed: node.isNamed,
-        fieldName: null, // web-tree-sitter SyntaxNode does not expose fieldName
-        children: [], // No children beyond max depth
-      };
-    }
-    const children = node.children ?? [];
-
-    return {
-      type: node.type,
-      text: node.text, // Be mindful of large text nodes, potential optimization later if needed
-      startPosition: {
-        row: node.startPosition.row,
-        column: node.startPosition.column,
-      },
-      endPosition: {
-        row: node.endPosition.row,
-        column: node.endPosition.column,
-      },
-      isNamed: node.isNamed,
-      fieldName: null, // web-tree-sitter SyntaxNode does not expose fieldName
-      children: children.map((child: SyntaxNode) =>
-        this._convertNodeToGenericAst(child, currentDepth + 1, maxDepth),
-      ),
-    };
-  }
-
-  async parse(
+  override async parse(
     content: string,
     language: SupportedLanguage,
+    options?: TreeSitterRequestOptions,
   ): Promise<Result<GenericAstNode, Error>> {
-    this.logger.info(
-      `Parsing content for language: ${language} to generate generic AST`,
-    );
-
-    const initResult = await this.initialize();
-    if (initResult.isErr()) {
-      return Result.err(initResult.error ?? new Error('Unknown init error'));
+    if (!this.worker || exceedsParseLimit(content)) {
+      return super.parse(content, language);
     }
-
-    const parserResult = await this.getOrCreateParser(language);
-    if (parserResult.isErr()) {
-      return Result.err(
-        parserResult.error ?? new Error('Unknown parser error'),
-      );
-    }
-    const parser = parserResult.value;
-
-    if (!parser) {
-      return Result.err(
-        new Error('Parser instance is null or undefined before parsing.'),
-      );
-    }
-
-    let tree: Tree | null = null;
-    try {
-      tree = parser.parse(content);
-      if (!tree?.rootNode) {
-        throw new Error('Parsing resulted in an undefined tree or rootNode.');
-      }
-      this.logger.debug(
-        `Successfully created syntax tree for language: ${language}. Root node type: ${tree.rootNode.type}`,
-      );
-      const genericAstRoot = this._convertNodeToGenericAst(
-        tree.rootNode,
-        0,
-        null,
-      );
-      this.logger.info(
-        `Successfully converted AST to generic JSON format for language: ${language}.`,
-      );
-      return Result.ok(genericAstRoot);
-    } catch (error: unknown) {
-      return Result.err(
-        this._handleAndLogError(
-          `Error during Tree-sitter parsing or AST conversion for ${language}`,
-          error,
-        ),
-      );
-    } finally {
-      tree?.delete();
-    }
+    return this.worker.parse(content, language, options);
   }
 
-  /**
-   * Executes a tree-sitter query on the parsed content.
-   * This is the recommended way to extract specific code structures.
-   *
-   * @param content The source code content to parse
-   * @param language The language of the source code
-   * @param queryString The tree-sitter query in S-expression format
-   * @returns A Result containing an array of QueryMatch objects
-   */
-  async query(
+  override async query(
     content: string,
     language: SupportedLanguage,
     queryString: string,
+    options?: TreeSitterRequestOptions,
   ): Promise<Result<QueryMatch[], Error>> {
-    this.logger.debug(`Running query for language: ${language}`);
-
-    const initResult = await this.initialize();
-    if (initResult.isErr()) {
-      return Result.err(initResult.error ?? new Error('Unknown init error'));
+    if (!this.worker || exceedsParseLimit(content)) {
+      return super.query(content, language, queryString);
     }
-
-    const parserResult = await this.getOrCreateParser(language);
-    if (parserResult.isErr()) {
-      return Result.err(
-        parserResult.error ?? new Error('Unknown parser error'),
-      );
-    }
-    const parser = parserResult.value;
-
-    const grammarResult = await this._getPreloadedGrammar(language);
-    if (grammarResult.isErr()) {
-      return Result.err(
-        grammarResult.error ?? new Error('Unknown grammar error'),
-      );
-    }
-    const grammar = grammarResult.value;
-
-    if (!parser) {
-      return Result.err(
-        new Error('Parser instance is null or undefined before parsing.'),
-      );
-    }
-
-    if (!grammar) {
-      return Result.err(
-        new Error('Grammar instance is null or undefined before querying.'),
-      );
-    }
-
-    let tree: Tree | null = null;
-    let tsQuery: Query | undefined;
-    try {
-      tree = parser.parse(content);
-
-      if (!tree?.rootNode) {
-        throw new Error('Parsing resulted in an undefined tree or rootNode.');
-      }
-      tsQuery = new Query(grammar, queryString);
-      const matches = tsQuery.matches(tree.rootNode);
-      const results: QueryMatch[] = matches.map((match: TsQueryMatch) => ({
-        pattern: match.patternIndex,
-        captures: match.captures.map((capture: TsQueryCapture) => ({
-          name: capture.name,
-          node: this._convertNodeToGenericAst(capture.node, 0, 3), // Limit depth for captures
-          text: capture.node.text,
-          startPosition: {
-            row: capture.node.startPosition.row,
-            column: capture.node.startPosition.column,
-          },
-          endPosition: {
-            row: capture.node.endPosition.row,
-            column: capture.node.endPosition.column,
-          },
-        })),
-      }));
-
-      this.logger.debug(
-        `Query returned ${results.length} matches for language: ${language}`,
-      );
-      return Result.ok(results);
-    } catch (error: unknown) {
-      return Result.err(
-        this._handleAndLogError(
-          `Error during tree-sitter query for ${language}`,
-          error,
-        ),
-      );
-    } finally {
-      tsQuery?.delete();
-      tree?.delete();
-    }
+    return this.worker.query(content, language, queryString, options);
   }
 
-  /**
-   * Executes the pre-configured function query for the given language.
-   * @param content The source code content
-   * @param language The language of the source code
-   * @returns Query matches for functions, methods, and arrow functions
-   */
-  async queryFunctions(
-    content: string,
-    language: SupportedLanguage,
-  ): Promise<Result<QueryMatch[], Error>> {
-    const queries = LANGUAGE_QUERIES_MAP[language];
-    if (!queries.functionQuery) {
-      return Result.ok([]);
-    }
-    return this.query(content, language, queries.functionQuery);
-  }
-
-  /**
-   * Executes the pre-configured class query for the given language.
-   * @param content The source code content
-   * @param language The language of the source code
-   * @returns Query matches for class declarations
-   */
-  async queryClasses(
-    content: string,
-    language: SupportedLanguage,
-  ): Promise<Result<QueryMatch[], Error>> {
-    const queries = LANGUAGE_QUERIES_MAP[language];
-    if (!queries.classQuery) {
-      return Result.ok([]);
-    }
-    return this.query(content, language, queries.classQuery);
-  }
-
-  /**
-   * Executes the pre-configured import query for the given language.
-   * @param content The source code content
-   * @param language The language of the source code
-   * @returns Query matches for import statements
-   */
-  async queryImports(
-    content: string,
-    language: SupportedLanguage,
-  ): Promise<Result<QueryMatch[], Error>> {
-    const queries = LANGUAGE_QUERIES_MAP[language];
-    if (!queries.importQuery) {
-      return Result.ok([]);
-    }
-    return this.query(content, language, queries.importQuery);
-  }
-
-  /**
-   * Executes the pre-configured export query for the given language.
-   * @param content The source code content
-   * @param language The language of the source code
-   * @returns Query matches for export statements
-   */
-  async queryExports(
-    content: string,
-    language: SupportedLanguage,
-  ): Promise<Result<QueryMatch[], Error>> {
-    const queries = LANGUAGE_QUERIES_MAP[language];
-    if (!queries.exportQuery) {
-      return Result.ok([]);
-    }
-    return this.query(content, language, queries.exportQuery);
-  }
-
-  /**
-   * Executes multiple tree-sitter queries over a single parse of the content.
-   * Parses the source exactly once and runs all provided queries against the
-   * resulting tree, returning a Map keyed by each entry's `key` field.
-   *
-   * This is significantly more efficient than calling `query()` N times when
-   * all queries operate on the same source file, as the WASM parse cost is
-   * paid only once.
-   *
-   * @param content The source code content to parse
-   * @param language The language of the source code
-   * @param queries An array of { key, queryString } entries to execute
-   * @returns A Result containing a Map<key, QueryMatch[]> on success, or an Error on failure.
-   *          An empty `queries` array returns `Result.ok(new Map())` immediately.
-   *          An empty or falsy `content` string also returns `Result.ok(new Map())` immediately.
-   */
-  async queryMulti(
+  override async queryMulti(
     content: string,
     language: SupportedLanguage,
     queries: { key: string; queryString: string }[],
-  ): Promise<Result<Map<string, QueryMatch[]>, Error>> {
-    if (!content || queries.length === 0) {
-      return Result.ok(new Map());
+    options?: TreeSitterRequestOptions,
+  ): Promise<Result<QueryResults, Error>> {
+    if (!this.worker || !content || exceedsParseLimit(content)) {
+      return super.queryMulti(content, language, queries);
     }
-
-    this.logger.debug(
-      `Running queryMulti for language: ${language} with ${queries.length} queries`,
-    );
-
-    const initResult = await this.initialize();
-    if (initResult.isErr()) {
-      return Result.err(initResult.error ?? new Error('Unknown init error'));
-    }
-
-    const parserResult = await this.getOrCreateParser(language);
-    if (parserResult.isErr()) {
-      return Result.err(
-        parserResult.error ?? new Error('Unknown parser error'),
-      );
-    }
-    const parser = parserResult.value;
-
-    const grammarResult = await this._getPreloadedGrammar(language);
-    if (grammarResult.isErr()) {
-      return Result.err(
-        grammarResult.error ?? new Error('Unknown grammar error'),
-      );
-    }
-    const grammar = grammarResult.value;
-
-    if (!parser) {
-      return Result.err(
-        new Error('Parser instance is null or undefined before parsing.'),
-      );
-    }
-
-    if (!grammar) {
-      return Result.err(
-        new Error('Grammar instance is null or undefined before querying.'),
-      );
-    }
-
-    let tree: Tree | null = null;
-    const createdQueries: (Query | undefined)[] = [];
-
-    try {
-      tree = parser.parse(content);
-
-      if (!tree?.rootNode) {
-        throw new Error('Parsing resulted in an undefined tree or rootNode.');
-      }
-
-      const resultMap = new Map<string, QueryMatch[]>();
-
-      for (const entry of queries) {
-        const tsQuery = new Query(grammar, entry.queryString);
-        createdQueries.push(tsQuery);
-
-        const matches = tsQuery.matches(tree.rootNode);
-
-        const queryMatches: QueryMatch[] = matches.map(
-          (match: TsQueryMatch) => ({
-            pattern: match.patternIndex,
-            captures: match.captures.map((capture: TsQueryCapture) => ({
-              name: capture.name,
-              node: this._convertNodeToGenericAst(capture.node, 0, 3),
-              text: capture.node.text,
-              startPosition: {
-                row: capture.node.startPosition.row,
-                column: capture.node.startPosition.column,
-              },
-              endPosition: {
-                row: capture.node.endPosition.row,
-                column: capture.node.endPosition.column,
-              },
-            })),
-          }),
-        );
-
-        resultMap.set(entry.key, queryMatches);
-      }
-
-      return Result.ok(resultMap);
-    } catch (error: unknown) {
-      return Result.err(
-        this._handleAndLogError(
-          `Error during queryMulti for ${language}`,
-          error,
-        ),
-      );
-    } finally {
-      for (const tsQuery of createdQueries) {
-        tsQuery?.delete();
-      }
-      tree?.delete();
-    }
+    return this.worker.queryMulti(content, language, queries, options);
   }
 
-  /**
-   * Parses source code and caches the raw tree-sitter tree for future incremental re-parses.
-   * Use this instead of `parse()` when you intend to later call `parseIncremental()` on the same file.
-   *
-   * @param filePath - Absolute path used as the cache key for the tree.
-   * @param content - The full source code content to parse.
-   * @param language - The language of the source code.
-   * @returns A Result containing the GenericAstNode root or an Error.
-   */
-  async parseAndCache(
-    filePath: string,
-    content: string,
-    language: SupportedLanguage,
-  ): Promise<Result<GenericAstNode, Error>> {
-    this.logger.debug(
-      `parseAndCache: Parsing and caching tree for ${filePath} (${language})`,
-    );
-
-    const initResult = await this.initialize();
-    if (initResult.isErr()) {
-      return Result.err(initResult.error ?? new Error('Unknown init error'));
-    }
-
-    const parserResult = await this.getOrCreateParser(language);
-    if (parserResult.isErr()) {
-      return Result.err(
-        parserResult.error ?? new Error('Unknown parser error'),
-      );
-    }
-    const parser = parserResult.value;
-
-    if (!parser) {
-      return Result.err(
-        new Error('Parser instance is null or undefined before parsing.'),
-      );
-    }
-
-    try {
-      const tree = parser.parse(content);
-      if (!tree?.rootNode) {
-        throw new Error('Parsing resulted in an undefined tree or rootNode.');
-      }
-      this.evictLRUTreeCache();
-      const previousEntry = this.treeCache.get(filePath);
-      if (previousEntry?.tree) {
-        previousEntry.tree.delete();
-      }
-      this.treeCache.set(filePath, {
-        tree,
-        language,
-        lastAccessed: Date.now(),
-        filePath,
-      });
-
-      const genericAstRoot = this._convertNodeToGenericAst(
-        tree.rootNode,
-        0,
-        null,
-      );
-
-      this.logger.debug(
-        `parseAndCache: Successfully parsed and cached tree for ${filePath}`,
-      );
-      return Result.ok(genericAstRoot);
-    } catch (error: unknown) {
-      return Result.err(
-        this._handleAndLogError(
-          `Error during parseAndCache for ${filePath} (${language})`,
-          error,
-        ),
-      );
-    }
-  }
-
-  /**
-   * Incrementally re-parses a file using a previously cached tree and an edit delta.
-   * If no cached tree exists for the file, falls back to a full `parseAndCache()`.
-   *
-   * Incremental parsing is significantly faster for small edits (e.g., single-line changes)
-   * because tree-sitter only re-parses the affected region of the syntax tree.
-   *
-   * @param filePath - Absolute path used as the cache key.
-   * @param content - The full source code content AFTER the edit has been applied.
-   * @param language - The language of the source code.
-   * @param editDelta - Describes where and how the text changed (byte offsets and positions).
-   * @returns A Result containing the GenericAstNode root or an Error.
-   */
-  async parseIncremental(
-    filePath: string,
-    content: string,
-    language: SupportedLanguage,
-    editDelta: EditDelta,
-  ): Promise<Result<GenericAstNode, Error>> {
-    const cachedEntry = this.treeCache.get(filePath);
-
-    if (!cachedEntry) {
-      this.logger.debug(
-        `parseIncremental: Cache miss for ${filePath}, falling back to full parse`,
-      );
-      return this.parseAndCache(filePath, content, language);
-    }
-    if (cachedEntry.language !== language) {
-      this.logger.debug(
-        `parseIncremental: Language mismatch for ${filePath} (cached: ${cachedEntry.language}, requested: ${language}), falling back to full parse`,
-      );
-      return this.parseAndCache(filePath, content, language);
-    }
-
-    this.logger.debug(
-      `parseIncremental: Cache hit for ${filePath}, performing incremental re-parse`,
-    );
-
-    const initResult = await this.initialize();
-    if (initResult.isErr()) {
-      return Result.err(initResult.error ?? new Error('Unknown init error'));
-    }
-
-    const parserResult = await this.getOrCreateParser(language);
-    if (parserResult.isErr()) {
-      return Result.err(
-        parserResult.error ?? new Error('Unknown parser error'),
-      );
-    }
-    const parser = parserResult.value;
-
-    if (!parser) {
-      return Result.err(
-        new Error('Parser instance is null or undefined before parsing.'),
-      );
-    }
-
-    try {
-      cachedEntry.tree.edit(
-        new Edit({
-          startIndex: editDelta.startIndex,
-          oldEndIndex: editDelta.oldEndIndex,
-          newEndIndex: editDelta.newEndIndex,
-          startPosition: editDelta.startPosition,
-          oldEndPosition: editDelta.oldEndPosition,
-          newEndPosition: editDelta.newEndPosition,
-        }),
-      );
-      const newTree = parser.parse(content, cachedEntry.tree);
-      if (!newTree?.rootNode) {
-        throw new Error(
-          'Incremental parsing resulted in an undefined tree or rootNode.',
-        );
-      }
-      cachedEntry.tree.delete();
-      this.treeCache.set(filePath, {
-        tree: newTree,
-        language,
-        lastAccessed: Date.now(),
-        filePath,
-      });
-
-      const genericAstRoot = this._convertNodeToGenericAst(
-        newTree.rootNode,
-        0,
-        null,
-      );
-
-      this.logger.debug(
-        `parseIncremental: Successfully performed incremental re-parse for ${filePath}`,
-      );
-      return Result.ok(genericAstRoot);
-    } catch (error: unknown) {
-      const corruptedEntry = this.treeCache.get(filePath);
-      if (corruptedEntry?.tree) {
-        corruptedEntry.tree.delete();
-      }
-      this.treeCache.delete(filePath);
-      this.logger.warn(
-        `parseIncremental: Incremental parse failed for ${filePath}, falling back to full parse`,
-      );
-      return this.parseAndCache(filePath, content, language);
-    }
-  }
-
-  /**
-   * Evicts the least-recently-used entry from the tree cache when it exceeds the max size.
-   * Uses the `lastAccessed` timestamp to determine the oldest entry.
-   */
-  private evictLRUTreeCache(): void {
-    if (this.treeCache.size < this.treeCacheMaxSize) {
-      return;
-    }
-
-    let oldestKey: string | undefined;
-    let oldestTime = Infinity;
-
-    for (const [key, entry] of this.treeCache) {
-      if (entry.lastAccessed < oldestTime) {
-        oldestTime = entry.lastAccessed;
-        oldestKey = key;
-      }
-    }
-
-    if (oldestKey) {
-      this.logger.debug(
-        `evictLRUTreeCache: Evicting cached tree for ${oldestKey}`,
-      );
-      const evicted = this.treeCache.get(oldestKey);
-      if (evicted?.tree) {
-        evicted.tree.delete();
-      }
-      this.treeCache.delete(oldestKey);
-    }
-  }
-
-  /**
-   * Clears all cached trees, freeing their WASM heap memory.
-   * Parsers are retained since they are long-lived singletons per language.
-   */
-  clearCache(): void {
-    for (const [, entry] of this.treeCache) {
-      entry.tree.delete();
-    }
-    this.treeCache.clear();
-    this.logger.debug(
-      'clearCache: All cached trees deleted and cache cleared.',
-    );
-  }
-
-  /**
-   * Disposes of all WASM resources held by this service.
-   * Must be called when the extension deactivates or the service is no longer needed.
-   * After calling dispose(), the service must be re-initialized before use.
-   */
-  dispose(): void {
-    this.logger.info(
-      'Disposing TreeSitterParserService: freeing all WASM resources.',
-    );
-    for (const [, entry] of this.treeCache) {
-      entry.tree.delete();
-    }
-    this.treeCache.clear();
-    for (const [, parser] of this.parserCache) {
-      parser.delete();
-    }
-    this.parserCache.clear();
-    this.languageGrammars.clear();
-
-    this.isInitialized = false;
-    this.initPromise = null;
-
-    this.logger.info('TreeSitterParserService disposed.');
-  }
-
-  /**
-   * Handles and logs an error, ensuring a proper Error object is created.
-   * @param context A string describing the context where the error occurred.
-   * @param error The caught error object (unknown type).
-   * @returns The processed Error object.
-   * @private
-   */
-  private _handleAndLogError(context: string, error: unknown): Error {
-    const processedError =
-      error instanceof Error
-        ? error
-        : new Error(String(error) || 'Unknown error');
-    const message = `${context}: ${processedError.message}`;
-    this.logger.error(message, processedError);
-    processedError.message = message;
-    return processedError;
+  /** Frees the in-process WASM state and stops the worker, if any. */
+  override dispose(): void {
+    super.dispose();
+    this.worker?.terminate();
   }
 }

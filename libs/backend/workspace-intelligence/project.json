@@ -23,10 +23,15 @@
       }
     },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/scripts/tree-sitter-grammars.json",
+        "{workspaceRoot}/assets/tree-sitter/**/*"
+      ],
       "options": {
-        "jestConfig": "libs/backend/workspace-intelligence/jest.config.ts"
+        "passWithNoTests": true
       }
     },
     "typecheck": {
@@ -34,9 +39,6 @@
       "options": {
         "command": "tsc --noEmit --project libs/backend/workspace-intelligence/tsconfig.lib.json"
       }
-    },
-    "lint": {
-      "executor": "@nx/eslint:lint"
     }
   }
 }

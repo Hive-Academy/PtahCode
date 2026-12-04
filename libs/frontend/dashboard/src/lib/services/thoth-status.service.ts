@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import {
   AppStateManager,
+  ClaudeRpcService,
   VSCodeService,
   type MessageHandler,
   type ThothActiveTabId,
@@ -18,8 +19,10 @@ import { formatCompact } from '../utils/format.utils';
 // `ptah.openDashboard` command), so importing the wide barrels here would drag
 // all four Thoth tab libs into the initial bundle and defeat the @defer on
 // ThothShellComponent. See TASK_2026_187 Unit 4.
-import { MemoryRpcService } from '@ptah-extension/memory-curator-ui/services';
-import { SkillSynthesisRpcService } from '@ptah-extension/skill-synthesis-ui/services';
+import {
+  MemoryDiagnosticsRpcService,
+  MemoryRpcService,
+} from '@ptah-extension/memory-curator-ui/services';
 import { CronRpcService } from '@ptah-extension/cron-scheduler-ui/services';
 import { GatewayRpcService } from '@ptah-extension/messaging-gateway-ui/services';
 import {
@@ -60,7 +63,7 @@ export interface ThothMemorySummary {
 
 export interface ThothSkillsSummary {
   readonly available: true;
-  readonly pendingCandidates: number;
+  readonly telemetryEnabled: boolean;
 }
 
 export type ThothCronSummary =
@@ -94,6 +97,12 @@ export interface ThothStatusSummary {
   readonly errors: Readonly<
     Record<'memory' | 'skills' | 'cron' | 'gateway', string | null>
   >;
+  /**
+   * The Memory / Skills master switches are paused (`memory.enabled` /
+   * `skillSynthesis.enabled` is `false`). Desktop only; always `false` in
+   * VS Code, where neither runs.
+   */
+  readonly paused: Readonly<Record<'memory' | 'skills', boolean>>;
 }
 
 /**
@@ -107,13 +116,15 @@ export interface ThothPillarStatus {
   readonly accent: string;
   /** Headline metric, already compacted (e.g. `6.5K`, `0`, `—`). */
   readonly value: string;
-  /** Short unit label rendered next to the value (e.g. `facts`, `pending`). */
+  /** Short unit label rendered next to the value (e.g. `facts`). */
   readonly unit: string;
   /** Secondary detail line (e.g. `no upcoming runs`, `Desktop only`). */
   readonly desc: string;
   readonly available: boolean;
   readonly platforms: readonly ThothGatewayPlatformSummary[];
   readonly error: string | null;
+  /** The pillar's master switch is paused; the shell shows a "Paused" badge. */
+  readonly paused: boolean;
 }
 
 const PILLAR_ACCENTS: Readonly<Record<ThothActiveTabId, string>> = {
@@ -135,20 +146,22 @@ const PLATFORMS: readonly GatewayPlatformId[] = [
  * sidebar.
  *
  * Refresh strategy: lazy. The Thoth shell calls {@link refreshIfNeeded} on first
- * render, and a constructor effect re-runs {@link refresh} whenever the active
- * workspace root changes (Electron workspace switcher) so the memory tile
- * tracks the workspace-scoped counts. Cron and gateway calls are gated by
- * `vscodeService.config().isElectron` — VS Code surfaces `'desktop-only'`
- * placeholders for those rows.
+ * render and {@link refresh} on every tab switch, and a constructor effect
+ * re-runs {@link refresh} whenever the active workspace root changes (Electron
+ * workspace switcher) so the workspace-scoped tiles follow it. Overlapping
+ * refreshes are ordered by a generation token: only the newest one writes.
+ * Cron and gateway calls are gated by `vscodeService.config().isElectron` —
+ * VS Code surfaces `'desktop-only'` placeholders for those rows.
  *
- * No polling — re-call `refresh()` on user interaction (e.g. window focus).
+ * No polling — re-call `refresh()` on user interaction.
  */
 @Injectable({ providedIn: 'root' })
 export class ThothStatusService implements MessageHandler {
   private readonly vscode = inject(VSCodeService);
   private readonly appState = inject(AppStateManager);
   private readonly memoryRpc = inject(MemoryRpcService);
-  private readonly skillsRpc = inject(SkillSynthesisRpcService);
+  private readonly memoryDiagnosticsRpc = inject(MemoryDiagnosticsRpcService);
+  private readonly settingsRpc = inject(ClaudeRpcService);
   private readonly cronRpc = inject(CronRpcService);
   private readonly gatewayRpc = inject(GatewayRpcService);
 
@@ -158,6 +171,9 @@ export class ThothStatusService implements MessageHandler {
    * effect's initial run doesn't duplicate the shell's `refreshIfNeeded()`.
    */
   private lastWorkspaceRoot: string | null | undefined;
+
+  /** Generation of the newest {@link refresh}; older ones drop their results. */
+  private refreshGeneration = 0;
 
   public constructor() {
     effect(() => {
@@ -193,6 +209,13 @@ export class ThothStatusService implements MessageHandler {
     gateway: string | null;
   }>({ memory: null, skills: null, cron: null, gateway: null });
 
+  private readonly _paused = signal<{ memory: boolean; skills: boolean }>({
+    memory: false,
+    skills: false,
+  });
+  /** Newest {@link refreshPaused}; an older one drops its answer. */
+  private pausedGeneration = 0;
+
   /** Single computed summary signal consumed by the status card. */
   readonly summary = computed<ThothStatusSummary>(() => {
     const isElectron = this.vscode.config()?.isElectron === true;
@@ -212,6 +235,7 @@ export class ThothStatusService implements MessageHandler {
       isLoading: this._isLoading(),
       lastUpdatedAt: this._lastUpdatedAt(),
       errors: this._errors(),
+      paused: this._paused(),
     };
   });
 
@@ -234,17 +258,28 @@ export class ThothStatusService implements MessageHandler {
    * {@link ThothStatusSummary.errors}.
    */
   async refresh(): Promise<void> {
+    // Refreshes overlap (a tab switch, then a workspace switch while the first
+    // is still in flight). Each one claims a generation; a loader writes its
+    // result only while its generation is still the newest, so a slow response
+    // for the previous workspace cannot overwrite the newer one.
+    const generation = ++this.refreshGeneration;
+    const isCurrent = (): boolean => generation === this.refreshGeneration;
+
     this._isLoading.set(true);
 
     const isElectron = this.vscode.config()?.isElectron === true;
 
-    const memoryPromise = this.loadMemory();
-    const skillsPromise = this.loadSkills();
+    const memoryPromise = this.loadMemory(isCurrent);
+    const skillsPromise = this.loadSkills(isCurrent);
+    // Pause badges are supplementary state. Do not let an unavailable or slow
+    // pause RPC delay the primary status load: callers rely on hasLoadedOnce()
+    // to avoid re-fetching a gateway push on a quick close/reopen.
+    void this.refreshPaused();
     const cronPromise = isElectron
-      ? this.loadCron()
+      ? this.loadCron(isCurrent)
       : Promise.resolve(this.markDesktopOnly('cron'));
     const gatewayPromise = isElectron
-      ? this.loadGateway()
+      ? this.loadGateway(isCurrent)
       : Promise.resolve(this.markDesktopOnly('gateway'));
 
     await Promise.all([
@@ -254,15 +289,55 @@ export class ThothStatusService implements MessageHandler {
       gatewayPromise,
     ]);
 
+    // A superseded refresh leaves the loading flag and timestamp to the newer
+    // one, which is still running and will settle them itself.
+    if (!isCurrent()) return;
+
     this._lastUpdatedAt.set(Date.now());
     this._hasLoadedOnce.set(true);
     this._isLoading.set(false);
   }
 
-  /** Refresh once, only on the first call. Subsequent calls are no-ops. */
+  /**
+   * Refresh once, only on the first call. Subsequent calls are no-ops. Used for
+   * the shell's first render; a tab switch calls {@link refresh} directly.
+   */
   async refreshIfNeeded(): Promise<void> {
     if (this._hasLoadedOnce()) return;
     await this.refresh();
+  }
+
+  /**
+   * Re-read only the two pause flags behind the sidebar "Paused" badges
+   * (`memory:getTriggers` → `enabled`, `settings:get` →
+   * `skillSynthesis.enabled`). Cheap enough for the shell to call on window focus and when a
+   * tab reports that its switch flipped. A read that fails keeps the last
+   * known flag rather than blinking the badge off.
+   */
+  async refreshPaused(): Promise<void> {
+    const generation = ++this.pausedGeneration;
+    if (this.vscode.config()?.isElectron !== true) {
+      this._paused.set({ memory: false, skills: false });
+      return;
+    }
+    const [memory, skills] = await Promise.allSettled([
+      this.memoryDiagnosticsRpc.getTriggers(),
+      this.settingsRpc.call('settings:get', { key: 'skillSynthesis.enabled' }),
+    ]);
+    if (generation !== this.pausedGeneration) return;
+    this._paused.update((current) => ({
+      memory:
+        memory.status === 'fulfilled'
+          ? memory.value.enabled === false
+          : current.memory,
+      skills:
+        skills.status === 'fulfilled' &&
+        skills.value.isSuccess() &&
+        skills.value.data?.success &&
+        typeof skills.value.data.value === 'boolean'
+          ? skills.value.data.value === false
+          : current.skills,
+    }));
   }
 
   public handleMessage(msg: { type: string; payload?: unknown }): void {
@@ -278,12 +353,13 @@ export class ThothStatusService implements MessageHandler {
     this.clearError('gateway');
   }
 
-  private async loadMemory(): Promise<void> {
+  private async loadMemory(isCurrent: () => boolean): Promise<void> {
     try {
       // Scope to the active workspace so the sidebar tile matches the memory
       // tab's workspace-filtered stats; null falls back to global counts.
       const workspaceRoot = this.appState.workspaceInfo()?.path ?? null;
       const stats = await this.memoryRpc.stats(workspaceRoot);
+      if (!isCurrent()) return;
       const totalFacts = stats.core + stats.recall + stats.archival;
       this._memory.set({
         available: true,
@@ -292,28 +368,36 @@ export class ThothStatusService implements MessageHandler {
       });
       this.clearError('memory');
     } catch (err) {
-      this._memory.set({ available: false, reason: 'error' });
-      this.setError('memory', err);
+      if (isCurrent()) {
+        this._memory.set({ available: false, reason: 'error' });
+        this.setError('memory', err);
+      }
     }
   }
 
-  private async loadSkills(): Promise<void> {
+  private async loadSkills(isCurrent: () => boolean): Promise<void> {
     try {
-      const candidates = await this.skillsRpc.listCandidates({
-        status: 'candidate',
+      const result = await this.settingsRpc.call('settings:get', {
+        key: 'skills.telemetry.enabled',
       });
+      if (!result.isSuccess() || !result.data?.success || typeof result.data.value !== 'boolean') {
+        throw new Error('Could not read skill telemetry setting');
+      }
+      if (!isCurrent()) return;
       this._skills.set({
         available: true,
-        pendingCandidates: candidates.length,
+        telemetryEnabled: result.data.value,
       });
       this.clearError('skills');
     } catch (err) {
-      this._skills.set({ available: false, reason: 'error' });
-      this.setError('skills', err);
+      if (isCurrent()) {
+        this._skills.set({ available: false, reason: 'error' });
+        this.setError('skills', err);
+      }
     }
   }
 
-  private async loadCron(): Promise<void> {
+  private async loadCron(isCurrent: () => boolean): Promise<void> {
     try {
       // Scope to the active workspace so the pillar counts this workspace's
       // schedules, matching the Schedules tab's default 'workspace' view.
@@ -321,6 +405,7 @@ export class ThothStatusService implements MessageHandler {
       const result = await this.cronRpc.list(
         workspaceRoot ? { workspaceRoot } : {},
       );
+      if (!isCurrent()) return;
       const jobs = result.jobs ?? [];
       const nextRunAt = jobs
         .map((job) => job.nextRunAt)
@@ -332,17 +417,20 @@ export class ThothStatusService implements MessageHandler {
       this._cron.set({ available: true, totalJobs: jobs.length, nextRunAt });
       this.clearError('cron');
     } catch (err) {
-      this._cron.set({ available: false, reason: 'error' });
-      this.setError('cron', err);
+      if (isCurrent()) {
+        this._cron.set({ available: false, reason: 'error' });
+        this.setError('cron', err);
+      }
     }
   }
 
-  private async loadGateway(): Promise<void> {
+  private async loadGateway(isCurrent: () => boolean): Promise<void> {
     try {
       const [statusResult, bindings] = await Promise.all([
         this.gatewayRpc.status(),
         this.gatewayRpc.listBindings({ status: 'pending' }),
       ]);
+      if (!isCurrent()) return;
 
       const platforms = this.derivePlatformSummaries(statusResult);
       this._gateway.set({
@@ -352,8 +440,10 @@ export class ThothStatusService implements MessageHandler {
       });
       this.clearError('gateway');
     } catch (err) {
-      this._gateway.set({ available: false, reason: 'error' });
-      this.setError('gateway', err);
+      if (isCurrent()) {
+        this._gateway.set({ available: false, reason: 'error' });
+        this.setError('gateway', err);
+      }
     }
   }
 
@@ -433,12 +523,13 @@ export function deriveThothPillars(
 function pillarBase(
   id: ThothActiveTabId,
   s: ThothStatusSummary,
-): Pick<ThothPillarStatus, 'id' | 'accent' | 'platforms' | 'error'> {
+): Pick<ThothPillarStatus, 'id' | 'accent' | 'platforms' | 'error' | 'paused'> {
   return {
     id,
     accent: PILLAR_ACCENTS[id],
     platforms: [],
     error: s.errors[id],
+    paused: id === 'memory' || id === 'skills' ? s.paused[id] : false,
   };
 }
 
@@ -480,12 +571,9 @@ function deriveSkills(s: ThothStatusSummary): ThothPillarStatus {
   }
   return {
     ...base,
-    value: formatCompact(sk.pendingCandidates),
-    unit: 'pending',
-    desc:
-      sk.pendingCandidates > 0
-        ? `candidate${sk.pendingCandidates === 1 ? '' : 's'} to review`
-        : 'No skills awaiting review',
+    value: sk.telemetryEnabled ? 'On' : 'Off',
+    unit: '',
+    desc: 'Skill telemetry',
     available: true,
   };
 }

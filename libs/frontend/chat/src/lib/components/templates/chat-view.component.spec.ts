@@ -19,11 +19,14 @@
  * loads it (the component imports from @ptah-extension/chat-ui which pulls it).
  */
 
+import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import {
   Component,
   Input,
   NgModule,
+  NO_ERRORS_SCHEMA,
   ChangeDetectionStrategy,
+  LOCALE_ID,
   signal,
 } from '@angular/core';
 
@@ -59,33 +62,79 @@ jest.mock('ngx-markdown', () => {
 });
 
 import { TestBed } from '@angular/core/testing';
-import { ChatViewComponent } from './chat-view.component';
+import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
+import {
+  ChatViewComponent,
+  AGENT_PANEL_OVERLAY_BREAKPOINT,
+} from './chat-view.component';
+import {
+  toStatsLimitLaneRun,
+  type SessionStatsSource,
+} from '../../services/session-stats/session-stats-source';
+import { SessionInspectorStore } from '../../services/session-inspector';
 import { ChatStore } from '../../services/chat.store';
 import { ActionBannerService } from '../../services/action-banner.service';
-import { CompactionLifecycleService } from '../../services/chat-store/compaction-lifecycle.service';
+import {
+  ProviderCarryOverService,
+  type CarryOverOffer,
+} from '../../services/provider-carry-over.service';
+import { ProviderSessionResumeNoticeService } from '../../services/provider-session-resume-notice.service';
+import { SessionHistoryReplayer } from '../../services/chat-store/session-history-replayer.service';
+import { HistoryPagingService } from '../../services/chat-store/history-paging.service';
 import {
   VSCodeService,
   ClaudeRpcService,
   AppStateManager,
   AuthStateService,
+  CodexSignInService,
+  type AuthRequiredBanner,
+  LoggingService,
+  NotificationService,
+  PlanLimitsStore,
+  ElectronLayoutService,
+  type PlanLimitsSurfaceScope,
 } from '@ptah-extension/core';
+import { DisplayWindowSync } from '../../services/display-window/display-window-sync.service';
+import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
+import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
+import type {
+  PlanLimitOwnerSnapshot,
+  PlanLimitsSnapshot,
+  QuotaOwnerRef,
+} from '@ptah-extension/shared';
+import { formatLocalAbsolute } from '@ptah-extension/shared';
 import {
   TabManagerService,
   ConversationRegistry,
   TabSessionBinding,
   ConfirmationDialogService,
 } from '@ptah-extension/chat-state';
+import type { TabViewMode } from '@ptah-extension/chat-types';
 import {
   AgentMonitorStore,
   ExecutionTreeBuilderService,
+  type MonitoredAgent,
   type SubagentRecord,
 } from '@ptah-extension/chat-streaming';
 import { PanelResizeService } from '../../services/panel-resize.service';
 import {
   SESSION_CONTEXT,
   SESSION_VISIBLE,
+  SESSION_FORCED_CARD,
+  SESSION_READ_ONLY,
+  SESSION_START_GUARD,
+  SESSION_FOCUSED,
 } from '../../tokens/session-context.token';
+import {
+  SESSION_EMBED_CHROME,
+  type SessionEmbedChrome,
+} from '../../tokens/session-embed-chrome.token';
 import { RpcResult } from '@ptah-extension/core';
+import { SidebarTabComponent } from '@ptah-extension/chat-ui';
+import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
+import type { SessionBudgetState } from '@ptah-extension/shared';
+import type { AskUserQuestionRequest } from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -127,8 +176,7 @@ function makeHarness(
     confirmResult?: boolean;
     /**
      * When true, wire the REAL `ActionBannerService` instead of the jest stub
-     * so the per-tile banner filtering computeds (`actionInfo`/`actionWarning`/
-     * `actionError`) are exercised end-to-end.
+     * so local info banners and attention notices are exercised end-to-end.
      */
     useRealBanner?: boolean;
     /**
@@ -148,6 +196,28 @@ function makeHarness(
      * of the jest stub, so drag coalescing tests can read the live signal.
      */
     realPanelResize?: boolean;
+    /** Render the production template with only overlay-relevant children. */
+    renderOverlayTemplate?: boolean;
+    /**
+     * Render the production template with `CompactSessionCardComponent`
+     * swapped out (via `NO_ERRORS_SCHEMA`) so the compact-mode `@if` gate can
+     * be exercised without wiring that component's own DI graph.
+     */
+    renderCompactTemplate?: boolean;
+    /** Render the production auth banner with its real child components. */
+    renderAuthBannerTemplate?: boolean;
+    /** Initial `activeTabViewMode` stub value. Defaults to 'full'. */
+    activeTabViewMode?: TabViewMode;
+    /** When set, provide a tile-local signal that forces the compact card. */
+    forcedCard?: boolean;
+    startGuard?: () => string | null;
+    isElectron?: boolean;
+    /** Provide `SESSION_READ_ONLY` (a watch-only host such as the Command Center rail). */
+    readOnly?: boolean;
+    /** Initial `SESSION_FOCUSED` signal value (a session embed's pane focus). */
+    sessionFocused?: boolean;
+    /** Provide `SESSION_EMBED_CHROME` (a session embed's chrome). */
+    embedChrome?: SessionEmbedChrome;
   } = {},
 ) {
   const {
@@ -158,34 +228,81 @@ function makeHarness(
     sessionContextTabId,
     sessionVisible,
     realPanelResize = false,
+    renderOverlayTemplate = false,
+    renderCompactTemplate = false,
+    renderAuthBannerTemplate = false,
+    activeTabViewMode = 'full',
+    forcedCard,
+    startGuard,
+    isElectron = false,
+    readOnly,
+    sessionFocused,
+    embedChrome,
   } = opts;
+  const sessionFocusedSig =
+    sessionFocused === undefined ? null : signal<boolean>(sessionFocused);
   const sessionVisibleSig =
     sessionVisible === undefined ? null : signal<boolean>(sessionVisible);
+  const forcedCardSig =
+    forcedCard === undefined ? null : signal<boolean>(forcedCard);
 
   // Writable signals for reactive control from tests
   const sessionIdSig = signal<string | null>(sessionId);
+  const messagesSig = signal<unknown[]>([]);
   const sessionIsActiveSig = signal<boolean>(sessionIsActive);
   const showErrorMock = jest.fn();
-  const suppressAnimateOnceSig = signal<boolean>(false);
+  const loadOlderMock = jest.fn().mockResolvedValue('prepended');
+  const olderHistoryLoadingTabIds = signal<ReadonlySet<string>>(new Set());
+  const agentsSig = signal<MonitoredAgent[]>([]);
+  const replayingTabIds = new Set<string>();
+  const isReplayingMock = jest.fn((tabId: string) =>
+    replayingTabIds.has(tabId),
+  );
 
   // Interrupted subagents the "N interrupted agents — Resume" banner reads.
   const resumableSubagentsSig = signal<SubagentRecord[]>([]);
+  // Monitor records keyed by card tool call id (native Codex filter, D15).
+  const monitorSubagentsSig = signal(new Map<string, SubagentRecord>());
   const switchSessionMock = jest.fn().mockResolvedValue(undefined);
+  const sendOrQueueMessageMock = jest.fn().mockResolvedValue({ success: true });
+  const removeResumableSubagentMock = jest.fn();
+  const dismissResumableSubagentsMock = jest.fn().mockResolvedValue(undefined);
   const upsertSessionSummaryMock = jest.fn();
   const removeSessionFromListMock = jest.fn();
+  const isCompactingForTabMock = jest.fn(
+    (_tabId: string | null | undefined): boolean => false,
+  );
+  const questionRequestsSig = signal<AskUserQuestionRequest[]>([]);
+  const routingTargetRevision = signal(0);
   const chatStoreStub = {
+    isCompactingForTab: isCompactingForTabMock,
     currentSessionId: sessionIdSig.asReadonly(),
     sessionIsActive: sessionIsActiveSig.asReadonly(),
     // Other signals required by computed() inside the component
     activeTab: signal(null),
-    messages: signal([]),
+    messages: messagesSig,
+    // Read by the stats source (the inspector's SESSION section).
+    sessionStats: signal(null),
+    liveModelStats: signal(null),
+    compactionCount: signal(0),
     isStreaming: signal(false),
     currentModel: signal('claude-sonnet-4-20250514'),
     sessionStatus: signal(null),
     queueRestoreContent: signal(null),
+    queuedContent: signal<string | null>(null),
     agentPanelOpen: signal(false),
+    unmatchedPermissions: signal([]),
+    questionRequests: questionRequestsSig.asReadonly(),
+    routingTargetRevision,
+    questionTargetTabsFor: jest.fn((): readonly string[] => []),
+    isQuestionClaimedByWorkflow: jest.fn(() => false),
     resumableSubagents: resumableSubagentsSig.asReadonly(),
+    handlePermissionResponse: jest.fn(),
+    handleQuestionResponse: jest.fn(),
     switchSession: switchSessionMock,
+    sendOrQueueMessage: sendOrQueueMessageMock,
+    removeResumableSubagent: removeResumableSubagentMock,
+    dismissResumableSubagents: dismissResumableSubagentsMock,
     upsertSessionSummary: upsertSessionSummaryMock,
     removeSessionFromList: removeSessionFromListMock,
   } as unknown as ChatStore;
@@ -197,47 +314,94 @@ function makeHarness(
       id: string;
       claudeSessionId: string | null;
       hasLiveSession: boolean;
+      viewMode: TabViewMode;
+      olderHistoryCursor?: string | null;
+      messages?: unknown[];
     }>
   >([
     {
       id: 'tab-abc',
       claudeSessionId: sessionId,
       hasLiveSession: sessionIsActive,
+      viewMode: activeTabViewMode,
+      olderHistoryCursor: 'older-cursor',
+      messages: [],
     },
   ]);
   const openSessionTabMock = jest.fn();
+  const createTabMock = jest.fn().mockReturnValue('tab-new');
   const findTabsBySessionIdMock = jest.fn().mockReturnValue([]);
+  const findTabByIdAcrossWorkspacesMock = jest.fn();
+  const resetTabToFreshMock = jest.fn();
   const closeTabMock = jest.fn().mockResolvedValue(undefined);
+  const forgetWorkflowSessionMock = jest.fn();
   const rebindTabSessionMock = jest.fn();
   const originTab = {
     id: 'tab-abc',
     name: 'Original Session',
     claudeSessionId: sessionId,
+    viewMode: activeTabViewMode,
   };
   const findTabBySessionIdMock = jest.fn().mockReturnValue(originTab);
   const activeTabMock = jest.fn().mockReturnValue(originTab);
+  const streamingTabIdsSig = signal<Set<string>>(new Set());
   const tabManagerStub = {
     activeTabId: activeTabIdSig.asReadonly(),
     activeTab: activeTabMock,
     activeTabSessionId: signal<string | null>(sessionId).asReadonly(),
+    activeTabStatus: signal<string | null>(null).asReadonly(),
+    activeTabViewMode: signal<TabViewMode>(activeTabViewMode).asReadonly(),
     activeTabHasLiveSession: sessionIsActiveSig.asReadonly(),
+    pendingSessionLoad: signal<string | null>(null).asReadonly(),
+    visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
     tabs: tabsSig.asReadonly(),
-    createTab: jest.fn(),
+    createTab: createTabMock,
+    activeWorkspacePath: '/ws',
     toggleTabViewMode: jest.fn(),
-    streamingTabIds: signal<Set<string>>(new Set()).asReadonly(),
+    streamingTabIds: streamingTabIdsSig.asReadonly(),
+    isTabStreaming: jest.fn((tabId: string): boolean =>
+      streamingTabIdsSig().has(tabId),
+    ),
     openSessionTab: openSessionTabMock,
     findTabBySessionId: findTabBySessionIdMock,
     findTabsBySessionId: findTabsBySessionIdMock,
+    findTabBySessionIdAcrossWorkspaces: jest.fn(
+      (
+        _sessionId: string,
+      ): ReturnType<TabManagerService['findTabBySessionIdAcrossWorkspaces']> =>
+        null,
+    ),
+    switchTab: jest.fn((tabId: string): void => {
+      activeTabIdSig.set(tabId);
+    }),
+    setOverrideModel: jest.fn(
+      (..._args: Parameters<TabManagerService['setOverrideModel']>): void =>
+        undefined,
+    ),
+    setOverrideEffort: jest.fn(
+      (..._args: Parameters<TabManagerService['setOverrideEffort']>): void =>
+        undefined,
+    ),
+    workflowForSession: jest.fn(
+      (
+        ..._args: Parameters<TabManagerService['workflowForSession']>
+      ): ReturnType<TabManagerService['workflowForSession']> => null,
+    ),
     rebindTabSession: rebindTabSessionMock,
     closeTab: closeTabMock,
+    forgetWorkflowSession: forgetWorkflowSessionMock,
     // Consumed by the component-scoped TranscriptRetentionService effects.
     closedTab: signal(null).asReadonly(),
+    onTabClosed: jest.fn(() => () => undefined),
     removedWorkspace$: signal(null).asReadonly(),
-    findTabByIdAcrossWorkspaces: jest.fn(() => null),
+    findTabByIdAcrossWorkspaces: findTabByIdAcrossWorkspacesMock,
+    resetTabToFresh: resetTabToFreshMock,
     clearRemovedWorkspace: jest.fn(),
+    clearPendingSessionLoad: jest.fn(),
   } as unknown as TabManagerService;
 
   const vscodeStub = {
+    isElectron,
     config: jest.fn(() => ({
       workspaceRoot: '/test/workspace',
     })),
@@ -246,7 +410,24 @@ function makeHarness(
   } as unknown as VSCodeService;
 
   const rewindFilesMock = jest.fn();
-  const rpcCallMock = jest.fn();
+  const rpcCallMock = jest.fn((method: string) => {
+    if (method === 'session:cli-sessions') {
+      return Promise.resolve(rpcOk({ cliSessions: [] }));
+    }
+    if (method === 'config:autopilot-get') {
+      return Promise.resolve(rpcOk({ enabled: false, permissionLevel: 'ask' }));
+    }
+    if (method === 'config:models-list') {
+      return Promise.resolve(rpcOk({ models: [] }));
+    }
+    if (method === 'config:pricing-get') {
+      return Promise.resolve(rpcOk({ pricing: {}, hydrated: false }));
+    }
+    if (method === 'config:effort-get') {
+      return Promise.resolve(rpcOk({ effort: undefined }));
+    }
+    return Promise.resolve(rpcOk({}));
+  });
   const forkSessionMock = jest.fn();
   const deleteSessionMock = jest
     .fn()
@@ -270,7 +451,7 @@ function makeHarness(
 
   const showInfoMock = jest.fn();
   const showWarningMock = jest.fn();
-  const realActionBanner = new ActionBannerService();
+  const attentionUpsertMock = jest.fn();
   const actionBannerStub = {
     banner: signal<unknown>(null).asReadonly(),
     error: signal<string | null>(null).asReadonly(),
@@ -280,33 +461,87 @@ function makeHarness(
     showInfo: showInfoMock,
     showWarning: showWarningMock,
   } as unknown as ActionBannerService;
-  const actionBannerProvider: ActionBannerService = useRealBanner
-    ? realActionBanner
-    : actionBannerStub;
 
-  const compactionLifecycleStub = {
-    suppressAnimateOnce: suppressAnimateOnceSig.asReadonly(),
-  } as unknown as CompactionLifecycleService;
+  const agentsForSessionMock = jest.fn(
+    (_sessionId: string): MonitoredAgent[] => [],
+  );
+  const planLimitsScopeUpdateMock = jest.fn(
+    async (_scope: PlanLimitsSurfaceScope): Promise<void> => undefined,
+  );
+  const planLimitsScopeReleaseMock = jest.fn();
+  const planLimitsSnapshotSig = signal<PlanLimitsSnapshot | null>(null);
+  const planLimitsNowSig = signal<number>(Date.UTC(2026, 9, 5, 12, 0, 0));
+  const planLimitsLoadErrorSig = signal(false);
+  const planLimitsRegisterScopeMock = jest.fn((_destroyRef: unknown) => ({
+    id: 1,
+    update: planLimitsScopeUpdateMock,
+    release: planLimitsScopeReleaseMock,
+  }));
+  const planLimitsStub = {
+    load: jest.fn().mockResolvedValue(undefined),
+    registerScope: planLimitsRegisterScopeMock,
+    snapshot: planLimitsSnapshotSig.asReadonly(),
+    now: planLimitsNowSig.asReadonly(),
+    loading: signal(false).asReadonly(),
+    loadError: planLimitsLoadErrorSig.asReadonly(),
+    sessionOwner: (sessionId: string) =>
+      planLimitsSnapshotSig()?.sessionOwners[sessionId] ?? null,
+  } as unknown as PlanLimitsStore;
 
   const agentMonitorStoreStub = {
-    agents: signal([]).asReadonly(),
-    agentsForSession: jest.fn(() => []),
+    pendingHistoryCandidates: signal<
+      ReturnType<AgentMonitorStore['pendingHistoryCandidates']>
+    >([]).asReadonly(),
+    agents: agentsSig.asReadonly(),
+    subagents: monitorSubagentsSig.asReadonly(),
+    agentsForSession: agentsForSessionMock,
+    // Exact-parent rule of the real store: an unresolved parent matches none.
+    agentsOwnedBySession: (sessionId: string): MonitoredAgent[] =>
+      sessionId
+        ? agentsSig().filter((a) => a.parentSessionId === sessionId)
+        : [],
+    activeTabAgents: signal([]).asReadonly(),
+    activeWorkflowSubagents: signal([]).asReadonly(),
+    pendingPermissions: signal([]).asReadonly(),
+    panelOpen: signal(false).asReadonly(),
+    workflowSubagentsForSession: jest.fn(() => []),
+    activeSessionSubagents: signal([]).asReadonly(),
+    sessionSubagentsForSession: jest.fn(() => []),
+    getSubagent: jest.fn(() => undefined),
+    clearCompleted: jest.fn(),
+    clearCompletedInSession: jest.fn(),
+    clearPermission: jest.fn(),
+    closePanel: jest.fn(),
+    toggleAgentExpanded: jest.fn(),
+    tick: signal(0),
+    cliOutputDemand: signal<readonly { sessionId: string; agentId: string }[]>(
+      [],
+    ).asReadonly(),
+    panelOpenRequest: signal({ seq: 0, tabId: null }).asReadonly(),
   } as unknown as AgentMonitorStore;
 
   const panelResizeStub = {
     setDragging: jest.fn(),
     setCustomWidth: jest.fn(),
     customWidth: signal(null),
+    dragging: signal(false),
   } as unknown as PanelResizeService;
 
-  const layoutModeSig = signal<'single' | 'grid'>('single');
   const requestCanvasSessionMock = jest
     .fn<Promise<boolean>, [string, string?]>()
     .mockResolvedValue(true);
+  const requestCanvasTabMock = jest.fn();
+  const requestComposerPrefillMock = jest.fn();
   const appStateStub = {
     currentView: signal('chat'),
-    layoutMode: layoutModeSig.asReadonly(),
+    composerPrefillRequest: signal({
+      seq: 0,
+      text: '',
+      tabId: null,
+    }).asReadonly(),
     requestCanvasSession: requestCanvasSessionMock,
+    requestCanvasTab: requestCanvasTabMock,
+    requestComposerPrefill: requestComposerPrefillMock,
   } as unknown as AppStateManager;
 
   const treeBuilderStub = {
@@ -322,24 +557,134 @@ function makeHarness(
     getConversationId: jest.fn(() => null),
   } as unknown as TabSessionBinding;
 
+  // The banner carries its generation and origin (TASK_2026_865 Batch 6).
+  const authBannerSig = signal<AuthRequiredBanner | null>(null);
+  const authRequiredBannerSig = authBannerSig;
+  const codexAuthenticatedSig = signal(false);
+  const codexTokenStaleSig = signal(false);
+  const codexStateSig = signal<{
+    attemptId: string;
+    mode: 'browser';
+    status: 'starting' | 'running' | 'awaiting-user' | 'succeeded';
+  } | null>(null);
+  const codexConfirmationSig = signal<
+    'idle' | 'checking' | 'confirmed' | 'failed'
+  >('idle');
+  const codexRefreshFailedSig = signal(false);
+  const codexNothingSeenSig = signal(false);
+  const codexRefreshingSig = signal(false);
+  const codexStartMock = jest.fn<Promise<void>, []>(async () => undefined);
+  const codexRestartMock = jest.fn<Promise<void>, []>(async () => undefined);
+  const codexCancelMock = jest.fn<Promise<void>, []>(async () => undefined);
+  const refreshAuthStatusMock = jest.fn<Promise<boolean>, []>(async () => true);
+  const codexCheckAuthStatusMock = jest.fn<Promise<void>, []>(async () => {
+    codexConfirmationSig.set('checking');
+    const confirmed = await refreshAuthStatusMock();
+    codexRefreshFailedSig.set(!confirmed);
+    codexConfirmationSig.set(confirmed ? 'confirmed' : 'failed');
+  });
+  const clearAuthRequiredBannerMock = jest.fn(() =>
+    authRequiredBannerSig.set(null),
+  );
+  const providerSessionRowSig = signal<{
+    installed: boolean;
+    authenticated: boolean;
+    signInHint: string;
+  } | null>(null);
   const authStateStub = {
-    authRequiredBanner: signal(null),
-    codexLogin: jest.fn(async () => undefined),
-    clearAuthRequiredBanner: jest.fn(),
+    providerSessionRow: (providerId: string | null) =>
+      providerId === 'antigravity-cli' ? providerSessionRowSig() : null,
+    authRequiredBanner: authRequiredBannerSig.asReadonly(),
+    codexAuthenticated: codexAuthenticatedSig.asReadonly(),
+    codexTokenStale: codexTokenStaleSig.asReadonly(),
+    authMethodLabel: signal<string | null>(null).asReadonly(),
+    // Read by the empty chat's plan ring (`injectMainProviderId`).
+    isLoaded: signal(true).asReadonly(),
+    isLoading: signal(false).asReadonly(),
+    activeProviderId: signal('anthropic').asReadonly(),
+    loadAuthStatus: jest.fn(async (): Promise<void> => undefined),
+    refreshAuthStatus: refreshAuthStatusMock,
+    clearAuthRequiredBanner: clearAuthRequiredBannerMock,
   } as unknown as AuthStateService;
+  const codexSignInStub = {
+    state: codexStateSig.asReadonly(),
+    confirmation: codexConfirmationSig.asReadonly(),
+    refreshFailed: codexRefreshFailedSig.asReadonly(),
+    nothingSeen: codexNothingSeenSig.asReadonly(),
+    refreshing: codexRefreshingSig.asReadonly(),
+    checkAuthStatus: codexCheckAuthStatusMock,
+    start: codexStartMock,
+    restart: codexRestartMock,
+    cancel: codexCancelMock,
+  } as unknown as CodexSignInService;
+
+  const carryOverOfferSig = signal<CarryOverOffer | null>(null);
+  const carryOverPendingTabs = new Set<string>();
+  const carryOverBusySessions = new Set<string>();
+  const carryOverStartMock = jest.fn(
+    async (_offer: CarryOverOffer): Promise<void> => undefined,
+  );
+  const carryOverStub = {
+    offer: carryOverOfferSig.asReadonly(),
+    isPending: jest.fn((tabId: string) => carryOverPendingTabs.has(tabId)),
+    isBusy: jest.fn((sessionId: string) =>
+      carryOverBusySessions.has(sessionId),
+    ),
+    start: carryOverStartMock,
+  } as unknown as ProviderCarryOverService;
+
+  const layoutStub = {};
+  const displayWindowDetachedSig = signal(false);
+  const displayWindowBoundSig = signal(false);
+  const displayWindowHasBoundSourceSig = signal(false);
+  const displayWindowErrorSig = signal<string | null>(null);
+  const unbindDisplayWindowMock = jest.fn();
+  const displayWindowStub = {
+    detached: displayWindowDetachedSig.asReadonly(),
+    error: displayWindowErrorSig.asReadonly(),
+    count: signal(3).asReadonly(),
+    bindSource: jest.fn(() => unbindDisplayWindowMock),
+    selectSource: jest.fn(() => true),
+    isBoundSource: jest.fn(() => displayWindowBoundSig()),
+    hasBoundSource: jest.fn(() => displayWindowHasBoundSourceSig()),
+    detach: jest.fn(async () => undefined),
+    focus: jest.fn(async () => undefined),
+    attach: jest.fn(async () => undefined),
+  };
 
   TestBed.configureTestingModule({
     imports: [ChatViewComponent],
     providers: [
+      { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+      provideSurfaceActiveTesting(),
+      { provide: ElectronLayoutService, useValue: layoutStub },
+      { provide: DisplayWindowSync, useValue: displayWindowStub },
       { provide: ChatStore, useValue: chatStoreStub },
       { provide: VSCodeService, useValue: vscodeStub },
       { provide: ClaudeRpcService, useValue: rpcStub },
       { provide: ConfirmationDialogService, useValue: confirmDialogStub },
-      { provide: ActionBannerService, useValue: actionBannerProvider },
+      useRealBanner
+        ? {
+            provide: ActionBannerService,
+            useFactory: () => new ActionBannerService(),
+          }
+        : { provide: ActionBannerService, useValue: actionBannerStub },
+      {
+        provide: NotificationService,
+        useValue: { upsert: attentionUpsertMock },
+      },
+      { provide: LoggingService, useValue: { warn: jest.fn() } },
       { provide: TabManagerService, useValue: tabManagerStub },
       {
-        provide: CompactionLifecycleService,
-        useValue: compactionLifecycleStub,
+        provide: SessionHistoryReplayer,
+        useValue: { isReplaying: isReplayingMock },
+      },
+      {
+        provide: HistoryPagingService,
+        useValue: {
+          loadOlder: loadOlderMock,
+          loadingTabIds: olderHistoryLoadingTabIds.asReadonly(),
+        },
       },
       { provide: AgentMonitorStore, useValue: agentMonitorStoreStub },
       {
@@ -353,6 +698,33 @@ function makeHarness(
       { provide: ConversationRegistry, useValue: conversationRegistryStub },
       { provide: TabSessionBinding, useValue: tabSessionBindingStub },
       { provide: AuthStateService, useValue: authStateStub },
+      { provide: CodexSignInService, useValue: codexSignInStub },
+      { provide: ProviderCarryOverService, useValue: carryOverStub },
+      { provide: PlanLimitsStore, useValue: planLimitsStub },
+      {
+        provide: SessionInspectorStore,
+        useValue: {
+          // The compact card reads the needs-you count.
+          modelFor: jest.fn(() => signal({ needsYouCount: 0 })),
+        },
+      },
+      ...(startGuard
+        ? [{ provide: SESSION_START_GUARD, useValue: startGuard }]
+        : []),
+      ...(readOnly === undefined
+        ? []
+        : [{ provide: SESSION_READ_ONLY, useValue: readOnly }]),
+      ...(sessionFocusedSig
+        ? [
+            {
+              provide: SESSION_FOCUSED,
+              useValue: sessionFocusedSig.asReadonly(),
+            },
+          ]
+        : []),
+      ...(embedChrome === undefined
+        ? []
+        : [{ provide: SESSION_EMBED_CHROME, useValue: embedChrome }]),
       {
         provide: SESSION_CONTEXT,
         useValue:
@@ -364,16 +736,70 @@ function makeHarness(
         provide: SESSION_VISIBLE,
         useValue: sessionVisibleSig ? sessionVisibleSig.asReadonly() : null,
       },
+      ...(forcedCardSig
+        ? [
+            {
+              provide: SESSION_FORCED_CARD,
+              useValue: forcedCardSig.asReadonly(),
+            },
+          ]
+        : []),
     ],
   });
 
+  if (renderOverlayTemplate) {
+    TestBed.overrideComponent(ChatViewComponent, {
+      set: {
+        imports: [AgentMonitorPanelComponent, SidebarTabComponent],
+        schemas: [NO_ERRORS_SCHEMA],
+      },
+    });
+  }
+
+  if (renderAuthBannerTemplate) {
+    TestBed.overrideComponent(ChatViewComponent, {
+      set: {
+        imports: [AuthRequiredBannerComponent, CodexSignInBlockComponent],
+        schemas: [NO_ERRORS_SCHEMA],
+      },
+    });
+  } else if (renderCompactTemplate) {
+    TestBed.overrideComponent(ChatViewComponent, {
+      set: {
+        imports: [],
+        schemas: [NO_ERRORS_SCHEMA],
+      },
+    });
+  }
+
+  const realActionBanner = TestBed.inject(ActionBannerService);
   const fixture = TestBed.createComponent(ChatViewComponent);
   const component = fixture.componentInstance;
 
   return {
     component,
     fixture,
+    authRequiredBannerSig,
+    codexAuthenticatedSig,
+    codexTokenStaleSig,
+    codexStateSig,
+    codexConfirmationSig,
+    codexRefreshFailedSig,
+    codexCheckAuthStatusMock,
+    codexStartMock,
+    codexCancelMock,
+    refreshAuthStatusMock,
+    clearAuthRequiredBannerMock,
+    providerSessionRowSig,
+    resetTabToFreshMock,
     sessionId,
+    layoutStub,
+    displayWindowStub,
+    displayWindowDetachedSig,
+    displayWindowBoundSig,
+    displayWindowHasBoundSourceSig,
+    displayWindowErrorSig,
+    unbindDisplayWindowMock,
     rewindFilesMock,
     rpcCallMock,
     forkSessionMock,
@@ -384,23 +810,791 @@ function makeHarness(
     openSessionTabMock,
     findTabBySessionIdMock,
     findTabsBySessionIdMock,
+    findTabByIdAcrossWorkspacesMock,
     rebindTabSessionMock,
     closeTabMock,
+    tabManagerStub,
+    forgetWorkflowSessionMock,
     upsertSessionSummaryMock,
     removeSessionFromListMock,
     requestCanvasSessionMock,
-    layoutModeSig,
     showErrorMock,
     showInfoMock,
     showWarningMock,
     realActionBanner,
+    attentionUpsertMock,
     sessionIsActiveSig,
     sessionIdSig,
+    messagesSig,
     activeTabIdSig,
+    questionRequestsSig,
+    chatStoreStub,
+    authBannerSig,
+    carryOverOfferSig,
+    carryOverPendingTabs,
+    carryOverBusySessions,
+    carryOverStartMock,
+    tabsSig,
     sessionVisibleSig,
+    sessionFocusedSig,
+    forcedCardSig,
     resumableSubagentsSig,
+    monitorSubagentsSig,
+    isCompactingForTabMock,
+    replayingTabIds,
+    isReplayingMock,
+    loadOlderMock,
+    olderHistoryLoadingTabIds,
+    agentsSig,
+    agentsForSessionMock,
+    planLimitsScopeUpdateMock,
+    planLimitsRegisterScopeMock,
+    planLimitsSnapshotSig,
+    planLimitsLoadErrorSig,
+    activeTabMock,
+    createTabMock,
+    sendOrQueueMessageMock,
+    removeResumableSubagentMock,
+    dismissResumableSubagentsMock,
+    requestCanvasTabMock,
+    requestComposerPrefillMock,
   };
 }
+
+describe('ChatViewComponent — Codex re-auth', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('starts in-app sign-in from the Codex auth banner', async () => {
+    const h = makeHarness();
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+
+    expect(h.codexStartMock).toHaveBeenCalledTimes(1);
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+  });
+
+  it('renders the compact block and Cancel while banner sign-in is active', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.codexStateSig.set({
+      attemptId: 'attempt-1',
+      mode: 'browser',
+      status: 'running',
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.fixture.detectChanges();
+
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="codex-sign-in-block"]',
+      ),
+    ).not.toBeNull();
+    const cancel = h.fixture.nativeElement.querySelector(
+      'button[data-testid="codex-reauth-cancel"]',
+    ) as HTMLButtonElement | null;
+    expect(cancel?.textContent).toContain('Cancel sign-in');
+    cancel?.click();
+    expect(h.codexCancelMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not render Codex controls for another provider', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.codexStateSig.set({
+      attemptId: 'attempt-2',
+      mode: 'browser',
+      status: 'running',
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.authRequiredBannerSig.set({
+      providerId: 'anthropic',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.fixture.detectChanges();
+
+    expect(
+      h.fixture.nativeElement.querySelector('ptah-codex-sign-in-block'),
+    ).toBeNull();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        'button[data-testid="codex-reauth-cancel"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('hides the sign-in block when another Codex banner replaces the active one', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'First refusal',
+      generation: 1,
+      origin: null,
+    });
+    h.codexStateSig.set({
+      attemptId: 'attempt-1',
+      mode: 'browser',
+      status: 'running',
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.fixture.detectChanges();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="codex-sign-in-block"]',
+      ),
+    ).not.toBeNull();
+
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Second refusal',
+      generation: 2,
+      origin: null,
+    });
+    h.fixture.detectChanges();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="codex-sign-in-block"]',
+      ),
+    ).toBeNull();
+    expect(
+      (
+        h.component as unknown as { codexReauthStarted(): boolean }
+      ).codexReauthStarted(),
+    ).toBe(false);
+  });
+
+  it('does not reuse old sign-in state after the banner is cleared elsewhere', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'First refusal',
+      generation: 1,
+      origin: null,
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.authRequiredBannerSig.set(null);
+    h.fixture.detectChanges();
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Later refusal',
+      generation: 2,
+      origin: null,
+    });
+    h.fixture.detectChanges();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="codex-sign-in-block"]',
+      ),
+    ).toBeNull();
+    expect(
+      (
+        h.component as unknown as {
+          codexReauthStarted(): boolean;
+          codexReauthFailure(): string | null;
+        }
+      ).codexReauthStarted(),
+    ).toBe(false);
+    expect(
+      (
+        h.component as unknown as { codexReauthFailure(): string | null }
+      ).codexReauthFailure(),
+    ).toBeNull();
+  });
+
+  it('refreshes auth before clearing the banner after sign-in succeeds', async () => {
+    const h = makeHarness();
+    h.codexAuthenticatedSig.set(true);
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    let resolveRefresh!: (value: boolean) => void;
+    h.refreshAuthStatusMock.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+
+    h.codexStateSig.set({
+      attemptId: 'attempt-1',
+      mode: 'browser',
+      status: 'succeeded',
+    });
+    const pending = h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+    expect(h.refreshAuthStatusMock).toHaveBeenCalledTimes(1);
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+
+    resolveRefresh(true);
+    await pending;
+    h.fixture.detectChanges();
+    expect(h.clearAuthRequiredBannerMock).toHaveBeenCalledTimes(1);
+    expect(h.refreshAuthStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the banner when the post-sign-in auth refresh fails', async () => {
+    const h = makeHarness();
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.refreshAuthStatusMock.mockResolvedValue(false);
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+
+    h.codexStateSig.set({
+      attemptId: 'attempt-2',
+      mode: 'browser',
+      status: 'succeeded',
+    });
+    await h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+
+    expect(h.refreshAuthStatusMock).toHaveBeenCalledTimes(1);
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+    expect(
+      (
+        h.component as unknown as { codexReauthFailure(): string | null }
+      ).codexReauthFailure(),
+    ).toContain('could not check');
+  });
+
+  it('keeps the banner when the refreshed Codex token is stale', async () => {
+    const h = makeHarness();
+    h.codexAuthenticatedSig.set(true);
+    h.codexTokenStaleSig.set(true);
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.codexStateSig.set({
+      attemptId: 'attempt-3',
+      mode: 'browser',
+      status: 'succeeded',
+    });
+    await h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+    expect(
+      (
+        h.component as unknown as { codexReauthFailure(): string | null }
+      ).codexReauthFailure(),
+    ).toContain('still not ready');
+  });
+
+  it('clears the banner and failure after Check again confirms sign-in', async () => {
+    const h = makeHarness();
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.refreshAuthStatusMock
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.codexStateSig.set({
+      attemptId: 'attempt-4',
+      mode: 'browser',
+      status: 'succeeded',
+    });
+    await h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+    expect(
+      (
+        h.component as unknown as { codexReauthFailure(): string | null }
+      ).codexReauthFailure(),
+    ).toContain('could not check');
+    h.codexAuthenticatedSig.set(true);
+    await h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+    expect(h.refreshAuthStatusMock).toHaveBeenCalledTimes(2);
+    expect(h.clearAuthRequiredBannerMock).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        h.component as unknown as { codexReauthFailure(): string | null }
+      ).codexReauthFailure(),
+    ).toBeNull();
+  });
+
+  it('does not clear a later unrelated banner when Codex confirms', async () => {
+    const h = makeHarness();
+    h.authRequiredBannerSig.set({
+      providerId: 'openai-codex',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    await (
+      h.component as unknown as { onAuthReauth(): Promise<void> }
+    ).onAuthReauth();
+    h.codexStateSig.set({
+      attemptId: 'attempt-5',
+      mode: 'browser',
+      status: 'succeeded',
+    });
+    h.authRequiredBannerSig.set({
+      providerId: 'anthropic',
+      message: 'Sign in again',
+      generation: 1,
+      origin: null,
+    });
+    h.codexAuthenticatedSig.set(true);
+    await h.codexCheckAuthStatusMock();
+    h.fixture.detectChanges();
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+    expect(h.authRequiredBannerSig()?.providerId).toBe('anthropic');
+  });
+});
+
+describe('ChatViewComponent — provider-session sign-in and resume', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  const banner = {
+    providerId: 'antigravity-cli',
+    message: 'Sign in to the provider, then try again.',
+    generation: 3,
+    origin: null,
+  };
+  const reauth = (h: ReturnType<typeof makeHarness>) =>
+    (h.component as unknown as { onAuthReauth(): Promise<void> }).onAuthReauth();
+
+  it('shows the row hint and clears the banner once "Check again" finds a sign-in', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: false,
+      signInHint: 'Run `agy` once to sign in.',
+    });
+    h.authRequiredBannerSig.set(banner);
+    // The banner itself is deferred; its bound text is the row's hint.
+    expect(
+      (h.component as unknown as { authBannerMessage(): string | undefined })
+        .authBannerMessage(),
+    ).toBe('Run `agy` once to sign in.');
+
+    h.refreshAuthStatusMock.mockImplementationOnce(async () => {
+      h.providerSessionRowSig.set({
+        installed: true,
+        authenticated: true,
+        signInHint: 'Run `agy` once to sign in.',
+      });
+      return true;
+    });
+    await reauth(h);
+
+    expect(h.refreshAuthStatusMock).toHaveBeenCalled();
+    expect(h.codexStartMock).not.toHaveBeenCalled();
+    expect(h.clearAuthRequiredBannerMock).toHaveBeenCalledWith(3);
+  });
+
+  it('keeps the banner with a note while the CLI is still signed out', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: false,
+      signInHint: 'Run `agy` once to sign in.',
+    });
+    h.authRequiredBannerSig.set(banner);
+    await reauth(h);
+    h.fixture.detectChanges();
+
+    expect(h.codexStartMock).not.toHaveBeenCalled();
+    expect(h.clearAuthRequiredBannerMock).not.toHaveBeenCalled();
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="provider-session-check-note"]',
+      )?.textContent,
+    ).toContain('Still not signed in');
+  });
+
+  it('offers "Start a new session in this tab" after a resume failure, never automatically', () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.activeTabIdSig.set('tab-1');
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) =>
+      tabId === 'tab-1' ? { tab: { id: 'tab-1', claudeSessionId: 'sess-1' } } : null,
+    );
+    const notices = TestBed.inject(ProviderSessionResumeNoticeService);
+    notices.flagIfResumeFailed('PROVIDER_SESSION_RESUME_FAILED', 'tab-1', 'sess-1');
+    h.fixture.detectChanges();
+
+    expect(h.resetTabToFreshMock).not.toHaveBeenCalled();
+    const start = h.fixture.nativeElement.querySelector(
+      'button[data-testid="provider-session-resume-start-new"]',
+    ) as HTMLButtonElement | null;
+    expect(start?.textContent).toContain('Start a new session in this tab');
+    start?.click();
+    h.fixture.detectChanges();
+
+    expect(h.resetTabToFreshMock).toHaveBeenCalledWith('tab-1');
+    expect(
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="provider-session-resume-failed"]',
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('ChatViewComponent — older history orchestration', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('counts identical loaded prompts after the anchor from the end', () => {
+    const h = makeHarness();
+    const messages = signal([
+      { id: 'first', role: 'user', rawContent: 'repeat' },
+      { id: 'answer', role: 'assistant', rawContent: 'answer' },
+      { id: 'anchor', role: 'user', rawContent: 'repeat' },
+      { id: 'later', role: 'user', rawContent: 'repeat' },
+      { id: 'last', role: 'user', rawContent: 'different' },
+    ]);
+    const component = h.component as unknown as {
+      resolvedMessages: typeof messages;
+      buildAnchorHint(messageId: string): unknown;
+    };
+    component.resolvedMessages = messages;
+
+    expect(component.buildAnchorHint('anchor')).toEqual({
+      text: 'repeat',
+      occurrence: 1,
+      occurrenceFromEnd: 1,
+    });
+  });
+
+  /** Route the cross-workspace tab lookup through the active tab signal. */
+  function lookUpTabsFromSignal(h: ReturnType<typeof makeHarness>): void {
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) => {
+      const tab = h.tabsSig().find((candidate) => candidate.id === tabId);
+      return tab ? { tab, workspacePath: null } : null;
+    });
+  }
+
+  /** A stale outcome leaves the loaded history in place and clears the cursor. */
+  function markStaleOnLoad(h: ReturnType<typeof makeHarness>): void {
+    h.tabsSig.update((tabs) =>
+      tabs.map((tab) =>
+        tab.id === 'tab-abc' ? { ...tab, messages: [{ id: 'loaded-1' }] } : tab,
+      ),
+    );
+    h.loadOlderMock.mockImplementation(async () => {
+      h.tabsSig.update((tabs) =>
+        tabs.map((tab) =>
+          tab.id === 'tab-abc' ? { ...tab, olderHistoryCursor: null } : tab,
+        ),
+      );
+      return 'stale';
+    });
+  }
+
+  it('reports stale history with reopen guidance and does not resume automatically', async () => {
+    const h = makeHarness();
+    lookUpTabsFromSignal(h);
+    markStaleOnLoad(h);
+    const component = h.component as unknown as {
+      onOlderHistoryRequested(tabId: string): Promise<void>;
+      olderHistoryAlert(): { tabId: string; message: string } | null;
+    };
+
+    await component.onOlderHistoryRequested('tab-abc');
+
+    expect(component.olderHistoryAlert()).toEqual({
+      tabId: 'tab-abc',
+      message: expect.stringMatching(/reopen the session/i),
+    });
+    expect(h.showErrorMock).toHaveBeenCalledWith(
+      expect.stringMatching(/reopen the session/i),
+      'tab-abc',
+    );
+    expect(h.switchSessionMock).not.toHaveBeenCalled();
+
+    // A live event appends to the loaded history; the guidance stays.
+    h.tabsSig.update((tabs) =>
+      tabs.map((tab) =>
+        tab.id === 'tab-abc'
+          ? { ...tab, messages: [...(tab.messages ?? []), { id: 'live-1' }] }
+          : tab,
+      ),
+    );
+    expect(component.olderHistoryAlert()?.message).toMatch(
+      /reopen the session/i,
+    );
+
+    // Reopening replaces the loaded history; the guidance never returns.
+    h.tabsSig.update((tabs) =>
+      tabs.map((tab) =>
+        tab.id === 'tab-abc'
+          ? { ...tab, olderHistoryCursor: undefined, messages: [] }
+          : tab,
+      ),
+    );
+    expect(component.olderHistoryAlert()).toBeNull();
+    h.tabsSig.update((tabs) =>
+      tabs.map((tab) =>
+        tab.id === 'tab-abc'
+          ? {
+              ...tab,
+              olderHistoryCursor: null,
+              messages: [{ id: 'reloaded-1' }],
+            }
+          : tab,
+      ),
+    );
+    expect(component.olderHistoryAlert()).toBeNull();
+  });
+
+  it('hides stale history guidance when its tab closes', async () => {
+    const h = makeHarness();
+    lookUpTabsFromSignal(h);
+    markStaleOnLoad(h);
+    const component = h.component as unknown as {
+      onOlderHistoryRequested(tabId: string): Promise<void>;
+      olderHistoryAlert(): { tabId: string; message: string } | null;
+    };
+
+    await component.onOlderHistoryRequested('tab-abc');
+    expect(component.olderHistoryAlert()?.message).toMatch(
+      /reopen the session/i,
+    );
+    const closedTab = h.tabsSig()[0];
+    h.tabsSig.set([]);
+    expect(component.olderHistoryAlert()).toBeNull();
+    h.tabsSig.set([
+      {
+        ...closedTab,
+        olderHistoryCursor: null,
+        messages: [{ id: 'reopened-1' }],
+      },
+    ]);
+    expect(component.olderHistoryAlert()).toBeNull();
+  });
+
+  it('reports a retryable error when loading older history fails', async () => {
+    const h = makeHarness();
+    h.loadOlderMock.mockResolvedValue('failed');
+
+    await (
+      h.component as unknown as {
+        onOlderHistoryRequested(tabId: string): Promise<void>;
+      }
+    ).onOlderHistoryRequested('tab-abc');
+
+    expect(h.showErrorMock).toHaveBeenCalledWith(
+      expect.stringMatching(/try again/i),
+      'tab-abc',
+    );
+  });
+
+  it('reports older-history availability from the requested tab cursor', () => {
+    const h = makeHarness();
+    const component = h.component as unknown as {
+      hasOlderHistory(tabId: string): boolean;
+    };
+
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) =>
+      tabId === 'background-tab'
+        ? {
+            tab: { id: 'background-tab', olderHistoryCursor: 'older-cursor' },
+            workspacePath: 'D:/background-repo',
+          }
+        : null,
+    );
+
+    expect(component.hasOlderHistory('background-tab')).toBe(true);
+    expect(component.hasOlderHistory('missing-tab')).toBe(false);
+  });
+
+  it('reports older-history loading state per tab', () => {
+    const h = makeHarness();
+    const component = h.component as unknown as {
+      isOlderHistoryLoading(tabId: string): boolean;
+    };
+
+    expect(component.isOlderHistoryLoading('tab-abc')).toBe(false);
+    h.olderHistoryLoadingTabIds.set(new Set(['tab-abc']));
+    expect(component.isOlderHistoryLoading('tab-abc')).toBe(true);
+    expect(component.isOlderHistoryLoading('other-tab')).toBe(false);
+  });
+});
+
+describe('ChatViewComponent — replay motion input', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('queries replay state with the rendered transcript tab id', () => {
+    const h = makeHarness();
+    const component = h.component as unknown as {
+      transcriptTabIds(): readonly string[];
+      isHistoryReplaying(tabId: string): boolean;
+    };
+    const renderedTabId = component.transcriptTabIds()[0];
+    expect(renderedTabId).toBe('tab-abc');
+
+    h.replayingTabIds.add(renderedTabId);
+    expect(component.isHistoryReplaying(renderedTabId)).toBe(true);
+    expect(h.isReplayingMock).toHaveBeenLastCalledWith('tab-abc');
+
+    h.replayingTabIds.delete(renderedTabId);
+    expect(component.isHistoryReplaying(renderedTabId)).toBe(false);
+    expect(h.isReplayingMock).toHaveBeenLastCalledWith('tab-abc');
+  });
+});
+
+describe('ChatViewComponent — compaction banner source', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('resolvedIsCompacting delegates to chatStore.isCompactingForTab with the resolved tab id', () => {
+    const h = makeHarness();
+    h.isCompactingForTabMock.mockImplementation((id) => id === 'tab-abc');
+    expect(h.component.resolvedIsCompacting()).toBe(true);
+    expect(h.isCompactingForTabMock).toHaveBeenCalledWith('tab-abc');
+  });
+
+  it('reports no banner when the shared derivation says the tab is not compacting', () => {
+    const h = makeHarness();
+    h.isCompactingForTabMock.mockReturnValue(false);
+    expect(h.component.resolvedIsCompacting()).toBe(false);
+  });
+
+  it('a tile whose SESSION_CONTEXT tab id is absent from tabs() asks about ITS id, not the active tab', () => {
+    // PR #493 review C: the banner derived its id from `resolvedTab()`, which
+    // is null for a context tab id missing from `tabs()` — a tile still
+    // resolving, or one whose tab just closed — and fell back to the GLOBAL
+    // active tab. ChatInputComponent reads the context id, so the banner and
+    // the input overlay could report different compaction states.
+    const h = makeHarness({ sessionContextTabId: 'tile-unknown' });
+    h.isCompactingForTabMock.mockImplementation((id) => id === 'tab-abc');
+
+    expect(h.component.resolvedIsCompacting()).toBe(false);
+    expect(h.isCompactingForTabMock).toHaveBeenCalledWith('tile-unknown');
+    expect(h.isCompactingForTabMock).not.toHaveBeenCalledWith('tab-abc');
+  });
+});
+
+describe('ChatViewComponent — question session routing', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('shows a pending question only in its owning session', () => {
+    const h = makeHarness({ sessionId: 'owner-session' });
+    h.questionRequestsSig.set([
+      {
+        id: 'q-owner',
+        sessionId: 'owner-session',
+        toolName: 'AskUserQuestion',
+        questions: [
+          {
+            question: 'Proceed?',
+            header: 'Choice',
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        timestamp: Date.now(),
+        timeoutAt: 0,
+      },
+    ]);
+    expect(
+      h.component.resolvedQuestionRequests().map((request) => request.id),
+    ).toEqual(['q-owner']);
+    h.questionRequestsSig.set([
+      {
+        id: 'q-other',
+        sessionId: 'other-session',
+        toolName: 'AskUserQuestion',
+        questions: [
+          {
+            question: 'Proceed?',
+            header: 'Choice',
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        timestamp: Date.now(),
+        timeoutAt: 0,
+      },
+    ]);
+    expect(h.component.resolvedQuestionRequests()).toEqual([]);
+  });
+
+  it('repaints when a router target attaches after the first projection', () => {
+    const h = makeHarness({ sessionId: 'owner-session' });
+    h.questionRequestsSig.set([
+      {
+        id: 'late-target',
+        sessionId: 'stale-session',
+        toolName: 'AskUserQuestion',
+        questions: [
+          {
+            question: 'Proceed?',
+            header: 'Choice',
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        timestamp: Date.now(),
+        timeoutAt: 0,
+      },
+    ]);
+    expect(h.component.resolvedQuestionRequests()).toEqual([]);
+    const targetTab = h.activeTabIdSig();
+    h.chatStoreStub.questionTargetTabsFor.mockReturnValue(
+      targetTab ? [targetTab] : [],
+    );
+    h.chatStoreStub.routingTargetRevision.update((value) => value + 1);
+    expect(
+      h.component.resolvedQuestionRequests().map((request) => request.id),
+    ).toEqual(['late-target']);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Test suite
@@ -575,6 +1769,10 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
     expect(h.closeTabMock).toHaveBeenNthCalledWith(1, 'tab-orig-1');
     expect(h.closeTabMock).toHaveBeenNthCalledWith(2, 'tab-orig-2');
     expect(h.deleteSessionMock).toHaveBeenCalledWith('session-uuid-123');
+    expect(h.forgetWorkflowSessionMock).toHaveBeenCalledWith(
+      'session-uuid-123',
+      '/ws',
+    );
 
     const firstClose = h.closeTabMock.mock.invocationCallOrder[0];
     const firstDelete = h.deleteSessionMock.mock.invocationCallOrder[0];
@@ -594,6 +1792,29 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
     );
   });
 
+  it('keeps the origin workspace when it changes during tab close', async () => {
+    const h = makeHarness();
+    primeHappyPath(h);
+    h.confirmWithCheckboxesMock.mockResolvedValueOnce({
+      confirmed: true,
+      checkboxes: { deleteOriginal: true },
+    });
+    h.findTabsBySessionIdMock
+      .mockReturnValueOnce([{ id: 'tab-abc' }])
+      .mockReturnValueOnce([]);
+    h.closeTabMock.mockImplementationOnce(async () => {
+      Object.defineProperty(h.tabManagerStub, 'activeWorkspacePath', {
+        value: '/other',
+        configurable: true,
+      });
+    });
+
+    await h.component.onRewindRequested('msg-delete-orig');
+    expect(h.forgetWorkflowSessionMock).toHaveBeenCalledWith(
+      'session-uuid-123',
+      '/ws',
+    );
+  });
   it('C5/UICS-011 — delete-original aborts when a streaming tab survives closeTab cancellation; warning banner shown', async () => {
     const h = makeHarness();
     primeHappyPath(h);
@@ -878,10 +2099,9 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
     expect(h.showInfoMock).not.toHaveBeenCalled();
   });
 
-  it('canvas-grid mode → rebinds the originating tile in place + switchSession(activate); never opens a second tile via requestCanvasSession', async () => {
+  it('rebinds the originating tile in place + switchSession(activate); never opens a second tile via requestCanvasSession', async () => {
     const h = makeHarness();
     primeHappyPath(h);
-    h.layoutModeSig.set('grid');
 
     await h.component.onRewindRequested('msg-canvas');
 
@@ -905,7 +2125,6 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
   it('C4/UICS-012 — switchSession(activate) throws → swapFailed, error shown, no delete-original', async () => {
     const h = makeHarness();
     primeHappyPath(h);
-    h.layoutModeSig.set('grid');
     h.switchSessionMock.mockRejectedValueOnce(new Error('resume boom'));
     h.confirmWithCheckboxesMock.mockResolvedValueOnce({
       confirmed: true,
@@ -947,6 +2166,275 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
   });
 });
 
+describe('ChatViewComponent — branch (fork) flow', () => {
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(
+    window,
+    'matchMedia',
+  );
+
+  beforeAll(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn((query: string): MediaQueryList => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(() => true),
+      })),
+    });
+  });
+
+  afterAll(() => {
+    if (originalMatchMedia) {
+      Object.defineProperty(window, 'matchMedia', originalMatchMedia);
+    } else {
+      Reflect.deleteProperty(window, 'matchMedia');
+    }
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('opens the forked session as a canvas tile titled "Branch"', async () => {
+    const h = makeHarness();
+    h.forkSessionMock.mockResolvedValueOnce(
+      rpcOk({ newSessionId: 'branch-session-uuid-1' }),
+    );
+
+    await h.component.onBranchRequested('msg-branch');
+
+    expect(h.requestCanvasSessionMock).toHaveBeenCalledWith(
+      'branch-session-uuid-1',
+      'Branch',
+    );
+    expect(h.openSessionTabMock).not.toHaveBeenCalled();
+    expect(h.switchSessionMock).not.toHaveBeenCalled();
+    expect(h.showInfoMock).toHaveBeenCalledWith('Branch created.', null);
+    expect(h.showErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a created branch that could not open as a tile (canvas full / timeout)', async () => {
+    const h = makeHarness();
+    h.forkSessionMock.mockResolvedValueOnce(
+      rpcOk({ newSessionId: 'branch-session-uuid-2' }),
+    );
+    h.requestCanvasSessionMock.mockResolvedValueOnce(false);
+
+    await h.component.onBranchRequested('msg-branch-full');
+
+    expect(h.requestCanvasSessionMock).toHaveBeenCalledWith(
+      'branch-session-uuid-2',
+      'Branch',
+    );
+    expect(h.showInfoMock).not.toHaveBeenCalled();
+    expect(h.showErrorMock).toHaveBeenCalledWith(
+      'Branch created, but it did not open. Open it from Previous sessions.',
+      null,
+    );
+  });
+
+  it('bounds a hung tile load: clears the in-flight guard and reports the branch as still opening', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      h.forkSessionMock.mockResolvedValueOnce(
+        rpcOk({ newSessionId: 'branch-session-uuid-3' }),
+      );
+      h.requestCanvasSessionMock.mockReturnValueOnce(
+        new Promise<boolean>(() => undefined),
+      );
+
+      const done = h.component.onBranchRequested('msg-branch-hung');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await done;
+
+      expect(h.showInfoMock).toHaveBeenCalledWith(
+        'Branch created. It is still opening.',
+        null,
+      );
+      expect(h.showInfoMock).not.toHaveBeenCalledWith('Branch created.', null);
+      expect(h.showErrorMock).not.toHaveBeenCalled();
+      // In-flight cleared: a second request for the same message runs again.
+      h.forkSessionMock.mockResolvedValueOnce(
+        rpcOk({ newSessionId: 'branch-session-uuid-4' }),
+      );
+      await h.component.onBranchRequested('msg-branch-hung');
+      expect(h.forkSessionMock).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('after the timeout, a late failed load shows the did-not-open error', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      h.forkSessionMock.mockResolvedValueOnce(
+        rpcOk({ newSessionId: 'branch-session-uuid-5' }),
+      );
+      let settleLate: (opened: boolean) => void = () => undefined;
+      h.requestCanvasSessionMock.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => (settleLate = resolve)),
+      );
+
+      const done = h.component.onBranchRequested('msg-branch-late-fail');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await done;
+      expect(h.showErrorMock).not.toHaveBeenCalled();
+
+      settleLate(false);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(h.showInfoMock).toHaveBeenCalledWith(
+        'Branch created. It is still opening.',
+        null,
+      );
+      // Scoped to the originating tab, not the global banner.
+      expect(h.showErrorMock).toHaveBeenCalledWith(
+        'Branch created, but it did not open. Open it from Previous sessions.',
+        'tab-abc',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('after the timeout, a late rejected load shows the error scoped to the originating tab', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness({ useRealBanner: true });
+      h.forkSessionMock.mockResolvedValueOnce(
+        rpcOk({ newSessionId: 'branch-session-uuid-7' }),
+      );
+      let rejectLate: (error: Error) => void = () => undefined;
+      h.requestCanvasSessionMock.mockReturnValueOnce(
+        new Promise<boolean>((_resolve, reject) => (rejectLate = reject)),
+      );
+
+      const done = h.component.onBranchRequested('msg-branch-late-reject');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await done;
+      expect(h.realActionBanner.banner()).toEqual({
+        kind: 'info',
+        message: 'Branch created. It is still opening.',
+        tabId: null,
+      });
+
+      rejectLate(new Error('session load failed'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'failure',
+          title:
+            'Branch created, but it did not open. Open it from Previous sessions.',
+          tabId: 'tab-abc',
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('after the timeout, a newer notice is not replaced by a late failure', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness({ useRealBanner: true });
+      h.forkSessionMock
+        .mockResolvedValueOnce(rpcOk({ newSessionId: 'branch-session-uuid-8' }))
+        .mockResolvedValueOnce(
+          rpcOk({ newSessionId: 'branch-session-uuid-9' }),
+        );
+      let settleLate: (opened: boolean) => void = () => undefined;
+      h.requestCanvasSessionMock
+        .mockReturnValueOnce(
+          new Promise<boolean>((resolve) => (settleLate = resolve)),
+        )
+        .mockResolvedValueOnce(true);
+
+      const done = h.component.onBranchRequested('msg-branch-old');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await done;
+
+      // A newer action completes and shows its own banner.
+      await h.component.onBranchRequested('msg-branch-new');
+      const newer = h.realActionBanner.banner();
+      expect(newer).toEqual({
+        kind: 'info',
+        message: 'Branch created.',
+        tabId: null,
+      });
+      h.realActionBanner.showError('Newer action failed.', 'tab-abc');
+      expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'failure',
+          title: 'Newer action failed.',
+          tabId: 'tab-abc',
+        }),
+      );
+      const noticeCount = h.attentionUpsertMock.mock.calls.length;
+
+      settleLate(false);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(h.realActionBanner.banner()).toBe(newer);
+      expect(h.attentionUpsertMock).toHaveBeenCalledTimes(noticeCount);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('after the timeout, a late successful load shows only the still-opening notice', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      h.forkSessionMock.mockResolvedValueOnce(
+        rpcOk({ newSessionId: 'branch-session-uuid-6' }),
+      );
+      let settleLate: (opened: boolean) => void = () => undefined;
+      h.requestCanvasSessionMock.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => (settleLate = resolve)),
+      );
+
+      const done = h.component.onBranchRequested('msg-branch-late-ok');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await done;
+
+      settleLate(true);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(h.showInfoMock).toHaveBeenCalledTimes(1);
+      expect(h.showInfoMock).toHaveBeenCalledWith(
+        'Branch created. It is still opening.',
+        null,
+      );
+      expect(h.showErrorMock).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('surfaces a failed fork and opens no tile', async () => {
+    const h = makeHarness();
+    h.forkSessionMock.mockResolvedValueOnce(rpcFail('SDK fork failed'));
+
+    await h.component.onBranchRequested('msg-branch-fail');
+
+    expect(h.requestCanvasSessionMock).not.toHaveBeenCalled();
+    expect(h.showErrorMock).toHaveBeenCalledWith(
+      'Branch failed: SDK fork failed',
+      null,
+    );
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Per-tile banner scoping — the wrong-session-toast regression.
 //
@@ -958,6 +2446,72 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
 // computeds are exercised end-to-end: a banner scoped to another tile must NOT
 // leak into this tile, a global (`null`) banner must, and the kind must match.
 // ---------------------------------------------------------------------------
+describe('ChatViewComponent — canvas start guard', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  const agents = [
+    { agentId: 'a', agentType: 'Explore', toolCallId: 'tool-a' },
+    { agentId: 'b', agentType: 'Explore', toolCallId: 'tool-b' },
+  ] as SubagentRecord[];
+
+  it.each(['single', 'all'] as const)(
+    'keeps %s resumable entries and shows the cap reason',
+    (mode) => {
+      const h = makeHarness({
+        sessionContextTabId: 'tile-A',
+        useRealBanner: true,
+        startGuard: () => 'Running cap reached',
+      });
+      if (mode === 'single') h.component.handleResumeAgent(agents[0]);
+      else h.component.handleResumeAllAgents(agents);
+      expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
+      expect(h.removeResumableSubagentMock).not.toHaveBeenCalled();
+      expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'failure',
+          title: 'Running cap reached',
+          tabId: 'tile-A',
+        }),
+      );
+    },
+  );
+
+  it.each([null, undefined])(
+    'sends both resume paths when guard is %s',
+    (result) => {
+      const h = makeHarness({
+        startGuard: result === undefined ? undefined : () => null,
+      });
+      h.component.handleResumeAgent(agents[0]);
+      h.component.handleResumeAllAgents(agents);
+      expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(2);
+      expect(h.removeResumableSubagentMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('blocks the budget wrap-up send with the same notice', async () => {
+    const h = makeHarness({
+      sessionContextTabId: 'tile-A',
+      useRealBanner: true,
+      startGuard: () => 'Running cap reached',
+    });
+    await (
+      h.component as unknown as { onBudgetWrapUp(): Promise<void> }
+    ).onBudgetWrapUp();
+    expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
+    expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'failure',
+        title: 'Running cap reached',
+        tabId: 'tile-A',
+      }),
+    );
+  });
+});
+
 describe('ChatViewComponent — per-tile banner scoping', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
@@ -974,6 +2528,31 @@ describe('ChatViewComponent — per-tile banner scoping', () => {
     h.realActionBanner.clear();
   });
 
+  it('renders the info notice in base-content text, not text-success (contrast)', () => {
+    // text-success on the bg-success/10 tint is 2.15:1 in anubis-light; the
+    // carry-over notice and the branch/rewind notices share this banner.
+    const h = makeHarness({
+      useRealBanner: true,
+      renderCompactTemplate: true,
+      sessionContextTabId: 'tile-A',
+    });
+    h.realActionBanner.showInfo(
+      'Continued with Claude in a new chat.',
+      'tile-A',
+    );
+    h.fixture.detectChanges();
+
+    const notice = Array.from(
+      (h.fixture.nativeElement as HTMLElement).querySelectorAll(
+        '[role="status"]',
+      ),
+    ).find((el) => el.textContent?.includes('Continued with Claude'));
+    expect(notice).toBeDefined();
+    expect(notice?.classList.contains('text-base-content')).toBe(true);
+    expect(notice?.classList.contains('text-success')).toBe(false);
+    h.realActionBanner.clear();
+  });
+
   it('does NOT surface a banner scoped to ANOTHER tile (the wrong-session-toast bug)', () => {
     const h = makeHarness({
       useRealBanner: true,
@@ -985,26 +2564,34 @@ describe('ChatViewComponent — per-tile banner scoping', () => {
     h.realActionBanner.clear();
   });
 
-  it('surfaces a global (tabId: null) banner on every tile', () => {
+  it('publishes a global error notice without a tab scope', () => {
     const h = makeHarness({
       useRealBanner: true,
       sessionContextTabId: 'tile-A',
     });
     h.realActionBanner.showError('No active session to rewind.', null);
-    expect(h.component.actionError()).toBe('No active session to rewind.');
-    h.realActionBanner.clear();
+    expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'failure',
+        title: 'No active session to rewind.',
+      }),
+    );
+    expect(h.attentionUpsertMock.mock.calls[0][0].tabId).toBeUndefined();
   });
 
-  it('discriminates by kind — a warning does not leak into the info/error slots', () => {
+  it('publishes a warning scoped to the originating tile', () => {
     const h = makeHarness({
       useRealBanner: true,
       sessionContextTabId: 'tile-A',
     });
     h.realActionBanner.showWarning('rollback skipped', 'tile-A');
-    expect(h.component.actionWarning()).toBe('rollback skipped');
-    expect(h.component.actionInfo()).toBeNull();
-    expect(h.component.actionError()).toBeNull();
-    h.realActionBanner.clear();
+    expect(h.attentionUpsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'warning',
+        title: 'rollback skipped',
+        tabId: 'tile-A',
+      }),
+    );
   });
 });
 
@@ -1023,14 +2610,9 @@ describe('ChatViewComponent — mainPanelShowing() / SESSION_VISIBLE gating', ()
     jest.clearAllMocks();
   });
 
-  it('main panel: true outside grid layout, false in grid layout', () => {
+  it('a view with no session context renders its transcript live', () => {
     const h = makeHarness();
-    // Default single layout → main panel renders its transcript live.
     expect(h.component.mainPanelShowing()).toBe(true);
-
-    // Grid layout → tiles own the live render; the hidden main panel must not.
-    h.layoutModeSig.set('grid');
-    expect(h.component.mainPanelShowing()).toBe(false);
   });
 
   it('tile mode: reflects the injected SESSION_VISIBLE signal', () => {
@@ -1041,7 +2623,7 @@ describe('ChatViewComponent — mainPanelShowing() / SESSION_VISIBLE gating', ()
     // Hidden tile → frozen (not showing).
     expect(h.component.mainPanelShowing()).toBe(false);
 
-    // Becomes visible → shows, independent of the global layout mode.
+    // Becomes visible → shows.
     h.sessionVisibleSig!.set(true);
     expect(h.component.mainPanelShowing()).toBe(true);
   });
@@ -1053,14 +2635,70 @@ describe('ChatViewComponent — mainPanelShowing() / SESSION_VISIBLE gating', ()
 });
 
 // ---------------------------------------------------------------------------
-// showBackgroundStrip() / traySessionId() — tray-on-tiles gating.
-//
-// The main panel (no SESSION_CONTEXT) always renders the background-agent
-// tray, scoped to every session (traySessionId === null). A canvas tile only
-// renders it once its own session has resolved (resolvedSessionId() !== null)
-// — otherwise an unscoped tray would flash before the tile is bound to a real
-// session — and scopes the tray to exactly that session once resolved.
+// TASK_2026_853 (visual review V1) — the install-scope migration notice gate.
+// Electron hosts every chat view in a SessionEmbed, which always provides
+// SESSION_CONTEXT, so the notice must key on the focused full-chrome embed,
+// not on "no session context".
 // ---------------------------------------------------------------------------
+describe('ChatViewComponent — install-scope migration notice gate', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  const shows = (h: ReturnType<typeof makeHarness>): boolean =>
+    (
+      h.component as unknown as { showInstallMigrationNotice(): boolean }
+    ).showInstallMigrationNotice();
+
+  it('shows in the main panel (no session context, VS Code)', () => {
+    expect(shows(makeHarness())).toBe(true);
+  });
+
+  it('shows in the focused full-chrome embed (Electron canvas pane)', () => {
+    const h = makeHarness({
+      sessionContextTabId: 'tile-A',
+      sessionFocused: true,
+      embedChrome: 'full',
+    });
+    expect(shows(h)).toBe(true);
+  });
+
+  it('follows pane focus: an unfocused split pane hides it, refocus shows it', () => {
+    const h = makeHarness({
+      sessionContextTabId: 'tile-B',
+      sessionFocused: false,
+      embedChrome: 'full',
+    });
+    expect(shows(h)).toBe(false);
+    h.sessionFocusedSig!.set(true);
+    expect(shows(h)).toBe(true);
+  });
+
+  it('never shows in a bare embed (harness builder, setup wizard)', () => {
+    const h = makeHarness({
+      sessionContextTabId: 'tile-A',
+      sessionFocused: true,
+      embedChrome: 'bare',
+    });
+    expect(shows(h)).toBe(false);
+  });
+
+  it('never shows in a read-only main view', () => {
+    expect(shows(makeHarness({ readOnly: true }))).toBe(false);
+  });
+
+  it('never shows in a read-only embed, even when focused', () => {
+    const h = makeHarness({
+      sessionContextTabId: 'tile-A',
+      sessionFocused: true,
+      embedChrome: 'full',
+      readOnly: true,
+    });
+    expect(shows(h)).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // TASK_2026_295 — the "N interrupted agents — Resume" banner in tile mode.
 //
@@ -1085,13 +2723,32 @@ describe('ChatViewComponent — resolvedResumableSubagents() scoping', () => {
     } as SubagentRecord;
   }
 
-  it('surfaces an interrupted subagent whose owning session was never resolved', () => {
+  it('never offers a native Codex child for resume and keeps a Claude subagent', () => {
+    const h = makeHarness();
+    h.monitorSubagentsSig.set(
+      new Map([
+        ['toolu_native', { parentToolUseId: 'toolu_native', agentType: 'codex', status: 'interrupted', nativeCycleId: 'thread-1:1', nativeCycleOrdinal: 1 } as SubagentRecord],
+        ['toolu_claude', { parentToolUseId: 'toolu_claude', agentType: 'Explore', status: 'interrupted', taskId: 'task-1' } as SubagentRecord],
+      ]),
+    );
+    // Backend records carry the card id as toolCallId.
+    h.resumableSubagentsSig.set([
+      { ...subagent('toolu_native', h.sessionId), toolCallId: 'toolu_native' },
+      { ...subagent('toolu_claude', h.sessionId), toolCallId: 'toolu_claude' },
+    ] as SubagentRecord[]);
+
+    expect(
+      h.component.resolvedResumableSubagents().map((s) => s.parentToolUseId),
+    ).toEqual(['toolu_claude']);
+  });
+
+  it('keeps an ownerless interrupted subagent out of a session view', () => {
     const h = makeHarness({ sessionContextTabId: 'tab-abc' });
     h.resumableSubagentsSig.set([subagent('toolu_ownerless', undefined)]);
 
     expect(
       h.component.resolvedResumableSubagents().map((s) => s.parentToolUseId),
-    ).toEqual(['toolu_ownerless']);
+    ).toEqual([]);
   });
 
   it('still hides another session`s interrupted subagent', () => {
@@ -1115,37 +2772,339 @@ describe('ChatViewComponent — resolvedResumableSubagents() scoping', () => {
 
     expect(h.component.resolvedResumableSubagents()).toHaveLength(2);
   });
+
+  it('dismisses the banner agents through the store, not the resume path', () => {
+    const h = makeHarness();
+    const agents = [subagent('toolu_a', h.sessionId)];
+
+    h.component.handleDismissResumableAgents(agents);
+
+    expect(h.dismissResumableSubagentsMock).toHaveBeenCalledWith(agents);
+    expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
+    expect(h.removeResumableSubagentMock).not.toHaveBeenCalled();
+  });
 });
 
-describe('ChatViewComponent — showBackgroundStrip() / traySessionId()', () => {
+// -----------------------------------------------------------------------------
+// TASK_2026_596 Batch 20 — plan-limit wiring of the stats strip.
+// -----------------------------------------------------------------------------
+describe('ChatViewComponent — plan limits wiring (TASK_2026_596)', () => {
+  const OWNER_A: QuotaOwnerRef = {
+    key: 'openai-codex#account:aaa',
+    providerId: 'openai-codex',
+    identityKind: 'account',
+    label: 'Codex account',
+  };
+  const OWNER_B: QuotaOwnerRef = {
+    key: 'openai-codex#account:bbb',
+    providerId: 'openai-codex',
+    identityKind: 'account',
+    label: 'Codex account',
+  };
+  const STARTED = Date.UTC(2026, 9, 5, 11, 0, 0);
+
+  function run(
+    agentId: string,
+    parentSessionId: string,
+    extra: Partial<MonitoredAgent> = {},
+  ): MonitoredAgent {
+    return {
+      agentId,
+      cli: 'codex',
+      task: `task ${agentId}`,
+      status: 'completed',
+      startedAt: STARTED,
+      stdout: '',
+      stderr: '',
+      expanded: false,
+      segments: [],
+      streamEvents: [],
+      streamRevision: 0,
+      permissionQueue: [],
+      parentSessionId,
+      ...extra,
+    } as MonitoredAgent;
+  }
+
+  function ownerSnapshot(owner: QuotaOwnerRef): PlanLimitOwnerSnapshot {
+    return {
+      owner,
+      status: 'available',
+      windowSetEstablished: true,
+      windows: [
+        {
+          key: 'weekly_model:opus',
+          kind: 'weekly_model',
+          label: 'Weekly · Opus',
+          modelScope: 'opus',
+          used: { kind: 'percent', percent: 10 },
+          usedSource: 'provider-api',
+          usedObservedAt: STARTED,
+          observedAt: STARTED,
+        },
+      ],
+      ownerEvidence: [],
+    };
+  }
+
+  /** The inspector's limits, from the view's one stats source (Delta 3). */
+  type StatsView = { stats: SessionStatsSource };
+  function statsLimits(h: ReturnType<typeof makeHarness>) {
+    return (h.component as unknown as StatsView).stats.inputs()?.limits;
+  }
+
+  function harness() {
+    // Children are swapped out (NO_ERRORS_SCHEMA) so `TestBed.tick()` can run
+    // the effects without wiring every child component's DI graph.
+    const h = makeHarness({ renderCompactTemplate: true });
+    // The stats show from the first message on (the old strip mount rule).
+    h.messagesSig.set([{ id: 'm1', role: 'user', timestamp: 0 }]);
+    // The monitor's TOLERANT rule (unresolved parent visible everywhere). The
+    // quota and lane tiles must not read it; they use the exact accessor.
+    h.agentsForSessionMock.mockImplementation((sessionId: string) =>
+      h
+        .agentsSig()
+        .filter((a) => !a.parentSessionId || a.parentSessionId === sessionId),
+    );
+    return h;
+  }
+
   afterEach(() => {
     TestBed.resetTestingModule();
+    jest.restoreAllMocks();
     jest.clearAllMocks();
   });
 
-  it('main panel (no SESSION_CONTEXT): always shows the strip, unscoped (null) session', () => {
-    const h = makeHarness();
-    expect(h.component.showBackgroundStrip()).toBe(true);
-    expect(h.component.traySessionId()).toBeNull();
+  it('registers ONE plan-limits scope per surface, bound to its DestroyRef', () => {
+    const h = harness();
+    TestBed.tick();
+
+    expect(h.planLimitsRegisterScopeMock).toHaveBeenCalledTimes(1);
+    expect(h.planLimitsRegisterScopeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ onDestroy: expect.any(Function) }),
+    );
   });
 
-  it('tile mode: hides the strip while the tile session is unresolved', () => {
-    // 'tile-unresolved' has no matching entry in the stubbed tabs() array
-    // (which only contains 'tab-abc'), so resolvedSessionId() returns null —
-    // mirroring a canvas tile whose tab has not yet been bound to a session.
-    const h = makeHarness({ sessionContextTabId: 'tile-unresolved' });
-    expect(h.component.resolvedSessionId()).toBeNull();
-    expect(h.component.showBackgroundStrip()).toBe(false);
-    expect(h.component.traySessionId()).toBeNull();
+  it('scopes the session with its recorded owner keys, and names [] for both once no session is open', () => {
+    const h = harness();
+    h.agentsSig.set([
+      run('a1', h.sessionId, { quotaOwner: OWNER_A }),
+      // No recorded owner: contributes no key, never the current owner's.
+      run('a2', h.sessionId),
+      run('b1', 'session-other', { quotaOwner: OWNER_B }),
+    ]);
+    TestBed.tick();
+
+    expect(h.planLimitsScopeUpdateMock).toHaveBeenLastCalledWith({
+      sessionIds: [h.sessionId],
+      ownerKeys: [OWNER_A.key],
+    });
+
+    h.sessionIdSig.set(null);
+    TestBed.tick();
+
+    expect(h.planLimitsScopeUpdateMock).toHaveBeenLastCalledWith({
+      sessionIds: [],
+      ownerKeys: [],
+    });
+    expect(statsLimits(h)).toBeNull();
   });
 
-  it('tile mode: shows the strip scoped to the resolved session once resolvedSessionId() is non-null', () => {
-    // 'tab-abc' matches the default tabs() stub entry, whose claudeSessionId
-    // is the harness sessionId — simulates a tile already bound to a live session.
-    const h = makeHarness({ sessionContextTabId: 'tab-abc' });
-    expect(h.component.resolvedSessionId()).toBe(h.sessionId);
-    expect(h.component.showBackgroundStrip()).toBe(true);
-    expect(h.component.traySessionId()).toBe(h.sessionId);
+  it('reloads when the recorded owner set changes, not on a usage-only update', () => {
+    const h = harness();
+    h.agentsSig.set([run('a1', h.sessionId, { quotaOwner: OWNER_A })]);
+    TestBed.tick();
+    const calls = h.planLimitsScopeUpdateMock.mock.calls.length;
+
+    h.agentsSig.set([
+      run('a1', h.sessionId, {
+        quotaOwner: OWNER_A,
+        usageTotals: { inputTokens: 5 },
+      }),
+    ]);
+    TestBed.tick();
+    expect(h.planLimitsScopeUpdateMock.mock.calls.length).toBe(calls);
+
+    h.agentsSig.update((list) => [
+      ...list,
+      run('a3', h.sessionId, { quotaOwner: OWNER_B }),
+    ]);
+    TestBed.tick();
+    expect(h.planLimitsScopeUpdateMock).toHaveBeenLastCalledWith({
+      sessionIds: [h.sessionId],
+      ownerKeys: [OWNER_A.key, OWNER_B.key],
+    });
+  });
+
+  it('builds limits from this session`s runs only (F58), and only once a snapshot exists', () => {
+    const h = harness();
+    h.agentsSig.set([
+      run('a1', h.sessionId, { quotaOwner: OWNER_A }),
+      run('a2', h.sessionId),
+      run('b1', 'session-other', { quotaOwner: OWNER_A }),
+    ]);
+    expect(statsLimits(h)).toBeNull();
+
+    h.planLimitsSnapshotSig.set({
+      generatedAt: STARTED,
+      owners: [ownerSnapshot(OWNER_A)],
+      sessionOwners: {
+        [h.sessionId]: { ownerKey: OWNER_A.key, modelScope: 'opus' },
+      },
+    });
+
+    const limits = statsLimits(h);
+    expect(limits?.lanesCount).toBe(2);
+    const statuses = limits?.laneTiles
+      .flatMap((tile) => tile.subgroups)
+      .map((group) => group.ownerStatus)
+      .sort();
+    expect(statuses).toEqual(['not-recorded', 'same']);
+    // The session's backend-resolved scope (`opus`) shows its window tile.
+    expect(limits?.planTiles.some((tile) => tile.kind === 'window')).toBe(true);
+    // A run carries no resolved scope, so model-scoped limits are not applied.
+    const sameGroup = limits?.laneTiles
+      .flatMap((tile) => tile.subgroups)
+      .find((group) => group.ownerStatus === 'same');
+    expect(sameGroup?.notes).toContainEqual({
+      tone: 'info',
+      text: 'Model unknown · model-specific limits are not applied',
+    });
+  });
+
+  it('passes a failed refresh to the strip while data is held, and clears it on the next good read', () => {
+    const h = harness();
+    h.planLimitsSnapshotSig.set({
+      generatedAt: STARTED,
+      owners: [ownerSnapshot(OWNER_A)],
+      sessionOwners: {
+        [h.sessionId]: { ownerKey: OWNER_A.key, modelScope: 'opus' },
+      },
+    });
+    expect(statsLimits(h)?.refreshNotice).toBeUndefined();
+
+    h.planLimitsLoadErrorSig.set(true);
+    expect(statsLimits(h)?.refreshNotice).toMatch(
+      /^Refresh failed — showing last observed data/,
+    );
+
+    h.planLimitsLoadErrorSig.set(false);
+    expect(statsLimits(h)?.refreshNotice).toBeUndefined();
+  });
+
+  it('shows a lane in no session`s tiles until its parent resolves, then only in that session`s', () => {
+    // One surface viewed under two sessions (TestBed mounts one ChatView per
+    // test); the store-level spec covers both sessions side by side.
+    const OTHER = 'session-other';
+    const h = harness();
+    h.planLimitsSnapshotSig.set({
+      generatedAt: STARTED,
+      owners: [ownerSnapshot(OWNER_A)],
+      sessionOwners: {
+        [h.sessionId]: { ownerKey: OWNER_A.key, modelScope: null },
+        [OTHER]: { ownerKey: OWNER_A.key, modelScope: null },
+      },
+    });
+    const lanes = () => statsLimits(h)?.lanesCount;
+
+    // Unresolved parent: the lane is in neither session's tiles, even though
+    // the monitor's tolerant accessor would list it in both.
+    const lane = run('lane', h.sessionId, { quotaOwner: OWNER_A });
+    delete (lane as { parentSessionId?: string }).parentSessionId;
+    h.agentsSig.set([lane]);
+    expect(lanes()).toBe(0);
+    h.sessionIdSig.set(OTHER);
+    expect(lanes()).toBe(0);
+
+    // Resolved to OTHER: only OTHER's tiles count it.
+    h.agentsSig.set([run('lane', OTHER, { quotaOwner: OWNER_A })]);
+    expect(lanes()).toBe(1);
+    h.sessionIdSig.set(h.sessionId);
+    expect(lanes()).toBe(0);
+  });
+
+  it('formats times in the host zone and app locale, never a fixed UTC', () => {
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+    jest
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...real.call(this), timeZone: 'Europe/Berlin' };
+      });
+    const h = harness();
+    // The time options live inside the stats source and reach the view only
+    // through the formatted reset line, so give the window a reset instant.
+    const owner = ownerSnapshot(OWNER_A);
+    const now = Date.UTC(2026, 9, 5, 12, 0, 0); // the harness's `now()`
+    const resetsAt = now + 3 * 60 * 60 * 1000;
+    h.planLimitsSnapshotSig.set({
+      generatedAt: STARTED,
+      owners: [{ ...owner, windows: [{ ...owner.windows[0], resetsAt }] }],
+      sessionOwners: {
+        [h.sessionId]: { ownerKey: OWNER_A.key, modelScope: 'opus' },
+      },
+    });
+
+    const resetLine = statsLimits(h)?.planTiles.find(
+      (tile) => tile.kind === 'window',
+    )?.resetLine;
+    const zoneNameLocale = TestBed.inject(LOCALE_ID);
+    expect(resetLine).toContain(
+      formatLocalAbsolute(resetsAt, now, {
+        timeZone: 'Europe/Berlin',
+        zoneNameLocale,
+      }),
+    );
+    expect(resetLine).not.toContain(
+      formatLocalAbsolute(resetsAt, now, { timeZone: 'UTC', zoneNameLocale }),
+    );
+  });
+
+  describe('toStatsLimitLaneRun', () => {
+    it('marks a run restored only by the restore flag, not by its status', () => {
+      expect(
+        toStatsLimitLaneRun(
+          run('r', 's', { restored: true, status: 'running' }),
+        ).restored,
+      ).toBe(true);
+      expect(
+        toStatsLimitLaneRun(run('l', 's', { status: 'completed' })).restored,
+      ).toBe(false);
+    });
+
+    it.each([
+      ['null', null],
+      ['absent', undefined],
+    ])('passes %s usageTotals through as unknown, never 0', (_label, usage) => {
+      const lane = toStatsLimitLaneRun(
+        run('u', 's', usage === null ? { usageTotals: null } : {}),
+      );
+      expect(lane.usageTotals ?? null).toBeNull();
+    });
+
+    it('uses the card display name, persisted model scope, and keeps an absent owner absent', () => {
+      const named = toStatsLimitLaneRun(
+        run('n', 's', {
+          displayName: 'Codex',
+          model: 'gpt-5-codex',
+          modelScope: 'gpt-5-codex',
+        }),
+      );
+      expect(named.cliLabel).toBe('Codex');
+      expect(named.model).toBe('gpt-5-codex');
+      expect(named.modelScope).toBe('gpt-5-codex');
+      expect(named.quotaOwner).toBeUndefined();
+
+      const bare = toStatsLimitLaneRun(run('b', 's'));
+      expect(bare.cliLabel).toBe('Codex');
+      expect(bare.model).toBeNull();
+    });
+
+    it('labels a restored Ptah CLI run without a display name by product name, never the raw id', () => {
+      const restored = toStatsLimitLaneRun(
+        run('r', 's', { cli: 'ptah-cli', restored: true }),
+      );
+      expect(restored.cliLabel).toBe('Ptah CLI');
+    });
   });
 });
 
@@ -1324,14 +3283,14 @@ describe('ChatViewComponent — panel resize coalescing and teardown (TASK_2026_
     spy.mockRestore();
   });
 
-  it('preserves the 300px/600px panel clamp', () => {
+  it('preserves the 300px/750px panel clamp', () => {
     const service = h.component.panelResizeService;
     service.setCustomWidth(400, 1000);
 
     startDrag(600);
-    moveTo(0); // width 1000 → max 600
+    moveTo(0); // width 1000 → max 750
     tickFrame();
-    expect(service.customWidth()).toBe(600);
+    expect(service.customWidth()).toBe(750);
 
     moveTo(950); // width 50 → min 300
     tickFrame();
@@ -1388,5 +3347,645 @@ describe('ChatViewComponent — panel resize coalescing and teardown (TASK_2026_
     expect(spy).not.toHaveBeenCalled();
 
     spy.mockRestore();
+  });
+});
+
+describe('agent panel narrow overlay mode', () => {
+  let h: ReturnType<typeof makeHarness>;
+  let resizeCallbacks: ResizeObserverCallback[];
+  let observeMock: jest.Mock;
+  let disconnectMock: jest.Mock;
+  let originalResizeObserver: typeof ResizeObserver | undefined;
+
+  beforeEach(() => {
+    resizeCallbacks = [];
+    observeMock = jest.fn();
+    disconnectMock = jest.fn();
+    originalResizeObserver = global.ResizeObserver;
+
+    global.ResizeObserver = jest
+      .fn()
+      .mockImplementation((cb: ResizeObserverCallback) => {
+        resizeCallbacks.push(cb);
+        return {
+          observe: observeMock,
+          unobserve: jest.fn(),
+          disconnect: disconnectMock,
+        };
+      }) as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    if (originalResizeObserver) {
+      global.ResizeObserver = originalResizeObserver;
+    } else {
+      delete (global as Record<string, unknown>)['ResizeObserver'];
+    }
+    h?.fixture.destroy();
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  function emitHostWidth(width: number): void {
+    const entry = {
+      contentRect: { width },
+      target: h.fixture.nativeElement,
+    } as unknown as ResizeObserverEntry;
+
+    resizeCallbacks[0]([entry], {} as ResizeObserver);
+    h.fixture.detectChanges();
+  }
+
+  function panel(): HTMLElement {
+    return h.fixture.nativeElement.querySelector('ptah-agent-monitor-panel');
+  }
+
+  function sidebarTab(): HTMLElement | null {
+    return h.fixture.nativeElement.querySelector('ptah-sidebar-tab');
+  }
+
+  function resizeHandle(): HTMLElement | null {
+    return h.fixture.nativeElement.querySelector('[role="separator"]');
+  }
+
+  function openPanelFromSidebar(): void {
+    const button = h.fixture.nativeElement.querySelector(
+      'ptah-sidebar-tab button',
+    ) as HTMLButtonElement;
+    button.click();
+    h.fixture.detectChanges();
+  }
+
+  it('renders overlay chrome below 600px and wide controls at 600px in both directions', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.fixture.detectChanges();
+    expect(AGENT_PANEL_OVERLAY_BREAKPOINT).toBe(600);
+    expect(observeMock).toHaveBeenCalledWith(h.fixture.nativeElement);
+
+    emitHostWidth(599);
+    openPanelFromSidebar();
+
+    expect(panel().classList.contains('absolute')).toBe(true);
+    expect(panel().classList.contains('inset-0')).toBe(true);
+    expect(panel().classList.contains('w-full')).toBe(true);
+    expect(panel().classList.contains('h-full')).toBe(true);
+    expect(panel().classList.contains('z-20')).toBe(true);
+    expect(panel().classList.contains('bg-base-200')).toBe(true);
+    expect(sidebarTab()).toBeNull();
+    expect(resizeHandle()).toBeNull();
+
+    emitHostWidth(600);
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+    expect(resizeHandle()).not.toBeNull();
+
+    emitHostWidth(599);
+    expect(panel().classList.contains('absolute')).toBe(true);
+    expect(sidebarTab()).toBeNull();
+    expect(resizeHandle()).toBeNull();
+  });
+
+  it('renders an already-open panel as an overlay while its initial width is unknown', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.component.toggleAgentPanel();
+    h.fixture.detectChanges();
+
+    expect(resizeCallbacks.length).toBeGreaterThan(0);
+    expect(panel().classList.contains('absolute')).toBe(true);
+    expect(panel().classList.contains('w-full')).toBe(true);
+    expect(sidebarTab()).toBeNull();
+    expect(resizeHandle()).toBeNull();
+  });
+
+  it('closes the overlay on Escape, restores tab focus, and stays closed when an agent starts running', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.fixture.detectChanges();
+    emitHostWidth(500);
+    openPanelFromSidebar();
+    expect(panel().classList.contains('absolute')).toBe(true);
+    expect(
+      h.fixture.nativeElement.querySelector('button[aria-label="Close panel"]'),
+    ).toBe(document.activeElement);
+
+    // The binding is host-scoped, not document-scoped: a canvas holds many
+    // chat tiles and Escape must close only the tile it was pressed in.
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    h.fixture.detectChanges();
+
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+    expect(resizeHandle()).toBeNull();
+    expect(
+      h.fixture.nativeElement.querySelector('ptah-sidebar-tab button'),
+    ).toBe(document.activeElement);
+
+    h.agentsSig.set([
+      {
+        agentId: 'running-agent',
+        cli: 'ptah-cli',
+        task: 'test task',
+        status: 'running',
+        startedAt: Date.now(),
+        stdout: '',
+        stderr: '',
+        expanded: false,
+        segments: [],
+        streamEvents: [],
+        streamRevision: 0,
+        permissionQueue: [],
+      } as MonitoredAgent,
+    ]);
+    h.fixture.detectChanges();
+
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+  });
+
+  it('keeps the overlay closed after its close button is used and an agent starts running', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.fixture.detectChanges();
+    emitHostWidth(500);
+    openPanelFromSidebar();
+
+    const closeButton = h.fixture.nativeElement.querySelector(
+      'button[aria-label="Close panel"]',
+    ) as HTMLButtonElement;
+    closeButton.click();
+    h.fixture.detectChanges();
+
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+
+    h.agentsSig.set([
+      {
+        agentId: 'running-agent',
+        cli: 'ptah-cli',
+        task: 'test task',
+        status: 'running',
+        startedAt: Date.now(),
+        stdout: '',
+        stderr: '',
+        expanded: false,
+        segments: [],
+        streamEvents: [],
+        streamRevision: 0,
+        permissionQueue: [],
+      } as MonitoredAgent,
+    ]);
+    h.fixture.detectChanges();
+
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+  });
+
+  it('leaves the overlay open when an inner component already claimed Escape (defaultPrevented)', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.fixture.detectChanges();
+    emitHostWidth(500);
+    openPanelFromSidebar();
+    expect(panel().classList.contains('absolute')).toBe(true);
+    const closeSpy = jest.spyOn(h.component, 'closeAgentPanel');
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    event.preventDefault();
+    document.activeElement?.dispatchEvent(event);
+    h.fixture.detectChanges();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(panel().classList.contains('absolute')).toBe(true);
+  });
+
+  it('does not close the panel on Escape when in wide mode', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    h.fixture.detectChanges();
+    emitHostWidth(800);
+    openPanelFromSidebar();
+    expect(resizeHandle()).not.toBeNull();
+
+    h.fixture.nativeElement.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    h.fixture.detectChanges();
+
+    expect(panel().classList.contains('absolute')).toBe(false);
+    expect(sidebarTab()).not.toBeNull();
+    expect(resizeHandle()).not.toBeNull();
+  });
+
+  it('disconnects ResizeObserver on fixture destroy', () => {
+    h = makeHarness({ sessionId: '', renderOverlayTemplate: true });
+    expect(disconnectMock).not.toHaveBeenCalled();
+
+    h.fixture.destroy();
+    expect(disconnectMock).toHaveBeenCalled();
+  });
+});
+
+describe('ChatViewComponent — compact card gate (forced only)', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('renders the condensed card for a user-chosen compact view', () => {
+    const { fixture } = makeHarness({
+      activeTabViewMode: 'compact',
+      renderCompactTemplate: true,
+    });
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('ptah-compact-session-card'),
+    ).not.toBeNull();
+    const region = fixture.nativeElement.querySelector('[inert].hidden');
+    expect(region).not.toBeNull();
+    expect(region.querySelector('ptah-chat-transcript')).not.toBeNull();
+    expect(region.querySelector('ptah-chat-input')).not.toBeNull();
+  });
+
+  it('renders the composer by default and hides it for a read-only host', () => {
+    const editable = makeHarness({ renderCompactTemplate: true });
+    editable.fixture.detectChanges();
+    expect(
+      editable.fixture.nativeElement.querySelector('ptah-chat-input'),
+    ).not.toBeNull();
+    editable.fixture.destroy();
+    TestBed.resetTestingModule();
+
+    const watchOnly = makeHarness({
+      renderCompactTemplate: true,
+      readOnly: true,
+    });
+    watchOnly.fixture.detectChanges();
+    expect(
+      watchOnly.fixture.nativeElement.querySelector('ptah-chat-transcript'),
+    ).not.toBeNull();
+    expect(
+      watchOnly.fixture.nativeElement.querySelector('ptah-chat-input'),
+    ).toBeNull();
+  });
+
+  it('keeps transcript and composer instances through full, compact, full', () => {
+    const h = makeHarness({ renderCompactTemplate: true });
+    const tab = signal({ ...h.activeTabMock() });
+    h.activeTabMock.mockImplementation(() => tab());
+    h.fixture.detectChanges();
+    const transcript = h.fixture.nativeElement.querySelector(
+      'ptah-chat-transcript',
+    );
+    const composer = h.fixture.nativeElement.querySelector('ptah-chat-input');
+    expect(transcript).not.toBeNull();
+    expect(composer).not.toBeNull();
+
+    tab.set({ ...tab(), viewMode: 'compact' });
+    h.fixture.detectChanges();
+    expect(h.fixture.nativeElement.querySelector('ptah-chat-transcript')).toBe(
+      transcript,
+    );
+    expect(h.fixture.nativeElement.querySelector('ptah-chat-input')).toBe(
+      composer,
+    );
+    expect(
+      h.fixture.nativeElement.querySelector('[inert].hidden'),
+    ).not.toBeNull();
+
+    tab.set({ ...tab(), viewMode: 'full' });
+    h.fixture.detectChanges();
+    expect(h.fixture.nativeElement.querySelector('ptah-chat-transcript')).toBe(
+      transcript,
+    );
+    expect(h.fixture.nativeElement.querySelector('ptah-chat-input')).toBe(
+      composer,
+    );
+    expect(h.fixture.nativeElement.querySelector('[inert].hidden')).toBeNull();
+  });
+
+  it('expands a user compact tab once', () => {
+    const h = makeHarness({ activeTabViewMode: 'compact' });
+    h.component.expandToFullView();
+    expect(h.tabManagerStub.toggleTabViewMode).toHaveBeenCalledTimes(1);
+    expect(h.tabManagerStub.toggleTabViewMode).toHaveBeenCalledWith('tab-abc');
+  });
+
+  it('does not toggle a full tab when its card is forced', () => {
+    const h = makeHarness({ activeTabViewMode: 'full', forcedCard: true });
+    h.component.expandToFullView();
+    expect(h.tabManagerStub.toggleTabViewMode).not.toHaveBeenCalled();
+  });
+
+  it('hides the display dock for a user-chosen compact mode', () => {
+    const { fixture } = makeHarness({
+      activeTabViewMode: 'compact',
+      renderCompactTemplate: true,
+      isElectron: true,
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('ptah-sidebar-tab')).toBeNull();
+  });
+
+  it('hides the display dock when card mode is forced', () => {
+    const forced = makeHarness({
+      activeTabViewMode: 'compact',
+      renderCompactTemplate: true,
+      isElectron: true,
+      forcedCard: true,
+    });
+    forced.fixture.detectChanges();
+    expect(
+      forced.fixture.nativeElement.querySelector('ptah-sidebar-tab'),
+    ).toBeNull();
+  });
+
+  it('forces a compact card in full mode and restores the full view when cleared', () => {
+    const { fixture, forcedCardSig } = makeHarness({
+      activeTabViewMode: 'full',
+      forcedCard: true,
+      renderCompactTemplate: true,
+    });
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('ptah-compact-session-card'),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-chat-transcript'),
+    ).toBeNull();
+    expect(fixture.nativeElement.querySelector('ptah-sidebar-tab')).toBeNull();
+
+    forcedCardSig!.set(false);
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('ptah-compact-session-card'),
+    ).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-chat-input'),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-chat-transcript'),
+    ).not.toBeNull();
+  });
+
+  it('renders the full view (not the compact card) for "full"', () => {
+    const { fixture } = makeHarness({
+      activeTabViewMode: 'full',
+      renderCompactTemplate: true,
+    });
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('ptah-compact-session-card'),
+    ).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-chat-input'),
+    ).not.toBeNull();
+  });
+});
+
+// The banner state is covered in session-budget-actions.service.spec.ts and
+// the banner itself in session-budget-banner.component.spec.ts; these cases
+// pin only the view's wiring to its own tab and session.
+describe('ChatViewComponent — session budget banner wiring', () => {
+  const SESSION = '11111111-1111-4111-8111-111111111111';
+  const BUDGET: SessionBudgetState = {
+    sessionId: SESSION,
+    stage: 'handoff',
+    unit: 'tokens',
+    measure: 'tokens',
+    used: 41_200_000,
+    limit: 50_000_000,
+    percent: 82.4,
+    lowerBound: false,
+    revision: 9,
+    compactions: 0,
+    autoHandoff: false,
+  };
+
+  type BudgetView = {
+    resolvedSessionBudget(): SessionBudgetState | null;
+    showSessionBudgetBanner(): boolean;
+    budgetDisplayStage(): SessionBudgetState['stage'] | null;
+    budgetDismissedStage(): SessionBudgetState['stage'] | null;
+    budgetWrapUpSent(): boolean;
+    onBudgetWrapUp(): Promise<void>;
+    onBudgetCancelManualWrapUp(): void;
+    onBudgetDismiss(): void;
+  };
+
+  function setup(
+    budget: SessionBudgetState | null = BUDGET,
+    status: 'loaded' | 'streaming' = 'loaded',
+    liveBudgetStage: 'handoff' | 'limit' | null = null,
+  ) {
+    const h = makeHarness();
+    const tab = signal({
+      id: 'tab-abc',
+      claudeSessionId: SESSION,
+      sessionBudget: budget,
+      liveBudgetStage,
+      status,
+    });
+    h.activeTabMock.mockImplementation(() => tab());
+    return { h, tab, view: h.component as unknown as BudgetView };
+  }
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('passes the tab budget through and shows the banner on the idle active tab', () => {
+    const { view } = setup();
+    expect(view.resolvedSessionBudget()).toBe(BUDGET);
+    expect(view.showSessionBudgetBanner()).toBe(true);
+  });
+
+  it('shows no banner without a budget', () => {
+    const { view } = setup(null);
+    expect(view.showSessionBudgetBanner()).toBe(false);
+  });
+
+  it('keeps the banner while streaming and binds the live display stage', () => {
+    const { tab, view } = setup(
+      { ...BUDGET, stage: 'tighten' },
+      'streaming',
+      'limit',
+    );
+    expect(view.showSessionBudgetBanner()).toBe(true);
+    expect(view.budgetDisplayStage()).toBe('limit');
+
+    tab.update((current) => ({ ...current, status: 'loaded' }));
+    expect(view.budgetDisplayStage()).toBe('tighten');
+  });
+
+  it('queues and cancels a manual budget advisory for this tab', async () => {
+    const { h, view } = setup();
+    const queue = TestBed.inject(FollowUpQueueService);
+    const enqueue = jest.spyOn(queue, 'enqueueBudgetAdvisory').mockReturnValue({
+      tabId: 'tab-abc', sessionId: SESSION, clientMessageId: 'wrap-up',
+    });
+    const withdraw = jest.spyOn(queue, 'withdrawManualBudgetAdvisory').mockReturnValue(true);
+
+    await view.onBudgetWrapUp();
+
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
+      tabId: 'tab-abc', sessionId: SESSION, automatic: false,
+    }));
+    expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
+    expect(view.budgetWrapUpSent()).toBe(true);
+    view.onBudgetCancelManualWrapUp();
+    expect(withdraw).toHaveBeenCalledWith(SESSION);
+  });
+
+  it('dismisses the shown stage locally', () => {
+    const { view } = setup();
+
+    view.onBudgetDismiss();
+
+    expect(view.budgetDismissedStage()).toBe('handoff');
+  });
+});
+
+describe('ChatViewComponent — provider carry-over offer binding', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  const OLD_SESSION = 'sess-old' as CarryOverOffer['sessionId'];
+
+  function banner(generation: number, tabId = 'tab-abc'): AuthRequiredBanner {
+    return {
+      providerId: 'anthropic',
+      message: 'This conversation was started with another provider.',
+      generation,
+      origin: { sessionId: OLD_SESSION, tabId, workspacePath: '/ws' },
+    };
+  }
+
+  function offer(generation: number, tabId = 'tab-abc'): CarryOverOffer {
+    return {
+      generation,
+      sessionId: OLD_SESSION,
+      tabId,
+      workspacePath: '/ws',
+      providerId: 'openai-codex',
+      providerName: 'Codex',
+    };
+  }
+
+  type CarryOverView = {
+    carryOverOffer: () => CarryOverOffer | null;
+    carryOverBusy: () => boolean;
+  };
+
+  /** Render the template with child components as plain elements. */
+  function render(options: { sessionContextTabId?: string } = {}) {
+    const h = makeHarness({ ...options, renderCompactTemplate: true });
+    const view = h.component as unknown as CarryOverView;
+    const bannerEl = (): HTMLElement & {
+      carryOverProvider?: string | null;
+      carryOverBusy?: boolean;
+    } =>
+      (h.fixture.nativeElement as HTMLElement).querySelector(
+        'ptah-auth-required-banner',
+      ) as HTMLElement;
+    /** Detect changes and let the banner's `@defer (on immediate)` load. */
+    const showBanner = async (): Promise<void> => {
+      h.fixture.detectChanges();
+      await h.fixture.whenStable();
+      h.fixture.detectChanges();
+    };
+    return { h, view, bannerEl, showBanner };
+  }
+
+  it('binds the offer in the refused tab and the output calls start once', async () => {
+    const { h, view, bannerEl, showBanner } = render();
+    h.authBannerSig.set(banner(3));
+    h.carryOverOfferSig.set(offer(3));
+    await showBanner();
+
+    expect(view.carryOverOffer()).toEqual(offer(3));
+    expect(view.carryOverBusy()).toBe(false);
+    expect(bannerEl().carryOverProvider).toBe('Codex');
+    expect(bannerEl().carryOverBusy).toBe(false);
+
+    bannerEl().dispatchEvent(new CustomEvent('carryOver'));
+
+    expect(h.carryOverStartMock).toHaveBeenCalledTimes(1);
+    expect(h.carryOverStartMock).toHaveBeenCalledWith(offer(3));
+  });
+
+  it("gives null and today's banner in a view of another tab (AC 7.3)", async () => {
+    const { h, view, bannerEl, showBanner } = render({
+      sessionContextTabId: 'tab-other',
+    });
+    h.authBannerSig.set(banner(3));
+    h.carryOverOfferSig.set(offer(3));
+    await showBanner();
+
+    expect(view.carryOverOffer()).toBeNull();
+    expect(view.carryOverBusy()).toBe(false);
+    expect(bannerEl()).not.toBeNull();
+    expect(bannerEl().carryOverProvider).toBeNull();
+
+    bannerEl().dispatchEvent(new CustomEvent('carryOver'));
+    expect(h.carryOverStartMock).not.toHaveBeenCalled();
+  });
+
+  it('follows the active tab in the main panel', () => {
+    const { h, view } = render();
+    h.authBannerSig.set(banner(3));
+    h.carryOverOfferSig.set(offer(3));
+    expect(view.carryOverOffer()).toEqual(offer(3));
+
+    h.activeTabIdSig.set('tab-other');
+    expect(view.carryOverOffer()).toBeNull();
+  });
+
+  it('gives null for a stale generation (AC 7.3)', async () => {
+    const { h, view, bannerEl, showBanner } = render();
+    h.authBannerSig.set(banner(4));
+    h.carryOverOfferSig.set(offer(3));
+    await showBanner();
+
+    expect(view.carryOverOffer()).toBeNull();
+    expect(bannerEl().carryOverProvider).toBeNull();
+
+    bannerEl().dispatchEvent(new CustomEvent('carryOver'));
+    expect(h.carryOverStartMock).not.toHaveBeenCalled();
+  });
+
+  it('gives null without a banner', () => {
+    const { h, view } = render();
+    h.carryOverOfferSig.set(offer(3));
+    expect(view.carryOverOffer()).toBeNull();
+  });
+
+  it('is busy while the refused tab is pending', async () => {
+    const { h, view, bannerEl, showBanner } = render();
+    h.carryOverPendingTabs.add('tab-abc');
+    h.authBannerSig.set(banner(3));
+    h.carryOverOfferSig.set(offer(3));
+    await showBanner();
+
+    expect(view.carryOverBusy()).toBe(true);
+    expect(bannerEl().carryOverBusy).toBe(true);
+  });
+
+  it('is busy while a carry-over of the refused session runs elsewhere', () => {
+    const { h, view } = render();
+    h.carryOverBusySessions.add(OLD_SESSION);
+    h.authBannerSig.set(banner(3));
+    h.carryOverOfferSig.set(offer(3));
+
+    expect(view.carryOverBusy()).toBe(true);
   });
 });

@@ -1,140 +1,75 @@
 ---
 title: Ptah Tools
-description: Catalog of ptah_* tools exposed by the built-in MCP server.
+description: The groups of ptah_* tools that the built-in MCP server gives to agents.
 ---
 
-The built-in MCP server exposes a curated family of `ptah_*` tools. This page is the quick-reference catalog — grouped by purpose, with the "when to use" for each.
+The [built-in MCP server](/mcp-and-skills/built-in-mcp-server/) gives agents a set of `ptah_*` tools. Agents read the full description and arguments of each tool from the server. This page shows the tool groups.
 
-## Workspace intelligence
+## Workspace and search
 
-| Tool                     | Purpose                                                                                               | Typical use case                                              |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `ptah_workspace_analyze` | Produce a structured analysis of the active workspace (frameworks, entry points, build system, tests) | "What kind of project is this?" at the start of a new session |
-| `ptah_search_files`      | Fast file search across the workspace with glob + content filters                                     | Locate files by name or content without shelling out          |
-| `ptah_get_diagnostics`   | Pull current diagnostics (TS errors, linter warnings). Pass `files` to scope it                       | "What's broken right now?" before proposing fixes             |
-| `ptah_get_dirty_files`   | List unsaved or modified files                                                                        | Sync model context with the user's in-flight edits            |
-| `ptah_count_tokens`      | Count tokens for a string or file against the active model's tokenizer                                | Budget prompt size before a large call                        |
+| Tool                     | What it does                                                   |
+| ------------------------ | -------------------------------------------------------------- |
+| `ptah_workspace_analyze` | Returns the project type, frameworks, and structure            |
+| `ptah_search_files`      | Finds files by glob pattern                                    |
+| `ptah_grep`              | Searches file contents (text or regex), grouped by file, with the enclosing symbol of each match |
+| `ptah_read_symbol`       | Reads one declaration by name, or a line range, with line numbers |
+| `ptah_get_diagnostics`   | Returns errors and warnings. Pass `files` to make it faster    |
+| `ptah_count_tokens`      | Counts the tokens of a file                                    |
+| `ptah_web_search`        | Searches the web                                               |
 
-## Code navigation (LSP-backed)
+## IDE / LSP
 
-| Tool                   | Purpose                         | Typical use case                           |
-| ---------------------- | ------------------------------- | ------------------------------------------ |
-| `ptah_lsp_references`  | Find all references to a symbol | Refactoring impact analysis                |
-| `ptah_lsp_definitions` | Jump to a symbol's definition   | Trace where a function or type is declared |
+`ptah_lsp_references`, `ptah_lsp_definitions`, `ptah_get_dirty_files`.
 
-## Web & search
+## Code index
 
-| Tool              | Purpose                                      | Typical use case                          |
-| ----------------- | -------------------------------------------- | ----------------------------------------- |
-| `ptah_web_search` | Query the web through Ptah's search provider | "What's the current best practice for X?" |
+`ptah_code_search_symbols`, `ptah_code_reindex`, `ptah_ast_analyze`, `ptah_context_enrich_file`, `ptah_get_dependents`, `ptah_get_dependencies`, `ptah_get_symbol_index`, `ptah_relevance_rank_files`, `ptah_project_detect_monorepo`, `ptah_memory_search`.
 
-## Browser automation
+## CLI agents
 
-A Playwright-backed browser the model can drive. Useful for scraping docs, verifying live pages, or end-to-end testing.
+Tools to start, watch, message, and stop CLI agent lanes: `ptah_agent_list`, `ptah_agent_spawn`, `ptah_agent_status`, `ptah_agent_read`, `ptah_agent_message`, `ptah_agent_message_status`, `ptah_agent_report`, `ptah_agent_stop`. This group also has `ptah_run_check` and the `ptah_session_*` tools.
 
-| Tool                                                     | Purpose                                  | Typical use case                          |
-| -------------------------------------------------------- | ---------------------------------------- | ----------------------------------------- |
-| `ptah_browser_navigate`                                  | Open a URL in the managed browser        | Start a browsing session                  |
-| `ptah_browser_content`                                   | Extract the page's rendered text or HTML | Read documentation, forum posts           |
-| `ptah_browser_click`                                     | Click an element by selector or text     | Drive a UI to a specific state            |
-| `ptah_browser_type`                                      | Type into an input                       | Fill forms, search boxes                  |
-| `ptah_browser_screenshot`                                | Capture a screenshot                     | Visual debugging, design review           |
-| `ptah_browser_evaluate`                                  | Run JavaScript in page context           | Read computed values, inspect the DOM     |
-| `ptah_browser_network`                                   | Inspect recent network requests          | Debug API calls                           |
-| `ptah_browser_record_start` / `ptah_browser_record_stop` | Record a browser session to video        | Produce repro clips for bugs              |
-| `ptah_browser_status`                                    | Query browser state                      | Check whether a page has finished loading |
-| `ptah_browser_close`                                     | Close the browser                        | Release resources                         |
+The [agent-lanes skill](/mcp-and-skills/skills/#skill-dependencies) defines how the orchestration skills use these tools.
 
-See [Browser Automation](/browser-automation/) for the full workflow.
+## Git worktrees
 
-## Agent orchestration
+`ptah_git_worktree_add`, `ptah_git_worktree_list`, `ptah_git_worktree_remove`.
 
-Spawn, monitor, and control sub-agents from within a session.
+## Browser
 
-| Tool                | Purpose                                          | Typical use case                                        |
-| ------------------- | ------------------------------------------------ | ------------------------------------------------------- |
-| `ptah_agent_list`   | List available agents                            | Discover which specialists are installed                |
-| `ptah_agent_read`   | Read an agent's definition                       | Inspect the prompt before spawning                      |
-| `ptah_agent_spawn`  | Spawn a sub-agent with a task                    | Parallelize multi-file work or delegate to a specialist |
-| `ptah_agent_status` | Check a running agent's status                   | Poll for completion                                     |
-| `ptah_agent_steer`  | Send a mid-flight instruction to a running agent | Nudge a long-running task                               |
-| `ptah_agent_stop`   | Terminate a running agent                        | Abort runaway work                                      |
+The `ptah_browser_*` tools. See [Browser Automation](/browser-automation/).
 
-:::tip
-Best practice: cap concurrent `ptah_agent_spawn` at **3** to avoid token-budget churn.
-:::
+## Tasks
 
-## Git worktree management
+`ptah_task_create`, `ptah_task_update`, `ptah_task_get`, `ptah_task_list`, `ptah_task_check`.
 
-Keep experiments isolated without cluttering your main checkout.
+## Harness
 
-| Tool                       | Purpose                            | Typical use case                           |
-| -------------------------- | ---------------------------------- | ------------------------------------------ |
-| `ptah_git_worktree_add`    | Create a new worktree for a branch | Spin up an isolated sandbox for a refactor |
-| `ptah_git_worktree_list`   | List existing worktrees            | Audit active experiments                   |
-| `ptah_git_worktree_remove` | Remove a worktree                  | Clean up after merging                     |
+| Tool                               | What it does                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------- |
+| `ptah_harness_search_skills`       | Searches local plugin skills and the skills.sh marketplace                       |
+| `ptah_harness_create_skill`        | Creates a skill as its own `ptah-harness-<name>` plugin                          |
+| `ptah_harness_search_mcp_registry` | Searches the [official MCP registry](/marketplace/mcp-registry/)                  |
+| `ptah_harness_list_installed_mcp`  | Lists the MCP servers in `.vscode/mcp.json` and `.mcp.json` of the workspace     |
+| `ptah_harness_install_mcp_server`  | Writes the config of an MCP server to the target config files                    |
+| `ptah_harness_propose_config`      | Sends a proposed harness config to the user for review                           |
 
-## Validation & harness
+`ptah_harness_create_skill` takes a `scope`:
 
-| Tool                               | Purpose                                                                                                                                                 | Typical use case                         |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `ptah_json_validate`               | Validate JSON against a schema                                                                                                                          | Check config files before writing        |
-| `ptah_harness_create_skill`        | Create a new skill as its own plugin at `~/.ptah/plugins/ptah-harness-<slug>/skills/<slug>/SKILL.md` — see [Harness plugins](/plugins/harness-plugins/) | Capture a reusable workflow on the fly   |
-| `ptah_harness_search_skills`       | Search local plugin skills and the skills.sh marketplace by keyword                                                                                     | Find a skill by intent rather than name  |
-| `ptah_harness_search_mcp_registry` | Search the official MCP registry and Smithery (when a Smithery API key is configured)                                                                   | Discover third-party tools to plug in    |
-| `ptah_harness_list_installed_mcp`  | List every MCP server configured in the harness                                                                                                         | Audit what's connected                   |
-| `ptah_harness_install_mcp_server`  | Write a server's transport config into the target config files                                                                                          | Add a discovered server to the workspace |
-| `ptah_harness_propose_config`      | Hand a partial harness config to the surface for the user to review                                                                                     | Finish a harness build for approval      |
+| `scope`               | Written to                  | Loads in                       |
+| --------------------- | --------------------------- | ------------------------------ |
+| `workspace` (default) | `{workspace}/.ptah/plugins` | This project only              |
+| `user`                | `~/.ptah/plugins`           | All workspaces on this machine |
 
-### Reading a harness search result
+The two scopes use the same plugin ID, so you cannot use the same name in both. See [Harness plugins](/plugins/harness-plugins/).
 
-Both searches return three states, not two:
+## Code execution
 
-| `status`   | Meaning                                                                                      |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| `ok`       | Every source answered. An empty list means the catalogue genuinely has nothing.              |
-| `degraded` | At least one source failed. The list is incomplete and the tool call is flagged as an error. |
+| Tool              | What it does                                       |
+| ----------------- | -------------------------------------------------- |
+| `execute_code`    | Runs code that uses the `ptah` API                 |
+| `approval_prompt` | Asks the user for approval of a tool call          |
 
-The per-source detail is in `sources`: `[{ source, status, count, error? }]`, where a source's
-`status` is `ok`, `unavailable` (not configured on this machine) or `failed`. An empty result is
-only a true negative while the top-level `status` is `ok`.
+## Turn groups on or off
 
-`limit` on `ptah_harness_search_mcp_registry` bounds the **merged** list. Results are drawn
-round-robin across the three registries, so raising the limit never lets one source crowd out
-the others.
-
-### Paging skill search
-
-`ptah_harness_search_skills` takes `limit` and `offset`, which page the **skills.sh** half —
-local plugin results are a complete on-disk inventory and are never paged. The result echoes
-the window and adds:
-
-- `hasMore` — fetch the next page with `offset += limit`.
-- `total` — present **only** when the whole marketplace result set was seen. It is never estimated.
-- `limitedByUpstream` (on the `skills.sh` source entry) — the marketplace caps a single query at
-  200 rows. Past that no further page exists; narrow the query instead.
-
-### Skill scope
-
-`ptah_harness_create_skill` takes `scope`:
-
-| `scope`          | Written to                  | Loads in                                                   |
-| ---------------- | --------------------------- | ---------------------------------------------------------- |
-| `user` (default) | `~/.ptah/plugins`           | every workspace on this machine                            |
-| `workspace`      | `{workspace}/.ptah/plugins` | this project only — commit it and it travels with the repo |
-
-A workspace-scoped skill sits beside `.ptah/specs`, so it can be checked in and shared with the
-team. Both scopes produce the same plugin id, so the same name cannot be used in both — the call
-is refused rather than letting the workspace copy silently shadow the global one.
-
-## Code Execution
-
-| Tool              | Purpose                                                               | Typical use case                                    |
-| ----------------- | --------------------------------------------------------------------- | --------------------------------------------------- |
-| `execute_code`    | Run code in the sandboxed runtime with scoped file and network access | Transform data, verify a snippet, run quick scripts |
-| `approval_prompt` | Request explicit user approval mid-execution                          | Gate side-effectful steps                           |
-
-## Next steps
-
-- [Understand skills](/mcp-and-skills/skills/)
-- [Connect third-party MCP servers](/mcp-and-skills/third-party-mcp/)
+In **Settings → Advanced → MCP & Browser**, you can turn off these groups: Browser Automation, CLI Agents, Git Worktree, IDE / LSP, and JSON Validation (`ptah_json_validate`).

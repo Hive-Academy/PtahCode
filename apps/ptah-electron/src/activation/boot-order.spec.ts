@@ -46,6 +46,7 @@ jest.mock('./plugin-activation', () => ({
 }));
 
 import type { DependencyContainer } from 'tsyringe';
+import type { BootPhase } from '@ptah-extension/shared';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
@@ -56,10 +57,7 @@ import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
 
 import { BootCoordinator } from './boot-coordinator';
 import { createHeavyServicesBooter } from './boot-heavy-services';
-import {
-  startAgentAdapterInitialization,
-  startMembershipVerification,
-} from './bootstrap';
+import { startAgentAdapterInitialization } from './bootstrap';
 
 const WORKSPACE = '/ws';
 
@@ -87,7 +85,8 @@ interface Stubs {
   memoryTriggerStart: jest.Mock;
 }
 
-function makeStubs(): Stubs {
+/** `extra` entries are appended, so a later entry replaces a default one. */
+function makeStubs(extra: Array<[unknown, unknown]> = []): Stubs {
   const openAndMigrate = jest.fn(async () => {
     // A real `openAndMigrate` yields; asserting order across an await is the
     // point, so this one does too.
@@ -131,14 +130,6 @@ function makeStubs(): Stubs {
     ],
     [MEMORY_TOKENS.MEMORY_TRIGGER_SERVICE, { start: memoryTriggerStart }],
     [
-      SKILL_SYNTHESIS_TOKENS.SKILL_SYNTHESIS_SERVICE,
-      {
-        start: jest.fn(async () => {
-          record('skillSynthesis.start');
-        }),
-      },
-    ],
-    [
       PLATFORM_TOKENS.CONTENT_DOWNLOAD,
       {
         getPluginsPath: jest.fn(() => '/plugins'),
@@ -159,6 +150,7 @@ function makeStubs(): Stubs {
     [SDK_TOKENS.SDK_SESSION_IMPORTER, { scanAndImport }],
     // GIT_INFO_SERVICE is deliberately absent: the git-watcher block is
     // non-fatal and this keeps a real chokidar watcher off the test's disk.
+    ...extra,
   ]);
 
   return { container, scanAndImport, openAndMigrate, memoryTriggerStart };
@@ -205,6 +197,29 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+/** Keep the live skill trigger in shutdown refs after runtime boot. */
+describe('skill trigger ref reaches the shutdown refs', () => {
+  it('holds the trigger started during boot', async () => {
+    const skillTrigger = { start: jest.fn(), stop: jest.fn() };
+    const stubs = makeStubs([
+      [SKILL_SYNTHESIS_TOKENS.SKILL_TRIGGER_SERVICE, skillTrigger],
+    ]);
+    const coordinator = new BootCoordinator();
+    const booter = createHeavyServicesBooter({
+      container: stubs.container,
+      coordinator,
+    });
+
+    const reserved = booter.startOrJoin(WORKSPACE);
+    booter.openWindowGate();
+    await reserved;
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(skillTrigger.start).toHaveBeenCalledTimes(1);
+    expect(coordinator.refs.skillTrigger).toBe(skillTrigger);
+  });
+});
+
 describe('activation order — the window comes first', () => {
   it('creates the window before the session import, the harness reconcile and the memory trigger', async () => {
     const order = await driveActivation(makeStubs());
@@ -215,7 +230,6 @@ describe('activation order — the window comes first', () => {
     expect(window).toBeLessThan(order.indexOf('reconcileHarness'));
     expect(window).toBeLessThan(order.indexOf('memoryTrigger.start'));
     expect(window).toBeLessThan(order.indexOf('refreshUserLayer'));
-    expect(window).toBeLessThan(order.indexOf('skillSynthesis.start'));
   });
 
   it('runs NOTHING of the heavy boot before the gate opens', async () => {
@@ -478,18 +492,13 @@ describe('activation order — the persistence gate (TASK_2026_347)', () => {
 });
 
 describe('activation order — the network never gates the window', () => {
-  it('leaves verifyLicense and agentAdapter.initialize pending across window creation', async () => {
-    // Both are started with `void` in `bootstrapElectron`. Modelling that here
-    // with hanging stubs shows the window marker is reached while neither has
-    // resolved — which is precisely what awaiting them used to prevent.
-    let settledLicense = false;
+  it('leaves agentAdapter.initialize pending across window creation', async () => {
+    // It is started with `void` in `bootstrapElectron`. Modelling that here
+    // with a hanging stub shows the window marker is reached while it has not
+    // resolved — which is precisely what awaiting it used to prevent.
     let settledAdapter = false;
 
     const container = makeContainer([
-      [
-        TOKENS.LICENSE_SERVICE,
-        { verifyLicense: jest.fn(() => new Promise(() => undefined)) },
-      ],
       [
         TOKENS.AGENT_ADAPTER,
         {
@@ -499,9 +508,6 @@ describe('activation order — the network never gates the window', () => {
       ],
     ]);
 
-    void startMembershipVerification(container).then(() => {
-      settledLicense = true;
-    });
     void startAgentAdapterInitialization(container).then(() => {
       settledAdapter = true;
     });
@@ -511,7 +517,70 @@ describe('activation order — the network never gates the window', () => {
     record('createMainWindow');
 
     expect(mockCallOrder).toContain('createMainWindow');
-    expect(settledLicense).toBe(false);
     expect(settledAdapter).toBe(false);
+  });
+});
+
+describe('activation order — the boot phase sequence (TASK_2026_380)', () => {
+  /**
+   * Drive the same phases, but through `startPostWindow` so the terminal
+   * `settled` transition — which lives in the coordinator's `.then`, not in
+   * `boot-heavy-services.ts` — is part of the observed sequence.
+   */
+  async function drivePhases(stubs: Stubs): Promise<{
+    phases: BootPhase[];
+    coordinator: BootCoordinator;
+  }> {
+    const phases: BootPhase[] = [];
+    const coordinator = new BootCoordinator();
+    coordinator.onReadinessChange((payload) => {
+      phases.push(payload.phase);
+    });
+    const booter = createHeavyServicesBooter({
+      container: stubs.container,
+      coordinator,
+    });
+
+    const reserved = booter.startOrJoin(WORKSPACE);
+    booter.openWindowGate();
+    coordinator.startPostWindow(async () => {
+      await reserved;
+    });
+    await coordinator.awaitCompletion(5000);
+
+    return { phases, coordinator };
+  }
+
+  it('emits database → harness → sessions → index → settled, in that order', async () => {
+    const { phases } = await drivePhases(makeStubs());
+
+    expect(phases).toEqual([
+      'database',
+      'harness',
+      'sessions',
+      'index',
+      'settled',
+    ]);
+  });
+
+  it('emits no `skills` phase', async () => {
+    // Deliberate: the skill trigger starts INSIDE
+    // `bootThothRuntime`, and `thoth-runtime` is runtime-agnostic — emitting
+    // from there would require it to know a renderer exists.
+    const { phases } = await drivePhases(makeStubs());
+
+    expect(phases).not.toContain('skills');
+  });
+
+  it('leaves the pull answer agreeing with the last push', async () => {
+    const { coordinator } = await drivePhases(makeStubs());
+
+    // `snapshot()` is what `boot:getReadiness` returns; a renderer that missed
+    // every push must land on the same state the pushes described.
+    expect(coordinator.snapshot()).toEqual({
+      readiness: 'ready',
+      phase: 'settled',
+      startedAt: coordinator.startedAt,
+    });
   });
 });

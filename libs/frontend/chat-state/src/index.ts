@@ -10,8 +10,23 @@
  */
 export {
   TabManagerService,
+  ABORT_REASON_SUPERSEDED,
+  ABORT_REASON_TAB_RESET,
   type ClosedTabEvent,
+  type AgentSessionAdoptionMode,
+  type AgentSessionAdoptionResult,
+  type SessionHandoffAdoptionResult,
+  type TerminalTurnPulse,
+  type TerminalTurnClassification,
 } from './lib/tab-manager.service';
+export { WorkflowSessionIndexService } from './lib/workflow-session-index.service';
+export { SessionTurnActivityStore } from './lib/session-turn-activity.store';
+export { isActiveWorkspaceTabSet } from './lib/active-workspace-tab-set';
+export {
+  consumeLegacySetupTabs,
+  type LegacySetupTab,
+  type LegacySetupWorkflow,
+} from './lib/tab-persistence';
 export {
   TabWorkspacePartitionService,
   type WorkspaceTabSet,
@@ -28,10 +43,16 @@ export {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from './lib/model-refresh-control';
-export type {
-  LiveModelStatsPayload,
-  PreloadedStatsPayload,
-} from './lib/tab-state.types';
+export type { LiveModelStatsPayload } from './lib/tab-state.types';
+export { isValidSessionStatsSnapshot } from './lib/session-stats-snapshot';
+export { contextFillStats } from './lib/live-context-stats';
+export {
+  resolveTabModel,
+  resolveTabEffort,
+  type ResolvedTabModel,
+  type ResolvedTabEffort,
+  type TabSettingOrigin,
+} from './lib/tab-session-settings';
 export {
   TabId,
   ConversationId,
@@ -53,7 +74,6 @@ export {
 } from './lib/session-liveness.registry';
 export {
   SurfaceSessionStatsRegistry,
-  type SurfaceModelUsage,
   type SurfaceSessionStats,
 } from './lib/surface-session-stats.registry';
 export {
@@ -61,3 +81,30 @@ export {
   MCP_STATUS_MAP_LIMIT,
   type SessionMcpStatus,
 } from './lib/session-mcp-status.registry';
+export {
+  QueuedFollowUpStore,
+  type QueuedFollowUpEntry,
+  type QueuedFollowUpOutcome,
+  type QueuedFollowUpPhase,
+  type QueuedFollowUpRef,
+} from './lib/queued-follow-up.store';
+export {
+  AUTO_SESSION_TITLE_MAX_LENGTH,
+  DEFAULT_SESSION_NAME_PATTERN,
+  deriveSessionTitle,
+  workspaceLabelFromPath,
+} from './lib/session-identity';
+export {
+  COMMAND_CENTER_PERSONA,
+  commandCenterPersonaFor,
+} from './lib/command-center-persona';
+export {
+  CommandCenterRecordsService,
+  type CommandCenterLastSession,
+  type CommandCenterRunManifest,
+} from './lib/command-center-records';
+export {
+  CommandCenterSendLockService,
+  type CommandCenterSendLockState,
+} from './lib/command-center-send-lock.service';
+export { CommandCenterVoiceSessionService } from './lib/command-center-voice-session.service';

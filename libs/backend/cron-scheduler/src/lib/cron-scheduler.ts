@@ -214,7 +214,10 @@ export class CronScheduler {
     if (!job) throw new JobNotFoundError(id);
     const slot = Math.floor(Date.now() / 1000) * 1000;
     await this.runner.run(job, slot, { signal });
-    return this.runs.latestForJob(id);
+    // Only the run of this slot answers this call. When the runner started
+    // none, an older run must not be reported as the result.
+    const run = this.runs.latestForJob(id);
+    return run && run.scheduledFor === slot ? run : null;
   }
 
   listRuns(id: JobId, opts?: { limit?: number; offset?: number }): JobRun[] {
@@ -239,7 +242,13 @@ export class CronScheduler {
       const next = probe.nextRun()?.getTime() ?? null;
       probe.stop();
       return next;
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the caller gets
+      // null ("no next run") for a job whose expression cannot be probed.
+      this.logger.warn('[cron-scheduler] nextFire probe failed', {
+        jobId: id,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return null;
     }
   }

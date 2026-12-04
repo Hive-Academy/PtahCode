@@ -20,28 +20,56 @@ import { SessionLivenessReconcilerService } from './chat-store/session-liveness-
 import { FilePickerService } from './file-picker.service';
 
 /**
- * Common interface for editor services that support workspace partitioning.
- * Used to avoid static imports of the lazy-loaded editor library.
+ * Common interface for the git services that support workspace partitioning.
+ * Used to avoid a static import of `@ptah-extension/git-ui` at this layer.
  */
-interface WorkspaceAwareService {
-  switchWorkspace(workspacePath: string): void;
-  removeWorkspaceState(workspacePath: string): void;
+/**
+ * The slice of git-ui's `GitDockScopeStore` this layer drives. The store owns
+ * the git services' `switchWorkspace` fan-out (TASK_2026_855): it decides the
+ * dock's root from the workspace AND the active chat session.
+ */
+interface GitDockScopeDriver {
+  setWorkspace(workspacePath: string): void;
+  removeWorkspace(workspacePath: string): void;
+}
+
+interface GitWorkspaceServices {
+  /**
+   * The dock scope store. It owns the five workspace-aware git services:
+   * it switches them on a workspace change and tears a closed folder down
+   * in each of them, so their list and order live in one place.
+   */
+  readonly scope: GitDockScopeDriver;
 }
 
 /**
  * Orchestrates workspace operations across TabManagerService (chat),
  * SessionLoaderService (session cache), FilePickerService (`@` picker file
  * cache), AgentDiscoveryFacade / CommandDiscoveryFacade (`/` picker agent and
- * command caches), EditorService (editor), GitStatusService /
- * GitBranchesService (git state), TerminalService (terminal state),
- * AppStateManager (which view/layout surface is on screen) and
- * ConfirmationDialogService.
+ * command caches), GitStatusService / GitBranchesService (git state),
+ * ReviewDiffService (the review canvas's per-workspace diff cache),
+ * GitReviewService (branch review), ReviewNavigationService (where the review
+ * shell is pointed — a commit, stash file or spot-editor file opened in the
+ * workspace being left is dropped), AppStateManager (which view/layout
+ * surface is on screen) and ConfirmationDialogService.
  *
- * Editor services (EditorService, GitStatusService, GitBranchesService,
- * TerminalService) are resolved dynamically via Injector to avoid static
- * imports of the lazy-loaded editor library. Everything else —
+ * Git services (GitStatusService, GitBranchesService, ReviewDiffService,
+ * GitReviewService, ReviewNavigationService) and the git dock's scope store
+ * (GitDockScopeStore) are resolved dynamically via Injector to avoid a static
+ * import of `@ptah-extension/git-ui` at this layer. A workspace switch is
+ * handed to the scope store, which switches the five services to the dock's
+ * root — the workspace folder, or in Electron the active chat session's
+ * worktree (TASK_2026_855). A workspace removal is handed to the store too,
+ * which tears the folder down in each service. Everything else —
  * TabManagerService, SessionLoaderService, FilePickerService and the two
  * discovery facades — is injected directly and reset synchronously.
+ *
+ * `@ptah-extension/editor` (the former source of `EditorService`) was deleted
+ * in TASK_2026_385 Batch 4.1. Before that, this service resolved
+ * `EditorService` and the two git services in a single `Promise.all`, whose
+ * rejection semantics meant a missing editor chunk silently dropped the git
+ * notification too, with only a `console.warn` nobody read — see
+ * {@link resolveGitServices}.
  *
  * @see IWorkspaceCoordinator for the contract and dependency inversion rationale.
  */
@@ -73,49 +101,52 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
   private readonly workspaceScope = inject(WorkspaceScopeService);
 
   /**
-   * Cached references to editor services, resolved on first use.
-   * These are providedIn: 'root' services from the editor library,
-   * loaded dynamically to respect lazy-load boundaries.
+   * Cached references to the git services, resolved on first use.
+   * These are providedIn: 'root' services from `@ptah-extension/git-ui`,
+   * resolved via dynamic import to avoid a static import at this layer.
    */
-  private editorServices: WorkspaceAwareService[] | null = null;
+  private gitServices: GitWorkspaceServices | null = null;
 
   /**
    * Monotonic switch counter. Incremented on every {@link switchWorkspace}
-   * call and re-checked after each `await` in that call — the editor-service
+   * call and re-checked after each `await` in that call — the git-service
    * resolution and the detached provider-state refresh — so a slower, older
-   * switch cannot apply its editor workspace or its auth/model/effort
+   * switch cannot apply its git workspace or its auth/model/effort
    * round-trips over a newer switch that has since superseded it (rapid
-   * A→B→A). Mirrors the stale-response guards already used in
-   * `GitStatusService.fetchGitInfo` (`workspaceAtFetchTime`) and
-   * `EditorWorkspaceHelper.loadFileTree` (request-id).
+   * A→B→A). Mirrors the stale-response guard already used in
+   * `GitStatusService.fetchGitInfo` (`workspaceAtFetchTime`).
    */
   private switchGeneration = 0;
 
   /**
-   * Lazily resolve editor services via dynamic import + Injector.
-   * Returns empty array if editor library hasn't been loaded yet.
+   * Lazily resolve the git services via dynamic import + Injector.
+   *
+   * Deliberately does NOT swallow a failed resolution to `[]`. Before
+   * TASK_2026_385 Batch 4.1 this method also imported the (now-deleted)
+   * `@ptah-extension/editor` module in the same `Promise.all`, so a missing
+   * editor chunk was an expected, swallowed state — but that meant ANY
+   * failure, including a genuinely broken git-ui import, silently dropped
+   * the workspace-switch notification to `GitStatusService` /
+   * `GitBranchesService` with only a `console.warn` nobody read. With only
+   * `@ptah-extension/git-ui` left — a library that is statically imported
+   * and eagerly bundled by `app.config.ts`, never lazy-loaded — a failed
+   * import here cannot legitimately mean "not loaded yet"; it is a real
+   * fault. Both call sites ({@link switchWorkspace}, {@link
+   * removeWorkspaceState}) already wrap this in their own `try`/`catch` with
+   * a loud `console.error`, so this method lets the error propagate to them
+   * instead of hiding it.
    */
-  private async resolveEditorServices(): Promise<WorkspaceAwareService[]> {
-    if (this.editorServices !== null && this.editorServices.length > 0) {
-      return this.editorServices;
-    }
+  private async resolveGitServices(): Promise<GitWorkspaceServices> {
+    if (this.gitServices !== null) return this.gitServices;
 
-    try {
-      const editorModule = await import('@ptah-extension/editor/services');
-      this.editorServices = [
-        this.injector.get(editorModule.EditorService),
-        this.injector.get(editorModule.GitStatusService),
-        this.injector.get(editorModule.GitBranchesService),
-        this.injector.get(editorModule.TerminalService),
-      ];
-      return this.editorServices;
-    } catch (error) {
-      console.warn(
-        '[WorkspaceCoordinator] Editor services not available yet (editor chunk may not be loaded):',
-        error instanceof Error ? error.message : String(error),
-      );
-      return [];
-    }
+    // All of them come from the services-only entry by dynamic import, so
+    // this layer keeps no static edge to git-ui and never loads the review
+    // shell's chunks (which the VS Code package does not ship).
+    const git = await import('@ptah-extension/git-ui/services');
+    this.gitServices = {
+      scope: this.injector.get(git.GitDockScopeStore),
+    };
+    return this.gitServices;
   }
 
   async switchWorkspace(newPath: string): Promise<void> {
@@ -127,7 +158,7 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
     // in order.
     //
     // The three picker caches MUST be reset here, before the awaited
-    // editor-service resolution below: any window in which they still hold the
+    // git-service resolution below: any window in which they still hold the
     // old root's data is a window in which a picker lies (TASK_2026_200,
     // criterion 11). All three own their invalidation rather than having their
     // signals cleared from here, because each must also discard the RPC
@@ -140,12 +171,14 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
     // `_isLoading`), so there is no separate switch method to call.
     //
     // `appState` swaps the whole view slice (`currentView` / `openViews`, plus
-    // the in-surface pointers `thothActiveTab` / `marketplaceActiveProvider`)
-    // onto the new workspace's slice and goes LAST, so the surface only flips
-    // once the tab, session and picker state behind it is already the new
-    // workspace's. Without it the shell keeps rendering the previous
-    // workspace's view — tribunal, say — now backed by the new workspace's
-    // (empty) slice, which is the symptom TASK_2026_195 was filed for.
+    // the in-surface pointer `thothActiveTab`) onto the new workspace's slice;
+    // the configuration surfaces and the Marketplace page memory
+    // `marketplaceRoute` are global and do not swap. It goes LAST, so the
+    // surface only flips once the tab, session and picker state behind it is
+    // already the new workspace's. Without it the shell keeps rendering the
+    // previous workspace's view — tribunal, say — now backed by the new
+    // workspace's (empty) slice, which is the symptom TASK_2026_195 was filed
+    // for.
     // FIRST in the fan-out (TASK_2026_345, judge round 1). Every cache keyed by
     // `WorkspaceScopeService.scopeKey` — the plugin catalog and the model list —
     // is invalidated the instant this returns, and `refreshWorkspaceProviderState`
@@ -173,19 +206,20 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
     });
 
     try {
-      const services = await this.resolveEditorServices();
-      // The editor chunk resolution above is the one `await` in this method, so
+      const git = await this.resolveGitServices();
+      // The git chunk resolution above is the one `await` in this method, so
       // it is the one place a superseded switch can regain control after a
       // newer one has already applied. Dropping the stale continuation here
       // also skips its `refreshWorkspaceProviderState` below, which is correct:
       // the newer switch dispatched its own refresh under a newer generation.
       if (generation !== this.switchGeneration) return;
-      for (const svc of services) {
-        svc.switchWorkspace(newPath);
-      }
+      // The scope store switches the five git services, in order, to the
+      // dock's root for this workspace (the folder, or the active session's
+      // worktree in Electron).
+      git.scope.setWorkspace(newPath);
     } catch (error) {
       console.error(
-        '[WorkspaceCoordinator] Failed to switch editor services workspace:',
+        '[WorkspaceCoordinator] Failed to switch git services workspace:',
         error,
       );
     }
@@ -217,13 +251,13 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
    * `ptah tui`), so that snapshot is exactly the thing not to trust.
    *
    * Two lines, and deliberately no more. The per-folder teardown — tabs,
-   * sessions, editor state — is already done by `removeWorkspaceState`, which
+   * sessions, git state — is already done by `removeWorkspaceState`, which
    * `ElectronLayoutService` calls for the folder being removed BEFORE it gets
    * here. What was missing is only the transition itself.
    */
   clearWorkspace(): void {
     // Supersede any switch still in flight. Without this, a `switchWorkspace`
-    // whose editor-chunk `await` resolves after the last folder closed would
+    // whose git-chunk `await` resolves after the last folder closed would
     // carry on and re-resolve auth/model/effort for a workspace that is gone.
     this.switchGeneration += 1;
     this.workspaceScope.switchTo(null);
@@ -244,13 +278,9 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
    * newer switch has started — dropping the stale continuation instead of
    * clobbering the current workspace's state.
    *
-   * Residual window: a response for an older generation could still land
-   * mid-`Promise.all` (auth already re-checked, models/effort in flight). The
-   * backend resolves "current workspace" at RPC-processing time and these RPCs
-   * carry no workspace parameter, so fully closing that window would require
-   * threading the workspace path through `auth:getAuthStatus`/`config:models-list`
-   * — a larger change out of this task's scope. This guard narrows the window
-   * to that single interleaving and matches the pattern used elsewhere here.
+   * `config:models-list` carries the workspace path and `ModelStateService`
+   * drops replies for another scope; the fresh model read below supersedes any
+   * read that started before this workspace's auth resolved.
    */
   private async refreshWorkspaceProviderState(
     generation: number,
@@ -261,8 +291,12 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
       // stale continuation rather than re-resolve models/effort for a
       // workspace the user has already switched away from.
       if (generation !== this.switchGeneration) return;
+      // `fresh`: a read for this scope that started before auth resolved (a
+      // new tab) used the previous workspace's auth env. Joining it would
+      // publish that answer under this scope's key, so start a new read; the
+      // older one then drops itself on the generation check.
       await Promise.all([
-        this.modelState.refreshModels(),
+        this.modelState.refreshModels({ fresh: true }),
         this.effortState.refreshEffort(),
       ]);
     } catch (error) {
@@ -280,13 +314,11 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
     this.appState.removeWorkspaceState(workspacePath);
 
     try {
-      const services = await this.resolveEditorServices();
-      for (const svc of services) {
-        svc.removeWorkspaceState(workspacePath);
-      }
+      const git = await this.resolveGitServices();
+      git.scope.removeWorkspace(workspacePath);
     } catch (error) {
       console.error(
-        '[WorkspaceCoordinator] Failed to remove editor services workspace state:',
+        '[WorkspaceCoordinator] Failed to remove git services workspace state:',
         error,
       );
     }
@@ -299,6 +331,14 @@ export class WorkspaceCoordinatorService implements IWorkspaceCoordinator {
         (tab) => tab.status === 'streaming' && tab.claudeSessionId != null,
       )
       .map((tab) => tab.claudeSessionId as SessionId);
+  }
+
+  getSessionIds(workspacePath: string): SessionId[] {
+    const ids = new Set<SessionId>();
+    for (const tab of this.tabManager.getWorkspaceTabs(workspacePath)) {
+      if (tab.claudeSessionId != null) ids.add(tab.claudeSessionId);
+    }
+    return [...ids];
   }
 
   confirm(options: ConfirmDialogOptions): Promise<boolean> {

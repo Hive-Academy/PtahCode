@@ -1,238 +1,204 @@
-<!--
-  SettingsComponent - Compact VS Code Sidebar Design
-
-  Visibility Rules:
-  - Authentication: Always visible
-  - Model Selection & Autopilot: Visible after auth configured
-  - MCP Port & LLM Providers: Available to everyone
-
-  Follows VS Code UX Guidelines:
-  - Icons: 16-20px (was 24px+)
-  - Headings: 14-16px (text-sm)
-  - Padding: 12-16px (px-3, py-3)
-  - Compact spacing: space-y-3, gap-2
--->
-
-<div class="h-full overflow-y-auto bg-base-100">
-  <div class="max-w-4xl mx-auto px-3 py-3 space-y-3 md:px-6 lg:px-8">
-    <!-- Compact Header with back button -->
-    <div class="flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <button
-          class="btn btn-ghost btn-xs gap-1.5"
-          (click)="backToChat()"
-          aria-label="Back to Chat"
-          data-testid="settings-back"
-        >
-          <lucide-angular [img]="ArrowLeftIcon" class="w-3.5 h-3.5" />
-          <span class="text-xs">Back</span>
-        </button>
-        <h1 class="text-sm font-semibold">Settings</h1>
-      </div>
+<div class="settings-page h-full [container-type:size] overflow-y-auto [scrollbar-gutter:stable_both-edges] bg-surface-0">
+  <ptah-settings-layout
+    navMode="navigation"
+    navTestId="settings-tabs"
+    navLabel="Settings sections"
+    [tabs]="settingsTabs()"
+    [selected]="selectedSettingsTab()"
+    (selectedChange)="setActiveTab($event)"
+    [title]="activeTabTitle()"
+    [description]="activeTabDescription()"
+    [icon]="activeTabIcon()"
+    [titleLevel]="1"
+  >
+    <div nav-header class="flex flex-col gap-[var(--ptah-settings-nav-gap)]">
+      <!-- F34: the button reads its inline padding from the control token, so Back and the title share the nav inset. -->
+      <button type="button" ptahButton variant="ghost" size="sm" class="self-start [--ptah-control-px:var(--ptah-settings-nav-px)]" aria-label="Back to Chat" data-testid="settings-back" (click)="backToChat()">
+        <lucide-angular [img]="ArrowLeftIcon" class="w-4 h-4" aria-hidden="true" />
+        Back to chat
+      </button>
+      <h2 class="px-[var(--ptah-settings-nav-px)] text-[length:var(--ptah-text-section-title-size)] leading-[var(--ptah-text-section-title-leading)] font-[number:var(--ptah-text-section-title-weight)]">Settings</h2>
     </div>
-
-    <!-- License Status Card -->
-    <ptah-license-status-card />
-
-    <!-- Data Portability -->
-    <div class="border border-secondary/30 rounded-md bg-secondary/5">
-      <div class="p-3">
-        <div class="flex items-center gap-1.5 mb-2">
-          <lucide-angular
-            [img]="ArrowLeftRightIcon"
-            class="w-3.5 h-3.5 text-secondary"
-          />
-          <h2 class="text-xs font-medium uppercase tracking-wide">
-            Data Portability
-          </h2>
-        </div>
-        <p class="text-xs text-base-content-muted mb-3">
-          Export or import your settings, API keys, and preferences.
-        </p>
-        <div class="flex gap-2">
-          <button
-            class="btn btn-outline btn-xs gap-1 flex-1"
-            [disabled]="isExporting()"
-            (click)="exportSettings()"
-            aria-label="Export settings"
-          >
-            @if (isExporting()) {
-              <span class="loading loading-spinner loading-xs"></span>
-            } @else {
-              <lucide-angular [img]="UploadIcon" class="w-3 h-3" />
-            }
-            <span>Export</span>
-          </button>
-          <button
-            class="btn btn-outline btn-xs gap-1 flex-1"
-            [disabled]="isImporting()"
-            (click)="importSettings()"
-            aria-label="Import settings"
-          >
-            @if (isImporting()) {
-              <span class="loading loading-spinner loading-xs"></span>
-            } @else {
-              <lucide-angular [img]="DownloadIcon" class="w-3 h-3" />
-            }
-            <span>Import</span>
-          </button>
+    <!-- The layout hides [nav-header] below its 640px split, so a narrow container keeps a way back
+         in the header actions. It has no test id: settings-back stays unique. The wrapper owns the
+         hide rule: the ptahButton display rule has id specificity and wins over a utility on the button. -->
+    <span actions class="[@container(min-width:640px)]:hidden" data-narrow-back-slot>
+      <button type="button" ptahIconButton label="Back to Chat" data-narrow-back (click)="backToChat()">
+        <lucide-angular [img]="ArrowLeftIcon" class="w-4 h-4" aria-hidden="true" />
+      </button>
+    </span>
+    <!-- The layout hides [nav-footer] below its 640px split: a custom endpoint keeps a compact warning here.
+         It has no test id (custom-provider-security-copy stays unique). The wrapper owns the hide rule. -->
+    @if (authState.isCustomProviderSelected()) {
+      <div header-band class="[@container(min-width:640px)]:hidden" data-narrow-endpoint-warning>
+        <div class="mb-ptah-group flex min-w-0 flex-wrap items-center gap-ptah-inline text-xs text-base-content-muted">
+          <ptah-status status="warning" label="Custom endpoint" />
+          <code class="min-w-0 break-words font-semibold">{{ authState.selectedCustomHost() }}</code>
         </div>
       </div>
+    }
+    <div nav-footer class="flex flex-col gap-[var(--ptah-space-3)] border-t border-[var(--ptah-border-color)] px-[var(--ptah-settings-nav-px)] py-[var(--ptah-space-3)]">
+      <dl data-testid="settings-context" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-ptah-inline text-[length:var(--ptah-text-caption-size)] leading-[var(--ptah-text-caption-leading)]">
+        @for (row of contextRows(); track row.key) {
+          <dt class="text-base-content-muted">{{ row.term }}</dt>
+          <dd class="truncate text-end text-base-content" [attr.title]="row.title">{{ row.value }}</dd>
+        }
+      </dl>
+      @if (authState.isCustomProviderSelected()) {
+        <div data-testid="custom-provider-security-copy" class="flex min-w-0 items-start gap-ptah-inline text-xs text-base-content-muted">
+          <ptah-status status="warning" appearance="dot" label="Custom endpoint" />
+          <div class="min-w-0 break-words">
+            <strong class="text-base-content">Custom endpoint</strong>
+            <p>Your own endpoint. Credentials and prompts go from this machine to <code class="font-semibold">{{ authState.selectedCustomHost() }}</code> — a host you added. Ptah does not operate, vet, or monitor it, and no Ptah server is involved either way.</p>
+          </div>
+        </div>
+      } @else {
+        <div data-testid="builtin-provider-security-copy" class="flex min-w-0 items-start gap-ptah-inline text-xs text-base-content-muted">
+          <span class="shrink-0" role="img" aria-label="Local"><lucide-angular [img]="SecurityIcon" class="size-[var(--ptah-icon-sm)]" aria-hidden="true" /></span>
+          <div class="min-w-0 break-words">
+            <strong class="text-base-content">Runs 100% locally</strong>
+            <p>Credentials go straight from this machine to your provider. No proxies, no Ptah servers.</p>
+          </div>
+        </div>
+      }
     </div>
-
-    <!-- Tab Bar (4 tabs: Providers, Agent Orchestration, Advanced, Search & Voice) -->
-    <div class="tabs tabs-boxed bg-base-200/50 p-1 gap-1 flex-wrap">
-      <button
-        class="tab tab-sm flex-1 gap-1.5"
-        [class.tab-active]="activeSettingsTab() === 'claude-auth'"
-        (click)="setActiveTab('claude-auth')"
-      >
-        <lucide-angular [img]="KeyIcon" class="w-3 h-3" />
-        <span class="text-xs">Providers</span>
-      </button>
-      <button
-        class="tab tab-sm flex-1 gap-1.5"
-        [class.tab-active]="activeSettingsTab() === 'orchestration'"
-        (click)="setActiveTab('orchestration')"
-      >
-        <lucide-angular [img]="CpuIcon" class="w-3 h-3" />
-        <span class="text-xs">Agent Orchestration</span>
-      </button>
-      <button
-        class="tab tab-sm flex-1 gap-1.5"
-        [class.tab-active]="activeSettingsTab() === 'pro-features'"
-        (click)="setActiveTab('pro-features')"
-      >
-        <lucide-angular [img]="SparklesIcon" class="w-3 h-3" />
-        <span class="text-xs">Advanced</span>
-      </button>
-      <button
-        class="tab tab-sm flex-1 gap-1.5"
-        [class.tab-active]="activeSettingsTab() === 'tools'"
-        (click)="setActiveTab('tools')"
-      >
-        <lucide-angular [img]="GlobeIcon" class="w-3 h-3" />
-        <span class="text-xs">Search &amp; Voice</span>
-      </button>
-    </div>
-
+    <div ptahMotionStage [motionIndex]="settingsTabIndex()">
     <!-- ============================================ -->
-    <!-- Tab 1: Claude Auth                          -->
+    <!-- Tab 1: Providers (tab id remains claude-auth) -->
     <!-- ============================================ -->
     @if (activeSettingsTab() === 'claude-auth') {
-      <div
-        class="border border-secondary/30 rounded-md bg-secondary/5"
-        data-testid="settings-section-auth"
-      >
-        <div class="p-3">
-          <div class="flex items-center gap-1.5 mb-2">
-            <span class="text-sm">🔐</span>
-            <h2 class="text-xs font-medium uppercase tracking-wide">
-              Authentication
-            </h2>
-          </div>
-          <p class="text-xs text-base-content-muted mb-2">
-            Configure your authentication method to connect with AI providers.
-          </p>
-          <!--
-            Two mutually exclusive security claims.
-
-            The built-in line is unchanged and stays exactly true for the shipped
-            providers: every one of those base URLs is in Ptah's own source, so
-            "no proxies, no Ptah servers" is an auditable statement.
-
-            A user-defined endpoint cannot borrow that claim. Ptah neither
-            operates nor vets the host, and an OpenAI-lane entry is additionally
-            served through a translation proxy running on this machine — so the
-            custom line names the host instead of making a promise about it.
-          -->
-          @if (authState.isCustomProviderSelected()) {
-            <div
-              class="flex items-start gap-1.5 p-2 rounded bg-warning/10 border border-warning/20 mb-3"
-              data-testid="custom-provider-security-copy"
-            >
-              <span class="text-warning text-[10px] shrink-0 mt-0.5">●</span>
-              <p class="text-[10px] text-base-content-muted leading-relaxed">
-                <strong class="text-base-content-muted"
-                  >Your own endpoint.</strong
-                >
-                Credentials and prompts go from this machine to
-                <code class="text-[10px] font-semibold">{{
-                  authState.selectedCustomHost()
-                }}</code>
-                — a host you added. Ptah does not operate, vet, or monitor it,
-                and no Ptah server is involved either way.
-              </p>
-            </div>
-          } @else {
-            <div
-              class="flex items-start gap-1.5 p-2 rounded bg-success/10 border border-success/20 mb-3"
-              data-testid="builtin-provider-security-copy"
-            >
-              <span class="text-success text-[10px] shrink-0 mt-0.5">●</span>
-              <p class="text-[10px] text-base-content-muted leading-relaxed">
-                <strong class="text-base-content-muted"
-                  >Runs 100% locally.</strong
-                >
-                Your credentials go directly from this machine to the AI
-                provider — no proxies, no Ptah servers involved.
-              </p>
-            </div>
-          }
-          <ptah-auth-config />
-
-          <!-- Provider Model Mapping - shown when provider auth + key configured -->
-          @if (showProviderModels()) {
-            <div class="divider my-2 text-[10px] opacity-50">
-              Provider Model Mapping
-            </div>
-            <p class="text-xs text-base-content-muted mb-3">
-              Override default Anthropic model aliases with models from your
-              provider.
-            </p>
-            <ptah-provider-model-selector
-              [providerId]="authState.effectiveProviderId()"
-              [hasKey]="authState.hasProviderCredential()"
-              [scope]="'mainAgent'"
-            />
-          }
+      <div class="ptah-motion-panel" animate.leave="ptah-motion-leave">
+      <!-- Deferred like tabs 2-4: the Providers page (with its named-accounts UI) and the agents routing below it
+           (CLI matrix, background model roles) are one chunk, so the eager route stays inside its bundle budget and
+           one load failure shows one recovery. Deep links apply once the page renders. -->
+      @defer (on immediate) {
+        <div class="ptah-motion-panel flex flex-col gap-[var(--ptah-gap-section)] [&>*:focus-within]:z-[var(--ptah-z-raised)]" animate.enter="ptah-motion-enter">
+        <ptah-providers-settings
+          class="block"
+          [focusTarget]="providersTarget()"
+          (focusTargetConsumed)="providersTarget.set(null)"
+          [requestedProviderId]="requestedProviderId() ?? ''"
+          (requestedProviderConsumed)="consumeRequestedProvider($event)"
+          [requestedDrawer]="requestedDrawer()"
+          (requestedDrawerConsumed)="requestedDrawer.set(null)"
+        />
+        <ptah-agents-routing-settings
+          class="block"
+          [focusTarget]="agentsRoutingTarget()"
+          (focusTargetConsumed)="agentsRoutingTarget.set(null)"
+          (codexSettingsRequested)="openCodexSettings()"
+        />
         </div>
+      } @placeholder {
+        <div aria-busy="true"><ptah-skeleton shape="block" /></div>
+      } @error {
+        <!-- The boot auth check lands here when no credential is set, so a failed chunk must stay
+             recoverable. A remount would fail again (the failure is cached): Reload restarts the renderer. -->
+        <div data-testid="providers-settings-load-error" class="flex flex-col items-start gap-ptah-controls">
+          <!-- The panel shows no projected content in the error state, so the one Reload button
+               (with its test id) follows the panel instead of the panel's own action. The panel's
+               error section is the one alert region: a second role="alert" here would announce twice. -->
+          <ptah-state-panel state="error" body="The Providers page could not load. Reload the window to try again." />
+          <button type="button" ptahButton variant="primary" data-testid="providers-settings-reload" (click)="reloadWindow()">Reload</button>
+        </div>
+      }
       </div>
     }
 
     <!-- ============================================ -->
-    <!-- Tab 2: Agent Orchestration                  -->
+    <!-- Tab 2: Context Management (tab id remains orchestration) -->
     <!-- ============================================ -->
+    <!-- Context Management, Advanced and Search & Voice are deferred into their own chunks (the eager route is at its bundle budget);
+         the aria-busy placeholder keeps the harness waitForSettled waiting until they load.
+         It owns no deep-link section: the CLI matrix and the background roles moved to Providers. -->
     @if (activeSettingsTab() === 'orchestration') {
-      <ptah-agent-orchestration-config>
-        <ptah-cli-config
-          [autoOpenProviderId]="requestedProviderId()"
-          (ptahCliChanged)="onPtahCliChanged()"
-        />
-      </ptah-agent-orchestration-config>
+      <div class="ptah-motion-panel" animate.leave="ptah-motion-leave">
+      @defer (on immediate) {
+        <div class="ptah-motion-panel" animate.enter="ptah-motion-enter">
+        <ptah-orchestration-settings />
+        </div>
+      } @placeholder {
+        <div aria-busy="true"><ptah-skeleton shape="block" /></div>
+      }
+      </div>
+    }
+
+    <!-- Child page of Context Management: Decision matrix (Electron only) -->
+    @if (activeSettingsTab() === 'matrix' && isElectron) {
+      <div class="ptah-motion-panel" animate.leave="ptah-motion-leave">
+      @defer (on immediate) {
+        <div class="ptah-motion-panel" animate.enter="ptah-motion-enter">
+        <ptah-decision-matrix-page (back)="setActiveTab('orchestration')" />
+        </div>
+      } @placeholder {
+        <div aria-busy="true"><ptah-skeleton shape="block" /></div>
+      }
+      </div>
     }
 
     <!-- ============================================ -->
-    <!-- Tab 3: Advanced (System Prompt, MCP Port, VS Code LM) -->
+    <!-- Tab 3: Advanced (import & export, agent behaviour, output style, MCP, VS Code LM) -->
     <!-- ============================================ -->
     @if (activeSettingsTab() === 'pro-features') {
-      <ptah-enhanced-prompts-config />
-      <ptah-output-style-config />
-      <ptah-workflows-config />
-      <ptah-mcp-port-config />
-      <ptah-vscode-lm-config (modelChanged)="onModelChanged()" />
+      <div class="ptah-motion-panel flex flex-col gap-[var(--ptah-gap-section)]" animate.leave="ptah-motion-leave">
+      @defer (on immediate) {
+        <div class="ptah-motion-panel" animate.enter="ptah-motion-enter">
+        <ptah-advanced-settings (modelChanged)="onModelChanged()" />
+        </div>
+      } @placeholder {
+        <div aria-busy="true"><ptah-skeleton shape="block" /></div>
+      }
+      <!-- The same form section as the Advanced sections above it: title and note in the aside column,
+           the actions in the controls column. The sr-only h2 keeps the section name of the tab.
+           Glass on: the card owns the inset (global .settings-page rule), so the form section has no block padding. -->
+      <section
+        aria-labelledby="settings-setup-heading"
+        data-testid="settings-setup"
+        data-glass-surface="content"
+      >
+        <h2 id="settings-setup-heading" class="sr-only">Setup</h2>
+        <ptah-form-section
+          id="advanced-setup"
+          heading="Setup"
+          [divider]="true"
+          description="Run the first-run steps again, or check the Claude Code install."
+          [wide]="true"
+          [icon]="SetupIcon"
+          flushInGlass
+        >
+          <div class="flex flex-wrap items-center gap-ptah-controls">
+            <button type="button" ptahButton variant="secondary" data-testid="settings-run-onboarding-again" (click)="runOnboardingAgain()">
+              <lucide-angular [img]="PlayIcon" class="size-[var(--ptah-icon-sm)]" aria-hidden="true" />
+              Run onboarding again
+            </button>
+            @if (isElectron) {
+              <button type="button" ptahButton variant="secondary" data-testid="settings-check-claude-code" (click)="checkClaudeCode()">
+                <lucide-angular [img]="RefreshIcon" class="size-[var(--ptah-icon-sm)]" aria-hidden="true" />
+                Check Claude Code
+              </button>
+            }
+          </div>
+        </ptah-form-section>
+      </section>
+      </div>
     }
 
     <!-- ============================================ -->
     <!-- Tab 4: Search & Voice (web search + voice transcription) -->
     <!-- ============================================ -->
     @if (activeSettingsTab() === 'tools') {
-      <!-- Web Search Config (free for all users, not premium-gated) -->
-      <ptah-web-search-config />
-
-      @if (isElectron) {
-        <ptah-voice-config />
+      <div class="ptah-motion-panel" animate.leave="ptah-motion-leave">
+      @defer (on immediate) {
+        <div class="ptah-motion-panel" animate.enter="ptah-motion-enter">
+        <ptah-search-voice-settings />
+        </div>
+      } @placeholder {
+        <div aria-busy="true"><ptah-skeleton shape="block" /></div>
       }
+      </div>
     }
-  </div>
+    </div>
+
+  </ptah-settings-layout>
+  <ptah-settings-toast />
 </div>

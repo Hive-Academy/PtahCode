@@ -1,111 +1,119 @@
-<div class="flex h-full">
-  <!-- Main chat content -->
-  <div class="flex-1 flex flex-col min-w-0 relative">
-    @if (resolvedViewMode() === 'compact' && resolvedActiveTab()) {
+<!-- Shell: main chat content plus the optional agent sidebar. -->
+<div class="cs-shell flex h-full w-full relative">
+  <!-- Main chat content. -->
+  <div class="flex-1 flex flex-col min-w-0 min-h-0 relative" data-glass-surface="chrome">
+    @if (showCompactCard() && resolvedActiveTab()) {
       <!-- ============================================================ -->
-      <!-- COMPACT VIEW: Condensed session card with activity feed      -->
+      <!-- COMPACT CARD: selected by the user or forced by a host        -->
       <!-- ============================================================ -->
       <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
         <ptah-compact-session-card
           class="flex-1 min-h-0"
           [tab]="resolvedActiveTab()!"
+          [needsYouCount]="needsYouCount()"
           (expandToFull)="expandToFullView()"
         />
       </div>
-    } @else {
+    }
+    @if (!forcedCard() || !resolvedActiveTab()) {
       <!-- ============================================================ -->
-      <!-- FULL VIEW: Standard chat view with messages and input        -->
+      <!-- SESSION VIEW: retained for user compact, torn down for forced -->
       <!-- ============================================================ -->
+      <ptah-chat-session-layout
+        [class.hidden]="userCompact()"
+        [attr.inert]="userCompact() ? '' : null"
+      >
 
-      <!-- Session Stats Summary (only when there are messages) -->
-      @if (resolvedMessages().length > 0) {
+      <!-- One-time install-scope migration notice (design-spec §3): top of the
+           main chat view, above the transcript, until the user dismisses it. -->
+      @if (showInstallMigrationNotice()) {
         <div
-          class="p-1 bg-base-200/30"
-          animate.enter="banner-enter"
-          animate.leave="banner-leave"
+          class="mx-auto px-2 flex-shrink-0"
+          style="width: calc(100% - 1.5rem); max-width: var(--chat-content-max-width, 758px)"
+          data-test="install-migration-notice-slot"
         >
-          <ptah-session-stats-summary
-            [messages]="resolvedMessages()"
-            [preloadedStats]="resolvedPreloadedStats()"
-            [liveModelStats]="resolvedLiveModelStats()"
-            [modelUsageList]="resolvedModelUsageList()"
-            [compactionCount]="resolvedCompactionCount()"
+          <ptah-install-scope-migration-notice
+            (dismissed)="onInstallMigrationNoticeDismissed($event)"
           />
         </div>
       }
 
-      <!-- MCP chip. Its own row rather than inside the stats summary: the MCP
-           picture arrives at session init, before the first message, and the
-           stats bar only renders once messages exist. No wrapper — the chip
-           owns its own spacing and collapses to nothing when the session
-           reported no servers and no notice. -->
-      <ptah-mcp-status-chip
-        [sessionId]="resolvedSessionId()"
-        [tabId]="resolvedTabId()"
-      />
-
-      <!-- Persistent background-agents tray. On the main panel it renders once
-           and shows every session's agents; inside a canvas tile it renders
-           scoped to that tile's own session (traySessionId). Lives under the
-           stats summary so it never competes with the streamed output at the
-           bottom. Focus/steer/stop/background are handled inside the tray
-           against each agent's owning session. -->
-      @if (showBackgroundStrip()) {
-        <ptah-background-agent-tray
-          class="flex-shrink-0"
-          [sessionId]="traySessionId()"
-        />
+      <!-- Agent-started session hint. It lives at the top of the full view
+           while the composer remains enabled. -->
+      @if (resolvedAgentOrigin(); as origin) {
+        <div
+          class="px-2 pt-1 flex-shrink-0"
+          data-test="agent-origin-banner-slot"
+        >
+          <ptah-agent-origin-banner
+            [origin]="origin"
+            [parentTitle]="agentParentTitle()"
+            (openParent)="onOpenAgentParent($event)"
+          />
+        </div>
       }
 
       <!-- Compaction Notification Banner -->
       <div class="px-2">
         <ptah-compaction-notification [isCompacting]="resolvedIsCompacting()" />
-        @if (resolvedCompactionMarker(); as m) {
+        @if (visibleCompactionMarker(); as m) {
           <ptah-compaction-marker
             [summary]="m.summary"
-            [preTokens]="m.preTokens"
-            [postTokens]="m.postTokens"
+            [boundaryId]="m.boundaryId"
+            [measurement]="m.measurement"
+            [idleCompaction]="m.idleCompaction"
             [durationMs]="m.durationMs"
           />
         }
       </div>
 
-      <div class="flex-1 flex flex-col min-h-0 relative">
+      <div sessionTranscript class="flex-1 flex flex-col min-h-0 relative">
         @for (tabId of transcriptTabIds(); track tabId) {
           <ptah-chat-transcript
+            [attr.data-tab-id]="tabId"
             [tabId]="tabId"
+            [entering]="tabId === enteringTabId()"
+            (entranceScrollRestored)="onEntranceScrollRestored(tabId)"
+            [paneSwitching]="tabId === pendingEntranceTabId() || tabId === enteringTabId()"
+            [leaving]="tabId === leavingTabId() && tabId !== resolvedTabId()"
+              [overlapping]="tabId === leavingTabId() && enteringTabId() === resolvedTabId()"
             [active]="tabId === resolvedTabId() && mainPanelShowing()"
             [isSessionActive]="resolvedSessionIsActive()"
+            [historyReplaying]="isHistoryReplaying(tabId)"
+            [hasOlderHistory]="hasOlderHistory(tabId)"
+            [olderHistoryLoading]="isOlderHistoryLoading(tabId)"
+            (olderHistoryRequested)="onOlderHistoryRequested(tabId)"
             (branchRequested)="onBranchRequested($event)"
             (rewindRequested)="onRewindRequested($event)"
             (promptSelected)="handlePromptSelected($event)"
+            (resumeRequested)="handleResumeRequested($event)"
           />
         } @empty {
           <!-- No tab yet (fresh chat): the empty state lives per-transcript, so
                render it here directly until the first tab exists. -->
           <ptah-chat-empty-state
             class="absolute inset-0 flex items-center justify-center"
+            [showReadiness]="true"
             (promptSelected)="handlePromptSelected($event)"
+            (resumeRequested)="handleResumeRequested($event)"
           />
         }
       </div>
 
-      <!-- Branch/Rewind action error banner (auto-clears after 4s) -->
-      @if (actionError(); as errMsg) {
-        <div
-          class="px-4 py-2 mx-2 my-1 rounded-md bg-error/10 border border-error/30 text-error text-xs"
-          role="alert"
-          animate.enter="banner-enter"
-          animate.leave="banner-leave"
-        >
-          {{ errMsg }}
-        </div>
+      <div sessionControls class="mx-auto flex-shrink-0" style="width: calc(100% - 1.5rem); max-width: var(--chat-content-max-width, 758px)">
+      @if (olderHistoryAlert(); as alert) {
+        @if (alert.tabId === resolvedTabId()) {
+          <div class="px-4 py-2 mx-2 my-1 rounded-md bg-error/10 border border-error/30 text-error text-xs" role="alert">
+            {{ alert.message }}
+          </div>
+        }
       }
-
-      <!-- Branch/Rewind action info banner (auto-clears after 4s) -->
+      <!-- Action info banner: branch/rewind (4s) and carry-over notices.
+           Text is base-content: text-success on this tint is 2.15:1 in
+           anubis-light. The green tint and border keep the success cue. -->
       @if (actionInfo(); as infoMsg) {
         <div
-          class="px-4 py-2 mx-2 my-1 rounded-md bg-success/10 border border-success/30 text-success text-xs"
+          class="px-4 py-2 mx-2 my-1 rounded-md bg-success/10 border border-success/30 text-base-content text-xs"
           role="status"
           animate.enter="banner-enter"
           animate.leave="banner-leave"
@@ -120,29 +128,117 @@
           [resumableSubagents]="resolvedResumableSubagents()"
           (resumeRequested)="handleResumeAgent($event)"
           (resumeAllRequested)="handleResumeAllAgents($event)"
+          (dismissRequested)="handleDismissResumableAgents($event)"
         />
       </div>
 
-      <!-- Auth Required Banner (e.g. expired Codex token) -->
+      <!-- Session budget banner: handoff and limit -->
+      @if (showSessionBudgetBanner()) {
+        <ptah-session-budget-banner
+          [budget]="resolvedSessionBudget()"
+          [displayStage]="budgetDisplayStage()"
+          [dismissedStage]="budgetDismissedStage()"
+          [wrapUpSent]="budgetWrapUpSent()"
+          [handoffLabel]="budgetHandoffLabel()"
+          [autoHandoffQueued]="budgetAutoHandoffQueued()"
+          [manualWrapUpQueued]="budgetManualWrapUpQueued()"
+          [advisoryWait]="budgetAdvisoryWait()"
+          [handoffNotice]="budgetHandoffNotice()"
+          (wrapUp)="onBudgetWrapUp()"
+          (retryHandoff)="onBudgetRetryHandoff()"
+          (dismiss)="onBudgetDismiss()"
+          (cancelAutoHandoff)="onBudgetCancelAutoHandoff()"
+          (cancelManualWrapUp)="onBudgetCancelManualWrapUp()"
+        />
+      }
+
+      <!-- Session overdue notice: the host saw no activity. Display only. -->
+      @if (overdueNotice(); as overdue) {
+        <ptah-session-overdue-banner [notice]="overdue" />
+      }
+
+      <!-- Auth Required Banner (e.g. expired Codex token). Deferred: it only
+           shows after a refused send, so it stays out of the initial bundle. -->
       @if (authRequiredBanner(); as authBanner) {
         <div class="px-2 py-1">
-          <ptah-auth-required-banner
-            [message]="authBanner.message"
-            [providerId]="authBanner.providerId"
-            (reauth)="onAuthReauth()"
-            (dismiss)="onAuthBannerDismiss()"
-          />
+          @defer (on immediate) {
+            <ptah-auth-required-banner
+              [message]="authBannerMessage()"
+              [providerId]="authBanner.providerId"
+              [reauthBusy]="providerSessionChecking()"
+              [carryOverProvider]="carryOverOffer()?.providerName ?? null"
+              [carryOverBusy]="carryOverBusy()"
+              (reauth)="onAuthReauth()"
+              (dismiss)="onAuthBannerDismiss()"
+              (carryOver)="onCarryOver()"
+            />
+          }
+          @if (providerSessionCheckNote(); as note) {
+            <p role="status" class="mt-2 text-sm text-error" data-testid="provider-session-check-note">{{ note }}</p>
+          }
+          @if (authBanner.providerId === 'openai-codex' && codexReauthVisible()) {
+            <div class="mt-2">
+              <ptah-codex-sign-in-block layout="compact" connectionRole="chosen" />
+              @if (codexReauthFailure(); as failure) {
+                <p role="alert" class="mt-2 text-sm text-error">{{ failure }}</p>
+                <button type="button" ptahButton class="mt-2" (click)="onAuthReauth()">Try again</button>
+              }
+              @if (codexReauthRunning()) {
+                <button type="button" ptahButton variant="ghost" class="mt-2" data-testid="codex-reauth-cancel" (click)="onCodexReauthCancel()">
+                  Cancel sign-in
+                </button>
+              }
+            </div>
+          }
         </div>
       }
 
-      <!-- Cloud voice-provider failure toast with switch-to-local action -->
-      <ptah-voice-provider-error-toast />
+      @if (resumeFailedNotice(); as resumeNotice) {
+        <div class="px-2 py-1">
+          <div
+            class="rounded border border-warning/40 bg-base-300/30 px-2 py-1.5 text-[11px]"
+            role="alert"
+            data-testid="provider-session-resume-failed"
+          >
+            <p class="text-base-content-muted leading-snug">
+              The provider could not reopen this conversation. Start a new
+              session to continue.
+            </p>
+            <div class="mt-1.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                ptahButton variant="primary" size="xs"
+                data-testid="provider-session-resume-start-new"
+                (click)="onResumeFailedStartNew(resumeNotice.tabId)"
+              >
+                Start a new session in this tab
+              </button>
+              <button
+                type="button"
+                ptahButton variant="ghost" size="xs"
+                (click)="onResumeFailedDismiss(resumeNotice.tabId)"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      }
 
-      <!-- Collapsed Permission Badge (doesn't block chat area) -->
-      <ptah-permission-badge
-        [permissions]="chatStore.unmatchedPermissions()"
-        (responded)="chatStore.handlePermissionResponse($event)"
-      />
+      @if (!readOnly && resolvedHarnessProposal(); as harnessProposal) {
+        <div
+          class="px-2 py-1"
+          animate.enter="banner-enter"
+          animate.leave="banner-leave"
+        >
+          <ptah-harness-proposal-banner
+            [proposal]="harnessProposal"
+            [applyState]="resolvedHarnessApplyState()"
+            [isStreaming]="resolvedIsStreaming()"
+            (applyRequested)="onApplyHarnessProposal()"
+          />
+        </div>
+      }
 
       <!-- AskUserQuestion Cards — session-scoped to prevent showing in all canvas tiles -->
       @for (questionReq of resolvedQuestionRequests(); track questionReq.id) {
@@ -152,110 +248,40 @@
           animate.leave="banner-leave"
         >
           <ptah-question-card
+            [attr.data-request-id]="questionReq.id"
             [request]="questionReq"
             (answered)="chatStore.handleQuestionResponse($event)"
           />
         </div>
       }
 
-      <!-- Queued Content Indicator -->
-      @if (resolvedQueuedContent()) {
-        <div
-          class="px-4 pb-2 border-t border-primary/20 bg-primary/5"
-          animate.enter="banner-enter"
-          animate.leave="banner-leave"
-        >
-          <div class="flex items-center justify-between gap-2 py-2">
-            <!-- Left: Queue icon and text -->
-            <div class="flex items-center gap-2 text-sm">
-              <lucide-angular
-                [img]="BellIcon"
-                class="w-4 h-4 text-primary animate-pulse"
-                aria-hidden="true"
-              />
-              <span class="text-primary font-medium">Message queued</span>
-              <span class="text-base-content-muted"
-                >(will send when Claude finishes)</span
-              >
-            </div>
-
-            <!-- Right: Edit + Cancel buttons -->
-            <div class="flex items-center gap-1">
-              <button
-                class="btn btn-ghost btn-xs"
-                (click)="editQueue()"
-                type="button"
-                title="Edit queued message"
-              >
-                Edit
-              </button>
-              <button
-                class="btn btn-ghost btn-xs"
-                (click)="cancelQueue()"
-                type="button"
-                title="Cancel queued message"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-
-          <!-- Queued content preview (click to edit) -->
-          <button
-            class="w-full text-left text-xs text-base-content-muted bg-base-200 hover:bg-base-300 rounded px-2 py-1 max-h-12 overflow-hidden transition-colors cursor-text"
-            (click)="editQueue()"
-            type="button"
-            title="Edit queued message"
-          >
-            {{ resolvedQueuedContent()?.substring(0, 100) }}
-            @if (
-              resolvedQueuedContent() && resolvedQueuedContent()!.length > 100
-            ) {
-              <span>...</span>
-            }
-          </button>
+      </div>
+      <!-- Input Area (in normal flow at the bottom). -->
+      @if (!readOnly) {
+        <div sessionComposer class="flex-shrink-0">
+          <ptah-background-task-tiles-container [tabId]="resolvedTabId()" />
+          <ptah-chat-input />
         </div>
       }
-
-      <!-- Input Area Collapse Toggle (full-width bar above input) -->
-      <button
-        class="w-full flex items-center justify-center gap-1 py-0.5 bg-base-200/50 hover:bg-base-200 border-t border-base-300 cursor-pointer transition-colors text-base-content-muted hover:text-base-content flex-shrink-0"
-        (click)="toggleInputCollapse()"
-        [title]="inputCollapsed() ? 'Show input area' : 'Hide input area'"
-        type="button"
-      >
-        <lucide-angular
-          [img]="inputCollapsed() ? ChevronUpIcon : ChevronDownIcon"
-          class="w-3.5 h-3.5"
-        />
-        <span class="text-[10px] font-medium uppercase tracking-wider">{{
-          inputCollapsed() ? 'Show Input' : 'Hide Input'
-        }}</span>
-      </button>
-
-      <!-- Input Area (sticky at bottom, never shrinks) — collapsible with animation -->
-      <div
-        class="flex-shrink-0 input-collapse-wrapper"
-        [class.input-collapsed]="inputCollapsed()"
-      >
-        <ptah-chat-input class="border-t border-base-300" />
-      </div>
+      </ptah-chat-session-layout>
     }
   </div>
 
-  @if (!hideAgentSidebar) {
-    <!-- Agents vertical toggle tab (per-session) -->
-    <ptah-sidebar-tab
-      label="Agents"
-      side="right"
-      [isOpen]="agentPanelOpen()"
-      [badgeType]="agentBadgeType()"
-      size="sm"
-      (toggled)="toggleAgentPanel()"
-    />
+  @if (!dockEnabled && !hideAgentSidebar && !showCompactCard()) {
+    <!-- Agents vertical toggle tab (per-session). In overlay mode, hide when open to give chat 100% width. -->
+    @if (!isOverlay() || !panelOpen()) {
+      <ptah-sidebar-tab
+        label="Agents"
+        side="right"
+        [isOpen]="panelOpen()"
+        [badgeType]="agentBadgeType()"
+        size="sm"
+        (toggled)="toggleAgentPanel()"
+      />
+    }
 
-    <!-- Resize handle between chat and agent panel -->
-    @if (agentPanelOpen()) {
+    <!-- Resize handle between chat and agent panel (hidden in overlay mode) -->
+    @if (panelOpen() && !isOverlay()) {
       <div
         class="flex items-center justify-center cursor-col-resize px-1 flex-shrink-0 z-10 group touch-none"
         role="separator"
@@ -273,9 +299,10 @@
     <!-- Agent monitor panel (session-scoped) -->
     <ptah-agent-monitor-panel
       [embeddedAgents]="sessionAgents()"
-      [embeddedOpen]="agentPanelOpen()"
+      [embeddedOpen]="panelOpen()"
       [sessionId]="resolvedSessionId()"
-      (closed)="agentPanelOpen.set(false)"
+      [isOverlay]="isOverlay()"
+      (closed)="closeAgentPanel()"
     />
   }
 </div>

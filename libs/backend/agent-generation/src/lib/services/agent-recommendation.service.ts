@@ -6,10 +6,9 @@
  * is in how the LLM customizes each agent's template with the project analysis,
  * not in whether an agent gets selected.
  *
- * NOTE: this catalog is the wizard's picker source and MUST stay in sync with
- * `libs/backend/agent-generation/templates/agents/*.template.md`. An agent that
- * exists as a template but is missing here is never offered in the wizard and
- * therefore never generated (historical `visual-reviewer` drop).
+ * NOTE: this catalog is the wizard's picker source. It is empty while the
+ * built-in agent roles are retired. Custom agents remain available through
+ * their separate workflow.
  *
  * @module @ptah-extension/agent-generation/services
  */
@@ -39,136 +38,9 @@ interface AgentMetadata {
  * Every agent is always recommended — customization happens
  * at the template level via LLM-driven analysis.
  *
- * Keep in sync with the `templates/agents/*.template.md` set.
+ * Built-in catalog is empty after role retirement.
  */
-/**
- * Agents offered in the picker but NOT pre-selected — opt-in specialists a user
- * adds only when relevant, so they aren't force-generated into every project.
- */
-const OPT_IN_AGENT_IDS = new Set<string>(['video-director']);
-
-const AGENT_CATALOG: AgentMetadata[] = [
-  {
-    id: 'project-manager',
-    name: 'Project Manager',
-    description:
-      'Analyzes requirements, creates task descriptions, and validates delivery',
-    category: 'planning',
-    icon: 'project',
-  },
-  {
-    id: 'software-architect',
-    name: 'Software Architect',
-    description:
-      'Investigates codebase, designs implementation plans, and defines architecture',
-    category: 'planning',
-    icon: 'architecture',
-  },
-  {
-    id: 'team-leader',
-    name: 'Team Leader',
-    description:
-      'Decomposes plans into tasks, coordinates developers, and manages batches',
-    category: 'planning',
-    icon: 'team',
-  },
-  {
-    id: 'frontend-developer',
-    name: 'Frontend Developer',
-    description:
-      'Implements UI components, handles state management, and builds responsive interfaces',
-    category: 'development',
-    icon: 'frontend',
-  },
-  {
-    id: 'backend-developer',
-    name: 'Backend Developer',
-    description:
-      'Implements APIs, database logic, business services, and server-side code',
-    category: 'development',
-    icon: 'backend',
-  },
-  {
-    id: 'devops-engineer',
-    name: 'DevOps Engineer',
-    description:
-      'Manages CI/CD pipelines, containerization, deployment, and infrastructure',
-    category: 'development',
-    icon: 'devops',
-  },
-  {
-    id: 'senior-tester',
-    name: 'Senior Tester',
-    description:
-      'Creates comprehensive test suites, verifies implementations, and ensures quality',
-    category: 'qa',
-    icon: 'test',
-  },
-  {
-    id: 'code-style-reviewer',
-    name: 'Code Style Reviewer',
-    description:
-      'Reviews code for formatting, naming conventions, and style consistency',
-    category: 'qa',
-    icon: 'style',
-  },
-  {
-    id: 'code-logic-reviewer',
-    name: 'Code Logic Reviewer',
-    description:
-      'Reviews business logic, identifies bugs, and validates implementation correctness',
-    category: 'qa',
-    icon: 'logic',
-  },
-  {
-    id: 'researcher-expert',
-    name: 'Researcher Expert',
-    description:
-      'Investigates technologies, researches solutions, and provides technical guidance',
-    category: 'specialist',
-    icon: 'research',
-  },
-  {
-    id: 'modernization-detector',
-    name: 'Modernization Detector',
-    description:
-      'Identifies outdated patterns, suggests improvements, and detects technical debt',
-    category: 'specialist',
-    icon: 'modernize',
-  },
-  {
-    id: 'ui-ux-designer',
-    name: 'UI/UX Designer',
-    description:
-      'Designs user interfaces, creates visual specifications, and improves user experience',
-    category: 'creative',
-    icon: 'design',
-  },
-  {
-    id: 'technical-content-writer',
-    name: 'Technical Content Writer',
-    description:
-      'Creates documentation, blog posts, video scripts, and marketing content',
-    category: 'creative',
-    icon: 'content',
-  },
-  {
-    id: 'visual-reviewer',
-    name: 'Visual Reviewer',
-    description:
-      'Hunts UI/UX visual bugs, responsive breakpoints, and accessibility issues via browser testing',
-    category: 'qa',
-    icon: 'visual',
-  },
-  {
-    id: 'video-director',
-    name: 'Video Director',
-    description:
-      'Authors and renders narrated, camera-animated marketing/demo videos from automated UI walkthroughs',
-    category: 'creative',
-    icon: 'video',
-  },
-];
+const AGENT_CATALOG: AgentMetadata[] = [];
 
 /**
  * Agent Recommendation Service
@@ -217,9 +89,7 @@ export class AgentRecommendationService {
         relevanceScore: 100,
         matchedCriteria: this.buildCriteria(agent, projectContext),
         category: agent.category,
-        // Offered in the picker but not pre-selected — opt-in specialists the
-        // user adds only when relevant (e.g. video-director for demo videos).
-        recommended: !OPT_IN_AGENT_IDS.has(agent.id),
+        recommended: true,
         description: agent.description,
         icon: agent.icon,
       }),

@@ -99,7 +99,11 @@ export interface ExecutionChatMessage {
    */
   readonly streamingState: ExecutionNode | null;
 
+  /** The assistant turn ended because the user interrupted it. */
+  readonly isInterrupted?: boolean;
+
   /** Raw text content (for user messages) */
+  readonly stopCause?: import('../sdk-hook.types').TurnStopCause;
   readonly rawContent?: string;
 
   /**
@@ -119,6 +123,18 @@ export interface ExecutionChatMessage {
   /** Number of inline images sent with this message */
   readonly imageCount?: number;
 
+  /**
+   * Present ONLY when this turn arrived from another session rather than from
+   * the person watching the tab. The message keeps `role: 'user'` — the role
+   * union is deliberately not widened for a purely presentational difference.
+   *
+   * `label` is display-only text derived from the sender's self-reported
+   * `origin.name`, never from `origin.from`, and it is NOT a verified
+   * identity: any same-user process can author it. The bubble that renders it
+   * must say so.
+   */
+  readonly inboundPeer?: { readonly label: string };
+
   /** Session ID this message belongs to */
   readonly sessionId?: string;
 
@@ -131,8 +147,8 @@ export interface ExecutionChatMessage {
   /** Token usage for this message (aligned with Claude SDK) */
   readonly tokens?: MessageTokenUsage;
 
-  /** Cost in USD for this message */
-  readonly cost?: number;
+  /** Cost in USD for this message, or null when no price is known */
+  readonly cost?: number | null;
 
   /** Duration in milliseconds for this message */
   readonly duration?: number;

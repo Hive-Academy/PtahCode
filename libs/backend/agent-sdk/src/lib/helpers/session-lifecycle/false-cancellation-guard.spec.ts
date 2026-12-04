@@ -1,0 +1,290 @@
+import type { SDKMessage } from '../../types/sdk-types/claude-sdk.types';
+import { FALSE_CANCELLATION_CONTINUATION, FalseCancellationGuard } from './false-cancellation-guard';
+
+const sessionId = 'sdk-session';
+const toolUseId = 'toolu_read';
+const result = { type: 'result', subtype: 'success', session_id: sessionId } as SDKMessage;
+const cancellation = {
+  type: 'user',
+  session_id: sessionId,
+  message: {
+    role: 'user',
+    content: [{
+      type: 'tool_result',
+      tool_use_id: toolUseId,
+      is_error: true,
+      content: [{ type: 'text', text: "The user doesn't want to take this action right now. STOP." }],
+    }],
+  },
+} as SDKMessage;
+
+function queryIdentity() {
+  return { tabId: 'tab', realSessionId: null, yieldSequence: 3 };
+}
+
+function runningCancellation(corrected: boolean): SDKMessage {
+  return {
+    type: 'user',
+    session_id: sessionId,
+    message: {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: toolUseId,
+        is_error: true,
+        content: "The user doesn't want to proceed with this tool use. STOP." +
+          (corrected ? ' Correction to the text above: this call was stopped while running. No permission prompt was involved.' : ''),
+      }],
+    },
+  } as SDKMessage;
+}
+
+function setup() {
+  const logger = { info: jest.fn(), warn: jest.fn() };
+  let time = 0;
+  const guard = new FalseCancellationGuard(logger, () => time);
+  return { guard, logger, setTime: (next: number) => { time = next; } };
+}
+
+describe('FalseCancellationGuard', () => {
+  it('caps a session across query replacements and reopens its rolling window', () => {
+    const { guard, logger, setTime } = setup();
+    const firstQuery = queryIdentity();
+    const resumedQuery = queryIdentity();
+    const attempt = (query: ReturnType<typeof queryIdentity>, ending: SDKMessage = result) => {
+      guard.observe(query, cancellation);
+      return guard.observe(query, ending)?.admit();
+    };
+    expect(attempt(firstQuery)).toBe(true);
+    setTime(100);
+    expect(attempt(firstQuery)).toBe(true);
+    expect(attempt(resumedQuery)).toBe(false);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation quota veto', {
+      sessionId, tabId: 'tab', turnId: expect.any(String), turnSequence: 3, toolUseIds: [toolUseId],
+      origin: undefined, stopCause: undefined, operationId: undefined,
+    });
+    expect(attempt(queryIdentity(), { ...result, session_id: 'other-session' })).toBe(true);
+    setTime(3_600_000);
+    expect(attempt(resumedQuery)).toBe(true);
+    expect(attempt(resumedQuery)).toBe(false);
+  });
+
+  it.each(['input', 'abort', 'deny'] as const)(
+    'rechecks %s while the continuation is being queued or delivered',
+    (event) => {
+      const { guard } = setup();
+      for (const alreadyQueued of [false, true]) {
+        const query = queryIdentity();
+        guard.observe(query, cancellation);
+        const admission = guard.observe(query, result);
+        if (alreadyQueued) expect(admission?.admit()).toBe(true);
+        if (event === 'input') guard.recordHumanInput(query);
+        if (event === 'abort') guard.recordAbort(query, sessionId, 'control.interrupt-current-turn', 'user-stop');
+        if (event === 'deny') guard.trackPermission(query, toolUseId)('user-deny', 'user-response');
+        expect(admission?.isCurrent()).toBe(false);
+        expect(admission?.admit()).toBe(false);
+      }
+    },
+  );
+
+  it('ignores tool results inside a subagent', () => {
+    const { guard } = setup();
+    const query = queryIdentity();
+    guard.observe(query, { ...cancellation, parent_tool_use_id: 'parent-tool' } as SDKMessage);
+    expect(guard.observe(query, result)).toBeUndefined();
+  });
+
+  it.each([
+    { subtype: 'error_max_turns' },
+    { subtype: 'error_max_budget_usd' },
+    { subtype: 'error_during_execution' },
+    { subtype: 'success', is_error: true },
+  ])('closes the window without continuing on %j', (ending) => {
+    const { guard } = setup();
+    const query = queryIdentity();
+    guard.observe(query, cancellation);
+    expect(guard.observe(query, { ...result, ...ending } as SDKMessage)).toBeUndefined();
+    expect(guard.observe(query, result)).toBeUndefined();
+  });
+
+  it.each(['deny', 'other tool error', 'human steering'] as const)(
+    'suppresses continuation when the turn also contains %s',
+    (event) => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      if (event === 'human steering') guard.recordHumanInput(query, true);
+      guard.observe(query, cancellation);
+      if (event === 'deny') guard.trackPermission(query, 'second-tool')('user-deny', 'user-response');
+      if (event === 'other tool error') {
+        guard.observe(query, {
+          ...cancellation,
+          message: {
+            role: 'user',
+            content: [{
+              type: 'tool_result', tool_use_id: 'second-tool', is_error: true, content: 'Tool failed',
+            }],
+          },
+        } as SDKMessage);
+      }
+      expect(guard.observe(query, result)).toBeUndefined();
+    },
+  );
+
+  it('recognizes the running cancellation only with the correction', () => {
+    const { guard, logger } = setup();
+    const query = queryIdentity();
+    guard.observe(query, runningCancellation(false));
+    expect(guard.observe(query, result)).toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Tool result classified', expect.objectContaining({
+      toolUseIds: [toolUseId], classification: 'other-tool-error',
+    }));
+
+    guard.observe(query, runningCancellation(true));
+    const admission = guard.observe(query, result);
+    expect(admission?.admit()).toBe(true);
+    expect(admission?.text).toBe(
+      FALSE_CANCELLATION_CONTINUATION +
+      ' Before running a cancelled call again, check whether it completed partly or fully, or started work that is still running.',
+    );
+    expect(guard.observe(query, result)).toBeUndefined();
+  });
+
+  it('recovers each host-cancelled turn without spending the ambiguous quota', () => {
+    const { guard, logger } = setup();
+    const query = queryIdentity();
+    for (const index of [1, 2, 3]) {
+      const operationId = 'permission-' + index;
+      guard.trackPermission(query, toolUseId, operationId)('host-cancel', 'host-timeout');
+      guard.observe(query, cancellation);
+      expect(guard.observe(query, result)?.admit()).toBe(true);
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        classification: 'host-attributed', operationId,
+      }));
+    }
+    for (const expected of [true, true, false]) {
+      guard.trackPermission(query, 'unrelated-tool')('host-cancel', 'host-timeout');
+      guard.observe(query, cancellation);
+      expect(guard.observe(query, result)?.admit()).toBe(expected);
+    }
+  });
+
+  it('stops repeating the same cause and tool arguments and clears the streak on success', () => {
+    const { guard, logger } = setup();
+    const query = queryIdentity();
+    const notice = jest.fn();
+    const attempt = (n: number) => {
+      const id = `toolu_${n}`;
+      guard.observe(query, {
+        type: 'assistant', session_id: sessionId,
+        message: { content: [{
+          type: 'tool_use', id, name: 'Read',
+          input: n % 2 ? { path: 'private-path', limit: 10 } : { limit: 10, path: 'private-path' },
+        }] },
+      } as SDKMessage);
+      guard.trackPermission(query, id)('host-cancel', 'host-timeout');
+      guard.observe(query, {
+        ...cancellation,
+        message: { role: 'user', content: [{
+          type: 'tool_result', tool_use_id: id, is_error: true,
+          content: "The user doesn't want to take this action right now.",
+        }] },
+      } as SDKMessage);
+      return guard.observe(query, result, notice)?.admit();
+    };
+    expect([1, 2, 3, 4, 5].map(attempt)).toEqual([true, true, true, false, false]);
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('The user did not deny anything'));
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Host cancellation recovery stopped', expect.objectContaining({
+      sessionId, tabId: 'tab', toolUseIds: ['toolu_4'], origin: 'host-timeout', consecutive: 3, recoveriesInHour: 3,
+    }));
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain('private-path');
+    guard.observe(query, {
+      ...cancellation,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'successful', content: 'OK' }] },
+    } as SDKMessage);
+    expect(attempt(6)).toBe(true);
+  });
+
+  it('caps host recoveries without tool signatures across query replacements and reopens the rolling window', () => {
+    const { guard, setTime, logger } = setup();
+    const notice = jest.fn();
+    const attempt = () => {
+      const query = queryIdentity();
+      guard.trackPermission(query, toolUseId)('host-cancel', 'host-timeout');
+      guard.observe(query, cancellation);
+      return guard.observe(query, result, notice)?.admit();
+    };
+    expect(Array.from({ length: 10 }, () => attempt())).toEqual(Array(10).fill(true));
+    expect(attempt()).toBe(false);
+    expect(attempt()).toBe(false);
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Host cancellation recovery stopped', expect.objectContaining({
+      limit: 'hourly', recoveriesInHour: 10,
+    }));
+    setTime(3_600_000);
+    expect(attempt()).toBe(true);
+  });
+
+  it.each(['host-stop', 'tab-close', 'parent-steer', 'runtime-cap', 'parent-stop'] as const)(
+    'never recovers a deliberate %s interruption',
+    (cause) => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      guard.recordAbort(query, sessionId, 'control', cause);
+      guard.observe(query, runningCancellation(true));
+      expect(guard.observe(query, result)).toBeUndefined();
+    },
+  );
+
+  it('keeps a permission answer attached to the turn that requested it', () => {
+    const { guard } = setup();
+    const query = queryIdentity();
+    const answer = guard.trackPermission(query, toolUseId);
+    guard.recordHostTurn(query, 'human');
+    answer('user-deny', 'user-response');
+    guard.observe(query, cancellation);
+    expect(guard.observe(query, result)?.admit()).toBe(true);
+  });
+
+  it('still honors a user deny that settles while the continuation is pending', () => {
+    const { guard } = setup();
+    const query = queryIdentity();
+    const answer = guard.trackPermission(query, toolUseId);
+    guard.observe(query, cancellation);
+    const continuation = guard.observe(query, result);
+    expect(continuation?.isCurrent()).toBe(true);
+    answer('user-deny', 'user-response');
+    expect(continuation?.admit()).toBe(false);
+  });
+
+  it('keeps the last eight diagnostics for the session and emits all diagnostic events', () => {
+    const { guard, logger } = setup();
+    const query = queryIdentity();
+    const origins = [
+      'control.interrupt-current-turn', 'control.interrupt-for-queued-follow-up',
+      'control.retire-interrupted-record', 'control.deregister', 'control.end-record',
+      'control.dispose-interrupt', 'control.dispose-abort', 'control.dispose-finally',
+      'query.named-admission-expired', 'query.named-admission-timeout',
+      'query.named-auth-epoch-changed', 'query.named-dispose', 'query.named-bootstrap-failed',
+      'query.named-initial-message-failed', 'query.initialization-failed', 'query.provider-turn-failed',
+      'registry.invalidate-account-route', 'registry.evict-stale', 'registry.displace-existing',
+    ];
+    const records = origins.map((origin) => guard.recordAbort(query, query.tabId, origin, 'internal-abort'));
+    expect(records).toEqual(origins.map((origin) => ({
+      sessionId: 'tab', tabId: 'tab', turnId: expect.any(String), turnSequence: 3,
+      toolUseIds: [], origin, stopCause: 'internal-abort', operationId: expect.any(String),
+    })));
+    expect(logger.info.mock.calls).toEqual(records.map((record) => [
+      '[SessionLifecycle] Host interrupt or abort', record,
+    ]));
+    expect(guard.recentAborts(query)).toEqual(records.slice(-8));
+    expect(guard.recentAborts(queryIdentity())).toEqual([]);
+    guard.observe(query, cancellation);
+    expect(guard.observe(query, result)?.admit()).toBe(true);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+      classification: 'host-attributed', operationId: records.at(-1)?.operationId,
+    }));
+    guard.observe(query, cancellation);
+    expect(guard.observe(query, result)?.admit()).toBe(true);
+  });
+});

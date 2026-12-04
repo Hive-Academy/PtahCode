@@ -34,6 +34,7 @@ function makeLogger(): Logger {
 
 function makeCurator(): MemoryCuratorService {
   return {
+    setCaptureHoldCheck: jest.fn(),
     curate: jest.fn().mockResolvedValue({
       outcome: 'ran',
       extracted: 0,
@@ -41,9 +42,11 @@ function makeCurator(): MemoryCuratorService {
       created: 0,
       skipped: 0,
     }),
+    networkDeferralMs: jest.fn(() => 0),
     pushEvent: jest.fn(),
     recentEvents: jest.fn(() => []),
     lastRunInfo: jest.fn(() => ({ at: null, stats: null })),
+    forgetSession: jest.fn(),
   } as unknown as MemoryCuratorService;
 }
 
@@ -54,7 +57,6 @@ function makeWorkspace(
     'memory.triggers.idleMs': 0,
     'memory.triggers.turnThreshold': 0,
     'memory.triggers.bootScan': false,
-    'memory.triggers.preCompact': true,
     'memory.triggers.userPromptSubmit.enabled': true,
     'memory.triggers.userPromptSubmit.cueList': [
       'remember (this|that)',
@@ -138,7 +140,6 @@ function buildHarness(opts?: {
     flush: jest.fn(),
     drainForSession: jest.fn(() => []),
     markProcessed: jest.fn(),
-    purgeOlderThan: jest.fn(() => 0),
     countUnprocessed: jest.fn(() => 0),
   } as unknown as ObservationQueueStore;
   const transcriptReader = {
@@ -266,6 +267,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     service.start();
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Bash',
       toolInput: { command: 'git commit -m "x"' },
       toolOutput: '',
@@ -283,6 +285,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     );
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Edit',
       toolInput: { command: 'noop' },
       toolOutput: '',

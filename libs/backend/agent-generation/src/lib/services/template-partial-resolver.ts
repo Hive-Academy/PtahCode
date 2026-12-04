@@ -17,12 +17,17 @@
  *    wholesale — templates may carry an empty pair or a stale body, and both
  *    resolve to the same output. The markers themselves survive resolution;
  *    `OrchestratorService.buildAgentFileContent` strips them on emit.
- *  - An id must match `/^[A-Z_]+$/` and must be one of {@link SHARED_BLOCK_IDS}.
- *    An unknown or malformed id is an ERROR, never a silent pass-through — the
- *    whole failure mode being fixed here is a marker that nothing acted on.
- *    `<!-- /STATIC:ANT I_PATTERNS -->` shipped for months because the validator's
- *    `\w+` could not see it; here it fails to match `/^[A-Z_]+$/` and stops the
- *    load.
+ *  - An id must match `/^[A-Z_]+$/`. A malformed id is an ERROR, never a silent
+ *    pass-through — the whole failure mode being fixed here is a marker that
+ *    nothing acted on. `<!-- /STATIC:ANT I_PATTERNS -->` shipped for months
+ *    because the validator's `\w+` could not see it; here it fails to match
+ *    `/^[A-Z_]+$/` and stops the load.
+ *  - A well-formed id resolves from `_shared/<kebab-name>.md` when that file
+ *    exists, whether or not it is in {@link SHARED_BLOCK_IDS}. A template
+ *    published on main can name a block that an older installed app does not
+ *    list; as long as the partial file ships with the templates, every
+ *    resolver that can read the directory can expand it. A well-formed id with
+ *    no registration and no file is the "Unknown STATIC block id" ERROR.
  *  - Pairs must balance and must not nest.
  *  - After expansion, `{{SLOT}}` placeholders inside the expanded block are
  *    substituted from the template's frontmatter `variables` map. A slot with no
@@ -39,19 +44,26 @@ import { injectable, inject } from 'tsyringe';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { Result, renderTaskSpecAgentBlock } from '@ptah-extension/shared';
+import {
+  Result,
+  applyAgentToolingRules,
+  renderTaskSpecAgentBlock,
+  type TaskSpecAgentAudience,
+} from '@ptah-extension/shared';
 import { TemplateError } from '../errors/template.error';
 
 /** Sub-directory of the templates dir holding the partial files. */
 export const SHARED_PARTIALS_DIR = '_shared';
 
 /**
- * The CLOSED set of shared block ids.
- *
- * Closed on purpose, and for the same reason `DOC_FILES` is: a template that
- * invents its own block id is re-opening the copy-paste path this resolver
- * exists to close. Widening the set is a deliberate edit here plus a new file
- * in `_shared/` (or a new renderer, for a derived block).
+ * The set of shared block ids this repository's own templates and the guard
+ * specs reason about. Deliberately NOT a gate the resolver enforces on its own:
+ * a template published on main can name a block that an older installed app
+ * does not list, so the resolver accepts any well-formed id that has a
+ * `_shared/` file (see the contract above). Keeping the list here is still
+ * deliberate — it is the vocabulary the guard's role grants and the corpus
+ * checks are written against, and widening it stays a visible edit plus a new
+ * file in `_shared/` (or a new renderer, for a derived block).
  */
 export const SHARED_BLOCK_IDS = [
   'CLARIFICATION_PROTOCOL',
@@ -65,14 +77,34 @@ export const SHARED_BLOCK_IDS = [
 /** Literal union of every registered shared block id. */
 export type SharedBlockId = (typeof SHARED_BLOCK_IDS)[number];
 
+export const TASK_SPEC_COORDINATOR_TEMPLATES: readonly string[] = [];
+
+export function taskSpecAudienceFor(templateId: string): TaskSpecAgentAudience {
+  return TASK_SPEC_COORDINATOR_TEMPLATES.includes(templateId)
+    ? 'coordinator'
+    : 'specialist';
+}
+
 /**
  * Block ids whose content is GENERATED from constants rather than read from
  * `_shared/`. Mapped to their renderer so the resolver has one lookup, not a
  * special case in the middle of the replace loop.
  */
-const DERIVED_BLOCKS: Readonly<Record<string, () => string>> = {
-  TASK_SPEC_CONTRACT: renderTaskSpecAgentBlock,
-};
+const DERIVED_BLOCKS: Readonly<Record<string, (templateId: string) => string>> =
+  {
+    TASK_SPEC_CONTRACT: (templateId) =>
+      renderTaskSpecAgentBlock(taskSpecAudienceFor(templateId)),
+  };
+
+/**
+ * Block ids whose `_shared/` file is read, then rewritten by a renderer. The
+ * file supplies the sections the host does not generate; the generated part
+ * cannot go stale on disk.
+ */
+const POST_PROCESSED_BLOCKS: Readonly<Record<string, (raw: string) => string>> =
+  {
+    TOOLING_PRECEDENCE: (raw) => applyAgentToolingRules(raw),
+  };
 
 /** `<id>` → `_shared/<id-in-kebab-case>.md`. */
 export function partialFileName(id: string): string {
@@ -106,7 +138,11 @@ interface MarkerMatch {
 
 /** One resolved shared block, for callers that want to assert on the parts. */
 export interface ResolvedBlock {
-  readonly id: SharedBlockId;
+  /**
+   * The marker id as written. `string`, not {@link SharedBlockId}: a
+   * forward-compat block resolves from `_shared/` without being registered.
+   */
+  readonly id: string;
   readonly content: string;
 }
 
@@ -181,7 +217,7 @@ export class TemplatePartialResolver {
       out += content.slice(cursor, open.end);
       out += `\n\n${body.trim()}\n\n`;
       cursor = close.start;
-      blocks.push({ id: open.id as SharedBlockId, content: body.trim() });
+      blocks.push({ id: open.id, content: body.trim() });
     }
     out += content.slice(cursor);
 
@@ -211,14 +247,11 @@ export class TemplatePartialResolver {
           ),
         );
       }
-      if (!(SHARED_BLOCK_IDS as readonly string[]).includes(id)) {
-        return Result.err(
-          this.fail(
-            templateId,
-            `Unknown STATIC block id "${id}". Registered ids: ${SHARED_BLOCK_IDS.join(', ')}`,
-          ),
-        );
-      }
+      // A well-formed id that is not registered is NOT rejected here: it may
+      // still resolve from `_shared/`, which is how a template published on
+      // main names a block an older installed app does not list. loadBlock
+      // turns "well-formed, unregistered, and no file" into the unknown-id
+      // error, keeping every rejection a load-stopping error either way.
       markers.push({
         isClose: match[1] === '/',
         id,
@@ -278,7 +311,7 @@ export class TemplatePartialResolver {
   ): Promise<Result<string, Error>> {
     const derive = DERIVED_BLOCKS[id];
     if (derive) {
-      return Result.ok(derive());
+      return Result.ok(derive(templateId));
     }
 
     const fileName = partialFileName(id);
@@ -288,11 +321,26 @@ export class TemplatePartialResolver {
     }
 
     const filePath = join(partialsDir, fileName);
+    const registered = (SHARED_BLOCK_IDS as readonly string[]).includes(id);
     try {
-      const text = await readFile(filePath, 'utf-8');
+      const raw = await readFile(filePath, 'utf-8');
+      const text = POST_PROCESSED_BLOCKS[id]?.(raw) ?? raw;
       this.partialCache.set(fileName, text);
       return Result.ok(text);
     } catch (error: unknown) {
+      const notFound =
+        (error as NodeJS.ErrnoException)?.code === 'ENOENT' && !registered;
+      if (notFound) {
+        // The forward-compat rule has a floor: an id nobody registered and no
+        // file to back it is exactly the invented-marker failure this resolver
+        // exists to stop, so it stays a load-stopping error.
+        return Result.err(
+          this.fail(
+            templateId,
+            `Unknown STATIC block id "${id}": not in the registered set (${SHARED_BLOCK_IDS.join(', ')}) and no shared partial at ${filePath}`,
+          ),
+        );
+      }
       const reason =
         (error as NodeJS.ErrnoException)?.code === 'ENOENT'
           ? 'file not found'

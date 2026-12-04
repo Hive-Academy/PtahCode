@@ -5,8 +5,11 @@ import {
   signal,
   computed,
   effect,
+  inject,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { injectWallClock, VSCodeService, WallClockService } from '@ptah-extension/core';
+import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   LucideAngularModule,
   ShieldAlert,
@@ -20,7 +23,7 @@ import {
   CheckCircle,
   Clock,
 } from 'lucide-angular';
-import { PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
 import {
   isReadToolInput,
@@ -50,7 +53,7 @@ import {
  */
 @Component({
   selector: 'ptah-permission-request-card',
-  imports: [LucideAngularModule, DenyMessagePopoverComponent],
+  imports: [LucideAngularModule, DenyMessagePopoverComponent, PtahBadgeDirective, PtahButtonDirective],
   template: `
     <div
       class="relative bg-base-300/30 rounded border-l-2"
@@ -70,14 +73,39 @@ import {
         <!-- Title -->
         <span class="font-semibold text-base-content-muted">Permission</span>
 
-        <!-- Tool badge with icon - Use DaisyUI badge classes for theme consistency -->
+        <!-- Lane label (lane surfaces only) -->
+        @if (laneLabelText(); as lane) {
         <span
-          [class]="
-            'badge badge-xs font-mono px-1.5 gap-0.5 ' + getToolBadgeClass()
-          "
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="lane-label"
+          [attr.title]="'Lane: ' + lane"
+        >
+          <span class="sr-only">Lane: </span>
+          <span class="ptah-badge-text">{{ lane }}</span>
+        </span>
+        }
+
+        <!-- Child-session label (plan approval routed from a child session) -->
+        @if (childLabelText(); as childLabel) {
+        <span
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="child-label"
+          [attr.title]="'From child session: ' + childLabel"
+        >
+          <span class="sr-only">From child session: </span>
+          <span class="ptah-badge-text">{{ childLabel }}</span>
+        </span>
+        }
+
+        <!-- Tool badge with icon -->
+        <span
+          ptahBadge size="xs" [tone]="getToolBadgeTone()"
+          class="font-mono px-1.5 gap-0.5"
         >
           <lucide-angular [img]="getToolIcon()" class="w-2.5 h-2.5" />
-          {{ request().toolName }}
+          <span class="ptah-badge-text">{{ request().toolName }}</span>
         </span>
 
         <!-- Description inline - compact -->
@@ -90,9 +118,8 @@ import {
 
         <!-- Expiry badge -->
         <span
-          class="badge badge-xs font-mono px-1.5 gap-0.5 flex-shrink-0"
-          [class.badge-warning]="!isExpiringSoon()"
-          [class.badge-error]="isExpiringSoon()"
+          ptahBadge size="xs" [tone]="isExpiringSoon() ? 'err' : 'warn'"
+          class="font-mono px-1.5 gap-0.5 flex-shrink-0"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ remainingTime() }}
@@ -101,7 +128,7 @@ import {
 
       <!-- Action buttons - compact row -->
       <div
-        class="flex gap-1.5 px-2 py-1.5 border-t border-base-300/30 bg-base-100/20"
+        class="flex flex-wrap gap-1.5 px-2 py-1.5 border-t border-base-300/30 bg-base-100/20"
       >
         <button
           class="btn btn-xs btn-success gap-0.5 px-2"
@@ -113,18 +140,22 @@ import {
           <lucide-angular [img]="CheckIcon" class="w-3 h-3" />
           Allow
         </button>
+        @if (request().sessionId && request().canAlwaysAllow !== false) {
         <button
           class="btn btn-xs btn-info gap-0.5 px-2"
           (click)="respond('always_allow')"
           type="button"
-          aria-label="Always allow this type of request"
+          aria-label="Always allow this tool in this session"
           [disabled]="isDenyPopoverOpen()"
         >
           <lucide-angular [img]="CheckCircleIcon" class="w-3 h-3" />
-          Always
+          Always in session
         </button>
+        }
         <button
-          class="btn btn-xs btn-error btn-outline gap-0.5 px-2"
+          ptahButton
+          variant="danger"
+          size="xs"
           (click)="respond('deny')"
           type="button"
           aria-label="Deny this request and stop execution"
@@ -147,6 +178,21 @@ import {
 })
 export class PermissionRequestCardComponent {
   readonly request = input.required<PermissionRequest>();
+  /**
+   * Display name of the lane that raised this prompt. Lane surfaces set it;
+   * main chat leaves it unset and the card renders exactly as before.
+   */
+  readonly laneLabel = input<string | null | undefined>(undefined);
+  protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+  /**
+   * Display label of the child session that asked, when this plan-approval
+   * request was routed to its parent's tab. Read from the request itself
+   * (set by the backend), not an external input: the card always names its
+   * own asker.
+   */
+  protected readonly childLabelText = computed(
+    () => this.request().childLabel?.trim() || null,
+  );
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
   protected readonly FileIcon = File;
@@ -158,7 +204,13 @@ export class PermissionRequestCardComponent {
   protected readonly XIcon = X;
   protected readonly CheckCircleIcon = CheckCircle;
   protected readonly ClockIcon = Clock;
-  private readonly _currentTime = signal(Date.now());
+  private readonly clockNow = inject(WallClockService).now('second');
+  private readonly vscode = inject(VSCodeService);
+  readonly expired = computed(() => {
+    const timeout = this.request().timeoutAt;
+    return timeout > 0 && this.clockNow() >= timeout;
+  });
+  private expiredRequestId: string | null = null;
   private readonly _isDenyPopoverOpen = signal(false);
   readonly isDenyPopoverOpen = this._isDenyPopoverOpen.asReadonly();
 
@@ -168,7 +220,7 @@ export class PermissionRequestCardComponent {
    * timeoutAt === 0 means "no timeout — block indefinitely"
    */
   readonly remainingTime = computed(() => {
-    const current = this._currentTime();
+    const current = this.clockNow();
     const timeout = this.request().timeoutAt;
     if (timeout <= 0) {
       return 'No timeout';
@@ -199,30 +251,21 @@ export class PermissionRequestCardComponent {
   protected isExpiringSoon(): boolean {
     const timeout = this.request().timeoutAt;
     if (timeout <= 0) return false; // No timeout — never expiring
-    const remaining = timeout - this._currentTime();
+    const remaining = timeout - this.clockNow();
     return remaining <= 60000; // Less than 1 minute
   }
 
-  private timerInterval: ReturnType<typeof setInterval> | null = null;
-
   constructor() {
-    effect((onCleanup) => {
-      if (this.request().timeoutAt <= 0) {
-        return;
+    injectWallClock('second', () => this.request().timeoutAt > 0 && !this.expired());
+    effect(() => {
+      const requestId = this.request().id;
+      if (this.expired() && requestId !== this.expiredRequestId) {
+        this.expiredRequestId = requestId;
+        this.vscode.postMessage({
+          type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+          payload: { id: requestId, kind: 'expired' },
+        });
       }
-      this.timerInterval = setInterval(() => {
-        this._currentTime.set(Date.now());
-        const timeout = this.request().timeoutAt;
-        if (timeout > 0 && Date.now() >= timeout) {
-          this.respond('deny', 'Request timeout');
-        }
-      }, 1000);
-      onCleanup(() => {
-        if (this.timerInterval) {
-          clearInterval(this.timerInterval);
-          this.timerInterval = null;
-        }
-      });
     });
   }
 
@@ -273,26 +316,25 @@ export class PermissionRequestCardComponent {
   }
 
   /**
-   * Get tool-specific DaisyUI badge class for consistent styling
-   * Uses DaisyUI badge classes for theme-aware styling instead of inline oklch
+   * Get the tool-specific badge tone.
    */
-  protected getToolBadgeClass(): string {
+  protected getToolBadgeTone(): 'info' | 'ok' | 'warn' | 'accent' {
     const toolName = this.request().toolName;
     switch (toolName) {
       case 'Read':
-        return 'badge-info'; // info (blue) - file reading
+        return 'info'; // file reading
       case 'Write':
-        return 'badge-success'; // success (green) - file creation
+        return 'ok'; // file creation
       case 'Bash':
-        return 'badge-warning'; // warning (amber) - shell commands
+        return 'warn'; // shell commands
       case 'Grep':
-        return 'badge-secondary'; // secondary - search operations
+        return 'accent'; // search operations
       case 'Edit':
-        return 'badge-accent'; // accent - file modifications
+        return 'accent'; // file modifications
       case 'Glob':
-        return 'badge-info'; // info - file pattern matching
+        return 'info'; // file pattern matching
       default:
-        return 'badge-warning'; // warning (amber) - default
+        return 'warn'; // default
     }
   }
 
@@ -388,10 +430,6 @@ export class PermissionRequestCardComponent {
     decision: 'allow' | 'deny' | 'always_allow' | 'deny_with_message',
     reason?: string,
   ): void {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
     this.responded.emit({
       id: this.request().id,
       decision,
@@ -422,10 +460,6 @@ export class PermissionRequestCardComponent {
    * @param message - The message to send to Claude explaining the denial
    */
   handleDenyWithMessage(message: string): void {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
     this._isDenyPopoverOpen.set(false);
     this.responded.emit({
       id: this.request().id,

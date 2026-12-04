@@ -14,11 +14,16 @@
  * @module @ptah-extension/agent-sdk
  */
 
+import type { ModelPair } from '@ptah-extension/shared';
 import type {
   SDKMessage,
   OutputFormat,
 } from '../types/sdk-types/claude-sdk.types';
-import type { OneShotAuthOverride } from '../helpers/sdk-query-runner.service';
+import type { ModelDispatchRoute } from '../curator-llm-adapter/model-dispatch-provenance';
+import type {
+  OneShotAuthOverride,
+  OneShotToolAccess,
+} from '../helpers/sdk-query-runner.service';
 
 /**
  * Configuration for an internal one-shot query.
@@ -76,16 +81,46 @@ export interface InternalQueryConfig {
    * The gate holds a per-lane ceiling as well as a global one, so two
    * unrelated background pipelines no longer serialise into each other
    * (TASK_2026_352). Case- and whitespace-insensitive; omitted means
-   * `'default'`, the shared bucket for user-initiated callers.
+   * `'default'`, the shared bucket for wizard, harness and cron callers.
    *
    * The two background pipelines name themselves: `'memory-curator'` and
-   * `'skill-synthesis'`. A caller that invents a new lane gets its own slot,
-   * which is the intended way to add one — but it also gets counted against
-   * the GLOBAL ceiling, so adding lanes is not a way to buy concurrency.
+   * `'skill-synthesis'` — the only lanes the background-work governor holds
+   * (`GOVERNED_BACKGROUND_LANES`). A call a user is waiting on from an RPC uses
+   * `'user-action'`. A caller that invents a new lane gets its own slot, is NOT
+   * governed, and is counted against the GLOBAL ceiling, so adding lanes is not
+   * a way to buy concurrency.
    */
   lane?: string;
 
   auth?: OneShotAuthOverride;
+
+  /**
+   * Provider already chosen by the caller, plus which product component
+   * this is. The runner replaces the model with the concrete SDK id.
+   * Omitted by callers that are not recorded.
+   */
+  dispatch?: ModelDispatchRoute;
+
+  /** Called synchronously at SDK submission with the effective provider and model. */
+  onProviderSubmit?: (submitted: ModelPair) => void;
+
+  /**
+   * Which tools the model may call. Omitted means `'claude-code'`: the Claude
+   * Code tools and the allowed MCP servers, auto-approved. A caller whose
+   * prompt carries untrusted content (repository text a stranger could have
+   * written) passes `'none'`, so no built-in or MCP tool can run whatever the
+   * prompt asks for.
+   */
+  toolAccess?: OneShotToolAccess;
+
+  /**
+   * `true` lets the run call the user's own MCP servers (connectors, intents,
+   * file-declared servers) that `ptah` serves. The run is unattended, so no
+   * one is asked before such a call; only a caller that opted in on the
+   * user's behalf (a cron job) sets it. Omitted: no gateway tool is listed or
+   * callable.
+   */
+  includeConnectors?: boolean;
 }
 
 /**

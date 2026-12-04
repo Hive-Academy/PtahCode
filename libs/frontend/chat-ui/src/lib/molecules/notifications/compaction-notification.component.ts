@@ -1,72 +1,61 @@
 import { Component, input, ChangeDetectionStrategy } from '@angular/core';
 import { LucideAngularModule, RefreshCw } from 'lucide-angular';
+import { PtahMeterComponent } from '@ptah-extension/ui';
 
 /**
- * CompactionNotificationComponent - Banner for context compaction in progress
- *
- * Displays a notification banner when the SDK is performing automatic context
- * compaction (summarizing conversation history to stay within context limits).
- * The banner shows a spinning icon and user-friendly message explaining what's
- * happening.
+ * In-flight compaction notice. Presentational: the host passes the in-flight
+ * flag. The finished result is the compaction marker chip, not this card.
  */
 @Component({
   selector: 'ptah-compaction-notification',
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, PtahMeterComponent],
   template: `
     @if (isCompacting()) {
       <div
-        class="alert alert-warning shadow-lg mb-4 py-2 px-3 overflow-hidden relative"
+        class="surface-2 mx-2 my-1 rounded-lg border-warning text-xs"
+        role="status"
+        aria-live="polite"
+        data-testid="compaction-notification"
       >
-        <div class="flex items-center gap-2 flex-1">
+        <div class="flex items-start gap-2 px-2.5 pt-2">
           <lucide-angular
             [img]="RefreshCwIcon"
-            class="w-5 h-5 flex-shrink-0 animate-spin"
+            class="mt-0.5 h-4 w-4 shrink-0 text-warning animate-spin"
+            aria-hidden="true"
           />
-          <div class="flex-1 min-w-0">
-            <h3 class="font-bold text-sm">Optimizing Context</h3>
-            <p class="text-xs opacity-80">
-              Summarizing conversation history to continue...
-            </p>
+          <div class="min-w-0 flex-1">
+            <div class="font-semibold leading-5" data-testid="compaction-title">
+              Compacting context
+            </div>
+            <ptah-meter
+              [value]="0"
+              [max]="100"
+              label="Compaction"
+              [hideLabel]="true"
+              [showValue]="false"
+              [indeterminate]="true"
+              valueText="Compaction in progress"
+              tone="warn"
+              size="sm"
+              aria-hidden="true"
+              data-testid="compaction-progress"
+            />
           </div>
         </div>
-        <!-- Indeterminate progress bar at the bottom of the banner -->
-        <div
-          class="absolute bottom-0 left-0 right-0 h-0.5 bg-warning-content/10"
+        <p
+          class="mt-1.5 px-2.5 pb-2 leading-relaxed text-base-content-muted"
+          data-testid="compaction-body"
         >
-          <div class="h-full bg-warning-content/40 animate-indeterminate"></div>
-        </div>
+          Summarizing conversation history to continue.
+        </p>
       </div>
-    }
-  `,
-  styles: `
-    @keyframes indeterminate {
-      0% {
-        width: 30%;
-        transform: translateX(-100%);
-      }
-      50% {
-        width: 30%;
-        transform: translateX(200%);
-      }
-      100% {
-        width: 30%;
-        transform: translateX(400%);
-      }
-    }
-    .animate-indeterminate {
-      animation: indeterminate 1.8s ease-in-out infinite;
     }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CompactionNotificationComponent {
-  /**
-   * Whether compaction is currently in progress
-   */
-  readonly isCompacting = input.required<boolean>();
+  /** True between compaction start and compaction complete. */
+  readonly isCompacting = input(false);
 
-  /**
-   * RefreshCw icon for spinning animation
-   */
   protected readonly RefreshCwIcon = RefreshCw;
 }

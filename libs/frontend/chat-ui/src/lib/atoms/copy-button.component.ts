@@ -7,10 +7,9 @@ import {
 } from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { LucideAngularModule, Copy, Check } from 'lucide-angular';
-import type {
-  ExecutionChatMessage,
-  ExecutionNode,
-} from '@ptah-extension/shared';
+import type { ExecutionChatMessage } from '@ptah-extension/shared';
+import { PtahIconButtonDirective } from '@ptah-extension/ui';
+import { extractMessageText } from './message-text';
 
 /**
  * CopyButtonComponent - Reusable copy button for chat messages
@@ -24,13 +23,18 @@ import type {
 @Component({
   selector: 'ptah-copy-button',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, PtahIconButtonDirective],
   template: `
     <button
-      class="btn btn-xs btn-ghost btn-square"
+      ptahIconButton
+      [label]="isCopied() ? 'Copied' : 'Copy message'"
+      variant="ghost"
+      size="xs"
+      density="compact"
+      [class.h-7]="turnActionSize()"
+      [class.w-7]="turnActionSize()"
       [class.text-success]="isCopied()"
-      aria-label="Copy message"
-      [title]="isCopied() ? 'Copied!' : 'Copy'"
+      type="button"
       (click)="copyMessage()"
     >
       <lucide-angular
@@ -46,6 +50,8 @@ export class CopyButtonComponent {
 
   /** The message to copy content from */
   readonly message = input.required<ExecutionChatMessage>();
+  /** Match the 28 px turn actions; other copy buttons retain their current size. */
+  readonly turnActionSize = input<boolean>(false);
 
   /** Lucide icons */
   readonly CopyIcon = Copy;
@@ -60,13 +66,7 @@ export class CopyButtonComponent {
    * For assistant messages, extracts text from the streamingState execution tree
    */
   protected copyMessage(): void {
-    const msg = this.message();
-    let content = '';
-    if (msg.role === 'assistant' && msg.streamingState) {
-      content = this.extractTextFromNode(msg.streamingState);
-    } else {
-      content = msg.rawContent || '';
-    }
+    const content = extractMessageText(this.message());
 
     if (!content) {
       console.warn('No content to copy');
@@ -82,24 +82,5 @@ export class CopyButtonComponent {
     } else {
       console.warn('Failed to copy to clipboard');
     }
-  }
-
-  /**
-   * Recursively extract text content from an ExecutionNode tree
-   * Collects content from 'text' and 'message' type nodes
-   */
-  private extractTextFromNode(node: ExecutionNode): string {
-    const parts: string[] = [];
-    if (node.content && (node.type === 'text' || node.type === 'message')) {
-      parts.push(node.content);
-    }
-    for (const child of node.children) {
-      const childContent = this.extractTextFromNode(child);
-      if (childContent) {
-        parts.push(childContent);
-      }
-    }
-
-    return parts.join('\n\n');
   }
 }

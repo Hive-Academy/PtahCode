@@ -1,7 +1,23 @@
 import { Injectable, effect, inject, untracked } from '@angular/core';
 import { AppStateManager, type ChatPromptRequest } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { MessageSenderService } from '../message-sender.service';
+
+/**
+ * How long the canvas may take to drain the tile request. Past it the request
+ * is removed from the queue (it can never be adopted later) and settles false.
+ */
+const CANVAS_TILE_TIMEOUT_MS = 5000;
+
+/**
+ * Same-workspace failure: the canvas refused the tile (cap) or did not drain
+ * the request in time. The outcome is one boolean, so the message holds for
+ * both.
+ */
+const CANVAS_NOT_OPENED_ERROR =
+  'The session did not open on the canvas. If the canvas is full, close a session and try again.';
+
+const WORKSPACE_CHANGED_ERROR =
+  'The workspace changed before the session opened. It stays in the previous workspace.';
 
 /**
  * TaskPromptBridgeService — consumes {@link AppStateManager.chatPromptRequest}.
@@ -15,26 +31,29 @@ import { MessageSenderService } from '../message-sender.service';
  *
  * On each request it:
  *  1. creates + activates a fresh tab,
- *  2. navigates to the chat surface; in grid layout it also fires
+ *  2. navigates to the chat surface and fires
  *     {@link AppStateManager.requestCanvasTab} so an ALREADY-mounted canvas
  *     adopts the new tab as a tile (F-D3) — a fresh mount is covered by the
  *     canvas's own `restoreCanvasTilesFromTabs`, and `adoptTab` dedups the
- *     overlap; single layout has no canvas so the request is skipped,
- *  3. submits the prompt through the normal send path (`MessageSenderService`
- *     → `chat:start`; the backend `SlashCommandInterceptor` routes a
- *     `/orchestrate …` prompt to `executeSlashCommandQuery`),
+ *     overlap — and waits for the outcome; the request carries a 5 s removal
+ *     timeout, so a refusal (tile cap) or a request the canvas did not drain
+ *     in time closes the new tab and resolves a failure,
+ *  3. prefills the freshly created tab's composer so the user can review and
+ *     edit the prompt before sending it,
  *  4. settles `request.resolve` and clears the bridge signal.
  *
- * Sends run against the standard workspace root (the existing `chat:start`
- * mechanics). Worktree isolation is agent-managed (F-D1): the orchestrate
- * prompt carries a natural-language directive so the agent isolates its own
- * implementation work — no host-side worktree or `cwd` override is involved.
+ * The webview does not link the session to the task: the prefilled prompt
+ * starts with `/orchestrate <taskId>`, and the host links the session once the
+ * user sends it (TASK_2026_854, rule R3).
+ *
+ * Worktree isolation remains agent-managed (F-D1): the prefilled orchestrate
+ * prompt carries the directive so the agent can isolate its implementation
+ * work after the user reviews and sends it.
  */
 @Injectable({ providedIn: 'root' })
 export class TaskPromptBridgeService {
   private readonly appState = inject(AppStateManager);
   private readonly tabManager = inject(TabManagerService);
-  private readonly messageSender = inject(MessageSenderService);
 
   /** Re-entrancy guard: one launch at a time (clearing the signal re-fires). */
   private processing = false;
@@ -57,25 +76,46 @@ export class TaskPromptBridgeService {
     try {
       const name = this.deriveSessionName(request);
       const tabId = this.tabManager.createTab(name);
-      // Navigate to chat FIRST so a grid-layout canvas mounts and adopts the
-      // freshly created tab as a tile before its stream starts.
+      // Navigate to chat FIRST so the canvas mounts and adopts the freshly
+      // created tab as a tile before its stream starts.
       this.appState.setCurrentView('chat');
-      // In grid layout, ALSO ask the canvas to adopt this tab as a tile (F-D3).
+      // ALSO ask the canvas to adopt this tab as a tile (F-D3).
       // `restoreCanvasTilesFromTabs` covers a FRESH canvas mount, but when the
       // canvas is already mounted (no remount / no workspace switch) nothing
       // adopts a newly-created tab — this bridge closes that gap. The canvas
-      // effect's `adoptTab` dedups, so a double-adopt on a fresh mount is safe;
-      // single layout has no canvas mounted, so we skip the request there.
-      if (this.appState.layoutMode() === 'grid') {
-        this.appState.requestCanvasTab(tabId, name);
+      // effect's `adoptTab` dedups, so a double-adopt on a fresh mount is safe.
+      // The request carries the workspace the fresh tab lives in (the active
+      // one at creation time), so a canvas that mounts only later — after a
+      // workspace switch — drops it instead of tiling this tab into another
+      // workspace's grid.
+      const workspacePath = this.tabManager.activeWorkspacePath;
+      // Bounded: a request the canvas has not drained within the timeout is
+      // removed from the queue and settles false, so a late cap refusal can
+      // never follow a prefill.
+      const tiled = await this.appState.requestCanvasTab(
+        tabId,
+        workspacePath,
+        name,
+        undefined,
+        { timeoutMs: CANVAS_TILE_TIMEOUT_MS },
+      );
+      if (!tiled && this.tabManager.activeWorkspacePath !== workspacePath) {
+        // The canvas dropped the request because the workspace changed during
+        // the wait. `closeTab` only searches the active workspace, so the tab
+        // stays (empty, unprefilled) in the workspace it was created in.
+        outcome = { success: false, error: WORKSPACE_CHANGED_ERROR };
+        return;
       }
-      // Adopt the send's structured outcome so a *structural* chat:start failure
-      // (transport OK but `data.success === false` — AUTH_REQUIRED, model
-      // unavailable, license gate) resolves as failure, not the default success
-      // — otherwise the Tasks board flips to a phantom `in_progress` on a session
-      // that never started (TASK_2026_157 F-D2). A thrown error is still caught
-      // below.
-      outcome = await this.messageSender.send(request.prompt, { tabId });
+      if (!tiled) {
+        // Same workspace: the canvas refused the tile (cap reached) or did not
+        // drain the request in time. A prefill would land on a tab with no
+        // tile, so close the empty tab and report the failure instead.
+        await this.tabManager.closeTab(tabId);
+        outcome = { success: false, error: CANVAS_NOT_OPENED_ERROR };
+        return;
+      }
+      // The prefill is scoped to this tab's tile (its SESSION_CONTEXT).
+      this.appState.requestComposerPrefill(request.prompt, tabId);
     } catch (error: unknown) {
       outcome = {
         success: false,
@@ -83,8 +123,13 @@ export class TaskPromptBridgeService {
       };
     } finally {
       request.resolve?.(outcome);
-      this.appState.clearChatPromptRequest();
+      // A launch that arrived during the canvas wait replaced this request in
+      // the single-slot signal and was skipped by the guard: keep it and run
+      // it now instead of clearing it unanswered.
+      const next = this.appState.chatPromptRequest();
+      if (next === request) this.appState.clearChatPromptRequest();
       this.processing = false;
+      if (next && next !== request) void this.consume(next);
     }
   }
 

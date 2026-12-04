@@ -4,10 +4,14 @@
   "projectType": "application",
   "sourceRoot": "apps/ptah-electron/src",
   "tags": ["scope:electron", "type:app"],
-  "implicitDependencies": ["ptah-extension-webview"],
+  "implicitDependencies": [
+    "ptah-extension-webview",
+    "@ptah-extension/worker-host"
+  ],
   "targets": {
     "build-main": {
       "executor": "@nx/esbuild:esbuild",
+      "inputs": ["production", "^production", "rootPackageFiles"],
       "dependsOn": [],
       "outputs": [
         "{options.outputPath}/main.mjs",
@@ -38,6 +42,7 @@
           "electron",
           "@anthropic-ai/claude-agent-sdk",
           "@openai/codex-sdk",
+          "@agentclientprotocol/sdk",
           "@cursor/sdk",
           "@sentry/node",
           "deepagents",
@@ -57,6 +62,7 @@
           "jsonrepair",
           "minimatch",
           "picomatch",
+          "@parcel/watcher",
           "rxjs",
           "uuid",
           "which",
@@ -65,9 +71,9 @@
           "chokidar",
           "fast-glob",
           "axios",
-          "node-pty",
           "exa-js",
           "gpt-tokenizer",
+          "marked",
           "web-tree-sitter",
           "@tavily/core",
           "chrome-launcher",
@@ -96,6 +102,16 @@
           {
             "glob": "electron-builder.yml",
             "input": "apps/ptah-electron",
+            "output": "."
+          },
+          {
+            "glob": "brand-icons-notices.txt",
+            "input": "libs/frontend/ui/src/lib/native/brand-mark",
+            "output": "."
+          },
+          {
+            "glob": "aurora-notices.txt",
+            "input": "libs/frontend/ui/src/lib/native/brand-mark",
             "output": "."
           }
         ]
@@ -158,6 +174,207 @@
         "external": ["@huggingface/transformers"]
       }
     },
+    "build-search-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/search-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/memory-curator/src/lib/search-worker.ts",
+        "outputFileName": "search-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.search-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": { "outExtension": { ".js": ".mjs" }, "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } },
+        "external": ["better-sqlite3", "sqlite-vec", "reflect-metadata", "tsyringe"]
+      }
+    },
+    "build-tree-sitter-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/tree-sitter-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/workspace-intelligence/src/ast/worker/tree-sitter-worker.ts",
+        "outputFileName": "tree-sitter-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.tree-sitter-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": ["web-tree-sitter"]
+      }
+    },
+    "build-integrity-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/integrity-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/persistence-sqlite/src/lib/integrity/integrity-worker.ts",
+        "outputFileName": "integrity-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.integrity-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": ["better-sqlite3"]
+      }
+    },
+    "build-wal-checkpoint-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/wal-checkpoint-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/persistence-sqlite/src/lib/wal-checkpoint/wal-checkpoint-worker.ts",
+        "outputFileName": "wal-checkpoint-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.wal-checkpoint-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": ["better-sqlite3"]
+      }
+    },
+    "build-workspace-watch-host": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/workspace-watch-host.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.entry.ts",
+        "outputFileName": "workspace-watch-host.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.workspace-watch-host.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          },
+          "banner": {
+            "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          }
+        },
+        "external": ["@parcel/watcher"]
+      }
+    },
+    "build-worker-host": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/worker-host.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/worker-host/src/worker-host.entry.ts",
+        "outputFileName": "worker-host.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.worker-host.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          },
+          "banner": {
+            "js": "import 'reflect-metadata'; import { createRequire as __esm_createRequire } from 'node:module'; import { fileURLToPath as __esm_fileURLToPath } from 'node:url'; import { dirname as __esm_dirname } from 'node:path'; const require = __esm_createRequire(import.meta.url); const __filename = __esm_fileURLToPath(import.meta.url); const __dirname = __esm_dirname(__filename);"
+          },
+          "alias": {
+            "vscode": "./libs/backend/cli-engine/src/lib/shims/vscode-shim.ts"
+          }
+        },
+        "external": [
+          "@anthropic-ai/claude-agent-sdk",
+          "@openai/codex-sdk",
+          "@cursor/sdk",
+          "better-sqlite3",
+          "sqlite-vec",
+          "@parcel/watcher",
+          "@huggingface/transformers",
+          "kokoro-js"
+        ]
+      },
+      "defaultConfiguration": "production",
+      "configurations": {
+        "production": {
+          "sourcemap": false,
+          "minify": true
+        },
+        "development": {
+          "sourcemap": true,
+          "minify": false
+        }
+      }
+    },
+    "build-state-storage-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/state-storage-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/platform-electron/src/implementations/electron-state-storage-worker.ts",
+        "outputFileName": "state-storage-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.state-storage-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          }
+        }
+      }
+    },
     "build-voice-worker": {
       "executor": "@nx/esbuild:esbuild",
       "dependsOn": [],
@@ -183,12 +400,20 @@
       }
     },
     "build": {
+      "inputs": ["default", "^production"],
       "executor": "nx:run-commands",
       "dependsOn": [
         "build-main",
         "build-preload",
         "build-embedder-worker",
         "build-voice-worker",
+        "build-integrity-worker",
+        "build-wal-checkpoint-worker",
+        "build-search-worker",
+        "build-tree-sitter-worker",
+        "build-state-storage-worker",
+        "build-workspace-watch-host",
+        "build-worker-host",
         "ptah-extension-webview:build"
       ],
       "options": {
@@ -214,6 +439,7 @@
       }
     },
     "build-dev": {
+      "inputs": ["default", "^production"],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
@@ -221,6 +447,13 @@
           "nx build-preload ptah-electron",
           "nx build-embedder-worker ptah-electron",
           "nx build-voice-worker ptah-electron",
+          "nx build-integrity-worker ptah-electron",
+          "nx build-wal-checkpoint-worker ptah-electron",
+          "nx build-search-worker ptah-electron",
+          "nx build-tree-sitter-worker ptah-electron",
+          "nx build-state-storage-worker ptah-electron",
+          "nx build-workspace-watch-host ptah-electron",
+          "nx build-worker-host ptah-electron",
           "node scripts/copy-wasm.js dist/apps/ptah-electron"
         ],
         "parallel": false
@@ -235,6 +468,7 @@
       }
     },
     "copy-renderer-dev": {
+      "inputs": ["default", "^production"],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
@@ -272,6 +506,13 @@
           "nx build-preload ptah-electron --watch",
           "nx build-embedder-worker ptah-electron --watch",
           "nx build-voice-worker ptah-electron --watch",
+          "nx build-integrity-worker ptah-electron --watch",
+          "nx build-wal-checkpoint-worker ptah-electron --watch",
+          "nx build-search-worker ptah-electron --watch",
+          "nx build-tree-sitter-worker ptah-electron --watch",
+          "nx build-state-storage-worker ptah-electron --watch",
+          "nx build-workspace-watch-host ptah-electron --watch",
+          "nx build-worker-host ptah-electron --watch",
           "nx build ptah-extension-webview --configuration=development --watch",
           "node apps/ptah-electron/scripts/watch-renderer.js"
         ],
@@ -294,6 +535,24 @@
         "parallel": false
       }
     },
+    "package-local-production": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["build", "copy-renderer", "rebuild-native"],
+      "outputs": ["{workspaceRoot}/dist/release/local-production"],
+      "options": {
+        "commands": [
+          "node scripts/copy-wasm.js dist/apps/ptah-electron",
+          "node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js",
+          "node apps/ptah-electron/scripts/prune-dist-deps.js",
+          "node apps/ptah-electron/scripts/package-local-production.js",
+          "node apps/ptah-electron/scripts/verify-packed-native.js",
+          "node apps/ptah-electron/scripts/verify-packed-wasm.js",
+          "node apps/ptah-electron/scripts/verify-packed-onnx.js"
+        ],
+        "parallel": false
+      }
+    },
     "typecheck": {
       "executor": "nx:run-commands",
       "options": {
@@ -302,20 +561,59 @@
     },
     "validate-deps": {
       "executor": "nx:run-commands",
-      "dependsOn": ["build-main"],
+      "dependsOn": ["build-main", "build-worker-host"],
       "options": {
         "command": "node apps/ptah-electron/scripts/validate-deps.js"
       }
     },
-    "lint": {
-      "executor": "@nx/eslint:lint"
-    },
     "test": {
-      "executor": "@nx/jest:jest",
-      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/scripts/electron-only-chunks.js",
+        "{workspaceRoot}/scripts/eager-closure-gate.js",
+        "{workspaceRoot}/.github/workflows/publish-electron.yml",
+        {
+          "dependentTasksOutputFiles": "**/*.mjs",
+          "transitive": false
+        }
+      ],
+      "dependsOn": [
+        "build-main",
+        "build-embedder-worker",
+        "build-integrity-worker",
+        "build-wal-checkpoint-worker",
+        "build-search-worker",
+        "build-tree-sitter-worker",
+        "build-state-storage-worker",
+        "build-voice-worker",
+        "build-workspace-watch-host",
+        "build-worker-host"
+      ],
       "options": {
-        "jestConfig": "apps/ptah-electron/jest.config.ts",
         "passWithNoTests": true
+      }
+    },
+    "lint": {
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "apps/ptah-electron",
+        "command": "eslint ."
       }
     }
   }

@@ -1,0 +1,149 @@
+import type {
+  IAuthSecretsService,
+  Logger,
+  SentryService,
+} from '@ptah-extension/vscode-core';
+import type {
+  ICodexAuthService,
+} from '@ptah-extension/auth-providers';
+import type {
+  ProviderSessionAuthStatusProbe,
+  ProviderSessionAuthStatusRows,
+} from '../../chat/provider-session-host/provider-session-auth-status';
+import { maskKeyHint } from '../../utils/mask-key-hint';
+import { keyStoreReadFailure } from './key-store-read-failure';
+import { withProbeTimeout } from './probe-timeout';
+
+/** Codex half of the status payload. */
+export interface CodexProbeResult {
+  codexAuthenticated?: boolean;
+  codexTokenStale?: boolean;
+}
+
+/** Secret-store half of the status payload. */
+export interface SecretProbeResult {
+  hasApiKey: boolean;
+  /** Masked hint of the Claude API key (`maskKeyHint`); never logged. */
+  apiKeyHint: string | undefined;
+  hasOpenRouterKey: boolean;
+  hasAnyProviderKey: boolean;
+}
+
+export interface AuthStatusProbesDeps {
+  readonly logger: Logger;
+  readonly sentryService: SentryService;
+  readonly authSecretsService: IAuthSecretsService;
+  readonly codexAuth: ICodexAuthService;
+  /** Absent on a host that admits no provider-session profile. */
+  readonly providerSessions?: ProviderSessionAuthStatusProbe;
+}
+
+/**
+ * The stateless sources behind `auth:getAuthStatus`: the secret store, Copilot,
+ * Codex and the admitted provider-session profiles. The memoised Claude-CLI probe lives in `ClaudeCliHealthProbe`.
+ */
+export class AuthStatusProbes {
+  /** The last completed provider-session rows; answers a probe that times out. */
+  private lastProviderSessions: ProviderSessionAuthStatusRows | undefined;
+
+  constructor(private readonly deps: AuthStatusProbesDeps) {}
+
+  /**
+   * Secret-store presence flags. The per-provider sweep keeps its early break:
+   * one hit answers the question, and the whole set is only walked when NO
+   * provider key exists at all.
+   */
+  async probeSecrets(
+    checkProviderId: string,
+    allProviders: ReadonlyArray<{ id: string }>,
+  ): Promise<SecretProbeResult> {
+    const { authSecretsService } = this.deps;
+    try {
+      // The Claude API key is read once for presence AND its masked hint; the
+      // value never leaves this scope.
+      const [apiKey, hasOpenRouterKey] = await Promise.all([
+        authSecretsService.getCredential('apiKey'),
+        authSecretsService.hasProviderKey(checkProviderId),
+      ]);
+
+      let hasAnyProviderKey = hasOpenRouterKey;
+      if (!hasAnyProviderKey) {
+        for (const p of allProviders) {
+          if (await authSecretsService.hasProviderKey(p.id)) {
+            hasAnyProviderKey = true;
+            break;
+          }
+        }
+      }
+
+      return {
+        hasApiKey: !!apiKey && apiKey.length > 0,
+        apiKeyHint: maskKeyHint(apiKey),
+        hasOpenRouterKey,
+        hasAnyProviderKey,
+      };
+    } catch (error: unknown) {
+      throw keyStoreReadFailure(
+        this.deps.logger,
+        this.deps.sentryService,
+        'auth:getAuthStatus',
+        error,
+      );
+    }
+  }
+
+  /** Codex probe. Failed reads leave sign-in status unknown. */
+  async probeCodex(): Promise<CodexProbeResult> {
+    return withProbeTimeout(
+      this.deps.logger,
+      'Codex',
+      this.runCodexProbe(),
+      () => ({}),
+    );
+  }
+
+  private async runCodexProbe(): Promise<CodexProbeResult> {
+    try {
+      const codexStatus = await this.deps.codexAuth.getTokenStatus();
+      if (codexStatus.unavailable) return {};
+      return {
+        codexAuthenticated: codexStatus.authenticated,
+        codexTokenStale: codexStatus.stale,
+      };
+    } catch (codexError: unknown) {
+      // degradation-audit: reported - the failure is logged and sign-in status is left unknown.
+      this.deps.logger.warn(
+        'Codex auth status check failed (non-fatal)',
+        codexError instanceof Error
+          ? codexError
+          : new Error(String(codexError)),
+      );
+      return {};
+    }
+  }
+
+  /**
+   * One row per admitted provider-session profile; `undefined` when the host
+   * bound no probe. Each row swallows its own failure. A probe that exceeds
+   * the timeout answers with the last completed rows, or `undefined` (field
+   * omitted, state unknown) before the first one: never an empty set, which
+   * would hide every installed provider's card. The slow probe keeps running
+   * and refreshes the rows for the next caller.
+   */
+  async probeProviderSessions(): Promise<
+    ProviderSessionAuthStatusRows | undefined
+  > {
+    const probe = this.deps.providerSessions;
+    if (!probe) return undefined;
+    const rows = probe.probe().then((value) => {
+      this.lastProviderSessions = value;
+      return value;
+    });
+    return withProbeTimeout(
+      this.deps.logger,
+      'Provider session',
+      rows,
+      () => this.lastProviderSessions,
+    );
+  }
+}

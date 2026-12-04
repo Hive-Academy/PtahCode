@@ -1,7 +1,9 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
+  inject,
   input,
   output,
   signal,
@@ -16,40 +18,49 @@ import {
   CornerLeftUp,
   Eye,
   GitBranch,
+  GitPullRequest,
   ListTree,
   Loader,
   LucideAngularModule,
+  MessagesSquare,
   MoreVertical,
   Play,
   User,
 } from 'lucide-angular';
 import {
   TASK_STATUSES,
+  type SessionTurnPhase,
   type TaskChildRollup,
   type TaskGraph,
+  type TaskLinkedSession,
   type TaskSpecSummary,
   type TaskStatus,
 } from '@ptah-extension/shared';
 import type { TaskBulkOutcome } from '../../services/tasks-store.service';
+import { TaskSessionLinksService } from '../../services/task-session-links.service';
+import type {
+  TaskAgentTarget,
+  TaskStartRequest,
+} from '../../types/task-agent.types';
 import {
   TASK_ESTIMATE_LABELS,
   TASK_STATUS_LABELS,
   isStartableStatus,
   labelChipClass,
-  taskEstimateBadge,
-  taskTypeBadge,
 } from '../../task-presentation';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahCheckboxDirective,
+  PtahIconButtonDirective,
+  PtahToggleDirective,
+} from '@ptah-extension/ui';
 
 /**
  * Payload emitted when the Start action fires. `isolate` requests
  * agent-managed worktree isolation (F-D1): the orchestrate prompt carries a
  * directive so the agent isolates its own work — the host creates no worktree.
  */
-export interface TaskStartRequest {
-  taskId: string;
-  isolate: boolean;
-}
-
 /** Payload emitted when the user picks a new status from the card menu. */
 export interface TaskStatusChange {
   taskId: string;
@@ -70,15 +81,75 @@ export interface TaskSelectionToggle {
   readonly range: boolean;
 }
 
+/** Visible word for a session's live phase. `none`: not loaded in this host. */
+const SESSION_PHASE_LABELS: Record<SessionTurnPhase | 'none', string> = {
+  generating: 'running',
+  'awaiting-background': 'background work',
+  sleeping: 'sleeping',
+  idle: 'idle',
+  failed: 'failed',
+  none: 'not open',
+};
+
 /**
- * Presentational task card. Pure `@Input`/`@Output`; owns only the local
- * worktree-isolation toggle UI state. The Start action emits {@link startTask};
- * `TaskStartService` (wired by `TasksViewComponent`) runs the launch flow.
+ * Dot fill per phase. A secondary cue only: every dot also has a high-contrast
+ * ring (template) and every phase is written out on the line below. `none` is
+ * hollow, so "not open" also differs by shape.
+ */
+const SESSION_PHASE_DOT_CLASSES: Record<SessionTurnPhase | 'none', string> = {
+  generating: 'bg-info motion-safe:animate-pulse',
+  'awaiting-background': 'bg-warning',
+  sleeping: 'bg-secondary',
+  idle: 'bg-success',
+  failed: 'bg-error',
+  none: 'bg-transparent',
+};
+
+/** Order the written phase summary takes: what needs attention first. */
+const SESSION_PHASE_ORDER: readonly (SessionTurnPhase | 'none')[] = [
+  'failed',
+  'generating',
+  'awaiting-background',
+  'sleeping',
+  'idle',
+  'none',
+];
+
+/** Dots shown; past this a "+N" marker stands for the rest. */
+const MAX_SESSION_DOTS = 5;
+
+/** `, 2 of 5 todos done` for a session that reported todos, else `''`. */
+function todoSummary(session: TaskLinkedSession): string {
+  const todos = session.todos;
+  return todos && todos.total > 0
+    ? `, ${todos.done} of ${todos.total} todos done`
+    : '';
+}
+
+/** A PR URL rendered as a link must be http(s); anything else is not linked. */
+const HTTP_URL = /^https?:\/\//i;
+
+/**
+ * Presentational task card. `@Input`/`@Output` for everything the board owns;
+ * owns only the local worktree-isolation toggle UI state. The Start action
+ * emits {@link startTask}; `TaskStartService` (wired by `TasksViewComponent`)
+ * runs the launch flow.
+ *
+ * Its linked sessions (TASK_2026_580) are read from the root
+ * {@link TaskSessionLinksService}, which fetches once for the whole board; the
+ * card only retains it while mounted and runs no timer of its own.
  */
 @Component({
   selector: 'ptah-task-card',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahCheckboxDirective,
+    PtahIconButtonDirective,
+    PtahToggleDirective,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <!-- Checked and selected are shown DIFFERENTLY on purpose: a ring for the
@@ -87,22 +158,31 @@ export interface TaskSelectionToggle {
          indistinguishable at a glance, on a board where only the second is
          destructive. The checkbox carries the state redundantly, so the
          surface is never the only visual signal (WCAG 1.4.1). -->
-    <div
-      class="card card-compact bg-base-100 border transition-colors cursor-pointer hover:border-primary/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
-      [class.border-base-content]="selected()"
-      [class.border-opacity-20]="!selected()"
-      [class.ring-1]="selected()"
+    <!-- The card surface is NOT a control. The title button is the keyboard
+         open target and the roving focus root; the checkbox, status menu,
+         rollup, crumb, PR link and Start are its SIBLINGS, never nested
+         interactive descendants of a button. The title's ::after overlay
+         stretches over the card, so a pointer click anywhere on the surface
+         still opens (or, with Ctrl/Cmd/Shift, selects) the task; the sibling
+         controls are raised above that overlay.
+         The open task wears ring-2 ring-primary plus a base-content outline,
+         because the primary ring alone is 1.25:1 on anubis-light. -->
+    <article
+      class="relative rounded-box border border-surface-border bg-surface-2 p-3 text-base-content shadow-[var(--elev-shadow)] transition-colors hover:bg-surface-3"
+      [class.ring-2]="selected()"
       [class.ring-primary]="selected()"
-      [class.bg-base-200]="checked()"
-      role="button"
-      [attr.tabindex]="rovingTabIndex()"
-      [attr.data-task-id]="task().id"
-      [attr.aria-label]="'Open task ' + task().id"
-      (click)="onCardClick($event)"
-      (keydown.enter)="onCardEnter($event)"
-      (keydown.space)="onCardSpace($event)"
+      [class.outline]="selected()"
+      [class.outline-2]="selected()"
+      [class.outline-offset-2]="selected()"
+      [class.outline-base-content]="selected()"
+      [class.bg-surface-3]="checked()"
+      [attr.aria-label]="task().title"
+      data-testid="task-card"
     >
-      <div class="card-body gap-1.5">
+      <div
+        class="flex flex-col gap-2 [&_.dropdown]:z-20 [&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 [&_input]:relative [&_input]:z-10 [&_label]:relative [&_label]:z-10"
+        data-testid="task-card-body"
+      >
         <!-- Header row: checkbox + id + warning + status menu -->
         <div class="flex items-start justify-between gap-1">
           <!-- The multi-select checkbox (FR-C4.1). It is the DISCOVERABLE half
@@ -128,7 +208,9 @@ export interface TaskSelectionToggle {
                out of the run at the moment it is being written. -->
           <input
             type="checkbox"
-            class="checkbox h-6 w-6 shrink-0"
+            ptahCheckbox
+            size="sm"
+            class="h-6 w-6 shrink-0"
             data-testid="task-card-select"
             [attr.tabindex]="rovingTabIndex()"
             [checked]="checked()"
@@ -137,11 +219,7 @@ export interface TaskSelectionToggle {
             [title]="selectAriaLabel()"
             (click)="onCheckboxClick($event)"
           />
-          <span
-            class="text-[10px] font-mono text-base-content-muted truncate flex-1"
-          >
-            {{ task().id }}
-          </span>
+          <span class="flex-1"></span>
           <!-- A write for THIS card is in flight (FR-C4.11). Per-card rather
                than a board-wide busy state: a 120-task run takes several
                seconds, and "the whole board is busy" tells the user nothing
@@ -165,7 +243,11 @@ export interface TaskSelectionToggle {
                aria-hidden reinforcement (WCAG 1.4.1). -->
           @if (bulkOutcome(); as outcome) {
             <span
-              class="badge badge-xs badge-outline gap-0.5 shrink-0 text-base-content"
+              ptahBadge
+              tone="neutral"
+              size="xs"
+              appearance="outline"
+              class="gap-0.5 shrink-0 text-base-content"
               [attr.data-testid]="'task-card-outcome-' + outcome"
               [title]="outcomeTitle()"
               [attr.aria-label]="outcomeTitle()"
@@ -198,16 +280,19 @@ export interface TaskSelectionToggle {
               <button
                 type="button"
                 [attr.tabindex]="rovingTabIndex()"
-                class="btn btn-ghost btn-xs btn-square min-h-0 h-5 w-5 p-0"
-                aria-label="Change status"
-                title="Change status"
+                ptahIconButton
+                label="Change status"
                 (click)="$event.stopPropagation()"
               >
-                <lucide-angular [img]="MoreVerticalIcon" class="w-3 h-3" />
+                <lucide-angular
+                  [img]="MoreVerticalIcon"
+                  class="h-4 w-4"
+                  aria-hidden="true"
+                />
               </button>
               <ul
                 [attr.tabindex]="rovingTabIndex()"
-                class="dropdown-content menu menu-xs z-20 bg-base-200 rounded-box shadow border border-base-content/10 w-36 p-1"
+                class="dropdown-content menu menu-xs z-20 w-40 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
               >
                 @for (option of statusOptions(); track option) {
                   <li>
@@ -271,20 +356,55 @@ export interface TaskSelectionToggle {
           </div>
         }
 
-        <!-- Title -->
-        <p class="text-sm font-medium leading-snug line-clamp-2">
-          {{ task().title }}
-        </p>
+        <!-- Title: the card's keyboard open target (Enter opens, Space
+             toggles selection) and its roving focus root. The clamp lives on
+             an inner span: line-clamp sets overflow:hidden, and on the button
+             itself it clipped the text to the button's corner radius — a pill
+             (--rounded-btn: 2rem) in the light themes, which cut the first
+             glyph of each line. -->
+        <div class="flex min-w-0 flex-col gap-1">
+          <button
+            type="button"
+            class="!static rounded-sm text-left text-sm font-semibold leading-snug text-base-content after:absolute after:inset-0 after:rounded-box focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            [attr.tabindex]="rovingTabIndex()"
+            [attr.data-task-id]="task().id"
+            [attr.aria-label]="'Open task ' + task().id + ': ' + task().title"
+            data-testid="task-card-open"
+            (click)="onCardClick($event)"
+            (keydown.enter)="onCardEnter($event)"
+            (keydown.space)="onCardSpace($event)"
+          >
+            <span class="line-clamp-2" data-testid="task-card-title">{{
+              task().title
+            }}</span>
+          </button>
+          <span
+            class="truncate font-mono text-[11px] text-base-content-muted"
+            [title]="task().folderName"
+          >
+            {{ task().folderName }}/
+          </span>
+        </div>
 
         <!-- Meta row: type + estimate + executor + depends_on + rollup + dup -->
         <div class="flex items-center flex-wrap gap-1">
-          <span class="badge badge-xs" [class]="typeBadgeClass()">
+          <span
+            ptahBadge
+            size="xs"
+            appearance="outline"
+            [tone]="task().type ? 'neutral' : 'warn'"
+          >
             {{ task().type ?? 'no type' }}
           </span>
           @if (task().estimate; as estimate) {
             <span
-              class="badge badge-xs"
-              [class]="estimateBadgeClass()"
+              ptahBadge
+              size="xs"
+              tone="neutral"
+              [appearance]="
+                estimate === 'L' || estimate === 'XL' ? 'soft' : 'outline'
+              "
+              class="font-mono"
               [title]="estimateTitle()"
               data-testid="task-card-estimate"
             >
@@ -293,16 +413,22 @@ export interface TaskSelectionToggle {
           }
           @if (task().executor) {
             <span
-              class="badge badge-xs badge-ghost gap-0.5 max-w-[7rem]"
+              ptahBadge
+              tone="neutral"
+              size="xs"
+              class="gap-0.5 max-w-[7rem]"
               [title]="'Executor: ' + task().executor"
             >
               <lucide-angular [img]="UserIcon" class="w-2.5 h-2.5 shrink-0" />
-              <span class="truncate">{{ task().executor }}</span>
+              <span class="ptah-badge-text">{{ task().executor }}</span>
             </span>
           }
           @if (task().dependsOn.length > 0) {
             <span
-              class="badge badge-xs badge-ghost gap-0.5"
+              ptahBadge
+              tone="neutral"
+              size="xs"
+              class="gap-0.5"
               [title]="'Depends on: ' + task().dependsOn.join(', ')"
             >
               <lucide-angular [img]="GitBranchIcon" class="w-2.5 h-2.5" />
@@ -328,7 +454,9 @@ export interface TaskSelectionToggle {
           @if (childRollup(); as rollup) {
             <button
               type="button"
-              class="btn btn-outline btn-xs gap-1 px-1.5 font-normal tabular-nums focus-visible:outline-offset-2"
+              ptahButton
+              size="xs"
+              class="tabular-nums"
               [attr.tabindex]="rovingTabIndex()"
               [title]="rollupActionTitle()"
               data-testid="task-card-rollup"
@@ -351,7 +479,10 @@ export interface TaskSelectionToggle {
           <!-- Duplicate marker (FR-B4.4) — deliberately de-emphasised. -->
           @if (task().duplicates.length > 0) {
             <span
-              class="badge badge-xs badge-ghost gap-0.5 opacity-60"
+              ptahBadge
+              tone="neutral"
+              size="xs"
+              class="gap-0.5 opacity-60"
               [title]="'Duplicates: ' + task().duplicates.join(', ')"
               data-testid="task-card-duplicate"
             >
@@ -377,7 +508,10 @@ export interface TaskSelectionToggle {
           >
             @for (label of visibleLabels(); track $index) {
               <span
-                class="badge badge-xs border font-normal max-w-[6rem] truncate"
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                class="border font-normal max-w-[6rem] truncate"
                 [class]="chipClass(label)"
                 [title]="'Label: ' + label"
               >
@@ -386,7 +520,10 @@ export interface TaskSelectionToggle {
             }
             @if (hiddenLabels().length > 0) {
               <span
-                class="badge badge-xs badge-ghost font-normal tabular-nums"
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                class="font-normal tabular-nums"
                 [title]="hiddenLabelsTitle()"
                 [attr.aria-label]="hiddenLabelsTitle()"
                 data-testid="task-card-labels-overflow"
@@ -397,20 +534,129 @@ export interface TaskSelectionToggle {
           </div>
         }
 
+        <!-- Linked sessions (TASK_2026_580). Line 1: one live-phase dot per
+             session (capped, then "+N"), and the count. Line 2: every phase
+             in words, wrapping instead of truncating, so phase is never
+             carried by colour alone (WCAG 1.4.1) at the 240px card width. The
+             PR link sits beside both lines. Absent when the task has no
+             linked session or the host has no organization store (VS Code).
+             The note's name repeats every session with its phase. -->
+        @if (sessions().length > 0) {
+          <div
+            class="flex items-start gap-1.5 min-w-0 text-[10px] text-base-content"
+            data-testid="task-card-sessions"
+          >
+            <span
+              class="flex flex-col gap-0.5 min-w-0 flex-1"
+              role="note"
+              [attr.aria-label]="sessionsSummary()"
+              [title]="sessionsSummary()"
+            >
+              <span class="flex items-center flex-wrap gap-1 min-w-0">
+                <lucide-angular
+                  [img]="MessagesSquareIcon"
+                  class="w-3 h-3 shrink-0"
+                  aria-hidden="true"
+                />
+                <!-- Every dot carries a base-content/70 ring: 6.18:1 light,
+                     7.69:1 dark against the card, so the shape meets 3:1
+                     (SC 1.4.11) whatever the phase fill is. -->
+                <span
+                  class="flex items-center gap-0.5 shrink-0"
+                  aria-hidden="true"
+                >
+                  @for (dot of sessionDots(); track dot.sessionId) {
+                    <span
+                      class="inline-block w-2.5 h-2.5 rounded-full border border-base-content/70"
+                      [class]="dot.dotClass"
+                      data-testid="task-card-session-dot"
+                      [attr.data-phase]="dot.phase"
+                    ></span>
+                  }
+                </span>
+                @if (hiddenSessionCount() > 0) {
+                  <span
+                    class="tabular-nums shrink-0"
+                    data-testid="task-card-session-overflow"
+                    [attr.aria-label]="hiddenSessionsLabel()"
+                    [title]="hiddenSessionsLabel()"
+                  >
+                    +{{ hiddenSessionCount() }}
+                  </span>
+                }
+                <span
+                  class="tabular-nums whitespace-nowrap shrink-0"
+                  aria-hidden="true"
+                  data-testid="task-card-session-count"
+                >
+                  {{ sessionCountLabel() }}
+                </span>
+              </span>
+              <span
+                class="flex flex-wrap gap-x-1 min-w-0"
+                aria-hidden="true"
+                data-testid="task-card-session-phase"
+              >
+                @for (
+                  part of phaseSummary();
+                  track part.phase;
+                  let last = $last
+                ) {
+                  <span class="whitespace-nowrap"
+                    >{{ part.text }}{{ last ? '' : ' ·' }}</span
+                  >
+                }
+              </span>
+              @if (todoProgress(); as todos) {
+                <span
+                  class="truncate tabular-nums text-base-content-muted"
+                  aria-hidden="true"
+                  data-testid="task-card-session-todos"
+                  >Todos {{ todos.count
+                  }}{{ todos.active ? ' · ' + todos.active : '' }}</span
+                >
+              }
+            </span>
+            <!-- 24x24 minimum (SC 2.5.8). Underlined base-content text, so it
+                 reads as a link by shape and passes contrast on every theme. -->
+            @if (firstPr(); as pr) {
+              <a
+                class="link inline-flex items-center justify-center gap-0.5 min-h-6 min-w-6 px-1 shrink-0 rounded text-base-content tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content"
+                [href]="pr.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                [attr.tabindex]="rovingTabIndex()"
+                [attr.aria-label]="pr.title"
+                [title]="pr.title"
+                data-testid="task-card-session-pr"
+                (click)="$event.stopPropagation()"
+              >
+                <lucide-angular
+                  [img]="GitPullRequestIcon"
+                  class="w-3 h-3"
+                  aria-hidden="true"
+                />
+                {{ pr.label }}
+              </a>
+            }
+          </div>
+        }
+
         <!-- Actions: agent-managed worktree isolation toggle + Start.
              Only backlog and blocked tasks are startable — everything else
              shows a status footer instead of the launch controls. -->
         @if (canStart()) {
           <div
-            class="flex items-center justify-between pt-1 mt-0.5 border-t border-base-content/10"
+            class="flex items-center justify-between gap-2 border-t border-surface-border pt-2"
           >
             <label
-              class="label cursor-pointer gap-1 p-0"
+              class="flex cursor-pointer items-center gap-1"
               [title]="'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'"
             >
               <input
                 type="checkbox"
-                class="toggle toggle-xs"
+                ptahToggle
+                size="xs"
                 [attr.tabindex]="rovingTabIndex()"
                 [checked]="isolate()"
                 (click)="$event.stopPropagation()"
@@ -419,16 +665,93 @@ export interface TaskSelectionToggle {
               />
               <span class="text-[10px] text-base-content">Isolate</span>
             </label>
-            <button
-              type="button"
-              class="btn btn-primary btn-xs gap-1"
-              [attr.tabindex]="rovingTabIndex()"
-              (click)="$event.stopPropagation(); onStart()"
-              [attr.aria-label]="'Start task ' + task().id"
-            >
-              <lucide-angular [img]="PlayIcon" class="w-3 h-3" />
-              Start
-            </button>
+            <div class="join">
+              <button
+                type="button"
+                ptahButton
+                variant="secondary"
+                size="xs"
+                class="join-item gap-1"
+                [attr.tabindex]="rovingTabIndex()"
+                (click)="$event.stopPropagation(); onStart()"
+                [attr.aria-label]="'Start task ' + task().id"
+              >
+                <lucide-angular [img]="PlayIcon" class="w-3 h-3" />
+                Start
+              </button>
+              <div class="dropdown dropdown-end">
+                <button
+                  type="button"
+                  ptahButton
+                  variant="secondary"
+                  size="xs"
+                  class="join-item px-0"
+                  [attr.tabindex]="rovingTabIndex()"
+                  [attr.aria-label]="
+                    'Assign task ' + task().id + ' to an agent'
+                  "
+                  title="Assign to agent…"
+                  (click)="$event.stopPropagation()"
+                >
+                  <lucide-angular [img]="UserIcon" class="w-3 h-3" />
+                </button>
+                <ul
+                  [attr.tabindex]="rovingTabIndex()"
+                  class="dropdown-content menu menu-xs z-30 mt-1 w-64 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                  aria-label="Available task agents"
+                >
+                  @if (orchestratorAgents().length > 0) {
+                    <li class="menu-title px-2 py-1 text-[10px]">
+                      Orchestrator
+                    </li>
+                    @for (target of orchestratorAgents(); track target.id) {
+                      <li>
+                        <button
+                          type="button"
+                          [attr.tabindex]="rovingTabIndex()"
+                          [title]="target.description ?? target.name"
+                          (click)="$event.stopPropagation(); onStart(target)"
+                        >
+                          {{ target.name }}
+                        </button>
+                      </li>
+                    }
+                  }
+                  @if (specialistAgents().length > 0) {
+                    <li class="menu-title px-2 py-1 text-[10px]">
+                      Specialists
+                    </li>
+                    @for (target of specialistAgents(); track target.id) {
+                      <li>
+                        <button
+                          type="button"
+                          [attr.tabindex]="rovingTabIndex()"
+                          [title]="target.description ?? target.name"
+                          (click)="$event.stopPropagation(); onStart(target)"
+                        >
+                          {{ target.name }}
+                        </button>
+                      </li>
+                    }
+                  }
+                  @if (laneAgents().length > 0) {
+                    <li class="menu-title px-2 py-1 text-[10px]">CLI lanes</li>
+                    @for (target of laneAgents(); track target.id) {
+                      <li>
+                        <button
+                          type="button"
+                          [attr.tabindex]="rovingTabIndex()"
+                          [title]="target.description ?? target.name"
+                          (click)="$event.stopPropagation(); onStart(target)"
+                        >
+                          {{ target.name }}
+                        </button>
+                      </li>
+                    }
+                  }
+                </ul>
+              </div>
+            </div>
           </div>
 
           <!-- Isolation hint (F-D1): the agent isolates its own implementation
@@ -441,17 +764,16 @@ export interface TaskSelectionToggle {
           }
         } @else {
           <div
-            class="flex items-center gap-1 pt-1 mt-0.5 border-t border-base-content/10 text-[10px]"
-            [class.text-success]="task().status === 'done'"
-            [class.text-base-content]="task().status !== 'done'"
-            [class.text-opacity-50]="task().status !== 'done'"
+            class="flex items-center gap-1 border-t border-surface-border pt-2 text-[11px]"
+            [class.text-state-done]="task().status === 'done'"
+            [class.text-base-content-muted]="task().status !== 'done'"
           >
             <lucide-angular [img]="statusFooterIcon()" class="w-3 h-3" />
             {{ statusLabel(task().status) }}
           </div>
         }
       </div>
-    </div>
+    </article>
   `,
 })
 export class TaskCardComponent {
@@ -494,6 +816,8 @@ export class TaskCardComponent {
    * close rather than a smaller version of the same problem.
    */
   public readonly focused = input(false);
+  /** Cached assignment roster supplied by the Tasks surface. */
+  public readonly agentTargets = input<readonly TaskAgentTarget[]>([]);
   /**
    * The derived board graph, for the two facts a card cannot know about itself:
    * whether its declared `parent` claim was honoured, and how many children
@@ -539,6 +863,120 @@ export class TaskCardComponent {
   /** Local UI state: whether the Start action should request isolation. */
   public readonly isolate = signal(false);
 
+  private readonly sessionLinks = inject(TaskSessionLinksService);
+
+  public constructor() {
+    inject(DestroyRef).onDestroy(this.sessionLinks.retain());
+  }
+
+  /** This task's linked sessions, primary first and then newest. */
+  protected readonly sessions = computed<readonly TaskLinkedSession[]>(() =>
+    this.sessionLinks.linksFor(this.task().id),
+  );
+
+  protected readonly sessionDots = computed(() =>
+    this.sessions()
+      .slice(0, MAX_SESSION_DOTS)
+      .map((session) => {
+        const phase = session.livePhase ?? 'none';
+        return {
+          sessionId: session.sessionId,
+          phase,
+          dotClass: SESSION_PHASE_DOT_CLASSES[phase],
+        };
+      }),
+  );
+
+  protected readonly sessionCountLabel = computed(() => {
+    const count = this.sessions().length;
+    return count === 1 ? '1 session' : `${count} sessions`;
+  });
+
+  /** Sessions past the dot cap, shown as "+N". */
+  protected readonly hiddenSessionCount = computed(() =>
+    Math.max(0, this.sessions().length - MAX_SESSION_DOTS),
+  );
+
+  protected readonly hiddenSessionsLabel = computed(() => {
+    const hidden = this.hiddenSessionCount();
+    return hidden === 1
+      ? '1 more session not shown as a dot'
+      : `${hidden} more sessions not shown as dots`;
+  });
+
+  /**
+   * Every phase present, written out: "running" for one session, otherwise
+   * "1 failed", "2 running", … in {@link SESSION_PHASE_ORDER}. This line wraps
+   * rather than truncates, so it is the visible, colour-free statement of
+   * phase for every session, not only the first.
+   */
+  protected readonly phaseSummary = computed(() => {
+    const sessions = this.sessions();
+    const counts = new Map<SessionTurnPhase | 'none', number>();
+    for (const session of sessions) {
+      const phase = session.livePhase ?? 'none';
+      counts.set(phase, (counts.get(phase) ?? 0) + 1);
+    }
+    return SESSION_PHASE_ORDER.filter((phase) => counts.has(phase)).map(
+      (phase) => ({
+        phase,
+        text:
+          sessions.length === 1
+            ? SESSION_PHASE_LABELS[phase]
+            : `${counts.get(phase)} ${SESSION_PHASE_LABELS[phase]}`,
+      }),
+    );
+  });
+
+  /** The sessions row's accessible name: every session with its phase. */
+  protected readonly sessionsSummary = computed(() => {
+    const sessions = this.sessions();
+    if (sessions.length === 0) return '';
+    const noun = sessions.length === 1 ? 'linked session' : 'linked sessions';
+    const items = sessions
+      .map(
+        (session) =>
+          `${session.name || 'Untitled session'}, ${SESSION_PHASE_LABELS[session.livePhase ?? 'none']}${todoSummary(session)}`,
+      )
+      .join('; ');
+    return `${sessions.length} ${noun}: ${items}`;
+  });
+
+  /**
+   * Todo progress of the first session that reported any, in session order
+   * (primary first). The row's accessible name carries every session's.
+   */
+  protected readonly todoProgress = computed(() => {
+    for (const session of this.sessions()) {
+      const todos = session.todos;
+      if (!todos || todos.total <= 0) continue;
+      return {
+        count: `${todos.done}/${todos.total}`,
+        active: todos.inProgress,
+      };
+    }
+    return null;
+  });
+
+  /** The first http(s) PR link across the sessions, in session order. */
+  protected readonly firstPr = computed(() => {
+    for (const session of this.sessions()) {
+      const link = session.prLinks.find((candidate) =>
+        HTTP_URL.test(candidate.url),
+      );
+      if (!link) continue;
+      const label = link.number !== null ? `#${link.number}` : 'PR';
+      const repo = link.repo ? ` in ${link.repo}` : '';
+      const state = link.state ? `, ${link.state}` : '';
+      return {
+        url: link.url,
+        label,
+        title: `Open pull request ${label}${repo}${state} in the browser`,
+      };
+    }
+    return null;
+  });
+
   /**
    * `0` on the focused card, `-1` on every other — bound to the root AND to
    * each focusable descendant. See {@link focused}.
@@ -546,10 +984,6 @@ export class TaskCardComponent {
   protected readonly rovingTabIndex = computed(() => (this.focused() ? 0 : -1));
 
   protected readonly statusOptions = computed(() => TASK_STATUSES);
-  protected readonly typeBadgeClass = computed(() =>
-    taskTypeBadge(this.task().type),
-  );
-
   /**
    * How many label chips a card shows before rolling the rest into `+N`.
    *
@@ -574,11 +1008,6 @@ export class TaskCardComponent {
     return hidden.length === 0
       ? ''
       : `${hidden.length} more label(s): ${hidden.join(', ')}`;
-  });
-
-  protected readonly estimateBadgeClass = computed(() => {
-    const estimate = this.task().estimate;
-    return estimate ? taskEstimateBadge(estimate) : '';
   });
 
   protected readonly estimateTitle = computed(() => {
@@ -672,6 +1101,15 @@ export class TaskCardComponent {
   protected readonly canStart = computed(() =>
     isStartableStatus(this.task().status),
   );
+  protected readonly orchestratorAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'orchestrator'),
+  );
+  protected readonly specialistAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'specialist'),
+  );
+  protected readonly laneAgents = computed(() =>
+    this.agentTargets().filter((target) => target.category === 'lane'),
+  );
 
   /**
    * The glyph on the footer a non-startable card shows in place of Start.
@@ -703,6 +1141,8 @@ export class TaskCardComponent {
   protected readonly ListTreeIcon = ListTree;
   protected readonly CircleXIcon = CircleX;
   protected readonly CircleDashedIcon = CircleDashed;
+  protected readonly MessagesSquareIcon = MessagesSquare;
+  protected readonly GitPullRequestIcon = GitPullRequest;
 
   protected statusLabel(status: TaskStatus): string {
     return TASK_STATUS_LABELS[status];
@@ -828,10 +1268,11 @@ export class TaskCardComponent {
     this.statusChange.emit({ taskId: this.task().id, status });
   }
 
-  protected onStart(): void {
+  protected onStart(targetAgent?: TaskAgentTarget): void {
     this.startTask.emit({
       taskId: this.task().id,
       isolate: this.isolate(),
+      targetAgent,
     });
   }
 }

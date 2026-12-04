@@ -1,0 +1,12 @@
+# Review disposition — review-logic.md (codex lane c5f0f060)
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | Shared manifest deleted by a host that cannot see another store's slots (blocking) | **Fixed.** New `ISecretStorage.deleteKeysWithPrefix?` (Electron + CLI stores; key-only, one write). Cleanup purges `ptah.auth.provider.smithery.*` in the host's own store, independent of the manifest; manifest is only deleted after the purge succeeds. Spec: CLI-first then Electron, corrupt manifest with an orphan config slot. |
+| 2 | Locked keyring: `hasProviderKey` decrypts, undecryptable entries treated as absent (blocking) | **Fixed.** Cleanup never reads a value. Electron storage spec seeds entries, then purges with a throwing `decryptString` and asserts it is never called and the entries are gone. |
+| 3 | `withEngine` teardown can outrun the fire-and-forget cleanup; disposed container throws outside try (should fix) | **Fixed.** `scheduleLegacySmitheryCleanup` replaced by `runLegacySmitheryCleanup(): Promise<void>` (resolves the store inside a try, never rejects). `withEngine` awaits it before the command runs, inside a non-fatal guard. Spec: disposed container, unresolvable store. |
+| 4 | Parallel CLI processes overwrite each other's secret snapshot (should fix) | **Not changed (pre-existing).** `CliSecretStorage` last-writer-wins applies to every secret write on main; the cleanup writes at most once and only when legacy entries exist. Cross-process locking of the CLI store is a separate follow-up, noted in the PR. |
+| 5 | Logs exceed the debug-only contract (warn with raw errors; `AuthSecretsService` info logs slot ids) (should fix) | **Fixed.** Cleanup uses the storage directly (no `AuthSecretsService` logs), logs only at debug with counts or fixed categories; spec asserts no key, server key or error text is logged. |
+| 6 | Docs over-state the retirement (nit) | **Fixed.** `marketplace/index.md` note names the retired built-in integration and says OAuth-connected remote servers keep working under installed MCP servers. |
+
+Gate fixes found after the review: unused helper in `attention.spec.ts`; `needs-attention.component.spec.ts` counts (Smithery item removed); `effective-tool-list` snapshot (one `ptah_harness_search_mcp_registry` schema hash, Smithery source removed); `withEngine` guard for container fakes without `isRegistered`; restored `bootstrap.ts` formatting (a whole-file prettier run broke a source-order spec).

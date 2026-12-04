@@ -15,13 +15,18 @@
 import 'reflect-metadata';
 
 import { createMockLogger } from '@ptah-extension/shared/testing';
-import type {
-  IMemoryReader,
-  IMemoryLister,
-  MemoryHit,
-  MemoryHitPage,
-  MemoryListPage,
-  MemoryRecord,
+import {
+  MemoryOwnershipError,
+  createAdmittedBotAccess,
+  type AdmittedBotAccess,
+  type IBotMemoryAccess,
+  type IMemoryReader,
+  type IMemoryLister,
+  type IMemoryUsageRecorder,
+  type MemoryHit,
+  type MemoryHitPage,
+  type MemoryListPage,
+  type MemoryRecord,
 } from '@ptah-extension/memory-contracts';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 
@@ -97,9 +102,17 @@ function makeInjector(
   lister: IMemoryLister = makeLister(),
   workspace: IWorkspaceProvider = makeWorkspace(),
   corpus: CorpusReader | null = null,
+  usage: IMemoryUsageRecorder | null = null,
 ): MemoryPromptInjector {
   const logger = createMockLogger() as unknown as Logger;
-  return new MemoryPromptInjector(logger, reader, lister, workspace, corpus);
+  return new MemoryPromptInjector(
+    logger,
+    reader,
+    lister,
+    workspace,
+    usage,
+    corpus,
+  );
 }
 
 function makeCorpus(
@@ -133,6 +146,141 @@ function makeRecord(overrides: Partial<MemoryRecord> = {}): MemoryRecord {
 }
 
 const LONG_QUERY = 'a long enough query string';
+
+describe('MemoryPromptInjector usage recording', () => {
+  it('records exactly the qualifying injected memory ids', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const reader = makeReader({
+      hits: [
+        makeHit({ memoryId: 'kept-1', score: 0.9 }),
+        makeHit({ memoryId: 'filtered', score: 0.04 }),
+        makeHit({ memoryId: 'kept-2', score: 0.05 }),
+      ],
+      bm25Only: false,
+    });
+    const injector = makeInjector(
+      reader,
+      makeLister(),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    await injector.buildBlock(LONG_QUERY);
+
+    expect(usage.recordUse).toHaveBeenCalledTimes(1);
+    expect(usage.recordUse).toHaveBeenCalledWith(['kept-1', 'kept-2']);
+  });
+
+  it('does not record for a short query or for zero qualifying hits', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const reader = makeReader({
+      hits: [makeHit({ score: 0.04 })],
+      bm25Only: false,
+    });
+    const injector = makeInjector(
+      reader,
+      makeLister(),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    await injector.buildBlock('short');
+    await injector.buildBlock(LONG_QUERY);
+
+    expect(usage.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('keeps the returned block when the usage recorder throws', async () => {
+    const usage: IMemoryUsageRecorder = {
+      recordUse: jest.fn(() => {
+        throw new Error('recorder unavailable');
+      }),
+    };
+    const injector = makeInjector(
+      makeReader({ hits: [makeHit()], bm25Only: false }),
+      makeLister(),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toMatch(/^## Recalled Memory Context/);
+  });
+
+  it('does not record when rendering a malformed hit fails', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const malformedHit = makeHit({
+      chunkText: null as unknown as string,
+    });
+    const injector = makeInjector(
+      makeReader({ hits: [malformedHit], bm25Only: false }),
+      makeLister(),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toBe('');
+    expect(usage.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('does not record when memory search rejects', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const reader: IMemoryReader = {
+      search: jest.fn().mockRejectedValue(new Error('DB locked')),
+    };
+    const injector = makeInjector(
+      reader,
+      makeLister(),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    const result = await injector.buildBlock(LONG_QUERY);
+
+    expect(result).toBe('');
+    expect(usage.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('does not record session-start roster entries', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const injector = makeInjector(
+      makeReader({ hits: [], bm25Only: true }),
+      makeLister({ memories: [makeRecord()], total: 1 }),
+      makeWorkspace(),
+      null,
+      usage,
+    );
+
+    await injector.buildSessionStartBlock('D:/ws');
+
+    expect(usage.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('does not record corpus priming entries', async () => {
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const corpus = makeCorpus({ members: [makeMember()] });
+    const injector = makeInjector(
+      makeReader({ hits: [], bm25Only: true }),
+      makeLister(),
+      makeWorkspace(),
+      corpus,
+      usage,
+    );
+
+    const result = await injector.buildCorpusBlock('corpus-A');
+
+    expect(result).toMatch(/^## Knowledge corpus: corpus-A/);
+    expect(usage.recordUse).not.toHaveBeenCalled();
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Guard conditions
@@ -419,6 +567,21 @@ describe('MemoryPromptInjector.buildSessionStartBlock — guard conditions', () 
 });
 
 describe('MemoryPromptInjector.buildSessionStartBlock — populated case', () => {
+  it('shares concurrent snapshot reads and invalidates after a write revision', async () => {
+    let revision = 0;
+    const lister: IMemoryLister = {
+      getRevision: () => revision,
+      listAll: jest.fn().mockReturnValue({ memories: [makeRecord()], total: 1 }),
+    };
+    const injector = makeInjector(makeReader({ hits: [], bm25Only: true }), lister);
+    const first = injector.buildSessionStartBlock('D:/ws');
+    const second = injector.buildSessionStartBlock('D:/ws');
+    expect(await first).toBe(await second);
+    expect(lister.listAll).toHaveBeenCalledTimes(1);
+    revision++;
+    await injector.buildSessionStartBlock('D:/ws');
+    expect(lister.listAll).toHaveBeenCalledTimes(2);
+  });
   it('returns block with workspace memory snapshot heading and subjects', async () => {
     const lister = makeLister({
       memories: [
@@ -786,5 +949,476 @@ describe('MemoryPromptInjector.buildCorpusBlock — privacy invariant', () => {
     expect(result).toContain(secret);
     expect(result).not.toContain('tool_response_text');
     expect(result).not.toContain('source_message_ids');
+  });
+});
+
+/**
+ * Size guard on the recalled-memory block (TASK_2026_2323). The block rides
+ * the system prompt of every turn with a query; the hit count and the chunk
+ * cap keep it bounded. The input is the worst realistic case: the store
+ * returns every hit it is asked for, each with a long subject and a chunk far
+ * over the cap. Raise the budget only with a measured reason.
+ */
+describe('MemoryPromptInjector.buildBlock size budget', () => {
+  // Measured 2,767 chars on main (TASK_2026_2323), plus five percent.
+  const BLOCK_CHAR_BUDGET = 2_905;
+
+  it('stays within the measured budget for the worst realistic hits', async () => {
+    const reader: IMemoryReader = {
+      search: jest.fn((_query: string, limit: number) =>
+        Promise.resolve({
+          hits: Array.from({ length: limit }, (_, i) =>
+            makeHit({
+              memoryId: `mem-${i}`,
+              subject: `decision: ${'s'.repeat(110)} ${i}`,
+              chunkText: 'word '.repeat(400),
+            }),
+          ),
+          bm25Only: false,
+        } satisfies MemoryHitPage),
+      ),
+    };
+
+    const block = await makeInjector(reader).buildBlock(LONG_QUERY, '/ws');
+
+    expect(block.length).toBeLessThanOrEqual(BLOCK_CHAR_BUDGET);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bot-private memory (TASK_2026_2391_c203 B4)
+// ---------------------------------------------------------------------------
+
+const W1 = '/w1';
+
+function ownedAccess(botId: string, root = W1): AdmittedBotAccess {
+  return createAdmittedBotAccess({
+    principalBotId: botId,
+    partition: { kind: 'owned', ownerBotId: botId, root },
+    runRoot: root,
+  });
+}
+
+function workspaceAccess(botId: string, root = W1): AdmittedBotAccess {
+  return createAdmittedBotAccess({
+    principalBotId: botId,
+    partition: { kind: 'workspace', root },
+    runRoot: root,
+  });
+}
+
+type BotMemoryFake = jest.Mocked<
+  Pick<
+    IBotMemoryAccess,
+    'search' | 'recordUse' | 'getRevision' | 'listSnapshot'
+  >
+>;
+
+/** Fake port whose rows are keyed by principal, as the real partition is. */
+function makeBotMemory(revision = 7): BotMemoryFake {
+  return {
+    search: jest.fn(async (access: AdmittedBotAccess, _query: string, _topK?: number) => ({
+      hits: [
+        makeHit({
+          memoryId: `${access.principalBotId}-m1`,
+          subject: `${access.principalBotId} fact`,
+          chunkText: `private to ${access.principalBotId}`,
+        }),
+      ],
+      bm25Only: false,
+    })),
+    recordUse: jest.fn((_access: AdmittedBotAccess, _ids: readonly string[]) => undefined),
+    getRevision: jest.fn((_access: AdmittedBotAccess) => revision),
+    listSnapshot: jest.fn(async (access: AdmittedBotAccess, _limit: number) => ({
+      memories: [
+        makeRecord({
+          id: `${access.principalBotId}-r1`,
+          subject: `${access.principalBotId} subject`,
+        }),
+      ],
+      total: 1,
+    })),
+  };
+}
+
+function makeBotInjector(
+  botMemory: BotMemoryFake | null,
+  deps: {
+    reader?: IMemoryReader;
+    lister?: IMemoryLister;
+    usage?: IMemoryUsageRecorder | null;
+  } = {},
+): MemoryPromptInjector {
+  return new MemoryPromptInjector(
+    createMockLogger() as unknown as Logger,
+    deps.reader ?? makeReader({ hits: [], bm25Only: false }),
+    deps.lister ?? makeLister(),
+    makeWorkspace(),
+    deps.usage ?? null,
+    null,
+    botMemory as unknown as IBotMemoryAccess | null,
+  );
+}
+
+const notLive = (): MemoryOwnershipError =>
+  new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot tombstoned');
+
+describe('MemoryPromptInjector.buildBotBlock — admission', () => {
+  it.each([
+    ['undefined', undefined],
+    ['an unbranded object', { principalBotId: 'A', partition: {}, runRoot: W1 }],
+  ])('refuses %s access before any I/O', async (_label, access) => {
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory);
+
+    await expect(
+      injector.buildBotBlock(LONG_QUERY, access as unknown as AdmittedBotAccess),
+    ).rejects.toMatchObject({ code: 'OWNER_CONTEXT_MISSING' });
+    expect(botMemory.search).not.toHaveBeenCalled();
+    expect(botMemory.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('refuses a short query with undefined access instead of returning ""', async () => {
+    await expect(
+      makeBotInjector(makeBotMemory()).buildBotBlock(
+        'x',
+        undefined as unknown as AdmittedBotAccess,
+      ),
+    ).rejects.toBeInstanceOf(MemoryOwnershipError);
+  });
+
+  it('refuses with MEMORY_UNAVAILABLE when the port is not wired', async () => {
+    await expect(
+      makeBotInjector(null).buildBotBlock(LONG_QUERY, ownedAccess('A')),
+    ).rejects.toMatchObject({ code: 'MEMORY_UNAVAILABLE' });
+  });
+});
+
+describe('MemoryPromptInjector.buildBotBlock — partitioned recall', () => {
+  it('returns only A@W1 hits and records use with the same access', async () => {
+    const botMemory = makeBotMemory();
+    const reader = makeReader({ hits: [makeHit({ chunkText: 'ordinary' })], bm25Only: false });
+    const usage: IMemoryUsageRecorder = { recordUse: jest.fn() };
+    const access = ownedAccess('A');
+
+    const block = await makeBotInjector(botMemory, { reader, usage }).buildBotBlock(
+      LONG_QUERY,
+      access,
+    );
+
+    expect(block).toContain('private to A');
+    expect(block).not.toContain('ordinary');
+    expect(botMemory.search).toHaveBeenCalledWith(access, LONG_QUERY, 5);
+    expect(botMemory.recordUse).toHaveBeenCalledTimes(1);
+    expect(botMemory.recordUse.mock.calls[0][0]).toBe(access);
+    expect(botMemory.recordUse.mock.calls[0][1]).toEqual(['A-m1']);
+    expect(usage.recordUse).not.toHaveBeenCalled();
+    expect(reader.search).not.toHaveBeenCalled();
+  });
+
+  it('formats bot recall exactly like ordinary recall', async () => {
+    const botMemory = makeBotMemory();
+    const ordinaryHit = makeHit({ memoryId: 'A-m1', subject: 'A fact', chunkText: 'private to A' });
+    const ordinary = await makeInjector(
+      makeReader({ hits: [ordinaryHit], bm25Only: false }),
+    ).buildBlock(LONG_QUERY, W1);
+
+    const bot = await makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A'));
+
+    expect(bot).toBe(ordinary);
+  });
+
+  it('A@W1 -> B@W1 -> A@W1 alternation never serves another owner\'s hits', async () => {
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory);
+    const a = ownedAccess('A');
+    const b = ownedAccess('B');
+
+    const first = await injector.buildBotBlock(LONG_QUERY, a);
+    const second = await injector.buildBotBlock(LONG_QUERY, b);
+    const third = await injector.buildBotBlock(LONG_QUERY, a);
+
+    expect(botMemory.search.mock.calls.map((c) => c[0])).toEqual([a, b, a]);
+    expect(first).toContain('private to A');
+    expect(second).toContain('private to B');
+    expect(second).not.toContain('private to A');
+    expect(third).toBe(first);
+    expect(botMemory.recordUse.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      [a, ['A-m1']],
+      [b, ['B-m1']],
+      [a, ['A-m1']],
+    ]);
+  });
+
+  it('rethrows an ownership refusal from search', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.search.mockRejectedValueOnce(notLive());
+
+    await expect(
+      makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A')),
+    ).rejects.toMatchObject({ code: 'OWNER_NOT_LIVE' });
+    expect(botMemory.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('rethrows an ownership refusal from recordUse instead of serving the block', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.recordUse.mockImplementationOnce(() => {
+      throw notLive();
+    });
+
+    await expect(
+      makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A')),
+    ).rejects.toMatchObject({ code: 'OWNER_NOT_LIVE' });
+  });
+
+  it('degrades a non-ownership search failure to ""', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.search.mockRejectedValueOnce(new Error('worker down'));
+
+    await expect(
+      makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A')),
+    ).resolves.toBe('');
+  });
+
+  it('keeps the block when recordUse fails for a non-ownership reason', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.recordUse.mockImplementationOnce(() => {
+      throw new Error('disk busy');
+    });
+
+    await expect(
+      makeBotInjector(botMemory).buildBotBlock(LONG_QUERY, ownedAccess('A')),
+    ).resolves.toContain('private to A');
+  });
+});
+
+describe('MemoryPromptInjector.buildBotSessionStartBlock', () => {
+  it('refuses undefined access before the revision read or listing', async () => {
+    const botMemory = makeBotMemory();
+
+    await expect(
+      makeBotInjector(botMemory).buildBotSessionStartBlock(
+        undefined as unknown as AdmittedBotAccess,
+      ),
+    ).rejects.toMatchObject({ code: 'OWNER_CONTEXT_MISSING' });
+    expect(botMemory.getRevision).not.toHaveBeenCalled();
+    expect(botMemory.listSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('refuses with MEMORY_UNAVAILABLE when the port is not wired', async () => {
+    await expect(
+      makeBotInjector(null).buildBotSessionStartBlock(ownedAccess('A')),
+    ).rejects.toMatchObject({ code: 'MEMORY_UNAVAILABLE' });
+  });
+
+  it('lists only the admitted partition, never the ordinary lister', async () => {
+    const botMemory = makeBotMemory();
+    const lister = makeLister({ memories: [makeRecord({ subject: 'ordinary' })], total: 1 });
+    const access = ownedAccess('A');
+
+    const block = await makeBotInjector(botMemory, { lister }).buildBotSessionStartBlock(
+      access,
+      3,
+    );
+
+    expect(block).toContain('A subject');
+    expect(block).not.toContain('ordinary');
+    expect(botMemory.getRevision).toHaveBeenCalledWith(access);
+    expect(botMemory.listSnapshot).toHaveBeenCalledWith(access, 3);
+    expect(lister.listAll).not.toHaveBeenCalled();
+  });
+
+  it('does not serve a warm block once the bot is tombstoned (spec (c))', async () => {
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory);
+    const access = ownedAccess('A');
+
+    await expect(injector.buildBotSessionStartBlock(access)).resolves.toContain('A subject');
+    // A second connection tombstones A; the port's liveness check now refuses.
+    botMemory.getRevision.mockImplementation(() => {
+      throw notLive();
+    });
+
+    await expect(injector.buildBotSessionStartBlock(access)).rejects.toMatchObject({
+      code: 'OWNER_NOT_LIVE',
+    });
+    expect(botMemory.listSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a warm block to the same live principal from the cache', async () => {
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory);
+    const access = ownedAccess('A');
+
+    const first = await injector.buildBotSessionStartBlock(access);
+    const second = await injector.buildBotSessionStartBlock(access);
+
+    expect(second).toBe(first);
+    expect(botMemory.getRevision).toHaveBeenCalledTimes(2);
+    expect(botMemory.listSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('C@W1, D@W1 and the ordinary W1 block never share a cached block', async () => {
+    const botMemory = makeBotMemory(3);
+    const lister: IMemoryLister = {
+      listAll: jest.fn().mockReturnValue({
+        memories: [makeRecord({ subject: 'ordinary subject' })],
+        total: 1,
+      }),
+      getRevision: jest.fn(() => 3),
+    };
+    const injector = makeBotInjector(botMemory, { lister });
+    const c = workspaceAccess('C');
+    const d = workspaceAccess('D');
+
+    const cBlock = await injector.buildBotSessionStartBlock(c);
+    const dBlock = await injector.buildBotSessionStartBlock(d);
+    const ordinary = await injector.buildSessionStartBlock(W1);
+
+    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([c, d]);
+    expect(lister.listAll).toHaveBeenCalledTimes(1);
+    expect(cBlock).toContain('C subject');
+    expect(dBlock).toContain('D subject');
+    expect(ordinary).toContain('ordinary subject');
+  });
+
+  it('A@W1 -> B@W1 -> A@W1 alternation gives no cross-owner snapshot hit', async () => {
+    const botMemory = makeBotMemory();
+    const injector = makeBotInjector(botMemory);
+    const a = ownedAccess('A');
+    const b = ownedAccess('B');
+
+    const first = await injector.buildBotSessionStartBlock(a);
+    const second = await injector.buildBotSessionStartBlock(b);
+    const third = await injector.buildBotSessionStartBlock(a);
+
+    expect(second).toContain('B subject');
+    expect(second).not.toContain('A subject');
+    expect(third).toBe(first);
+    expect(botMemory.listSnapshot.mock.calls.map((call) => call[0])).toEqual([a, b]);
+  });
+
+  it('rethrows an ownership refusal from the listing', async () => {
+    const botMemory = makeBotMemory();
+    botMemory.listSnapshot.mockRejectedValueOnce(notLive());
+
+    await expect(
+      makeBotInjector(botMemory).buildBotSessionStartBlock(ownedAccess('A')),
+    ).rejects.toMatchObject({ code: 'OWNER_NOT_LIVE' });
+  });
+
+  it('degrades non-ownership revision and listing failures to ""', async () => {
+    const revisionFails = makeBotMemory();
+    revisionFails.getRevision.mockImplementationOnce(() => {
+      throw new Error('db closed');
+    });
+    const listingFails = makeBotMemory();
+    listingFails.listSnapshot.mockRejectedValueOnce(new Error('db closed'));
+
+    await expect(
+      makeBotInjector(revisionFails).buildBotSessionStartBlock(ownedAccess('A')),
+    ).resolves.toBe('');
+    await expect(
+      makeBotInjector(listingFails).buildBotSessionStartBlock(ownedAccess('A')),
+    ).resolves.toBe('');
+  });
+});
+
+describe('MemoryPromptInjector ordinary fallbacks rethrow ownership refusals', () => {
+  it('buildBlock rethrows MemoryOwnershipError from the reader', async () => {
+    const reader: IMemoryReader = { search: jest.fn().mockRejectedValue(notLive()) };
+
+    await expect(makeInjector(reader).buildBlock(LONG_QUERY, W1)).rejects.toBeInstanceOf(
+      MemoryOwnershipError,
+    );
+  });
+
+  it('buildSessionStartBlock rethrows MemoryOwnershipError from the revision read', async () => {
+    const lister: IMemoryLister = {
+      listAll: jest.fn(),
+      getRevision: jest.fn(() => {
+        throw notLive();
+      }),
+    };
+
+    await expect(
+      makeInjector(makeReader({ hits: [], bm25Only: false }), lister).buildSessionStartBlock(W1),
+    ).rejects.toBeInstanceOf(MemoryOwnershipError);
+  });
+
+  it('buildSessionStartBlock rethrows MemoryOwnershipError from the listing', async () => {
+    const lister: IMemoryLister = {
+      listAll: jest.fn(() => {
+        throw notLive();
+      }),
+    };
+
+    await expect(
+      makeInjector(makeReader({ hits: [], bm25Only: false }), lister).buildSessionStartBlock(W1),
+    ).rejects.toBeInstanceOf(MemoryOwnershipError);
+  });
+});
+
+describe('MemoryPromptInjector ordinary output is unchanged', () => {
+  it('returns "" without a root and touches no port', async () => {
+    const lister: IMemoryLister = { listAll: jest.fn(), getRevision: jest.fn(() => 1) };
+    const botMemory = makeBotMemory();
+
+    await expect(
+      makeBotInjector(botMemory, { lister }).buildSessionStartBlock(undefined),
+    ).resolves.toBe('');
+    expect(lister.getRevision).not.toHaveBeenCalled();
+    expect(lister.listAll).not.toHaveBeenCalled();
+    expect(botMemory.getRevision).not.toHaveBeenCalled();
+  });
+
+  it('produces the exact ordinary session-start block', async () => {
+    const lister = makeLister({
+      memories: [makeRecord({ subject: 'first' }), makeRecord({ id: 'm-2', subject: ' second ' })],
+      total: 2,
+    });
+
+    const block = await makeInjector(
+      makeReader({ hits: [], bm25Only: false }),
+      lister,
+    ).buildSessionStartBlock(W1, 5, 5, [{ name: 'corpus-A', count: 4 }]);
+
+    expect(block).toBe(
+      [
+        '## Workspace Memory Snapshot',
+        '',
+        'Recent observations curated for this workspace (2):',
+        '',
+        '1. first',
+        '2. second',
+        '',
+        'Available knowledge corpora (1):',
+        '',
+        '1. corpus-A (4)',
+        '',
+        '---',
+      ].join('\n'),
+    );
+    expect(lister.listAll).toHaveBeenCalledWith(W1, undefined, 5, 0);
+  });
+
+  it('produces the exact ordinary recall block', async () => {
+    const block = await makeInjector(
+      makeReader({
+        hits: [makeHit({ subject: null, chunkText: 'plain fact' })],
+        bm25Only: false,
+      }),
+    ).buildBlock(LONG_QUERY, W1);
+
+    expect(block).toBe(
+      [
+        '## Recalled Memory Context',
+        'The following facts were recalled from your persistent memory based on this session:',
+        '',
+        '1. [memory]: plain fact',
+        '',
+        '---',
+      ].join('\n'),
+    );
   });
 });

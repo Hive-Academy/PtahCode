@@ -21,12 +21,29 @@
  * profile switched off. There is nothing left to hand-maintain.
  */
 
-import type { RpcMethodName } from '@ptah-extension/shared';
+import {
+  MACHINES_RPC_METHOD_NAMES,
+  type RpcMethodName,
+} from '@ptah-extension/shared';
 
 import type { Capability } from './capabilities';
 import {
+  BotsRpcHandlers,
+  AttentionRpcHandlers,
+  UsageRpcHandlers,
   AgentRpcHandlers,
+  AgentMessageRpcHandlers,
+  AgentOutcomeRpcHandlers,
+  CapabilityMatrixRpcHandlers,
+  RoutingEvidenceRpcHandlers,
+  AnalyticsRpcHandlers,
+  DecisionModelCatalogRpcHandlers,
+  ConfigScopeRpcHandlers,
   AuthRpcHandlers,
+  BootRpcHandlers,
+  CapabilityRpcHandlers,
+  PeerSessionRpcHandlers,
+  SurfaceRpcHandlers,
   AutocompleteRpcHandlers,
   ChatRpcHandlers,
   CommandRpcHandlers,
@@ -34,17 +51,22 @@ import {
   ContextRpcHandlers,
   CorpusRpcHandlers,
   CronRpcHandlers,
+  ReviewRpcHandlers,
   EmbedderRpcHandlers,
+  EditorRpcHandlers,
   EnhancedPromptsRpcHandlers,
+  LanePlanLimitsRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
+  FileViewRpcHandlers,
+  FileEditRpcHandlers,
   GatewayRpcHandlers,
+  GitChangeSetRpcHandlers,
   GitRpcHandlers,
+  GitWorkflowRpcHandlers,
   HarnessRpcHandlers,
   ImagePickerRpcHandlers,
   IndexingRpcHandlers,
-  LayoutRpcHandlers,
-  LicenseRpcHandlers,
   LlmRpcHandlers,
   McpDirectoryRpcHandlers,
   MemoryRpcHandlers,
@@ -55,6 +77,8 @@ import {
   ProviderRpcHandlers,
   PtahCliRpcHandlers,
   QualityRpcHandlers,
+  SessionHandoffChainRpcHandlers,
+  SessionOrganizationRpcHandlers,
   SessionRpcHandlers,
   SettingsRpcHandlers,
   SetupRpcHandlers,
@@ -62,13 +86,19 @@ import {
   SkillsSynthesisRpcHandlers,
   SubagentRpcHandlers,
   TasksRpcHandlers,
-  TerminalRpcHandlers,
   UpdateRpcHandlers,
+  GitWatchRpcHandlers,
   VoiceRpcHandlers,
   WebSearchRpcHandlers,
   WizardGenerationRpcHandlers,
   WorkspaceRpcHandlers,
 } from '../handlers';
+import { DiagnosticsConsentRpcHandlers } from '../handlers/diagnostics-consent-rpc.handlers';
+import { ArtifactRpcHandlers } from '../handlers/artifact-rpc.handlers';
+import { DisplayWindowRpcHandlers } from '../handlers/display-window-rpc.handlers';
+import { GitWindowRpcHandlers } from '../handlers/git-window-rpc.handlers';
+import { ProviderAccountRpcHandlers } from '../handlers/provider-account-rpc.handlers';
+import { InstallScopeNoticeRpcHandlers } from '../install-scope/install-scope-notice-rpc.handlers';
 
 /**
  * Structural shape every RPC handler class satisfies. tsyringe's
@@ -92,26 +122,41 @@ export interface RpcHandlerManifestEntry {
   readonly handler?: RpcHandlerCtor;
 }
 
-/**
- * Host-owned method tuples. These become `static readonly METHODS` on the
- * unified handler classes as each family moves into this library.
- */
-const EDITOR_PANE_METHODS = [
-  'editor:openFile',
-  'editor:saveFile',
-  'editor:getFileTree',
-  'editor:getDirectoryChildren',
-  'editor:createFile',
-  'editor:createFolder',
-  'editor:renameItem',
-  'editor:deleteItem',
-  'editor:getSetting',
-  'editor:updateSetting',
-  'editor:searchInFiles',
-  'editor:listAllFiles',
-] as const satisfies readonly RpcMethodName[];
-
 export const RPC_HANDLER_MANIFEST = [
+  {
+    key: 'bots',
+    methods: BotsRpcHandlers.METHODS,
+    requires: [],
+    handler: BotsRpcHandlers,
+  },
+  {
+    key: 'artifacts',
+    methods: ArtifactRpcHandlers.METHODS,
+    requires: [],
+    handler: ArtifactRpcHandlers,
+  },
+  {
+    // Detached Display window (TASK_2026_853_3401, D2). `requires: []` on
+    // purpose: only Electron has the window, but every host serves the
+    // namespace. VS Code and the CLI bind `DesktopOnlyDisplayWindowHost`,
+    // which answers `desktop-only`, and an unbound port answers `not-ready`.
+    key: 'displayWindow',
+    methods: DisplayWindowRpcHandlers.METHODS,
+    requires: [],
+    handler: DisplayWindowRpcHandlers,
+  },
+  {
+    key: 'gitWindow',
+    methods: GitWindowRpcHandlers.METHODS,
+    requires: [],
+    handler: GitWindowRpcHandlers,
+  },
+  {
+    key: 'configScope',
+    methods: ConfigScopeRpcHandlers.METHODS,
+    requires: [],
+    handler: ConfigScopeRpcHandlers,
+  },
   // --- library-owned, every host --------------------------------------------
   {
     key: 'agent',
@@ -120,10 +165,90 @@ export const RPC_HANDLER_MANIFEST = [
     handler: AgentRpcHandlers,
   },
   {
+    key: 'agentMessage',
+    methods: AgentMessageRpcHandlers.METHODS,
+    requires: [],
+    handler: AgentMessageRpcHandlers,
+  },
+  {
+    // Agents-tab read (TASK_2026_646 B7). Every host serves it. An
+    // unregistered reader answers empty with persistent: false, so no
+    // capability switches the method off.
+    key: 'agentOutcome',
+    methods: AgentOutcomeRpcHandlers.METHODS,
+    requires: [],
+    handler: AgentOutcomeRpcHandlers,
+  },
+  {
+    // Capability matrix table (routing learning, item 7). Every host serves
+    // it. An unavailable store answers PERSISTENCE_UNAVAILABLE.
+    key: 'capabilityMatrix',
+    methods: CapabilityMatrixRpcHandlers.METHODS,
+    requires: [],
+    handler: CapabilityMatrixRpcHandlers,
+  },
+  {
+    key: 'routingEvidence',
+    methods: RoutingEvidenceRpcHandlers.METHODS,
+    requires: [],
+    handler: RoutingEvidenceRpcHandlers,
+  },
+  {
+    // Usage dashboard read (TASK_2026_707 PR 2). Every host serves it; sources
+    // that a host cannot read come back as unavailable in the summary.
+    key: 'analytics',
+    methods: AnalyticsRpcHandlers.METHODS,
+    requires: [],
+    handler: AnalyticsRpcHandlers,
+  },
+  {
+    // Decision-model picker read (TASK_2026_684, C10). Every host serves
+    // it; the catalog answers `unavailable` when a host cannot be reached,
+    // so no capability switches the method off.
+    key: 'decisionModelCatalog',
+    methods: DecisionModelCatalogRpcHandlers.METHODS,
+    requires: [],
+    handler: DecisionModelCatalogRpcHandlers,
+  },
+  {
     key: 'auth',
     methods: AuthRpcHandlers.METHODS,
     requires: [],
     handler: AuthRpcHandlers,
+  },
+  {
+    // `requires: []` on purpose. A readiness probe must answer on every host,
+    // and `vscode-core`'s always-ready null adapter guarantees the port
+    // resolves everywhere — so there is nothing for a capability to gate.
+    // Adding a `Capability` member would instead force every profile to opt in
+    // and make `resolveRpcHandlerPlan` throw for any that forgot.
+    key: 'boot',
+    methods: BootRpcHandlers.METHODS,
+    requires: [],
+    handler: BootRpcHandlers,
+  },
+  {
+    // `requires: []` on purpose. Both methods read the Claude CLI's own
+    // per-user session registry under the home directory — no host port, no
+    // capability to gate. A host that cannot compose the relay turn learns so
+    // from `peerSession:send`'s `chat-runtime-unavailable` refusal, which is
+    // an honest answer; switching the whole namespace off would instead hide
+    // the list, which is useful on every host.
+    key: 'peerSession',
+    methods: PeerSessionRpcHandlers.METHODS,
+    requires: [],
+    handler: PeerSessionRpcHandlers,
+  },
+  {
+    // `requires: []` on purpose. The surface state service is registered by
+    // `registerVsCodeLmToolsServices` on every host, and the CLI keeps state
+    // even though its delivery reports `no-surface` (Req 7.4). A host missing
+    // the service answers each call with "surface state unavailable on this
+    // host" rather than hiding the namespace.
+    key: 'surface',
+    methods: SurfaceRpcHandlers.METHODS,
+    requires: [],
+    handler: SurfaceRpcHandlers,
   },
   {
     key: 'autocomplete',
@@ -156,10 +281,42 @@ export const RPC_HANDLER_MANIFEST = [
     handler: EnhancedPromptsRpcHandlers,
   },
   {
+    key: 'editor',
+    methods: EditorRpcHandlers.METHODS,
+    requires: ['editorLauncher'],
+    handler: EditorRpcHandlers,
+  },
+  {
     key: 'git',
     methods: GitRpcHandlers.METHODS,
     requires: [],
     handler: GitRpcHandlers,
+  },
+  {
+    // Secondary per-root watcher leases (TASK_2026_855): only a host that
+    // can run extra git watchers registers the registry port.
+    key: 'gitWatch',
+    methods: GitWatchRpcHandlers.METHODS,
+    requires: ['gitRootWatch'],
+    handler: GitWatchRpcHandlers,
+  },
+  {
+    // `requires: []`: a read of workspace state, which every host has. A
+    // host without git simply has no change sets recorded.
+    key: 'gitChangeSet',
+    methods: GitChangeSetRpcHandlers.METHODS,
+    requires: [],
+    handler: GitChangeSetRpcHandlers,
+  },
+  {
+    // `requires: []`, like `git`: every host serves `git:commit`, so every
+    // host must be able to cancel it. Generation needs only the SDK's
+    // internal query, registered on every host; a host without a provider
+    // answers `unavailable: 'no-provider'` rather than hiding the method.
+    key: 'gitWorkflow',
+    methods: GitWorkflowRpcHandlers.METHODS,
+    requires: [],
+    handler: GitWorkflowRpcHandlers,
   },
   {
     key: 'harness',
@@ -168,10 +325,21 @@ export const RPC_HANDLER_MANIFEST = [
     handler: HarnessRpcHandlers,
   },
   {
-    key: 'license',
-    methods: LicenseRpcHandlers.METHODS,
+    // `requires: []`: the notice reads and writes only the per-user migration
+    // ledger, which every host can reach. Only Electron runs the migration, so
+    // VS Code and the CLI answer `notice: null` until it has run once.
+    key: 'installScopeNotice',
+    methods: InstallScopeNoticeRpcHandlers.METHODS,
     requires: [],
-    handler: LicenseRpcHandlers,
+    handler: InstallScopeNoticeRpcHandlers,
+  },
+  {
+    // `requires: []`: the resolver reads per-user and per-workspace policy
+    // files only, and every host surfaces the Marketplace toggles (NFR).
+    key: 'capabilities',
+    methods: CapabilityRpcHandlers.METHODS,
+    requires: [],
+    handler: CapabilityRpcHandlers,
   },
   {
     key: 'llm',
@@ -220,6 +388,38 @@ export const RPC_HANDLER_MANIFEST = [
     methods: SessionRpcHandlers.METHODS,
     requires: [],
     handler: SessionRpcHandlers,
+  },
+  {
+    // `requires: []` on purpose (TASK_2026_580 D5). Only Electron and the CLI
+    // register the organization store; the handler injects it optionally and
+    // answers `organization-unavailable` on VS Code instead of hiding the
+    // namespace, so every host serves the same method set.
+    key: 'sessionOrganization',
+    methods: SessionOrganizationRpcHandlers.METHODS,
+    requires: [],
+    handler: SessionOrganizationRpcHandlers,
+  },
+  {
+    // `requires: []` (TASK_2026_876): the chain port and metadata store are
+    // optional injections, so every host answers (an empty list at worst).
+    key: 'sessionHandoffChain',
+    methods: SessionHandoffChainRpcHandlers.METHODS,
+    requires: [],
+    handler: SessionHandoffChainRpcHandlers,
+  },
+  {
+    key: 'attention',
+    methods: AttentionRpcHandlers.METHODS,
+    requires: [],
+    handler: AttentionRpcHandlers,
+  },
+  {
+    // `requires: []`: the stats repository is an optional injection, so every
+    // host serves the method and answers `PERSISTENCE_UNAVAILABLE` without it.
+    key: 'usage',
+    methods: UsageRpcHandlers.METHODS,
+    requires: [],
+    handler: UsageRpcHandlers,
   },
   {
     key: 'settings',
@@ -320,6 +520,18 @@ export const RPC_HANDLER_MANIFEST = [
     handler: FileSystemRpcHandlers,
   },
   {
+    key: 'fileView',
+    methods: FileViewRpcHandlers.METHODS,
+    requires: ['fileViewer'],
+    handler: FileViewRpcHandlers,
+  },
+  {
+    key: 'fileEdit',
+    methods: FileEditRpcHandlers.METHODS,
+    requires: ['fileEditor'],
+    handler: FileEditRpcHandlers,
+  },
+  {
     key: 'skillSynthesis',
     methods: SkillsSynthesisRpcHandlers.METHODS,
     requires: ['skillSynthesis'],
@@ -330,6 +542,12 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CronRpcHandlers.METHODS,
     requires: ['cron'],
     handler: CronRpcHandlers,
+  },
+  {
+    key: 'review',
+    methods: ReviewRpcHandlers.METHODS,
+    requires: ['review'],
+    handler: ReviewRpcHandlers,
   },
   {
     key: 'gateway',
@@ -356,35 +574,49 @@ export const RPC_HANDLER_MANIFEST = [
     handler: WorkspaceRpcHandlers,
   },
   {
-    key: 'layout',
-    methods: LayoutRpcHandlers.METHODS,
-    requires: ['layoutPersistence'],
-    handler: LayoutRpcHandlers,
-  },
-  {
-    key: 'terminal',
-    methods: TerminalRpcHandlers.METHODS,
-    requires: ['pty'],
-    handler: TerminalRpcHandlers,
-  },
-  {
     key: 'update',
     methods: UpdateRpcHandlers.METHODS,
     requires: ['appUpdater'],
     handler: UpdateRpcHandlers,
   },
+  {
+    // Per-workspace `go vet` consent (O2 §3). Needs host-owned per-workspace
+    // state and a surface that shows the user the root; VS Code has neither
+    // for this, so its profile leaves the capability off.
+    key: 'diagnosticsConsent',
+    methods: DiagnosticsConsentRpcHandlers.METHODS,
+    requires: ['goVetDiagnostics'],
+    handler: DiagnosticsConsentRpcHandlers,
+  },
+  {
+    // Read-only lane plan-limit rows for the `$limits` host source (R10.1,
+    // D13). Electron-only: VS Code and the CLI leave the capability off, so
+    // the read is excluded there rather than answering "unavailable".
+    key: 'lanePlanLimits',
+    methods: LanePlanLimitsRpcHandlers.METHODS,
+    requires: ['lanePlanLimits'],
+    handler: LanePlanLimitsRpcHandlers,
+  },
+  {
+    // Named provider accounts (TASK_2026_712). Electron-only: VS Code and the
+    // CLI leave the capability off, so the methods are excluded there.
+    // Sign-in, cancel and sign-out stay release-held inside the handler (D7).
+    key: 'providerAccounts',
+    methods: ProviderAccountRpcHandlers.METHODS,
+    requires: ['providerAccounts'],
+    handler: ProviderAccountRpcHandlers,
+  },
 
   // --- host-owned (unification pending) -------------------------------------
   { key: 'host.fileOpen', methods: ['file:open'], requires: ['fileOpen'] },
   {
-    key: 'host.editorRevert',
-    methods: ['editor:revertFiles'],
-    requires: ['editorRevert'],
-  },
-  {
-    key: 'host.editorPane',
-    methods: EDITOR_PANE_METHODS,
-    requires: ['editorHost'],
+    // Remote machines (`machines:*`, TASK_2026_858). Host-owned on purpose:
+    // Electron main owns the SSH transport, the worker connections and the
+    // pairing tokens, so the handler lives in the desktop app. VS Code and
+    // the CLI leave the capability off, so the methods are excluded there.
+    key: 'host.remoteMachines',
+    methods: MACHINES_RPC_METHOD_NAMES,
+    requires: ['remoteMachines'],
   },
 ] as const satisfies readonly RpcHandlerManifestEntry[];
 

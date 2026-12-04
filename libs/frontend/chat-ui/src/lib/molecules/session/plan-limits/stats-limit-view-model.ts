@@ -1,0 +1,296 @@
+/**
+ * Stats-grid limit view model (TASK_2026_596, Component 15; design §3 with
+ * the Gate 1.7 amendments A1-A3).
+ *
+ * Pure: the clock (`now`), the time zone and the zone-name locale come in the
+ * input, so the same snapshot renders the same text on every machine. Every
+ * state decision is delegated to the shared plan-limit engine
+ * (`classifyWindow` through `classifyLaneState`, `applicableLimits`,
+ * `ownerRelation`); this file only arranges the results into tiles and text.
+ *
+ * Rules carried here:
+ * - Unknown is never 0. A missing used value, token count or cost reads
+ *   "unknown"; `usageTotals` that is `null` or absent is unknown.
+ * - Lane usage never enters the session totals (Req 8.5): this model has no
+ *   session token or cost field at all, only the lane tiles and their own
+ *   subtotal.
+ * - A lane run is judged on the owner recorded at its run (G3). A run with no
+ *   valid recorded owner is "Unknown owner · owner not recorded" and never
+ *   borrows the session's or any other owner's windows (R7).
+ * - "Same account" only when `ownerRelation` says `same` (A1); "see plan
+ *   tiles" replaces a window's detail only when a session plan tile renders
+ *   that same window (A2).
+ * - A snapshot listed from saved evidence alone arrives as
+ *   `service-unavailable` (with `no-open-session` for a Claude account). It
+ *   is shown as that owner's last-known evidence, by owner comparison, never
+ *   as a live read failure. An Anthropic API-key owner arrives as
+ *   `unsupported-auth` with no windows and is shown as unsupported.
+ */
+import type { PlanLimitWindow, QuotaOwnerRef } from '@ptah-extension/shared';
+import {
+  activeWindowExhaustion,
+  formatLocalAbsolute,
+  formatRelative,
+  formatToolUtc,
+  FRESHNESS_MS,
+  NEAR_LIMIT_PERCENT,
+  ownerKeySuffix,
+  planLimitReasonLabel,
+  resetPassage,
+  windowObservedAt,
+} from '@ptah-extension/shared';
+import {
+  groupLaneRuns,
+  laneGroupLabel,
+  laneProviderKey,
+  laneTile,
+  runRow,
+  subtotalTile,
+} from './lane-tiles';
+import { sessionPlan, type SessionPlan } from './plan-limit-tiles';
+import type {
+  StatsLimitContext,
+  StatsLimitViewModel,
+  StatsLimitViewModelInput,
+  ProviderLaneLimitModel,
+  PlanLimitTileModel,
+  InspectorLaneRunDetail,
+} from './stats-limit-view-model.types';
+
+export function buildStatsLimitViewModel(
+  input: StatsLimitViewModelInput,
+): StatsLimitViewModel {
+  const ctx: StatsLimitContext = {
+    now: input.now,
+    time: input.time,
+    lane: {
+      now: input.now,
+      nearLimitPercent: NEAR_LIMIT_PERCENT,
+      freshnessMs: FRESHNESS_MS,
+    },
+  };
+  const session = sessionPlan(input, ctx);
+  const laneTiles = groupLaneRuns(input.laneRuns).map((runs) =>
+    laneTile(runs, input.owners, session, ctx),
+  );
+  const refreshNotice = refreshFailedNotice(input);
+  const inspectorRuns: InspectorLaneRunDetail[] = input.laneRuns.map(run => {
+    const tile = laneTile([run], input.owners, session, ctx);
+    const subgroup = tile.subgroups[0];
+    return {
+      runId: run.runId,
+      cliLabel: run.cliLabel,
+      role: run.role ?? null,
+      row: runRow(run, 0, ctx),
+      ownerText: subgroup?.ownerText ?? 'Unknown owner',
+      notes: subgroup?.notes.map(note => note.text) ?? [],
+      evidenceLines: [
+        ...(subgroup?.evidenceLines ?? []),
+        ...(subgroup?.cooldownLine ? [subgroup.cooldownLine] : []),
+        ...(subgroup?.planTileChips.map(ref => {
+          const planTile = session.tiles.find(tile => tile.id === ref.planTileId);
+          return planTile ? `${planTile.label}: ${planTile.value} · ${planTile.resetLine} · ${planTile.sourceChips.join(', ')}` : ref.chip.text;
+        }) ?? []),
+      ],
+      windows: subgroup?.windows ?? [],
+    };
+  });
+  const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
+  for (const run of input.laneRuns) {
+    const key = laneProviderKey(run);
+    const group = providers.get(key) ?? [];
+    group.push(run);
+    providers.set(key, group);
+  }
+  const providerLimits: ProviderLaneLimitModel[] = [...providers].map(([providerKey, runs]) => {
+    const ownerKeys = [...new Set(runs.map(run => run.quotaOwner?.key).filter((key): key is string => !!key))];
+    const ownerDetails = ownerKeys.flatMap(key => {
+      const owner = input.owners.find(snapshot => snapshot.owner.key === key);
+      if (!owner) return [`${key} · Usage unknown`];
+      const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
+      const windows = plan.tiles.filter(tile => tile.kind === 'window');
+      return windows.length
+        ? windows.map(tile => `${owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
+        : [`${owner.owner.label} · Limits not tracked`];
+    });
+    const hasUnownedRun = runs.some(run => !run.quotaOwner);
+    if (ownerKeys.length !== 1 || hasUnownedRun) return {
+      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
+      ownerState: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'multiple' as const : 'untracked' as const,
+      windows: [],
+      message: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'Multiple accounts' : 'Limits not tracked',
+      ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
+    };
+    const ownerKey = ownerKeys[0];
+    const ownerSnapshot = input.owners.find(snapshot => snapshot.owner.key === ownerKey);
+    const scopes = [...new Set(runs.filter(run => run.quotaOwner?.key === ownerKey).map(run => run.modelScope ?? null))];
+    // Lanes of one owner on different models: each scope keeps its own
+    // windows (a model-scoped window carries its model in its label), and the
+    // account-wide windows render once.
+    const ownerPlan = mergePlans(scopes.map(scope =>
+      sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
+      tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
+      || tile.id === `plan-status:${ownerKey}` && ownerSnapshot?.status !== 'no-usage-source');
+    const noSource = ownerSnapshot?.status === 'no-usage-source'
+      ? planLimitReasonLabel(ownerSnapshot.statusReason, ownerSnapshot.owner.providerId) ?? 'No usage source'
+      : undefined;
+    const accountId = ownerAccountId(ownerPlan.owner);
+    return {
+      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
+      ownerState: 'single' as const, windows,
+      ...(accountId && { accountId }),
+      ...(ownerPlan.source && { source: ownerPlan.source }),
+      ...(ownerPlan.indicator && { indicator: ownerPlan.indicator }),
+      message: noSource ?? (windows.length > 0 ? '' : 'Usage unknown'),
+      ownerDetails,
+    };
+  });
+  const sessionProviderAccountId = ownerAccountId(session.owner);
+  return {
+    ...(session.indicator && { indicator: session.indicator }),
+    ...(refreshNotice !== undefined && { refreshNotice }),
+    planTiles: inspectorPlanTiles(session, input.now),
+    ...(sessionProviderAccountId && { sessionProviderAccountId }),
+    ...(session.source && { sessionProviderSource: session.source }),
+    ...(session.owner && {
+      sessionProviderLabel: sessionProviderLabel(session.owner),
+    }),
+    laneTiles,
+    inspectorRuns,
+    providerLimits,
+    ...(input.laneRuns.length > 0 && {
+      subtotal: subtotalTile(input.laneRuns, laneTiles.length),
+    }),
+    lanesCount: input.laneRuns.length,
+  };
+}
+
+/**
+ * One plan from the per-scope plans of a single owner: tiles deduplicated by
+ * id in first-seen order, and the most severe indicator (at-limit over near).
+ */
+function mergePlans(plans: readonly SessionPlan[]): SessionPlan {
+  const [first, ...rest] = plans;
+  if (rest.length === 0) return first;
+  const tiles = new Map<string, PlanLimitTileModel>();
+  const renderedWindows = new Map(first.renderedWindows);
+  const renderedEvidence = new Set(first.renderedEvidence);
+  const hasWindows = (plan: SessionPlan) => plan.tiles.some(tile => tile.kind === 'window');
+  const anyWindows = plans.some(hasWindows);
+  for (const plan of plans) {
+    // A scope with no windows of its own reports "usage unavailable"; that
+    // status is wrong for the owner when another scope rendered windows.
+    const skipStatus = anyWindows && !hasWindows(plan);
+    for (const tile of plan.tiles) {
+      if (skipStatus && tile.kind === 'status') continue;
+      if (!tiles.has(tile.id)) tiles.set(tile.id, tile);
+    }
+    for (const [key, entry] of plan.renderedWindows) renderedWindows.set(key, entry);
+    for (const evidence of plan.renderedEvidence) renderedEvidence.add(evidence);
+  }
+  const indicator = plans.find(plan => plan.indicator?.state === 'at-limit')?.indicator
+    ?? plans.find(plan => plan.indicator)?.indicator;
+  return {
+    ...first,
+    tiles: [...tiles.values()],
+    renderedWindows,
+    renderedEvidence,
+    ...(indicator && { indicator }),
+  };
+}
+
+/** The sibling producer may supply a group on newer snapshots. */
+function windowGroupOf(window: PlanLimitWindow): string | undefined {
+  if ('group' in window && typeof window.group === 'string') {
+    return window.group.trim() || undefined;
+  }
+  return undefined;
+}
+
+function inspectorPlanTiles(plan: SessionPlan, now: number): PlanLimitTileModel[] {
+  return plan.tiles.map(tile => {
+    if (!tile.window) return tile;
+    const window = plan.renderedWindows.get(tile.id)?.window;
+    if (!window) return tile;
+    const reset = tile.window.state === 'limit-reached'
+      ? activeWindowExhaustion(window, now)?.resetsAt ?? window.resetsAt
+      : tile.window.state === 'reset-usage-unknown'
+        ? resetPassage(window, now)?.nextResetAt
+        : window.resetsAt;
+    const resetTime = reset === undefined ? undefined : {
+      short: formatRelative(reset, now).replace(/^in /, ''),
+      full: formatToolUtc(reset),
+    };
+    return {
+      ...tile,
+      window: {
+        ...tile.window,
+        group: windowGroupOf(window) ?? null,
+        ...(resetTime && resetTime.full !== 'unknown' && { reset: resetTime }),
+      },
+    };
+  });
+}
+
+function ownerAccountId(owner: QuotaOwnerRef | undefined): string | null {
+  return owner && owner.identityKind !== 'unknown' ? ownerKeySuffix(owner.key) : null;
+}
+
+/** Provider names of plan-limit owners, as the host labels them. */
+const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  anthropic: 'Claude',
+  'openai-codex': 'Codex',
+  'ollama-cloud': 'Ollama Cloud',
+  opencode: 'OpenCode',
+  'opencode-go': 'OpenCode',
+  'opencode-zen': 'OpenCode',
+  antigravity: 'Antigravity',
+  grok: 'Grok',
+};
+
+/**
+ * The provider name of the session's owner. An unlisted provider shows the
+ * owner's own label: the name is never assumed to be Claude.
+ */
+function sessionProviderLabel(owner: QuotaOwnerRef): string {
+  return Object.hasOwn(OWNER_PROVIDER_NAMES, owner.providerId)
+    ? OWNER_PROVIDER_NAMES[owner.providerId]
+    : owner.label;
+}
+
+/**
+ * "Refresh failed — showing last observed data", with the newest host
+ * observation among the held owners when there is one. Absent when the pull
+ * succeeded or nothing is held (the empty placeholder has no owners). The
+ * window states keep their own age-based classification.
+ */
+function refreshFailedNotice(
+  input: StatsLimitViewModelInput,
+): string | undefined {
+  if (input.refreshFailed !== true || input.owners.length === 0) {
+    return undefined;
+  }
+  const observedAt = newestObservation(input.owners);
+  return observedAt === undefined
+    ? 'Refresh failed — showing last observed data'
+    : `Refresh failed — showing last observed data (observed ${formatLocalAbsolute(observedAt, input.now, input.time)})`;
+}
+
+function newestObservation(
+  owners: StatsLimitViewModelInput['owners'],
+): number | undefined {
+  let newest: number | undefined;
+  for (const owner of owners) {
+    const instants = [
+      ...owner.windows.map(windowObservedAt),
+      ...owner.ownerEvidence.map((evidence) => evidence.observedAt),
+    ];
+    for (const instant of instants) {
+      if (Number.isFinite(instant) && (newest === undefined || instant > newest)) {
+        newest = instant;
+      }
+    }
+  }
+  return newest;
+}

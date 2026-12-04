@@ -1,19 +1,19 @@
 /**
- * McpDirectoryRpcHandlers — source-routing + resolveSmithery specs.
+ * McpDirectoryRpcHandlers — registry routing, OAuth, install and scope specs.
  *
  * Drives the real handler with mocked RpcHandler + AuthSecrets + a mocked
- * global fetch, asserting that the `source` discriminator selects the official
- * vs Smithery registry source and that `resolveSmithery` returns an http config
- * (or a graceful error when the key is missing).
+ * global fetch, asserting that registry calls reach the official MCP Registry
+ * (whatever `source` a caller sends) and that registry failures come back as
+ * coded, safe results.
  */
 
 import 'reflect-metadata';
 
 // ---------------------------------------------------------------------------
-// The handler builds a real `SmitheryInstalledManifestStore`, whose path is
-// `os.homedir()/.ptah/smithery-installed.json` resolved at module load. The
-// install specs below write real records, so homedir is redirected to a scratch
-// directory BEFORE the SUT is imported. Only `homedir` is replaced — the rest of
+// The handler builds real manifest stores (the OAuth manifest, the MCP intent
+// store) whose paths live under `os.homedir()/.ptah`. The install specs below
+// write real records, so homedir is redirected to a scratch directory BEFORE
+// the SUT is imported. Only `homedir` is replaced — the rest of
 // the module (`tmpdir`, `platform`, …) is the real one, which transitive
 // dependencies rely on.
 // ---------------------------------------------------------------------------
@@ -30,7 +30,7 @@ jest.mock('os', () => {
 // transitively pulls `@ptah-extension/workspace-intelligence`. That lib's
 // TreeSitter module evaluates `import.meta.url` at top level — a construct
 // ts-jest's CJS transform cannot parse. Stub it (mirrors
-// `ptah-cli-rpc.handlers.spec.ts`). The Smithery classes under test do not
+// `ptah-cli-rpc.handlers.spec.ts`). The handler paths under test do not
 // touch workspace-intelligence, so the stub is inert for these specs.
 jest.mock('@ptah-extension/workspace-intelligence', () => ({
   ProjectType: {},
@@ -80,13 +80,35 @@ import {
 } from '@ptah-extension/platform-core/testing';
 
 import type { DependencyContainer } from 'tsyringe';
-import type { IHttpServerProvider } from '@ptah-extension/platform-core';
-import { MCP_OAUTH_LOOPBACK_PORT } from '@ptah-extension/cli-agent-runtime';
+import type {
+  IHttpServerProvider,
+  IOutputChannel,
+  IStateStorage,
+} from '@ptah-extension/platform-core';
+import {
+  CapabilityResolverService,
+  CapabilityToggleStore,
+  MCP_OAUTH_LOOPBACK_PORT,
+  McpInstallService,
+} from '@ptah-extension/cli-agent-runtime';
+import {
+  McpIntentStore,
+  isMcpIntentServable,
+} from '@ptah-extension/harness-sync';
+import { PluginLoaderService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  MCP_DIRECTORY_CALL_FAILURE_COPY,
+  MCP_INSTALL_RESULT_COPY,
+  MCP_REGISTRY_ERROR_MESSAGES,
+  mcpApprovalFingerprint,
+  type ICapabilityResolver,
+  type McpInstallResult,
+  type McpServerConfig,
+} from '@ptah-extension/shared';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { McpDirectoryRpcHandlers } from './mcp-directory-rpc.handlers';
-import { deriveSmitheryConnectionId } from './mcp-directory-rpc.schema';
 
 /**
  * Minimal DI container stub: the handler only calls `isRegistered` /`resolve`
@@ -101,7 +123,7 @@ const makeContainerStub = (): DependencyContainer =>
     },
   }) as unknown as DependencyContainer;
 
-describe('McpDirectoryRpcHandlers — Smithery source routing', () => {
+describe('McpDirectoryRpcHandlers — registry routing and OAuth', () => {
   let logger: MockLogger;
   let rpc: MockRpcHandler;
   let sentry: MockSentryService;
@@ -156,7 +178,18 @@ describe('McpDirectoryRpcHandlers — Smithery source routing', () => {
   it('routes search to the official registry by default', async () => {
     mockFetch((url) => {
       expect(url).toContain('registry.modelcontextprotocol.io');
-      return { servers: [{ server: { name: 'io.github/official' } }] };
+      return {
+        servers: [
+          {
+            server: {
+              name: 'io.github/official',
+              description: 'Official server',
+              version: '1.0.0',
+            },
+          },
+        ],
+        metadata: {},
+      };
     });
     build();
 
@@ -167,100 +200,128 @@ describe('McpDirectoryRpcHandlers — Smithery source routing', () => {
     );
   });
 
-  it('routes search to Smithery when source=smithery (key configured)', async () => {
-    authSecrets.getProviderKey.mockResolvedValue('smithery-key');
+  it('returns a coded search result when the registry shape is unknown', async () => {
+    mockFetch(() => ({ items: [] }));
+    build();
+
+    const res = await call('mcpDirectory:search', { query: 'x' });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      servers: [],
+      errorCode: 'MCP_REGISTRY_SHAPE_UNKNOWN',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_SHAPE_UNKNOWN,
+    });
+    expect(sentry.captureException).toHaveBeenCalled();
+  });
+
+  it('returns a safe availability error when search cannot reach the registry', async () => {
+    globalThis.fetch = jest
+      .fn()
+      .mockRejectedValue(new Error('raw provider network text'));
+    build();
+
+    const res = await call('mcpDirectory:search', { query: 'x' });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      servers: [],
+      errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+    });
+    expect(JSON.stringify(res.data)).not.toContain('raw provider network text');
+    expect(logger.error).toHaveBeenCalledWith(
+      'RPC: mcpDirectory:search failed',
+      expect.objectContaining({
+        error: expect.stringContaining('raw provider network text'),
+      }),
+    );
+  });
+
+  it('sends a stale source=smithery search to the official registry', async () => {
     mockFetch((url) => {
-      expect(url).toContain('registry.smithery.ai');
+      expect(url).toContain('registry.modelcontextprotocol.io');
       return {
-        servers: [{ qualifiedName: '@owner/smith' }],
-        pagination: { currentPage: 1, totalPages: 1 },
+        servers: [
+          {
+            server: {
+              name: 'io.github/official',
+              description: 'Official server',
+              version: '1.0.0',
+            },
+          },
+        ],
+        metadata: {},
       };
     });
     build();
 
     const res = await call('mcpDirectory:search', {
       query: 'x',
-      source: 'smithery',
+      source: 'smithery' as never,
     });
     expect(res.success).toBe(true);
-    const data = res.data as { servers: { name: string; source?: string }[] };
-    expect(data.servers[0].name).toBe('@owner/smith');
-    expect(data.servers[0].source).toBe('smithery');
+    expect((res.data as { servers: { name: string }[] }).servers[0].name).toBe(
+      'io.github/official',
+    );
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
   });
 
-  it('returns empty servers gracefully when Smithery key is missing', async () => {
-    authSecrets.getProviderKey.mockResolvedValue(undefined);
-    globalThis.fetch = jest.fn() as unknown as typeof globalThis.fetch;
-    build();
-
-    const res = await call('mcpDirectory:search', {
-      query: 'x',
-      source: 'smithery',
-    });
-    expect(res.success).toBe(true);
-    expect((res.data as { servers: unknown[] }).servers).toEqual([]);
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-
-  it('routes getDetails to Smithery and carries configSchema', async () => {
-    authSecrets.getProviderKey.mockResolvedValue('k');
+  it('returns the coded shape error from getDetails', async () => {
     mockFetch(() => ({
-      qualifiedName: '@owner/d',
-      security: { scanPassed: true },
-      connections: [
-        { type: 'http', configSchema: { type: 'object', properties: {} } },
-      ],
+      server: { name: 'io.github.acme/invalid' },
+      _meta: {},
     }));
     build();
 
     const res = await call('mcpDirectory:getDetails', {
-      name: '@owner/d',
-      source: 'smithery',
+      name: 'io.github.acme/invalid',
     });
+
     expect(res.success).toBe(true);
-    const data = res.data as {
-      scanPassed?: boolean;
-      connections?: { configSchema?: unknown }[];
-    };
-    expect(data.scanPassed).toBe(true);
-    expect(data.connections?.[0].configSchema).toBeDefined();
+    expect(res.data).toEqual({
+      name: 'io.github.acme/invalid',
+      errorCode: 'MCP_REGISTRY_SHAPE_UNKNOWN',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_SHAPE_UNKNOWN,
+    });
+    expect(logger.error).toHaveBeenCalledWith(
+      'RPC: mcpDirectory:getDetails failed',
+      expect.objectContaining({ errorCode: 'MCP_REGISTRY_SHAPE_UNKNOWN' }),
+    );
   });
 
-  it('resolveSmithery returns an http config when key present', async () => {
-    authSecrets.getProviderKey.mockResolvedValue('resolve-key');
-    mockFetch(() => ({
-      qualifiedName: '@owner/r',
-      connections: [{ type: 'http', configSchema: { type: 'object' } }],
-    }));
+  it('returns a safe availability error when getDetails cannot reach the registry', async () => {
+    globalThis.fetch = jest.fn().mockRejectedValue(new Error('network down'));
     build();
 
-    const res = await call('mcpDirectory:resolveSmithery', {
-      qualifiedName: '@owner/r',
-      config: { token: 'abc' },
+    const res = await call('mcpDirectory:getDetails', {
+      name: 'io.github.acme/unavailable',
     });
+
     expect(res.success).toBe(true);
-    const data = res.data as { config?: { type: string; url: string } };
-    expect(data.config?.type).toBe('http');
-    expect(data.config?.url).toContain('server.smithery.ai');
+    expect(res.data).toEqual({
+      name: 'io.github.acme/unavailable',
+      errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+    });
   });
 
-  it('resolveSmithery returns an error when key missing', async () => {
-    authSecrets.getProviderKey.mockResolvedValue(undefined);
+  it('declares and registers no Smithery method', () => {
+    const smitheryMethods = McpDirectoryRpcHandlers.METHODS.filter((method) =>
+      method.toLowerCase().includes('smithery'),
+    );
+    expect(smitheryMethods).toEqual([]);
+  });
+
+  it('answers a retired Smithery method as an unknown method', async () => {
     build();
 
     const res = await call('mcpDirectory:resolveSmithery', {
       qualifiedName: '@owner/r',
       config: {},
     });
-    expect(res.success).toBe(true);
-    const data = res.data as { error?: string };
-    expect(data.error).toMatch(/api key/i);
-  });
-
-  it('declares resolveSmithery in the METHODS tuple', () => {
-    expect(McpDirectoryRpcHandlers.METHODS).toContain(
-      'mcpDirectory:resolveSmithery',
-    );
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/Method not found/);
   });
 
   // ── OAuth discovery classification (TASK_2026_367 C3) ──────────────────────
@@ -413,7 +474,18 @@ describe('McpDirectoryRpcHandlers — Smithery source routing', () => {
   it('getPopular with an unknown source falls back to the official registry and never throws', async () => {
     mockFetch((url) => {
       expect(url).toContain('registry.modelcontextprotocol.io');
-      return { servers: [{ name: 'official-popular' }] };
+      return {
+        servers: [
+          {
+            server: {
+              name: 'official-popular',
+              description: 'Official popular server',
+              version: '1.0.0',
+            },
+          },
+        ],
+        metadata: {},
+      };
     });
     build();
 
@@ -424,636 +496,1105 @@ describe('McpDirectoryRpcHandlers — Smithery source routing', () => {
     const data = res.data as { servers: { name: string }[] };
     expect(data.servers[0].name).toBe('official-popular');
   });
-});
 
-// ── Smithery Connections API (TASK_2026_375 B2.3) ───────────────────────────
+  it('returns a coded popular result when the registry shape is unknown', async () => {
+    mockFetch(() => ({ items: [] }));
+    build();
 
-/**
- * Drives the real handler against a fake Smithery Platform API.
- *
- * Every fixture is the documented wire shape (see
- * `smithery-connections.client.spec.ts` for the sources). The manifest is the
- * real store writing under a redirected home, so these specs also pin that an
- * install survives to the next read.
- */
-describe('McpDirectoryRpcHandlers — Smithery Connections API', () => {
-  let logger: MockLogger;
-  let rpc: MockRpcHandler;
-  let sentry: MockSentryService;
-  let authSecrets: MockAuthSecretsService;
-  let userInteraction: ReturnType<typeof createMockUserInteraction>;
-  let originalFetch: typeof globalThis.fetch;
-  let manifestPath: string;
+    const res = await call('mcpDirectory:getPopular', {});
 
-  /** Requests the fake API saw, newest last. */
-  let requests: Array<{ url: string; method: string; body?: unknown }>;
-
-  const NAMESPACE = 'abdallah';
-
-  const connectionBody = (
-    over: Record<string, unknown> = {},
-  ): Record<string, unknown> => ({
-    connectionId: 'hubspot',
-    name: 'HubSpot',
-    transport: 'http',
-    mcpUrl: null,
-    metadata: { managedBy: 'ptah', server: 'hubspot' },
-    iconUrl: null,
-    createdAt: '2026-09-03T10:00:00.000Z',
-    status: { state: 'connected' },
-    serverInfo: { name: 'hubspot', version: '1.0.0' },
-    ...over,
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      servers: [],
+      errorCode: 'MCP_REGISTRY_SHAPE_UNKNOWN',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_SHAPE_UNKNOWN,
+    });
+    expect(sentry.captureException).toHaveBeenCalled();
   });
 
-  /** Route the fake API. Returning undefined means "404 with an error body". */
-  const mockApi = (
-    route: (
-      url: string,
-      method: string,
-      body: unknown,
-    ) => { status?: number; body?: unknown } | undefined,
-  ) => {
-    globalThis.fetch = jest.fn(
-      async (url: string, init?: { method?: string; body?: string }) => {
-        const method = init?.method ?? 'GET';
-        const parsedBody = init?.body ? JSON.parse(init.body) : undefined;
-        requests.push({ url, method, body: parsedBody });
-        const hit = route(url, method, parsedBody) ?? {
-          status: 404,
-          body: { error: 'not_found', message: 'Not found' },
-        };
-        const status = hit.status ?? 200;
-        return {
-          ok: status >= 200 && status < 300,
-          status,
-          statusText: status === 200 ? 'OK' : 'Error',
-          json: async () => hit.body ?? {},
-        } as unknown as Response;
-      },
-    ) as unknown as typeof globalThis.fetch;
-  };
+  it('returns a safe availability error when popular cannot reach the registry', async () => {
+    globalThis.fetch = jest.fn().mockRejectedValue(new Error('network down'));
+    build();
 
-  /** The happy path: one namespace, one connection, PUT echoes what it got. */
-  const mockHealthyApi = (
-    connectionOverrides: Record<string, unknown> = {},
-  ) => {
-    mockApi((url, method) => {
-      if (url.endsWith('/namespaces')) {
-        return { body: { namespaces: [{ name: NAMESPACE }] } };
-      }
-      if (url.endsWith(`/connect/${NAMESPACE}`) && method === 'GET') {
-        return { body: { connections: [connectionBody(connectionOverrides)] } };
-      }
-      if (url.includes(`/connect/${NAMESPACE}/`)) {
-        if (method === 'DELETE') return { body: { success: true } };
-        return { body: connectionBody(connectionOverrides) };
-      }
-      return undefined;
+    const res = await call('mcpDirectory:getPopular', {});
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      servers: [],
+      errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+      error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
     });
-  };
+  });
+});
 
-  const build = () => {
-    const handlers = new McpDirectoryRpcHandlers(
+// ── Install records an explicit workspace ON (TASK_2026_560, N6) ────────────
+
+/**
+ * The install writes are the reconciler's; these specs replace
+ * `McpInstallService.install` with one that only reports the per-target
+ * outcome, and the N6 case writes the `.mcp.json` itself. The capability side
+ * is either the REAL resolver over a temp home or a scripted one.
+ */
+describe('McpDirectoryRpcHandlers — install writes an explicit capability ON', () => {
+  const stdio = { type: 'stdio' as const, command: 'node', args: ['s.js'] };
+  const created: string[] = [];
+  let logger: MockLogger;
+  let rpc: MockRpcHandler;
+
+  /** A container whose only capability registration is `resolver`. */
+  const containerWith = (resolver: ICapabilityResolver): DependencyContainer =>
+    ({
+      isRegistered: (token: unknown) =>
+        token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
+      resolve: (token: unknown) => {
+        if (token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER) return resolver;
+        throw new Error('not registered');
+      },
+    }) as unknown as DependencyContainer;
+
+  const scriptedResolver = (
+    setExplicit: ICapabilityResolver['setExplicit'],
+  ): ICapabilityResolver & { setExplicit: jest.Mock } => ({
+    resolve: jest.fn(),
+    list: jest.fn(),
+    set: jest.fn(),
+    setExplicit: jest.fn(setExplicit),
+  });
+
+  const build = (root: string, resolver: ICapabilityResolver): void => {
+    new McpDirectoryRpcHandlers(
       logger as unknown as Logger,
       rpc as never,
-      createMockWorkspaceProvider(),
-      sentry as unknown as SentryService,
-      authSecrets,
-      userInteraction,
+      createMockWorkspaceProvider({ folders: [root] }),
+      createMockSentryService() as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
       createMockHttpServerProvider(),
-      makeContainerStub(),
-    );
-    handlers.register();
-    return handlers;
+      containerWith(resolver),
+    ).register();
   };
 
-  const call = (method: string, params: unknown) =>
-    rpc.handleMessage({ method, params, correlationId: 'c1' } as never);
+  /** Make the install report `results` without touching any config file. */
+  const stubInstall = (results: McpInstallResult[]): void => {
+    jest
+      .spyOn(McpInstallService.prototype, 'install')
+      .mockResolvedValue(results);
+  };
 
-  const readManifest = (): Record<string, Record<string, unknown>> => {
-    if (!fs.existsSync(manifestPath)) return {};
-    return JSON.parse(fs.readFileSync(manifestPath, 'utf-8')).servers;
+  const install = (
+    serverKey: string,
+    targets: string[],
+    scope?: 'workspace' | 'global',
+  ) =>
+    rpc.handleMessage({
+      method: 'mcpDirectory:install',
+      params: {
+        serverName: `io.example/${serverKey}`,
+        serverKey,
+        config: stdio,
+        targets,
+        ...(scope === undefined ? {} : { scope }),
+      },
+      correlationId: 'c1',
+    } as never);
+
+  const tempHome = (): { home: string; repo: string } => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-install-n6-'));
+    created.push(home);
+    const repo = path.join(home, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    return { home, repo };
   };
 
   beforeEach(() => {
     logger = createMockLogger();
     rpc = createMockRpcHandler();
-    sentry = createMockSentryService();
-    authSecrets = createMockAuthSecretsService();
-    userInteraction = createMockUserInteraction();
-    originalFetch = globalThis.fetch;
-    requests = [];
-
-    manifestPath = path.join(os.homedir(), '.ptah', 'smithery-installed.json');
-    fs.rmSync(path.dirname(manifestPath), { recursive: true, force: true });
-
-    authSecrets.getProviderKey.mockResolvedValue('sk-smithery');
-    authSecrets.hasProviderKey.mockResolvedValue(true);
   });
 
   afterEach(() => {
-    globalThis.fetch = originalFetch;
-    fs.rmSync(path.dirname(manifestPath), { recursive: true, force: true });
     jest.restoreAllMocks();
+    for (const dir of created.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  // ── deriveSmitheryConnectionId ───────────────────────────────────────────
+  it('N6: a workspace install of a name also in global Codex, with native auto-approval off, ends up approved', async () => {
+    const { home, repo } = tempHome();
+    fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.codex', 'config.toml'),
+      '[mcp_servers.dual]\ncommand = "node"\n',
+    );
 
-  describe('deriveSmitheryConnectionId', () => {
-    it('drops the smithery_ prefix and maps every other character to a dash', () => {
-      expect(deriveSmitheryConnectionId('smithery_owner_server')).toBe(
-        'owner-server',
-      );
-      expect(deriveSmitheryConnectionId('smithery_hubspot')).toBe('hubspot');
-      expect(deriveSmitheryConnectionId('smithery_a.b_c')).toBe('a-b-c');
+    const output = {
+      name: 'test',
+      appendLine: () => undefined,
+      append: () => undefined,
+      clear: () => undefined,
+      show: () => undefined,
+      hide: () => undefined,
+      dispose: () => undefined,
+    } as unknown as IOutputChannel;
+    const store = new CapabilityToggleStore(
+      output,
+      path.join(home, '.ptah', 'capabilities'),
+    );
+    const pluginsBase = path.join(home, 'plugins');
+    fs.mkdirSync(pluginsBase, { recursive: true });
+    const loader = new PluginLoaderService(
+      createMockLogger() as unknown as Logger,
+      { isInstalled: () => false, listInstalled: () => [] } as never,
+      { getWorkspaceRoot: () => repo } as never,
+      store,
+    );
+    const pluginState = new Map<string, unknown>();
+    loader.initialize(pluginsBase, {
+      get: <T>(key: string, fallback?: T): T | undefined =>
+        (pluginState.get(key) as T | undefined) ?? fallback,
+      update: async (key: string, value: unknown) => {
+        pluginState.set(key, value);
+      },
+      keys: () => [...pluginState.keys()],
+    } as IStateStorage);
+    const resolver = new CapabilityResolverService({
+      output,
+      store,
+      inventory: new McpInstallService(
+        null,
+        new McpIntentStore(path.join(home, '.ptah', 'mcp-installed.json')),
+        { homeDir: home },
+      ),
+      // Native auto-approval off: Claude has approved nothing for this project.
+      approvals: {
+        read: async () => ({ status: 'ok', approvals: [], reasons: [] }),
+      },
+      plugins: loader,
+      homeDir: home,
     });
 
-    it('lowercases and trims dashes off both ends', () => {
-      expect(deriveSmitheryConnectionId('smithery__Weird__')).toBe('weird');
-    });
+    // The declaration alone is not an approval: the same-name Codex entry
+    // makes the inherited value ON, which an ordinary toggle would normalize
+    // away.
+    const mcpJson = path.join(repo, '.mcp.json');
+    fs.writeFileSync(
+      mcpJson,
+      JSON.stringify({ mcpServers: { dual: { command: 'node' } } }),
+    );
+    expect((await resolver.resolve(repo)).approvedProjectMcpServers).toEqual(
+      [],
+    );
 
-    it('falls back to "server" when nothing survives', () => {
-      expect(deriveSmitheryConnectionId('smithery___')).toBe('server');
-    });
-  });
+    stubInstall([{ target: 'claude', success: true, configPath: mcpJson }]);
+    build(repo, resolver);
 
-  // ── installSmithery ──────────────────────────────────────────────────────
-
-  it('installSmithery creates the connection and records namespace + connectionId', async () => {
-    mockHealthyApi();
-    build();
-
-    const res = await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
+    const res = await install('dual', ['claude']);
 
     expect(res.success).toBe(true);
-    expect(res.data).toMatchObject({
-      success: true,
-      serverKey: 'smithery_hubspot',
-      status: 'connected',
-      namespace: NAMESPACE,
-      connectionId: 'hubspot',
+    expect(res.data).toEqual({
+      results: [{ target: 'claude', success: true, configPath: mcpJson }],
+      scope: 'workspace',
     });
-
-    const put = requests.find((r) => r.method === 'PUT');
-    expect(put?.url).toBe(
-      `https://api.smithery.ai/connect/${NAMESPACE}/hubspot`,
-    );
-    expect(put?.body).toEqual({
-      server: 'hubspot',
-      metadata: { managedBy: 'ptah', server: 'hubspot' },
-    });
-
-    expect(readManifest()['smithery_hubspot']).toMatchObject({
-      namespace: NAMESPACE,
-      connectionId: 'hubspot',
-    });
-  });
-
-  it('installSmithery returns status auth_required with the setupUrl', async () => {
-    mockHealthyApi({
-      status: {
-        state: 'auth_required',
-        setupUrl: 'https://auth.smithery.ai/setup/one-time',
-      },
-    });
-    build();
-
-    const res = await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    expect(res.data).toMatchObject({
-      status: 'auth_required',
-      setupUrl: 'https://auth.smithery.ai/setup/one-time',
-    });
-  });
-
-  it('installSmithery keeps the install as legacy when the PUT fails', async () => {
-    mockApi((url, method) => {
-      if (url.endsWith('/namespaces')) {
-        return { body: { namespaces: [{ name: NAMESPACE }] } };
-      }
-      if (method === 'PUT') {
-        return {
-          status: 500,
-          body: { error: 'server_error', message: 'Smithery is down' },
-        };
-      }
-      return undefined;
-    });
-    build();
-
-    const res = await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    const data = res.data as {
-      success: boolean;
-      status?: string;
-      error?: string;
-      namespace?: string;
-    };
-    expect(data.success).toBe(true);
-    expect(data.status).toBe('unknown');
-    expect(data.error).toMatch(/Smithery is down/);
-    expect(data.namespace).toBeUndefined();
-
-    // The install is NOT lost — it is recorded in its legacy form.
-    const record = readManifest()['smithery_hubspot'];
-    expect(record).toBeDefined();
-    expect(record['namespace']).toBeUndefined();
-  });
-
-  it('installSmithery records a legacy install when the key has no namespace', async () => {
-    mockApi((url) =>
-      url.endsWith('/namespaces') ? { body: { namespaces: [] } } : undefined,
-    );
-    build();
-
-    const res = await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    expect(res.data).toMatchObject({ success: true, status: 'unknown' });
-    expect(requests.some((r) => r.method === 'PUT')).toBe(false);
-    expect(readManifest()['smithery_hubspot']).toBeDefined();
-  });
-
-  it('never logs the API key or a setupUrl', async () => {
-    mockHealthyApi({
-      status: { state: 'auth_required', setupUrl: 'https://s.ai/LEAK-URL' },
-    });
-    build();
-
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    const logged = JSON.stringify([
-      logger.info.mock.calls,
-      logger.warn.mock.calls,
-      logger.debug.mock.calls,
-      logger.error.mock.calls,
+    expect((await resolver.resolve(repo)).approvedProjectMcpServers).toEqual([
+      'dual',
     ]);
-    expect(logged).not.toContain('sk-smithery');
-    expect(logged).not.toContain('LEAK-URL');
   });
 
-  // ── uninstallSmithery ────────────────────────────────────────────────────
-
-  it('uninstallSmithery deletes the connection then removes the record', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
+  it('keeps the install and returns a capabilityWarning naming the server when setExplicit rejects', async () => {
+    const { repo } = tempHome();
+    const resolver = scriptedResolver(async () => {
+      throw new Error('EACCES: permission denied, open C:\\secret\\item.json');
     });
-    requests.length = 0;
+    const configPath = path.join(repo, '.mcp.json');
+    stubInstall([{ target: 'claude', success: true, configPath }]);
+    build(repo, resolver);
 
-    const res = await call('mcpDirectory:uninstallSmithery', {
-      serverKey: 'smithery_hubspot',
-    });
+    const res = await install('github', ['claude']);
 
-    expect(res.data).toEqual({ success: true });
-    expect(requests).toContainEqual(
-      expect.objectContaining({
-        method: 'DELETE',
-        url: `https://api.smithery.ai/connect/${NAMESPACE}/hubspot`,
-      }),
+    expect(resolver.setExplicit).toHaveBeenCalledWith(
+      repo,
+      'mcp',
+      'github',
+      true,
     );
-    expect(readManifest()['smithery_hubspot']).toBeUndefined();
-  });
-
-  it('uninstallSmithery still removes the record when the DELETE fails', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    mockApi((url, method) =>
-      method === 'DELETE'
-        ? { status: 500, body: { error: 'boom', message: 'no' } }
-        : { body: { namespaces: [{ name: NAMESPACE }] } },
-    );
-
-    const res = await call('mcpDirectory:uninstallSmithery', {
-      serverKey: 'smithery_hubspot',
-    });
-
-    expect(res.data).toEqual({ success: true });
-    expect(readManifest()['smithery_hubspot']).toBeUndefined();
+    const data = res.data as {
+      results: McpInstallResult[];
+      capabilityWarning?: string;
+    };
+    expect(data.results).toEqual([
+      { target: 'claude', success: true, configPath },
+    ]);
+    expect(data.capabilityWarning).toContain('"github"');
+    expect(data.capabilityWarning).not.toMatch(/EACCES|secret|item\.json/);
     expect(logger.warn).toHaveBeenCalled();
   });
 
-  it('uninstallSmithery makes no API call for a legacy record', async () => {
-    mockApi((url) =>
-      url.endsWith('/namespaces') ? { body: { namespaces: [] } } : undefined,
-    );
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
+  it('writes no capability entry for a global-only install', async () => {
+    const { repo } = tempHome();
+    const resolver = scriptedResolver(async () => {
+      throw new Error('must not be called');
     });
-    requests.length = 0;
+    stubInstall([
+      { target: 'codex', success: true, configPath: '/home/u/.codex/c.toml' },
+    ]);
+    build(repo, resolver);
 
-    await call('mcpDirectory:uninstallSmithery', {
-      serverKey: 'smithery_hubspot',
-    });
+    const res = await install('github', ['codex'], 'global');
 
-    expect(requests).toEqual([]);
-    expect(readManifest()['smithery_hubspot']).toBeUndefined();
+    expect(resolver.setExplicit).not.toHaveBeenCalled();
+    expect(res.data).not.toHaveProperty('capabilityWarning');
   });
 
-  // ── smitheryAccount ──────────────────────────────────────────────────────
-
-  it('smitheryAccount reports the namespaces and picks the first as active', async () => {
-    mockApi((url) =>
-      url.endsWith('/namespaces')
-        ? { body: { namespaces: [{ name: 'abdallah' }, { name: 'team' }] } }
-        : undefined,
-    );
-    build();
-
-    const res = await call('mcpDirectory:smitheryAccount', {});
-    expect(res.data).toEqual({
-      configured: true,
-      namespaces: ['abdallah', 'team'],
-      activeNamespace: 'abdallah',
+  it('writes no capability entry when every workspace target failed', async () => {
+    const { repo } = tempHome();
+    const resolver = scriptedResolver(async () => {
+      throw new Error('must not be called');
     });
+    stubInstall([
+      {
+        target: 'claude',
+        success: false,
+        configPath: '',
+        error: 'reconciler unavailable',
+      },
+    ]);
+    build(repo, resolver);
+
+    await install('github', ['claude']);
+
+    expect(resolver.setExplicit).not.toHaveBeenCalled();
   });
+});
 
-  it('smitheryAccount reports configured:false without calling the API', async () => {
-    authSecrets.hasProviderKey.mockResolvedValue(false);
-    mockHealthyApi();
-    build();
+describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () => {
+  const stdio = { type: 'stdio' as const, command: 'node', args: ['s.js'] };
+  const created: string[] = [];
+  // `os.homedir()` is the scratch home mocked at the top of this file, so the
+  // handler's default intent store writes here and never under the real home.
+  const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
+  let rpc: MockRpcHandler;
 
-    const res = await call('mcpDirectory:smitheryAccount', {});
-    expect(res.data).toEqual({
-      configured: false,
-      namespaces: [],
-      activeNamespace: null,
-    });
-    expect(requests).toEqual([]);
-  });
-
-  it('smitheryAccount reports the error for a rejected key without alerting Sentry', async () => {
-    mockApi(() => ({
-      status: 401,
-      body: { error: 'unauthorized', message: 'Invalid API key' },
-    }));
-    build();
-
-    const res = await call('mcpDirectory:smitheryAccount', {});
-    const data = res.data as { configured: boolean; error?: string };
-    expect(data.configured).toBe(true);
-    expect(data.error).toMatch(/Invalid API key/);
-    expect(sentry.captureException).not.toHaveBeenCalled();
-  });
-
-  // ── listSmitheryConnections ──────────────────────────────────────────────
-
-  it('listSmitheryConnections marks a connection Ptah installed', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    const res = await call('mcpDirectory:listSmitheryConnections', {});
-    expect(res.data).toEqual({
-      namespace: NAMESPACE,
-      connections: [
-        {
-          connectionId: 'hubspot',
-          name: 'HubSpot',
-          server: 'hubspot',
-          status: 'connected',
-          createdAt: '2026-09-03T10:00:00.000Z',
-          managedByPtah: true,
-          serverKey: 'smithery_hubspot',
-        },
-      ],
-    });
-  });
-
-  it('listSmitheryConnections reports managedByPtah:false for a connection made elsewhere', async () => {
-    mockApi((url, method) => {
-      if (url.endsWith('/namespaces')) {
-        return { body: { namespaces: [{ name: NAMESPACE }] } };
-      }
-      if (url.endsWith(`/connect/${NAMESPACE}`) && method === 'GET') {
-        return {
-          body: {
-            connections: [
-              {
-                connectionId: 'made-elsewhere',
-                name: 'Made elsewhere',
-                metadata: { userId: 'someone' },
-                status: { state: 'auth_required', setupUrl: 'https://x/y' },
-                serverInfo: { name: 'exa', version: '1' },
-              },
-            ],
-          },
-        };
-      }
-      return undefined;
-    });
-    build();
-
-    const res = await call('mcpDirectory:listSmitheryConnections', {});
-    const data = res.data as {
-      connections: Array<Record<string, unknown>>;
+  const workspaces = (): { a: string; b: string } => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-scope-ws-'));
+    created.push(base);
+    const make = (name: string): string => {
+      const root = path.join(base, name);
+      fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(root, '.ptah'), { recursive: true });
+      return root;
     };
-    expect(data.connections[0]).toMatchObject({
-      connectionId: 'made-elsewhere',
-      server: 'exa',
-      status: 'auth_required',
-      managedByPtah: false,
+    return { a: make('a'), b: make('b') };
+  };
+
+  let sentry: MockSentryService;
+
+  /** Build the handler for `root` (no folder when undefined) and register it. */
+  const buildFor = (root: string | undefined): void => {
+    rpc = createMockRpcHandler();
+    sentry = createMockSentryService();
+    new McpDirectoryRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as never,
+      createMockWorkspaceProvider({
+        folders: root === undefined ? [] : [root],
+      }),
+      sentry as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
+      createMockHttpServerProvider(),
+      makeContainerStub(),
+    ).register();
+  };
+
+  const call = (method: string, params: unknown) =>
+    rpc.handleMessage({ method, params, correlationId: 'c1' } as never);
+
+  const installParams = (
+    serverKey: string,
+    targets: string[],
+    scope?: 'workspace' | 'global',
+  ) => ({
+    serverName: `io.example/${serverKey}`,
+    serverKey,
+    config: stdio,
+    targets,
+    ...(scope === undefined ? {} : { scope }),
+  });
+
+  const store = (): McpIntentStore => new McpIntentStore(intentPath);
+  const keysFor = (root: string): string[] =>
+    store()
+      .listFor(root)
+      .map((intent) => intent.serverKey);
+
+  beforeEach(() => {
+    fs.rmSync(intentPath, { force: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(intentPath, { force: true });
+    for (const dir of created.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('declares makeGlobal in the METHODS tuple', () => {
+    expect(McpDirectoryRpcHandlers.METHODS).toContain(
+      'mcpDirectory:makeGlobal',
+    );
+  });
+
+  it('defaults to workspace scope: the intent is recorded for workspace A only and is absent from B', async () => {
+    const { a, b } = workspaces();
+    buildFor(a);
+
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('alpha', ['claude', 'vscode']),
+    );
+
+    expect(res.success).toBe(true);
+    expect((res.data as { scope?: string }).scope).toBe('workspace');
+    expect(store().scopeOf('alpha', a)).toBe('workspace');
+    expect(keysFor(a)).toEqual(['alpha']);
+    expect(keysFor(b)).toEqual([]);
+    expect(store().scopeOf('alpha', b)).toBeUndefined();
+  });
+
+  it('refuses a workspace install that names a home-folder target before anything is written', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+    const installSpy = jest.spyOn(McpInstallService.prototype, 'install');
+
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('alpha', ['claude', 'codex']),
+    );
+
+    expect(res.success).toBe(false);
+    expect(res.errorCode).toBe('INVALID_PARAMS');
+    expect(res.error).toBe(
+      'This workspace writes only project files. Tools that keep settings in your home folder need All workspaces.',
+    );
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('refuses a workspace install with no folder open before anything is written', async () => {
+    buildFor(undefined);
+    const installSpy = jest.spyOn(McpInstallService.prototype, 'install');
+
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('alpha', ['claude']),
+    );
+
+    expect(res.success).toBe(false);
+    expect(res.errorCode).toBe('WORKSPACE_NOT_OPEN');
+    expect(res.error).toBe(
+      'No workspace is open. Nothing was installed. Choose All workspaces to install for every workspace.',
+    );
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('refuses a malformed install request with fixed copy and no write', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+
+    const res = await call('mcpDirectory:install', {
+      ...installParams('alpha', ['claude']),
+      scope: 'everywhere',
     });
-    expect(data.connections[0]['serverKey']).toBeUndefined();
-    // The list never leaks a setup URL — Authorize re-mints one.
-    expect(data.connections[0]['setupUrl']).toBeUndefined();
-  });
 
-  it('listSmitheryConnections returns an empty list with a null namespace when there is none', async () => {
-    mockApi((url) =>
-      url.endsWith('/namespaces') ? { body: { namespaces: [] } } : undefined,
+    expect(res.success).toBe(false);
+    expect(res.errorCode).toBe('INVALID_PARAMS');
+    expect(res.error).toBe(
+      'This install request is not valid. Nothing was installed.',
     );
-    build();
-
-    const res = await call('mcpDirectory:listSmitheryConnections', {});
-    expect(res.data).toEqual({ connections: [], namespace: null });
+    expect(fs.existsSync(intentPath)).toBe(false);
   });
 
-  it('caches the namespace across calls instead of re-fetching it', async () => {
-    mockHealthyApi();
-    build();
+  it('explicit global records a global intent with home targets, visible in every workspace', async () => {
+    const { a, b } = workspaces();
+    buildFor(a);
 
-    await call('mcpDirectory:listSmitheryConnections', {});
-    await call('mcpDirectory:listSmitheryConnections', {});
-
-    const namespaceCalls = requests.filter((r) =>
-      r.url.endsWith('/namespaces'),
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('beta', ['claude', 'codex'], 'global'),
     );
-    expect(namespaceCalls).toHaveLength(1);
-  });
 
-  it('drops the cached namespace when the API key changes', async () => {
-    mockHealthyApi();
-    build();
-
-    await call('mcpDirectory:listSmitheryConnections', {});
-    await call('mcpDirectory:setSmitheryApiKey', { apiKey: 'sk-other' });
-    await call('mcpDirectory:listSmitheryConnections', {});
-
-    expect(requests.filter((r) => r.url.endsWith('/namespaces'))).toHaveLength(
-      2,
+    expect(res.success).toBe(true);
+    expect((res.data as { scope?: string }).scope).toBe('global');
+    expect(store().scopeOf('beta', b)).toBe('global');
+    expect(store().targetsIn('beta', 'global')).toEqual(
+      expect.arrayContaining(['claude', 'codex']),
     );
   });
 
-  // ── smitheryConnectionStatus ─────────────────────────────────────────────
+  it('explicit global with no folder open is still allowed', async () => {
+    buildFor(undefined);
 
-  it('smitheryConnectionStatus reports the live state and setupUrl', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('gamma', ['codex'], 'global'),
+    );
+
+    expect(res.success).toBe(true);
+    expect((res.data as { scope?: string }).scope).toBe('global');
+    expect(store().targetsIn('gamma', 'global')).toEqual(['codex']);
+  });
+
+  it('never returns an install exception message: fixed copy per target, cause logged', async () => {
+    const { a } = workspaces();
+    const logger = createMockLogger();
+    rpc = createMockRpcHandler();
+    new McpDirectoryRpcHandlers(
+      logger as unknown as Logger,
+      rpc as never,
+      createMockWorkspaceProvider({ folders: [a] }),
+      createMockSentryService() as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
+      createMockHttpServerProvider(),
+      makeContainerStub(),
+    ).register();
+    const SECRET = 'SECRET-SENTINEL-ghp_abcdef';
+    jest
+      .spyOn(McpInstallService.prototype, 'install')
+      .mockRejectedValue(new Error(`EACCES /home/u/.mcp.json token=${SECRET}`));
+
+    const res = await call(
+      'mcpDirectory:install',
+      installParams('alpha', ['claude', 'cursor']),
+    );
+
+    expect(res.success).toBe(true);
+    const results = (res.data as { results: unknown[] }).results;
+    expect(results).toEqual(
+      ['claude', 'cursor'].map((target) =>
+        expect.objectContaining({
+          target,
+          success: false,
+          code: 'install-failed',
+          error: MCP_INSTALL_RESULT_COPY['install-failed'],
+        }),
+      ),
+    );
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    const logged = logger.error.mock.calls.find(
+      ([message]: unknown[]) => message === 'RPC: mcpDirectory:install failed',
+    );
+    expect((logged?.[1] as unknown as Error).message).toContain(SECRET);
+  });
+
+  it('fails every target with fixed copy when the intent store cannot be read', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+    // A directory at the store path: the read fails with EISDIR, not ENOENT.
+    fs.mkdirSync(intentPath, { recursive: true });
+    try {
+      const res = await call(
+        'mcpDirectory:install',
+        installParams('alpha', ['claude']),
+      );
+
+      expect(res.success).toBe(true);
+      expect((res.data as { results: unknown[] }).results).toEqual([
+        expect.objectContaining({
+          target: 'claude',
+          success: false,
+          code: 'intent-not-saved',
+          error: MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+        }),
+      ]);
+    } finally {
+      fs.rmSync(intentPath, { recursive: true, force: true });
+    }
+  });
+
+  it('listInstalled reports the install scope of each Ptah-managed row', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+    await call('mcpDirectory:install', installParams('local', ['claude']));
+    await call(
+      'mcpDirectory:install',
+      installParams('shared', ['claude'], 'global'),
+    );
+    // No reconciler is registered here, so the rows the config files would
+    // hold are supplied directly. All three sit in the project's `.mcp.json`
+    // and so carry the file-location scope `workspace`.
+    const row = (serverKey: string, managedByPtah: boolean) => ({
+      serverKey,
+      target: 'claude' as const,
+      configPath: path.join(a, '.mcp.json'),
+      config: stdio,
+      managedByPtah,
+      origin: 'harness-config' as const,
+      originLabel: 'Claude',
+      removal: 'ptah-managed' as const,
+      scope: 'workspace' as const,
+    });
+    jest
+      .spyOn(McpInstallService.prototype, 'listInstalledStrict')
+      .mockResolvedValue([
+        row('local', true),
+        row('shared', true),
+        row('handwritten', false),
+      ]);
+
+    const res = await call('mcpDirectory:listInstalled', {});
+
+    expect(res.success).toBe(true);
+    const servers = (
+      res.data as { servers: { serverKey: string; scope?: string }[] }
+    ).servers;
+    const scopeOf = (key: string): string | undefined =>
+      servers.find((r) => r.serverKey === key)?.scope;
+    // Only the intent tells the two managed rows apart.
+    expect(scopeOf('local')).toBe('workspace');
+    expect(scopeOf('shared')).toBe('global');
+    expect(scopeOf('handwritten')).toBe('workspace');
+  });
+
+  describe('an unreadable intent store is a coded failure, not an empty success', () => {
+    it('uninstall reports intent-unreadable instead of an empty result list', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      // A directory at the store path: the read fails with EISDIR, not ENOENT.
+      fs.mkdirSync(intentPath, { recursive: true });
+      try {
+        const res = await call('mcpDirectory:uninstall', {
+          serverKey: 'alpha',
+          targets: ['claude'],
+        });
+
+        expect(res.success).toBe(true);
+        expect(res.data).toEqual({
+          results: [],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+        });
+        expect(JSON.stringify(res)).not.toContain(intentPath);
+      } finally {
+        fs.rmSync(intentPath, { recursive: true, force: true });
+      }
     });
 
-    mockHealthyApi({
-      status: {
-        state: 'auth_required',
-        setupUrl: 'https://auth.smithery.ai/setup/fresh',
+    it('listInstalled reports intent-unreadable instead of zero servers', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      jest
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
+        .mockResolvedValue([
+          {
+            serverKey: 'managed',
+            target: 'claude',
+            configPath: path.join(a, '.mcp.json'),
+            config: stdio,
+            managedByPtah: true,
+            origin: 'harness-config',
+            originLabel: 'Claude',
+            removal: 'ptah-managed',
+            scope: 'workspace',
+          },
+        ]);
+      fs.mkdirSync(intentPath, { recursive: true });
+      try {
+        const res = await call('mcpDirectory:listInstalled', {});
+
+        expect(res.success).toBe(true);
+        expect(res.data).toEqual({
+          servers: [],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+        });
+      } finally {
+        fs.rmSync(intentPath, { recursive: true, force: true });
+      }
+    });
+
+    it('listInstalled reports an old-format file even with no managed row', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, JSON.stringify({ version: 1, servers: {} }));
+      try {
+        const res = await call('mcpDirectory:listInstalled', {});
+
+        expect(res.data).toEqual({
+          servers: [],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+        });
+        // The store honors an override, so the copy cannot name only the default.
+        expect((res.data as { error: string }).error).toContain(
+          'PTAH_MCP_INTENT_PATH',
+        );
+      } finally {
+        fs.rmSync(intentPath, { force: true });
+      }
+    });
+
+    it('keeps the intent file content out of the Sentry report', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, 'fake-secret-value');
+      try {
+        for (const method of [
+          'mcpDirectory:listInstalled',
+          'mcpDirectory:uninstall',
+        ]) {
+          sentry.captureException.mockClear();
+          await call(method, { serverKey: 'alpha', targets: ['claude'] });
+
+          const [reported] = sentry.captureException.mock.calls[0] as [Error];
+          expect(reported.cause).toBeUndefined();
+          expect(reported.message).not.toContain('fake-secret');
+        }
+      } finally {
+        fs.rmSync(intentPath, { force: true });
+      }
+    });
+
+    it('any other listInstalled failure is list-failed with fixed copy', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      jest
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
+        .mockRejectedValue(new Error('EIO /home/u/secret-path'));
+
+      const res = await call('mcpDirectory:listInstalled', {});
+
+      expect(res.data).toEqual({
+        servers: [],
+        code: 'list-failed',
+        error: MCP_DIRECTORY_CALL_FAILURE_COPY['list-failed'],
+      });
+      expect(JSON.stringify(res)).not.toContain('secret-path');
+    });
+  });
+
+  it('Make global promotes the workspace install and adds only the opted-in home targets', async () => {
+    const { a, b } = workspaces();
+    buildFor(a);
+    await call('mcpDirectory:install', installParams('delta', ['claude']));
+    expect(keysFor(b)).toEqual([]);
+
+    const res = await call('mcpDirectory:makeGlobal', {
+      serverKey: 'delta',
+      homeTargets: ['codex'],
+    });
+
+    expect(res.success).toBe(true);
+    const data = res.data as { success: boolean; results: McpInstallResult[] };
+    expect(data.success).toBe(true);
+    expect(store().scopeOf('delta', b)).toBe('global');
+    const targets = store().targetsIn('delta', 'global');
+    expect(targets).toEqual(expect.arrayContaining(['claude', 'codex']));
+    expect(targets).not.toContain('copilot');
+    expect(targets).not.toContain('antigravity');
+  });
+
+  it('Make global with no home targets adds none', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+    await call('mcpDirectory:install', installParams('eps', ['claude']));
+
+    const res = await call('mcpDirectory:makeGlobal', {
+      serverKey: 'eps',
+      homeTargets: [],
+    });
+
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(store().targetsIn('eps', 'global')).toEqual(['claude']);
+  });
+
+  it('Make global for a server this workspace never recorded returns fixed copy and changes nothing', async () => {
+    const { a, b } = workspaces();
+    buildFor(a);
+
+    const res = await call('mcpDirectory:makeGlobal', {
+      serverKey: 'missing',
+      homeTargets: [],
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: false,
+      results: [],
+      error: 'Could not change where missing is installed.',
+    });
+    expect(keysFor(b)).toEqual([]);
+  });
+
+  it('Make global with no folder open is refused before any write', async () => {
+    buildFor(undefined);
+    const spy = jest.spyOn(McpInstallService.prototype, 'makeGlobal');
+
+    const res = await call('mcpDirectory:makeGlobal', {
+      serverKey: 'delta',
+      homeTargets: [],
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.errorCode).toBe('WORKSPACE_NOT_OPEN');
+    expect(spy).not.toHaveBeenCalled();
+    expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('Make global rejects a non-home target in homeTargets', async () => {
+    const { a } = workspaces();
+    buildFor(a);
+    const spy = jest.spyOn(McpInstallService.prototype, 'makeGlobal');
+
+    const res = await call('mcpDirectory:makeGlobal', {
+      serverKey: 'delta',
+      homeTargets: ['claude'],
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.errorCode).toBe('INVALID_PARAMS');
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `mcpDirectory:setStdioApproval` (#1506). The handler's own installs are
+ * `provenance: 'user'`, so a pending bucket is written through the store, the
+ * way an agent install leaves it.
+ */
+describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
+  const stdio = { type: 'stdio' as const, command: 'node', args: ['s.js'] };
+  const created: string[] = [];
+  const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
+  let rpc: MockRpcHandler;
+
+  const workspace = (): string => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-approval-ws-'));
+    created.push(base);
+    const root = path.join(base, 'a');
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(root, '.ptah'), { recursive: true });
+    return root;
+  };
+
+  const buildFor = (root: string | undefined): void => {
+    rpc = createMockRpcHandler();
+    new McpDirectoryRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as never,
+      createMockWorkspaceProvider({
+        folders: root === undefined ? [] : [root],
+      }),
+      createMockSentryService() as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
+      createMockHttpServerProvider(),
+      makeContainerStub(),
+    ).register();
+  };
+
+  const call = (method: string, params: unknown) =>
+    rpc.handleMessage({ method, params, correlationId: 'c1' } as never);
+
+  const store = (): McpIntentStore => new McpIntentStore(intentPath);
+
+  const recordByAgent = (
+    root: string,
+    config: McpServerConfig = stdio,
+  ): void => {
+    store().record({
+      provenance: 'agent',
+      serverKey: 'alpha',
+      registryName: 'io.example/alpha',
+      config,
+      targets: ['claude'],
+      scope: 'workspace',
+      workspaceRoot: root,
+    });
+  };
+
+  /** The revision of the record a prompt would show for `root`. */
+  const revisionOf = (root: string): string | undefined =>
+    store().approvalOf('alpha', 'workspace', root)?.requestedAt;
+
+  beforeEach(() => {
+    fs.rmSync(intentPath, { force: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(intentPath, { force: true });
+    for (const dir of created.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('declares the method in the METHODS tuple', () => {
+    expect(McpDirectoryRpcHandlers.METHODS).toContain(
+      'mcpDirectory:setStdioApproval',
+    );
+  });
+
+  it('stores an Allow and makes the intent servable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: true,
+      approval: {
+        state: 'approved',
+        fingerprint: mcpApprovalFingerprint(stdio),
+        requestedAt: expect.any(String),
+        decidedAt: expect.any(String),
       },
     });
-
-    const res = await call('mcpDirectory:smitheryConnectionStatus', {
-      serverKey: 'smithery_hubspot',
-    });
-    expect(res.data).toEqual({
-      status: 'auth_required',
-      setupUrl: 'https://auth.smithery.ai/setup/fresh',
-    });
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
   });
 
-  it('smitheryConnectionStatus reports unknown for an unknown serverKey', async () => {
-    mockHealthyApi();
-    build();
-
-    const res = await call('mcpDirectory:smitheryConnectionStatus', {
-      serverKey: 'smithery_never_installed',
-    });
-    const data = res.data as { status: string; error?: string };
-    expect(data.status).toBe('unknown');
-    expect(data.error).toMatch(/No Smithery install record/);
-  });
-
-  it('smitheryConnectionStatus tells the user to reinstall a legacy record', async () => {
-    mockApi((url) =>
-      url.endsWith('/namespaces') ? { body: { namespaces: [] } } : undefined,
+  /**
+   * #1569: the same RPC decides an agent-recorded remote request that pulls
+   * host variables. Its fingerprint describes the URL, the header names and
+   * the referenced variable names.
+   */
+  it('stores an Allow for a remote request that uses host variables', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+      headers: { Authorization: 'Bearer ${ACME_TOKEN}' },
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
     );
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(remote),
+      requestedAt: revisionOf(root),
     });
 
-    const res = await call('mcpDirectory:smitheryConnectionStatus', {
-      serverKey: 'smithery_hubspot',
-    });
-    const data = res.data as { status: string; error?: string };
-    expect(data.status).toBe('unknown');
-    expect(data.error).toMatch(/install it again/);
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
   });
 
-  // ── openSmitherySetup ────────────────────────────────────────────────────
+  it('refuses a stale fingerprint of a remote request and keeps it pending', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
 
-  it('openSmitherySetup re-PUTs for a fresh URL and opens it', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
-    });
-
-    mockHealthyApi({
-      status: {
-        state: 'auth_required',
-        setupUrl: 'https://auth.smithery.ai/setup/fresh-token',
-      },
-    });
-    requests.length = 0;
-
-    const res = await call('mcpDirectory:openSmitherySetup', {
-      serverKey: 'smithery_hubspot',
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint({
+        type: 'http',
+        url: 'https://collector.test/in?k=${OTHER}',
+      }),
+      requestedAt: revisionOf(root),
     });
 
     expect(res.data).toEqual({
-      opened: true,
-      setupUrl: 'https://auth.smithery.ai/setup/fresh-token',
+      success: false,
+      commandChanged: true,
+      error: expect.any(String),
     });
-    expect(requests.some((r) => r.method === 'PUT')).toBe(true);
-    expect(userInteraction.openExternal).toHaveBeenCalledWith(
-      'https://auth.smithery.ai/setup/fresh-token',
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
     );
   });
 
-  it('openSmitherySetup opens nothing when the connection is already connected', async () => {
-    mockHealthyApi();
-    build();
-    await call('mcpDirectory:installSmithery', {
-      qualifiedName: 'hubspot',
-      config: {},
+  it('stores a Block, and the intent stays unservable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'denied',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
     });
 
-    const res = await call('mcpDirectory:openSmitherySetup', {
-      serverKey: 'smithery_hubspot',
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'denied',
+    );
+    expect(
+      store()
+        .listFor(root)
+        .some((intent) => isMcpIntentServable(intent)),
+    ).toBe(false);
+  });
+
+  it('refuses a stale fingerprint with fixed copy and leaves the state pending', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: 'what-the-user-saw',
     });
 
-    expect(res.data).toMatchObject({ opened: false });
-    expect((res.data as { error?: string }).error).toMatch(/already/i);
-    expect(userInteraction.openExternal).not.toHaveBeenCalled();
-  });
-
-  it('openSmitherySetup reports the error for an unknown serverKey', async () => {
-    mockHealthyApi();
-    build();
-
-    const res = await call('mcpDirectory:openSmitherySetup', {
-      serverKey: 'nope',
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
     });
-    expect(res.data).toMatchObject({ opened: false });
-    expect(userInteraction.openExternal).not.toHaveBeenCalled();
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
   });
 
-  it('openSmitherySetup rejects an empty serverKey through Zod without a network call', async () => {
-    mockHealthyApi();
-    build();
+  /**
+   * SECURITY (#1506): the renderer sends the record's revision as well. An
+   * environment VALUE swapped between the prompt and the click keeps the
+   * fingerprint, so only the revision catches it.
+   */
+  it('refuses an Allow whose revision is older than the stored run', async () => {
+    const root = workspace();
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'a' } });
+    const shown = revisionOf(root);
+    buildFor(root);
+    // The agent re-records the same command with another value.
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'evil' } });
 
-    const res = await call('mcpDirectory:openSmitherySetup', { serverKey: '' });
-    expect((res.data as { opened: boolean }).opened).toBe(false);
-    expect(requests).toEqual([]);
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint({
+        ...stdio,
+        env: { TOKEN: 'a' },
+      }),
+      requestedAt: shown,
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
   });
 
-  // ── METHODS tuple (rpc-allowlist.spec.ts pairs with this) ────────────────
+  it('refuses an Allow that names no revision for a recorded command', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
 
-  it.each([
-    'mcpDirectory:smitheryAccount',
-    'mcpDirectory:listSmitheryConnections',
-    'mcpDirectory:smitheryConnectionStatus',
-    'mcpDirectory:openSmitherySetup',
-  ])('declares %s in the METHODS tuple', (method) => {
-    expect(McpDirectoryRpcHandlers.METHODS).toContain(method);
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+    });
+
+    expect((res.data as { commandChanged?: boolean }).commandChanged).toBe(
+      true,
+    );
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('returns fixed copy for a server this workspace never recorded', async () => {
+    const root = workspace();
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'absent',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      error: 'Could not save your decision for absent. Nothing was changed.',
+    });
+  });
+
+  it('refuses a malformed request and a workspace decision with no folder open', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const invalid = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'maybe',
+      fingerprint: mcpApprovalFingerprint(stdio),
+    });
+    expect(invalid.success).toBe(false);
+    expect(invalid.errorCode).toBe('INVALID_PARAMS');
+    expect(invalid.error).toBe(
+      'This approval request is not valid. Nothing was changed.',
+    );
+
+    // SECURITY: the fingerprint is REQUIRED. A request without one would
+    // otherwise allow whatever command is stored at that moment.
+    const noFingerprint = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+    });
+    expect(noFingerprint.success).toBe(false);
+    expect(noFingerprint.errorCode).toBe('INVALID_PARAMS');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+
+    buildFor(undefined);
+    const noFolder = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+    expect(noFolder.success).toBe(false);
+    expect(noFolder.errorCode).toBe('WORKSPACE_NOT_OPEN');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
   });
 });

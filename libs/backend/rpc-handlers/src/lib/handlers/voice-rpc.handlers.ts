@@ -120,7 +120,7 @@ function downloadPercent(evt: VoiceDownloadEvent): number | null {
 /** ElevenLabs config defaults — mirror the adapter defaults (voice-providers). */
 const EL_DEFAULT_TTS_MODEL_ID = 'eleven_multilingual_v2';
 const EL_DEFAULT_OUTPUT_FORMAT = 'mp3_44100_128';
-const EL_DEFAULT_STT_MODEL_ID = 'scribe_v1';
+const EL_DEFAULT_STT_MODEL_ID = 'scribe_v2';
 const EL_VOICE_ID_KEY = 'voice.elevenlabs.voiceId';
 const EL_TTS_MODEL_KEY = 'voice.elevenlabs.ttsModelId';
 const EL_OUTPUT_FORMAT_KEY = 'voice.elevenlabs.outputFormat';
@@ -362,6 +362,9 @@ export class VoiceRpcHandlers {
       category: error.category as VoiceProviderErrorPayload['category'],
       message: error.message,
     };
+    // degradation-audit: optional-capability - the webview push is a
+    // best-effort notification and the provider error is already logged, so a
+    // failed broadcast costs only the toast.
     void this.webviewManager
       .broadcastMessage(MESSAGE_TYPES.VOICE_PROVIDER_ERROR, payload)
       .catch(() => undefined);
@@ -433,6 +436,9 @@ export class VoiceRpcHandlers {
       if (evt.direction !== 'tts') return;
       const percent = downloadPercent(evt);
       if (percent === null) return;
+      // degradation-audit: optional-capability - TTS download progress is a
+      // best-effort webview push; a failed broadcast drops one percentage
+      // update and the download itself is unaffected.
       void this.webviewManager
         .broadcastMessage(MESSAGE_TYPES.VOICE_MODEL_DOWNLOAD_PROGRESS, {
           model: TTS_PROGRESS_MODEL,
@@ -519,6 +525,9 @@ export class VoiceRpcHandlers {
       if (evt.direction !== 'stt') return;
       const percent = downloadPercent(evt);
       if (percent === null) return;
+      // degradation-audit: optional-capability - STT download progress is a
+      // best-effort webview push; a failed broadcast drops one percentage
+      // update and the download itself is unaffected.
       void this.webviewManager
         .broadcastMessage(MESSAGE_TYPES.VOICE_MODEL_DOWNLOAD_PROGRESS, {
           model,
@@ -657,7 +666,12 @@ export class VoiceRpcHandlers {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const category = isVoiceProviderError(error) ? error.category : undefined;
-      this.logger.warn('[voice] listVoices failed', { providerId, category });
+      // A VoiceProviderError message is sanitized (category + HTTP status only).
+      this.logger.warn('[voice] listVoices failed', {
+        providerId,
+        category,
+        ...(category ? { error: message } : {}),
+      });
       return { ok: false, error: message, category };
     }
   }
@@ -807,9 +821,11 @@ export class VoiceRpcHandlers {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const category = isVoiceProviderError(error) ? error.category : undefined;
+      // A VoiceProviderError message is sanitized (category + HTTP status only, never key or body).
       this.logger.warn('[voice] testConnection failed', {
         providerId: parsed.data.providerId,
         category,
+        ...(category ? { error: message } : {}),
       });
       return { ok: false, error: message, category };
     }
