@@ -60,6 +60,13 @@ export const MEMORY_TOKENS = {
    * service with a smaller copy.
    */
   MEMORY_RETENTION_LIMITS: Symbol.for('PtahMemoryRetentionLimits'),
+  /**
+   * MemoryOwnershipGate (useValue, mutable) — `{ registrationComplete }`.
+   * `registerMemoryCuratorServices` binds it incomplete as its first statement
+   * and completes it as its last, so a host whose registration threw part-way
+   * refuses bot memory (`MemoryOwnerLiveness.assertAvailable`).
+   */
+  MEMORY_OWNERSHIP_GATE: Symbol.for('PtahMemoryOwnershipGate'),
 } as const;
 
 export type MemoryDIToken = keyof typeof MEMORY_TOKENS;

@@ -5,6 +5,7 @@ import {
   type StoredBot,
   type BotRevision,
   type BotAvatarImage,
+  type BotDeleteHook,
 } from '@ptah-extension/persistence-sqlite';
 import {
   BotEditableSchema,
@@ -18,6 +19,7 @@ import {
 import {
   BotApplicationService,
   type BotApplicationDependencies,
+  type BotRetentionParticipant,
 } from './bot-application.service';
 import { BotDomainError, upgradeBotDefinition } from './bot-schema-upgrades';
 import { type BotCatalogPort, type BotSourceReaderPort } from './bot-ports';
@@ -99,11 +101,14 @@ class RepositoryFake implements BotRepository {
     scope: BotScope,
     revision: number,
     retention: BotRetention,
+    inTransaction: readonly BotDeleteHook[] = [],
   ): { revisionsRemoved: number; imagesRemoved: number } {
     const bot = this.get(id, scope)?.definition;
     if (!bot) throw new BotRepositoryError('not-found', 'Missing');
     if (bot.revision !== revision)
       throw new BotRepositoryError('conflict', 'Race');
+    // Hooks run before any fake mutation, so a hook throw changes nothing.
+    for (const hook of inTransaction) hook(id, retention);
     const revisionsRemoved =
       retention.history === 'purge' ? (this.history.get(id)?.length ?? 0) : 0;
     let imagesRemoved = 0;
@@ -154,6 +159,21 @@ const catalog: BotCatalogPort = {
 const sourceReader: BotSourceReaderPort = {
   read: async () => ({ items: [], diagnostics: [] }),
 };
+/** Supported memory owner with no owned rows (delete requires exactly one). */
+function memoryOwner(memoryRemoved = 0): BotRetentionParticipant {
+  return {
+    ownsMemory: true,
+    inspect: () => ({
+      memory: memoryRemoved,
+      history: 0,
+      activeWork: false,
+      supported: true,
+    }),
+    applyInTransaction: (_botId, retention) => ({
+      memoryRemoved: retention.memory === 'purge' ? memoryRemoved : 0,
+    }),
+  };
+}
 function setup(overrides: Partial<BotApplicationDependencies> = {}): {
   service: BotApplicationService;
   repository: RepositoryFake;
@@ -172,7 +192,7 @@ function setup(overrides: Partial<BotApplicationDependencies> = {}): {
           return ROOT;
         },
       },
-      retentionParticipants: [],
+      retentionParticipants: [memoryOwner()],
       now: () => 10,
       newId: () => ID,
       ...overrides,
@@ -308,7 +328,7 @@ describe('BotApplicationService', () => {
     { memory: 0, history: 0, activeWork: true, supported: true },
   ])('refuses unsupported retention before any deletion', async (ownership) => {
     const { service, repository } = setup({
-      retentionParticipants: [{ inspect: () => ownership }],
+      retentionParticipants: [{ inspect: () => ownership }, memoryOwner()],
     });
     await service.create(createInput);
     await expect(
@@ -322,6 +342,79 @@ describe('BotApplicationService', () => {
       ),
     ).rejects.toBeInstanceOf(BotDomainError);
     expect(repository.writes).toBe(1);
+  });
+  it.each<[string, BotRetentionParticipant[]]>([
+    ['zero participants', []],
+    [
+      'an unsupported memory owner',
+      [
+        {
+          ...memoryOwner(),
+          inspect: () => ({
+            memory: 0,
+            history: 0,
+            activeWork: false,
+            supported: false,
+          }),
+        },
+      ],
+    ],
+    ['two memory owners', [memoryOwner(), memoryOwner()]],
+  ])(
+    'refuses BOT_RETENTION_UNAVAILABLE with %s before any deletion',
+    async (_label, retentionParticipants) => {
+      const { service, repository } = setup({ retentionParticipants });
+      await service.create(createInput);
+      await expect(
+        service.delete(
+          {
+            id: ID,
+            expectedRevision: 1,
+            retention: { memory: 'keep', history: 'keep' },
+          },
+          [ROOT],
+        ),
+      ).rejects.toMatchObject({ code: 'BOT_RETENTION_UNAVAILABLE' });
+      expect(repository.writes).toBe(1);
+      expect(repository.rows.has(ID)).toBe(true);
+    },
+  );
+  it('reports purged memory from the owner and maps an owner failure to BOT_RETENTION_UNAVAILABLE', async () => {
+    const purging = setup({ retentionParticipants: [memoryOwner(4)] });
+    await purging.service.create(createInput);
+    await expect(
+      purging.service.delete(
+        {
+          id: ID,
+          expectedRevision: 1,
+          retention: { memory: 'purge', history: 'keep' },
+        },
+        [ROOT],
+      ),
+    ).resolves.toMatchObject({ removed: { memory: 4 } });
+    const failing = setup({
+      retentionParticipants: [
+        {
+          ...memoryOwner(),
+          applyInTransaction: () => {
+            throw new Error('MEMORY_UNAVAILABLE');
+          },
+        },
+      ],
+    });
+    await failing.service.create(createInput);
+    await expect(
+      failing.service.delete(
+        {
+          id: ID,
+          expectedRevision: 1,
+          retention: { memory: 'purge', history: 'purge' },
+        },
+        [ROOT],
+      ),
+    ).rejects.toMatchObject({ code: 'BOT_RETENTION_UNAVAILABLE' });
+    expect(failing.repository.rows.has(ID)).toBe(true);
+    expect(failing.repository.writes).toBe(1);
   });
   it('preserves unknown runtime/tool references with diagnostics on save and reload', async () => {
     const { service } = setup();

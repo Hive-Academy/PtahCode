@@ -778,6 +778,7 @@ describe('task-end hook (integration)', () => {
         'memory.triggers.maxCuratesPerHour': 12,
       };
       const curator = {
+        setCaptureHoldCheck: jest.fn(),
         curate: jest.fn().mockResolvedValue({
           outcome: 'ran',
           extracted: 0,

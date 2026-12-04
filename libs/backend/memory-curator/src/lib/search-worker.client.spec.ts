@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 import { SearchWorkerClient } from './search-worker.client';
+import {
+  memoryPartitionSchema,
+  searchWorkerQuerySchema,
+} from './search-worker.protocol';
 import type {
   ISearchWorkerFactory,
   ISearchWorkerProcess,
@@ -1104,6 +1109,117 @@ describe('SearchWorkerClient', () => {
         kept: 2,
         path: 'memory.type',
       }),
+    );
+  });
+});
+
+describe('SearchWorkerClient memory partition', () => {
+  const graphParams = {
+    workspaceRoot: '/ws',
+    tiers: null,
+    kinds: null,
+    pinnedOnly: false,
+    sessionId: null,
+    createdFrom: null,
+    createdTo: null,
+    maxNodes: 2,
+    edgeKinds: ['semantic' as const],
+    k: 1,
+    minSimilarity: 0.75,
+  };
+
+  function sendAll(
+    client: SearchWorkerClient,
+    partition?: MemoryPartition,
+  ): void {
+    void client.searchMemory('needle', 3, '/ws', undefined, partition);
+    void client.listMemories('/ws', 4, partition);
+    void client.graphMemories(graphParams, undefined, partition);
+    void client.getChunks('m1', partition);
+  }
+
+  /** Settle every request so none is left pending after the test. */
+  async function drain(child: FakeProcess): Promise<unknown[]> {
+    for (let id = 1; id <= 4; id++) {
+      await flush();
+      child.reply({ kind: 'error', id, message: 'done' });
+    }
+    await flush();
+    return child.queries;
+  }
+
+  const partitions: readonly MemoryPartition[] = [
+    { kind: 'unowned', root: '/ws' },
+    { kind: 'unowned', root: null },
+    { kind: 'owned', ownerBotId: 'bot-1', root: '/ws' },
+    { kind: 'workspace', root: '/ws' },
+  ];
+
+  it.each(partitions)(
+    'sends partition %j on memory, list, graph and chunks queries',
+    async (partition) => {
+      const children: FakeProcess[] = [];
+      const client = new SearchWorkerClient(
+        makeFactory(children),
+        makeEmbedder(),
+        makeLogger(),
+      );
+      sendAll(client, partition);
+      const queries = await drain(children[0]);
+      expect(queries.map((q) => Reflect.get(q as object, 'kind'))).toEqual([
+        'memory',
+        'list',
+        'graph',
+        'chunks',
+      ]);
+      for (const query of queries) {
+        expect(query).toEqual(expect.objectContaining({ partition }));
+        const parsed = searchWorkerQuerySchema.parse(query);
+        expect(Reflect.get(parsed, 'partition')).toEqual(partition);
+      }
+    },
+  );
+
+  it('omits the partition key when none is given', async () => {
+    const children: FakeProcess[] = [];
+    const client = new SearchWorkerClient(
+      makeFactory(children),
+      makeEmbedder(),
+      makeLogger(),
+    );
+    sendAll(client);
+    const queries = await drain(children[0]);
+    expect(queries).toHaveLength(4);
+    for (const query of queries) {
+      expect('partition' in (query as object)).toBe(false);
+      expect(searchWorkerQuerySchema.safeParse(query).success).toBe(true);
+    }
+  });
+
+  it.each([
+    { kind: 'shared', root: '/ws' },
+    { kind: 'owned', ownerBotId: '', root: '/ws' },
+    { kind: 'owned', ownerBotId: 'bot-1', root: '' },
+    { kind: 'owned', root: '/ws' },
+    { kind: 'workspace', root: '' },
+    { kind: 'workspace', root: null },
+    { kind: 'unowned', root: 7 },
+    { kind: 'unowned', root: '/ws', ownerBotId: 'bot-1' },
+  ])('rejects invalid partition %j', (partition) => {
+    expect(memoryPartitionSchema.safeParse(partition).success).toBe(false);
+    expect(
+      searchWorkerQuerySchema.safeParse({
+        kind: 'chunks',
+        id: 1,
+        memoryId: 'm1',
+        partition,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts an unowned partition without a root', () => {
+    expect(memoryPartitionSchema.safeParse({ kind: 'unowned' }).success).toBe(
+      true,
     );
   });
 });

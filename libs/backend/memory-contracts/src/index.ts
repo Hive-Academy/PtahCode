@@ -43,4 +43,29 @@ export {
   NullMemoryLister,
   NullMemoryUsageRecorder,
   NullSymbolSink,
+  NullBotMemoryAccess,
 } from './lib/null-implementations';
+export type {
+  MemoryOwnerContext,
+  MemoryPartition,
+  MemoryOwnershipErrorCode,
+  AdmittedBotAccess,
+  BotMemoryAdmissionRequest,
+  IBotMemoryAdmission,
+  IMemoryOwnerLiveness,
+  BotMemoryAccessTypes,
+  QuarantineRestoreSelector,
+  IBotMemoryAccess,
+  BotSessionRole,
+  BotSessionProvenance,
+  IBotSessionAssociation,
+  CaptureOwnerResolution,
+  IMemoryOwnerResolver,
+} from './lib/memory-owner';
+export {
+  MemoryOwnershipError,
+  resolveMemoryPartition,
+  createAdmittedBotAccess,
+  isAdmittedBotAccess,
+  assertAdmitted,
+} from './lib/memory-owner';

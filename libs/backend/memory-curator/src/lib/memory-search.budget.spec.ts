@@ -80,6 +80,7 @@ function makeService(connection: SqliteDbProvider, embedder: IEmbedder, logger: 
     getById: (id: string) => ({ id, subject: id, content: id, tier: 'recall' }),
     recordUse: jest.fn(),
     getWriteCounter: () => 0,
+    getPartitionRevision: () => 0,
   });
   const observationQueue: ObservationQueueStore = Object.create(ObservationQueueStore.prototype);
   return new MemorySearchService(logger, connection, embedder, store, observationQueue, { available: true });
@@ -89,11 +90,14 @@ function staticEmbedder(dim = 384): IEmbedder {
   return { embed: async () => [new Float32Array(dim)], dim, modelId: 'test-model', dispose: async () => undefined };
 }
 
-describe('MemorySearchService — capped scoped KNN is partial, not a failure', () => {
-  it('keeps the partial vector rows, answers bm25Only:false without a warning, and does not cache', async () => {
+// TASK_2026_2391_c203 B3b: every scoped vector branch runs one prefiltered KNN
+// (`prefilteredVectorCandidates`), which is exact for its partition, so the old
+// 2,048-row capped (partial, uncached) path is gone and a repeat is cached.
+describe('MemorySearchService — prefiltered scoped KNN is exact and cached', () => {
+  it('keeps the vector rows, answers bm25Only:false without a warning, and caches the repeat', async () => {
     const rows = [1, 2, 3].map(chunk);
-    // The cap-sized KNN held one scoped row (rowid 2): fewer than requested.
-    const { connection, knnK } = makeConnection(rows, () => [{ inspected: 2048, rowid: 2, distance: 0.1 }]);
+    // The prefiltered KNN held one scoped row (rowid 2): fewer than requested.
+    const { connection, knnK } = makeConnection(rows, () => [{ rowid: 2, distance: 0.1 }]);
     const logger = makeLogger();
     const service = makeService(connection, staticEmbedder(), logger);
 
@@ -103,25 +107,20 @@ describe('MemorySearchService — capped scoped KNN is partial, not a failure', 
     expect(result.hits.find((hit) => hit.chunk.id === 'ck2')?.vecRank).toBeDefined();
     expect(logger.warn).not.toHaveBeenCalled();
     await service.searchRich('lexical match', 5, '/tiny-workspace', performance.now() + 4_500);
-    expect(knnK).toEqual([2048, 2048]);
+    expect(knnK).toHaveLength(1);
+    expect(knnK[0]).toBeLessThan(2048);
   });
 
-  it('does not cache a capped searchIndex answer, but caches an exact one', async () => {
-    const capped = makeConnection([], () => [{ inspected: 2048, rowid: null, distance: null }]);
-    const cappedLogger = makeLogger();
-    const cappedService = makeService(capped.connection, staticEmbedder(), cappedLogger);
-    const first = await cappedService.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
+  it('caches a searchIndex answer after one prefiltered KNN', async () => {
+    const fixture = makeConnection([], () => []);
+    const logger = makeLogger();
+    const service = makeService(fixture.connection, staticEmbedder(), logger);
+    const first = await service.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
     expect(first.bm25Only).toBe(false);
-    await cappedService.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
-    expect(capped.knnK).toEqual([2048, 2048]);
-    expect(cappedLogger.warn).not.toHaveBeenCalled();
-
-    // The table was exhausted (fewer than the cap inspected): exact, cached.
-    const exact = makeConnection([], () => [{ inspected: 12, rowid: null, distance: null }]);
-    const exactService = makeService(exact.connection, staticEmbedder(), makeLogger());
-    await exactService.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
-    await exactService.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
-    expect(exact.knnK).toEqual([2048]);
+    await service.searchIndex({ query: 'lexical', workspaceRoot: '/tiny-workspace' });
+    expect(fixture.knnK).toHaveLength(1);
+    expect(fixture.knnK[0]).toBeLessThan(2048);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
 

@@ -14,6 +14,7 @@ import {
   VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import { MemoryOwnershipError } from '@ptah-extension/memory-contracts';
 import { MemoryStore } from './memory.store';
 import type { MemoryInsert } from './memory.types';
 import { memoryId } from './memory.types';
@@ -31,6 +32,11 @@ import {
   type RawDb,
   type RetentionTestDb,
 } from './retention/retention-sqlite.test-support';
+
+/** The memory test schema, which includes migration 0088's owner columns. */
+function openMemoryOwnerTestDb(): RetentionTestDb {
+  return openRetentionTestDb({ memorySchema: true, vec: true });
+}
 
 function makeVecStatus(available = false): VecStatusService {
   const diagnostic = {
@@ -284,7 +290,10 @@ describe('MemoryStore.stats — workspaceRoot tri-state', () => {
 
     expect(prepared).toHaveLength(2);
     for (const sql of prepared) {
-      expect(sql).toContain('WHERE workspace_root IS ?');
+      // Bots phase 2a: ordinary stats read only the unowned partition.
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND workspace_root IS ? AND quarantined_at IS NULL',
+      );
     }
     expect(boundArgs).toEqual([['/ws/A'], ['/ws/A']]);
   });
@@ -294,21 +303,27 @@ describe('MemoryStore.stats — workspaceRoot tri-state', () => {
     makeStore(stub).stats(null);
 
     for (const sql of prepared) {
-      expect(sql).toContain('WHERE workspace_root IS ?');
+      // The partition predicate renders the null root as a literal
+      // `IS NULL` — still a workspace filter, distinct from "no filter".
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND workspace_root IS NULL AND quarantined_at IS NULL',
+      );
     }
-    // `IS ?` bound to null is `IS NULL` in SQLite — distinct from "no filter".
-    expect(boundArgs).toEqual([[null], [null]]);
+    expect(boundArgs).toEqual([[], []]);
   });
 
   it('undefined drops the workspace predicate (whole-database sweep)', () => {
     const { stub, prepared, boundArgs } = makeSqlCapturingDb();
     makeStore(stub).stats();
 
-    // TASK_2026_563: the quarantine predicate is the only one left, so the
-    // counts equal what search can return.
+    // TASK_2026_563: the quarantine predicate is the only one left besides
+    // the unowned-partition predicate (bots phase 2a), so the counts equal
+    // what ordinary search can return.
     for (const sql of prepared) {
       expect(sql).not.toContain('workspace_root');
-      expect(sql).toContain('WHERE quarantined_at IS NULL');
+      expect(sql).toContain(
+        'WHERE owner_bot_id IS NULL AND quarantined_at IS NULL',
+      );
     }
     expect(boundArgs).toEqual([[], []]);
   });
@@ -1311,11 +1326,12 @@ describe('MemoryStore ranking and explicit use on real SQLite', () => {
       expires_at INTEGER, request TEXT, investigated TEXT, learned TEXT,
       completed TEXT, next_steps TEXT, type TEXT NOT NULL,
       concepts_json TEXT NOT NULL, files_json TEXT NOT NULL,
-      quarantined_at INTEGER, quarantine_reason TEXT
+      quarantined_at INTEGER, quarantine_reason TEXT, owner_bot_id TEXT
     );
     CREATE TABLE memory_chunks (
       id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, ord INTEGER NOT NULL,
-      text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL
+      text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      owned INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE corpus_memories (corpus_id TEXT NOT NULL, memory_id TEXT NOT NULL);
     CREATE INDEX idx_memories_tier_last_used ON memories(tier, last_used_at);
@@ -1592,7 +1608,7 @@ describe('MemoryStore.findMergeCandidates — TASK_2026_473 Track A', () => {
       expires_at INTEGER, request TEXT, investigated TEXT, learned TEXT,
       completed TEXT, next_steps TEXT, type TEXT NOT NULL,
       concepts_json TEXT NOT NULL, files_json TEXT NOT NULL,
-      quarantined_at INTEGER, quarantine_reason TEXT
+      quarantined_at INTEGER, quarantine_reason TEXT, owner_bot_id TEXT
     )`);
     const db = adaptSqliteDatabase(raw);
     const connection = {
@@ -1915,7 +1931,7 @@ describe('MemoryStore quarantine (TASK_2026_563)', () => {
   let store: MemoryStore;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
     log = makeLogger();
     store = new MemoryStore(
       log,
@@ -2360,7 +2376,7 @@ describe('MemoryStore write generations advance the unscoped key (real SQLite)',
   let store: MemoryStore;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
     store = new MemoryStore(
       makeLogger(),
       t.connection,
@@ -2458,7 +2474,7 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
   let t: RetentionTestDb;
 
   beforeEach(() => {
-    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    t = openMemoryOwnerTestDb();
   });
   afterEach(() => t.close());
   afterAll(() => removeRetentionTempDirs());
@@ -2630,6 +2646,145 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
     gated.release();
     return gated.embedder;
   }
+
+  describe('an ordinary write for a session with bot provenance', () => {
+    const BOT_SESSION = 's-bot';
+    const ORDINARY_SESSION = 's-ordinary';
+
+    /** The real store over `t`, with the fatal-write hook the stand-in lacks. */
+    function storeWith(embedder: IEmbedder): MemoryStore {
+      const connection = {
+        get db() {
+          return t.connection.db;
+        },
+        handleFatalWriteError: jest.fn(),
+      } as unknown as SqliteConnectionService;
+      return new MemoryStore(
+        makeLogger(),
+        connection,
+        embedder,
+        makeVecStatus(true),
+      );
+    }
+
+    function markBotSession(sessionId: string): void {
+      t.raw
+        .prepare(
+          `INSERT INTO bot_session_provenance
+             (session_id, role, state, bot_id, workspace_root, created_at, updated_at)
+           VALUES (?, 'root', 'active', 'bot-a', '/ws/A', 1, 1)`,
+        )
+        .run(sessionId);
+    }
+
+    function counts(): { memories: number; chunks: number } {
+      const n = (sql: string): number =>
+        Number((t.raw.prepare(sql).get() as { n: number }).n);
+      return {
+        memories: n('SELECT COUNT(*) AS n FROM memories'),
+        chunks: n('SELECT COUNT(*) AS n FROM memory_chunks'),
+      };
+    }
+
+    function insertFor(sessionId: string): MemoryInsert {
+      return {
+        tier: 'recall',
+        kind: 'fact',
+        content: 'ordinary content',
+        workspaceRoot: '/ws/A',
+        sessionId,
+      };
+    }
+
+    async function expectRefusal(pending: Promise<unknown>): Promise<void> {
+      const error = await pending.then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(MemoryOwnershipError);
+      expect((error as MemoryOwnershipError).code).toBe(
+        'OWNER_CONTEXT_MISSING',
+      );
+    }
+
+    it('refuses an insert and writes nothing', async () => {
+      markBotSession(BOT_SESSION);
+      const store = storeWith(gatedEmbedderReleased());
+      const before = counts();
+
+      await expectRefusal(
+        store.insertMemoryWithChunks(insertFor(BOT_SESSION), draft),
+      );
+
+      expect(counts()).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('refuses an insert whose session gains bot provenance during the embedding await', async () => {
+      const gated = gatedEmbedder();
+      const store = storeWith(gated.embedder);
+      const before = counts();
+
+      const pending = store.insertMemoryWithChunks(
+        insertFor(BOT_SESSION),
+        draft,
+      );
+      await gated.started;
+      markBotSession(BOT_SESSION);
+      gated.release();
+
+      await expectRefusal(pending);
+      expect(counts()).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('refuses an append and writes nothing, including a row added during the embedding await', async () => {
+      seedTarget();
+      markBotSession(BOT_SESSION);
+      const before = snapshot('target');
+      await expectRefusal(
+        storeWith(gatedEmbedderReleased()).appendChunks(
+          memoryId('target'),
+          draft,
+          { workspaceRoot: '/ws/A', sessionId: BOT_SESSION },
+        ),
+      );
+
+      const gated = gatedEmbedder();
+      const store = storeWith(gated.embedder);
+      const pending = store.appendChunks(memoryId('target'), draft, {
+        workspaceRoot: '/ws/A',
+        sessionId: 's-late-bot',
+      });
+      await gated.started;
+      markBotSession('s-late-bot');
+      gated.release();
+      await expectRefusal(pending);
+
+      expect(snapshot('target')).toEqual(before);
+      expect(store.getWriteCounter('/ws/A')).toBe(0);
+    });
+
+    it('leaves an ordinary session with no provenance row unaffected', async () => {
+      seedTarget();
+      markBotSession(BOT_SESSION);
+      const store = storeWith(gatedEmbedderReleased());
+      const before = counts();
+
+      await store.insertMemoryWithChunks(insertFor(ORDINARY_SESSION), draft);
+      await expect(
+        store.appendChunks(memoryId('target'), draft, {
+          workspaceRoot: '/ws/A',
+          sessionId: ORDINARY_SESSION,
+        }),
+      ).resolves.toBe('appended');
+
+      expect(counts()).toEqual({
+        memories: before.memories + 1,
+        chunks: before.chunks + 2,
+      });
+    });
+  });
 });
 
 describe('MemoryStore.graphSnapshot', () => {
@@ -2664,6 +2819,8 @@ describe('MemoryStore.graphSnapshot', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(worker.graphMemories).toHaveBeenCalledWith(
       expect.objectContaining({ maxNodes: 1 }),
+      undefined,
+      // No partition: an ordinary snapshot forwards none to the worker.
       undefined,
     );
     const withoutWorker = makeStore(stub);

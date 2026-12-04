@@ -134,6 +134,8 @@ import * as fs from 'node:fs';
 import { app } from 'electron';
 import {
   registerMemoryCuratorServices,
+  isMemoryOwnershipComplete,
+  registerUnavailableMemoryOwnership,
   MEMORY_TOKENS,
   SearchWorkerClient,
 } from '@ptah-extension/memory-curator';
@@ -743,6 +745,15 @@ export function registerPhase2Libraries(
       {
         error: error instanceof Error ? error.message : String(error),
       },
+    );
+  }
+  // Bot-private memory (bots phase 2a): when the curator block above failed
+  // before its ownership gate completed, bind refusing owner services so a
+  // bot session is never captured as ordinary memory and bot delete refuses.
+  if (!isMemoryOwnershipComplete(container)) {
+    registerUnavailableMemoryOwnership(container);
+    logger.warn(
+      '[Electron DI] Memory ownership unavailable; owned memory access refuses',
     );
   }
   // Named Claude accounts (TASK_2026_719 B17): binds the certified adapter

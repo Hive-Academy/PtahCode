@@ -18,6 +18,7 @@ import {
   type BotScope,
   type BotEditable,
   type BotRecord,
+  type BotRetention,
   type BotDiagnostic,
   type BotsListResult,
   type BotsGetResult,
@@ -41,7 +42,23 @@ import {
 } from './bot-schema-upgrades';
 import { BotImportPreviewService } from './bot-import-preview.service';
 
-/** Phase 1 cannot atomically purge external stores: only explicit empty ownership is supported. */
+/** Result of a memory owner's in-transaction retention step. */
+export interface BotRetentionApplied {
+  readonly memoryRemoved: number;
+  /**
+   * Runs once, only after the delete transaction committed (for example to
+   * invalidate caches of the purged partitions). Never runs on rollback.
+   */
+  readonly afterCommit?: () => void;
+}
+
+/**
+ * An owner of bot data outside the bot repository. Delete requires exactly one
+ * supported participant with `ownsMemory`; its `applyInTransaction` runs
+ * synchronously inside the tombstone transaction on the shared connection and
+ * must not open its own transaction. A throw rolls back the tombstone and every
+ * purge. Any other participant must report empty, supported ownership.
+ */
 export interface BotRetentionParticipant {
   inspect(bot: BotRecord): {
     memory: number;
@@ -49,6 +66,12 @@ export interface BotRetentionParticipant {
     activeWork: boolean;
     supported: boolean;
   };
+  /** Present only on a participant that owns bot memory transactionally. */
+  readonly ownsMemory?: true;
+  applyInTransaction?(
+    botId: string,
+    retention: BotRetention,
+  ): BotRetentionApplied;
 }
 export interface BotApplicationDependencies {
   repository: BotRepository;
@@ -319,6 +342,44 @@ export class BotApplicationService {
   ): Promise<BotsDeleteResult> {
     const params = this.parse(BotsDeleteParamsSchema, input);
     const current = await this.current(params, workspaceRoots);
+    const memoryOwner = this.memoryOwner(current);
+    // Active work could start after inspect; phase 2a has no executor yet.
+    let applied: BotRetentionApplied | undefined;
+    const removed = this.repository(() =>
+      this.deps.repository.delete(
+        current.id,
+        current.scope,
+        params.expectedRevision,
+        params.retention,
+        [
+          (botId, retention) => {
+            applied = this.applyMemoryRetention(memoryOwner, botId, retention);
+          },
+        ],
+      ),
+    );
+    this.afterRetentionCommit(applied);
+    return {
+      id: current.id,
+      tombstoned: true,
+      retention: params.retention,
+      removed: {
+        memory: applied?.memoryRemoved ?? 0,
+        history: removed.revisionsRemoved,
+        avatars: removed.imagesRemoved,
+      },
+    };
+  }
+
+  /**
+   * Fails closed: exactly one supported memory-owning participant must exist;
+   * every other participant keeps the phase 1 rule (empty, supported ownership).
+   */
+  private memoryOwner(
+    current: BotRecord,
+  ): Required<Pick<BotRetentionParticipant, 'applyInTransaction'>> {
+    let owner: BotRetentionParticipant | undefined;
+    let memoryOwners = 0;
     for (const participant of this.deps.retentionParticipants) {
       let ownership;
       try {
@@ -329,42 +390,72 @@ export class BotApplicationService {
             ? 'Bot retention inspection failed.'
             : 'Bot retention inspection returned an unknown failure.',
         );
-        throw new BotDomainError(
-          'BOT_RETENTION_UNAVAILABLE',
+        throw this.retentionUnavailable(
           'Bot retention ownership could not be inspected.',
         );
       }
       if (ownership.activeWork)
         throw new BotDomainError('BOT_ACTIVE_WORK', 'Bot has active work.');
-      if (
-        !ownership.supported ||
-        ownership.memory !== 0 ||
-        ownership.history !== 0
-      )
-        throw new BotDomainError(
-          'BOT_RETENTION_UNAVAILABLE',
-          'External bot ownership cannot be deleted transactionally in phase 1.',
+      if (!ownership.supported || ownership.history !== 0)
+        throw this.retentionUnavailable(
+          'Bot retention ownership cannot be applied transactionally.',
         );
+      if (participant.ownsMemory === true) {
+        memoryOwners++;
+        owner = participant;
+      } else if (ownership.memory !== 0) {
+        throw this.retentionUnavailable(
+          'External bot memory cannot be deleted transactionally.',
+        );
+      }
     }
-    // Active work could start after inspect; phase 1 has no executor yet.
-    const removed = this.repository(() =>
-      this.deps.repository.delete(
-        current.id,
-        current.scope,
-        params.expectedRevision,
-        params.retention,
-      ),
-    );
-    return {
-      id: current.id,
-      tombstoned: true,
-      retention: params.retention,
-      removed: {
-        memory: 0,
-        history: removed.revisionsRemoved,
-        avatars: removed.imagesRemoved,
-      },
-    };
+    const apply = owner?.applyInTransaction;
+    if (memoryOwners !== 1 || !owner || typeof apply !== 'function')
+      throw this.retentionUnavailable('Bot memory retention is unavailable.');
+    return { applyInTransaction: apply.bind(owner) };
+  }
+
+  /** Runs inside the delete transaction; any throw rolls the delete back. */
+  private applyMemoryRetention(
+    owner: Required<Pick<BotRetentionParticipant, 'applyInTransaction'>>,
+    botId: string,
+    retention: BotRetention,
+  ): BotRetentionApplied {
+    let applied: BotRetentionApplied;
+    try {
+      applied = owner.applyInTransaction(botId, retention);
+    } catch (error: unknown) {
+      this.deps.logger?.debug(
+        error instanceof Error
+          ? `Bot memory retention failed: ${error.name}.`
+          : 'Bot memory retention returned an unknown failure.',
+      );
+      throw this.retentionUnavailable('Bot memory retention is unavailable.');
+    }
+    if (
+      !Number.isSafeInteger(applied.memoryRemoved) ||
+      applied.memoryRemoved < 0
+    )
+      throw this.retentionUnavailable('Bot memory retention is unavailable.');
+    return applied;
+  }
+
+  private afterRetentionCommit(applied: BotRetentionApplied | undefined): void {
+    try {
+      applied?.afterCommit?.();
+    } catch (error: unknown) {
+      // The delete already committed: failing the call would misreport it. A
+      // missed post-commit notification only leaves a cache to its own expiry.
+      this.deps.logger?.debug(
+        error instanceof Error
+          ? `Bot retention post-commit step failed: ${error.name}.`
+          : 'Bot retention post-commit step returned an unknown failure.',
+      );
+    }
+  }
+
+  private retentionUnavailable(message: string): BotDomainError {
+    return new BotDomainError('BOT_RETENTION_UNAVAILABLE', message);
   }
 
   previewImport(input: unknown): Promise<BotsPreviewImportResult> {

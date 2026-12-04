@@ -5,7 +5,10 @@ import {
   type BotRepository,
 } from '@ptah-extension/persistence-sqlite';
 import { type BotScope, type BotDefinition } from '@ptah-extension/shared';
-import { BotApplicationService } from './bot-application.service';
+import {
+  BotApplicationService,
+  type BotRetentionParticipant,
+} from './bot-application.service';
 import {
   BOTS_TOKENS,
   type BotCatalogPort,
@@ -187,6 +190,114 @@ describe('registerBotsServices', () => {
       expect(save).toHaveBeenCalledTimes(1);
     },
   );
+  describe('retention participants', () => {
+    function storingRepository() {
+      const rows = new Map<string, BotDefinition>();
+      const repository: BotRepository = {
+        ...fakeRepository(),
+        get: (id) => {
+          const definition = rows.get(id);
+          return definition
+            ? { raw: definition, definition, diagnostics: [] }
+            : null;
+        },
+        save: (definition: BotDefinition) => {
+          rows.set(definition.id, definition);
+          return { changed: true, definition };
+        },
+        delete: (id, _scope, _revision, retention, hooks = []) => {
+          for (const hook of hooks) hook(id, retention);
+          rows.delete(id);
+          return { revisionsRemoved: 0, imagesRemoved: 0 };
+        },
+      };
+      return repository;
+    }
+    const memoryParticipant = (): BotRetentionParticipant => ({
+      ownsMemory: true,
+      inspect: () => ({
+        memory: 2,
+        history: 0,
+        activeWork: false,
+        supported: true,
+      }),
+      applyInTransaction: jest.fn(() => ({ memoryRemoved: 2 })),
+    });
+    async function deleteOnce(child: DependencyContainer) {
+      registerBotsServices(child, { newId: () => ID });
+      const service = child.resolve<BotApplicationService>(
+        BOTS_TOKENS.APPLICATION,
+      );
+      await service.create({
+        definition: {
+          name: 'Delete',
+          instructions: 'Text',
+          scope: { kind: 'user' },
+        },
+      });
+      return service.delete({
+        id: ID,
+        expectedRevision: 1,
+        retention: { memory: 'purge', history: 'keep' },
+      });
+    }
+
+    it('resolves participants lazily from the token', () => {
+      const child = container.createChildContainer();
+      const factory = jest.fn(() => memoryParticipant());
+      child.register(BOTS_TOKENS.RETENTION_PARTICIPANT, {
+        useFactory: factory,
+      });
+      bindPorts(child, fakeRepository());
+      registerBotsServices(child);
+      expect(factory).not.toHaveBeenCalled();
+      child.resolve(BOTS_TOKENS.APPLICATION);
+      expect(factory).toHaveBeenCalledTimes(1);
+    });
+    it('refuses delete with BOT_RETENTION_UNAVAILABLE when no participant is registered', async () => {
+      const child = container.createChildContainer();
+      const repository = storingRepository();
+      const remove = jest.spyOn(repository, 'delete');
+      bindPorts(child, repository);
+      await expect(deleteOnce(child)).rejects.toMatchObject({
+        code: 'BOT_RETENTION_UNAVAILABLE',
+      });
+      expect(remove).not.toHaveBeenCalled();
+    });
+    it('runs the registered memory participant inside delete', async () => {
+      const child = container.createChildContainer();
+      const participant = memoryParticipant();
+      child.registerInstance(BOTS_TOKENS.RETENTION_PARTICIPANT, participant);
+      bindPorts(child, storingRepository());
+      await expect(deleteOnce(child)).resolves.toMatchObject({
+        removed: { memory: 2 },
+      });
+      expect(participant.applyInTransaction).toHaveBeenCalledWith(ID, {
+        memory: 'purge',
+        history: 'keep',
+      });
+    });
+    it('refuses when the registered memory participants include an unsupported one', async () => {
+      const child = container.createChildContainer();
+      child.registerInstance(
+        BOTS_TOKENS.RETENTION_PARTICIPANT,
+        memoryParticipant(),
+      );
+      child.registerInstance(BOTS_TOKENS.RETENTION_PARTICIPANT, {
+        ...memoryParticipant(),
+        inspect: () => ({
+          memory: 0,
+          history: 0,
+          activeWork: false,
+          supported: false,
+        }),
+      });
+      bindPorts(child, storingRepository());
+      await expect(deleteOnce(child)).rejects.toMatchObject({
+        code: 'BOT_RETENTION_UNAVAILABLE',
+      });
+    });
+  });
   it('maps unknown repository failures to dependency unavailability', async () => {
     const repository = fakeRepository();
     jest.spyOn(repository, 'save').mockImplementation(() => {

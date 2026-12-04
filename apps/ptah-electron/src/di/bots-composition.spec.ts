@@ -32,6 +32,11 @@ const collaborators = [
   TOKENS.CONFIG_MANAGER,
   TOKENS.AUTH_SECRETS_SERVICE,
 ];
+// RETENTION_PARTICIPANT is a multi-registration token that the memory curator
+// contributes (resolved with resolveAll); this composition alone binds none.
+const singleBotTokens = Object.values(BOTS_TOKENS).filter(
+  (token) => token !== BOTS_TOKENS.RETENTION_PARTICIPANT,
+);
 
 // Like container.smoke.spec.ts, register host port fixtures while exercising
 // the production persistence, harness, bot adapter and application factories.
@@ -93,7 +98,7 @@ describe('Electron bots composition (B10)', () => {
     ])
       c.registerInstance(token, {});
     registerPhase4Handlers(c, hostLogger);
-    for (const token of [...collaborators, ...Object.values(BOTS_TOKENS)]) {
+    for (const token of [...collaborators, ...singleBotTokens]) {
       expect(c.resolve(token)).toBeDefined();
     }
     expect(c.resolve(PERSISTENCE_TOKENS.BOT_REPOSITORY)).toBeInstanceOf(
@@ -111,7 +116,7 @@ describe('Electron bots composition (B10)', () => {
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     for (const token of collaborators) expect(c.resolve(token)).toBeDefined();
-    for (const token of Object.values(BOTS_TOKENS)) {
+    for (const token of singleBotTokens) {
       const service = c.resolve(token);
       expect(service).toBeDefined();
       expect(c.resolve(token)).toBe(service);
@@ -222,8 +227,13 @@ describe('Electron bots composition (B10)', () => {
     registerBotsComposition(c, hostLogger);
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(
+        ([, value]) => value === BOTS_TOKENS.RETENTION_PARTICIPANT,
+      ),
+    ).toBe(true);
     for (const token of [
-      ...Object.values(BOTS_TOKENS),
+      ...singleBotTokens,
       PERSISTENCE_TOKENS.BOT_REPOSITORY,
       BotsRpcHandlers,
     ]) {

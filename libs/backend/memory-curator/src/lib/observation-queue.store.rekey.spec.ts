@@ -44,7 +44,11 @@ interface TestDatabase {
 
 type DbOpener = (file: string) => TestDatabase;
 
-const sql0016 = MIGRATIONS.find((m) => m.version === 16)?.sql ?? '';
+// 0016 creates the queue; 0088 adds the owner columns every queue
+// statement now reads and writes.
+const sql0016 = `${MIGRATIONS.find((m) => m.version === 16)?.sql ?? ''};
+  ALTER TABLE observation_queue ADD COLUMN owner_bot_id TEXT NULL;
+  ALTER TABLE observation_queue ADD COLUMN acting_bot_id TEXT NULL;`;
 
 function resolveOpener(): DbOpener | null {
   try {

@@ -54,7 +54,30 @@ ON CONFLICT(workspace_fingerprint, session_id) DO UPDATE SET
                         THEN 'max-attempts' ELSE NULL END
 WHERE status = 'pending' OR session_mtime_ms IS NOT excluded.session_mtime_ms`;
 
-const READ_ONE_SQL = `SELECT attempt_count, status FROM memory_boot_scan_failures
+// An owner deferral (a refused or held capture owner) is not a failed attempt:
+// it keeps or creates a `pending` row without adding to `attempt_count`. A
+// `given_up` row reopens (with a fresh count) only for a changed file
+// generation, as in RECORD_FAILURE_SQL. Bumping `last_failed_at` moves the row
+// behind the other pending rows, so a session refused on every boot does not
+// hold a retry slot ahead of sessions that can still recover.
+const RECORD_DEFERRAL_SQL = `INSERT INTO memory_boot_scan_failures
+  (workspace_fingerprint, session_id, workspace_root, session_path,
+   first_failed_at, last_failed_at, attempt_count, status, give_up_reason,
+   session_mtime_ms)
+VALUES (@fp, @sessionId, @workspaceRoot, @sessionPath, @now, @now, 0,
+        'pending', NULL, @mtime)
+ON CONFLICT(workspace_fingerprint, session_id) DO UPDATE SET
+  attempt_count   = CASE WHEN status = 'given_up' THEN 0 ELSE attempt_count END,
+  first_failed_at = CASE WHEN status = 'given_up' THEN excluded.first_failed_at ELSE first_failed_at END,
+  last_failed_at  = excluded.last_failed_at,
+  workspace_root  = excluded.workspace_root,
+  session_path    = excluded.session_path,
+  session_mtime_ms = excluded.session_mtime_ms,
+  status          = 'pending',
+  give_up_reason  = NULL
+WHERE status = 'pending' OR session_mtime_ms IS NOT excluded.session_mtime_ms`;
+
+const READ_ONE_SQL =`SELECT attempt_count, status FROM memory_boot_scan_failures
  WHERE workspace_fingerprint = ? AND session_id = ?`;
 
 const LIST_PENDING_SQL = `SELECT session_id, workspace_root, session_path, attempt_count
@@ -129,6 +152,35 @@ export class BootScanFailureLedger {
       // degradation-audit: reported - ledger recording failure keeps the watermark below the session
       this.warn('record', entry.sessionId, error);
       return null;
+    }
+  }
+
+  /**
+   * Record an owner deferral without spending an attempt; `false` when the
+   * write failed. A `given_up` row of the same file generation stays terminal;
+   * a changed generation reopens it as `pending` with no attempts.
+   */
+  recordDeferral(
+    fp: string,
+    entry: Omit<BootScanFailureEntry, 'attemptCount'> & {
+      readonly sessionMtimeMs: number | null;
+    },
+    nowMs: number,
+  ): boolean {
+    try {
+      this.sqlite.db.prepare(RECORD_DEFERRAL_SQL).run({
+        fp,
+        sessionId: entry.sessionId,
+        workspaceRoot: entry.workspaceRoot,
+        sessionPath: entry.sessionPath,
+        now: nowMs,
+        mtime: entry.sessionMtimeMs,
+      });
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported - unrecorded deferral keeps the watermark below the session
+      this.warn('record-deferral', entry.sessionId, error);
+      return false;
     }
   }
 
