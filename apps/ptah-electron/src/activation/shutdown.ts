@@ -114,6 +114,8 @@ export const AGENT_REAP_BUDGET_MS = 2000;
 /** Bound native session close before SQLite and the final metadata flush. */
 export const CODEX_DISPOSE_BUDGET_MS = 2000;
 const BACKGROUND_RUN_DISPOSE_BUDGET_MS = 2000;
+/** Leave room for the registry's bounded process exit confirmation after escalation. */
+const BACKGROUND_RUN_EMERGENCY_BUDGET_MS = 4000;
 /**
  * Maximum wait for the provider-session agents to close during quit. The
  * pool bounds each close at 5 s, closes them in parallel and aborts opens in
@@ -496,7 +498,7 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
       'Background model runs shutdown',
       () => ElectronDIContainer.resolve<IBackgroundNativeRunnerRegistry>(backgroundRegistryToken)
         .shutdownAll(BACKGROUND_RUN_DISPOSE_BUDGET_MS),
-      BACKGROUND_RUN_DISPOSE_BUDGET_MS,
+      BACKGROUND_RUN_DISPOSE_BUDGET_MS + BACKGROUND_RUN_EMERGENCY_BUDGET_MS,
       'continuing shutdown.',
     );
   }

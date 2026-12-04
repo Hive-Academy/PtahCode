@@ -350,18 +350,24 @@ function authLane(
   cliDetection: Pick<CliDetectionService, 'getAdapter'>,
   profile: ProviderSessionProfileId,
 ): ProviderSessionAuthLane {
-  const adapter = () => cliDetection.getAdapter(profile);
+  const lane = cliDetection.getAdapter(profile);
   return {
     detect: async () => {
-      const lane = adapter();
-      return lane ? lane.detect() : { installed: false };
+      try {
+        return lane ? await lane.detect() : { installed: false };
+      } catch {
+        throw new Error('Provider-session CLI detection failed.');
+      }
     },
-    ensureTokensFresh: async () => {
-      const lane = adapter();
-      return lane?.ensureTokensFresh
-        ? (await lane.ensureTokensFresh()) === true
-        : true;
-    },
+    ...(lane?.ensureTokensFresh && {
+      ensureTokensFresh: async () => {
+        try {
+          return (await lane.ensureTokensFresh?.()) === true;
+        } catch {
+          throw new Error('Provider-session token freshness check failed.');
+        }
+      },
+    }),
   };
 }
 
@@ -610,7 +616,9 @@ export function bindElectronProviderSessionChat(
       .filter((profile) => profile !== 'copilot')
       .map((profile): ProviderSessionAuthProfile => ({
         profile,
-        lane: authLane(cliDetection, profile),
+        get lane() {
+          return authLane(cliDetection, profile);
+        },
         signInHint: PROFILE_TABLE[profile].acp.signInHint,
       })),
     logger,
@@ -683,6 +691,7 @@ export function bindElectronProviderSessionChat(
   };
 
   const authStatus: ProviderSessionAuthStatusProbe = {
+    readEligibility: authStatusProbe.readEligibility?.bind(authStatusProbe),
     async probe(options) {
       if (!profiles.includes('copilot')) return authStatusProbe.probe();
       const refresh = options?.refreshProfile === 'copilot';

@@ -55,6 +55,7 @@ interface Harness {
   readonly backgroundRegistry: BackgroundNativeRunnerRegistry;
   readonly getDetection: jest.Mock;
   readonly adapter: { detect: jest.Mock; listModels: jest.Mock };
+  readonly kimiAdapter: { detect: jest.Mock };
 }
 
 function harness(): Harness {
@@ -96,7 +97,7 @@ function harness(): Harness {
   scope.registerInstance(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, {
     resolve: jest.fn(),
   });
-  return { scope, adapter, getDetection, backgroundRegistry };
+  return { scope, adapter, kimiAdapter, getDetection, backgroundRegistry };
 }
 
 function input() {
@@ -176,28 +177,46 @@ describe('Electron provider-session composition', () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
     binding.register();
-    const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
-      CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
-    );
-    const rows = await probe.probe();
-    expect(rows.antigravity).toEqual(
-      expect.objectContaining({
+    try {
+      const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
+        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+      );
+      const rows = await probe.probe();
+      expect(rows.antigravity).toEqual(
+        expect.objectContaining({
+          installed: true,
+          authenticated: false,
+          authenticationCheckedOnOpen: true,
+          version: '1.2.3',
+          signInHint: expect.any(String),
+        }),
+      );
+      expect(rows.copilot).toMatchObject({
         installed: true,
         authenticated: false,
         authenticationCheckedOnOpen: true,
-        version: '1.2.3',
-        signInHint: expect.any(String),
-      }),
-    );
-    expect(rows.copilot).toMatchObject({
-      installed: true,
-      authenticated: false,
-      authenticationCheckedOnOpen: true,
-      signInHint: 'Launch `copilot` in a terminal and run `/login`.',
-    });
-    expect(rows.antigravity?.signInHint.length).toBeGreaterThan(0);
-    await binding.dispose();
-    await h.scope.dispose();
+        signInHint: 'Launch `copilot` in a terminal and run `/login`.',
+      });
+      expect(probe.readEligibility?.('antigravity')).toEqual({
+        installed: true,
+        authenticated: false,
+        authenticationCheckedOnOpen: true,
+      });
+      expect(rows.kimi?.authenticated).toBe(true);
+      expect(probe.readEligibility?.('kimi')).toEqual({
+        installed: true,
+        authenticated: true,
+      });
+      const ensureTokensFresh = jest.fn(async () => true);
+      Object.assign(h.kimiAdapter, { ensureTokensFresh });
+      await probe.probe();
+      expect(probe.readEligibility?.('kimi')).toMatchObject({ freshnessConfirmed: true });
+      expect(ensureTokensFresh).toHaveBeenCalledTimes(1);
+      expect(rows.antigravity?.signInHint.length).toBeGreaterThan(0);
+    } finally {
+      await binding.dispose();
+      await h.scope.dispose();
+    }
   });
 
   it('refreshes Copilot sign-in on demand after terminal login and logout', async () => {

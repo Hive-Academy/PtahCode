@@ -627,6 +627,8 @@ export class IpcBridge {
           data: response.data,
           error: response.error,
           errorCode: response.errorCode,
+          ...(response.cause !== undefined ? { cause: response.cause } : {}),
+          ...(response.blockingCell !== undefined ? { blockingCell: response.blockingCell } : {}),
         });
         if (__PTAH_REPLAY_RECORDER__ && this.recorder) {
           tapReplayRecorder(this.recorder, (r) =>
