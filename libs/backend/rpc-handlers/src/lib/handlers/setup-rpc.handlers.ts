@@ -39,10 +39,12 @@ import {
   AnalysisFreshnessService,
   AnalysisClaudeMdLinker,
 } from '@ptah-extension/agent-generation';
-import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
+import { BackgroundEligibilityService, SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import type {
-  IWorkspaceLlmResolver,
-  SetupResolution,
+  IBackgroundTargetResolver,
+  SetupLaunch,
+  SetupPin,
+  SetupTargetResolution,
 } from '@ptah-extension/agent-sdk';
 import {
   SETTINGS_TOKENS,
@@ -127,6 +129,10 @@ import type { SkillDraftGenerationService } from '../skills-sh/services/skill-dr
 import type { SkillSelectionService } from '../skills-sh/services/skill-selection.service';
 import type { ProjectGuidanceService } from '../skills-sh/services/project-guidance.service';
 
+import { toBackgroundMatrixProviderId } from '@ptah-extension/shared';
+import { assertBackgroundPinSaveable } from './background-pin-save-guard';
+import { projectSetupResolution } from './setup-target-projection';
+
 const RECOMMEND_PRE_SEARCH_MS = 6_000;
 const SETUP_RESOLUTION_MS = 15_000;
 const SKILL_PREVIEW_CONCURRENCY = 4;
@@ -181,6 +187,7 @@ async function beforeDeadline<T>(
   try {
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(failure), remaining);
+      timer.unref();
     });
     return await Promise.race([operation(), timeout]);
   } finally {
@@ -196,7 +203,7 @@ function sanitizeProviderId(
 }
 
 function setupModelError(
-  resolution?: Extract<SetupResolution, { kind: 'invalid' | 'unavailable' }>,
+  resolution?: Extract<SetupPairState, { kind: 'invalid' | 'unavailable' }>,
   fallbackProvider?: string,
 ): RpcUserError {
   const provider = sanitizeProviderId(resolution?.provider ?? fallbackProvider);
@@ -223,30 +230,63 @@ function setupModelError(
   );
 }
 
-function requireSetup(resolution: SetupResolution) {
-  if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-    throw setupModelError(resolution);
+/** Preserves a safe cooldown duration even on transports that forward only the message. */
+export class SetupCooldownError extends RpcUserError {
+  constructor(message: string, readonly retryAfterMs: number) {
+    super(message, 'SETUP_MODEL_INVALID');
   }
-  return resolution.snapshot;
 }
 
-function setupPairState(resolution: SetupResolution): SetupPairState {
-  if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-    // Drop `storedPair` (#1559) rather than returning `resolution` as-is: it
-    // belongs in the RPC result's top-level `committed`, not duplicated
-    // inside `state`. A rest-spread (not manual field-by-field destructuring)
-    // keeps the 'invalid' / 'unavailable' members correlated with their own
-    // `cause` union, instead of widening into an invalid `SetupPairState`.
-    const { storedPair, ...rest } = resolution;
-    return rest;
+export function requireSetupLaunch(
+  resolution: SetupTargetResolution,
+  activity?: 'agent generation' | 'guidance',
+): SetupLaunch {
+  if (resolution.kind === 'ready-sdk') {
+    return { kind: 'sdk', snapshot: resolution.snapshot, target: resolution.target };
   }
-  const pair = {
-    provider: resolution.snapshot.providerId,
-    model: resolution.snapshot.model,
-  };
-  return resolution.kind === 'set'
-    ? { kind: 'set', pair }
-    : { kind: 'unset', effective: pair };
+  if (resolution.kind === 'ready-native') {
+    return { kind: 'native', target: resolution.target };
+  }
+  const { state } = resolution;
+  if (state.kind !== 'invalid' && state.kind !== 'unavailable') throw setupModelError();
+  const source = state.source === 'setup' ? 'Setup' : 'Workspace';
+  const provider = sanitizeProviderId(state.provider);
+  const providerDetail = provider && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)
+    ? provider
+    : null;
+  const isCooldown = state.cause === 'cooling-down';
+  if (activity) {
+    const providerPart = activity === 'guidance' && providerDetail ? `; provider=${providerDetail}` : '';
+    const cooldownPart = isCooldown ? `; retryAfterMs=${state.retryAfterMs}` : '';
+    const message = `${source} model cannot run ${activity} (${state.cause}${providerPart}${cooldownPart}). Update Background models and retry.`;
+    throw isCooldown
+      ? new SetupCooldownError(message, state.retryAfterMs)
+      : new RpcUserError(message, 'SETUP_MODEL_INVALID');
+  }
+  if (isCooldown) {
+    const providerPart = providerDetail ? ` provider=${providerDetail}` : '';
+    throw new SetupCooldownError(
+      `setup_model_invalid reason=cooling-down${providerPart} retryAfterMs=${state.retryAfterMs}`,
+      state.retryAfterMs,
+    );
+  }
+  throw setupModelError(state);
+}
+
+/** Select once before the service chooses direct SDK execution or native dispatch. */
+export async function resolveSetupForRpc(
+  resolve: (signal: AbortSignal) => Promise<SetupTargetResolution>,
+  deadline = Date.now() + SETUP_RESOLUTION_MS,
+  fallbackProvider?: string,
+): Promise<SetupTargetResolution> {
+  const failure = setupModelError(undefined, fallbackProvider);
+  const controller = new AbortController();
+  try {
+    return await beforeDeadline(deadline, () => resolve(controller.signal), failure);
+  } catch {
+    controller.abort();
+    throw failure;
+  }
 }
 
 type SkillConsentPort = {
@@ -424,28 +464,24 @@ export class SetupRpcHandlers {
     return result.data;
   }
 
-  private async resolveSetup(
+  private setupScope(): WorkspaceScopeResolver {
+    return this.container.resolve<WorkspaceScopeResolver>(
+      SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
+    );
+  }
+
+  private resolveSetup(
     workspaceRoot: string | undefined,
-    deadline = Date.now() + SETUP_RESOLUTION_MS,
-    pair?: ModelPair,
-  ): Promise<SetupResolution> {
-    const failure = setupModelError(undefined, pair?.provider);
-    try {
-      return await beforeDeadline(
-        deadline,
-        () => {
-          const resolver = this.container.resolve<IWorkspaceLlmResolver>(
-            SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER,
-          );
-          if (!pair) return resolver.resolveSetup(workspaceRoot);
-          if (!resolver.validateSetupPair) throw failure;
-          return resolver.validateSetupPair(workspaceRoot, pair);
-        },
-        failure,
-      );
-    } catch {
-      throw failure;
-    }
+    deadline?: number,
+    pin?: SetupPin,
+  ): Promise<SetupTargetResolution> {
+    return resolveSetupForRpc(
+      (signal) => this.container.resolve<IBackgroundTargetResolver>(
+        SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+      ).resolveSetupTarget(workspaceRoot, pin ?? this.setupScope().readSetupPair(), signal),
+      deadline,
+      pin?.provider ?? undefined,
+    );
   }
 
   private registerSetupModel(): void {
@@ -457,14 +493,14 @@ export class SetupRpcHandlers {
       const resolution = await this.resolveSetup(
         this.workspaceProvider.getWorkspaceRoot(),
       );
-      const state = setupPairState(resolution);
-      // `storedPair` is optional on every `SetupResolution` member (#1559),
-      // including a failure whose own `provider`/`model` describe the active
-      // provider the attempt ran against, not the stored pair — so this is
-      // not gated on `resolution.kind`.
-      return resolution.storedPair
-        ? { state, committed: resolution.storedPair }
-        : { state };
+      const projection = projectSetupResolution(resolution);
+      const { provider, model, provenance } = projection.saved;
+      const receipt = {
+        ...projection,
+        state: projection.setupPairState,
+        ...(provenance === 'set' ? { committed: { provider: provider ?? '', model: model ?? '' } } : {}),
+      };
+      return receipt;
     });
 
     this.rpcHandler.registerMethod<
@@ -473,16 +509,24 @@ export class SetupRpcHandlers {
     >('wizard:set-setup-model', async (rawParams) => {
       const pair = this.parse(SetupModelParamsSchema, rawParams);
       const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+      if (pair.provider) {
+        await assertBackgroundPinSaveable(
+          this.container.resolve(BackgroundEligibilityService),
+          'setup',
+          toBackgroundMatrixProviderId(pair.provider),
+          { workspaceRoot },
+        );
+      }
       if (pair.provider || pair.model) {
-        requireSetup(await this.resolveSetup(workspaceRoot, undefined, pair));
+        requireSetupLaunch(await this.resolveSetup(workspaceRoot, undefined, {
+          provider: pair.provider || null,
+          model: pair.model || null,
+        }));
       }
 
       let committed: ModelPair | null;
       try {
-        const scope = this.container.resolve<WorkspaceScopeResolver>(
-          SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
-        );
-        committed = await scope.commitSetupPair(pair);
+        committed = await this.setupScope().commitSetupPair(pair);
       } catch {
         this.logger.warn('Could not persist the Setup model settings.');
         throw new RpcUserError(
@@ -491,22 +535,31 @@ export class SetupRpcHandlers {
         );
       }
       const commitSeq = ++setupCommitSeq;
-      let state: SetupPairState;
+      const saved = {
+        provider: committed?.provider || null,
+        model: committed?.model || null,
+        provenance: committed ? 'set' : 'unset',
+      } as const;
+      let resolution: SetupTargetResolution;
       try {
-        state = setupPairState(await this.resolveSetup(workspaceRoot));
+        resolution = await this.resolveSetup(workspaceRoot, undefined, saved);
       } catch {
-        this.logger.warn(
-          'Could not resolve the Setup model state after commit.',
-        );
-        state = {
-          kind: 'unavailable',
-          source: committed ? 'setup' : 'workspace',
-          provider: committed?.provider ?? '',
-          model: committed?.model ?? '',
-          cause: 'provider-unavailable',
+        this.logger.warn('Could not resolve the Setup model state after commit.');
+        resolution = {
+          kind: 'state',
+          saved,
+          state: {
+            kind: 'unavailable',
+            source: committed ? 'setup' : 'workspace',
+            provider: saved.provider ?? '',
+            model: saved.model ?? '',
+            cause: 'provider-unavailable',
+          },
         };
       }
-      return { committed, state, commitSeq };
+      const projection = projectSetupResolution(resolution);
+      const receipt = { ...projection, committed, state: projection.setupPairState, commitSeq };
+      return receipt;
     });
   }
 
@@ -516,13 +569,16 @@ export class SetupRpcHandlers {
       WizardGenerateSkillDraftResult
     >('wizard:generate-skill-draft', async (rawParams) => {
       const params = this.parse(DraftParamsSchema, rawParams);
+      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+      const setupLaunch = requireSetupLaunch(await this.resolveSetup(workspaceRoot));
       try {
         const service = this.container.resolve<SkillDraftGenerationService>(
           SKILL_DRAFT_GENERATION_SERVICE,
         );
         return await service.generateDraft(
           params,
-          this.workspaceProvider.getWorkspaceRoot(),
+          workspaceRoot,
+          setupLaunch,
         );
       } catch {
         this.logger.warn('Could not generate the skill draft.');
@@ -629,7 +685,7 @@ export class SetupRpcHandlers {
         throw new Error('MCP server required for workspace analysis.');
       }
 
-      const setupSnapshot = requireSetup(
+      const setupLaunch = requireSetupLaunch(
         await this.resolveSetup(workspaceRoot),
       );
       const pluginPaths = this.resolvePluginPaths();
@@ -642,7 +698,7 @@ export class SetupRpcHandlers {
       const multiPhaseResult = await multiPhaseService.analyzeWorkspace(
         workspaceRoot,
         {
-          setupSnapshot,
+          setupLaunch,
           mcpServerRunning,
           mcpPort,
           pluginPaths,
@@ -1077,7 +1133,7 @@ export class SetupRpcHandlers {
       const workspaceRoot = await this.skillReviewWorkspaceRoot(workspacePath);
 
       const preSearchDeadline = rpcEntry + RECOMMEND_PRE_SEARCH_MS;
-      const resolved = requireSetup(
+      const setupLaunch = requireSetupLaunch(
         await this.resolveSetup(workspaceRoot, preSearchDeadline),
       );
       const loadError = new RpcUserError(
@@ -1126,7 +1182,7 @@ export class SetupRpcHandlers {
           summarySource: summary.source,
           search: (query) => this.skillsShApi.search(query),
           rpcEntry,
-          resolved,
+          setupLaunch,
           analysisPair,
         });
       } catch (error: unknown) {

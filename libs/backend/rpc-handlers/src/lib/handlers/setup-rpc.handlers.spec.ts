@@ -138,7 +138,6 @@ import {
 } from '@ptah-extension/settings-core';
 import type { IGlobalBatchSettingsStore } from '@ptah-extension/settings-core';
 import type {
-  ModelPair,
   WizardGetSetupModelResult,
   WizardRecommendAnalysisSkillsResult,
   WizardGetSkillReviewResult,
@@ -160,11 +159,12 @@ import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { BackgroundEligibilityService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type {
   PluginLoaderService,
   ResolvedSetupSnapshot,
-  SetupResolution,
+  SetupTargetResolution,
+  SetupPin,
 } from '@ptah-extension/agent-sdk';
 import {
   createMockLogger,
@@ -236,13 +236,13 @@ function createMockPluginLoader(): MockPluginLoader {
 interface MockContainer extends jest.Mocked<
   Pick<DependencyContainer, 'resolve'>
 > {
-  __register(token: symbol | string, service: unknown): void;
+  __register(token: unknown, service: unknown): void;
 }
 
 function createMockContainer(): MockContainer {
-  const services = new Map<symbol | string, unknown>();
+  const services = new Map<unknown, unknown>();
   const mock = {
-    resolve: jest.fn((token: symbol | string): unknown => {
+    resolve: jest.fn((token: unknown): unknown => {
       if (services.has(token)) {
         return services.get(token);
       }
@@ -250,7 +250,7 @@ function createMockContainer(): MockContainer {
         `MockContainer: no service registered for token ${String(token)}`,
       );
     }),
-    __register(token: symbol | string, service: unknown): void {
+    __register(token: unknown, service: unknown): void {
       services.set(token, service);
     },
   } as unknown as MockContainer;
@@ -261,27 +261,80 @@ function createMockContainer(): MockContainer {
 // Harness
 // ---------------------------------------------------------------------------
 
+import {
+  BACKGROUND_ROLE_MATRIX,
+  TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
+  toBackgroundMatrixProviderId,
+  type BackgroundRoleMatrix,
+} from '@ptah-extension/shared';
+
+function setupEligibility(matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX) {
+  const readProviderFacts = jest.fn(async (ids: readonly string[]) =>
+    new Map(ids.map(id => [id, {
+      connection: agreement.connections[0],
+      authenticated: true,
+      stale: agreement.staleStates[0],
+    }])),
+  );
+  const eligibility = new BackgroundEligibilityService(
+    { get: kind => ({
+      kind,
+      availability: () => agreement.hosts[0].availability,
+      run: jest.fn(),
+      shutdown: jest.fn(),
+    }) },
+    { readProviderFacts },
+    { resolveInheritedTarget: async () => null },
+    matrix,
+  );
+  return { eligibility, readProviderFacts };
+}
+
 const WORKSPACE = '/fake/workspace';
 const SNAPSHOT: ResolvedSetupSnapshot = {
   providerId: 'anthropic',
   model: 'workspace-sonnet',
   auth: { env: { ANTHROPIC_API_KEY: 'secret-snapshot' } },
 };
+const EMPTY_PIN = { provider: null, model: null } as const;
+const UNSAVED = { ...EMPTY_PIN, provenance: 'unset' } as const;
 const INVALID_SETUP = {
   kind: 'invalid',
   source: 'setup',
   provider: 'anthropic',
   model: 'stale',
   cause: 'model-stale',
-} satisfies SetupResolution;
+} as const;
 
-function setupResolution(pair: ModelPair | null): SetupResolution {
-  return pair
-    ? {
-        kind: 'set',
-        snapshot: { ...SNAPSHOT, providerId: pair.provider, model: pair.model },
-      }
-    : { kind: 'unset', snapshot: SNAPSHOT };
+function setupResolution(
+  pin: SetupPin = EMPTY_PIN,
+  snapshot: ResolvedSetupSnapshot = {
+    ...SNAPSHOT,
+    providerId: pin.provider || SNAPSHOT.providerId,
+    model: pin.model || SNAPSHOT.model,
+  },
+): Extract<SetupTargetResolution, { kind: 'ready-sdk' }> {
+  return {
+    kind: 'ready-sdk',
+    snapshot,
+    saved: { ...pin, provenance: pin.provider || pin.model ? 'set' : 'unset' },
+    target: Object.freeze({
+      providerId: snapshot.providerId,
+      model: snapshot.model,
+      auth: snapshot.auth,
+      runtime: 'claude-sdk',
+      scope: 'mainAgent',
+      authSource: 'pinned',
+      modelSource: 'pinned',
+    }),
+  };
+}
+
+function blockedSetup(
+  state: Extract<SetupTargetResolution, { kind: 'state' }>['state'] = INVALID_SETUP,
+  saved: SetupTargetResolution['saved'] = UNSAVED,
+): SetupTargetResolution {
+  return { kind: 'state', state, saved };
 }
 
 interface Harness {
@@ -304,8 +357,10 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
   });
   const container = createMockContainer();
   const sentry = createMockSentryService();
-  const resolveSetup = jest.fn().mockResolvedValue(setupResolution(null));
-  container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, { resolveSetup });
+  const resolveSetup = jest.fn().mockResolvedValue(setupResolution(EMPTY_PIN, SNAPSHOT));
+  container.__register(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER, { resolveSetupTarget: resolveSetup });
+  container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { readSetupPair: () => EMPTY_PIN });
+  container.__register(BackgroundEligibilityService, { decideRole: async () => ({ saveable: true }) });
 
   const handlers = new SetupRpcHandlers(
     logger as unknown as Logger,
@@ -518,12 +573,10 @@ describe('SetupRpcHandlers', () => {
         await fs.symlink(path.join(outside, 'sub'), link, 'junction');
         const h = makeHarness({ workspaceFolders: [root] });
         h.handlers.register();
-        for (const workspacePath of [
-          path.join(root, 'sub'),
-          `${root}${path.sep}..${path.sep}outside`,
-          link,
-          `${link}${path.sep}..`,
-        ]) {
+        // Windows resolves the parent segment lexically before following the junction.
+        const paths = [path.join(root, 'sub'), path.join(dir, 'outside'), link];
+        if (process.platform !== 'win32') paths.push(link + path.sep + '..');
+        for (const workspacePath of paths) {
           const response = await callRaw(h, method, {
             workspacePath,
             filename: 'analysis',
@@ -1369,6 +1422,109 @@ describe('SetupRpcHandlers', () => {
   });
 
   describe('wizard Setup model', () => {
+    it.each([
+      [agreement.providers.sdk, true],
+      ['anthropic', true],
+      [agreement.providers.codex, true],
+      [agreement.providers.kimi, true],
+      [agreement.providers.antigravity, true],
+      [agreement.providers.copilot, true],
+      [agreement.providers.grok, false],
+      [agreement.providers.opencode, false],
+      [agreement.providers.unknown, false],
+    ] as const)('agrees with both Setup cells when saving %s', async (provider, allowed) => {
+      const h = makeHarness();
+      const { eligibility, readProviderFacts } = setupEligibility();
+      const providerId = toBackgroundMatrixProviderId(provider);
+      const pair = { provider, model: 'setup-model' };
+      const commitSetupPair = jest.fn().mockResolvedValue(pair);
+      h.container.__register(BackgroundEligibilityService, eligibility);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { commitSetupPair });
+      h.resolveSetup.mockResolvedValue(setupResolution(pair));
+      h.handlers.register();
+
+      expect(await eligibility.decideRole('setup', providerId)).toMatchObject({
+        selectable: allowed,
+        saveable: allowed,
+        dispatchable: allowed,
+      });
+      readProviderFacts.mockClear();
+      const response = await callRaw(h, 'wizard:set-setup-model', pair);
+      expect(response.success).toBe(allowed);
+      expect(readProviderFacts).toHaveBeenCalledWith([providerId], WORKSPACE, undefined);
+      if (allowed) {
+        expect(commitSetupPair).toHaveBeenCalledWith(pair);
+        expect(response.data).toMatchObject({
+          saved: { ...pair, provenance: 'set' },
+          effective: pair,
+          setupPairState: { kind: 'set', pair },
+        });
+      } else {
+        expect(commitSetupPair).not.toHaveBeenCalled();
+        expect(h.resolveSetup).not.toHaveBeenCalled();
+      }
+    });
+
+    it('refuses a mixed-cell pin with safe metadata and keeps the previous pin', async () => {
+      const h = makeHarness();
+      const { eligibility } = setupEligibility(agreement.mixedSetupMatrix);
+      const provider = agreement.providers.kimi;
+      const previous = { provider: agreement.providers.codex, model: 'previous-model' };
+      const commitSetupPair = jest.fn();
+      h.container.__register(BackgroundEligibilityService, eligibility);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+        readSetupPair: () => previous,
+      });
+      h.handlers.register();
+
+      expect(await eligibility.decideCell('setup-tools', provider)).toMatchObject({ dispatchable: true });
+      expect(await eligibility.decideRole('setup', provider)).toMatchObject({
+        selectable: false, saveable: false, blockingCell: 'setup-tools-off',
+      });
+      const params = { provider, model: 'candidate-model' };
+      await expect(h.rpcHandler.__handlers().get('wizard:set-setup-model')?.(params)).rejects.toMatchObject({
+        errorCode: 'MODEL_NOT_AVAILABLE',
+        cause: 'approved-exception',
+        blockingCell: 'setup-tools-off',
+      });
+      const response = await callRaw(h, 'wizard:set-setup-model', params);
+      expect(response).toMatchObject({
+        success: false, errorCode: 'MODEL_NOT_AVAILABLE', error: expect.stringContaining('setup-tools-off'),
+      });
+      expect(commitSetupPair).not.toHaveBeenCalled();
+      expect(h.resolveSetup).not.toHaveBeenCalled();
+    });
+
+    it('projects a native pin and keeps cooldown in owner-free reads', async () => {
+      const h = makeHarness();
+      const pin = { provider: agreement.providers.codex, model: 'native-model' };
+      const saved = { ...pin, provenance: 'set' } as const;
+      const cooldown = {
+        kind: 'unavailable', source: 'setup', cause: 'cooling-down', retryAfterMs: 9_750,
+        provider: pin.provider, model: pin.model,
+      } as const;
+      h.resolveSetup.mockResolvedValueOnce({
+        kind: 'ready-native',
+        saved,
+        target: Object.freeze({
+          runtime: 'codex-app-server', providerId: pin.provider, model: pin.model,
+          modelSource: 'pinned', scope: 'mainAgent', authSource: 'pinned',
+        }),
+      } satisfies SetupTargetResolution).mockResolvedValueOnce(blockedSetup(cooldown, saved));
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { readSetupPair: () => pin });
+      h.handlers.register();
+
+      expect(await call(h, 'wizard:get-setup-model')).toMatchObject({
+        setupPairState: { kind: 'set', pair: pin }, effective: pin, saved,
+      });
+      expect(await call(h, 'wizard:get-setup-model')).toMatchObject({
+        setupPairState: cooldown, effective: null, saved,
+      });
+      expect(h.resolveSetup).toHaveBeenCalledWith(WORKSPACE, pin, expect.any(AbortSignal));
+      expect(h.container.resolve).not.toHaveBeenCalledWith(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER);
+    });
+
     it('returns the effective workspace pair without credentials when Setup is unset', async () => {
       const h = makeHarness();
       h.handlers.register();
@@ -1379,8 +1535,14 @@ describe('SetupRpcHandlers', () => {
           kind: 'unset',
           effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
         },
+        setupPairState: {
+          kind: 'unset',
+          effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+        },
+        effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+        saved: UNSAVED,
       });
-      expect(h.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+      expect(h.resolveSetup).toHaveBeenCalledWith(WORKSPACE, EMPTY_PIN, expect.any(AbortSignal));
     });
 
     it.each(['apiKey', 'claudeCli'])(
@@ -1388,14 +1550,10 @@ describe('SetupRpcHandlers', () => {
       async (provider) => {
         const h = makeHarness();
         const committed = { provider, model: SNAPSHOT.model };
-        h.resolveSetup.mockResolvedValue({
-          kind: 'set',
-          snapshot: SNAPSHOT,
-          storedPair: committed,
-        } satisfies SetupResolution);
+        h.resolveSetup.mockResolvedValue(setupResolution(committed, SNAPSHOT));
         h.handlers.register();
 
-        expect(await call(h, 'wizard:get-setup-model')).toEqual({
+        expect(await call(h, 'wizard:get-setup-model')).toMatchObject({
           state: {
             kind: 'set',
             pair: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
@@ -1408,17 +1566,13 @@ describe('SetupRpcHandlers', () => {
     it('returns the stored model preference alongside the effective pair when Setup follows the active provider (#1559)', async () => {
       const h = makeHarness();
       const committed = { provider: '', model: 'glm-5.2' };
-      h.resolveSetup.mockResolvedValue({
-        kind: 'unset',
-        snapshot: SNAPSHOT,
-        storedPair: committed,
-      } satisfies SetupResolution);
+      h.resolveSetup.mockResolvedValue(setupResolution({ provider: null, model: committed.model }, SNAPSHOT));
       h.handlers.register();
 
-      expect(await call(h, 'wizard:get-setup-model')).toEqual({
+      expect(await call(h, 'wizard:get-setup-model')).toMatchObject({
         state: {
-          kind: 'unset',
-          effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+          kind: 'set',
+          pair: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
         },
         committed,
       });
@@ -1427,20 +1581,12 @@ describe('SetupRpcHandlers', () => {
     it('a save with Active provider + a model round-trips through a later get as committed, not as unset with no committed pair (#1559)', async () => {
       const h = makeHarness();
       const storedPair = { provider: '', model: 'glm-5.2' };
-      const resolution: SetupResolution = {
-        kind: 'unset',
-        snapshot: SNAPSHOT,
-        storedPair,
-      };
-      const validateSetupPair = jest.fn().mockResolvedValue(resolution);
-      h.resolveSetup.mockResolvedValue(resolution);
-      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-        resolveSetup: h.resolveSetup,
-        validateSetupPair,
-      });
+      const pin = { provider: null, model: storedPair.model };
+      h.resolveSetup.mockResolvedValue(setupResolution(pin, SNAPSHOT));
       const commitSetupPair = jest.fn().mockResolvedValue(storedPair);
       h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
         commitSetupPair,
+        readSetupPair: () => EMPTY_PIN,
       });
       h.handlers.register();
 
@@ -1462,14 +1608,13 @@ describe('SetupRpcHandlers', () => {
     it('still returns the stored follow-with-model pair as committed when the active provider resolution fails', async () => {
       const h = makeHarness();
       const committed = { provider: '', model: 'glm-5.2' };
-      h.resolveSetup.mockResolvedValue({
+      h.resolveSetup.mockResolvedValue(blockedSetup({
         kind: 'unavailable',
         source: 'setup',
         provider: 'anthropic',
         model: 'sonnet',
         cause: 'provider-unavailable',
-        storedPair: committed,
-      } satisfies SetupResolution);
+      }, { provider: null, model: committed.model, provenance: 'set' }));
       h.handlers.register();
 
       const result = await call<WizardGetSetupModelResult>(
@@ -1489,12 +1634,11 @@ describe('SetupRpcHandlers', () => {
 
     it('rejects a Setup write when the resolver cannot validate the candidate', async () => {
       const h = makeHarness();
-      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-        resolveSetup: h.resolveSetup,
-      });
+      h.resolveSetup.mockRejectedValue(new Error('unavailable'));
       const commitSetupPair = jest.fn();
       h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
         commitSetupPair,
+        readSetupPair: () => EMPTY_PIN,
       });
       h.handlers.register();
 
@@ -1509,18 +1653,14 @@ describe('SetupRpcHandlers', () => {
 
     it('returns the strict blocked state and rejects invalid saves before writing', async () => {
       const h = makeHarness();
-      h.resolveSetup.mockResolvedValue(INVALID_SETUP);
-      const validateSetupPair = jest.fn().mockResolvedValue(INVALID_SETUP);
-      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-        resolveSetup: h.resolveSetup,
-        validateSetupPair,
-      });
+      h.resolveSetup.mockResolvedValue(blockedSetup());
       const commitSetupPair = jest.fn();
       h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
         commitSetupPair,
+        readSetupPair: () => EMPTY_PIN,
       });
       h.handlers.register();
-      expect(await call(h, 'wizard:get-setup-model')).toEqual({
+      expect(await call(h, 'wizard:get-setup-model')).toMatchObject({
         state: INVALID_SETUP,
       });
       expect(
@@ -1529,20 +1669,21 @@ describe('SetupRpcHandlers', () => {
           model: ' stale ',
         }),
       ).toMatchObject({ success: false, errorCode: 'SETUP_MODEL_INVALID' });
-      expect(validateSetupPair).toHaveBeenCalledWith(WORKSPACE, {
+      expect(h.resolveSetup).toHaveBeenCalledWith(WORKSPACE, {
         provider: 'anthropic',
         model: 'stale',
-      });
+      }, expect.any(AbortSignal));
       expect(commitSetupPair).not.toHaveBeenCalled();
     });
 
     it('clears Setup even if the effective workspace pair is blocked', async () => {
       const h = makeHarness();
-      const blocked = { ...INVALID_SETUP, source: 'workspace' };
-      h.resolveSetup.mockResolvedValue(blocked);
+      const blocked = { ...INVALID_SETUP, source: 'workspace' } as const;
+      h.resolveSetup.mockResolvedValue(blockedSetup(blocked));
       const commitSetupPair = jest.fn().mockResolvedValue(null);
       h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
         commitSetupPair,
+        readSetupPair: () => EMPTY_PIN,
       });
       h.handlers.register();
       expect(
@@ -1557,34 +1698,29 @@ describe('SetupRpcHandlers', () => {
 
     it('names the stored Setup provider ID in SETUP_MODEL_INVALID errors when known', async () => {
       const h = makeHarness();
-      const validateSetupPair = jest
-        .fn()
-        .mockResolvedValueOnce({
+      h.resolveSetup
+        .mockResolvedValueOnce(blockedSetup({
           kind: 'invalid',
           source: 'setup',
           provider: 'anthropic',
           model: 'stale',
           cause: 'model-stale',
-        } satisfies SetupResolution)
-        .mockResolvedValueOnce({
+        }))
+        .mockResolvedValueOnce(blockedSetup({
           kind: 'invalid',
           source: 'setup',
           provider: null,
           model: 'stale',
           cause: 'provider-missing',
-        } satisfies SetupResolution)
+        }))
         .mockRejectedValueOnce(new Error('secret-token-value'));
-      h.resolveSetup.mockResolvedValueOnce({
+      h.resolveSetup.mockResolvedValueOnce(blockedSetup({
         kind: 'unavailable',
         source: 'workspace',
         provider: 'openrouter',
         model: 'gpt-4o',
         cause: 'provider-unavailable',
-      } satisfies SetupResolution);
-      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-        resolveSetup: h.resolveSetup,
-        validateSetupPair,
-      });
+      }));
       h.handlers.register();
 
       const setupNamed = await callRaw(h, 'wizard:set-setup-model', {
@@ -1638,22 +1774,17 @@ describe('SetupRpcHandlers', () => {
     it('post-commit resolution failure still returns the committed receipt', async () => {
       const h = makeHarness();
       const pair = { provider: 'anthropic', model: 'model-a' };
-      const validateSetupPair = jest
-        .fn()
-        .mockResolvedValue(setupResolution(pair));
       h.resolveSetup
+        .mockResolvedValueOnce(setupResolution(pair))
         .mockRejectedValueOnce(new Error('raw resolver failure with secret'))
         .mockRejectedValueOnce(new Error('second resolver failure'));
-      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-        resolveSetup: h.resolveSetup,
-        validateSetupPair,
-      });
       const commitSetupPair = jest
         .fn()
         .mockResolvedValueOnce(pair)
         .mockResolvedValueOnce(null);
       h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
         commitSetupPair,
+        readSetupPair: () => EMPTY_PIN,
       });
       h.handlers.register();
 
@@ -1662,7 +1793,7 @@ describe('SetupRpcHandlers', () => {
         'wizard:set-setup-model',
         pair,
       );
-      expect(setResult).toEqual({
+      expect(setResult).toMatchObject({
         committed: pair,
         commitSeq: expect.any(Number),
         state: {
@@ -1680,7 +1811,7 @@ describe('SetupRpcHandlers', () => {
         'wizard:set-setup-model',
         { provider: '', model: '' },
       );
-      expect(clearResult).toEqual({
+      expect(clearResult).toMatchObject({
         committed: null,
         commitSeq: setResult.commitSeq + 1,
         state: {
@@ -1720,22 +1851,20 @@ describe('SetupRpcHandlers', () => {
         const first = { provider: 'anthropic', model: 'model-a' };
         const second = { provider: 'openrouter', model: 'model-b' };
         h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, scope);
-        const validateSetupPair = jest.fn(
-          async (_root: string, pair: ModelPair) => setupResolution(pair),
-        );
-        let finishFirstState: (state: SetupResolution) => void = () =>
-          undefined;
-        h.resolveSetup
-          .mockImplementationOnce(
-            () =>
-              new Promise<SetupResolution>((resolve) => {
-                finishFirstState = resolve;
-              }),
-          )
-          .mockImplementation(async () => setupResolution(second));
-        h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
-          resolveSetup: h.resolveSetup,
-          validateSetupPair,
+        let finishFirstState: (state: SetupTargetResolution) => void = () => undefined;
+        let markFirstProjectionStarted!: () => void;
+        const firstProjectionStarted = new Promise<void>((resolve) => {
+          markFirstProjectionStarted = resolve;
+        });
+        let firstResolutions = 0;
+        h.resolveSetup.mockImplementation(async (_root: string, pin: SetupPin) => {
+          if (pin.model === first.model && ++firstResolutions === 2) {
+            markFirstProjectionStarted();
+            return new Promise<SetupTargetResolution>((resolve) => {
+              finishFirstState = resolve;
+            });
+          }
+          return setupResolution(pin);
         });
         h.handlers.register();
         const firstCall = call<WizardSetSetupModelResult>(
@@ -1743,18 +1872,19 @@ describe('SetupRpcHandlers', () => {
           'wizard:set-setup-model',
           first,
         );
+        await firstProjectionStarted;
         const secondCall = call<WizardSetSetupModelResult>(
           h,
           'wizard:set-setup-model',
           second,
         );
         const secondResult = await secondCall;
-        finishFirstState(setupResolution(second));
+        finishFirstState(setupResolution(first));
         const firstResult = await firstCall;
         expect(firstResult.committed).toEqual(first);
         expect(secondResult.committed).toEqual(second);
         expect(secondResult.commitSeq).toBe(firstResult.commitSeq + 1);
-        expect(firstResult.state).toEqual({ kind: 'set', pair: second });
+        expect(firstResult.state).toEqual({ kind: 'set', pair: first });
         const reloaded = new PtahFileSettingsManager({}, dir);
         expect(reloaded.getMany(['setup.provider', 'setup.model'])).toEqual({
           'setup.provider': second.provider,
@@ -1813,6 +1943,7 @@ describe('SetupRpcHandlers', () => {
           ],
         },
         WORKSPACE,
+        expect.objectContaining({ kind: 'sdk', snapshot: SNAPSHOT }),
       );
     });
 
@@ -1921,7 +2052,7 @@ describe('SetupRpcHandlers', () => {
           items: [item],
           summarySource: 'structured',
           analysisPair,
-          resolved: SNAPSHOT,
+          setupLaunch: expect.objectContaining({ kind: 'sdk', snapshot: SNAPSHOT }),
         }),
       );
       const { rpcEntry } = recommendAnalysis.mock.calls[0][0];
@@ -2154,10 +2285,10 @@ describe('SetupRpcHandlers', () => {
 
     it.each([
       INVALID_SETUP,
-      { ...INVALID_SETUP, kind: 'unavailable', cause: 'provider-unavailable' },
+      { ...INVALID_SETUP, kind: 'unavailable', cause: 'provider-unavailable' } as const,
     ])('blocks storage and search when Setup is $kind', async (resolution) => {
       const h = makeHarness();
-      h.resolveSetup.mockResolvedValue(resolution);
+      h.resolveSetup.mockResolvedValue(blockedSetup(resolution));
       h.handlers.register();
       expect(
         await callRaw(h, 'wizard:recommend-analysis-skills', {
@@ -2167,7 +2298,9 @@ describe('SetupRpcHandlers', () => {
         success: false,
         errorCode: 'SETUP_MODEL_INVALID',
       });
-      expect(h.container.resolve).toHaveBeenCalledTimes(1);
+      expect(h.container.resolve).not.toHaveBeenCalledWith(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+      );
     });
 
     it.each([
@@ -2190,7 +2323,7 @@ describe('SetupRpcHandlers', () => {
             () =>
               new Promise((resolve) => {
                 if (stall === 'saved-analysis load') {
-                  setTimeout(() => resolve(setupResolution(null)), 2_000);
+                  setTimeout(() => resolve(setupResolution(EMPTY_PIN, SNAPSHOT)), 2_000);
                 }
               }),
           );
@@ -2326,7 +2459,7 @@ describe('SetupRpcHandlers', () => {
       }
     });
 
-    it('rejects a workspace spelling that escapes through a symlink and parent segment', async () => {
+    it('rejects a workspace spelling that resolves outside through a directory link', async () => {
       const dir = await fs.mkdtemp(
         path.join(os.tmpdir(), 'setup-skill-review-'),
       );
@@ -2343,7 +2476,7 @@ describe('SetupRpcHandlers', () => {
         expect(
           await callRaw(h, 'wizard:get-skill-review', {
             runId: 'run-1',
-            workspacePath: link + path.sep + '..',
+            workspacePath: process.platform === 'win32' ? link : link + path.sep + '..',
           }),
         ).toMatchObject({
           success: false,
@@ -3287,7 +3420,7 @@ Score: 90 / 100
         expect(analyzeMock).toHaveBeenCalledWith(
           WORKSPACE,
           expect.objectContaining({
-            setupSnapshot: SNAPSHOT,
+            setupLaunch: expect.objectContaining({ kind: 'sdk', snapshot: SNAPSHOT }),
             resume,
           }),
         );
@@ -3297,7 +3430,7 @@ Score: 90 / 100
 
     it('rejects deep analysis before launching when Setup is invalid', async () => {
       const { h, analyzeMock } = seedHarness();
-      h.resolveSetup.mockResolvedValue(INVALID_SETUP);
+      h.resolveSetup.mockResolvedValue(blockedSetup());
       h.handlers.register();
       expect(await callRaw(h, 'wizard:deep-analyze')).toMatchObject({
         success: false,

@@ -133,10 +133,11 @@ import {
   createMockFileSystemProvider,
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
-import { SDK_TOKENS, type PluginLoaderService } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, type PluginLoaderService, type SetupTargetResolution } from '@ptah-extension/agent-sdk';
 import {
   AGENT_GENERATION_TOKENS,
   registerAgentGenerationServices,
+  ContentGenerationService,
   type AgentTemplate,
   type UserLayerMirrorService,
   type WizardAgentOriginStore,
@@ -262,7 +263,13 @@ interface Fixture {
 
 let tempRoot: string;
 
-function buildFixture(opts: { disabledAgentIds?: string[] } = {}): Fixture {
+interface DispatchFixture {
+  resolution: SetupTargetResolution;
+  execute: jest.Mock;
+  runResolved: jest.Mock;
+}
+
+function buildFixture(opts: { disabledAgentIds?: string[]; dispatch?: DispatchFixture } = {}): Fixture {
   const home = path.join(tempRoot, 'home');
   const workspace = path.join(tempRoot, 'workspace');
   fs.mkdirSync(home, { recursive: true });
@@ -281,19 +288,32 @@ function buildFixture(opts: { disabledAgentIds?: string[] } = {}): Fixture {
   container.register(TOKENS.SENTRY_SERVICE, {
     useValue: createMockSentryService(),
   });
-  // The Setup pair `wizard:submit-selection` resolves first: a 'set'
-  // resolution whose snapshot carries isolated auth, as the production
-  // resolver returns. The provider/model pair matches the
-  // `SdkProviderModels` fake above, so the route stays consistent.
-  container.register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+  const snapshot = {
+    providerId: 'anthropic',
+    model: 'sonnet',
+    auth: { env: { ANTHROPIC_API_KEY: 'preview-fidelity-setup-secret' } },
+  };
+  const { provider, model } = opts.dispatch?.resolution.saved ?? {
+    provider: snapshot.providerId,
+    model: snapshot.model,
+  };
+  const pin = { provider, model };
+  container.register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+    useValue: { readSetupPair: () => pin },
+  });
+  container.register(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER, {
     useValue: {
-      resolveSetup: async () => ({
-        kind: 'set' as const,
-        snapshot: {
-          providerId: 'anthropic',
-          model: 'sonnet',
-          auth: { env: { ANTHROPIC_API_KEY: 'preview-fidelity-setup-secret' } },
-        },
+      resolveSetupTarget: async () => opts.dispatch?.resolution ?? ({
+        kind: 'ready-sdk',
+        saved: { ...pin, provenance: 'set' },
+        snapshot,
+        target: Object.freeze({
+          ...snapshot,
+          runtime: 'claude-sdk',
+          modelSource: 'pinned',
+          authSource: 'pinned',
+          scope: 'mainAgent',
+        }),
       }),
     },
   });
@@ -305,7 +325,13 @@ function buildFixture(opts: { disabledAgentIds?: string[] } = {}): Fixture {
   registerAgentGenerationServices(container, logger);
   container.register(AGENT_GENERATION_TOKENS.TEMPLATE_STORAGE_SERVICE, {
     useValue: {
-      loadTemplate: async (id: string) => Result.ok(template(id)),
+      loadTemplate: async (id: string) => {
+        const base = template(id);
+        return Result.ok(opts.dispatch ? {
+          ...base,
+          content: base.content + '\n<!-- VAR:SECTION_A -->\nAuthored fallback\n<!-- /VAR:SECTION_A -->',
+        } : base);
+      },
     },
   });
   const contentGenerator = {
@@ -318,9 +344,19 @@ function buildFixture(opts: { disabledAgentIds?: string[] } = {}): Fixture {
       }),
     ),
   };
-  container.register(AGENT_GENERATION_TOKENS.CONTENT_GENERATION_SERVICE, {
-    useValue: contentGenerator,
-  });
+  if (opts.dispatch) {
+    const service = new ContentGenerationService(
+      logger,
+      { execute: opts.dispatch.execute } as never,
+      { resolveForPath: jest.fn() } as never,
+      null, undefined, null, null, null,
+      { assertTargetDispatchable: async () => undefined } as never,
+      { runResolved: opts.dispatch.runResolved } as never,
+    );
+    container.register(AGENT_GENERATION_TOKENS.CONTENT_GENERATION_SERVICE, { useValue: service });
+  } else {
+    container.register(AGENT_GENERATION_TOKENS.CONTENT_GENERATION_SERVICE, { useValue: contentGenerator });
+  }
   const validator = {
     validate: jest.fn(async () =>
       Result.ok({ isValid: true, issues: [], score: 100 }),
@@ -583,6 +619,42 @@ describe('wizard:preview-generation fidelity against the real wizard:submit-sele
       process.env['CODEX_HOME'] = savedCodexHome;
     }
   });
+
+  it.each(['sdk', 'native'] as const)('dispatches the resolved %s pin through the real orchestrator', async (kind) => {
+    const target = Object.freeze({
+      runtime: 'codex-app-server', providerId: 'openai-codex', model: 'native-setup',
+      scope: 'mainAgent', authSource: 'pinned', modelSource: 'pinned',
+    } as const);
+    const snapshot = { providerId: 'anthropic', model: 'sdk-setup', auth: { env: {} } };
+    const resolution: SetupTargetResolution = kind === 'native' ? {
+      kind: 'ready-native', target,
+      saved: { provider: target.providerId, model: target.model, provenance: 'set' },
+    } : {
+      kind: 'ready-sdk', snapshot,
+      target: Object.freeze({ ...target, ...snapshot, runtime: 'claude-sdk' }),
+      saved: { provider: snapshot.providerId, model: snapshot.model, provenance: 'set' },
+    };
+    const json = { sections: { SECTION_A: 'Generated guidance' } };
+    const execute = jest.fn().mockResolvedValue({
+      stream: (async function* () {
+        yield { type: 'result', subtype: 'success', structured_output: json };
+      })(),
+      close: jest.fn(),
+    });
+    const runResolved = jest.fn().mockResolvedValue({ json, jobId: 'wizard-job' });
+    const f = buildFixture({ dispatch: { resolution, execute, runResolved } });
+    expect((await generate(f, ['reviewer'])).terminalStatus).toBe('completed');
+    if (kind === 'native') {
+      expect(runResolved).toHaveBeenCalledTimes(1);
+      expect(runResolved.mock.calls[0][1]).toBe(target);
+      expect(execute).not.toHaveBeenCalled();
+    } else {
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0][0].model).toBe(snapshot.model);
+      expect(execute.mock.calls[0][0].auth).toBe(snapshot.auth);
+      expect(runResolved).not.toHaveBeenCalled();
+    }
+  }, STEP_TIMEOUT_MS);
 
   it(
     'requires renewed confirmation when a definite target changes after a bound preview',
