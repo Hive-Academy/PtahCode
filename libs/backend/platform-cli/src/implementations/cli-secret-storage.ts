@@ -85,7 +85,7 @@ function resolveLockOpener(): (file: string) => SqliteLock {
 
   // The packaged better-sqlite3 13 binding uses Node-API 10. Loading it
   // on earlier Node 22 releases can terminate the process.
-  if (Number(process.versions.napi ?? 0) < 10) {
+  if (Number(process.versions['napi'] ?? 0) < 10) {
     throw new Error(
       'CLI secret writes require node:sqlite or a runtime with Node-API 10 for better-sqlite3',
     );
