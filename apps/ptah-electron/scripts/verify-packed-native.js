@@ -10,7 +10,9 @@
  * Both checks are required:
  *   1. sha256 of the packed runtime binary == sha256 of the root runtime
  *      binary promoted by rebuild-native. This proves electron-builder packed
- *      the source rebuild rather than the original npm prebuild.
+ *      the source rebuild rather than the original npm prebuild. On macOS the
+ *      code signature is left out of both hashes (see nativeHash), because a
+ *      signed build re-signs the packed copy.
  *   2. Electron itself loads the packed package with that nativeBinding and
  *      executes a query while reporting the expected NODE_MODULE_VERSION.
  *
@@ -93,10 +95,48 @@ function verifyWindowsJobFile(releaseDir, packageDir) {
   console.log(`[verify] OK  ${path.relative(releaseDir, binary)} (x64 PE DLL outside app.asar)`);
 }
 
-function sha256(file) {
+const MH_MAGIC_64 = 0xfeedfacf;
+const LC_SEGMENT_64 = 0x19;
+const LC_CODE_SIGNATURE = 0x1d;
+
+/**
+ * sha256 of a native addon that ignores its code signature.
+ *
+ * electron-builder re-signs every Mach-O in the app when a Developer ID
+ * certificate is set. That replaces the signature blob at the end of the file
+ * and changes three header fields (__LINKEDIT vmsize and filesize, and the
+ * LC_CODE_SIGNATURE datasize). Code and data bytes stay the same. So on a
+ * thin 64-bit Mach-O we hash everything before the signature with those three
+ * fields zeroed. Any other file (Linux ELF, fat binaries) gets a plain sha256.
+ */
+function nativeHash(file) {
+  const buf = Buffer.from(fs.readFileSync(file));
+  if (buf.length < 32 || buf.readUInt32LE(0) !== MH_MAGIC_64) {
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  }
+  const ncmds = buf.readUInt32LE(16);
+  let offset = 32;
+  let end = buf.length;
+  for (let i = 0; i < ncmds; i++) {
+    const cmd = buf.readUInt32LE(offset);
+    const cmdSize = buf.readUInt32LE(offset + 4);
+    if (cmd === LC_SEGMENT_64) {
+      const segName = buf
+        .toString('latin1', offset + 8, offset + 24)
+        .replace(/\0+$/, '');
+      if (segName === '__LINKEDIT') {
+        buf.fill(0, offset + 32, offset + 40); // vmsize
+        buf.fill(0, offset + 48, offset + 56); // filesize
+      }
+    } else if (cmd === LC_CODE_SIGNATURE) {
+      end = buf.readUInt32LE(offset + 8); // dataoff
+      buf.fill(0, offset + 12, offset + 16); // datasize
+    }
+    offset += cmdSize;
+  }
   return crypto
     .createHash('sha256')
-    .update(fs.readFileSync(file))
+    .update(buf.subarray(0, end))
     .digest('hex');
 }
 
@@ -243,7 +283,7 @@ function validatePackedAddon(
   expectedAbi,
 ) {
   const rel = path.relative(RELEASE_DIR, file);
-  const hash = sha256(file);
+  const hash = nativeHash(file);
   const abi = readNativeAbi(file);
   const packageRoot = path.resolve(
     file,
@@ -290,7 +330,7 @@ async function main() {
       `Reference binary missing: ${rootAddon}. Run rebuild-native before packaging.`,
     );
   }
-  const rootHash = sha256(rootAddon);
+  const rootHash = nativeHash(rootAddon);
   const rootAbi = readNativeAbi(rootAddon);
   const rootPackage = path.join(ROOT, 'node_modules', 'better-sqlite3');
   const rootProbe = probeAddonWithElectron(
