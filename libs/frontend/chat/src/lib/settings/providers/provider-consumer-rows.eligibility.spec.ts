@@ -1,0 +1,282 @@
+import type { ProvidersSettingsSection } from '@ptah-extension/core';
+import {
+  BACKGROUND_ROLE_CELLS,
+  BACKGROUND_ROLE_MATRIX,
+  TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
+  decideBackgroundAdmission,
+  decideRoleAdmission,
+  type BackgroundEligibilityResult,
+  type BackgroundHostFacts,
+  type BackgroundRole,
+  type BackgroundRoleCell,
+  type BackgroundRoleMatrix,
+  type NormalizedProviderFacts,
+} from '@ptah-extension/shared';
+import {
+  buildConsumerRows,
+  decideConsumerAdmission,
+  type BackgroundConsumerRow,
+  type ConsumerSources,
+} from './provider-consumer-rows';
+
+const roles = ['setup', 'memory-curator', 'enhancement'] as const satisfies readonly BackgroundRole[];
+const deferredProviders = new Set<string>([agreement.providers.grok, agreement.providers.opencode]);
+const availableHost = agreement.hosts[0];
+const authenticated: NormalizedProviderFacts = {
+  connection: 'connected',
+  auth: 'authenticated',
+  stale: false,
+};
+
+const factCases = agreement.authStates.flatMap(auth =>
+  agreement.connections.flatMap(connection =>
+    agreement.staleStates.map(stale => ({ auth, connection, stale })),
+  ),
+);
+const cases = Object.values(agreement.providers).flatMap(providerId =>
+  agreement.hosts.flatMap(host =>
+    factCases.flatMap(facts =>
+      agreement.savedPinStates.map(isSavedPin => ({ providerId, host, facts, isSavedPin })),
+    ),
+  ),
+);
+
+const ready = <T>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
+
+function sources(savedProvider = ''): ConsumerSources {
+  const pair = { provider: savedProvider, model: 'example-model' };
+  return {
+    setup: ready({
+      state: savedProvider
+        ? { kind: 'set', pair }
+        : { kind: 'unset', effective: { provider: 'openrouter', model: 'workspace-model' } },
+      committed: savedProvider ? pair : null,
+      commitSeq: 0,
+    }),
+    memory: ready({ curatorProvider: savedProvider, curatorModel: savedProvider ? pair.model : '' }),
+    enhancement: ready({
+      provider: savedProvider,
+      model: savedProvider ? pair.model : 'inherit',
+      timeoutMs: 120_000,
+    }),
+  };
+}
+
+function eligibility(
+  providerId: string,
+  facts: NormalizedProviderFacts,
+  host: BackgroundHostFacts,
+  matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
+): BackgroundEligibilityResult {
+  const withHost = (roleCell: BackgroundRoleCell) => {
+    const cell = matrix[roleCell][providerId];
+    return cell ? { [providerId]: { cell, host } } : {};
+  };
+  return {
+    cells: {
+      'setup-tools': withHost('setup-tools'),
+      'setup-tools-off': withHost('setup-tools-off'),
+      'memory-curator': withHost('memory-curator'),
+      enhancement: withHost('enhancement'),
+    },
+    facts: { [providerId]: facts },
+    roleCells: BACKGROUND_ROLE_CELLS,
+    inherited: { setup: null, 'memory-curator': null, enhancement: null },
+  };
+}
+
+function sharedDecision(
+  role: BackgroundRole,
+  providerId: string,
+  facts: NormalizedProviderFacts,
+  host: BackgroundHostFacts,
+  isSavedPin: boolean,
+  matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
+) {
+  const cells = BACKGROUND_ROLE_CELLS[role];
+  return decideRoleAdmission(
+    role,
+    providerId,
+    Object.fromEntries(cells.map(cell => [cell, matrix[cell][providerId]])),
+    facts,
+    Object.fromEntries(cells.map(cell => [cell, host])),
+    isSavedPin,
+  );
+}
+
+function consumerRow(
+  role: BackgroundRole,
+  providerId: string,
+  data: BackgroundEligibilityResult,
+  savedProvider = '',
+): BackgroundConsumerRow {
+  const row = buildConsumerRows(sources(savedProvider), null, () => null, ready(data), [providerId])
+    .find(candidate => candidate.id === role);
+  if (!row) throw new Error(`Missing consumer row for ${role}`);
+  return row;
+}
+
+function pickerEnabled(row: BackgroundConsumerRow, providerId: string): boolean {
+  return !row.unsupportedProviders.includes(providerId) && !row.omittedProviders.includes(providerId);
+}
+
+describe.each(roles)('%s admission agreement', role => {
+  it.each(cases)(
+    '$providerId with $host.runner/$host.availability, $facts.connection/$facts.auth, stale=$facts.stale, saved pin=$isSavedPin',
+    ({ providerId, host, facts, isSavedPin }) => {
+      const data = eligibility(providerId, facts, host);
+      const row = consumerRow(role, providerId, data, isSavedPin ? providerId : '');
+      const renderer = decideConsumerAdmission(role, providerId, data, isSavedPin);
+      const shared = sharedDecision(role, providerId, facts, host, isSavedPin);
+
+      // The shared fixture enumerates facts; Phase 1 provides the expected outcome for them.
+      const deferred = deferredProviders.has(providerId);
+      const available = !deferred && providerId !== agreement.providers.unknown &&
+        host.runner === 'present' && host.availability === 'available';
+      const dispatchable = available &&
+        facts.connection === 'connected' && facts.auth !== 'signed-out' && !facts.stale;
+      const savedPinDisplay = isSavedPin && available && (
+        facts.connection === 'disconnected' || (facts.auth !== 'signed-out' && facts.stale)
+      );
+      const selectable = dispatchable || savedPinDisplay;
+
+      expect({
+        pickerEnabled: pickerEnabled(row, providerId),
+        rendererSelectable: renderer.selectable,
+        rendererSaveable: renderer.saveable,
+        rendererDispatchable: renderer.dispatchable,
+        sharedSelectable: shared.selectable,
+        sharedSaveable: shared.saveable,
+        sharedDispatchable: shared.dispatchable,
+      }).toEqual({
+        pickerEnabled: selectable,
+        rendererSelectable: selectable,
+        rendererSaveable: dispatchable,
+        rendererDispatchable: dispatchable,
+        sharedSelectable: selectable,
+        sharedSaveable: dispatchable,
+        sharedDispatchable: dispatchable,
+      });
+
+      if (savedPinDisplay) {
+        const cause = facts.connection === 'disconnected' ? 'disconnected' : 'stale-credentials';
+        const warning = cause === 'disconnected'
+          ? 'the provider is disconnected'
+          : 'the provider credentials have expired';
+        expect(row.provider).toBe(providerId);
+        expect(row.readiness?.cause).toBe(cause);
+        expect(row.providerNotices[providerId]).toContain(warning);
+      }
+      if (deferred) {
+        expect(row.omittedProviders).not.toContain(providerId);
+        expect(row.unsupportedProviders).toContain(providerId);
+        expect(row.excludedProviderReasons[providerId]).toBe('planned for a later phase');
+        expect(renderer.reasonKey).toBe('deferred-provider');
+        expect(shared.reasonKey).toBe('deferred-provider');
+      }
+    },
+  );
+
+  it('applies the mixed-role matrix for Kimi', () => {
+    const providerId = agreement.providers.kimi;
+    const matrix = agreement.mixedRoleMatrix;
+    const data = eligibility(providerId, authenticated, availableHost, matrix);
+    const row = consumerRow(role, providerId, data);
+    const renderer = decideConsumerAdmission(role, providerId, data);
+    const shared = sharedDecision(role, providerId, authenticated, availableHost, false, matrix);
+    const admitted = role !== 'enhancement';
+
+    expect({
+      pickerEnabled: pickerEnabled(row, providerId),
+      saveable: renderer.saveable,
+      dispatchable: shared.dispatchable,
+    }).toEqual({ pickerEnabled: admitted, saveable: admitted, dispatchable: admitted });
+    if (role === 'enhancement') {
+      expect(row.excludedProviderReasons[providerId]).toBe('this provider is unavailable for this role');
+      expect(renderer.cause).toBe('approved-exception');
+      expect(shared.cause).toBe('approved-exception');
+    }
+  });
+
+  it.each(agreement.staleStates)('uses Claude CLI admission for saved and inherited Anthropic (stale=%s)', stale => {
+    const providerId = agreement.providers.sdk;
+    const facts = { ...authenticated, stale };
+    const data = eligibility(providerId, facts, availableHost);
+    const saved = consumerRow(role, providerId, data, 'anthropic');
+    const inherited = consumerRow(role, providerId, {
+      ...data,
+      inherited: {
+        ...data.inherited,
+        [role]: { providerId: 'anthropic', model: 'example-model', modelSource: 'workspace' },
+      },
+    });
+
+    for (const isSavedPin of agreement.savedPinStates) {
+      const alias = decideConsumerAdmission(role, 'anthropic', data, isSavedPin);
+      const canonical = decideConsumerAdmission(role, providerId, data, isSavedPin);
+      const shared = sharedDecision(role, providerId, facts, availableHost, isSavedPin);
+      expect(alias).toEqual(canonical);
+      expect(alias).toMatchObject({
+        selectable: shared.selectable,
+        saveable: shared.saveable,
+        dispatchable: shared.dispatchable,
+      });
+    }
+
+    expect(saved.provider).toBe('anthropic');
+    expect(pickerEnabled(saved, 'anthropic')).toBe(true);
+    expect(saved.readiness?.cause).toBe(stale ? 'stale-credentials' : undefined);
+    expect(inherited.inheritedId).toBe('anthropic');
+    expect(pickerEnabled(inherited, 'anthropic')).toBe(!stale);
+    expect(inherited.inheritedProvider?.id).toBe(stale ? undefined : 'anthropic');
+    expect(inherited.readiness?.cause).toBe(stale ? 'stale-credentials' : undefined);
+  });
+
+  it('allows a checked-on-open Kimi pin before a run-time auth recheck refuses dispatch', () => {
+    const providerId = agreement.providers.kimi;
+    const facts = { ...authenticated, auth: agreement.authStates[1] };
+    const data = eligibility(providerId, facts, availableHost);
+    const row = consumerRow(role, providerId, data);
+
+    expect(pickerEnabled(row, providerId)).toBe(true);
+    expect(row.providerNotices[providerId]).toContain('Sign-in is checked when the job starts.');
+    expect(decideConsumerAdmission(role, providerId, data).saveable).toBe(true);
+    expect(sharedDecision(role, providerId, facts, availableHost, false).dispatchable).toBe(true);
+    expect(sharedDecision(role, providerId, { ...facts, auth: 'signed-out' }, availableHost, true))
+      .toMatchObject({ dispatchable: false, cause: 'signed-out' });
+  });
+});
+
+it('blocks a Setup pin and names the tools-off cell when only the tools-on cell can dispatch', () => {
+  const providerId = agreement.providers.kimi;
+  const matrix = agreement.mixedSetupMatrix;
+  const data = eligibility(providerId, authenticated, availableHost, matrix);
+  const row = consumerRow('setup', providerId, data);
+
+  for (const roleCell of BACKGROUND_ROLE_CELLS.setup) {
+    const dispatch = decideBackgroundAdmission({
+      role: roleCell,
+      providerId,
+      cell: matrix[roleCell][providerId],
+      facts: authenticated,
+      host: availableHost,
+      isSavedPin: false,
+    });
+    expect({ cell: roleCell, dispatchable: dispatch.dispatchable }).toEqual({
+      cell: roleCell, dispatchable: roleCell === 'setup-tools',
+    });
+  }
+
+  expect(pickerEnabled(row, providerId)).toBe(false);
+  expect(row.excludedProviderReasons[providerId]).toBe('this provider is unavailable for this role');
+  const refused = {
+    selectable: false,
+    saveable: false,
+    dispatchable: false,
+    cause: 'approved-exception',
+    blockingCell: 'setup-tools-off',
+  };
+  expect(decideConsumerAdmission('setup', providerId, data)).toMatchObject(refused);
+  expect(sharedDecision('setup', providerId, authenticated, availableHost, false, matrix))
+    .toMatchObject(refused);
+});
