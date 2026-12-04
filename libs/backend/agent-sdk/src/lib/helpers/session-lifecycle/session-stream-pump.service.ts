@@ -285,6 +285,19 @@ export class SessionStreamPump {
                 };
                 mergedContinuation.yielded();
               }
+              const origin = turn.message.origin?.kind;
+              if (turn.automaticContinuation || (origin !== undefined && origin !== 'human')) {
+                turn = {
+                  ...turn,
+                  message: {
+                    ...turn.message,
+                    priority: 'later',
+                    origin: origin === undefined || origin === 'human'
+                      ? { kind: 'auto-continuation' }
+                      : turn.message.origin,
+                  },
+                };
+              }
               // Claim the turn BEFORE yielding: this both ends the drain loop
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
@@ -347,6 +360,8 @@ export class SessionStreamPump {
                     session_id: turn.message.session_id,
                     isSynthetic: true,
                     shouldQuery: false,
+                    origin: turn.message.origin,
+                    priority: turn.message.priority,
                     message: { role: 'user', content: stopContext },
                   };
                   if (abortController.signal.aborted || session.ending) return;
@@ -571,7 +586,9 @@ export class SessionStreamPump {
         sessionId,
         files,
         images,
-        origin: options?.origin,
+        origin: options?.background && (!options.origin || options.origin.kind === 'human')
+          ? { kind: 'coordinator' }
+          : options?.origin,
       });
     } catch (error: unknown) {
       if (options?.queueIntent)

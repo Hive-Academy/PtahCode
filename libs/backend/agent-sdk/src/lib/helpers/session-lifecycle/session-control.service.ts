@@ -34,6 +34,7 @@ import type {
   SessionRegistry,
 } from './session-registry.service';
 import { recordAbortSafely, type AbortDiagnostic } from './false-cancellation-guard';
+import { isRootBusy } from './root-quiet';
 import {
   PERMISSION_MODE_MAP,
   LEVEL_FROM_SDK_MODE,
@@ -190,7 +191,7 @@ export class SessionControl {
         if (this.onTurnTerminal) {
           this.onTurnTerminal(sessionId, Boolean(cause));
         } else {
-          this.registry.markTurnEnded(sessionId as string);
+          this.registry.markTurnEnded(sessionId as string, false);
         }
       } else if (!wasTurnInFlight && wasProviderTurnOpen && !rec.turnInFlight) {
         watchdog?.endTurn();
@@ -360,20 +361,23 @@ export class SessionControl {
    * record's owner would abort the new record's AbortController and the fresh
    * SDK query would start already aborted.
    *
-   * @returns true when this call performed the teardown; false when nothing was
-   *   registered or a different record now owns the id (no side effects).
+   * @returns true when this call performed the teardown. Returns false with
+   *   no side effects if ownership changed, teardown started, or a caller
+   *   requiring quiet reached a busy root.
    */
   async endSessionIfTokenMatches(
     sessionId: SessionId,
     token: string,
     cause: SessionEndCause = 'unknown',
+    requireQuiet = cause === 'config-reinit',
   ): Promise<boolean> {
     const rec = this.registry.find(sessionId as string);
-    if (!rec || rec.token !== token || rec.ending) {
+    if (!rec || rec.token !== token || rec.ending ||
+        (requireQuiet && (isRootBusy(rec) || rec.abortController.signal.aborted))) {
       return false;
     }
 
-    await this.endRecord(rec, sessionId, cause);
+    await this.endRecord(rec, sessionId, cause, requireQuiet);
     return true;
   }
 
@@ -392,6 +396,7 @@ export class SessionControl {
     rec: SessionRecord,
     sessionId: SessionId,
     cause: SessionEndCause = 'unknown',
+    alreadyQuiet = false,
   ): Promise<void> {
     // Attribute the owned turn before interrupting or releasing permissions.
     const activityWatchdog = rec.activityHold instanceof NoActivityWatchdog
@@ -467,7 +472,7 @@ export class SessionControl {
         this.logger.info(
           `[SessionLifecycle] Marked running subagents as interrupted for session: ${sessionId}`,
         );
-        if (rec.query && !rec.abortController.signal.aborted) {
+        if (!alreadyQuiet && rec.query && !rec.abortController.signal.aborted) {
           operation = recordAbortSafely(this.logger, () =>
             this.registry.recordAbort(rec, 'control.end-record', cause),
           );
@@ -488,7 +493,7 @@ export class SessionControl {
                 timedOut ? 'timed out (5s)' : 'completed'
               } for session: ${sessionId}`,
             );
-          } catch (err) {
+          } catch (err) { // degradation-audit: reported - terminal cleanup still aborts and removes the query
             this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
             this.logger.warn(
               `[SessionLifecycle] Interrupt failed for session ${sessionId}`,

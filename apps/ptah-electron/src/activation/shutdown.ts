@@ -325,6 +325,9 @@ function disposeBeforePersistence(deps: DisposalDeps): {
 } {
   const { refs } = deps;
 
+  // Attribute every live query before teardown can interrupt or reap any of them.
+  nonFatal('SDK host shutdown attribution', () => refs.sdkAdapter?.recordHostShutdown());
+
   nonFatal('ProviderProxyPool disposeAll', () => {
     void refs.providerProxyPool?.disposeAll();
   });

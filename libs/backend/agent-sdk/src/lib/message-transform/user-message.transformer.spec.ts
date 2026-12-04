@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { attributeProviderToolResults, UserMessageTransformer } from './user-message.transformer';
+import { FalseCancellationGuard } from '../helpers/session-lifecycle/false-cancellation-guard';
+import type { SDKUserMessage } from '../types/sdk-types/claude-sdk.types';
 import type { TransformerState } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
 
@@ -114,6 +116,23 @@ describe('UserMessageTransformer', () => {
     ]);
     expect(content[0].content).toBe(stock);
     expect(transformer.transform({ ...frame } as never, state, helpers)[0]).toMatchObject({ output: stock });
+  });
+
+  it('renders live Shape A during host shutdown with shutdown text', () => {
+    const stock = "The user doesn't want to take this action right now. STOP.";
+    const frame = {
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tool', is_error: true, content: stock }] },
+    } as SDKUserMessage;
+    const guard = new FalseCancellationGuard({ info: jest.fn() }, Date.now);
+    const query = { tabId: 'tab', realSessionId: null, yieldSequence: 1 };
+    guard.recordAbort(query, 'tab', 'host.shutdown', 'host-shutdown');
+    guard.observe(query, frame);
+
+    expect(transformer.transform(frame, state, helpers)[0]).toMatchObject({
+      output: 'The tool call stopped because the app was shutting down.',
+    });
   });
 
   it('extracts tool_result blocks and returns them without text events', () => {

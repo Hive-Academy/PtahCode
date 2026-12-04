@@ -26,6 +26,8 @@ import { inject, injectable, type DependencyContainer } from 'tsyringe';
 import { promises as fs } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import {
+  isRootBusy,
+  whenRootQuiet,
   SDK_TOKENS,
   type CodexChatAdapter,
   type ProviderSessionChatAdapter,
@@ -1390,6 +1392,7 @@ export class SessionHandoffService
       if (result?.kind !== 'resolved' || result.session.runtime === 'claude-sdk')
         sdkRecord = this.lifecycle.find(arm.callerTabId);
     } catch {
+      // degradation-audit: reported - an unreadable owner defers retirement.
       return this.deferRetirement(arm, 'work-state-unknown');
     }
     const session = result?.kind === 'resolved' ? result.session : undefined;
@@ -1430,13 +1433,29 @@ export class SessionHandoffService
       await this.persistRuntimeClose(arm, undefined);
       return true;
     }
+    if (sdkRecord) {
+      const record = sdkRecord;
+      const token = record.token;
+      if (isRootBusy(record) && arm.deferred !== 'turn-in-flight') {
+        this.logRetirement(arm, 'retirement-deferred', 'turn-in-flight');
+        arm.deferred = 'turn-in-flight';
+      }
+      while (isRootBusy(record) && !record.retired && !record.abortController.signal.aborted) {
+        await whenRootQuiet(record, token);
+        const owner = this.liveChatSessions?.resolve(arm.callerTabId);
+        if (this.lifecycle.find(arm.callerTabId) !== record || record.token !== token ||
+            owner?.kind === 'ambiguous' ||
+            (owner?.kind === 'resolved' && owner.session.runtime !== 'claude-sdk')) {
+          throw new Error('Handoff predecessor query changed while waiting for its turn');
+        }
+      }
+    }
     if (!this.checkRetirementWork(arm, currentRuntime ? readHandoffSdkWork(sdkRecord) : []))
       return false;
     if (!currentRuntime) return true;
-    if (sdkRecord?.turnInFlight) return this.deferRetirement(arm, 'turn-in-flight');
     const token = arm.predecessorQueryToken ?? sdkRecord?.token;
     if (!token || !await this.lifecycle.endSessionIfTokenMatches(
-      SessionId.from(arm.callerTabId), token, 'parent-stop',
+      SessionId.from(arm.callerTabId), token, 'parent-stop', true,
     )) throw new Error('Handoff predecessor query is unavailable');
     return true;
   }
@@ -1490,6 +1509,9 @@ export class SessionHandoffService
   ): void {
     this.log(JSON.stringify({
       event,
+      origin: 'handoff-ack',
+      sessionId: arm.callerSdkId ?? arm.callerTabId,
+      disposition: reason ?? 'retired',
       predecessorTabId: arm.callerTabId,
       predecessorSessionId: arm.callerSdkId,
       successorTabId: arm.successorTabId,

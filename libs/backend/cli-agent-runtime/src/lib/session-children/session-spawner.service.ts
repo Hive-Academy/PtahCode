@@ -48,6 +48,8 @@ import {
   type SessionToolDispositionRegistry,
   type SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
+  isRootBusy,
+  whenRootQuiet,
   type SessionLifecycleManager,
   type SessionTurnStateRegistry,
   type UnattendedSessionPolicy,
@@ -244,6 +246,7 @@ interface ChildRuntime {
   retireTimer?: ReturnType<typeof setTimeout>;
   handoffOwner?: ChildHandoffOwner;
   retirementDeferred?: string;
+  waitingForRootQuiet?: boolean;
   recheckRetirement?: boolean;
   retirementRecheckDelayMs?: number;
   /** Advisory first-turn probe. */
@@ -1355,8 +1358,8 @@ export class SessionSpawnerService implements ISessionSpawner {
           : {}),
       });
       const afterHostStart = admission.cancelled;
-      if (afterHostStart) {
-        if (outcome.started) await this.interruptInBackground(childTabId);
+      if (afterHostStart && (!outcome.started ||
+          await this.interruptInBackground(childTabId, 'cancelled-startup'))) {
         return await this.failStart(childTabId, runtime, afterHostStart);
       }
       if (!outcome.started) {
@@ -1629,7 +1632,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       from: `ptah-session:${caller}`,
       name: 'parent session',
     };
-    const busy = this.phaseOf(child) === 'generating';
+    const record = this.lifecycle.find(target);
+    const busy = this.phaseOf(child) === 'generating' || !!(record && isRootBusy(record));
 
     try {
       switch (request.mode) {
@@ -1639,37 +1643,14 @@ export class SessionSpawnerService implements ISessionSpawner {
             admission: 'require-idle',
           });
           return this.sent(child, request.mode, 'started-turn');
-        case 'steer': {
-          if (!busy) {
-            await adapter.sendMessageToSession(target, request.message, {
-              origin,
-            });
-            return this.sent(child, request.mode, 'started-turn');
-          }
-          // A busy explicit parent steer is the only send mode that interrupts.
-          const interrupted = await this.interruptTurn(
-            adapter,
-            target,
-            'parent-steer',
-          );
-          if (!interrupted.ok) {
-            return {
-              delivered: false,
-              reason: 'interrupt-failed',
-              detail: `the current turn could not be interrupted${interrupted.detail}; nothing was sent`,
-            };
-          }
-          this.log(`${child.childSessionId} turn interrupted (parent-steer)`);
-          await adapter.sendMessageToSession(target, request.message, {
-            origin,
-          });
-          return this.sent(child, request.mode, 'interrupted-and-started');
-        }
+        case 'steer':
         case 'queue':
         default:
           await adapter.sendMessageToSession(target, request.message, {
             origin,
           });
+          if (busy && request.mode === 'steer')
+            this.logAutomaticAction('parent-steer', child.childSessionId, 'queued-next-turn');
           return this.sent(
             child,
             request.mode,
@@ -1876,7 +1857,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     let reason = 'stopped-by-parent';
     let stop: Awaited<ReturnType<typeof this.verifyAndHardStop>>;
     try {
-      stop = await this.verifyAndHardStop(id, target.sdkSessionId);
+      stop = await this.verifyAndHardStop(id, target.sdkSessionId, 'ptah_session_stop');
     } catch (error) {
       if (runtime) runtime.stopping = false;
       throw error;
@@ -1888,13 +1869,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     if (!stop.stopped) {
       if (runtime) runtime.stopping = false;
-      this.log(
-        `stop of ${id} refused: adapter session still active after hard end`,
-      );
+      if (!stop.refusal) {
+        this.log(
+          `stop of ${id} refused: adapter session still active after hard end`,
+        );
+      }
       return {
         ok: false,
         reason: 'still-active',
-        detail: `session ${id} is still active after interrupt and hard end; it was NOT marked stopped. Try again or end it from its tab.`,
+        detail: stop.refusal ??
+          `session ${id} is still active after interrupt and hard end; it was NOT marked stopped. Try again or end it from its tab.`,
       };
     }
     if (admission && this.pendingStarts.has(id))
@@ -1925,7 +1909,32 @@ export class SessionSpawnerService implements ISessionSpawner {
   private async verifyAndHardStop(
     childSessionId: string,
     sdkSessionId?: string,
-  ): Promise<{ stopped: boolean; interruptError?: string }> {
+    origin?: string,
+  ): Promise<{ stopped: boolean; interruptError?: string; refusal?: string }> {
+    if (origin) {
+      const record = this.findRoot(childSessionId, sdkSessionId);
+      if (record) {
+        const token = record.token;
+        let deferred = false;
+        while (this.findRoot(childSessionId, sdkSessionId) === record &&
+               record.token === token && !record.retired && !record.abortController.signal.aborted) {
+          if (!isRootBusy(record)) {
+            const work = readHandoffSdkWork(record);
+            if (work?.length || (origin === 'handoff-retirement' && !work))
+              return this.refuseAutomaticStop(origin, childSessionId, 'live work or unknown work state');
+            const stopped = await this.lifecycle.endSessionIfTokenMatches(
+              SessionId.from(record.tabId), token, 'parent-stop', true,
+            );
+            return stopped ? { stopped } : this.refuseAutomaticStop(origin, childSessionId, 'query ownership changed');
+          }
+          if (!deferred) this.logAutomaticAction(origin, childSessionId, 'queued-for-quiet');
+          deferred = true;
+          await whenRootQuiet(record, token);
+        }
+        if (!this.findRoot(childSessionId, sdkSessionId)) return { stopped: true };
+        return this.refuseAutomaticStop(origin, childSessionId, 'query ownership changed');
+      }
+    }
     this.log(`${childSessionId} hard stop requested (host-stop)`);
     const adapter = this.adapter;
     const tabId = SessionId.safeParse(childSessionId);
@@ -1936,7 +1945,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     const anyActive = (): boolean =>
       ids.some((candidate) => adapter.isSessionActive(candidate));
     let interruptError: string | undefined;
+    const fallbackBusy = () => origin && (
+      this.findRoot(childSessionId, sdkSessionId) ||
+      ids.some((id) => adapter.isSessionActive(id) && this.turnState.get(id)?.phase !== 'idle')
+    );
     for (const candidate of ids) {
+      if (fallbackBusy()) return this.refuseAutomaticStop(origin, childSessionId, 'session is busy or its phase is unknown');
       try {
         const turnInterrupt = adapter.isSessionActive(candidate)
           ? adapter.interruptCurrentTurn(candidate, 'host-stop')
@@ -1946,20 +1960,36 @@ export class SessionSpawnerService implements ISessionSpawner {
           adapter.interruptSession(candidate, 'parent-stop'),
         ]);
       } catch (error: unknown) {
+        // degradation-audit: reported - returned with the stop outcome.
         interruptError = errorMessage(error);
       }
     }
     if (!anyActive()) return { stopped: true, interruptError };
     for (const candidate of ids) {
+      if (fallbackBusy()) return this.refuseAutomaticStop(origin, childSessionId, 'session is busy or its phase is unknown');
       if (!adapter.isSessionActive(candidate)) continue;
       try {
         adapter.endSession(candidate);
       } catch (error: unknown) {
+        // degradation-audit: reported - returned with the stop outcome.
         interruptError ??= `hard end failed: ${errorMessage(error)}`;
       }
     }
     return { stopped: !anyActive(), interruptError };
   }
+  private findRoot(tabId: string, sdkId?: string) {
+    return this.lifecycle.find(tabId) ?? (sdkId ? this.lifecycle.find(sdkId) : undefined);
+  }
+
+  private logAutomaticAction(origin: string, sessionId: string, disposition: string): void {
+    this.log(JSON.stringify({ event: 'automatic-session-action', origin, sessionId, disposition }));
+  }
+
+  private refuseAutomaticStop(origin: string | undefined, sessionId: string, reason: string) {
+    if (origin) this.logAutomaticAction(origin, sessionId, 'refused');
+    return { stopped: false, refusal: 'Automatic stop refused (' + reason + '). Retry when the session is quiet.' };
+  }
+
   clearFinished(query: SessionChildClearQuery): SessionChildClearResult {
     const caller = SessionId.safeParse(query.callerSessionId?.trim());
     if (!caller) return unattributed();
@@ -3348,20 +3378,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     ];
   }
 
-  private async interruptTurn(
-    adapter: IAgentAdapter,
-    target: SessionId,
-    cause?: 'parent-steer',
-  ): Promise<{ ok: boolean; detail: string }> {
-    try {
-      const ok = await adapter.interruptCurrentTurn(target, cause);
-      return { ok, detail: '' };
-    } catch (error: unknown) {
-      // degradation-audit: reported - returned as `interrupt-failed`.
-      return { ok: false, detail: ` (${errorMessage(error)})` };
-    }
-  }
-
   private sent(
     child: SessionChildRecord,
     mode: SessionChildSendRequest['mode'],
@@ -3475,7 +3491,7 @@ export class SessionSpawnerService implements ISessionSpawner {
    * once the interrupt settles, so a result the run emits meanwhile cannot
    * bring the entry back.
    */
-  private interruptInBackground(childSessionId: string): Promise<boolean> {
+  private interruptInBackground(childSessionId: string, origin?: string): Promise<boolean> {
     const id = SessionId.safeParse(childSessionId);
     if (!this.adapter || !id) {
       this.releaseBudget(childSessionId);
@@ -3484,6 +3500,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return this.verifyAndHardStop(
       childSessionId,
       this.registry.get(childSessionId)?.sdkSessionId,
+      origin,
     )
       .then((result) => {
         if (!result.stopped) {
@@ -3491,15 +3508,17 @@ export class SessionSpawnerService implements ISessionSpawner {
             `interrupt of ${childSessionId} ended the child but its adapter session is still alive (hard end did not stop it)`,
           );
         }
+        if (result.stopped || !origin) this.releaseBudget(childSessionId);
         return result.stopped;
       })
       .catch((error: unknown) => {
+        // degradation-audit: reported - caller receives a failed stop and diagnostics.
         this.log(
           `interrupt of ${childSessionId} failed: ${errorMessage(error)}`,
         );
+        if (!origin) this.releaseBudget(childSessionId);
         return false;
-      })
-      .finally(() => this.releaseBudget(childSessionId));
+      });
   }
 
   /**
@@ -4063,6 +4082,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     ) {
       return 'none';
     }
+    const record = this.findRoot(predecessorId, predecessor.sdkSessionId);
+    if (record && isRootBusy(record)) {
+      this.retirePredecessor(predecessorId);
+      return 'awaiting-turn-end';
+    }
     if (this.turnRuns(predecessor)) {
       this.log(
         `${predecessorId} acknowledged by successor ${successor.childSessionId}; retires at its turn end`,
@@ -4099,7 +4123,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         (owner.runtime !== 'claude-sdk' && predecessor && this.phaseOf(predecessor) === 'generating');
       if (!work || workIds.length || turnInFlight) {
         const deferred = JSON.stringify({
-          event: 'retirement-deferred', predecessorTabId: childSessionId,
+          event: 'retirement-deferred', origin: 'handoff-retirement',
+          sessionId: childSessionId, disposition: 'deferred', predecessorTabId: childSessionId,
           successorTabId: predecessor?.succeededBy, workIds,
           reason: !work ? 'work-state-unknown' : workIds.length ? 'live-work' : 'turn-in-flight',
         });
@@ -4108,7 +4133,20 @@ export class SessionSpawnerService implements ISessionSpawner {
         if (runtime.retireTimer) clearTimeout(runtime.retireTimer);
         runtime.retireTimer = undefined;
         // A different query now owns the tab. Preserve it and stop retrying.
-        if (!current || sameOwner) {
+        const record = this.findRoot(childSessionId, predecessor?.sdkSessionId);
+        if (sameOwner && record && record.token === owner.id && isRootBusy(record) &&
+            !record.retired && !record.abortController.signal.aborted) {
+          if (!runtime.waitingForRootQuiet) {
+            runtime.waitingForRootQuiet = true;
+            void whenRootQuiet(record, owner.id).then(() => {
+              runtime.waitingForRootQuiet = false;
+              if (this.runtimes.get(childSessionId) === runtime &&
+                  this.findRoot(childSessionId, predecessor?.sdkSessionId) === record &&
+                  record.token === owner.id && this.retiring.has(childSessionId))
+                this.retirePredecessor(childSessionId);
+            });
+          }
+        } else if (!current || sameOwner) {
           runtime.recheckRetirement = true;
           this.retiring.add(childSessionId);
           this.scheduleRetirementRecheck(runtime.retirementRecheckDelayMs ?? 1_000);
@@ -4125,17 +4163,23 @@ export class SessionSpawnerService implements ISessionSpawner {
         }));
         await this.closeRetiredPredecessor(childSessionId, predecessor);
       }).catch((error: unknown) => {
+        // degradation-audit: reported - a failed runtime close leaves the predecessor open.
         this.log(`handoff predecessor runtime close failed (${childSessionId}): ${safeErrorKind(error)}`);
       });
     }
     this.retiring.delete(childSessionId);
     if (!runtime) return true;
     runtime.stopping = true;
-    this.releaseResources(childSessionId);
+    if (owner) this.releaseResources(childSessionId);
     // The registry retains the predecessor binding after its slot moves to the successor.
     if (!owner) {
-      void this.interruptInBackground(childSessionId).then(async (stopped) => {
-        if (!stopped || predecessor?.terminalStatus !== 'handed-off') return;
+      void this.interruptInBackground(childSessionId, 'handoff-retirement').then(async (stopped) => {
+        if (!stopped) {
+          runtime.stopping = false;
+          return;
+        }
+        this.releaseResources(childSessionId);
+        if (predecessor?.terminalStatus !== 'handed-off') return;
         await this.closeRetiredPredecessor(childSessionId, predecessor);
       });
     }
@@ -4161,7 +4205,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       return {
         owner: { runtime: 'claude-sdk', id: query.token },
         work: readHandoffSdkWork(query),
-        turnInFlight: query.turnInFlight,
+        turnInFlight: isRootBusy(query),
       };
     } catch {
       // degradation-audit: optional-capability - an unreadable work state is
@@ -4173,7 +4217,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private async closeChildHandoffRuntime(childSessionId: string, owner: ChildHandoffOwner): Promise<boolean> {
     if (owner.runtime === 'claude-sdk') {
-      return this.lifecycle.endSessionIfTokenMatches(SessionId.from(childSessionId), owner.id, 'parent-stop');
+      return this.lifecycle.endSessionIfTokenMatches(SessionId.from(childSessionId), owner.id, 'parent-stop', true);
     }
     const token = owner.runtime === 'codex-app-server'
       ? SDK_TOKENS.CODEX_CHAT_ADAPTER

@@ -219,6 +219,21 @@ describe('AgentMessageRouter', () => {
   });
 
   describe('interrupt-resume', () => {
+    it('refuses Claude interrupt-resume even with loss confirmation', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const interrupt = jest.fn();
+      const tracked = createRecord({ sdkHandle: {
+        supportsInterrupt: () => true, interrupt,
+        supportsContinuation: () => true, continue: jest.fn(),
+        isRootBusy: () => true,
+      } as unknown as SdkHandle });
+      const dispatcher = createDispatcher();
+      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', undefined, true);
+      expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'immediate-unavailable' });
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+    });
+
     it('refuses Send now without loss confirmation before interrupting', async () => {
       const router = new AgentMessageRouter(logger, createDetection());
       const interrupt = jest.fn().mockResolvedValue(undefined);

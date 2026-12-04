@@ -261,13 +261,14 @@ describe('SubagentMessageDispatcher.sendToSubagent — send timeout', () => {
 
 // ---------------------------------------------------------------------------
 // pushParentMessage — the budget monitor's handoff shares the steer's lock,
-// origin and send timeout (TASK_2026_614 D.8, A-m2)
+// and send timeout (TASK_2026_614 D.8, A-m2).
 // ---------------------------------------------------------------------------
 
 describe('SubagentMessageDispatcher.pushParentMessage', () => {
   type Pushed = {
     message: { content: string };
     origin?: unknown;
+    priority?: string;
     parent_tool_use_id: unknown;
   };
 
@@ -305,7 +306,10 @@ describe('SubagentMessageDispatcher.pushParentMessage', () => {
       expect.stringContaining('steer'),
       'handoff text',
     ]);
-    expect(consumed[1].origin).toEqual(consumed[0].origin);
+    expect(consumed[0].origin).toEqual({ kind: 'human' });
+    expect(consumed[0].priority).toBeUndefined();
+    expect(consumed[1].origin).toEqual({ kind: 'coordinator' });
+    expect(consumed[1].priority).toBe('later');
     expect(consumed[1].parent_tool_use_id).toBeNull();
   });
 

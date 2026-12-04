@@ -70,6 +70,7 @@ import {
   type SessionRealSessionIdBoundListener,
   type SessionRealSessionIdReboundListener,
 } from './session-lifecycle/session-registry.service';
+import { recordAbortSafely } from './session-lifecycle/false-cancellation-guard';
 import {
   classifyInterruptedResult,
   type ResultUserMessageIdentity,
@@ -82,6 +83,7 @@ import {
 } from './session-lifecycle/session-query-executor.service';
 import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
 import { SessionControl } from './session-lifecycle/session-control.service';
+import { isRootBusy } from './session-lifecycle/root-quiet';
 import { SessionBudgetService } from './session-budget/session-budget.service';
 import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
 import type { SessionEndCallbackRegistry } from './session-end-callback-registry';
@@ -611,11 +613,14 @@ export class SessionLifecycleManager {
    * At a turn's end, before waking a held queue: the turn's budget estimate
    * must not outlive the turn, nor may its pending notices reach the next one.
    */
-  onTurnTerminal(sessionId: SessionId, preserveStopCause = false): void {
+  onTurnTerminal(sessionId: SessionId, preserveStopCause = false, token?: string): void {
     const rec = this._registry.find(sessionId as string);
+    if (token !== undefined && rec?.token !== token) return;
     const budgetSessionId = rec?.realSessionId ?? (sessionId as string);
     this.sessionBudget?.onTurnTerminal(budgetSessionId);
-    this._registry.markTurnEnded(sessionId as string);
+    // A human interrupt acknowledgement also releases the pump, but only the
+    // owning stream reports a root result here.
+    this._registry.markTurnEnded(sessionId as string, token !== undefined);
     if (!preserveStopCause) this.adapterEvents?.clearStopCause(sessionId as string);
   }
 
@@ -823,8 +828,9 @@ export class SessionLifecycleManager {
     sessionId: SessionId,
     token: string,
     cause: SessionEndCause = 'unknown',
+    requireQuiet?: boolean,
   ): Promise<boolean> {
-    return this._control.endSessionIfTokenMatches(sessionId, token, cause);
+    return this._control.endSessionIfTokenMatches(sessionId, token, cause, requireQuiet);
   }
 
   /**
@@ -859,6 +865,14 @@ export class SessionLifecycleManager {
     if (ended.status === 'rejected') {
       const reason: unknown = ended.reason;
       throw reason instanceof Error ? reason : new Error(String(reason));
+    }
+  }
+
+  recordHostShutdown(): void {
+    for (const [, record] of this._registry.entries()) {
+      recordAbortSafely(this.logger, () =>
+        this._registry.recordAbort(record, 'host.shutdown', 'host-shutdown'),
+      );
     }
   }
 
@@ -1012,17 +1026,31 @@ export class SessionLifecycleManager {
     command: string,
     config: SlashCommandConfig,
   ): Promise<ExecuteQueryResult> {
-    this.logger.info(
-      `[SessionLifecycle] Executing slash command query for session: ${sessionId}`,
-      { command: command.substring(0, 50) },
-    );
     const rec = this._registry.find(sessionId as string);
     const realSessionId = rec?.realSessionId ?? (sessionId as string);
     // Keep the work read and the start of teardown in the same synchronous step.
     const blocker = config.readQueryReplacementBlocker?.();
     if (blocker !== undefined) throw new Error(blocker);
-    await this._control.endSession(sessionId, 'parent-stop');
+    if (rec) {
+      if (!isRootBusy(rec) &&
+          await this._control.endSessionIfTokenMatches(sessionId, rec.token, 'parent-stop', true)) {
+        this.logger.info('[SessionLifecycle] Automatic action', {
+          origin: 'slash-relaunch', sessionId, outcome: 'retired',
+        });
+      } else {
+        this.logger.info('[SessionLifecycle] Automatic action', {
+          origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
+        });
+        throw new Error('The session is busy. Retry the slash command after the current turn finishes.');
+      }
+    }
     await config.beforeRelaunch?.();
+    if (this._registry.find(sessionId as string)) {
+      this.logger.info('[SessionLifecycle] Automatic action', {
+        origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
+      });
+      throw new Error('The session was reopened. Retry the slash command from the active session.');
+    }
     return this._queryExecutor.executeQuery({
       phase: config.phase,
       sessionId,
