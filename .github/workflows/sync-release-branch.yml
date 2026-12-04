@@ -31,12 +31,15 @@
 # conflicted — this is how release/electron's independent reformatting used
 # to survive), the job fails closed and pushes nothing, printing the
 # conflicting files (if any) and the release-only patch (the branch's content
-# since the merge base) so it can be reviewed. There is no "prefer main"
-# fallback: a real conflict always fails closed, with no push. Passing
+# since the merge base) so it can be reviewed. In that default mode
+# (`discard_release_only_changes: false`) there is no "prefer main"
+# fallback: a real conflict always fails closed, with no push, exactly like
+# a clean merge that still differs from main. Passing
 # `discard_release_only_changes: true` after that review skips the merge
 # entirely (a modify/delete or rename conflict could abort one anyway) and
 # rebuilds the branch tip straight from main's tree with `git commit-tree`
-# plumbing, discarding whatever the branch carried that main does not have.
+# plumbing, discarding whatever the branch carried that main does not have
+# — including content that would have conflicted.
 # Either way the push is always a fast-forward for the branch (its first
 # parent is the branch's own previous tip), so it still needs no force.
 name: Sync Release Branch
@@ -68,14 +71,12 @@ on:
         default: patch
       discard_release_only_changes:
         description: >-
-          If a neutral merge of main into the branch resolves with no
-          conflicts but the result still differs from main (lines the branch
-          changed that main never touched, so nothing conflicted), rebuild
-          the branch tip with main's tree exactly, discarding that
-          difference, without attempting any merge. Default false fails
-          closed and prints the release-only patch so it can be reviewed
-          first. A real conflict always fails closed regardless of this
-          input.
+          Default false fails closed and prints the conflicting files and
+          the release-only patch, whether the cause is a real conflict or a
+          clean merge that still differs from main, so it can be reviewed
+          first. Set true to skip the merge entirely and rebuild the branch
+          to main's tree exactly, discarding everything release-only,
+          including conflicting content.
         required: false
         type: boolean
         default: false
