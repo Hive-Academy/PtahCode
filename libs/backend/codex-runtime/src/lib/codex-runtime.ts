@@ -324,7 +324,12 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     const done = new Promise<void>((resolve) => { finish = resolve; });
     this.pendingOpens.set(contextId, { controller, done });
     try {
-      return await open(signal);
+      const context = await open(signal);
+      if (this.closed || signal.aborted) {
+        await context.close();
+        this.assertOpen(signal);
+      }
+      return context;
     } catch (error) {
       this.assertOpen(signal);
       throw error;

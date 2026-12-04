@@ -262,7 +262,7 @@ export interface AcpSession {
   trackPermission(permission: LanePermissionMode | undefined): void;
   /** Switch the model (a `model` config option; ACP has no `session/set_model`). */
   setModel(model: string): Promise<boolean>;
-  /** Vendor state from the latest successful model write on the live process. */
+  /** Model confirmed by a successful write, subject to later reports in strict sessions. */
   confirmedModel(): string | null;
   /**
    * Apply a reasoning effort through the profile's non-model config entries
@@ -421,6 +421,7 @@ interface ModelWrite {
   /** Undefined until the request has been accepted. */
   acceptUpdatesUntil?: number;
   model: string | null;
+  reportedModel?: string;
 }
 
 const activeConfigValue = (option: Record<string, unknown> | undefined): string | null => {
@@ -604,7 +605,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     updated: readonly Record<string, unknown>[],
   ): void => {
     const write = target.modelWrite;
-    if (!write || write.model !== null || target.modelUpdatesAmbiguous) return;
+    if (!write) return;
+    if (write.model !== null) {
+      if (config.requireAdvertisedModel) {
+        const reported = modelFromConfig(updated, write.configId);
+        if (reported !== null) write.reportedModel = reported;
+      }
+      return;
+    }
+    if (target.modelUpdatesAmbiguous) return;
     if (write.acceptUpdatesUntil !== undefined && Date.now() > write.acceptUpdatesUntil) return;
     write.model = modelFromConfig(updated, write.configId);
   };
@@ -1218,7 +1227,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       if (write && target.modelWrite === write) {
         const confirmed = updated ? modelFromConfig(updated, configId) : null;
-        write.model = confirmed ?? write.model;
+        if (confirmed !== null) {
+          write.model = confirmed;
+          write.reportedModel = undefined;
+        }
         write.acceptUpdatesUntil = Date.now() + MODEL_CONFIRMATION_WINDOW_MS;
       }
     } catch (error: unknown) {
@@ -2192,7 +2204,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     setModel,
     confirmedModel: () => {
       const write = gen.modelWrite;
-      return isLive(gen) && write?.acceptUpdatesUntil !== undefined ? write.model : null;
+      if (!isLive(gen) || write?.acceptUpdatesUntil === undefined) return null;
+      if (write.reportedModel !== undefined && write.reportedModel !== write.model) return null;
+      return write.model;
     },
     setEffort,
     getAgentCapabilities: () => gen.init?.agentCapabilities ?? undefined,

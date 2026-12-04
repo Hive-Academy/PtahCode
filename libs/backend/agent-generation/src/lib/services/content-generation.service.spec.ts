@@ -1147,16 +1147,18 @@ Default authored fallback
 
     function withBackground() {
       const resolveWorkspaceTarget = jest.fn();
+      const assertTargetDispatchable = jest.fn().mockResolvedValue(undefined);
       const runResolved = jest.fn();
       return {
         resolveWorkspaceTarget,
+        assertTargetDispatchable,
         runResolved,
         service: new ContentGenerationService(
           mockLogger as never,
           mockInternalQueryService as never,
           mockWorkspaceLlm as never,
           null, undefined, null, null, null,
-          { resolveWorkspaceTarget } as never,
+          { resolveWorkspaceTarget, assertTargetDispatchable } as never,
           { runResolved } as never,
         ),
       };
@@ -1180,6 +1182,29 @@ Default authored fallback
       expect(explicit.model).toBe(snapshot.model);
       expect(background.resolveWorkspaceTarget).not.toHaveBeenCalled();
       expect(background.runResolved).not.toHaveBeenCalled();
+      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+    });
+
+    it('rechecks quota for each agent on a frozen SDK launch', async () => {
+      const background = withBackground();
+      const options = {
+        mcpServerRunning: false,
+        setupLaunch: { kind: 'sdk' as const, snapshot, target: sdkTarget },
+      };
+      await background.service.generateContent(dynamicTemplate, mockContext, options);
+      expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(1);
+
+      background.assertTargetDispatchable.mockRejectedValueOnce(Object.assign(new Error('Cooldown'), {
+        name: 'ProviderQuotaError',
+        retryAfterMs: 2500,
+      }));
+      const result = await background.service.generateContent(dynamicTemplate, mockContext, options);
+
+      expect(result.error).toBeInstanceOf(BackgroundRunError);
+      expect(result.error).toMatchObject({ cause: 'quota', providerId: snapshot.providerId, retryAfterMs: 2500 });
+      expect(background.assertTargetDispatchable.mock.calls).toEqual([[sdkTarget], [sdkTarget]]);
+      expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(1);
+      expect(background.resolveWorkspaceTarget).not.toHaveBeenCalled();
       expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
     });
 

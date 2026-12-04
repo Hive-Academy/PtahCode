@@ -539,6 +539,35 @@ describe('background session controls', () => {
     },
   );
 
+  it.each([
+    ['background', true, null],
+    ['ordinary', false, 'configured-high'],
+  ] as const)(
+    'handles a later model fallback for a %s session',
+    async (_consumer, requireAdvertisedModel, confirmedModel) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+      const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
+        agent.handle('session/set_config_option', () => ({
+          result: { configOptions: [modelOption('configured-high')] },
+        }));
+      }, undefined, {}, undefined, { requireAdvertisedModel });
+      try {
+        await h.session.start();
+        await expect(h.session.setModel('configured-high')).resolves.toBe(true);
+        expect(h.session.confirmedModel()).toBe('configured-high');
+
+        clock.mockReturnValue(10_000);
+        await notifyConfig(h.agent, [modelOption('second-model')]);
+        await notifyConfig(h.agent, [modeOption('auto')]);
+        expect(h.session.confirmedModel()).toBe(confirmedModel);
+      } finally {
+        clock.mockRestore();
+        h.abort.abort();
+        await h.session.stopped;
+      }
+    },
+  );
+
   it('confirms an echo-only ACK only when a later config update reports the model', async () => {
     const h = start({ configOptions: [modelOption('initial-model')] }, (agent) => {
       agent.handle('session/set_config_option', (params) => ({ result: { value: params['value'] } }));

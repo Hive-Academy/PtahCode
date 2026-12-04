@@ -508,6 +508,20 @@ OUTPUT FORMAT
         structuredOutput = result.sections;
       } else if (sdkSnapshot) {
         const { model, auth } = sdkSnapshot;
+        if (launch?.kind === 'sdk' && this.backgroundTargets) {
+          try {
+            await this.backgroundTargets.assertTargetDispatchable(launch.target);
+          } catch (error) {
+            if (error instanceof BackgroundRunError) throw error;
+            const failure = backgroundProviderFailure(error);
+            throw new BackgroundRunError(failure?.cause ?? 'unreachable', {
+              providerId: launch.target.providerId,
+              retryAfterMs: failure?.retryAfterMs,
+              stage: 'acquire',
+            });
+          }
+          abortController.signal.throwIfAborted();
+        }
         // Cover the SDK queue wait as well as the stream.
         timeoutHandle = setTimeout(
           () => abortController.abort(),

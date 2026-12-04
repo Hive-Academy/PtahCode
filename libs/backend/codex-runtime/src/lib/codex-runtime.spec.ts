@@ -435,6 +435,21 @@ describe('CodexRuntime', () => {
     await expect(runtime.open(profile)).resolves.toBeDefined();
   });
 
+  it('closes the context when the caller cancels in the open completion microtask', async () => {
+    const controller = new AbortController();
+    const onContextOpened = jest.fn().mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort());
+    });
+    runtime = new CodexRuntime({ ...options, usage: { onContextOpened } });
+
+    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+
+    expect(children).toHaveLength(1);
+    expect(children[0].exitCode).toBe(0);
+    await expect(runtime.open(profile)).resolves.toBeDefined();
+  });
+
   it.each(['failed', 'aborted'] as const)(
     'reports the observed exit at acquisition for a %s open even after the close deadline',
     async (outcome) => {
