@@ -52,15 +52,18 @@ describe('ReviewWorktreeService.create', () => {
       run.mock.calls.findIndex((call) => call[2][1] === 'add'));
   });
 
-  it('uses a present SHA without fetching', async () => {
-    const { service, run } = setup((args) => args[0] === 'rev-parse' ? ok(sha) : ok());
-    await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7);
-    expect(run).toHaveBeenCalledWith(repo, 'git', ['cat-file', '-e', `${sha}^{commit}`], '/repo', 60_000, undefined);
-    expect(run.mock.calls.some((call) => call[2][0] === 'fetch')).toBe(false);
+  it('uses a present SHA when the fetch fails offline', async () => {
+    const { service, run } = setup((args) => {
+      if (args[0] === 'fetch') return { ...ok(), exitCode: 1 };
+      return args[0] === 'rev-parse' ? ok(sha) : ok();
+    });
+    const src = resolve('/attempts', 'attempt-1', 'src');
+    await expect(service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7)).resolves.toMatchObject({ src });
+    expect(run).toHaveBeenNthCalledWith(2, repo, 'git', ['cat-file', '-e', `${sha}^{commit}`], '/repo', 10_000, undefined);
   });
 
   it('fetches and verifies a missing PR head before acquiring the worktree lease', async () => {
-    let probes = 0;
+    const signal = new AbortController().signal;
     const { service, run } = setup((args) => {
       if (args[0] === 'cat-file' || args[0] === 'fetch') {
         expect(withWorktreeMutationLease).not.toHaveBeenCalled();
@@ -68,18 +71,36 @@ describe('ReviewWorktreeService.create', () => {
       if (args[0] === 'worktree' && args[1] === 'add') {
         expect(withWorktreeMutationLease).toHaveBeenCalledTimes(1);
       }
-      if (args[0] === 'cat-file') return ++probes === 1 ? { ...ok(), exitCode: 1 } : ok();
       return args[0] === 'rev-parse' ? ok(sha) : ok();
     });
-    await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7);
-    expect(probes).toBe(2);
-    expect(run).toHaveBeenCalledWith(repo, 'git', ['fetch', '--no-tags', 'origin', '+refs/pull/7/head'], '/repo', 180_000, undefined);
+    await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7, signal);
+    const commandOrder = run.mock.calls.map((call) => call[2][0]);
+    expect(commandOrder.slice(0, 2)).toEqual(['fetch', 'cat-file']);
+    expect(commandOrder.filter((command) => command === 'cat-file')).toHaveLength(1);
+    expect(run).toHaveBeenNthCalledWith(1, repo, 'git', ['fetch', '--no-tags', 'origin', '+refs/pull/7/head'], '/repo', 180_000, signal);
+    expect(run).toHaveBeenNthCalledWith(2, repo, 'git', ['cat-file', '-e', `${sha}^{commit}`], '/repo', 10_000, signal);
   });
 
   it('reports head-missing when fetch cannot provide the commit', async () => {
-    const { service } = setup((args) => args[0] === 'cat-file' || args[0] === 'fetch' ? { ...ok(), exitCode: 1 } : ok());
+    const { service } = setup((args) => args[0] === 'cat-file' ? { ...ok(), exitCode: 1 } : ok());
     const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
     expect(classifyReviewFailure(failure, 'context')).toMatchObject({ code: 'head-missing', message: 'PR head commit is unavailable after fetch' });
+  });
+
+  it('reports git-timeout when fetch times out before probing or adding a worktree', async () => {
+    const { service, run } = setup((args) => args[0] === 'fetch' ? { ...ok(), timedOut: true } : ok());
+    const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
+    expect(classifyReviewFailure(failure, 'context').code).toBe('git-timeout');
+    expect(run.mock.calls.map((call) => call[2][0])).toEqual(['fetch']);
+    expect(withWorktreeMutationLease).not.toHaveBeenCalled();
+  });
+
+  it('reports head-missing when the probe times out after a successful fetch', async () => {
+    const { service, run } = setup((args) => args[0] === 'cat-file' ? { ...ok(), timedOut: true } : ok());
+    const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
+    expect(classifyReviewFailure(failure, 'context').code).toBe('head-missing');
+    expect(run).toHaveBeenNthCalledWith(2, repo, 'git', ['cat-file', '-e', `${sha}^{commit}`], '/repo', 10_000, undefined);
+    expect(withWorktreeMutationLease).not.toHaveBeenCalled();
   });
 
   it('classifies worktree add timeout and leaves the checkout for reconciliation', async () => {
