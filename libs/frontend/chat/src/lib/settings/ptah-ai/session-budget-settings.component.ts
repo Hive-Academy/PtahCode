@@ -137,13 +137,13 @@ const NUMBER_FIELDS: readonly NumberField[] = [
 
 const BOOLEAN_LABELS: Readonly<Record<BooleanKey, string>> = {
   enabled: 'Track a budget for each chat session',
-  autoHandoffAtLimit: 'Hand off automatically at 100%',
+  autoHandoffAtLimit: 'Request a handoff at 100%',
 };
 
 const BOOLEAN_HELP: Readonly<Record<BooleanKey, string>> = {
   enabled: 'Enable this limit for the current chat.',
   autoHandoffAtLimit:
-    'Hands off once per session, after the current turn.',
+    'Requests a handoff once per session when the turn and its background work have settled.',
 };
 
 const LABELS: Readonly<Record<BudgetKey, string>> = {

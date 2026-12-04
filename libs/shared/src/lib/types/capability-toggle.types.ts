@@ -321,7 +321,7 @@ const USER_SCOPE_TARGETS: ReadonlySet<McpInstallTarget> = new Set([
  *
  * - `global`: `~/.claude.json` (both of its maps — both are per-user files the
  *   repository cannot author), `~/.codex/config.toml`, `~/.copilot`,
- *   `~/.gemini`, Smithery, OAuth and claude.ai connectors.
+ *   `~/.gemini`, OAuth and claude.ai connectors.
  * - `workspace`: repository files — `.mcp.json`, `.vscode/mcp.json`,
  *   `.cursor/mcp.json`, `opencode.json`.
  *
@@ -510,7 +510,7 @@ export interface CapabilitySourceRef {
   scope: CapabilityScope;
   /** Absolute path of the declaring file, or the manifest for a store-backed row. */
   path: string;
-  /** Short human label for the source (`~/.claude.json`, `Smithery`, …). */
+  /** Short human label for the source (`~/.claude.json`, `OAuth`, …). */
   label?: string;
 }
 

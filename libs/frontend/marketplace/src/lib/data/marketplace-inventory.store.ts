@@ -285,8 +285,7 @@ export function serverGroupScope(
 /**
  * Whether "Make global" applies: a Ptah-managed workspace install, read from
  * the intent store or from a harness config Ptah once wrote. Hand-written,
- * Smithery, OAuth and connector rows have no recorded intent the conversion
- * could move.
+ * OAuth and connector rows have no recorded intent the conversion could move.
  */
 export function canMakeServerGlobal(group: InstalledServerGroup): boolean {
   return (
@@ -424,7 +423,7 @@ function cell<T>(empty: T): SliceCell<T> {
  * started under the previous workspace is dropped on arrival. Session rows
  * come only from the active workspace's tabs ({@link newestSessionStatus}).
  *
- * Status decoration (live OAuth/Smithery state) is NOT read here: it comes from
+ * Status decoration (live OAuth state) is NOT read here: it comes from
  * `ConnectorLinksStore.statusFor` (plan C4), so no decoration read can add,
  * drop or fail an inventory row.
  *

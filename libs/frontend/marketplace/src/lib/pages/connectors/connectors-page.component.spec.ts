@@ -36,7 +36,6 @@ import {
   MarketplaceLayout,
   type MarketplaceTier,
 } from '../../layout/marketplace-layout';
-import { ConnectorActionsTracker } from './connector-actions';
 import { ConnectorDetailComponent } from './connector-detail.component';
 import { ConnectorsPageComponent } from './connectors-page.component';
 
@@ -82,7 +81,6 @@ const ACTIVATOR = '[data-testid="catalog-card-activator"]';
 const LINK_READS = new Set([
   'mcpDirectory:listOAuthConnected',
   'mcpDirectory:oauthStatus',
-  'mcpDirectory:listSmitheryConnections',
 ]);
 
 /**
@@ -117,7 +115,6 @@ const routes: Routes = [
           { path: ':connectorId', component: ConnectorDetailComponent },
         ],
       },
-      { path: 'servers/smithery', children: [] },
       { path: 'servers/custom-url', children: [] },
     ],
   },
@@ -205,9 +202,6 @@ describe('ConnectorsPageComponent', () => {
       ok({ servers: [SENTRY_RECORD] }),
     );
     setResponder('mcpDirectory:oauthStatus', () => ok({ state: 'connected' }));
-    setResponder('mcpDirectory:listSmitheryConnections', () =>
-      ok({ connections: [], namespace: 'acme' }),
-    );
     setResponder('harness:health', () => ok({ health: null, summary: null }));
     setResponder('mcpDirectory:getOAuthRedirectUri', () =>
       ok({ redirectUri: 'https://host.example/callback' }),
@@ -247,7 +241,6 @@ describe('ConnectorsPageComponent', () => {
 
         expect(methods().filter((m) => !LINK_READS.has(m))).toEqual(extra);
         expect(methods()).toContain('mcpDirectory:listOAuthConnected');
-        expect(methods()).toContain('mcpDirectory:listSmitheryConnections');
       },
     );
 
@@ -275,7 +268,6 @@ describe('ConnectorsPageComponent', () => {
 
     it('renders the load failure with a Retry that re-reads', async () => {
       setResponder('mcpDirectory:listOAuthConnected', () => fail('down'));
-      setResponder('mcpDirectory:listSmitheryConnections', () => fail('down'));
       configure();
       await mount();
 
@@ -431,29 +423,6 @@ describe('ConnectorsPageComponent', () => {
 
       expect(featured).toEqual(expected);
       expect(featured).not.toContain('sentry');
-    });
-  });
-
-  describe('Smithery without a key', () => {
-    beforeEach(() => {
-      setResponder('mcpDirectory:listSmitheryConnections', () =>
-        ok({ connections: [], namespace: null, error: 'No Smithery API key' }),
-      );
-    });
-
-    it('links to servers/smithery instead of failing', async () => {
-      configure();
-      await mount();
-
-      const link = one('[data-testid="connectors-smithery-key-link"]');
-      expect(link?.getAttribute('href')).toBe('/marketplace/servers/smithery');
-      const smithery = gridCard('hubspot-smithery');
-      expect(
-        smithery
-          .querySelector('[data-testid="connector-card-smithery-key"]')
-          ?.getAttribute('href'),
-      ).toBe('/marketplace/servers/smithery');
-      expect(smithery.querySelector('[data-action="connect"]')).toBeNull();
     });
   });
 
@@ -659,37 +628,6 @@ describe('ConnectorsPageComponent', () => {
   });
 
   describe('revise round 1', () => {
-    it('renders a timed-out setup whose Retry re-runs it (Batch 6 follow-up 2)', async () => {
-      const retry = jest.fn(() => Promise.resolve({ kind: 'done' }));
-      const timedOutIds = signal(new Set(['hubspot-smithery']));
-      const stub = {
-        actionErrors: signal([]),
-        errorFor: () => null,
-        timedOutIds,
-        retry,
-      };
-      configure();
-      TestBed.overrideComponent(ConnectorsPageComponent, {
-        set: {
-          providers: [{ provide: ConnectorActionsTracker, useValue: stub }],
-        },
-      });
-      await mount();
-
-      const card = gridCard('hubspot-smithery');
-      expect(
-        card.querySelector('[data-testid="connector-card-timeout"]'),
-      ).not.toBeNull();
-      clickIn(
-        'hubspot-smithery',
-        '[data-testid="connector-card-timeout-retry"]',
-      );
-      expect(retry).toHaveBeenCalledWith(
-        connectorById('hubspot-smithery'),
-        'grid',
-      );
-    });
-
     it('shows each of two overlapping failures on its own card', async () => {
       const pending = new Map<string, (value: unknown) => void>();
       setResponder(

@@ -10,6 +10,11 @@ import type { MemoryStorageHealthDto } from '@ptah-extension/shared';
 import { MemoryDiagnosticsService } from './diagnostics.service';
 import type { MemoryCuratorService } from './memory-curator.service';
 import type { MemoryRetentionService } from './retention/memory-retention.service';
+import {
+  FIXTURE_BOT_A,
+  createMemoryOwnershipFixture,
+  type MemoryOwnershipFixture,
+} from './testing/memory-ownership.fixture';
 
 const STORAGE_HEALTH: MemoryStorageHealthDto = {
   dbBytes: 4096,
@@ -94,10 +99,17 @@ interface TableCounts {
   memory_chunks_fts: number;
   code_symbols: number;
   code_symbols_vec: number;
+  memory_chunks_owned: number;
+  memory_chunks_owned_fts: number;
 }
 
-function resolveTableCount(table: string, c: TableCounts): number {
+function resolveTableCount(table: string, sql: string, c: TableCounts): number {
+  if (table === 'memory_chunks' && sql.includes('IS NOT NULL')) {
+    return c.memory_chunks_owned;
+  }
   switch (table) {
+    case 'memory_chunks_owned_fts_docsize':
+      return c.memory_chunks_owned_fts;
     case 'memory_chunks_fts':
     case 'memory_chunks_fts_docsize':
       return c.memory_chunks_fts ?? 0;
@@ -124,6 +136,8 @@ function makeSqlite(
     memory_chunks_fts: 0,
     code_symbols: 0,
     code_symbols_vec: 0,
+    memory_chunks_owned: 0,
+    memory_chunks_owned_fts: 0,
     ...counts,
   };
   const throwSet = new Set(throwOn);
@@ -136,7 +150,7 @@ function makeSqlite(
         if (throwSet.has(t)) {
           throw new Error(`no such column: T.chunk_id (${t})`);
         }
-        return { n: resolveTableCount(t, c) };
+        return { n: resolveTableCount(t, sql, c) };
       }),
     })),
   } as unknown as SqliteDatabase;
@@ -349,5 +363,166 @@ describe('MemoryDiagnosticsService', () => {
     expect(snap.dbHealth.coherent).toBe(true);
     expect(snap.dbHealth.memory_chunks_vec).toBe(0);
     expect(snap.dbHealth.code_symbols_vec).toBe(0);
+  });
+});
+
+describe('MemoryDiagnosticsService with bot-owned memory (0088)', () => {
+  let fixture: MemoryOwnershipFixture;
+  const OWNED_TEXT = 'privatebotsecret owned chunk text';
+
+  beforeEach(async () => {
+    fixture = await createMemoryOwnershipFixture({
+      logger: makeLogger(),
+      prefix: 'ptah-memory-diagnostics-',
+    });
+    fixture.seedMemory({ id: 'mem-ordinary', workspaceRoot: '/ws' });
+    fixture.seedChunk({
+      id: 'chunk-o1',
+      memoryId: 'mem-ordinary',
+      text: 'one',
+    });
+    fixture.seedChunk({
+      id: 'chunk-o2',
+      memoryId: 'mem-ordinary',
+      text: 'two',
+      ord: 1,
+    });
+  });
+
+  afterEach(() => {
+    fixture.close();
+  });
+
+  function makeService(): MemoryDiagnosticsService {
+    return new MemoryDiagnosticsService(
+      makeLogger(),
+      fixture.connection,
+      makeCurator(),
+      makeWorkspace(),
+      makeVecStatus(false),
+      makeRetention(),
+    );
+  }
+
+  function seedOwned(): void {
+    fixture.seedBot(FIXTURE_BOT_A);
+    fixture.seedMemory({
+      id: 'mem-owned',
+      ownerBotId: FIXTURE_BOT_A,
+      workspaceRoot: '/ws',
+      subject: 'privatebotsubject',
+      content: OWNED_TEXT,
+    });
+    fixture.seedChunk({
+      id: 'chunk-b1',
+      memoryId: 'mem-owned',
+      text: OWNED_TEXT,
+    });
+    fixture.seedChunk({
+      id: 'chunk-b2',
+      memoryId: 'mem-owned',
+      text: OWNED_TEXT,
+      ord: 1,
+    });
+  }
+
+  function ownedFtsRows(): number {
+    const row = fixture.db
+      .prepare('SELECT COUNT(*) AS n FROM memory_chunks_owned_fts_docsize')
+      .get() as { n: number };
+    return row.n;
+  }
+
+  it('keeps every public count and coherent unchanged when owned rows are added', async () => {
+    const before = (await makeService().getSnapshot('/ws')).dbHealth;
+    expect(before).toEqual(
+      expect.objectContaining({
+        memories: 1,
+        memory_chunks: 2,
+        memory_chunks_fts: 2,
+        coherent: true,
+        mismatches: [],
+      }),
+    );
+
+    seedOwned();
+    expect(ownedFtsRows()).toBe(2);
+    const after = (await makeService().getSnapshot('/ws')).dbHealth;
+
+    expect(after).toEqual(before);
+  });
+
+  it('exposes no owned content or owner in the snapshot', async () => {
+    seedOwned();
+    const snapshot = await makeService().getSnapshot('/ws');
+    const json = JSON.stringify(snapshot);
+
+    expect(json).not.toContain('privatebot');
+    expect(json).not.toContain(FIXTURE_BOT_A);
+    expect(json).not.toContain('mem-owned');
+    expect(json).not.toContain('chunk-b1');
+  });
+
+  it('reports the existing FTS mismatch name when an owned FTS row is missing', async () => {
+    seedOwned();
+    fixture.db
+      .prepare(
+        'DELETE FROM memory_chunks_owned_fts WHERE rowid = (SELECT rowid FROM memory_chunks WHERE id = ?)',
+      )
+      .run('chunk-b1');
+    expect(ownedFtsRows()).toBe(1);
+
+    const health = (await makeService().getSnapshot('/ws')).dbHealth;
+
+    expect(health.coherent).toBe(false);
+    expect(health.mismatches).toEqual(['memory_chunks/memory_chunks_fts']);
+    expect(health.memory_chunks).toBe(2);
+    expect(health.memory_chunks_fts).toBe(2);
+    expect(health.countErrors).toBeUndefined();
+  });
+
+  it('still reports a missing unowned FTS row with owned rows present', async () => {
+    seedOwned();
+    fixture.db
+      .prepare(
+        `INSERT INTO memory_chunks_fts(memory_chunks_fts, rowid, text)
+         SELECT 'delete', rowid, text FROM memory_chunks WHERE id = ?`,
+      )
+      .run('chunk-o1');
+
+    const health = (await makeService().getSnapshot('/ws')).dbHealth;
+
+    expect(health.coherent).toBe(false);
+    expect(health.mismatches).toEqual(['memory_chunks/memory_chunks_fts']);
+    expect(health.memory_chunks).toBe(2);
+    expect(health.memory_chunks_fts).toBe(1);
+  });
+});
+
+describe('MemoryDiagnosticsService vec coherence with owned chunks', () => {
+  it('counts vec coherence over every chunk while memory_chunks_vec stays unowned-only', async () => {
+    const counts = {
+      memories: 1,
+      memory_chunks: 2,
+      memory_chunks_vec: 2,
+      memory_chunks_fts: 2,
+      memory_chunks_owned: 3,
+      memory_chunks_owned_fts: 3,
+    };
+    const snap = await new MemoryDiagnosticsService(
+      makeLogger(),
+      makeSqlite(counts),
+      makeCurator(),
+      makeWorkspace(),
+      makeVecStatus(true),
+      makeRetention(),
+    ).getSnapshot('/ws');
+
+    // The fake answers both vec statements with 2, so the raw total (2)
+    // falls short of the 5 chunks and the vec pair reports a mismatch.
+    expect(snap.dbHealth.memory_chunks_vec).toBe(2);
+    expect(snap.dbHealth.mismatches).toEqual([
+      'memory_chunks/memory_chunks_vec',
+    ]);
   });
 });

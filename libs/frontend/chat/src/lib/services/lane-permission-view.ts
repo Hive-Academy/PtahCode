@@ -37,9 +37,6 @@ export const LANE_ANSWER_REFUSED_TEXT =
 export const COPILOT_ALWAYS_ALLOW_ONCE_TEXT =
   'Allowed this call only. Copilot lanes do not remember Always allow; the next call asks again.';
 
-/** Reason main chat's permission card sends when its countdown runs out. */
-const CARD_TIMEOUT_REASON = 'Request timeout';
-
 /**
  * Converts a lane's `AgentPermissionRequest` into the `PermissionRequest`
  * main chat's permission card renders. `toolArgs` is a JSON string from the
@@ -82,6 +79,7 @@ type PromptOutcome = 'allowed' | 'denied' | 'answered' | 'expired';
 interface PromptEntry {
   readonly id: string;
   readonly title: string;
+  readonly timeoutAt?: number;
 }
 
 interface PromptSource {
@@ -185,8 +183,7 @@ export class LanePermissionView {
   /**
    * One line for the most recent prompt that stopped being answerable here:
    * answered in this view, answered in another surface, or expired. Cleared
-   * when a new prompt arrives or the lane changes. The computation has no
-   * side effects: it only reads the outcomes this view recorded.
+   * when a new prompt arrives or the lane changes.
    */
   readonly resolvedStatus = linkedSignal<PromptSource, string | null>({
     source: () => this.promptSource(),
@@ -195,7 +192,12 @@ export class LanePermissionView {
       const open = new Set(current.prompts.map((prompt) => prompt.id));
       const gone = previous.source.prompts.filter((prompt) => !open.has(prompt.id));
       const last = gone[gone.length - 1];
-      if (last) return `${last.title} - ${this.outcomeText(this.sentOutcomes.get(last.id))}`;
+      if (last) {
+        const expired = last.timeoutAt !== undefined &&
+          last.timeoutAt > 0 && Date.now() >= last.timeoutAt;
+        const outcome = this.sentOutcomes.get(last.id) ?? (expired ? 'expired' : undefined);
+        return `${last.title} - ${this.outcomeText(outcome)}`;
+      }
       return startsNewRound(previous.source, current) ? null : previous.value;
     },
   });
@@ -204,6 +206,7 @@ export class LanePermissionView {
     ...this.permissions().map((request) => ({
       id: request.id,
       title: `Permission · ${request.toolName}${summarize(request)}`,
+      timeoutAt: request.timeoutAt,
     })),
     ...this.questions().map((request) => ({
       id: request.id,
@@ -220,18 +223,14 @@ export class LanePermissionView {
   respond(response: PermissionResponse): boolean {
     const agentId = this.agent()?.agentId;
     if (!agentId) return false;
-    const timedOut =
-      response.decision === 'deny' && response.reason === CARD_TIMEOUT_REASON;
     const prior = this.sentOutcomes.get(response.id);
     const cli = this.agent()?.cli;
     // Recorded before the send: the prompt can leave the queue synchronously.
     this.recordOutcome(
       response.id,
-      timedOut
-        ? 'expired'
-        : response.decision === 'allow' || response.decision === 'always_allow'
-          ? 'allowed'
-          : 'denied',
+      response.decision === 'allow' || response.decision === 'always_allow'
+        ? 'allowed'
+        : 'denied',
     );
     const sent = this.injector.get(AgentPermissionResponder).respondLane(
       agentId,
@@ -249,8 +248,7 @@ export class LanePermissionView {
     );
     if (!sent) {
       this.restoreOutcome(response.id, prior);
-      // The card's own countdown deny is automatic; the user did not answer twice.
-      if (!timedOut) this._notice.set(LANE_ANSWER_REFUSED_TEXT);
+      this._notice.set(LANE_ANSWER_REFUSED_TEXT);
       return false;
     }
     this._notice.set(

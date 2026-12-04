@@ -3,7 +3,6 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type {
   EffectiveCapabilitySet,
-  McpHttpServerOverride,
   McpServerConfig,
 } from '@ptah-extension/shared';
 import type { HarnessMcpIntent } from '@ptah-extension/harness-sync';
@@ -181,20 +180,24 @@ describe('GatewayServerSources', () => {
       expect(set.endpoints.map((e) => e.origin)).toEqual(['intent']);
     });
 
-    it('keeps OAuth before Smithery, and Smithery headers are attached per request', async () => {
-      const smithery = {
-        buildOverrides: jest.fn(
-          async (): Promise<Record<string, McpHttpServerOverride>> => ({
-            smithery: {
-              type: 'http',
-              url: 'https://mcp.smithery.run/acme',
-              headers: { Authorization: 'Bearer smithery-key' },
-            },
-          }),
-        ),
-      };
+    it('keeps an OAuth connector before an install intent', async () => {
       const set = await sources({
-        smithery,
+        oauth: {
+          manifest: {
+            list: () => [
+              {
+                serverKey: 'acme',
+                name: 'Acme',
+                serverUrl: 'https://mcp.acme.example.com/mcp',
+                connectedAt: '',
+              },
+            ],
+          },
+          service: {
+            getFreshAccessToken: jest.fn(async () => 'acme-token'),
+            refresh: jest.fn(async () => null),
+          },
+        },
         intents: {
           listFor: () => [
             intent('other', {
@@ -206,13 +209,12 @@ describe('GatewayServerSources', () => {
       }).list(ROOT);
 
       expect(set.endpoints.map((e) => [e.origin, e.transport])).toEqual([
-        ['smithery', 'http'],
+        ['oauth', 'http'],
         ['intent', 'sse'],
       ]);
       expect(await remotes(set)[0].resolveHeaders()).toEqual({
-        Authorization: 'Bearer smithery-key',
+        Authorization: 'Bearer acme-token',
       });
-      expect(set.endpoints[0].baseAlias).toBe('smithery');
     });
   });
 

@@ -17,11 +17,17 @@ export function laneRecordsForSession(agents: Iterable<TrackedAgent>, cliSession
 }
 
 /** Find the newest record for this CLI and native session, if one exists. */
-export function previousResumeRecord(agents: Iterable<TrackedAgent>, cli: CliType, cliSessionId: string | undefined): AgentProcessInfo | undefined {
+export function previousResumeRecord(
+  agents: Iterable<TrackedAgent>,
+  cli: CliType,
+  cliSessionId: string | undefined,
+  currentAgentId?: AgentProcessInfo['agentId'],
+): AgentProcessInfo | undefined {
   if (!cliSessionId) return undefined;
   let latest: AgentProcessInfo | undefined;
   for (const tracked of agents) {
     const info = tracked.info;
+    if (currentAgentId !== undefined && info.agentId === currentAgentId) continue;
     if (info.cli !== cli || info.cliSessionId !== cliSessionId) continue;
     if (!latest || info.startedAt >= latest.startedAt) latest = info;
   }

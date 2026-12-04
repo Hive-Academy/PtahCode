@@ -19,7 +19,7 @@
  *    A short or free-form secret after a neutral flag (`--config hunter2`)
  *    and a UUID are shown as written.
  * 2. STATUS HONESTY. `status` comes from the newest session's report, else the
- *    live OAuth state, else the Smithery connection status, else `configured`.
+ *    live OAuth state, else `configured`.
  *    Nothing here answers `connected` without one of those live sources, and
  *    a session's report for a name is given to at most ONE row: the one
  *    Claude Code loads under that name (see {@link sessionOwners}).
@@ -58,7 +58,7 @@ export const MASKED_VALUE = '••••';
  *
  * - `config`: declared in a config file (the harness targets or the Claude
  *   CLI's own `~/.claude.json`).
- * - `connection`: a hosted connection Ptah holds (Smithery, OAuth), injected
+ * - `connection`: a hosted connection Ptah holds (OAuth), injected
  *   into Ptah's sessions at query time.
  * - `account-connector`: a claude.ai account connector a session reported.
  */
@@ -74,7 +74,6 @@ export type ProviderStatus =
   | 'connected'
   | 'failed'
   | 'needs-auth'
-  | 'needs-input'
   | 'pending'
   | 'disabled'
   | 'expired'
@@ -83,7 +82,7 @@ export type ProviderStatus =
   | 'unknown';
 
 /** Which source {@link ProviderRow.status} was read from. */
-export type ProviderStatusSource = 'session' | 'oauth' | 'smithery' | 'config';
+export type ProviderStatusSource = 'session' | 'oauth' | 'config';
 
 /** One CLI a server reaches, and how. */
 export interface ProviderTarget {
@@ -102,7 +101,7 @@ export interface ProviderTarget {
  * - `uninstall`: a Ptah-managed config entry.
  * - `confirm-direct`: a config entry Ptah did not write; removal needs an
  *   explicit confirmation naming `configPaths`.
- * - `disconnect`: a Smithery or OAuth connection.
+ * - `disconnect`: an OAuth connection.
  * - `blocked`: no local removal path; `fixCommand` is the copyable command,
  *   present only when the backend could build a safe one.
  * - `manage-link`: a claude.ai account connector, managed in the account.
@@ -169,7 +168,7 @@ export interface ProviderRow {
   /** The raw status text, present only when `status === 'unknown'`. */
   readonly statusText?: string;
   /**
-   * The live OAuth / Smithery state for `connection` rows, whatever
+   * The live OAuth state for `connection` rows, whatever
    * {@link status} shows. `null` when the links store has no answer.
    */
   readonly connection: ConnectionDecoration | null;
@@ -295,7 +294,6 @@ function kindOf(origin: McpServerOrigin): ProviderRowKind {
     case 'harness-config':
     case 'claude-user':
       return 'config';
-    case 'smithery':
     case 'oauth':
       return 'connection';
     case 'claude-connector':
@@ -314,7 +312,7 @@ function kindOf(origin: McpServerOrigin): ProviderRowKind {
  *   (`claude-user-mcp.reader.ts:88-89`) and the SDK's documented ladder
  *   `user < project < local < flag < policy` (claude-agent-sdk
  *   `sdk.d.ts:6964`).
- * - `dynamic` on top: Ptah hands OAuth and Smithery servers to the SDK's
+ * - `dynamic` on top: Ptah hands OAuth servers to the SDK's
  *   `mcpServers` option (`sdk-query-options-builder.ts:967`), which is the
  *   `--mcp-config` flag layer (`sdk.d.ts:6544`), above `local` in that ladder.
  * - `claudeai` at the bottom: a connector row exists only for a name no other
@@ -362,7 +360,6 @@ function sessionScopeOf(group: InstalledServerGroup): ScopeRange | null {
       return group.targets.includes('claude') ? exactly('project') : null;
     case 'claude-user':
       return { low: SCOPE_RANK.user, high: SCOPE_RANK.local };
-    case 'smithery':
     case 'oauth':
       return exactly('dynamic');
     case 'claude-connector':
@@ -377,7 +374,7 @@ function sessionScopeOf(group: InstalledServerGroup): ScopeRange | null {
  * loadable group of the same normalized name under EVERY scope its range
  * allows. When that is undecidable — a `claude-user` row (local or user)
  * beside a `.mcp.json` row (project), or two rows of one scope — no group
- * owns it, and each falls back to its own OAuth / Smithery / `configured`
+ * owns it, and each falls back to its own OAuth / `configured`
  * status: a status the row may not have earned is worse than none.
  */
 function sessionOwners(
@@ -415,15 +412,7 @@ const SESSION_STATUSES: Readonly<Record<string, ProviderStatus>> = {
   disabled: 'disabled',
 };
 
-const SMITHERY_STATUSES: Readonly<Record<string, ProviderStatus>> = {
-  connected: 'connected',
-  disconnected: 'disconnected',
-  auth_required: 'needs-auth',
-  input_required: 'needs-input',
-  error: 'failed',
-};
-
-/** Session → OAuth → Smithery → `configured`. */
+/** Session → OAuth → `configured`. */
 function statusOf(
   session: SessionMcpServerEntry | undefined,
   connection: ConnectionDecoration | null,
@@ -433,9 +422,6 @@ function statusOf(
   }
   if (connection?.source === 'oauth') {
     return { status: connection.state, statusSource: 'oauth' };
-  }
-  if (connection?.source === 'smithery') {
-    return known(SMITHERY_STATUSES, connection.status, 'smithery');
   }
   return { status: 'configured', statusSource: 'config' };
 }
@@ -480,7 +466,6 @@ function removalOf(group: InstalledServerGroup): ProviderRemoval {
       return { kind: 'uninstall' };
     case 'direct':
       return { kind: 'confirm-direct', configPaths: [...group.configPaths] };
-    case 'smithery':
     case 'oauth':
       return { kind: 'disconnect' };
     case 'none': {

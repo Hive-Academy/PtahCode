@@ -8,16 +8,23 @@ import type { CliType } from '@ptah-extension/shared';
  * `session/new`; it never writes the shared home `mcp_config.json` (row 13),
  * so no lane credential sits in a file.
  */
+const LANE_MCP_TOKEN_RULE: Record<CliType, 'privileged' | 'sdk-assembly' | null> = {
+  codex: 'privileged',
+  copilot: 'privileged',
+  cursor: 'privileged',
+  antigravity: 'privileged',
+  opencode: 'privileged',
+  pi: null,
+  grok: 'privileged',
+  kimi: 'privileged',
+  claude: 'sdk-assembly',
+  'ptah-cli': 'sdk-assembly',
+};
+
 export function laneMcpTokenCapability(cli: CliType): 'privileged' | null {
-  switch (cli) {
-    case 'codex':
-    case 'cursor':
-    case 'copilot':
-    case 'opencode':
-    case 'grok':
-    case 'antigravity':
-      return 'privileged';
-    default:
-      return null;
-  }
+  return LANE_MCP_TOKEN_RULE[cli] === 'privileged' ? 'privileged' : null;
+}
+
+export function laneMcpUsesSdkAssembly(cli: CliType): boolean {
+  return LANE_MCP_TOKEN_RULE[cli] === 'sdk-assembly';
 }

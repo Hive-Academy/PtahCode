@@ -3,13 +3,40 @@ import type {
   SqliteDatabase,
   SqliteStatement,
 } from '@ptah-extension/persistence-sqlite';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
+import type { Logger } from '@ptah-extension/vscode-core';
 import { SearchWorkerRuntime } from './search-worker-runtime';
 import { CodeSymbolStore } from './code-symbol.store';
+import { MemorySearchService } from './memory-search.service';
+import { MemoryStore } from './memory.store';
 import {
   createSearchWorkerResultSchemas,
   searchWorkerOutboundSchema,
+  type SearchWorkerInit,
   type SearchWorkerOutbound,
 } from './search-worker.protocol';
+import {
+  createMemoryOwnershipFixture,
+  FIXTURE_BOT_A,
+  FIXTURE_ROOT_W1,
+  FIXTURE_SHARED_TERM,
+  type MemoryOwnershipFixture,
+  type OwnershipCorpus,
+} from './testing/memory-ownership.fixture';
+
+/** better-sqlite3 with sqlite-vec; the Electron ABI may differ from Jest's Node ABI. */
+let vecPath: string | undefined;
+try {
+  const Database = require('better-sqlite3');
+  const sqliteVec = require('sqlite-vec');
+  const probe = new Database(':memory:');
+  sqliteVec.load(probe);
+  probe.close();
+  vecPath = sqliteVec.getLoadablePath();
+} catch {
+  // degradation-audit: optional-capability - the native vector cases skip.
+  vecPath = undefined;
+}
 
 const droppedRows = jest.fn();
 const searchWorkerResultSchemas = createSearchWorkerResultSchemas(droppedRows);
@@ -65,7 +92,8 @@ function fakeDb(state: FakeDbState): SqliteDatabase {
           created_at: 1,
         }));
       }
-      if (sql.includes('FROM memory_chunks WHERE memory_id = ?')) {
+      // Chunk reads join `memories` so the partition predicate applies.
+      if (sql.includes('WHERE c.memory_id = ?')) {
         return [
           {
             id: 'c1',
@@ -446,3 +474,396 @@ describe('SearchWorkerRuntime', () => {
     expect(state.writes).toEqual([]);
   });
 });
+
+const graphParams = (workspaceRoot: string | undefined) => ({
+  workspaceRoot,
+  tiers: null,
+  kinds: null,
+  pinnedOnly: false,
+  sessionId: null,
+  createdFrom: null,
+  createdTo: null,
+  maxNodes: 50,
+  edgeKinds: ['subject' as const],
+  k: 1,
+  minSimilarity: 0.75,
+});
+
+describe('SearchWorkerRuntime memory partition forwarding', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const partitions: ReadonlyArray<[string, MemoryPartition]> = [
+    ['unowned with a root', { kind: 'unowned', root: '/work' }],
+    ['unowned null root', { kind: 'unowned', root: null }],
+    [
+      'owned',
+      { kind: 'owned', ownerBotId: FIXTURE_BOT_A, root: FIXTURE_ROOT_W1 },
+    ],
+    ['workspace', { kind: 'workspace', root: FIXTURE_ROOT_W1 }],
+  ];
+
+  it.each(partitions)(
+    'forwards a %s partition to search, list and chunks',
+    async (_name, partition) => {
+      const search = jest.spyOn(MemorySearchService.prototype, 'searchRich');
+      const list = jest.spyOn(MemoryStore.prototype, 'listAll');
+      const chunks = jest.spyOn(MemoryStore.prototype, 'getChunks');
+      const { runtime, posted } = setup();
+      runtime.handle(init);
+      runtime.handle({
+        kind: 'memory',
+        id: 1,
+        query: 'alpha',
+        topK: 3,
+        workspaceRoot: '/work',
+        partition,
+      });
+      runtime.handle({
+        kind: 'list',
+        id: 2,
+        workspaceRoot: '/work',
+        limit: 5,
+        partition,
+      });
+      runtime.handle({ kind: 'chunks', id: 3, memoryId: 'm1', partition });
+      await flush();
+      expect(search).toHaveBeenCalledWith(
+        'alpha',
+        3,
+        '/work',
+        undefined,
+        partition,
+      );
+      expect(list).toHaveBeenCalledWith('/work', undefined, 5, 0, partition);
+      expect(chunks).toHaveBeenCalledWith('m1', partition);
+      for (const id of [1, 2, 3])
+        expect(() => resultFor(posted, id)).not.toThrow();
+    },
+  );
+
+  it('rebuilds an unowned partition without a root as a MemoryPartition', async () => {
+    const chunks = jest.spyOn(MemoryStore.prototype, 'getChunks');
+    const { runtime } = setup();
+    runtime.handle(init);
+    runtime.handle({
+      kind: 'chunks',
+      id: 1,
+      memoryId: 'm1',
+      partition: { kind: 'unowned' },
+    });
+    await flush();
+    const forwarded = chunks.mock.calls[0][1];
+    expect(forwarded).toEqual({ kind: 'unowned', root: undefined });
+    expect(forwarded !== undefined && 'root' in forwarded).toBe(true);
+  });
+
+  it('passes no partition when the query carries none', async () => {
+    const search = jest.spyOn(MemorySearchService.prototype, 'searchRich');
+    const list = jest.spyOn(MemoryStore.prototype, 'listAll');
+    const chunks = jest.spyOn(MemoryStore.prototype, 'getChunks');
+    const { runtime } = setup();
+    runtime.handle(init);
+    runtime.handle({
+      kind: 'memory',
+      id: 1,
+      query: 'alpha',
+      topK: 3,
+      workspaceRoot: null,
+    });
+    runtime.handle({ kind: 'list', id: 2, workspaceRoot: '', limit: 5 });
+    runtime.handle({ kind: 'chunks', id: 3, memoryId: 'm1' });
+    await flush();
+    expect(search).toHaveBeenCalledWith('alpha', 3, null, undefined, undefined);
+    expect(list).toHaveBeenCalledWith('', undefined, 5, 0, undefined);
+    expect(chunks).toHaveBeenCalledWith('m1', undefined);
+  });
+});
+
+const fixtureLogger = {
+  debug: jest.fn(),
+  info: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+} as unknown as Logger;
+
+type DatabaseCtor = new (
+  file: string,
+  options: { readonly: boolean; fileMustExist: boolean },
+) => SqliteDatabase;
+
+/** A runtime on a real read-only connection; host embeds are answered with `queryVector`. */
+function realRuntime(queryVector?: readonly number[]): {
+  runtime: SearchWorkerRuntime;
+  posted: SearchWorkerOutbound[];
+} {
+  const Database = require('better-sqlite3') as DatabaseCtor;
+  const posted: SearchWorkerOutbound[] = [];
+  const runtime: SearchWorkerRuntime = new SearchWorkerRuntime({
+    post: (message) => {
+      posted.push(message);
+      if (message.kind === 'embed') {
+        const vectors = message.texts.map(() => [...(queryVector ?? [])]);
+        queueMicrotask(() =>
+          runtime.handle({ kind: 'embed-result', id: message.id, vectors }),
+        );
+      }
+    },
+    openReadOnly: (dbPath) =>
+      new Database(dbPath, { readonly: true, fileMustExist: true }),
+  });
+  return { runtime, posted };
+}
+
+async function resultOf(
+  posted: SearchWorkerOutbound[],
+  id: number,
+): Promise<unknown> {
+  for (let i = 0; i < 500; i++) {
+    const reply = posted.find(
+      (m) => (m.kind === 'result' || m.kind === 'error') && m.id === id,
+    );
+    if (reply?.kind === 'result') return reply.result;
+    if (reply?.kind === 'error') throw new Error(reply.message);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`no reply for request ${id}`);
+}
+
+describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
+  let fixture: MemoryOwnershipFixture;
+  let corpus: OwnershipCorpus;
+  let runtime: SearchWorkerRuntime;
+  let posted: SearchWorkerOutbound[];
+  let nextId = 1;
+
+  beforeAll(async () => {
+    fixture = await createMemoryOwnershipFixture({
+      logger: fixtureLogger,
+      prefix: 'ptah-worker-partition-',
+    });
+    corpus = fixture.seedOwnershipCorpus();
+    ({ runtime, posted } = realRuntime());
+    const lexicalInit: SearchWorkerInit = {
+      ...init,
+      kind: 'init',
+      dbPath: fixture.dbPath,
+    };
+    runtime.handle(lexicalInit);
+  });
+
+  afterAll(async () => {
+    await runtime.dispose();
+    fixture.close();
+  });
+
+  const ask = async (query: Record<string, unknown>): Promise<unknown> => {
+    const id = nextId++;
+    runtime.handle({ ...query, id });
+    return resultOf(posted, id);
+  };
+
+  const searchIds = async (
+    workspaceRoot: string | null | undefined,
+    partition?: MemoryPartition,
+  ): Promise<string[]> => {
+    const result = searchWorkerResultSchemas.memory.parse(
+      await ask({
+        kind: 'memory',
+        query: FIXTURE_SHARED_TERM,
+        topK: 20,
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+        ...(partition ? { partition } : {}),
+      }),
+    );
+    return [...new Set(result.hits.map((hit) => String(hit.memory.id)))].sort();
+  };
+
+  const listIds = async (
+    workspaceRoot: string,
+    partition?: MemoryPartition,
+  ): Promise<string[]> =>
+    searchWorkerResultSchemas.list
+      .parse(
+        await ask({
+          kind: 'list',
+          workspaceRoot,
+          limit: 50,
+          ...(partition ? { partition } : {}),
+        }),
+      )
+      .memories.map((m) => m.id)
+      .sort();
+
+  const graphIds = async (
+    workspaceRoot: string | undefined,
+    partition?: MemoryPartition,
+  ): Promise<string[]> =>
+    searchWorkerResultSchemas.graph
+      .parse(
+        await ask({
+          kind: 'graph',
+          params: graphParams(workspaceRoot),
+          ...(partition ? { partition } : {}),
+        }),
+      )
+      .nodes.map((n) => n.id)
+      .sort();
+
+  const chunkIds = async (
+    memory: string,
+    partition?: MemoryPartition,
+  ): Promise<string[]> =>
+    searchWorkerResultSchemas.chunks
+      .parse(
+        await ask({
+          kind: 'chunks',
+          memoryId: memory,
+          ...(partition ? { partition } : {}),
+        }),
+      )
+      .map((c) => c.id);
+
+  it('returns only the bot partition rows for search, list, graph and chunks', async () => {
+    const { memories, chunks, partitions } = corpus;
+    expect(await searchIds(FIXTURE_ROOT_W1, partitions.aW1)).toEqual([
+      memories.aW1,
+    ]);
+    expect(await listIds(FIXTURE_ROOT_W1, partitions.aW1)).toEqual([
+      memories.aW1,
+    ]);
+    expect(await graphIds(FIXTURE_ROOT_W1, partitions.aW1)).toEqual([
+      memories.aW1,
+    ]);
+    expect(await chunkIds(memories.aW1, partitions.aW1)).toEqual([chunks.aW1]);
+
+    expect(await searchIds(FIXTURE_ROOT_W1, partitions.aW2)).toEqual([
+      memories.aW2,
+    ]);
+    expect(await listIds(FIXTURE_ROOT_W1, partitions.aW2)).toEqual([
+      memories.aW2,
+    ]);
+    expect(await graphIds(FIXTURE_ROOT_W1, partitions.aW2)).toEqual([
+      memories.aW2,
+    ]);
+    // Another partition's id reads as missing.
+    expect(await chunkIds(memories.aW1, partitions.aW2)).toEqual([]);
+    expect(await chunkIds(memories.cW1, partitions.aW1)).toEqual([]);
+  });
+
+  it('keeps the ordinary behaviour without a partition: no owned rows', async () => {
+    const { memories, chunks } = corpus;
+    expect(await searchIds(FIXTURE_ROOT_W1)).toEqual([memories.cW1]);
+    expect(await listIds(FIXTURE_ROOT_W1)).toEqual([memories.cW1]);
+    expect(await graphIds(FIXTURE_ROOT_W1)).toEqual([memories.cW1]);
+    expect(await chunkIds(memories.cW1)).toEqual([chunks.cW1]);
+    expect(await chunkIds(memories.aW1)).toEqual([]);
+    const all = await searchIds(undefined);
+    expect(all).toEqual(
+      [
+        memories.cW1,
+        memories.ordinaryW2,
+        memories.ordinaryNullRoot,
+        memories.ordinaryEmptyRoot,
+      ].sort(),
+    );
+    expect(all).not.toContain(memories.aW1);
+    expect(all).not.toContain(memories.aW2);
+  });
+});
+
+(vecPath ? describe : describe.skip)(
+  'SearchWorkerRuntime vector page fill (sqlite-vec)',
+  () => {
+    const DIMENSIONS = 384;
+    const FOREIGN = 2_100;
+    const ELIGIBLE = 10;
+    const vectorAt = (x: number): Buffer => {
+      const buffer = Buffer.alloc(DIMENSIONS * 4);
+      buffer.writeFloatLE(x, 0);
+      return buffer;
+    };
+    let fixture: MemoryOwnershipFixture;
+    let eligibleIds: string[];
+
+    beforeAll(async () => {
+      fixture = await createMemoryOwnershipFixture({
+        logger: fixtureLogger,
+        prefix: 'ptah-worker-vector-fill-',
+      });
+      expect(fixture.connection.vecExtensionLoaded).toBe(true);
+      fixture.seedBot(FIXTURE_BOT_A);
+      const insertVector = fixture.db.prepare(
+        'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
+      );
+      const rowidOf = fixture.db.prepare(
+        'SELECT rowid FROM memory_chunks WHERE id = ?',
+      );
+      const seed = (memory: string, chunk: string, ord: number, x: number) => {
+        fixture.seedChunk({
+          id: chunk,
+          memoryId: memory,
+          text: `vector body ${chunk}`,
+          ord,
+        });
+        const row = rowidOf.get(chunk) as { rowid: number | bigint };
+        insertVector.run(BigInt(row.rowid), vectorAt(x));
+      };
+      fixture.db.transaction(() => {
+        // Ordinary W1 rows, all closer to the query than any of bot A's rows.
+        fixture.seedMemory({
+          id: 'mem-foreign',
+          workspaceRoot: FIXTURE_ROOT_W1,
+        });
+        for (let i = 0; i < FOREIGN; i++)
+          seed('mem-foreign', `chunk-foreign-${i}`, i, 0.0001 * (i + 1));
+        eligibleIds = [];
+        for (let i = 0; i < ELIGIBLE; i++) {
+          const id = `mem-a-${String(i).padStart(2, '0')}`;
+          fixture.seedMemory({
+            id,
+            ownerBotId: FIXTURE_BOT_A,
+            workspaceRoot: FIXTURE_ROOT_W1,
+          });
+          seed(id, `chunk-a-${i}`, 0, 5 + i);
+          eligibleIds.push(id);
+        }
+      })();
+    });
+
+    afterAll(() => fixture.close());
+
+    it('fills the page with the partition rows in distance order', async () => {
+      const { runtime, posted } = realRuntime(new Array(DIMENSIONS).fill(0));
+      runtime.handle({
+        ...init,
+        dbPath: fixture.dbPath,
+        embedderDim: DIMENSIONS,
+        vecPath,
+      });
+      runtime.handle({
+        kind: 'memory',
+        id: 1,
+        query: 'nolexicalmatch',
+        topK: ELIGIBLE,
+        workspaceRoot: FIXTURE_ROOT_W1,
+        partition: {
+          kind: 'owned',
+          ownerBotId: FIXTURE_BOT_A,
+          root: FIXTURE_ROOT_W1,
+        },
+      });
+      try {
+        const result = searchWorkerResultSchemas.memory.parse(
+          await resultOf(posted, 1),
+        );
+        expect(posted).toContainEqual({ kind: 'ready', vecLoaded: true });
+        expect(result.bm25Only).toBe(false);
+        expect(result.hits.map((hit) => String(hit.memory.id))).toEqual(
+          eligibleIds,
+        );
+      } finally {
+        await runtime.dispose();
+      }
+    });
+  },
+);

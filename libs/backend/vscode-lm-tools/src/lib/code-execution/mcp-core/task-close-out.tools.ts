@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import type { MCPToolDefinition, PtahAPI } from '../types';
 
-const taskId = z.string().regex(/^TASK_\d{4}_\d{3,4}(?:_[a-zA-Z0-9]+)?$/);
+const taskId = z.string().min(1).refine(
+  (id) =>
+    !id.startsWith('.') &&
+    !/[\\/]/.test(id) &&
+    !id.includes('\0') &&
+    (process.platform !== 'win32' || !id.includes(':')),
+);
 export const TaskCloseOutArgsSchema = z
   .object({
     taskId,

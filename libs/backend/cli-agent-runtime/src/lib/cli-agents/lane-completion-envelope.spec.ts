@@ -44,9 +44,7 @@ describe('lane completion envelope budget stops', () => {
       expect(text).toContain('limit: 100 weighted tokens');
       expect(text).toContain('CLI Session ID: real-cli-session');
       expect(text).toContain('Progress pointer: ptah_agent_read');
-      expect(text).toContain('resume is refused');
-      expect(text).not.toContain('pass it as resume_session_id');
-      if (stopReason === 'budget') expect(text).toContain('Budget warning: finish current work');
+      expect(text).toContain('pass it as resume_session_id');
     },
   );
 
@@ -73,7 +71,7 @@ describe('lane completion envelope action notice', () => {
     const plain = buildLaneCompletionEnvelope({ ...base, status: 'completed', verdict: 'delivered' });
     const text = buildLaneCompletionEnvelope({ ...base, status: 'completed', verdict: 'delivered', actionNotice: notice });
     const line = text.split('\n').filter((l) => l.startsWith('Ptah notice: '));
-    expect(line).toEqual(['Ptah notice: Ptah budget monitor paused new work for agent-1 because context reached 120000 of 100000 tokens. The lane has since returned. A resume of this CLI session starts a fresh lane instead.']);
+    expect(line).toEqual(['Ptah notice: Ptah budget monitor paused new work for agent-1 because context reached 120000 of 100000 tokens. The lane has since returned. Review its report before you resume it.']);
     expect(line[0]).not.toContain('remains live');
     expect(text.replace(`${line[0]}\n`, '')).toBe(plain);
     expect(text).not.toContain('the user');

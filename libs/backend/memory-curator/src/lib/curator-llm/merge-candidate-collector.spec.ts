@@ -1,3 +1,7 @@
+import {
+  createAdmittedBotAccess,
+  type MemoryPartition,
+} from '@ptah-extension/memory-contracts';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ExtractedMemoryDraft } from './curator-llm.interface';
 import {
@@ -700,5 +704,160 @@ describe('MergeCandidateCollector', () => {
     await collector.collect([draft('alpha', 'a')], '/ws');
 
     expect(recordUse).not.toHaveBeenCalled();
+  });
+
+  describe('bot access partition', () => {
+    type Row = Candidate & { owner: string | null; root: string };
+
+    // Rows of every partition at one root, all sharing the subject 'alpha'.
+    const ROWS: readonly Row[] = [
+      { id: 'own-a', subject: 'alpha', content: 'a', owner: 'bot-a', root: '/ws' },
+      { id: 'own-b', subject: 'alpha', content: 'b', owner: 'bot-b', root: '/ws' },
+      { id: 'pool', subject: 'alpha', content: 'p', owner: null, root: '/ws' },
+      { id: 'sem-a', subject: 'beta', content: 'sa', owner: 'bot-a', root: '/ws' },
+      { id: 'sem-b', subject: 'beta', content: 'sb', owner: 'bot-b', root: '/ws' },
+      { id: 'sem-pool', subject: 'beta', content: 'sp', owner: null, root: '/ws' },
+    ];
+
+    /** The partition predicate the store and search enforce in SQL. */
+    function inPartition(
+      row: Row,
+      scope: string | null | undefined,
+      partition: MemoryPartition | undefined,
+    ): boolean {
+      if (partition === undefined || partition.kind === 'unowned') {
+        return row.owner === null && (scope == null || row.root === scope);
+      }
+      if (row.root !== partition.root) return false;
+      return partition.kind === 'owned'
+        ? row.owner === partition.ownerBotId
+        : row.owner === null;
+    }
+
+    function makePartitionedDeps(): {
+      store: MemoryStore;
+      search: MemorySearchService;
+      findMergeCandidates: jest.Mock;
+      searchRich: jest.Mock;
+    } {
+      const findMergeCandidates = jest.fn(
+        (
+          subjects: readonly string[],
+          scope: string | null,
+          _perSubject?: number,
+          _total?: number,
+          partition?: MemoryPartition,
+        ): Candidate[] =>
+          ROWS.filter(
+            (r) =>
+              subjects.includes(r.subject ?? '') &&
+              inPartition(r, scope, partition),
+          ).map(({ id, subject, content }) => ({ id, subject, content })),
+      );
+      const searchRich = jest.fn(
+        async (
+          _query: string,
+          _topK: number,
+          scope: string | null | undefined,
+          _deadlineMs?: number,
+          partition?: MemoryPartition,
+        ): Promise<MemorySearchResponse> => ({
+          hits: ROWS.filter((r) => inPartition(r, scope, partition)).map((r) =>
+            hit(r.id, r.root, r.subject),
+          ),
+          bm25Only: false,
+        }),
+      );
+      return {
+        store: { findMergeCandidates } as unknown as MemoryStore,
+        search: { searchRich } as unknown as MemorySearchService,
+        findMergeCandidates,
+        searchRich,
+      };
+    }
+
+    it('keeps an owned bot inside its own rows: no other owner, no unowned pool', async () => {
+      const deps = makePartitionedDeps();
+      const access = createAdmittedBotAccess({
+        principalBotId: 'bot-a',
+        partition: { kind: 'owned', ownerBotId: 'bot-a', root: '/ws' },
+        runRoot: '/ws',
+      });
+      const collector = new MergeCandidateCollector(
+        makeLogger(),
+        deps.store,
+        deps.search,
+      );
+
+      const out = await collector.collect(
+        [draft('alpha', 'x')],
+        '/ws',
+        undefined,
+        access,
+      );
+
+      expect(out.candidates.map((c) => c.id)).toEqual(['own-a', 'sem-a']);
+      expect(deps.findMergeCandidates).toHaveBeenCalledWith(
+        ['alpha'],
+        '/ws',
+        undefined,
+        undefined,
+        access.partition,
+      );
+      expect(deps.searchRich).toHaveBeenCalledWith(
+        'alpha x',
+        TIER2_PER_DRAFT_LIMIT,
+        '/ws',
+        undefined,
+        access.partition,
+        ['bot', 'bot-a'],
+      );
+    });
+
+    it('keeps a workspace bot on the unowned rows of its root under its own principal', async () => {
+      const deps = makePartitionedDeps();
+      const access = createAdmittedBotAccess({
+        principalBotId: 'bot-c',
+        partition: { kind: 'workspace', root: '/ws' },
+        runRoot: '/ws',
+      });
+      const collector = new MergeCandidateCollector(
+        makeLogger(),
+        deps.store,
+        deps.search,
+      );
+
+      const out = await collector.collect(
+        [draft('alpha', 'x')],
+        '/ws',
+        undefined,
+        access,
+      );
+
+      expect(out.candidates.map((c) => c.id)).toEqual(['pool', 'sem-pool']);
+      expect(deps.searchRich.mock.calls[0][5]).toEqual(['bot', 'bot-c']);
+    });
+
+    it('leaves the ordinary path unchanged: unowned rows, pre-ownership call arguments', async () => {
+      const deps = makePartitionedDeps();
+      const collector = new MergeCandidateCollector(
+        makeLogger(),
+        deps.store,
+        deps.search,
+      );
+
+      const out = await collector.collect([draft('alpha', 'x')], '/ws');
+
+      expect(out.candidates.map((c) => c.id)).toEqual(['pool', 'sem-pool']);
+      expect(deps.findMergeCandidates.mock.calls[0]).toEqual([
+        ['alpha'],
+        '/ws',
+      ]);
+      expect(deps.searchRich.mock.calls[0]).toEqual([
+        'alpha x',
+        TIER2_PER_DRAFT_LIMIT,
+        '/ws',
+      ]);
+    });
   });
 });

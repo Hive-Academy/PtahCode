@@ -10,17 +10,28 @@ const INITIAL_HEALTH: ProviderHealth = {
 @injectable()
 export class SdkRuntimeStateService {
   private _cliJsPath: string | null = null;
+  private _cliVersion: string | undefined = undefined;
   private _health: ProviderHealth = INITIAL_HEALTH;
   private _initialized = false;
 
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
 
-  setCliJsPath(cliJsPath: string | null): void {
+  /**
+   * Set the Claude Code path, with its `--version` when known. A new path
+   * always replaces the version, so a version never describes another path.
+   */
+  setCliJsPath(cliJsPath: string | null, version?: string): void {
     this._cliJsPath = cliJsPath;
+    this._cliVersion = cliJsPath === null ? undefined : version;
   }
 
   getCliJsPath(): string | null {
     return this._cliJsPath;
+  }
+
+  /** Version of the Claude Code at {@link getCliJsPath}, when known. */
+  getCliVersion(): string | undefined {
+    return this._cliVersion;
   }
 
   setHealth(health: ProviderHealth): void {
@@ -58,6 +69,7 @@ export class SdkRuntimeStateService {
 
   reset(): void {
     this._cliJsPath = null;
+    this._cliVersion = undefined;
     this._health = INITIAL_HEALTH;
     this._initialized = false;
   }

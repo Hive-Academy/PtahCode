@@ -63,7 +63,7 @@ it('reopens a database migrated to 0086 with audit services disabled and rejects
     const reopened = open(file, dir);
     try {
       await expect(reopened.runner.applyAll(MIGRATIONS, { vecExtensionLoaded: false })).resolves.toMatchObject({
-        finalVersion: 86, appliedVersions: [],
+        finalVersion: MIGRATIONS[MIGRATIONS.length - 1]?.version, appliedVersions: [],
       });
       expect(reopened.raw.prepare('SELECT run_id, route_id FROM lane_outcome_records').get())
         .toEqual({ run_id: 'before', route_id: null });

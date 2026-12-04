@@ -56,6 +56,7 @@ function makeLifecycleWithQuery(query: object): SessionLifecycleManager {
   return {
     find: jest.fn().mockReturnValue({ query }),
     recordSubagentStop: jest.fn(),
+    recordSubagentSteering: jest.fn(),
   } as unknown as SessionLifecycleManager;
 }
 
@@ -152,6 +153,16 @@ describe('SubagentMessageDispatcher.stopSubagent — Fix 3', () => {
 // ---------------------------------------------------------------------------
 
 describe('SubagentMessageDispatcher.sendToSubagent — Fix 3', () => {
+  it('records human steering before sending directly to the SDK', async () => {
+    const query = {
+      streamInput: jest.fn(async () => {
+        expect(lifecycle.recordSubagentSteering).toHaveBeenCalledWith({ query });
+      }),
+    };
+    const lifecycle = makeLifecycleWithQuery(query);
+    await buildDispatcher(lifecycle).sendToSubagent('sess-2', 'tool-use-abc', 'hello');
+  });
+
   it('throws RpcUserError(SESSION_ENDED) when streamInput rejects', async () => {
     const query = {
       streamInput: jest.fn().mockRejectedValue(new Error('stream closed')),

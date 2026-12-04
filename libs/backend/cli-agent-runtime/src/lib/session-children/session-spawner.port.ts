@@ -321,6 +321,7 @@ export type SessionChildSuccessionRefusalCode =
   | 'not-a-live-child'
   | 'succession-in-progress'
   | 'max-successions-reached'
+  | 'live-work'
   | 'chat-runtime-unavailable'
   | 'session-start-failed';
 
@@ -585,7 +586,7 @@ export interface ISessionSpawner {
    */
   retireAcknowledgedPredecessor?(
     successorSessionId: string,
-  ): 'retired' | 'awaiting-turn-end' | 'none';
+  ): 'retired' | 'awaiting-turn-end' | 'awaiting-work' | 'none';
   send(request: SessionChildSendRequest): Promise<SessionChildSendResult>;
   status(
     query: SessionChildQuery,

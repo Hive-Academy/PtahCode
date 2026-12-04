@@ -203,7 +203,10 @@ function createMockPluginLoader(
     ),
     getWorkspacePluginConfigForWrite: jest.fn().mockResolvedValue(
       overrides.workspaceConfig ?? {
-        enabledPluginIds: [], disabledSkillIds: [], disabledPluginIds: [], lastUpdated: 0,
+        enabledPluginIds: [],
+        disabledSkillIds: [],
+        disabledPluginIds: [],
+        lastUpdated: 0,
       },
     ),
     saveWorkspacePluginConfig: jest.fn().mockResolvedValue(undefined),
@@ -1371,7 +1374,7 @@ describe('PluginRpcHandlers', () => {
         },
         uninstall: () => Promise.resolve([]),
         intentScopeOf: () => undefined,
-        listInstalled: () => Promise.resolve([]),
+        listInstalledStrict: () => Promise.resolve([]),
       };
       const h = makeHarness({
         workspaceRoot: null,

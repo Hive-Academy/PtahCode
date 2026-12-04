@@ -20,8 +20,10 @@ import {
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  SessionChildRegistry,
   type ISessionHandoff,
   type ISessionHandoffChain,
 } from '@ptah-extension/cli-agent-runtime';
@@ -31,6 +33,7 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 import { SessionHandoffChainRpcHandlers } from './session-handoff-rpc.handlers';
+import { CHAT_TOKENS } from '../chat/tokens';
 
 const WORKSPACE = '/fake/workspace';
 const SESSION_A = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
@@ -38,6 +41,7 @@ const SESSION_B = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000002';
 const SESSION_C = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000003';
 const METHOD = 'session:handoffChain';
 const STATUS_METHOD = 'session:handoffStatus';
+const WORK_STATUS_METHOD = 'session:handoffWorkStatus';
 
 interface Fakes {
   logger: MockLogger;
@@ -45,6 +49,13 @@ interface Fakes {
   chain: jest.Mocked<ISessionHandoffChain>;
   handoff: jest.Mocked<ISessionHandoff>;
   metadataStore: { get: jest.Mock };
+  lifecycle: { find: jest.Mock };
+  turns: { get: jest.Mock };
+  subagents: { getRunningBySession: jest.Mock; getBackgroundAgents: jest.Mock };
+  stream: { isStreaming: jest.Mock };
+  lanes: { listTrackedAgents: jest.Mock };
+  runtime: { resolve: jest.Mock };
+  children: { childrenOf: jest.Mock };
 }
 
 function makeFakes(): Fakes {
@@ -62,16 +73,35 @@ function makeFakes(): Fakes {
       status: jest.fn().mockResolvedValue({ state: 'absent', successorSessionId: null }),
     },
     metadataStore: { get: jest.fn().mockResolvedValue(null) },
+    lifecycle: { find: jest.fn() },
+    turns: { get: jest.fn() },
+    subagents: {
+      getRunningBySession: jest.fn().mockReturnValue([]),
+      getBackgroundAgents: jest.fn().mockReturnValue([]),
+    },
+    stream: { isStreaming: jest.fn().mockReturnValue(true) },
+    lanes: { listTrackedAgents: jest.fn().mockReturnValue([]) },
+    runtime: { resolve: jest.fn().mockReturnValue({ kind: 'unresolved' }) },
+    children: { childrenOf: jest.fn().mockReturnValue([]) },
   };
 }
 
 function build(
   fakes: Fakes,
-  opts: { withChain?: boolean; withMetadata?: boolean; withHandoff?: boolean } = {},
+  opts: { withChain?: boolean; withMetadata?: boolean; withHandoff?: boolean; withLifecycle?: boolean } = {},
 ): void {
   const child = container.createChildContainer();
   child.registerInstance(TOKENS.LOGGER, fakes.logger);
   child.registerInstance(TOKENS.RPC_HANDLER, fakes.rpcHandler);
+  if (opts.withLifecycle ?? true) {
+    child.registerInstance(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, fakes.lifecycle);
+  }
+  child.registerInstance(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY, fakes.turns);
+  child.registerInstance(TOKENS.SUBAGENT_REGISTRY_SERVICE, fakes.subagents);
+  child.registerInstance(CHAT_TOKENS.STREAM_BROADCASTER, fakes.stream);
+  child.registerInstance(TOKENS.AGENT_PROCESS_MANAGER, fakes.lanes);
+  child.registerInstance(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, fakes.runtime);
+  child.registerInstance(SessionChildRegistry, fakes.children as unknown as SessionChildRegistry);
   if (opts.withChain ?? true) {
     child.registerInstance(
       CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_CHAIN,
@@ -118,7 +148,7 @@ function metadata(name: string) {
 
 describe('SessionHandoffChainRpcHandlers', () => {
   it('owns exactly session:handoffChain', () => {
-    expect([...SessionHandoffChainRpcHandlers.METHODS]).toEqual([METHOD, STATUS_METHOD]);
+    expect([...SessionHandoffChainRpcHandlers.METHODS]).toEqual([METHOD, STATUS_METHOD, WORK_STATUS_METHOD]);
   });
 
   it.each([
@@ -280,6 +310,19 @@ describe('session:handoffStatus', () => {
     expect(fakes.handoff.status).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoot: resolve(WORKSPACE) }));
   });
 
+  it('forwards deferred retirement and its work count', async () => {
+    const fakes = makeFakes();
+    fakes.metadataStore.get.mockResolvedValue(metadata('Plan'));
+    const status = {
+      state: 'closePending', successorSessionId: SESSION_B,
+      retirementDeferred: 'live-work', retirementWorkCount: 2,
+    } as const;
+    fakes.handoff.status.mockResolvedValue(status);
+    build(fakes);
+    const response = await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
+    expect(response.data).toEqual(status);
+  });
+
   it.each([
     {},
     { sessionId: '', tabId: 'tab-a' },
@@ -314,5 +357,121 @@ describe('session:handoffStatus', () => {
       expect.stringContaining('status read failed'),
       failure,
     );
+  });
+});
+
+describe('session:handoffWorkStatus', () => {
+  const tabId = 'tab-a';
+  const quietTurn = {
+    phase: 'idle', backgroundTasks: [], sessionCrons: [], lastAssistantMessage: 'Task finished',
+  };
+  function harness(withLifecycle = true) {
+    const fakes = makeFakes();
+    const record = {
+      tabId, realSessionId: SESSION_A, query: {}, abortController: new AbortController(),
+      turnInFlight: false, messageQueue: [], awaitingEcho: null,
+      activityHold: { readLiveWork: jest.fn().mockReturnValue([]) },
+    };
+    fakes.lifecycle.find.mockReturnValue(record);
+    fakes.turns.get.mockReturnValue(quietTurn);
+    build(fakes, { withLifecycle });
+    const callWorkStatus = () => fakes.rpcHandler.handleMessage({
+      method: WORK_STATUS_METHOD,
+      params: { sessionId: SESSION_A, tabId },
+      correlationId: 'corr-handoff-work-status',
+    });
+    return { fakes, record, callWorkStatus };
+  }
+
+  it('requires an attached query, turn state and live work inventory', async () => {
+    const { fakes, record, callWorkStatus } = harness();
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    record.activityHold.readLiveWork.mockReturnValueOnce(undefined);
+    expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
+    fakes.turns.get.mockReturnValue(undefined);
+    expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
+    fakes.turns.get.mockReturnValue(quietTurn);
+    fakes.stream.isStreaming.mockReturnValue(false);
+    expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
+  });
+
+  it('defers a starting task reported by the live query before the next Stop snapshot', async () => {
+    const { record, callWorkStatus } = harness();
+    record.activityHold.readLiveWork.mockReturnValueOnce(['starting-task']);
+    expect((await callWorkStatus()).data).toEqual({
+      state: 'busy', work: [{ kind: 'sdk-work', ids: ['starting-task'] }],
+    });
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+  });
+
+  it.each(['starting', 'running'])('defers a %s CLI lane owned by the session', async (status) => {
+    const { fakes, callWorkStatus } = harness();
+    fakes.lanes.listTrackedAgents.mockReturnValue([
+      { parentSessionId: SESSION_B, status },
+      { agentId: 'lane-a', parentSessionId: tabId, status },
+    ]);
+    expect((await callWorkStatus()).data).toEqual({
+      state: 'busy', work: [{ kind: 'lane', ids: ['lane-a'] }],
+    });
+    fakes.lanes.listTrackedAgents.mockReturnValue([
+      { parentSessionId: SESSION_B, status },
+      { parentSessionId: tabId, status: 'completed' },
+    ]);
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+  });
+
+  it.each(['codex-app-server', 'provider-session'] as const)('uses the %s runtime without an SDK lifecycle', async (runtime) => {
+    const { fakes, callWorkStatus } = harness(false);
+    fakes.runtime.resolve.mockReturnValue({ kind: 'resolved', session: { runtime, tabId, sessionId: SESSION_A } });
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'generating' });
+    expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
+    fakes.turns.get.mockReturnValue(quietTurn);
+    fakes.children.childrenOf.mockReturnValue([{ childSessionId: 'child-a' }]);
+    expect((await callWorkStatus()).data).toEqual({
+      state: 'busy', work: [{ kind: 'child', ids: ['child-a'] }],
+    });
+  });
+
+  it('checks the inventory for a query-less Claude session and keeps read failures unknown', async () => {
+    const { fakes, callWorkStatus } = harness();
+    fakes.lifecycle.find.mockReturnValue(undefined);
+    fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'sleeping' });
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    fakes.lanes.listTrackedAgents.mockImplementation(() => { throw new Error('Unavailable'); });
+    expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
+  });
+
+  it('treats a rebound tab as unknown', async () => {
+    const { record, callWorkStatus } = harness();
+    record.realSessionId = SESSION_B;
+    expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
+  });
+
+  it('defers an SDK turn before the turn snapshot reports generating', async () => {
+    const { record, callWorkStatus } = harness();
+    record.turnInFlight = true;
+    expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
+  });
+
+  it.each(['getRunningBySession', 'getBackgroundAgents'] as const)(
+    'includes live subagents from %s under either owner', async (method) => {
+      const { fakes, callWorkStatus } = harness();
+      for (const owner of [SESSION_A, tabId]) {
+        fakes.subagents[method].mockImplementation((id) => id === owner ? [{ toolCallId: 'agent-a' }] : []);
+        expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{ kind: 'subagent', ids: ['agent-a'] }] });
+      }
+    },
+  );
+
+  it.each([
+    ['a background shell task', { backgroundTasks: [{ id: 'shell', taskType: 'local_bash' }] }, { kind: 'background-task', ids: ['shell'] }],
+    ['a pending wakeup', { sessionCrons: [{ id: 'wakeup' }] }, { kind: 'wakeup', ids: ['wakeup'] }],
+  ])('defers %s even after the foreground turn has ended', async (_label, work, group) => {
+    const { fakes, callWorkStatus } = harness();
+    fakes.turns.get.mockReturnValue({ ...quietTurn, ...work });
+    expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [group] });
+    fakes.turns.get.mockReturnValue(quietTurn);
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
   });
 });

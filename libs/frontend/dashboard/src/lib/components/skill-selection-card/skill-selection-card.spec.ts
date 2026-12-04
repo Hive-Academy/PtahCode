@@ -39,8 +39,7 @@ import { SkillSelectionCardComponent } from './skill-selection-card.component';
 /**
  * Minimal stand-in for the core `RpcResult` shape: `isSuccess()`, `.data`,
  * `.error`. Mirrors the real class's truthiness rule (success AND data !==
- * undefined) — see `harness-card.spec.ts` / `smithery-surface.component.spec.ts`
- * for the same idiom.
+ * undefined) — see `harness-card.spec.ts` for the same idiom.
  */
 function ok<T>(data: T) {
   return {

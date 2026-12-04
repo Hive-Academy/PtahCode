@@ -179,7 +179,7 @@ export function createProviderSessionStartOptions(
 }
 
 /**
- * The user's MCP servers (Smithery, OAuth, caller overrides) as ACP http
+ * The user's MCP servers (OAuth, caller overrides) as ACP http
  * attachments, like Codex chat's `userMcpServers`: an http(s) URL only (any
  * other server is skipped with a warning, the chat still starts), empty
  * header values dropped, `ptah` never taken from the user, and every server

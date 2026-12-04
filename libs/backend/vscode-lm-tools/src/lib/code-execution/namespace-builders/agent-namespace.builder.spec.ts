@@ -551,6 +551,32 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildAgentNamespace — spawn (ptahCliId)', () => {
+  it('keeps the completion contract and omits messaging on an explicit restored resume', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.registry?.spawnAgent.mockResolvedValue({
+      handle: { abort: new AbortController(), done: Promise.resolve(0), onOutput: jest.fn() },
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
+    });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'spawned-1' });
+    await buildAgentNamespace(deps).spawn({
+      task: 'Continue work',
+      ptahCliId: 'agent-a',
+      resumeSessionId: 'restored-thread',
+    });
+    const { renderLaneCompletionContract } = jest.requireMock<{
+      renderLaneCompletionContract: jest.Mock;
+    }>('@ptah-extension/cli-agent-runtime');
+    expect(renderLaneCompletionContract).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeMessaging: false }),
+    );
+    expect(mocks.registry?.spawnAgent).toHaveBeenCalledWith(
+      'agent-a',
+      'Continue work\n\nLANE_COMPLETION_CONTRACT',
+      expect.objectContaining({ resumeSessionId: 'restored-thread' }),
+    );
+  });
+
   it('forwards permission and network to the provider before SDK spawn', async () => {
     const { deps, mocks } = makeDeps();
     const handle: SdkHandle = { abort: new AbortController(), done: Promise.resolve(0), onOutput: jest.fn() };
@@ -574,7 +600,11 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
       renderLaneCompletionContract: jest.Mock;
     }>('@ptah-extension/cli-agent-runtime');
     expect(renderLaneCompletionContract).toHaveBeenLastCalledWith(
-      expect.objectContaining({ effectivePermission: 'plan' }),
+      expect.objectContaining({
+         effectivePermission: 'plan',
+         includeMessaging: true,
+         canUsePtahMcp: false,
+       }),
     );
   });
 

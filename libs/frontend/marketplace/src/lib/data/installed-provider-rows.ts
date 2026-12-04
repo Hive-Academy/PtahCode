@@ -18,7 +18,7 @@ import { encodeServerRef } from './server-ref';
 
 /**
  * The installed MCP servers as rows, decorated with the active workspace's
- * newest session report and the live OAuth / Smithery state. Reads only: it
+ * newest session report and the live OAuth state. Reads only: it
  * never calls `ensure()`, so the page decides what loads.
  *
  * Must run in an injection context below the Marketplace shell.

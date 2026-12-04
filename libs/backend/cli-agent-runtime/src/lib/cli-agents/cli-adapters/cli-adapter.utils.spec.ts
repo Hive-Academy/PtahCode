@@ -106,9 +106,9 @@ describe('buildTaskPrompt', () => {
       task: 'Do the work',
       workingDirectory: '/ws',
       projectGuidance: 'guidance '.repeat(9_000),
-      role: { name: 'reviewer', body: 'role '.repeat(9_000), sourcePath: '/ws/reviewer.md', bytes: 45_000 },
+      role: { name: 'reviewer', body: 'rôle '.repeat(9_000), sourcePath: '/ws/reviewer.md', bytes: 45_000 },
     }, 'opencode');
-    expect(prompt.match(/Lane policy id: ptah-lane-policy-v1/g)).toHaveLength(1);
+    expect(prompt.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
     expect(prompt).toContain('## Role: reviewer');
     expect(prompt).toContain('/ws/reviewer.md');
     expect(prompt).not.toContain('guidance guidance');
@@ -118,12 +118,13 @@ describe('buildTaskPrompt', () => {
   const toolPolicy = PTAH_LANE_POLICY;
 
   it('has one stable canary and the required tool table', () => {
-    expect(PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v1/g)).toHaveLength(1);
+    expect(PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
+    expect(PTAH_LANE_POLICY).toContain('Use only tools your list shows');
     expect(PTAH_LANE_POLICY).toContain('search your tool list for "ptah_"');
     expect(PTAH_LANE_POLICY).toContain('ui-ux-designer');
     expect(PTAH_LANE_POLICY).toContain('angular-frontend-patterns');
     expect(PTAH_LANE_POLICY).not.toContain('impeccable');
-    for (const key of ['ptah_code_search_symbols', 'ptah_ast_analyze', 'ptah_lsp_references', 'ptah_get_diagnostics', 'ptah_memory_search', 'ptah_search_files', 'ptah_context_enrich_file', 'ptah_get_dependents', 'ptah_web_search', 'ptah_browser_navigate', 'ptah_browser_screenshot', 'ptah_run_check']) {
+    for (const key of ['ptah_code_search_symbols', 'ptah_ast_analyze', 'ptah_lsp_references', 'ptah_get_diagnostics', 'ptah_memory_search', 'ptah_search_files', 'ptah_context_enrich_file', 'ptah_get_dependents', 'ptah_web_search', 'ptah_browser_navigate', 'ptah_browser_screenshot']) {
       expect(PTAH_LANE_POLICY).toContain(key);
     }
     expect(PTAH_LANE_POLICY).toContain('workspaceRoot: <absolute root>');
@@ -135,10 +136,23 @@ describe('buildTaskPrompt', () => {
     expect(PTAH_LANE_POLICY).toContain('tsc --noEmit');
   });
 
+  it('gives headless lanes focused verification and defers to workspace lane rules', () => {
+    for (const instruction of [
+      'You run headless. Decide from evidence without asking the user. Escalate only genuinely reserved decisions under the reporting rules.',
+      'Use focused test, type-check and lint commands for changed files only.',
+      'Read and follow lane verification rules in the workspace CLAUDE.md or AGENTS.md when present.',
+      'Run one heavy check at a time.',
+      'Unless the task asks, never run workspace-wide checks, project-wide verify wrappers, nx run-many (including ptah_run_check), or build, serve, dev, e2e or package targets.',
+    ]) {
+      expect(toolPolicy).toContain(instruction);
+    }
+  });
+
   it('does not name a CLI or model vendor', () => {
+    const policy = PTAH_LANE_POLICY.replace('CLAUDE.md', '');
     const roster = ['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'gemini', 'claude', 'openai', 'anthropic', 'xai', 'ollama', 'openrouter', 'glm', 'kimi', 'moonshot'];
     for (const name of roster) {
-      expect(PTAH_LANE_POLICY).not.toMatch(new RegExp(`\\b${name}\\b`, 'i'));
+      expect(policy).not.toMatch(new RegExp(`\\b${name}\\b`, 'i'));
     }
   });
 
@@ -230,7 +244,7 @@ describe('buildTaskPrompt', () => {
     });
 
     describe('preambles (TASK_2026_597, F6)', () => {
-      const messaging = { agentId: 'agent-42', mcpPort: 41739 };
+      const messaging = { agentId: 'agent-42', mcpPort: 41739, mcpToken: 'fixture-token' };
 
       const resumed = {
         ...base,
@@ -274,7 +288,7 @@ describe('buildTaskPrompt', () => {
           'opencode',
         );
 
-        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v1');
+        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v2');
         expect(prompt).not.toContain('Cost policy');
         expect(prompt).not.toContain('Two-way messaging:');
         expect(prompt.startsWith(base.task)).toBe(true);
@@ -292,7 +306,7 @@ describe('buildTaskPrompt', () => {
           'opencode',
         );
 
-        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v1');
+        expect(prompt).not.toContain('Lane policy id: ptah-lane-policy-v2');
         expect(prompt.startsWith(base.task)).toBe(true);
         expect(prompt).toContain('Two-way messaging:');
         expect(
@@ -410,6 +424,7 @@ describe('buildTaskPrompt', () => {
           role,
           agentId: 'agent-42',
           mcpPort: 41739,
+      mcpToken: 'fixture-token',
         },
         'opencode',
       );
@@ -566,7 +581,44 @@ describe('buildTaskPrompt', () => {
       workingDirectory: '/ws',
       agentId: 'agent-42',
       mcpPort: 41739,
+      mcpToken: 'fixture-token',
     };
+
+    it.each([
+      ['codex', undefined, 'ptah'],
+      ['antigravity', 'ptah_lane', 'ptah_lane'],
+    ] as const)('renders the %s alias and one reporting block on fresh and restored turns', (cli, ptahMcpDisplayName, displayName) => {
+      const options = { ...base, ptahMcpDisplayName, deliverables: ['/ws/report.md'] };
+      const resume = { resumeRestoresContext: true, resumeSessionId: 'session-1' };
+      const server = `The host attaches the Ptah MCP server as \`${displayName}\`.`;
+      const reportingRule = 'Call `ptah_agent_report` only for blockers';
+      const fresh = buildTaskPrompt(options, cli);
+      const restored = buildTaskPrompt({ ...options, ...resume }, cli);
+
+      for (const prompt of [fresh, restored]) {
+        expect(prompt.split('Two-way messaging:')).toHaveLength(2);
+        expect(prompt.split(server)).toHaveLength(2);
+        expect(prompt.split(reportingRule)).toHaveLength(2);
+        expect(prompt).toContain('regardless of prefix');
+        expect(prompt).toContain('If no tool ending in `ptah_agent_report` is listed, put your report in your final message');
+        const [messaging, completion] = prompt.split('## Before you exit');
+        expect(messaging).toContain(server);
+        expect(completion).toContain('- /ws/report.md');
+        expect(completion).toContain('Never end a turn claiming success for a file you did not write.');
+        expect(completion).not.toContain('ptah_agent_report');
+      }
+
+      const continued = buildTaskPrompt({
+        ...options,
+        ...resume,
+        resumeDeliveredPreambles: fullPromptPreambles(options),
+      }, cli);
+      expect(continued).not.toContain('Two-way messaging:');
+      expect(continued).not.toContain(server);
+      expect(continued).not.toContain(reportingRule);
+      expect(continued.split('## Before you exit')).toHaveLength(2);
+      expect(continued).toContain('- /ws/report.md');
+    });
 
     it('describes conditional closing reports', () => {
       const prompt = buildTaskPrompt(base);
@@ -591,16 +643,13 @@ describe('buildTaskPrompt', () => {
     });
 
     it('names no vendor', () => {
-      const prompt = buildTaskPrompt(base).toLowerCase();
+      const prompt = buildTaskPrompt(base).replace('CLAUDE.md', '').toLowerCase();
 
       for (const vendor of SYSTEM_CLI_TYPES) {
         expect(prompt).not.toMatch(new RegExp(`\\b${vendor}\\b`));
       }
     });
 
-    // The probe is the guidance block's own opening line, not
-    // `ptah_agent_report`: the lane completion contract (TASK_2026_515) names
-    // that tool on EVERY prompt, so it can no longer tell the two apart.
     it('is omitted without an MCP port, because the tools do not exist', () => {
       expect(buildTaskPrompt({ ...base, mcpPort: undefined })).not.toContain(
         'Two-way messaging:',
@@ -622,7 +671,7 @@ describe('buildTaskPrompt', () => {
 
       // Recorded, not a ceiling to grow into. The child prompt is argv on the
       // task-prompt adapters and the Windows `.cmd` fallback limit is 8,191.
-      expect(added).toBeLessThanOrEqual(2057);
+      expect(added).toBeLessThanOrEqual(1_100);
     });
   });
 });

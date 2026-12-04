@@ -454,9 +454,18 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(argsArg).not.toContain('--no-approve');
     });
 
-    it('ignores mcpPort (Pi has no MCP support)', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, mcpPort: 51820 });
+    it.each([undefined, 'sess-uuid'])('offers no Ptah attachment and requires a final-message report (resume=%s)', async (resumeSessionId) => {
+      // Pi has no MCP transport. Transport support is tracked separately.
+      expect(adapter.supportsMcp).toBe(false);
+      const handle = await adapter.runSdk({
+        ...baseOptions, agentId: 'pi-lane', mcpPort: 51820, mcpToken: 'fixture-token', resumeSessionId,
+      });
       collect(handle);
+      if (!currentChild) throw new Error('Pi did not spawn');
+      const prompt = String(writtenRequests(currentChild)[0]?.['message']);
+      expect(prompt).not.toContain('Two-way messaging:');
+      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+      expect(prompt).toContain('the absolute path of each file, and anything you could not do');
       currentChild?.stdout.write(
         JSON.stringify({ type: 'agent_settled' }) + '\n',
       );
@@ -464,6 +473,7 @@ describe('PiCliAdapter (RPC mode)', () => {
 
       const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
       expect(argsArg.join(' ')).not.toContain('51820');
+      expect(argsArg.join(' ')).not.toContain('fixture-token');
     });
 
     it('passes binaryPath through to spawnCli when provided', async () => {
@@ -545,11 +555,11 @@ describe('PiCliAdapter (RPC mode)', () => {
         '/proj',
         'pi-lane',
         'pi-append-system.md',
-        expect.stringContaining('Lane policy id: ptah-lane-policy-v1'),
+        expect.stringContaining('Lane policy id: ptah-lane-policy-v2'),
       );
       const content = write.mock.calls[0][3];
       expect(
-        content.match(/Lane policy id: ptah-lane-policy-v1/g),
+        content.match(/Lane policy id: ptah-lane-policy-v2/g),
       ).toHaveLength(1);
       expect(content).toContain('HARNESS CONTEXT');
       expect(content).toContain(renderRoleBlock(role, 'pi'));
@@ -593,7 +603,7 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(fallbackArgs).not.toContain('--append-system-prompt');
       expect(
         String(writtenRequests(spawnedChildren[2])[0]['message']),
-      ).toContain('Lane policy id: ptah-lane-policy-v1');
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
       spawnedChildren[2].stdout.write(
         JSON.stringify({ type: 'agent_settled' }) + '\n',
       );
@@ -622,7 +632,7 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(args).not.toContain('--append-system-prompt');
       expect(
         String(writtenRequests(spawnedChildren[1])[0]['message']),
-      ).toContain('Lane policy id: ptah-lane-policy-v1');
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
       spawnedChildren[1].stdout.write(
         JSON.stringify({ type: 'agent_settled' }) + '\n',
       );
@@ -636,7 +646,7 @@ describe('PiCliAdapter (RPC mode)', () => {
       });
       expect(
         String(writtenRequests(spawnedChildren[0])[0]['message']),
-      ).toContain('Lane policy id: ptah-lane-policy-v1');
+      ).toContain('Lane policy id: ptah-lane-policy-v2');
       currentChild?.emitClose(0);
       await handle.done;
     });

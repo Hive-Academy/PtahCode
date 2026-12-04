@@ -28,7 +28,6 @@
  * startup recovers it because the journal compares against the carrier.
  */
 import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
   createEvent,
@@ -243,6 +242,15 @@ export class TaskEndTransitionDetector {
   async resolveRepoId(root: string): Promise<string | null> {
     const result = await this.identities.resolve(root);
     return result.kind === 'ok' ? result.identity.repoId : null;
+  }
+
+  /** Main worktree root for a seen root, when git can prove it. */
+  async resolveMainRoot(root: string): Promise<string | null> {
+    const signal = this.abort.signal;
+    const result = await this.identities.resolve(root, signal);
+    if (result.kind !== 'ok' || result.identity.kind !== 'git') return null;
+    const mainRoot = await this.mainRoots.resolve(root, result.identity, signal);
+    return mainRoot === null ? null : normalizeWorkspaceRoot(mainRoot);
   }
 
   /**

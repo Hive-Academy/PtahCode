@@ -48,6 +48,18 @@ export class BotRepositoryError extends Error {
     this.name = 'BotRepositoryError';
   }
 }
+/**
+ * Runs synchronously inside `BotRepository.delete`'s transaction. It returns
+ * nothing: a caller that needs a result captures it in its own closure.
+ */
+export type BotDeleteHook = (botId: string, retention: BotRetention) => void;
+/**
+ * Scope-free liveness lookup for owners of bot data. Returns the bot whether
+ * or not it is archived, and null when it does not exist or is tombstoned.
+ */
+export interface BotLivenessReader {
+  findLiveById(id: string): StoredBot | null;
+}
 /** Scope roots must already be canonicalized and authorized by the caller.
  * workspace_root is compared exactly: pass the stored/open-folder spelling,
  * including case and separators. The 20 MiB quota covers staged images only;
@@ -55,8 +67,12 @@ export class BotRepositoryError extends Error {
  * list/get exclude tombstones; revisions returns [] for a deleted bot.
  * A later authorized retained-history read path is outside this port.
  * Every mutation is synchronous and atomic on the shared connection.
- * Memory/run ownership is handled by the application; this repository owns only
- * definitions, revisions and avatars, and never claims to purge external assets.
+ * This repository owns only definitions, revisions and avatars. Memory and run
+ * ownership belong to the application, which may pass `inTransaction` hooks to
+ * `delete`: they run synchronously inside the delete transaction, on the same
+ * connection, after the revision check and before the tombstone write. A hook
+ * throw rolls back the tombstone and every purge; a failed tombstone write
+ * rolls back every hook statement. A hook must not open its own transaction.
  */
 export interface BotRepository {
   list(scope: BotScope): StoredBot[];
@@ -71,6 +87,7 @@ export interface BotRepository {
     scope: BotScope,
     expectedRevision: number,
     retention: BotRetention,
+    inTransaction?: readonly BotDeleteHook[],
   ): BotDeleteResult;
   stageAvatar(
     imageId: string,

@@ -26,8 +26,9 @@ export type {
 } from './lib/ports/pr-status.port';
 export type { GitCleanupPort, TaskWorktreeInspection, GitCleanupResult } from './lib/ports/git-cleanup.port';
 export { TASK_END_HOOK_SECTION, TASK_END_HOOK_KEYS, TASK_END_HOOK_DEFAULTS } from './lib/config/task-end-hook-config';
-export { TaskCloseOutService } from './lib/close-out/task-close-out.service';
+export { TaskCloseOutService, type CloseOutStartResult } from './lib/close-out/task-close-out.service';
 export { TaskPrReconcilerService, type TaskPrReconcileTask } from './lib/close-out/task-pr-reconciler.service';
+export { reconcileScanPass, type ReconcileScanDeps, type ReconcileScanSummary } from './lib/close-out/task-pr-reconcile-scan';
 export type {
   GitReadResult,
   GitReadRunner,
@@ -38,6 +39,14 @@ export type {
 export type {
   ITaskEndStore,
   ITaskCloseOutStore,
+  CloseOutConflictField,
+  CloseOutIdentity,
+  CloseOutIdentityConflict,
+  CloseOutLookup,
+  CloseOutRunRecord,
+  CloseOutStep,
+  CloseOutStepRecord,
+  CloseOutStepState,
   TaskEndBaselineEntry,
   TaskEndDedupeKey,
   TaskEndDeferredCensusStep,
@@ -60,4 +69,4 @@ export type { TaskEndTransitionDetector } from './lib/trigger/task-end-transitio
 export type { TaskEndRunWorker } from './lib/worker/task-end-run-worker';
 export type { TaskEndRunReader } from './lib/read/task-end-run.reader';
 export { RepositoryIdentityResolver } from './lib/trigger/repository-identity';
-export { ReadOnlyGit } from './lib/ports/read-only-git';
+export { READ_ONLY_GIT_VECTORS, ReadOnlyGit } from './lib/ports/read-only-git';

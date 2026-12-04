@@ -36,7 +36,7 @@ export const CLAUDE_CONNECTOR_REMOVAL_REASON =
  *
  * The inference used here is the one the data actually supports: a session's
  * `mcp_servers` list is the union of what Ptah configured (the six harness
- * config files, `~/.claude.json`, and the Smithery / OAuth session overrides)
+ * config files, `~/.claude.json`, and the OAuth session overrides)
  * and what the user's claude.ai account contributed. `mcpDirectory:listInstalled`
  * returns exactly the first group. Whatever the session reports that the
  * installed list does not hold therefore came from the account.

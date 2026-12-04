@@ -60,4 +60,25 @@ describe('ReviewFindingCardComponent', () => {
     expect(card.reply()).toBe('');
     expect(card.replyOpen()).toBe(false);
   });
+  it.each([
+    ['cross-family', 'Cross-family verified'],
+    ['same-family-weaker', 'Same-family · weaker'],
+  ] as const)('labels verification %s readably with the raw value in the title', (verification, label) => {
+    TestBed.configureTestingModule({ imports: [ReviewFindingCardComponent] });
+    const fixture = TestBed.createComponent(ReviewFindingCardComponent);
+    fixture.componentRef.setInput('view', { ...view, verification }); fixture.componentRef.setInput('triage', openTriage);
+    fixture.detectChanges();
+    const chip = fixture.nativeElement.querySelector('[data-testid="review-finding-verification"]') as HTMLElement;
+    expect(chip.textContent?.trim()).toBe(label);
+    expect(chip.getAttribute('title')).toContain(verification);
+  });
+  it('shows confidence with its word and a left accent for Critical', () => {
+    TestBed.configureTestingModule({ imports: [ReviewFindingCardComponent] });
+    const fixture = TestBed.createComponent(ReviewFindingCardComponent);
+    fixture.componentRef.setInput('view', view); fixture.componentRef.setInput('triage', openTriage);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('90%');
+    expect(fixture.nativeElement.textContent).toContain('confidence');
+    expect(fixture.nativeElement.querySelector('[data-testid="review-finding-card"]').classList.contains('border-l-state-err')).toBe(true);
+  });
 });

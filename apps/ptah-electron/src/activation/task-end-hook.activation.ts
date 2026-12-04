@@ -3,14 +3,16 @@ import {
   connectTaskEndHook,
   type TaskEndHookHandle,
   type TaskPrReconcilerService,
-  type TaskPrReconcileTask,
+  reconcileScanPass,
+  type ReconcileScanDeps,
+  type TaskCloseOutService,
   type ITaskCloseOutStore,
   TASK_END_HOOK_SECTION,
   TASK_END_HOOK_KEYS,
   TASK_END_HOOK_DEFAULTS,
 } from '@ptah-extension/task-end-hook';
 import { TASK_SPECS_TOKENS, type TaskIndexService } from '@ptah-extension/task-specs';
-import { PLATFORM_TOKENS, type IWorkspaceProvider, type IDisposable } from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS, normalizeWorkspaceRoot, type IWorkspaceProvider, type IDisposable } from '@ptah-extension/platform-core';
 import { SESSION_ORGANIZATION_TOKENS, type SessionOrganizationStore } from '@ptah-extension/session-organization';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { DependencyContainer } from 'tsyringe';
@@ -61,11 +63,17 @@ export async function startTaskEndHook(
   }
 
   let disposed = false;
+  const continuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearContinuations = (): void => {
+    for (const timer of continuationTimers.values()) clearTimeout(timer);
+    continuationTimers.clear();
+  };
   let reconcileSubscription: IDisposable | null = null;
   let reconciler: TaskPrReconcilerService | null = null;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    clearContinuations();
     signal.removeEventListener('abort', dispose);
     reconcileSubscription?.dispose();
     reconciler?.dispose();
@@ -81,84 +89,110 @@ export async function startTaskEndHook(
     hook.worker.start();
     hook.detector.subscribe();
     try {
-    if (container.isRegistered(TASK_END_TOKENS.PR_RECONCILER) &&
-        container.isRegistered(TASK_END_TOKENS.STORE) &&
-        container.isRegistered(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE) &&
-        container.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER) &&
-        container.isRegistered(SESSION_ORGANIZATION_TOKENS.STORE)) {
-      reconciler = container.resolve<TaskPrReconcilerService>(TASK_END_TOKENS.PR_RECONCILER);
-      const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
-      const index = container.resolve<TaskIndexService>(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE);
-      const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
-      const organization = container.resolve<SessionOrganizationStore>(SESSION_ORGANIZATION_TOKENS.STORE);
-      const scan = async (root: string): Promise<void> => {
-        const listing = await index.list(root);
-        const repoId = hook.detector.cachedRepoId(root);
-        if (!repoId || disposed) return;
-        let lookupFailures = 0;
-        for (const row of listing.tasks) {
-          if (!row.frontmatterValid || (row.status !== 'in_progress' && row.status !== 'in_review' && row.status !== 'done')) {
-            logger.info?.('Task PR reconcile skipped', { taskId: row.id,
-              reason: row.frontmatterValid ? 'ineligible-status' : 'invalid-frontmatter' });
-            continue;
-          }
-          const optedIn = workspace.getConfiguration<unknown>(
-            TASK_END_HOOK_SECTION, TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch,
-            TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch) === true;
-          const previous = store.getCloseOutForTask(repoId, row.id);
-          if (previous && previous.steps.every(step => step.state === 'ok' || step.state === 'skipped' ||
-              (step.state === 'refused' && (step.reason !== 'pending-user-approval' || !optedIn)))) {
-            logger.info?.('Task PR reconcile skipped', { taskId: row.id, reason: 'close-out-complete' });
-            continue;
-          }
-          const sessionIds = organization.listTaskLinks(root, [row.id]).map((link) => link.sessionId);
-          const organizations = sessionIds.map((id) => organization.getOrganization(root, id));
-          const candidate = organizations.find((entry) => entry?.worktreePath && entry.branch);
-          const worktreePath = candidate?.worktreePath ?? previous?.worktreePath;
-          const branch = candidate?.branch ?? previous?.branch;
-          if (!worktreePath || !branch) {
-            logger.info?.('Task PR reconcile skipped', { taskId: row.id,
-              reason: organizations.some((entry) => entry?.worktreePath) ? 'no-branch' : 'no-session-link' });
-            continue;
-          }
-          const task: TaskPrReconcileTask = {
-            repoId, taskId: row.id, mainRoot: root,
-            worktreePath, branch,
-            status: row.carrierStatus ?? row.status, sessionIds,
-            autoRemoveMergedWorktreeAndBranch: optedIn,
+      if (container.isRegistered(TASK_END_TOKENS.PR_RECONCILER) &&
+          container.isRegistered(TASK_END_TOKENS.CLOSE_OUT_SERVICE) &&
+          container.isRegistered(TASK_END_TOKENS.STORE) &&
+          container.isRegistered(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE) &&
+          container.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER) &&
+          container.isRegistered(SESSION_ORGANIZATION_TOKENS.STORE)) {
+        const prReconciler = container.resolve<TaskPrReconcilerService>(TASK_END_TOKENS.PR_RECONCILER);
+        reconciler = prReconciler;
+        const closeOut = container.resolve<TaskCloseOutService>(TASK_END_TOKENS.CLOSE_OUT_SERVICE);
+        const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
+        const index = container.resolve<TaskIndexService>(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE);
+        const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+        const organization = container.resolve<SessionOrganizationStore>(SESSION_ORGANIZATION_TOKENS.STORE);
+        const isActive = (): boolean => !disposed && reconciler === prReconciler;
+
+        const scan = async (root: string): Promise<void> => {
+          const deps: ReconcileScanDeps = {
+            listTasks: (root) => index.list(root),
+            listTaskLinks: (root, taskId) => organization.listTaskLinks(root, [taskId]).map(({ sessionId }) => {
+              const entry = organization.getOrganization(root, sessionId);
+              return {
+                sessionId,
+                worktreePath: entry?.worktreePath ?? undefined,
+                branch: entry?.branch ?? undefined,
+              };
+            }),
+            resolveRepoId: async (root) => {
+              const repoId = await hook.detector.resolveRepoId(root);
+              return isActive() ? repoId : null;
+            },
+            resolveMainRoot: (root) => isActive() ? hook.detector.resolveMainRoot(root) : Promise.resolve(null),
+            getCloseOutForTask: (repoId, taskId, prNumber) => store.getCloseOutForTask(repoId, taskId, prNumber),
+            listIncompleteRuns: (repoId) => store.listIncompleteRuns(repoId),
+            isOptedIn: () => workspace.getConfiguration<unknown>(
+              TASK_END_HOOK_SECTION,
+              TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch,
+              TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch,
+            ) === true,
+            scheduleContinuation: (delayMs) => schedule(root, delayMs),
+            reconcile: (input, hasCloseOut) => isActive() ? prReconciler.reconcile(input, hasCloseOut) : Promise.resolve({ kind: 'unknown' }),
+            resumeStored: (run, request) => isActive() ? closeOut.run(request) : Promise.resolve(run),
+            warnLearningWait: (record, request) => {
+              if (isActive()) prReconciler.watchLearningWait(record, request);
+            },
+            logger: {
+              warn: (message, summary) => {
+                if (isActive()) (logger.warn ?? logger.info)?.call(logger, message, summary);
+              },
+            },
           };
-          if (disposed) return;
-          const result = await reconciler?.reconcile(task);
-          if (result?.kind === 'unknown' && result.lookupFailed) lookupFailures++;
+          const summary = await reconcileScanPass(deps, root);
+          if (isActive() && Object.keys(summary.failed).length === 0) {
+            logger.info?.('Task PR reconcile scan', summary);
+          }
+        };
+
+        const scans = new Map<string, { queued: boolean }>();
+        const schedule = (root: string, delayMs = 0): void => {
+          if (!isActive()) return;
+          const key = normalizeWorkspaceRoot(root);
+          const timer = continuationTimers.get(key);
+          if (delayMs > 0) {
+            if (timer === undefined) {
+              continuationTimers.set(key, setTimeout(() => {
+                continuationTimers.delete(key);
+                schedule(root);
+              }, delayMs));
+            }
+            return;
+          }
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            continuationTimers.delete(key);
+          }
+          const running = scans.get(key);
+          if (running) {
+            running.queued = true;
+            return;
+          }
+          const state = { queued: false };
+          scans.set(key, state);
+          void (async () => {
+            do {
+              state.queued = false;
+              try {
+                await scan(root);
+              } catch (error: unknown) {
+                if (isActive()) {
+                  logger.error('Task PR reconcile failed', error instanceof Error ? error : new Error(String(error)));
+                }
+              }
+            } while (state.queued && isActive());
+            scans.delete(key);
+          })();
+        };
+        reconcileSubscription = index.onDidChangeIndex((event) => schedule(event.workspaceRoot));
+        for (const root of workspace.getWorkspaceFolders()) {
+          schedule(root);
+          const repoId = hook.detector.cachedRepoId(root);
+          if (repoId && store.mergedTaskIds(repoId).size > 0) index.notifyStatusOverlayChanged(root);
         }
-        if (lookupFailures) logger.warn?.('Task PR lookup failed during scan', { count: lookupFailures });
-      };
-      const report = (error: unknown): void => {
-        logger.error('Task PR reconcile failed', error instanceof Error ? error : new Error(String(error)));
-      };
-      const scans = new Map<string, { running: boolean; queued: boolean }>();
-      const schedule = (root: string): void => {
-        const state = scans.get(root) ?? { running: false, queued: false };
-        if (state.running) { state.queued = true; return; }
-        state.running = true;
-        scans.set(root, state);
-        void (async () => {
-          do {
-            state.queued = false;
-            try { await scan(root); } catch (error: unknown) { report(error); }
-          } while (state.queued && !disposed);
-          state.running = false;
-          scans.delete(root);
-        })();
-      };
-      reconcileSubscription = index.onDidChangeIndex((event) => schedule(event.workspaceRoot));
-      for (const root of workspace.getWorkspaceFolders()) {
-        schedule(root);
-        const repoId = hook.detector.cachedRepoId(root);
-        if (repoId && store.mergedTaskIds(repoId).size > 0) index.notifyStatusOverlayChanged(root);
       }
-    }
     } catch (error: unknown) {
+      clearContinuations();
       reconcileSubscription?.dispose();
       reconciler?.dispose();
       reconcileSubscription = null;

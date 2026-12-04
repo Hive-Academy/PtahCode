@@ -1,4 +1,4 @@
-import { phaseKindForRole } from '@ptah-extension/shared';
+import { PHASE_KINDS, phaseKindForRole } from '@ptah-extension/shared';
 import type {
   OutcomeTaskKind,
   OutcomeTaskKindSource,
@@ -75,4 +75,12 @@ export function resolveTaskKind(
   const mapped = taskKindForRole(role);
   if (mapped) return { taskKind: mapped, taskKindSource: 'mapped' };
   return { taskKind: null, taskKindSource: 'unclassified' };
+}
+
+/** Returns the matching phase for a known task kind. */
+export function phaseKindForTaskKind(
+  taskKind: OutcomeTaskKind | null,
+): PhaseKind | null {
+  if (taskKind === null) return null;
+  return PHASE_KINDS.find((kind) => kind === taskKind) ?? null;
 }

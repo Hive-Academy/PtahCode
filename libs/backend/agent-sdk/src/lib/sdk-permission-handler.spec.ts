@@ -55,6 +55,7 @@ function makeHandler(
   } | null,
   budgetMonitor?: ConstructorParameters<typeof SdkPermissionHandler>[6],
   targetToolCallId?: string,
+  deliver?: (message: SentMessage) => boolean | Promise<boolean>,
 ): {
   handler: SdkPermissionHandler;
   logger: MockLogger;
@@ -71,7 +72,7 @@ function makeHandler(
         payload: Record<string, unknown>,
       ) => {
         sent.push({ viewType, type, payload });
-        return true;
+        return deliver ? deliver({ viewType, type, payload }) : true;
       },
     ),
   };
@@ -114,7 +115,8 @@ describe('SDK SendMessage budget gate', () => {
   const session = asSessionId('11111111-2222-4333-8444-555555555555');
   it.each([
     [849, false, 'allow'],
-    [850, false, 'deny'],
+    [850, false, 'allow'],
+    [1000, false, 'allow'],
     [1000, true, 'deny'],
   ] as const)(
     'routes %s tokens (stopped=%s) as %s',
@@ -202,6 +204,7 @@ describe('SDK SendMessage budget gate', () => {
       monitor,
       'tool-call-1',
     );
+    handler.setPermissionLevel('yolo');
     const result = await handler.createCallback(session)(
       'SendMessage',
       { to: 'reviewer' },
@@ -211,9 +214,7 @@ describe('SDK SendMessage budget gate', () => {
         requestId: 'send-3',
       },
     );
-    expect(result).toEqual(
-      expect.objectContaining({ behavior: 'deny', interrupt: false }),
-    );
+    expect(result?.behavior).toBe('allow');
     expect(monitor.getAgentBudgetState).toHaveBeenCalledWith(
       'tool-call-1',
       session,
@@ -322,7 +323,7 @@ describe('SDK SendMessage budget gate', () => {
     },
   );
 
-  it('refuses new work for a paused live agent with Ptah copy and without implying a stop', () => {
+  it('shares the advisory allowance with the PreToolUse route for a legacy budget pause', () => {
     if (!session) throw new Error('Expected a valid fixture session');
     const monitor = {
       getAgentBudgetState: jest.fn(() => ({
@@ -337,11 +338,7 @@ describe('SDK SendMessage budget gate', () => {
     };
     const { handler } = makeHandler(undefined, undefined, monitor);
     const refusal = handler.budgetSendMessageRefusal('paused-agent', session);
-    expect(refusal).toContain(
-      'Ptah budget monitor paused new work for paused-agent',
-    );
-    expect(refusal).toContain('The execution remains live');
-    expect(refusal).not.toMatch(/stopped|interrupted|the user/i);
+    expect(refusal).toBeUndefined();
   });
 
   it('shares the budget refusal with the PreToolUse route and logs its denial', () => {
@@ -1908,8 +1905,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // "the user doesn't want to take this action" string, which is how this
       // path used to read to the model as a deliberate deny (TASK_2026_247).
       expect(result.interrupt).toBe(false);
-      expect(result.message).toMatch(/^Ptah host denied Bash/);
-      expect(result.message).not.toMatch(/user|SYSTEM ABORT/i);
+      expect(result.origin).toBe('host-timeout');
+      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
         String(call[0]).toLowerCase().includes('timed out'),
@@ -1920,6 +1918,7 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
         pendingRequests: Map<string, unknown>;
         pendingRequestContext: Map<string, unknown>;
       };
+      expect(handler.cancelRequest(requestId, 'host-timeout')).toBe(false);
       expect(internal.pendingRequests.has(requestId)).toBe(false);
       expect(internal.pendingRequestContext.has(requestId)).toBe(false);
       expect(jest.getTimerCount()).toBe(0);
@@ -2046,8 +2045,9 @@ describe('SdkPermissionHandler - F2 unroutable deny-timeout (TASK_2026_155, Task
       // A timeout is a system abort, not a refusal — same contract as the
       // unroutable window, so the model is not told the user objected.
       expect(result.interrupt).toBe(false);
-      expect(result.message).toMatch(/^Ptah host denied Bash/);
-      expect(result.message).not.toMatch(/user|SYSTEM ABORT/i);
+      expect(result.origin).toBe('host-timeout');
+      expect(result.message).toMatch(/^Ptah host closed the permission request for Bash because the request timed out/);
+      expect(result.message).toContain(HOST_CONTINUATION);
 
       const warnedTimeout = (logger.warn as jest.Mock).mock.calls.some((call) =>
         String(call[0]).toLowerCase().includes('timed out'),
@@ -2305,10 +2305,14 @@ describe('PermissionRequestSchema - UUID validation', () => {
 // Asserting only one side cannot tell them apart and would not catch that.
 // ===========================================================================
 
+const HOST_CONTINUATION =
+  'The user did not deny it. Do not stop. Continue with other work and ask for permission again if the action is still needed.';
+
 interface DenyResult {
   behavior: string;
   message?: string;
   interrupt?: boolean;
+  origin?: string;
 }
 
 describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
@@ -2345,7 +2349,7 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     return (broadcast!.payload as unknown as PermissionRequestPayload).id;
   }
 
-  const NO_HOST_WORDING = /user|SYSTEM ABORT|Extension deactivated/i;
+  const NO_HOST_WORDING = /denied by user|user denied permission|SYSTEM ABORT|Extension deactivated/i;
 
   it('a teardown-closed request yields interrupt:false and Ptah-labeled copy', async () => {
     const { handler, sent } = makeHandler();
@@ -2362,10 +2366,12 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     // interrupt:true is what makes the CLI swap in its canned user-denial
     // string. A host-closed request MUST NOT take that path.
     expect(result.interrupt).toBe(false);
+    expect(result.origin).toBe('host-teardown');
     expect(result.message).toMatch(
-      /^Ptah host closed the permission request for Bash/,
+      /^Ptah host closed the permission request for Bash because the session ended/,
     );
     expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
   });
 
   it('a genuine user deny still yields interrupt:true and the user’s own reason', async () => {
@@ -2402,10 +2408,12 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     const result = (await pending) as unknown as DenyResult;
     expect(result.behavior).toBe('deny');
     expect(result.interrupt).toBe(false);
+    expect(result.origin).toBe('host-teardown');
     expect(result.message).toMatch(
-      /^Ptah host closed the permission request for Bash/,
+      /^Ptah host closed the permission request for Bash because the session ended/,
     );
     expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
   });
 
   it('dispose() resolves pending requests as a non-interrupting host-shutdown deny', async () => {
@@ -2418,13 +2426,16 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     const result = (await pending) as unknown as DenyResult;
     expect(result.behavior).toBe('deny');
     expect(result.interrupt).toBe(false);
-    expect(result.message).toMatch(/the host is shutting down/);
+    expect(result.origin).toBe('host-disposal');
+    expect(result.message).toMatch(/the host shut down/);
     expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.message).toContain(HOST_CONTINUATION);
   });
 
-  it('an aborted signal yields a non-interrupting cancelled deny', async () => {
+  it.each([true, false])('an aborted signal yields host teardown (aborted before delivery: %s)', async (preAborted) => {
     const { handler, sent } = makeHandler();
     const ac = new AbortController();
+    if (preAborted) ac.abort();
     const pending = handler.createCallback(
       asSessionId(SESSION_UUID),
       undefined,
@@ -2435,14 +2446,14 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
       { signal: ac.signal, toolUseID: 'abort-tool', requestId: 'abort-tool' },
     );
     await flushMicrotasks();
-    expect(sent.length).toBeGreaterThan(0);
-    ac.abort();
+    expect(sent.some((message) => message.type === MESSAGE_TYPES.PERMISSION_REQUEST)).toBe(!preAborted);
+    if (!preAborted) ac.abort();
 
     const result = (await pending) as unknown as DenyResult;
     expect(result.behavior).toBe('deny');
     expect(result.interrupt).toBe(false);
-    expect(result.message).toMatch(/the permission request was cancelled/);
-    expect(result.message).not.toMatch(NO_HOST_WORDING);
+    expect(result.origin).toBe('host-teardown');
+    expect(result.message).toBe('Ptah closed the permission request because the tool call was interrupted.');
   });
 
   it('a webview payload cannot claim a host origin on a user deny', async () => {
@@ -2461,6 +2472,81 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
     const result = (await pending) as unknown as DenyResult;
     expect(result.interrupt).toBe(true);
     expect(result.message).toBe('No shell here');
+    expect(result.origin).toBeUndefined();
+  });
+
+  it('preserves explicit deny_with_message and its non-interrupting feedback', async () => {
+    const { handler, sent } = makeHandler();
+    const pending = startRequest(handler, sent);
+    await flushMicrotasks();
+    const id = requestIdOf(sent);
+    expect(handler.handleResponse(id, { id, decision: 'deny_with_message', reason: 'Use Read first' })).toBe(true);
+    await expect(pending).resolves.toMatchObject({
+      behavior: 'deny',
+      interrupt: false,
+      message: expect.stringContaining(`User's message: "Use Read first"`),
+    });
+    expect(await pending).not.toHaveProperty('origin');
+  });
+
+  it.each(['host-timeout', 'host-delivery-failed', 'host-teardown'] as const)(
+    'settles through %s when a host cancels during delivery',
+    async (origin) => {
+      const { handler, logger, sent } = makeHandler(undefined, undefined, undefined, undefined, ({ type, payload }) => {
+        if (type === MESSAGE_TYPES.PERMISSION_REQUEST) {
+          expect(handler.cancelRequest(payload['id'] as string, origin)).toBe(true);
+        }
+        return true;
+      });
+      const pending = startRequest(handler, sent);
+      await flushMicrotasks();
+      const id = requestIdOf(sent);
+      expect(handler.handleResponse(id, { id, decision: 'deny', reason: 'late private reason' })).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[SdkPermissionHandler] Dropped late or unknown permission response',
+        { requestId: id },
+      );
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'deny',
+        interrupt: false,
+        origin,
+        message: expect.stringContaining(HOST_CONTINUATION),
+      });
+    },
+  );
+
+  it('clears the backend timer when the renderer expiry wins', async () => {
+    jest.useFakeTimers();
+    try {
+      const { handler, sent } = makeHandler();
+      const pending = handler.createCallback(asSessionId('gw-conv-1'))(
+        'Bash',
+        { command: 'ls' },
+        { signal: new AbortController().signal, toolUseID: 'tool-1', requestId: 'tool-1' },
+      );
+      await flushMicrotasks();
+      const id = requestIdOf(sent);
+      expect(jest.getTimerCount()).toBe(1);
+      expect(handler.cancelRequest(id, 'host-timeout')).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'deny', origin: 'host-timeout', interrupt: false,
+        message: expect.stringContaining('the request timed out. The user did not deny it.'),
+      });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('closes an undelivered prompt (send rejected: %s)', async (reject) => {
+    const { handler, sent } = makeHandler(undefined, undefined, undefined, undefined, () => {
+      if (reject) return Promise.reject(new Error('Delivery failed'));
+      return false;
+    });
+    await expect(startRequest(handler, sent)).resolves.toMatchObject({
+      behavior: 'deny', origin: 'host-delivery-failed', interrupt: false,
+      message: expect.stringContaining('the prompt could not be shown. The user did not deny it.'),
+    });
   });
 
   it('a lane whose identity never attaches gets a non-interrupting Ptah deny', async () => {
@@ -2484,10 +2570,12 @@ describe('SdkPermissionHandler - system abort vs user deny mapping', () => {
       const result = (await pending) as unknown as DenyResult;
       expect(result.behavior).toBe('deny');
       expect(result.interrupt).toBe(false);
+      expect(result.origin).toBe('host-delivery-failed');
       expect(result.message).toMatch(
-        /^Ptah host denied Bash because the lane identity was unavailable/,
+        /^Ptah host closed the permission request for Bash because the prompt could not be shown/,
       );
       expect(result.message).not.toMatch(NO_HOST_WORDING);
+      expect(result.message).toContain(HOST_CONTINUATION);
     } finally {
       jest.useRealTimers();
     }

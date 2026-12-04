@@ -1,6 +1,7 @@
 import type { AgentAdmissionAssessment } from '@ptah-extension/shared';
 import type { TrackedAgent } from './tracked-agent';
 import { previousResumeRecord } from './lane-restore';
+import { seedResumedBudgetNotices } from './lane-budget-telemetry';
 
 /**
  * Bind a transport's native ID and merge any resumed budget ledger. Returns the admission
@@ -13,7 +14,9 @@ export function bindLaneSessionId(
 ): AgentAdmissionAssessment | undefined {
   if (!sessionId || sessionId === tracked.info.cliSessionId) return undefined;
   const prior = previousResumeRecord(agents, tracked.info.cli, sessionId)?.agentBudget;
-  const decision = prior && tracked.budget ? tracked.budget.rebindRecord(prior) : undefined;
+  const nowMs = Date.now();
+  if (prior) seedResumedBudgetNotices(tracked, prior);
+  const decision = prior && tracked.budget ? tracked.budget.rebindRecord(prior, nowMs) : undefined;
   const previous = tracked.info.cliSessionId;
   // Only a Codex bundled fallback abandons its first thread.
   const replaced = previous && tracked.info.cli === 'codex'

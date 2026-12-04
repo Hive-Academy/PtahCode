@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { InboxRowDirective } from '@ptah-extension/ui';
+import { CircleAlert, Clock, Hand, LucideAngularModule, RotateCw } from 'lucide-angular';
 import type { ReviewRun } from '@ptah-extension/review-contracts';
 
 /**
@@ -35,7 +36,7 @@ export function reviewStatusLabel(status: ReviewRun['status']): string {
 @Component({
   selector: 'ptah-review-runs-list',
   standalone: true,
-  imports: [InboxRowDirective],
+  imports: [InboxRowDirective, LucideAngularModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div role="listbox" aria-label="Review runs">
@@ -49,23 +50,30 @@ export function reviewStatusLabel(status: ReviewRun['status']): string {
           (keydown.arrowdown)="moveFocus($event, 1)"
           (keydown.arrowup)="moveFocus($event, -1)"
         >
-          <span class="block truncate text-sm font-semibold"><span class="sr-only">PR </span>#{{ run.prNumber }}@if (run.prTitle) { <span class="ml-1">{{ run.prTitle }}</span> }</span>
-          <span class="block truncate text-xs text-base-content-muted">
-            {{ run.repo.owner }}/{{ run.repo.name }} · <span class="font-mono">{{ run.headSha.slice(0, 10) }}</span>
+          <span class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <span class="min-w-0 flex-1 basis-40 truncate text-sm"><span class="sr-only">PR </span><span class="font-bold tabular-nums">#{{ run.prNumber }}</span>@if (run.prTitle) { <span class="ml-1.5 font-medium">{{ run.prTitle }}</span> }</span>
+            <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-current px-2 py-0.5 text-[11px] font-medium" [class]="ink(run.status)" [title]="progressLabel(run)" data-testid="review-run-status">
+              <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current" aria-hidden="true"></span>{{ statusLabel(run.status) }}
+            </span>
           </span>
-          <span class="mt-1 flex items-center gap-2 text-xs" [class]="ink(run.status)" [title]="progressLabel(run)">
-            <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-current" aria-hidden="true"></span>
-            <span class="truncate">{{ statusLabel(run.status) }} · {{ titleCase(run.trigger) }}</span>
+          <span class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-base-content-muted">
+            <span class="min-w-0 truncate">{{ run.repo.owner }}/{{ run.repo.name }}</span>
+            <span class="font-mono">{{ run.headSha.slice(0, 10) }}</span>
+            <span class="inline-flex items-center gap-1" data-testid="review-run-trigger">
+              <lucide-angular [img]="run.trigger === 'manual' ? HandIcon : ClockIcon" class="size-3.5" aria-hidden="true" />{{ titleCase(run.trigger) }}
+            </span>
           </span>
           @if (run.status === 'failed') {
             @if (run.failure; as failure) {
-              <span class="block truncate text-xs text-error" [title]="failure.message">{{ failure.stage }}: {{ failure.message }}</span>
+              <span class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-error" [title]="failure.message">
+                <lucide-angular [img]="CircleAlertIcon" class="size-3.5 shrink-0" aria-hidden="true" /><span class="truncate">{{ failure.stage }}: {{ failure.message }}</span>
+              </span>
             }
           }
           @if (run.headRetry?.automaticRetriesStopped) {
-            <span class="block text-xs text-warning">Automatic retries stopped</span>
+            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"><lucide-angular [img]="RotateCwIcon" class="size-3.5 shrink-0" aria-hidden="true" />Automatic retries stopped</span>
           } @else if (run.headRetry?.nextEligibleAt; as retryAt) {
-            <span class="block text-xs text-warning">Retry after {{ retryTime(retryAt) }}</span>
+            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"><lucide-angular [img]="RotateCwIcon" class="size-3.5 shrink-0" aria-hidden="true" />Retry after {{ retryTime(retryAt) }}</span>
           }
         </button>
       }
@@ -77,6 +85,10 @@ export class ReviewRunsListComponent {
   /** Attempt id of the open run; marks its row as the selected option. */
   readonly selectedAttemptId = input<string | null>(null);
   readonly open = output<string>();
+  protected readonly ClockIcon = Clock;
+  protected readonly HandIcon = Hand;
+  protected readonly CircleAlertIcon = CircleAlert;
+  protected readonly RotateCwIcon = RotateCw;
 
   protected ink(status: ReviewRun['status']): string {
     return RUN_STATUS_INK[status];

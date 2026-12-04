@@ -11,6 +11,11 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { CorpusStore } from './corpus.store';
 import { CorpusSuggestionService } from './corpus-suggestion.service';
+import {
+  openRetentionTestDb,
+  removeRetentionTempDirs,
+  type RetentionTestDb,
+} from '../retention/retention-sqlite.test-support';
 
 function makeLogger(): Logger {
   return {
@@ -482,4 +487,121 @@ describe('CorpusSuggestionService (native-gated)', () => {
       }
     },
   );
+});
+
+// TASK_2026_2391 B6: suggestions read only unowned memories. Owned rows are
+// seeded beside unowned ones in the same roots; they never form, enlarge or
+// fill a suggestion, and the pass leaves them byte-identical.
+describe('CorpusSuggestionService owned-memory exclusion (real SQLite)', () => {
+  const BOT = '00000000-0000-4000-8000-00000000000a';
+  const WS = '/ws/X';
+  let t: RetentionTestDb;
+  let suggestions: CorpusSuggestionService;
+
+  function seedRow(
+    id: string,
+    owner: string | null,
+    type: string,
+    concepts: readonly string[],
+  ): void {
+    t.raw
+      .prepare(
+        `INSERT INTO memories
+           (id, session_id, workspace_root, tier, kind, subject, content,
+            source_message_ids, salience, decay_rate, hits, pinned,
+            created_at, updated_at, last_used_at, expires_at,
+            type, concepts_json, files_json, owner_bot_id)
+         VALUES (?, NULL, ?, 'recall', 'fact', ?, 'content', '[]', 0.5, 0.01, 0, 0,
+                 1000, 1000, 1000, NULL, ?, ?, '[]', ?)`,
+      )
+      .run(id, WS, `subj-${id}`, type, JSON.stringify([...concepts]), owner);
+  }
+
+  function seedMany(
+    prefix: string,
+    owner: string | null,
+    count: number,
+    type: string,
+    concepts: readonly string[],
+  ): void {
+    for (let i = 0; i < count; i++) {
+      seedRow(`${prefix}-${i}`, owner, type, concepts);
+    }
+  }
+
+  function ownedSnapshot(): string {
+    const rows = t.raw
+      .prepare(
+        'SELECT * FROM memories WHERE owner_bot_id IS NOT NULL ORDER BY id',
+      )
+      .all();
+    return JSON.stringify(rows, (_key, value: unknown) =>
+      typeof value === 'bigint' ? value.toString() : value,
+    );
+  }
+
+  beforeEach(() => {
+    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    const logger = makeLogger();
+    suggestions = new CorpusSuggestionService(
+      logger,
+      t.connection,
+      new CorpusStore(logger, t.connection),
+    );
+  });
+  afterEach(() => t.close());
+  afterAll(() => removeRetentionTempDirs());
+
+  it('an owned-only concept cluster is never suggested (scoped or global)', () => {
+    seedMany('secret', BOT, 8, 'discovery', ['privatetag']);
+    seedMany('real', null, 5, 'discovery', ['publictag']);
+
+    for (const out of [
+      suggestions.suggestCorpora({ workspaceRoot: WS }),
+      suggestions.suggestCorpora(),
+    ]) {
+      const names = out.map((s) => s.suggestedName);
+      expect(names).toContain('publictag');
+      expect(names).not.toContain('privatetag');
+      for (const s of out) {
+        expect(s.topConcepts).not.toContain('privatetag');
+      }
+    }
+  });
+
+  it('owned rows do not lift an unowned cluster over the threshold or enlarge it', () => {
+    // 4 unowned + 6 owned 'thin': below MIN_CLUSTER_SIZE on unowned rows alone.
+    seedMany('thin-u', null, 4, 'discovery', ['thin']);
+    seedMany('thin-o', BOT, 6, 'discovery', ['thin']);
+    // 5 unowned + 7 owned 'auth' (owned rows also co-tag 'leak').
+    seedMany('auth-u', null, 5, 'bugfix', ['auth']);
+    seedMany('auth-o', BOT, 7, 'feature', ['auth', 'leak']);
+
+    const out = suggestions.suggestCorpora({ workspaceRoot: WS });
+    expect(out.map((s) => s.suggestedName)).toEqual(['auth']);
+    expect(out[0].memberCount).toBe(5);
+    expect(out[0].topConcepts).toEqual(['auth']);
+    expect(out[0].rationale).toBe('5 memories tagged "auth" (mostly bugfix)');
+  });
+
+  it('owned rows never form or enlarge a type-fill suggestion', () => {
+    seedMany('ownedtype', BOT, 14, 'refactor', []);
+    seedMany('mixed-u', null, 12, 'decision', []);
+    seedMany('mixed-o', BOT, 5, 'decision', []);
+
+    const out = suggestions.suggestCorpora({ workspaceRoot: WS });
+    expect(out.map((s) => s.filter.type?.[0])).toEqual(['decision']);
+    expect(out[0].memberCount).toBe(12);
+  });
+
+  it('suggestion leaves owned rows byte-identical', () => {
+    seedMany('auth-u', null, 5, 'bugfix', ['auth']);
+    seedMany('auth-o', BOT, 5, 'bugfix', ['auth']);
+    const before = ownedSnapshot();
+
+    suggestions.suggestCorpora({ workspaceRoot: WS });
+    suggestions.suggestCorpora();
+
+    expect(ownedSnapshot()).toBe(before);
+  });
 });

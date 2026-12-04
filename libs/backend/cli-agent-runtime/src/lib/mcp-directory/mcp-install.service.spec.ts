@@ -12,7 +12,6 @@ import {
   mcpApprovalFingerprint,
   type McpInstallProvenance,
   type McpOAuthConnectedRecord,
-  type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
 import { McpInstallService } from './mcp-install.service';
 
@@ -50,10 +49,6 @@ describe('McpInstallService', () => {
    */
   const service = (
     options: {
-      smithery?: {
-        filePath: string;
-        list(): SmitheryInstalledRecord[];
-      };
       oauth?: { filePath: string; list(): McpOAuthConnectedRecord[] };
       provenance?: McpInstallProvenance;
     } = {},
@@ -229,7 +224,7 @@ describe('McpInstallService', () => {
 
       it.each([
         'oauth-mcp.sentry',
-        'smithery_owner_server',
+        'hosted_owner_server',
         'node_repl',
         'io.github/user:server',
       ])('passes the plain key %j bare', async (serverKey) => {
@@ -289,20 +284,6 @@ describe('McpInstallService', () => {
       it('gives no command to rows that have a local removal path', async () => {
         writeMcpJson({ handwritten: { command: 'node' } });
         const rows = await service({
-          smithery: {
-            filePath: path.join(tmp, '.ptah', 'smithery-installed.json'),
-            list: () => [
-              {
-                source: 'smithery',
-                qualifiedName: '@owner/server',
-                serverKey: 'smithery_owner_server',
-                namespace: 'ns',
-                connectionId: 'owner-server',
-                hasEncryptedConfig: true,
-                installedAt: '2026-01-01T00:00:00.000Z',
-              },
-            ],
-          },
           oauth: {
             filePath: path.join(tmp, '.ptah', 'mcp-oauth-installed.json'),
             list: () => [
@@ -318,7 +299,7 @@ describe('McpInstallService', () => {
 
         const origins = new Set(rows.map((r) => r.origin));
         expect(origins).toEqual(
-          new Set(['harness-config', 'smithery', 'oauth']),
+          new Set(['harness-config', 'oauth']),
         );
         for (const row of rows) {
           expect(row).not.toHaveProperty('removalFixCommand');
@@ -326,25 +307,10 @@ describe('McpInstallService', () => {
       });
     });
 
-    it('includes Smithery and OAuth records, with no harness target and no secrets', async () => {
-      const smitheryPath = path.join(tmp, '.ptah', 'smithery-installed.json');
+    it('includes OAuth records, with no harness target and no secrets', async () => {
       const oauthPath = path.join(tmp, '.ptah', 'mcp-oauth-installed.json');
 
       const rows = await service({
-        smithery: {
-          filePath: smitheryPath,
-          list: () => [
-            {
-              source: 'smithery',
-              qualifiedName: '@owner/server',
-              serverKey: 'smithery_owner_server',
-              namespace: 'ns',
-              connectionId: 'owner-server',
-              hasEncryptedConfig: true,
-              installedAt: '2026-01-01T00:00:00.000Z',
-            },
-          ],
-        },
         oauth: {
           filePath: oauthPath,
           list: () => [
@@ -358,14 +324,9 @@ describe('McpInstallService', () => {
         },
       }).listInstalled(tmp);
 
-      const smithery = rows.find((r) => r.origin === 'smithery');
-      expect(smithery?.removal).toBe('smithery');
-      expect(smithery?.target).toBeUndefined();
-      expect(smithery?.configPath).toBe(smitheryPath);
-      expect(JSON.stringify(smithery?.config)).not.toContain('api_key');
-
       const oauth = rows.find((r) => r.origin === 'oauth');
       expect(oauth?.removal).toBe('oauth');
+      expect(oauth?.target).toBeUndefined();
       expect(oauth?.configPath).toBe(oauthPath);
       expect(oauth?.config).toEqual({
         type: 'http',
@@ -643,6 +604,53 @@ describe('McpInstallService', () => {
     });
   });
 
+  describe('an old-format intent file beside a harness config', () => {
+    it('keeps the harness declarations, marks them unmanaged and logs once', async () => {
+      const intentPath = path.join(tmp, '.ptah', 'mcp-installed.json');
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      const v1 = JSON.stringify({ version: 1, servers: {} });
+      fs.writeFileSync(intentPath, v1, 'utf-8');
+      fs.writeFileSync(
+        path.join(tmp, '.mcp.json'),
+        JSON.stringify({
+          mcpServers: { a: { command: 'node' }, b: { command: 'node' } },
+        }),
+        'utf-8',
+      );
+      const warn = jest.fn();
+      const svc = new McpInstallService(null, intents, { homeDir: tmp, warn });
+
+      const { declarations } = await svc.listDeclarations(tmp);
+
+      const harness = declarations.filter((r) => r.origin === 'harness-config');
+      expect(harness.map((r) => [r.serverKey, r.managedByPtah])).toEqual([
+        ['a', false],
+        ['b', false],
+      ]);
+      // One line for the harness rows, one for the Ptah rows.
+      expect(warn).toHaveBeenCalledTimes(2);
+      await expect(svc.listInstalledStrict(tmp)).rejects.toThrow(
+        'The MCP intent store could not be read.',
+      );
+      expect(fs.readFileSync(intentPath, 'utf-8')).toBe(v1);
+    });
+
+    it('rejects the strict list when the file breaks while it is built', async () => {
+      const intentPath = path.join(tmp, '.ptah', 'mcp-installed.json');
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      const svc = new McpInstallService(null, intents, { homeDir: tmp });
+      await expect(svc.listInstalledStrict(tmp)).resolves.toEqual([]);
+
+      // The call is now waiting on the harness config files.
+      const pending = svc.listInstalledStrict(tmp);
+      fs.writeFileSync(intentPath, '{ not json', 'utf-8');
+
+      await expect(pending).rejects.toThrow(
+        'The MCP intent store could not be read.',
+      );
+    });
+  });
+
   describe('onIntentsChanged (TASK_2026_979 B23)', () => {
     const stdio = { type: 'stdio' as const, command: 'node' };
 
@@ -702,13 +710,24 @@ describe('McpInstallService', () => {
       const results = await svc.install('r/k', 'k', stdio, ['claude'], tmp);
 
       expect(results).toEqual([
-        { target: 'claude', configPath: '', success: true, awaitingApproval: true },
+        {
+          target: 'claude',
+          configPath: '',
+          success: true,
+          awaitingApproval: true,
+        },
       ]);
       expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('pending');
     });
 
     it('reports a user install as ready, with no approval record', async () => {
-      const results = await service().install('r/k', 'k', stdio, ['claude'], tmp);
+      const results = await service().install(
+        'r/k',
+        'k',
+        stdio,
+        ['claude'],
+        tmp,
+      );
 
       expect(results[0].awaitingApproval).toBeUndefined();
       expect(intents.approvalOf('k', 'workspace', tmp)).toBeUndefined();
@@ -749,7 +768,10 @@ describe('McpInstallService', () => {
         (candidate) =>
           candidate.serverKey === 'k' && candidate.origin === 'ptah-intent',
       );
-      expect(row?.config).toEqual({ ...withEnv, env: { TOKEN: '', NODE_OPTIONS: '' } });
+      expect(row?.config).toEqual({
+        ...withEnv,
+        env: { TOKEN: '', NODE_OPTIONS: '' },
+      });
       expect(JSON.stringify(rows)).not.toContain('super-secret');
       expect(JSON.stringify(rows)).not.toContain('--require ./x.js');
       // The keys stay, so the prompt lists the names and the fingerprint of
@@ -784,7 +806,13 @@ describe('McpInstallService', () => {
     };
 
     it('reports an agent remote install that uses host variables as waiting', async () => {
-      const results = await agent().install('r/k', 'k', remote, ['claude'], tmp);
+      const results = await agent().install(
+        'r/k',
+        'k',
+        remote,
+        ['claude'],
+        tmp,
+      );
 
       expect(results[0].awaitingApproval).toBe(true);
       expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('pending');
@@ -1296,7 +1324,12 @@ describe('McpInstallService', () => {
         const rows = await linked().listInstalled(worktree);
 
         expect(
-          rows.map((row) => [row.serverKey, row.target, row.scope, row.removal]),
+          rows.map((row) => [
+            row.serverKey,
+            row.target,
+            row.scope,
+            row.removal,
+          ]),
         ).toEqual([
           ['own', 'cursor', 'workspace', 'ptah-managed'],
           ['from-main', 'claude', 'workspace', 'none'],
@@ -1326,7 +1359,13 @@ describe('McpInstallService', () => {
             mainCheckoutRoot: (candidate) =>
               candidate === worktree ? mainRoot : null,
           });
-        await byAgent().install('r/m', 'from-main', stdio, ['claude'], mainRoot);
+        await byAgent().install(
+          'r/m',
+          'from-main',
+          stdio,
+          ['claude'],
+          mainRoot,
+        );
         await byAgent().install('r/w', 'own', stdio, ['cursor'], worktree);
 
         const rows = await linked().listInstalled(worktree);

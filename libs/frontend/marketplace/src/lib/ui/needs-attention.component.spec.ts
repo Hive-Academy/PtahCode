@@ -33,14 +33,6 @@ const HARNESS: NeedsAttentionItem = {
   detail: '2 missing',
   target: { kind: 'harness' },
 };
-const SMITHERY: NeedsAttentionItem = {
-  id: 'smithery:c1',
-  source: 'connection',
-  severity: 'warning',
-  title: 'exa',
-  detail: 'Smithery needs you to authorize this connection.',
-  target: { kind: 'smithery' },
-};
 const AMBIGUOUS: NeedsAttentionItem = {
   id: 'session:shared',
   source: 'session',
@@ -57,7 +49,6 @@ describe('needsAttentionLink', () => {
       ['/', 'marketplace', 'servers', 'harness-config:github'],
     ],
     [AMBIGUOUS.target, ['/', 'marketplace', 'servers']],
-    [SMITHERY.target, ['/', 'marketplace', 'servers', 'smithery']],
     [HARNESS.target, ['/', 'marketplace', 'skills']],
   ])('links %p to %p', (target, commands) => {
     expect(needsAttentionLink(target)).toEqual(commands);
@@ -76,7 +67,6 @@ describe('NeedsAttentionComponent', () => {
     fixture.componentRef.setInput('items', [
       SESSION_FAILED,
       HARNESS,
-      SMITHERY,
       AMBIGUOUS,
     ]);
     for (const [name, value] of Object.entries(inputs)) {
@@ -117,7 +107,7 @@ describe('NeedsAttentionComponent', () => {
       element
         .querySelector('[data-testid="needs-attention-count"]')
         ?.textContent?.trim(),
-    ).toBe('4');
+    ).toBe('3');
   });
 
   it('renders every item in order with icon, hidden severity, title and detail', () => {
@@ -125,7 +115,6 @@ describe('NeedsAttentionComponent', () => {
     const list = items();
     expect(list.map((li) => li.getAttribute('data-severity'))).toEqual([
       'error',
-      'warning',
       'warning',
       'warning',
     ]);
@@ -157,7 +146,7 @@ describe('NeedsAttentionComponent', () => {
     expect(links[0].getAttribute('aria-label')).toBe(
       'Review github failed to start',
     );
-    const expected = [SESSION_FAILED, HARNESS, SMITHERY, AMBIGUOUS].map(
+    const expected = [SESSION_FAILED, HARNESS, AMBIGUOUS].map(
       (item) =>
         router.serializeUrl(
           router.createUrlTree(needsAttentionLink(item.target)),

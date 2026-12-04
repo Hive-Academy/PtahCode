@@ -579,4 +579,125 @@ describe('SqliteBotRepository', () => {
     expect(store.repo.revisions(bot.id, user)).toHaveLength(1);
     expect(store.repo.get(bot.id, user)?.definition).toEqual(bot);
   });
+
+  describe('findLiveById', () => {
+    it('finds a bot in any scope, including archived ones', () => {
+      const scoped = definition({ scope: workspace });
+      store.repo.save(scoped, null);
+      expect(store.repo.findLiveById(scoped.id)?.definition).toEqual(scoped);
+      const bot = definition();
+      store.repo.save(bot, null);
+      const archived = update(bot, { archivedAt: 2000 });
+      store.repo.save(archived, 1);
+      expect(store.repo.findLiveById(bot.id)?.definition).toEqual(archived);
+    });
+
+    it('returns null for a tombstoned or unknown bot and refuses an invalid id', () => {
+      const bot = definition();
+      store.repo.save(bot, null);
+      store.repo.delete(bot.id, user, 1, { memory: 'keep', history: 'keep' });
+      expect(store.repo.findLiveById(bot.id)).toBeNull();
+      expect(store.repo.findLiveById(randomUUID())).toBeNull();
+      expect(() => store.repo.findLiveById('')).toThrow(
+        new BotRepositoryError('invalid', 'Bot repository: invalid'),
+      );
+    });
+  });
+
+  describe('delete inTransaction hooks', () => {
+    const purge = { memory: 'purge', history: 'purge' } as const;
+    function sideRows(): number {
+      const row = store.raw.prepare('SELECT COUNT(*) AS n FROM side').get();
+      return Number(row?.['n']);
+    }
+    beforeEach(() => {
+      store.raw.exec('CREATE TABLE side(x TEXT)');
+    });
+
+    it('runs each hook in order inside the transaction with the id and retention', () => {
+      const bot = definition();
+      store.repo.save(bot, null);
+      const calls: unknown[] = [];
+      const result = store.repo.delete(bot.id, user, 1, purge, [
+        (botId, retention) => {
+          calls.push(['a', botId, retention, store.raw.isTransaction]);
+          store.raw.prepare('INSERT INTO side(x) VALUES (?)').run(botId);
+        },
+        (botId) => calls.push(['b', botId, store.raw.isTransaction]),
+      ]);
+      expect(calls).toEqual([
+        ['a', bot.id, purge, true],
+        ['b', bot.id, true],
+      ]);
+      expect(result).toEqual({ revisionsRemoved: 1, imagesRemoved: 0 });
+      expect(store.raw.isTransaction).toBe(false);
+      expect(sideRows()).toBe(1);
+      expect(store.repo.findLiveById(bot.id)).toBeNull();
+    });
+
+    it('does not run hooks when the revision check fails', () => {
+      const bot = definition();
+      store.repo.save(bot, null);
+      const hook = jest.fn();
+      expect(() => store.repo.delete(bot.id, user, 2, purge, [hook])).toThrow(
+        'conflict',
+      );
+      expect(hook).not.toHaveBeenCalled();
+    });
+
+    it('rolls back the tombstone, purges and hook writes when a hook throws', () => {
+      const imageId = randomUUID();
+      store.repo.stageAvatar(imageId, user, 'image/png', Buffer.from('bytes'));
+      const bot = definition({ avatar: { kind: 'image', imageId } });
+      store.repo.save(bot, null);
+      const failure = new Error('hook failure');
+      expect(() =>
+        store.repo.delete(bot.id, user, 1, purge, [
+          () => {
+            store.raw.prepare('INSERT INTO side(x) VALUES (?)').run('written');
+          },
+          () => {
+            throw failure;
+          },
+        ]),
+      ).toThrow(failure);
+      expect(store.raw.isTransaction).toBe(false);
+      expect(sideRows()).toBe(0);
+      expect(store.repo.get(bot.id, user)?.definition).toEqual(bot);
+      expect(store.repo.revisions(bot.id, user)).toHaveLength(1);
+      expect(store.repo.readAvatar(imageId, user)?.ownerBotId).toBe(bot.id);
+      // The connection stays usable after the rollback.
+      store.repo.delete(bot.id, user, 1, purge);
+      expect(store.repo.findLiveById(bot.id)).toBeNull();
+    });
+
+    it('rolls back hook writes when the tombstone write fails after the hooks succeed', () => {
+      const bot = definition();
+      store.repo.save(bot, null);
+      store.raw.exec(
+        "CREATE TRIGGER reject_delete BEFORE UPDATE ON bots WHEN NEW.deleted_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'delete failure'); END",
+      );
+      const hook = jest.fn(() => {
+        store.raw.prepare('INSERT INTO side(x) VALUES (?)').run('written');
+      });
+      expect(() => store.repo.delete(bot.id, user, 1, purge, [hook])).toThrow(
+        new BotRepositoryError('invalid', 'Bot repository: invalid'),
+      );
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(sideRows()).toBe(0);
+      expect(store.repo.get(bot.id, user)?.definition).toEqual(bot);
+      expect(store.repo.revisions(bot.id, user)).toHaveLength(1);
+    });
+
+    it('deletes as before when no hooks are passed', () => {
+      const bot = definition();
+      store.repo.save(bot, null);
+      expect(store.repo.delete(bot.id, user, 1, purge, [])).toEqual({
+        revisionsRemoved: 1,
+        imagesRemoved: 0,
+      });
+      expect(store.repo.findLiveById(bot.id)).toBeNull();
+      expect(sideRows()).toBe(0);
+    });
+  });
 });

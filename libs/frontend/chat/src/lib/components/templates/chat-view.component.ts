@@ -1209,6 +1209,9 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly budgetDismissedStage = this._budgetActions.dismissedStage;
   protected readonly budgetWrapUpSent = this._budgetActions.wrapUpSent;
   protected readonly budgetHandoffLabel = this._budgetActions.handoffLabel;
+  protected readonly budgetManualWrapUpQueued = this._budgetActions.manualWrapUpQueued;
+  protected readonly budgetAdvisoryWait = this._budgetActions.advisoryWait;
+  protected readonly budgetHandoffNotice = this._budgetActions.handoffNotice;
   protected onBudgetRetryHandoff(): Promise<void> { return this._budgetActions.retryHandoff(); }
   protected readonly budgetAutoHandoffQueued =
     this._budgetActions.autoHandoffQueued;
@@ -1777,6 +1780,10 @@ export class ChatViewComponent implements OnDestroy {
   /** Budget banner "Cancel" on a queued automatic hand-off. */
   protected onBudgetCancelAutoHandoff(): void {
     void this._budgetActions.cancelAutoHandoff();
+  }
+
+  protected onBudgetCancelManualWrapUp(): void {
+    this._budgetActions.cancelManualWrapUp();
   }
 
   /**

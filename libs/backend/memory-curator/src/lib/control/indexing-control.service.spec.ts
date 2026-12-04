@@ -20,6 +20,12 @@ import type {
   SqliteDatabase,
   SqliteStatement,
 } from '@ptah-extension/persistence-sqlite';
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  FIXTURE_BOT_A,
+  createMemoryOwnershipFixture,
+  type MemoryOwnershipFixture,
+} from '../testing/memory-ownership.fixture';
 
 // ---- Helpers ----------------------------------------------------------------
 
@@ -2068,5 +2074,69 @@ describe('IndexingControlService review fixes (TASK_2026_878 B/C)', () => {
     expect((await service.getStatus(ROOT)).lastRun).toEqual(
       expect.objectContaining({ startedAt: 20_000 }),
     );
+  });
+});
+
+describe('IndexingControlService.getStatus with bot-owned memory (0088)', () => {
+  let fixture: MemoryOwnershipFixture;
+
+  beforeEach(async () => {
+    fixture = await createMemoryOwnershipFixture({
+      logger: makeLogger() as unknown as Logger,
+      prefix: 'ptah-indexing-control-',
+    });
+    fixture.seedMemory({ id: 'mem-ordinary', workspaceRoot: ROOT });
+    fixture.seedChunk({
+      id: 'chunk-o1',
+      memoryId: 'mem-ordinary',
+      text: 'one',
+    });
+    fixture.seedChunk({
+      id: 'chunk-o2',
+      memoryId: 'mem-ordinary',
+      text: 'two',
+      ord: 1,
+    });
+  });
+
+  afterEach(() => {
+    fixture.close();
+  });
+
+  it('keeps memoryChunkCount unowned-only when owned chunks are added', async () => {
+    const { service } = buildService(fixture.db);
+    expect((await service.getStatus(ROOT)).memoryChunkCount).toBe(2);
+
+    fixture.seedBot(FIXTURE_BOT_A);
+    fixture.seedMemory({
+      id: 'mem-owned',
+      ownerBotId: FIXTURE_BOT_A,
+      workspaceRoot: ROOT,
+    });
+    fixture.seedChunk({ id: 'chunk-b1', memoryId: 'mem-owned', text: 'b1' });
+    fixture.seedChunk({
+      id: 'chunk-b2',
+      memoryId: 'mem-owned',
+      text: 'b2',
+      ord: 1,
+    });
+
+    expect((await service.getStatus(ROOT)).memoryChunkCount).toBe(2);
+  });
+
+  it('reads no lexical index table and issues no FTS rebuild', async () => {
+    const prepare = jest.spyOn(fixture.db, 'prepare');
+    const exec = jest.spyOn(fixture.db, 'exec');
+    const { service } = buildService(fixture.db);
+
+    await service.getStatus(ROOT);
+
+    const statements = [...prepare.mock.calls, ...exec.mock.calls].map(
+      ([sql]) => String(sql),
+    );
+    expect(statements.some((sql) => sql.includes('_fts'))).toBe(false);
+    expect(statements.some((sql) => sql.includes('rebuild'))).toBe(false);
+    prepare.mockRestore();
+    exec.mockRestore();
   });
 });

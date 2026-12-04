@@ -427,6 +427,25 @@ describe('SdkPermissionHandler — unattended session policy', () => {
   });
 
   describe('bounded prompt in the child tab', () => {
+    function expectPolicyClosure(
+      result: Awaited<ReturnType<typeof invoke>>,
+      toolName: string,
+      closureReason: string,
+    ): void {
+      const message = denyMessage(result);
+      expect(message).toContain('unattended agent session');
+      expect(message).toContain('requires approval for this call');
+      expect(message).toContain('"git status", "npm test"');
+      expect(message).toContain('Do NOT retry the same call.');
+      expect(message).toContain(
+        `Prompt outcome: Ptah host closed the permission request for ${toolName} because ${closureReason}. ` +
+          'The user did not deny it. Continue with other work and report the blocked call to the parent session with ptah_agent_report.',
+      );
+      expect(message).not.toContain('ask for permission again');
+      expect(result).toMatchObject({ interrupt: false });
+      expect(jest.getTimerCount()).toBe(0);
+    }
+
     it.each([
       [
         'Write outside the root',
@@ -475,12 +494,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
         jest.advanceTimersByTime(1);
         const result = await pending;
-        const message = denyMessage(result);
-        expect(message).toContain('unattended agent session');
-        expect(message).toContain('"git status", "npm test"');
-        expect(message).toContain('ptah_agent_report');
-        expect(message).toMatch(/permission request expired/);
-        expect(result).toMatchObject({ interrupt: false });
+        expectPolicyClosure(result, toolName, 'the request timed out');
       },
     );
 
@@ -528,12 +542,11 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       await flushMicrotasks();
 
       const result = await pending;
-      expect(denyMessage(result)).toContain('Ptah host denied Bash because its permission request could not be delivered to the UI');
-      expect(result).toMatchObject({ interrupt: false });
-      expect(jest.getTimerCount()).toBe(0);
+      expectPolicyClosure(result, 'Bash', 'the prompt could not be shown');
     });
 
-    it('an abort keeps the existing aborted result', async () => {
+    it('an abort reports interruption without continuation guidance', async () => {
+      jest.useFakeTimers();
       const h = makeHarness();
       h.registry.register(CHILD_TAB, makePolicy());
       const ac = new AbortController();
@@ -549,11 +562,10 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       await expect(pending).resolves.toMatchObject({
         behavior: 'deny',
-        message: expect.stringContaining(
-          'Ptah host closed the permission request for Bash',
-        ),
+        message: 'Ptah closed the permission request because the tool call was interrupted.',
         interrupt: false,
       });
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 

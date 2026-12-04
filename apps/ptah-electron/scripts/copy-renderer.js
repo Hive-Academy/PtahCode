@@ -145,8 +145,8 @@ function secureRendererHtml(html) {
   // img-src carries the `https:` scheme-source, matching the VS Code webview
   // policy at webview-html-generator.ts:270. Two shipped surfaces render an
   // image whose host is not knowable at build time: marketplace card icons
-  // come from a third-party registry entry (smithery-surface.component.ts
-  // `iconSrc`), and assistant markdown may carry any https image, which the
+  // can come from a third-party MCP registry entry, and assistant markdown
+  // may carry any https image, which the
   // DOMPurify preset deliberately permits. No bounded host list exists for
   // either, so a host allowlist would be a guess that breaks in the field. It
   // is a scheme-source, not a wildcard host: http: and data: documents stay

@@ -3,6 +3,7 @@ import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
+import { taskKindForRole } from '@ptah-extension/lane-outcomes';
 import {
   PERSISTENCE_TOKENS,
   type SqliteConnectionService,
@@ -10,6 +11,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { PHASE_KINDS, ROLE_PHASE_ALIASES, type PhaseKind } from '@ptah-extension/shared';
 import type { SkillRegistryKind } from './skill-registry.store';
+import { RepositoryRootMatcher } from './attribution/repository-root-matcher';
 
 /**
  * Subject kind of a grade. `phase` grades (migration 0075) key on the phase
@@ -62,6 +64,7 @@ export interface GradeAttribution {
   readonly finalReview: 'approved' | 'rejected' | null;
   readonly phaseKind: PhaseKind | null;
   readonly executorKind: string | null;
+  readonly reason?: 'no-phase';
 }
 
 const KindSchema = z.enum(['skill', 'agent', 'command', 'phase']);
@@ -83,6 +86,12 @@ const AttributionRowSchema = z.object({
   executor_kind: z.string().nullable().optional().transform((value) => value ?? null),
 });
 type RawAttribution = z.infer<typeof AttributionRowSchema>;
+const EventAttributionRowSchema = AttributionRowSchema.extend({
+  lane_workspace_root: z.string().nullable(),
+  task_id: z.string().nullable(),
+});
+const RegisteredAgentRowSchema = z.object({ slug: z.string() });
+const GradeOwnerRowSchema = z.object({ workspace_root: z.string().nullable() });
 const PhaseAttributionRowSchema = AttributionRowSchema.extend({
   fallback_session_id: z.string().nullable(),
 });
@@ -118,6 +127,8 @@ export function groupGradeAttributions(rows: readonly RawAttribution[]): GradeAt
     kind: row.kind, slug: row.slug, runId: row.run_id, sessionId: row.session_id,
     attributionKey: row.attribution_key, finalReview: row.final_review,
     phaseKind: row.phase_kind, executorKind: row.executor_kind,
+    ...(row.kind === 'agent' && row.executor_kind !== null && row.phase_kind === null
+      ? { reason: 'no-phase' as const } : {}),
   }));
 }
 
@@ -172,6 +183,10 @@ export class SkillTaskGradeStore {
    * Returns false when the write was refused for that reason.
    */
   upsert(grade: SkillTaskGrade): boolean {
+    return this.upsertWithOwner(grade, null);
+  }
+
+  private upsertWithOwner(grade: SkillTaskGrade, matchedOwner: string | null): boolean {
     const result = this.db.prepare(`INSERT INTO skill_task_grades (
       task_id, subject_kind, subject_slug, attribution_key, run_id, verdict,
       source_file, source_digest, evidence_source, workspace_root, graded_at, findings_ref,
@@ -189,33 +204,69 @@ export class SkillTaskGradeStore {
       graded_at = excluded.graded_at,
       findings_ref = excluded.findings_ref
     WHERE skill_task_grades.workspace_root IS NULL
-      OR skill_task_grades.workspace_root = excluded.workspace_root`).run(
+      OR skill_task_grades.workspace_root = excluded.workspace_root
+      OR skill_task_grades.workspace_root = ?`).run(
       grade.taskId, grade.subjectKind, grade.subjectSlug, grade.attributionKey,
       grade.runId, grade.verdict, grade.sourceFile, grade.sourceDigest,
       grade.evidenceSource, grade.workspaceRoot === null ? null : normalizeWorkspaceRoot(grade.workspaceRoot),
-      grade.gradedAt, grade.findingsRef, grade.phaseKind ?? null, grade.executorKind ?? null,
+      grade.gradedAt, grade.findingsRef, grade.phaseKind ?? null, grade.executorKind ?? null, matchedOwner,
     );
     return result.changes > 0;
+  }
+
+  /** Write grades under the task workspace and return the number of refused keys. */
+  writeGrades(
+    taskId: string,
+    workspaceRoot: string,
+    grades: readonly SkillTaskGrade[],
+    repositoryRoots?: readonly string[],
+  ): number {
+    if (grades.some((grade) => grade.taskId !== taskId)) {
+      throw new Error('Grade task does not match the write task');
+    }
+    const matcher = new RepositoryRootMatcher(repositoryRoots ?? [workspaceRoot]);
+    const findOwner = this.db.prepare(`SELECT workspace_root FROM skill_task_grades
+      WHERE task_id = ? AND subject_kind = ? AND subject_slug = ? AND attribution_key = ?`);
+    const refused = new Set<string>();
+    for (const grade of grades) {
+      const owner = findOwner.get(taskId, grade.subjectKind, grade.subjectSlug, grade.attributionKey);
+      const storedRoot = owner === undefined ? null : this.parseRow(GradeOwnerRowSchema, owner).workspace_root;
+      const matchedOwner = storedRoot !== null && matcher.match(storedRoot) !== null ? storedRoot : null;
+      if ((grade.workspaceRoot !== null && matcher.match(grade.workspaceRoot) === null)
+        || (storedRoot !== null && matchedOwner === null)
+        || !this.upsertWithOwner({ ...grade, workspaceRoot }, matchedOwner)) {
+        refused.add(JSON.stringify([grade.subjectKind, grade.subjectSlug, grade.attributionKey]));
+      }
+    }
+    return refused.size;
   }
 
   /**
    * Only exact task or uniquely linked session facts are eligible.
    *
    * Three sources: skill invocation events (skill, agent or command), role lane
-   * rows (`executor_kind = 'subagent'` with a registered agent role) and phase
+   * rows (subagent and CLI executors with a registered or mapped role) and phase
    * lane rows (any executor kind with a `phase_kind`; subject kind `phase`, slug
    * = the phase kind). One lane row can give a role and a phase attribution. Both
    * are written as separate subjects; the phase scorecard reads only one of them
    * (see `getPhaseAggregates`), so the row is never counted twice in one total.
    */
-  findAttributions(taskId: string, workspaceRoot: string): GradeAttribution[] {
-    const normalizedRoot = normalizeWorkspaceRoot(workspaceRoot);
-    const rows = this.db.prepare(`SELECT
+  findAttributions(
+    taskId: string,
+    workspaceRoot: string,
+    repositoryRoots?: readonly string[],
+  ): GradeAttribution[] {
+    const matcher = new RepositoryRootMatcher(repositoryRoots ?? [workspaceRoot]);
+    const inRepository = (root: string | null): boolean => root !== null && matcher.match(root) !== null;
+    const registeredAgents = new Set(this.db.prepare(`SELECT slug FROM skill_registry WHERE kind = 'agent'`)
+      .all().map((row) => this.parseRow(RegisteredAgentRowSchema, row).slug));
+    const linkedSessions = this.sessionsLinkedOnlyTo(taskId, inRepository);
+    const rows: RawAttribution[] = this.db.prepare(`SELECT
       CASE WHEN e.source = 'subagent' THEN 'agent'
            WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END AS kind,
       e.skill_slug AS slug, e.run_id, e.session_id,
       CASE WHEN e.run_id IS NOT NULL THEN 'run:' || e.run_id ELSE 'event:' || e.id END AS attribution_key,
-      l.final_review, e.workspace_root, l.phase_kind, l.executor_kind
+       l.final_review, e.workspace_root, e.task_id, l.phase_kind, l.executor_kind, l.workspace_root AS lane_workspace_root
       FROM skill_invocation_events e
       LEFT JOIN lane_outcome_records l ON l.run_id = e.run_id
       WHERE e.source IN ('subagent', 'tool-use', 'slash-command')
@@ -226,28 +277,27 @@ export class SkillTaskGradeStore {
               WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END)
         AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session_task_links s
-          WHERE s.workspace_root = e.workspace_root AND s.session_id = e.session_id AND s.task_id = ?
-            AND NOT EXISTS (SELECT 1 FROM session_task_links other
-              WHERE other.workspace_root = s.workspace_root AND other.session_id = s.session_id
-                AND other.task_id <> s.task_id)
-        )))`).all(taskId, taskId).map((row) => this.parseRow(AttributionRowSchema, row))
-      .filter((row) => row.workspace_root !== null && normalizeWorkspaceRoot(row.workspace_root) === normalizedRoot);
+          WHERE s.session_id = e.session_id AND s.task_id = ?
+         )))`).all(taskId, taskId).map((row) => this.parseRow(EventAttributionRowSchema, row))
+       .filter((row) => inRepository(row.workspace_root)
+         && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id))))
+       .map((row) => inRepository(row.lane_workspace_root)
+         ? row : { ...row, final_review: null, phase_kind: null, executor_kind: null });
     const laneRows = this.db.prepare(`SELECT 'agent' AS kind, role AS slug,
       run_id, subagent_session_id AS session_id, 'run:' || run_id AS attribution_key,
       final_review, workspace_root, phase_kind, executor_kind FROM lane_outcome_records
       WHERE task_id = ? AND role IS NOT NULL AND role <> ''
-        AND EXISTS (SELECT 1 FROM skill_registry registry
-          WHERE registry.slug = lane_outcome_records.role AND registry.kind = 'agent')
-        AND executor_kind = 'subagent'`).all(taskId).map((row) => this.parseRow(AttributionRowSchema, row))
-      .filter((row) => row.workspace_root !== null && normalizeWorkspaceRoot(row.workspace_root) === normalizedRoot);
+         AND executor_kind IN ('subagent', 'cli', 'ptah-cli')`).all(taskId)
+       .map((row) => this.parseRow(AttributionRowSchema, row))
+       .filter((row) => inRepository(row.workspace_root)
+         && (registeredAgents.has(row.slug) || taskKindForRole(row.slug) !== null));
     for (const row of laneRows) {
       if (!rows.some((event) => event.kind === row.kind && event.slug === row.slug && event.run_id === row.run_id)) rows.push(row);
     }
     // Phase rows: every executor kind. An unknown phase kind reads as null and is dropped.
     // A taskless row is attributed through its parent session link, matched in code so
-    // both workspace roots go through normalizeWorkspaceRoot.
-    const linkedSessions = this.sessionsLinkedOnlyTo(taskId, normalizedRoot);
-    const phaseRows = this.db.prepare(`SELECT 'phase' AS kind, phase_kind AS slug,
+     // the lane and its session link both belong to the repository.
+     const phaseRows = this.db.prepare(`SELECT 'phase' AS kind, phase_kind AS slug,
       run_id, subagent_session_id AS session_id, 'run:' || run_id AS attribution_key,
       final_review, workspace_root, phase_kind, executor_kind,
       CASE WHEN task_id IS NULL THEN parent_session_id ELSE NULL END AS fallback_session_id
@@ -257,29 +307,28 @@ export class SkillTaskGradeStore {
         AND phase_kind IS NOT NULL AND phase_kind <> ''`).all(taskId, taskId)
       .map((row) => this.parseRow(PhaseAttributionRowSchema, row))
       .filter((row) => row.phase_kind !== null
-        && row.workspace_root !== null && normalizeWorkspaceRoot(row.workspace_root) === normalizedRoot
+         && inRepository(row.workspace_root)
         && (row.fallback_session_id === null || linkedSessions.has(row.fallback_session_id)));
     rows.push(...phaseRows);
     return groupGradeAttributions(rows);
   }
 
   /**
-   * Session ids whose task links in this workspace name only `taskId`. Roots are
-   * compared after normalizeWorkspaceRoot, so spelling differences still match.
+   * Session ids whose task links in the repository name only `taskId`.
    */
-  private sessionsLinkedOnlyTo(taskId: string, normalizedRoot: string): Set<string> {
+  private sessionsLinkedOnlyTo(taskId: string, inRepository: (root: string | null) => boolean): Set<string> {
     const links = this.db.prepare(`SELECT workspace_root, session_id, task_id FROM session_task_links
       WHERE session_id IN (SELECT session_id FROM session_task_links WHERE task_id = ?)`).all(taskId)
       .map((row) => this.parseRow(SessionLinkRowSchema, row))
-      .filter((row) => row.workspace_root !== null && normalizeWorkspaceRoot(row.workspace_root) === normalizedRoot);
+      .filter((row) => inRepository(row.workspace_root));
     const linked = new Set(links.filter((row) => row.task_id === taskId).map((row) => row.session_id));
     for (const row of links) if (row.task_id !== null && row.task_id !== taskId) linked.delete(row.session_id);
     return linked;
   }
 
   /** Digest the facts that can change a task's grades, independent of query order. */
-  attributionFingerprint(taskId: string, workspaceRoot: string): string {
-    const rows = this.findAttributions(taskId, workspaceRoot).map((row) => JSON.stringify([
+  attributionFingerprint(taskId: string, workspaceRoot: string, repositoryRoots?: readonly string[]): string {
+    const rows = this.findAttributions(taskId, workspaceRoot, repositoryRoots).map((row) => JSON.stringify([
       row.kind, row.slug, row.attributionKey, row.runId, row.sessionId,
       row.finalReview, row.phaseKind, row.executorKind,
     ]));

@@ -72,7 +72,6 @@ beforeEach(async () => {
         throw new Error('the reaper is not used by the notice RPCs');
       },
     },
-    { listRetired: () => [] },
   );
   new InstallScopeNoticeRpcHandlers(
     logger as unknown as Logger,
@@ -103,7 +102,7 @@ const W1 = '/work/w1/.mcp.json#mcpServers.S';
 const W2 = '/work/w2/.mcp.json#mcpServers.S';
 const KEPT = '/work/w1/.claude/skills/kept-skill';
 
-/** A completed run: one v1 MCP server removed from two workspaces and one
+/** A completed ledger with one MCP item removed from two workspaces and one
  * skills.sh root retired but left on disk with one kept workspace copy. */
 function completedLedger(): InstallScopeLedger {
   return {
@@ -160,7 +159,7 @@ describe('InstallScopeNoticeRpcHandlers', () => {
       expect(res.data).toEqual({ notice: null });
     });
 
-    it('returns the persisted notice mapped to the shared contract', async () => {
+    it('loads a completed ledger with an MCP item and includes it in the notice', async () => {
       await writeLedger(completedLedger());
 
       const res = await call(GET);
@@ -177,6 +176,10 @@ describe('InstallScopeNoticeRpcHandlers', () => {
           },
         ],
       });
+      const ledgerPath = installScopeLedgerPath(home);
+      expect(await fs.readdir(path.dirname(ledgerPath))).toEqual([
+        path.basename(ledgerPath),
+      ]);
     });
 
     it('shows a retired-only run (decision #16)', async () => {

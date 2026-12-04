@@ -29,7 +29,7 @@ export function assertManualApproval(
  */
 export const REMOTE_PERMISSION_TIMEOUT_MS = 60_000;
 
-/** Deny reason passed to the SDK when the controller did not answer in time. */
+/** Diagnostic reason when the controller did not answer in time. */
 export const REMOTE_PERMISSION_TIMEOUT_REASON =
   'No answer from the controller within 60 s';
 
@@ -151,8 +151,12 @@ export class PendingPermissionIndex {
    * session, so no controller can answer them.
    */
   denyHeld(tabId: string): void {
-    for (const [id, entry] of [...this.pending])
-      if (!entry.sessionId && entry.tabId === tabId) this.expire(id);
+    for (const [id, entry] of this.pending) {
+      if (!entry.sessionId && entry.tabId === tabId) {
+        this.take(id);
+        this.handler.cancelRequest?.(id, 'host-teardown', 'Session start ended without a session');
+      }
+    }
   }
 
   remove(requestId: string): void {
@@ -210,11 +214,7 @@ export class PendingPermissionIndex {
   private expire(requestId: string): void {
     const entry = this.take(requestId);
     if (!entry) return;
-    this.handler.handleResponse(requestId, {
-      id: requestId,
-      decision: 'deny',
-      reason: REMOTE_PERMISSION_TIMEOUT_REASON,
-    });
+    this.handler.cancelRequest?.(requestId, 'host-timeout', REMOTE_PERMISSION_TIMEOUT_REASON);
     // A held request has no session: no routing and no log to write to.
     if (!entry.sessionId) return;
     this.options.onExpired?.(requestId, entry.sessionId);

@@ -10,6 +10,7 @@ import {
   BOTS_TOKENS,
   registerBotsServices,
   type BotApplicationDependencies,
+  type BotRetentionParticipant,
 } from '@ptah-extension/bots';
 import {
   BotRepositoryError,
@@ -42,6 +43,18 @@ const ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const scope: BotScope = { kind: 'workspace', workspaceRoot: ROOT };
 const create = {
   definition: { name: 'Review', instructions: 'Review carefully.', scope },
+};
+
+/** Delete requires exactly one supported memory-owning participant. */
+const memoryOwner: BotRetentionParticipant = {
+  ownsMemory: true,
+  inspect: () => ({
+    memory: 0,
+    history: 0,
+    activeWork: false,
+    supported: true,
+  }),
+  applyInTransaction: () => ({ memoryRemoved: 0 }),
 };
 
 function setup(
@@ -85,7 +98,8 @@ function setup(
     delete: jest.fn<
       ReturnType<BotRepository['delete']>,
       Parameters<BotRepository['delete']>
-    >((id) => {
+    >((id, _scope, _revision, retention, hooks = []) => {
+      for (const hook of hooks) hook(id, retention);
       rows.delete(id);
       return { revisionsRemoved: 1, imagesRemoved: 0 };
     }),
@@ -125,7 +139,7 @@ function setup(
     },
     sourceReader: { read: async () => ({ items: [], diagnostics: [] }) },
     workspaceAuthorization: { authorize },
-    retentionParticipants: [],
+    retentionParticipants: [memoryOwner],
     now: () => 10,
     newId: () => ID,
     ...overrides,
@@ -249,18 +263,18 @@ describe('BotsRpcHandlers', () => {
     const { call } = setup({}, undefined, [ROOT]);
     const definition: Record<string, unknown> = { ...create.definition };
     delete definition['scope'];
-    await expect(
-      call('bots:create', { definition }),
-    ).resolves.toMatchObject({ record: { scope } });
+    await expect(call('bots:create', { definition })).resolves.toMatchObject({
+      record: { scope },
+    });
   });
 
   it('defaults create to a user bot when scope is omitted and no folder is open', async () => {
     const { call } = setup({}, undefined, []);
     const definition: Record<string, unknown> = { ...create.definition };
     delete definition['scope'];
-    await expect(
-      call('bots:create', { definition }),
-    ).resolves.toMatchObject({ record: { scope: { kind: 'user' } } });
+    await expect(call('bots:create', { definition })).resolves.toMatchObject({
+      record: { scope: { kind: 'user' } },
+    });
   });
 
   it('cannot find a workspace bot when no folders are open', async () => {
@@ -606,6 +620,7 @@ describe('BotsRpcHandlers', () => {
             supported: true,
           }),
         },
+        memoryOwner,
       ],
     });
     await call('bots:create', create);
@@ -614,6 +629,19 @@ describe('BotsRpcHandlers', () => {
         id: ID,
         expectedRevision: 1,
         retention: { memory: 'purge', history: 'purge' },
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_RETENTION_UNAVAILABLE' });
+    expect(repository.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses deletion without a memory-owning participant', async () => {
+    const { call, repository } = setup({ retentionParticipants: [] });
+    await call('bots:create', create);
+    await expect(
+      call('bots:delete', {
+        id: ID,
+        expectedRevision: 1,
+        retention: { memory: 'keep', history: 'keep' },
       }),
     ).rejects.toMatchObject({ errorCode: 'BOT_RETENTION_UNAVAILABLE' });
     expect(repository.delete).not.toHaveBeenCalled();

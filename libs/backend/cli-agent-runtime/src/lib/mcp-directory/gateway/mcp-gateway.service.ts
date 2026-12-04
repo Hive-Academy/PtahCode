@@ -77,7 +77,7 @@
  * list) and retries servers whose back-off has expired (so a reconnected
  * token is noticed).
  *
- * SECURITY: the dedup key and the URL can carry a Smithery key, and headers
+ * SECURITY: the dedup key and the URL can carry a hosted-MCP key, and headers
  * carry bearer tokens. Logs and status carry the server name, the tool, the
  * duration and the status only; error text is redacted of the URL and key.
  */
@@ -349,7 +349,7 @@ export class McpGateway implements IMcpGateway {
     for (const endpoint of view.endpoints) {
       const state = this.servers.get(endpoint.key);
       if (state === undefined) continue;
-      // The dedup key can carry a Smithery key, so the name stands in for it.
+      // The dedup key can carry a hosted-MCP key, so the name stands in for it.
       statuses.push({
         key: endpoint.serverName,
         display: endpoint.serverName,

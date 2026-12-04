@@ -35,12 +35,28 @@
 import { inject, injectable } from 'tsyringe';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { RepeatedWarningLimiter, TOKENS } from '@ptah-extension/vscode-core';
-import type { CuratorLogger, SqliteDbProvider } from './sqlite-reader-deps.types';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  type BotSessionProvenance,
+  type IBotSessionAssociation,
+  type IMemoryOwnerLiveness,
+} from '@ptah-extension/memory-contracts';
+import type {
+  CuratorLogger,
+  SqliteDbProvider,
+} from './sqlite-reader-deps.types';
 import {
   PERSISTENCE_TOKENS,
   type SqliteDatabase,
   type SqliteStatement,
 } from '@ptah-extension/persistence-sqlite';
+import {
+  ORDINARY_QUEUE_SCOPE,
+  queueScopePredicate,
+  type QueueScope,
+  type SqlFragment,
+} from './memory-partition';
 
 export type ObservationKind =
   | 'tool-use'
@@ -136,28 +152,59 @@ const MAX_PENDING_ROWS = 4096;
 const INSERT_SQL = `INSERT INTO observation_queue
      (session_id, workspace_root, prompt_number, kind, tool_name,
       tool_input_json, tool_response_text, assistant_message, user_prompt,
-      file_path, captured_at, processed_at)
+      file_path, captured_at, processed_at, owner_bot_id, acting_bot_id)
    VALUES (@session_id, @workspace_root, @prompt_number, @kind, @tool_name,
            @tool_input_json, @tool_response_text, @assistant_message, @user_prompt,
-           @file_path, @captured_at, NULL)`;
+           @file_path, @captured_at, NULL, @owner_bot_id, @acting_bot_id)`;
 
-const DRAIN_SQL = `SELECT id, kind, tool_name, tool_input_json, tool_response_text,
-                          assistant_message, user_prompt, file_path
-                     FROM observation_queue
-                    WHERE session_id = ? AND processed_at IS NULL
-                    ORDER BY captured_at ASC, id ASC
-                    LIMIT ?`;
+/*
+ * The queue statements below take a queue-scope predicate
+ * (`queueScopePredicate`, `memory-partition.ts`). It is AND-ed into the WHERE
+ * clause, so it filters BEFORE `ORDER BY`/`LIMIT`: a scope never spends its
+ * row limit on another scope's rows. The predicate SQL text is fixed per scope
+ * kind (only its parameters vary), so the statement cache stays bounded.
+ */
 
-const PEEK_SQL = `SELECT * FROM observation_queue
-                   WHERE session_id = ?
-                   ORDER BY captured_at DESC, id DESC
-                   LIMIT ?`;
+function drainSql(predicate: string): string {
+  return `SELECT id, kind, tool_name, tool_input_json, tool_response_text,
+                 assistant_message, user_prompt, file_path
+            FROM observation_queue
+           WHERE session_id = ? AND processed_at IS NULL AND ${predicate}
+           ORDER BY captured_at ASC, id ASC
+           LIMIT ?`;
+}
 
-const MARK_PROCESSED_SQL = `UPDATE observation_queue SET processed_at = ? WHERE id = ?`;
+function peekSql(predicate: string): string {
+  return `SELECT * FROM observation_queue
+           WHERE session_id = ? AND ${predicate}
+           ORDER BY captured_at DESC, id DESC
+           LIMIT ?`;
+}
 
+function markProcessedSql(predicate: string): string {
+  return `UPDATE observation_queue SET processed_at = ? WHERE id = ? AND ${predicate}`;
+}
+
+function countUnprocessedSql(predicate: string): string {
+  return `SELECT COUNT(*) AS n FROM observation_queue WHERE session_id = ? AND processed_at IS NULL AND ${predicate}`;
+}
+
+/** Unscoped re-key: used only when no session association is bound, or for a refused session. */
 const BACKFILL_SQL = `UPDATE observation_queue SET session_id = ? WHERE session_id = ?`;
 
-const COUNT_UNPROCESSED_SQL = `SELECT COUNT(*) AS n FROM observation_queue WHERE session_id = ? AND processed_at IS NULL`;
+function scopedBackfillSql(predicate: string): string {
+  return `UPDATE observation_queue SET session_id = ? WHERE session_id = ? AND (${predicate})`;
+}
+
+/**
+ * Unprocessed rows under a session that do NOT match `predicate`. `COALESCE`
+ * because the bot predicate is NULL (not false) for a row whose actor or root
+ * is NULL, and `NOT NULL` would hide exactly the ordinary rows this counts.
+ */
+function strayUnprocessedSql(predicate: string): string {
+  return `SELECT COUNT(*) AS n FROM observation_queue
+           WHERE session_id = ? AND processed_at IS NULL AND COALESCE((${predicate}), 0) = 0`;
+}
 
 /**
  * Internal capture event published when a new row reaches the table. Routine
@@ -221,6 +268,10 @@ interface ObservationBindParams extends Record<string, unknown> {
   user_prompt: string | null;
   file_path: string | null;
   captured_at: number;
+  /** Partition owner; NULL for ordinary rows and for workspace-memory bots. */
+  owner_bot_id: string | null;
+  /** Trusted actor (the admitted principal); NULL only for ordinary rows. */
+  acting_bot_id: string | null;
 }
 
 interface PendingObservation {
@@ -313,6 +364,16 @@ export class ObservationQueueStore {
     @inject(TOKENS.LOGGER) private readonly logger: CuratorLogger,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: SqliteDbProvider,
+    // Optional and trailing (plan seam S3) so the two-argument constructions
+    // (search worker, specs) keep compiling. Absent liveness fails closed for
+    // bot rows: `flushBatch` drops them and a bot-scope `markProcessed` throws
+    // `MEMORY_UNAVAILABLE`. Absent association keeps today's unscoped re-key.
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS, { isOptional: true })
+    private readonly liveness: IMemoryOwnerLiveness | null = null,
+    @inject(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION, {
+      isOptional: true,
+    })
+    private readonly association: IBotSessionAssociation | null = null,
   ) {}
 
   /** Rows captured but not yet written. Test/diagnostic accessor. */
@@ -333,8 +394,17 @@ export class ObservationQueueStore {
    * never drained and never marked processed, and it would wait out the whole
    * stuck-row grace window before `ObservationRetentionStore` quarantined it —
    * counted meanwhile by `countUnprocessed` for a session that cannot be curated.
+   *
+   * `scope` (default ordinary) binds `owner_bot_id` and `acting_bot_id`. A bot
+   * row is stored under the admitted `scope.root`, not the caller's
+   * `workspaceRoot`, because the bot queue predicate matches on that root. A
+   * bot row is only buffered here; `flushBatch` checks its actor's liveness at
+   * commit time.
    */
-  enqueue(row: ObservationQueueInsert): void {
+  enqueue(
+    row: ObservationQueueInsert,
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
+  ): void {
     // `blankToUndefined` is the refusal predicate AND the normaliser, and the
     // NORMALISED value is what gets bound below. Testing the trimmed id and
     // then binding the raw one is not a style wart — `memories.session_id` is
@@ -351,6 +421,20 @@ export class ObservationQueueStore {
       return;
     }
 
+    if (
+      scope.kind === 'bot' &&
+      (blankToUndefined(scope.actingBotId) === undefined ||
+        blankToUndefined(scope.root) === undefined)
+    ) {
+      // A bot row without its actor or root could never match a bot scope and
+      // must not become ordinary either, so it is refused, like an empty id.
+      this.logger.warn(
+        '[memory-curator] observation-queue enqueue skipped — incomplete bot scope',
+        { kind: row.kind },
+      );
+      return;
+    }
+
     if (this.pending.length >= MAX_PENDING_ROWS) {
       // Only reachable while the connection is down — a successful flush always
       // empties the buffer. Drop the observation rather than grow without bound.
@@ -362,10 +446,11 @@ export class ObservationQueueStore {
     }
 
     const capturedAt = Date.now();
+    const workspaceRoot = scope.kind === 'bot' ? scope.root : row.workspaceRoot;
     this.pending.push({
       bind: {
         session_id: sessionId,
-        workspace_root: row.workspaceRoot,
+        workspace_root: workspaceRoot,
         prompt_number: row.promptNumber ?? null,
         kind: row.kind,
         tool_name: row.toolName ?? null,
@@ -387,10 +472,12 @@ export class ObservationQueueStore {
         ),
         file_path: row.filePath ?? null,
         captured_at: capturedAt,
+        owner_bot_id: scope.kind === 'bot' ? scope.ownerBotId : null,
+        acting_bot_id: scope.kind === 'bot' ? scope.actingBotId : null,
       },
       capture: {
         sessionId,
-        workspaceRoot: row.workspaceRoot,
+        workspaceRoot,
         kind: row.kind,
         timestamp: capturedAt,
       },
@@ -442,10 +529,37 @@ export class ObservationQueueStore {
     }
 
     const started = performance.now();
+    // Filled inside the transaction; read only after it committed.
+    const written: PendingObservation[] = [];
+    const deniedActors = new Set<string>();
+    let denied = 0;
     try {
       const stmt = this.statement(db, INSERT_SQL);
       const txn = db.transaction(((..._args: unknown[]) => {
-        for (const entry of batch) stmt.run(entry.bind);
+        written.length = 0;
+        deniedActors.clear();
+        denied = 0;
+        // Commit-time guard (plan 3.1, F4): liveness is read inside this
+        // transaction on the store connection, once per distinct actor, so a
+        // tombstone committed before the batch drops that actor's entries.
+        const verdicts = new Map<string, boolean>();
+        for (const entry of batch) {
+          const actor = entry.bind.acting_bot_id;
+          if (actor !== null) {
+            let live = verdicts.get(actor);
+            if (live === undefined) {
+              live = this.liveness?.isLive(actor) ?? false;
+              verdicts.set(actor, live);
+            }
+            if (!live) {
+              denied += 1;
+              deniedActors.add(actor);
+              continue;
+            }
+          }
+          stmt.run(entry.bind);
+          written.push(entry);
+        }
       }) as (...args: unknown[]) => unknown);
       txn();
     } catch (error: unknown) {
@@ -464,12 +578,26 @@ export class ObservationQueueStore {
     }
 
     const ms = performance.now() - started;
-    if (ms > 50) this.logger.warn(
-      '[memory-curator] slow observation-queue transaction',
-      { rows: batch.length, ms },
-    );
+    if (ms > 50)
+      this.logger.warn('[memory-curator] slow observation-queue transaction', {
+        rows: batch.length,
+        ms,
+      });
 
-    for (const entry of batch) this.emitCapture(entry.capture);
+    if (denied > 0) {
+      // the entries of a bot that is not live
+      // (tombstoned, or liveness not bound on this host) are dropped by design,
+      // not re-queued; logged once per batch with the counts.
+      this.logger.warn(
+        '[memory-curator] observation-queue dropped entries of a non-live bot',
+        {
+          dropped: denied,
+          actors: deniedActors.size,
+          livenessBound: this.liveness !== null,
+        },
+      );
+    }
+    for (const entry of written) this.emitCapture(entry.capture);
     if (this.failedFlushes > 0) {
       this.logger.info('[memory-curator] observation-queue flush recovered', {
         failedAttempts: this.failedFlushes,
@@ -482,7 +610,11 @@ export class ObservationQueueStore {
   }
 
   /** Warn about a failed flush without flooding the log while retries repeat. */
-  private warnFlushFailure(message: string, retained: number, error: unknown): void {
+  private warnFlushFailure(
+    message: string,
+    retained: number,
+    error: unknown,
+  ): void {
     this.failedFlushes += 1;
     const suppressed = this.flushWarnings.admit(message);
     if (suppressed === null) return;
@@ -500,7 +632,8 @@ export class ObservationQueueStore {
       throw new Error('Observation queue persistence failed');
     }
     this.flush();
-    if (this.pending.length > 0) throw new Error('Observation queue persistence failed');
+    if (this.pending.length > 0)
+      throw new Error('Observation queue persistence failed');
   }
 
   /**
@@ -596,16 +729,21 @@ export class ObservationQueueStore {
    * as soon as the budget is met, so SQLite never converts the rows past the
    * cut into JS strings at all. The row that crosses the budget is INCLUDED —
    * an observation is either whole or absent, never half-read.
+   *
+   * `scope` (default ordinary) is applied before the LIMIT: an ordinary drain
+   * never sees bot rows, and a bot drain sees only its actor, owner and root.
    */
   drainForSession(
     sessionId: string,
     limit = 500,
     byteBudget = OBSERVATION_DRAIN_BYTE_BUDGET,
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
   ): readonly ObservationDraftRow[] {
+    const pred = queueScopePredicate(scope);
     this.flushAll();
     const clamped = Math.max(1, Math.min(2000, limit));
     const budget = Math.max(1, byteBudget);
-    const stmt = this.statement(this.connection.db, DRAIN_SQL);
+    const stmt = this.statement(this.connection.db, drainSql(pred.sql));
 
     const out: ObservationDraftRow[] = [];
     let bytes = 0;
@@ -613,6 +751,7 @@ export class ObservationQueueStore {
     // releases better-sqlite3's statement — no manual close needed.
     for (const raw of stmt.iterate(
       sessionId,
+      ...pred.params,
       clamped,
     ) as Iterable<ObservationDraftDbRow>) {
       out.push(rowToDraft(raw));
@@ -628,29 +767,61 @@ export class ObservationQueueStore {
    * Read-only accessor returning the most recent observation rows for a
    * session, regardless of `processed_at`. Used by `mem:getObservations`
    * to surface trailing context to the renderer without side-effects.
+   * `scope` (default ordinary) is applied before the LIMIT.
    */
   peekForSession(
     sessionId: string,
     limit = 50,
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
   ): readonly ObservationQueueRow[] {
+    const pred = queueScopePredicate(scope);
     this.flushAll();
     const clamped = Math.max(1, Math.min(500, limit));
-    const rows = this.statement(this.connection.db, PEEK_SQL).all(
+    const rows = this.statement(this.connection.db, peekSql(pred.sql)).all(
       sessionId,
+      ...pred.params,
       clamped,
     ) as ObservationRow[];
     return rows.map(rowToObservation);
   }
 
-  markProcessed(ids: readonly number[]): void {
+  /**
+   * Mark rows processed, in one transaction. Only ids inside `scope` (default
+   * ordinary) change. A bot scope first re-checks its actor's liveness inside
+   * that transaction (plan 3.1 Liveness, F5 round 3): a refusal throws
+   * `OWNER_NOT_LIVE` (`MEMORY_UNAVAILABLE` when no liveness is bound) and marks
+   * nothing.
+   */
+  markProcessed(
+    ids: readonly number[],
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
+  ): void {
     if (ids.length === 0) return;
+    const pred = queueScopePredicate(scope);
     const now = Date.now();
     const db = this.connection.db;
-    const stmt = this.statement(db, MARK_PROCESSED_SQL);
+    const stmt = this.statement(db, markProcessedSql(pred.sql));
     const txn = db.transaction(((..._args: unknown[]) => {
-      for (const id of ids) stmt.run(now, id);
+      if (scope.kind === 'bot') this.assertActorLive(scope.actingBotId);
+      for (const id of ids) stmt.run(now, id, ...pred.params);
     }) as (...args: unknown[]) => unknown);
     txn();
+  }
+
+  /** Same-connection liveness check for a bot-scope write. Throws on refusal. */
+  private assertActorLive(actingBotId: string): void {
+    if (this.liveness === null) {
+      throw new MemoryOwnershipError(
+        'MEMORY_UNAVAILABLE',
+        'Bot memory ownership is not available on this host',
+      );
+    }
+    if (!this.liveness.isLive(actingBotId)) {
+      throw new MemoryOwnershipError(
+        'OWNER_NOT_LIVE',
+        'The acting bot is no longer live',
+      );
+    }
   }
 
   /**
@@ -683,6 +854,24 @@ export class ObservationQueueStore {
    * the in-memory map migration and this write are not separated by a
    * suspension point.
    *
+   * Bot provenance (plan 3.1 Re-key, F3/F4). With a session association bound,
+   * the same transaction first re-keys the association
+   * (`rekeyInTransaction`, which also checks the `from` bot's liveness), then
+   * moves only the rows inside `from`'s scope:
+   * - no provenance row: ordinary rows only;
+   * - an active bot row: rows of that actor at its root (owner = the actor or
+   *   NULL for workspace memory). Any other unprocessed row under `from`
+   *   throws `PROVENANCE_UNRESOLVED` and rolls back BOTH tables;
+   * - a refused row: every row, because the association keeps `to` refused and
+   *   a refused session is never drained.
+   * A `MemoryOwnershipError` is rethrown after the rollback; the caller's
+   * re-key handler logs it. Before it is rethrown, a refused bot re-key whose
+   * destination has no provenance row records `to` as refused, so the final
+   * id can never resolve as an ordinary session (TASK_2026_2391 review
+   * fix 1). Any other failure is logged and rethrown: the caller moves no
+   * capture state onto `to` unless this returns. Without an association the
+   * re-key is unscoped, as before.
+   *
    * @returns the number of rows re-pointed.
    */
   backfillSessionId(fromId: string, toId: string): number {
@@ -693,23 +882,27 @@ export class ObservationQueueStore {
     this.flushAll();
 
     const db = this.connection.db;
-    let changes = 0;
+    let changes: number;
     // Explicit `BEGIN IMMEDIATE` rather than `db.transaction(...)`: the same
     // idiom `SkillQueueStore` uses, so both halves of a rekey commit the same
     // way, and so the write lock is taken up front when two hosts share
     // `~/.ptah/state/ptah.sqlite`.
     db.exec('BEGIN IMMEDIATE');
     try {
-      changes = Number(this.statement(db, BACKFILL_SQL).run(to, from).changes);
+      changes = this.rekeyRowsInTransaction(db, from, to);
       db.exec('COMMIT');
     } catch (error: unknown) {
       db.exec('ROLLBACK');
+      if (error instanceof MemoryOwnershipError) {
+        this.refuseUnknownDestination(from, to, error);
+        throw error;
+      }
       this.logger.warn('[memory-curator] observation-queue rekey failed', {
         fromId: from,
         toId: to,
         error: error instanceof Error ? error.message : String(error),
       });
-      return 0;
+      throw error;
     }
     if (changes > 0) {
       this.logger.info('[memory-curator] observation-queue rows re-pointed', {
@@ -721,11 +914,139 @@ export class ObservationQueueStore {
     return changes;
   }
 
-  countUnprocessed(sessionId: string): number {
+  /**
+   * After a refused re-key has rolled back: when `from` is a bot session and
+   * `to` has no provenance row, store `to` as refused. Without it `to` would
+   * resolve as ordinary, and a late hook or a boot scan under the final id
+   * would capture the bot session as ordinary memory. A `to` that already has
+   * a row resolves through that row and is left alone: `refuseIfAbsent` is
+   * one insert-if-absent statement, so an association another host commits
+   * between the rollback and this marker is never revoked (review fix 3).
+   */
+  private refuseUnknownDestination(
+    from: string,
+    to: string,
+    refusal: MemoryOwnershipError,
+  ): void {
+    this.refuseDestinationOfBot(from, to, `rekey-refused:${refusal.code}`);
+  }
+
+  /**
+   * Whether `sessionId` has a bot provenance row. False without a bound
+   * association. A failed lookup throws; the caller decides how to fail.
+   */
+  hasBotProvenance(sessionId: string): boolean {
+    const id = blankToUndefined(sessionId);
+    if (id === undefined || this.association === null) return false;
+    return this.association.get(id) !== null;
+  }
+
+  /**
+   * Store the re-key destination `to` as refused, with the source's role,
+   * when `from` is a bot session and `to` has no provenance row
+   * (insert-if-absent). Returns false, and writes nothing, when `from` has no
+   * provenance, so an ordinary session's destination is never refused. Also
+   * false when no association is bound or it cannot store a refusal. A failed
+   * lookup or write throws.
+   */
+  refuseDestinationOfBot(
+    fromId: string,
+    toId: string,
+    reason: string,
+  ): boolean {
+    const from = blankToUndefined(fromId);
+    const to = blankToUndefined(toId);
+    const association = this.association;
+    if (from === undefined || to === undefined || association === null) {
+      return false;
+    }
+    const source = association.get(from);
+    if (source === null) return false;
+    if (association.refuseIfAbsent === undefined) {
+      this.logger.warn(
+        '[memory-curator] session association cannot store a refused destination',
+        { fromId: from, toId: to },
+      );
+      return false;
+    }
+    association.refuseIfAbsent(to, reason, source.role);
+    return true;
+  }
+
+  /** The queue half of {@link backfillSessionId}; runs inside its transaction. */
+  private rekeyRowsInTransaction(
+    db: SqliteDatabase,
+    from: string,
+    to: string,
+  ): number {
+    const association = this.association;
+    if (association === null) {
+      return Number(this.statement(db, BACKFILL_SQL).run(to, from).changes);
+    }
+    // Read before the re-key: afterwards `from` is an alias of `to`.
+    const provenance = association.get(from);
+    association.rekeyInTransaction(from, to);
+
+    const match = rekeyMatch(provenance);
+    if (match === null) {
+      return Number(this.statement(db, BACKFILL_SQL).run(to, from).changes);
+    }
+    if (provenance !== null) {
+      const stray = this.statement(db, strayUnprocessedSql(match.sql)).get(
+        from,
+        ...match.params,
+      ) as { n: number } | undefined;
+      if ((stray?.n ?? 0) > 0) {
+        throw new MemoryOwnershipError(
+          'PROVENANCE_UNRESOLVED',
+          'The session has unprocessed observations outside its bot scope',
+        );
+      }
+    }
+    return Number(
+      this.statement(db, scopedBackfillSql(match.sql)).run(
+        to,
+        from,
+        ...match.params,
+      ).changes,
+    );
+  }
+
+  countUnprocessed(
+    sessionId: string,
+    scope: QueueScope = ORDINARY_QUEUE_SCOPE,
+  ): number {
+    const pred = queueScopePredicate(scope);
     this.flushAll();
-    const row = this.statement(this.connection.db, COUNT_UNPROCESSED_SQL).get(
-      sessionId,
-    ) as { n: number } | undefined;
+    const row = this.statement(
+      this.connection.db,
+      countUnprocessedSql(pred.sql),
+    ).get(sessionId, ...pred.params) as { n: number } | undefined;
     return row?.n ?? 0;
   }
+}
+
+/**
+ * The rows a re-key of a session with this provenance may move. `null` means
+ * every row (a refused session). An active bot row matches its actor at its
+ * root with either owner a queue scope of that actor can carry: the actor
+ * itself (private memory) or NULL (workspace memory). Provenance does not
+ * record the memory scope, and both forms belong to the same trusted actor.
+ */
+function rekeyMatch(
+  provenance: BotSessionProvenance | null,
+): SqlFragment | null {
+  if (provenance === null) return queueScopePredicate(ORDINARY_QUEUE_SCOPE);
+  if (provenance.state !== 'active') return null;
+  const base = {
+    kind: 'bot',
+    actingBotId: provenance.botId,
+    root: provenance.workspaceRoot,
+  } as const;
+  const owned = queueScopePredicate({ ...base, ownerBotId: provenance.botId });
+  const shared = queueScopePredicate({ ...base, ownerBotId: null });
+  return {
+    sql: `(${owned.sql}) OR (${shared.sql})`,
+    params: [...owned.params, ...shared.params],
+  };
 }

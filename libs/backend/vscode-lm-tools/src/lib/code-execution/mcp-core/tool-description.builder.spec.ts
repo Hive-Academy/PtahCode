@@ -1,6 +1,7 @@
 // The builder reads the language registry from the workspace-intelligence
 // barrel, whose DI-decorated services need the reflect polyfill at load.
 import 'reflect-metadata';
+import { Logger } from '@ptah-extension/vscode-core';
 import {
   buildExecuteCodeTool,
   buildAgentMessageTool,
@@ -42,12 +43,12 @@ import {
   supportedLanguagesFor,
   type LanguageCapability,
 } from '@ptah-extension/workspace-intelligence';
-import type { MCPToolDefinition } from '../types';
+import type { MCPRequest, MCPToolDefinition, PtahAPI } from '../types';
 import type { McpCallerBinding } from '@ptah-extension/platform-core';
 import {
-  buildToolDefinitions,
-  composeEffectiveToolList,
-} from './effective-tool-list';
+  handleMCPRequest,
+  type ProtocolHandlerDependencies,
+} from './protocol-dispatcher';
 import { buildMcpMvpTools } from '../mcp-stdio/tool-builders';
 import {
   INSPECT_GIT_BASE_PATTERN,
@@ -972,8 +973,9 @@ describe('harness install tools — workspace scope is the default', () => {
 });
 
 describe('advertised tool schemas are RE2-portable', () => {
-  /** Lookaround and Unicode property classes that Go RE2 rejects. */
-  const NON_PORTABLE = ['(?=', '(?!', '(?<=', '(?<!', '\\p{'] as const;
+  // Go's regexp package rejects lookaround, atomic groups, backreferences,
+  // possessive quantifiers and Unicode property=value syntax.
+  const NON_PORTABLE = /\(\?(?:[=!]|<[=!]|>)|\\(?:[1-9]|k<|[pP]\{[^}]*=)|(?:[?*+]|\{\d+(?:,\d*)?\})\+/;
 
   /** Every `pattern` string in a schema, with its JSON path. */
   function collectPatterns(
@@ -1003,13 +1005,25 @@ describe('advertised tool schemas are RE2-portable', () => {
       const found: Array<{ path: string; pattern: string }> = [];
       collectPatterns(tool.inputSchema, 'inputSchema', found);
       for (const { path, pattern } of found) {
-        if (NON_PORTABLE.some((token) => pattern.includes(token))) {
+        if (NON_PORTABLE.test(pattern)) {
           offenders.push(`${tool.name} ${path}: ${pattern}`);
         }
       }
     }
     return offenders;
   }
+
+  const deps: ProtocolHandlerDependencies = {
+    ptahAPI: {} as PtahAPI,
+    permissionPromptService: {} as ProtocolHandlerDependencies['permissionPromptService'],
+    logger: Object.assign(Object.create(Logger.prototype) as Logger, {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    }),
+    hasIDECapabilities: true,
+  };
 
   const laneBinding: McpCallerBinding = {
     kind: 'agent',
@@ -1018,18 +1032,50 @@ describe('advertised tool schemas are RE2-portable', () => {
     toolProfile: 'coding',
   };
 
-  const toolSets: ReadonlyArray<[string, () => readonly MCPToolDefinition[]]> = [
-    ['every host tool (apps profile, IDE capabilities)', () => buildToolDefinitions({ hasIDECapabilities: true })],
-    ['the stdio tools/list catalog', () => buildMcpMvpTools()],
-    ['the provider-lane coding toolbox', () =>
-      composeEffectiveToolList({ kind: 'agent' }, 'coding', 'privileged', laneBinding, { hasIDECapabilities: false })],
-    ['the lane-report toolbox', () =>
-      composeEffectiveToolList({ kind: 'agent' }, 'coding', 'lane-report', { ...laneBinding, capability: 'lane-report' }, {})],
+  const codingLane: Partial<MCPRequest> = {
+    _callerAgentId: laneBinding.agentId,
+    _callerBinding: laneBinding,
+    _callerCapability: 'privileged',
+    _callerToolProfile: 'coding',
+  };
+  const reportLane: Partial<MCPRequest> = {
+    ...codingLane,
+    _callerBinding: { ...laneBinding, capability: 'lane-report' },
+    _callerCapability: 'lane-report',
+  };
+  const appsSession: Partial<MCPRequest> = {
+    _callerSessionId: 'apps-session',
+    _callerToolProfile: 'apps',
+    _callerCapability: 'privileged',
+    _callerBinding: {
+      kind: 'session',
+      sessionId: 'apps-session',
+      capability: 'privileged',
+      cronWriteApproval: true,
+    },
+  };
+  const httpRequests: ReadonlyArray<[string, Partial<MCPRequest>, string]> = [
+    ['HTTP Apps', appsSession, 'ptah_cron_create'],
+    ['HTTP Apps with compaction', { ...appsSession, _callerCli: 'antigravity' }, 'ptah_cron_create'],
+    ['provider lane', codingLane, 'ptah_inspect'],
+    ['Antigravity lane', { ...codingLane, _callerCli: 'antigravity' }, 'ptah_inspect'],
+    ['report-only lane', reportLane, 'ptah_agent_report'],
+    ['Antigravity report-only lane', { ...reportLane, _callerCli: 'antigravity' }, 'ptah_agent_report'],
   ];
 
-  it.each(toolSets)('%s advertises no lookaround or \\p{} pattern', (_label, build) => {
-    const tools = build();
-    expect(tools.length).toBeGreaterThan(0);
+  it.each(httpRequests)('%s advertises RE2-portable patterns', async (_label, caller, expectedTool) => {
+    const response = await handleMCPRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', ...caller },
+      deps,
+    );
+    const { tools } = response.result as { tools: MCPToolDefinition[] };
+    expect(tools.map(({ name }) => name)).toContain(expectedTool);
+    expect(nonPortablePatterns(tools)).toEqual([]);
+  });
+
+  it('the stdio tools/list catalog advertises RE2-portable patterns', () => {
+    const tools = buildMcpMvpTools();
+    expect(tools.map(({ name }) => name)).toContain('session_submit');
     expect(nonPortablePatterns(tools)).toEqual([]);
   });
 
@@ -1043,13 +1089,20 @@ describe('advertised tool schemas are RE2-portable', () => {
           properties: {
             list: { type: 'array', items: { anyOf: [{ type: 'string', pattern: '^(?!x)a$' }] } },
             word: { type: 'string', pattern: '^\\p{L}+$' },
+            repeated: { type: 'string', pattern: '^(a)\\1$' },
+            possessive: { type: 'string', pattern: 'a{1,3}+' },
+            atomic: { type: 'string', pattern: '(?>x)' },
+            script: { type: 'string', pattern: '^\\p{Script=Greek}+$' },
           },
         },
       } as MCPToolDefinition,
     ]);
     expect(offenders).toEqual([
       'probe inputSchema.properties.list.items.anyOf[0].pattern: ^(?!x)a$',
-      'probe inputSchema.properties.word.pattern: ^\\p{L}+$',
+      'probe inputSchema.properties.repeated.pattern: ^(a)\\1$',
+      'probe inputSchema.properties.possessive.pattern: a{1,3}+',
+      'probe inputSchema.properties.atomic.pattern: (?>x)',
+      'probe inputSchema.properties.script.pattern: ^\\p{Script=Greek}+$',
     ]);
   });
 
@@ -1069,9 +1122,14 @@ describe('advertised tool schemas are RE2-portable', () => {
 
     it.each([
       ['a single character', 'm', true],
+      ['a branch', 'main', true],
+      ['a remote branch', 'origin/main', true],
+      ['a feature branch', 'feature/x-1', true],
+      ['a version tag', 'v1.2.3', true],
       ['200 characters', 'a'.repeat(200), true],
       ['201 characters', 'a'.repeat(201), false],
-      ['a leading hyphen', '-main', false],
+      ['a leading hyphen', '-x', false],
+      ['an option-shaped value', '--upload-pack=x', false],
       ['an interior hyphen', 'release-1.2', true],
       ['a space', 'main branch', false],
       ['a slash-containing ref', 'origin/feature/x', true],

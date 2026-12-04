@@ -22,6 +22,81 @@ function logger(): Logger {
   } as unknown as Logger;
 }
 
+interface OwnedSeed {
+  readonly id: string;
+  readonly ownerBotId: string;
+  readonly workspaceRoot: string | null;
+  readonly tier: 'recall' | 'archival';
+  readonly lastUsedAt: number;
+  readonly archivedAt: number | null;
+}
+
+/** Seed one bot-owned memory with an owned chunk (owned FTS) and its vec row. */
+function seedOwnedMemory(raw: RetentionTestDb['raw'], seed: OwnedSeed): void {
+  raw
+    .prepare(
+      `INSERT INTO memories (
+         id, session_id, workspace_root, tier, kind, subject, content,
+         source_message_ids, salience, decay_rate, hits, pinned,
+         created_at, updated_at, last_used_at, expires_at,
+         type, concepts_json, files_json, archived_at, owner_bot_id
+       ) VALUES (?, NULL, ?, ?, 'fact', NULL, ?, '[]', 0.6, 0.01, 0, 0,
+         ?, ?, ?, NULL, 'discovery', '[]', '[]', ?, ?)`,
+    )
+    .run(
+      seed.id,
+      seed.workspaceRoot,
+      seed.tier,
+      `owned ${seed.id}`,
+      seed.lastUsedAt,
+      seed.lastUsedAt,
+      seed.lastUsedAt,
+      seed.archivedAt,
+      seed.ownerBotId,
+    );
+  const chunkId = `${seed.id}-chunk-0`;
+  raw
+    .prepare(
+      `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at, owned)
+       VALUES (?, ?, 0, ?, 1, ?, 1)`,
+    )
+    .run(chunkId, seed.id, `owned ${seed.id} 0`, seed.lastUsedAt);
+  const row = raw
+    .prepare('SELECT rowid FROM memory_chunks WHERE id = ?')
+    .get(chunkId) as { rowid: number };
+  raw
+    .prepare('INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)')
+    .run(BigInt(row.rowid), Buffer.from(new Float32Array(384).buffer));
+}
+
+/** Every stored byte of the owned rows: memories, chunks, owned FTS, vec rowids. */
+function ownedSnapshot(raw: RetentionTestDb['raw']): unknown {
+  const chunks = raw
+    .prepare(
+      `SELECT mc.rowid AS rowid, mc.* FROM memory_chunks mc
+        JOIN memories m ON m.id = mc.memory_id
+       WHERE m.owner_bot_id IS NOT NULL ORDER BY mc.id`,
+    )
+    .all() as Array<{ rowid: number }>;
+  return {
+    memories: raw
+      .prepare(
+        'SELECT * FROM memories WHERE owner_bot_id IS NOT NULL ORDER BY id',
+      )
+      .all(),
+    chunks,
+    fts: raw
+      .prepare('SELECT rowid, text FROM memory_chunks_owned_fts ORDER BY rowid')
+      .all(),
+    vec: chunks.map(
+      (chunk) =>
+        raw
+          .prepare('SELECT rowid FROM memory_chunks_vec WHERE rowid = ?')
+          .get(BigInt(chunk.rowid)) !== undefined,
+    ),
+  };
+}
+
 describe('MemoryLifecycleStore', () => {
   let t: RetentionTestDb;
   let available: boolean;
@@ -320,6 +395,129 @@ describe('MemoryLifecycleStore', () => {
       second.exec('ROLLBACK');
       second.close();
     }
+  });
+
+  it('filters every lifecycle statement on memories with a fixed owner_bot_id IS NULL', () => {
+    for (const [name, sql] of Object.entries(MEMORY_LIFECYCLE_SQL)) {
+      if (name === 'TRIGGER_EXISTS_SQL') continue;
+      expect(sql).toMatch(/owner_bot_id IS NULL/);
+      expect(sql).not.toMatch(/SET[^]*owner_bot_id\s*=/i);
+      expect(sql).not.toMatch(/SET[^]*workspace_root\s*=/i);
+    }
+  });
+
+  it('leaves owned rows byte-identical through a full maintenance pass', () => {
+    seedMemory(t.raw, {
+      id: 'u-arch',
+      workspaceRoot: '/a',
+      tier: 'archival',
+      lastUsedAt: 1,
+      archivedAt: 1,
+    });
+    seedMemory(t.raw, { id: 'u-rec', workspaceRoot: '/a', lastUsedAt: 1 });
+    const owned: OwnedSeed[] = [
+      {
+        id: 'o-arch',
+        ownerBotId: 'bot-1',
+        workspaceRoot: '/a',
+        tier: 'archival',
+        lastUsedAt: 1,
+        archivedAt: 1,
+      },
+      {
+        id: 'o-rec',
+        ownerBotId: 'bot-1',
+        workspaceRoot: '/a',
+        tier: 'recall',
+        lastUsedAt: 1,
+        archivedAt: null,
+      },
+      {
+        id: 'o-only',
+        ownerBotId: 'bot-2',
+        workspaceRoot: '/b',
+        tier: 'recall',
+        lastUsedAt: 1,
+        archivedAt: null,
+      },
+    ];
+    for (const seed of owned) seedOwnedMemory(t.raw, seed);
+    const before = ownedSnapshot(t.raw);
+
+    expect(store.readPreview(10, 10, 0)).toEqual({
+      archiveEligible: 1,
+      deleteEligible: 1,
+      overCap: 2,
+      readErrors: [],
+    });
+    expect(store.overCapWorkspaces(0).workspaces).toEqual([
+      { workspaceRoot: '/a', evictable: 2, recallEvictable: 1 },
+    ]);
+    expect(store.deleteArchivedBatch(10, 20)).toEqual({
+      deleted: 1,
+      workspaceRoots: ['/a'],
+    });
+    expect(store.archiveBatch(10, 100, 20)).toEqual({
+      archived: 1,
+      workspaceRoots: ['/a'],
+    });
+    expect(store.evictBatch('/a', 'archival', 1_000, 20)).toEqual({
+      evicted: 1,
+    });
+    expect(store.evictBatch('/a', 'recall', 1_000, 20)).toEqual({
+      evicted: 0,
+    });
+    expect(store.evictBatch('/b', 'recall', 1_000, 20)).toEqual({
+      evicted: 0,
+    });
+    expect(store.overCapWorkspaces(0).workspaces).toEqual([]);
+    expect(store.readPreview(10, 10, 0)).toEqual({
+      archiveEligible: 0,
+      deleteEligible: 0,
+      overCap: 0,
+      readErrors: [],
+    });
+
+    expect(
+      t.raw
+        .prepare(
+          'SELECT COUNT(*) AS n FROM memories WHERE owner_bot_id IS NULL',
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(ownedSnapshot(t.raw)).toEqual(before);
+  });
+
+  it('archive UPDATE and delete statements skip owned ids even when handed them', () => {
+    seedOwnedMemory(t.raw, {
+      id: 'o-rec',
+      ownerBotId: 'bot-1',
+      workspaceRoot: '/a',
+      tier: 'recall',
+      lastUsedAt: 1,
+      archivedAt: null,
+    });
+    const before = ownedSnapshot(t.raw);
+    const ids = { ids: JSON.stringify(['o-rec']) };
+    expect(
+      Number(
+        t.raw
+          .prepare(MEMORY_LIFECYCLE_SQL.ARCHIVE_UPDATE_SQL)
+          .run({ ...ids, now: 100 }).changes,
+      ),
+    ).toBe(0);
+    expect(
+      Number(
+        t.raw.prepare(MEMORY_LIFECYCLE_SQL.DELETE_CHUNKS_SQL).run(ids).changes,
+      ),
+    ).toBe(0);
+    expect(
+      Number(
+        t.raw.prepare(MEMORY_LIFECYCLE_SQL.DELETE_MEMORIES_SQL).run(ids)
+          .changes,
+      ),
+    ).toBe(0);
+    expect(ownedSnapshot(t.raw)).toEqual(before);
   });
 
   it('contains no salience update in lifecycle SQL', () => {

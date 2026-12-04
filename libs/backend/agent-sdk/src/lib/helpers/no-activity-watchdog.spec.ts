@@ -384,6 +384,48 @@ describe('NoActivityWatchdog', () => {
     };
   }
 
+  it('reads starting tools and live foreground and background work across turn boundaries', async () => {
+    const wd = new NoActivityWatchdog(WINDOW, jest.fn());
+    await fireHook(wd, { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'agent-tool' });
+    expect(wd.readLiveWork()).toEqual(['agent-tool']);
+    wd.observe(taskStarted('foreground-task', 'agent-tool'));
+    wd.observe(snapshot({ task_id: 'shell-task', task_type: 'local_bash' }));
+    expect(wd.readLiveWork()).toEqual(['foreground-task', 'shell-task']);
+    wd.observe(taskNotification('foreground-task', 'completed'));
+    wd.endTurn();
+    expect(wd.readLiveWork()).toEqual(['shell-task']);
+    wd.observe(taskNotification('shell-task', 'completed'));
+    expect(wd.readLiveWork()).toEqual([]);
+    await fireHook(wd, {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Agent',
+      tool_use_id: 'background-launch',
+      tool_input: { run_in_background: true },
+    });
+    expect(wd.readLiveWork()).toEqual(['background-launch']);
+    wd.observe(taskStarted('background-agent', 'background-launch', { is_backgrounded: true }));
+    expect(wd.readLiveWork()).toEqual(['background-agent']);
+    wd.stop();
+    expect(wd.readLiveWork()).toBeUndefined();
+  });
+
+  it('includes Stop snapshot work and pending wakeups until they settle', async () => {
+    const wd = new NoActivityWatchdog(WINDOW, jest.fn());
+    await fireHook(wd, { hook_event_name: 'PostToolUse', tool_name: 'ScheduleWakeup', tool_use_id: 'schedule' });
+    expect(wd.readLiveWork()).toEqual(['schedule']);
+    await fireHook(wd, {
+      hook_event_name: 'Stop',
+      background_tasks: [{ id: 'shell-task' }],
+      session_crons: [{ id: 'wake-id' }],
+    });
+    wd.beginTurn();
+    expect(wd.readLiveWork()).toEqual(['shell-task', 'wake-id']);
+    wd.observe(taskNotification('shell-task', 'completed'));
+    expect(wd.readLiveWork()).toEqual(['wake-id']);
+    await fireHook(wd, { hook_event_name: 'Stop', background_tasks: [], session_crons: [] });
+    expect(wd.readLiveWork()).toEqual([]);
+  });
+
   describe('zero-event retry evidence', () => {
     const toolMessage = (content: Extract<SDKMessage, { type: 'user' }>['message']['content']): SDKMessage => ({
       ...ENVELOPE,

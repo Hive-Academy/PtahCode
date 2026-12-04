@@ -1179,7 +1179,7 @@ describe('TaskIndexService write-order (applyFolderChange)', () => {
       const offlineWrite = offline.service.applyFolderChange(ROOT, 'TASK_2026_007');
       await flush();
       offline.service.dispose();
-      await expect(offlineWrite).resolves.toBeUndefined();
+      await expect(offlineWrite).resolves.toBe(false);
     } finally { jest.useRealTimers(); }
   });
 

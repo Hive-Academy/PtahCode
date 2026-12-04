@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
@@ -43,11 +45,12 @@ function setupAttributionTables(db: TestDatabase): void {
 
 function insertLane(db: TestDatabase, lane: {
   runId: string; role: string | null; executorKind: string; phaseKind: string | null; root: string;
+  sessionId?: string | null;
 }): void {
   db.prepare(`INSERT INTO lane_outcome_records
     (run_id, subagent_session_id, final_review, task_id, workspace_root, role, executor_kind, phase_kind)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    lane.runId, `session-${lane.runId}`, 'approved', 'TASK_2026_001', lane.root,
+    lane.runId, lane.sessionId === undefined ? `session-${lane.runId}` : lane.sessionId, 'approved', 'TASK_2026_001', lane.root,
     lane.role, lane.executorKind, lane.phaseKind,
   );
 }
@@ -88,7 +91,7 @@ maybe('SkillTaskGradeStore', () => {
     try {
       setupAttributionTables(db);
       const empty = store.attributionFingerprint(grade.taskId, '/workspace');
-      insertLane(db, { runId: 'a', role: null, executorKind: 'cli', phaseKind: 'tests', root: '/workspace' });
+      insertLane(db, { runId: 'a', role: 'backend-developer', executorKind: 'cli', phaseKind: null, root: '/workspace' });
       const first = store.attributionFingerprint(grade.taskId, '/workspace');
       expect(first).toMatch(/^[a-f0-9]{64}$/);
       expect(first).not.toBe(empty);
@@ -97,8 +100,97 @@ maybe('SkillTaskGradeStore', () => {
       expect(second).not.toBe(first);
       db.exec(`DELETE FROM lane_outcome_records WHERE run_id IN ('a', 'b')`);
       insertLane(db, { runId: 'b', role: null, executorKind: 'cli', phaseKind: 'review', root: '/workspace' });
-      insertLane(db, { runId: 'a', role: null, executorKind: 'cli', phaseKind: 'tests', root: '/workspace' });
+      insertLane(db, { runId: 'a', role: 'backend-developer', executorKind: 'cli', phaseKind: null, root: '/workspace' });
       expect(store.attributionFingerprint(grade.taskId, '/workspace')).toBe(second);
+    } finally { db.close(); }
+  });
+
+  it('admits mapped and exact registered lane roles and preserves lane executor and phase metadata', () => {
+    const { db, store } = setup();
+    try {
+      setupAttributionTables(db);
+      db.exec('DELETE FROM skill_registry');
+      const root = '/workspace';
+      insertLane(db, { runId: 'cli', role: 'BaCkEnD-DeVeLoPeR', executorKind: 'cli', phaseKind: 'implement', root, sessionId: null });
+      insertLane(db, { runId: 'ptah', role: 'backend-developer', executorKind: 'ptah-cli', phaseKind: null, root, sessionId: null });
+      for (const role of ['general-purpose', 'Explore', 'unknown', 'Writer']) {
+        insertLane(db, { runId: role, role, executorKind: 'cli', phaseKind: null, root });
+      }
+      const beforeRegistration = store.findAttributions(grade.taskId, root);
+      expect(beforeRegistration).toHaveLength(3);
+      expect(beforeRegistration).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'agent', slug: 'BaCkEnD-DeVeLoPeR', executorKind: 'cli', phaseKind: 'implement', sessionId: null }),
+        expect.objectContaining({ kind: 'phase', slug: 'implement', attributionKey: 'run:cli' }),
+        expect.objectContaining({ kind: 'agent', slug: 'backend-developer', executorKind: 'ptah-cli', phaseKind: null, reason: 'no-phase' }),
+      ]));
+      db.exec("INSERT INTO skill_registry VALUES ('backend-developer', 'agent'), ('writer', 'agent')");
+      expect(store.findAttributions(grade.taskId, root)).toEqual(beforeRegistration);
+
+      const grades = beforeRegistration.map((row): SkillTaskGrade => ({
+        ...grade, subjectKind: row.kind, subjectSlug: row.slug, runId: row.runId,
+        attributionKey: row.attributionKey, phaseKind: row.phaseKind, executorKind: row.executorKind,
+      }));
+      expect(store.writeGrades(grade.taskId, root, [...grades, ...grades])).toBe(0);
+      expect(db.prepare('SELECT * FROM skill_task_grades').all()).toHaveLength(3);
+      expect(store.listRecent('agent', 'backend-developer', 5, root)).toMatchObject([
+        { executorKind: 'ptah-cli', phaseKind: null },
+      ]);
+    } finally { db.close(); }
+  });
+
+  it('includes known worktrees and excludes foreign events, lanes and verdicts for the same task', () => {
+    const { db, store } = setup();
+    const directory = mkdtempSync(join(tmpdir(), 'grade-roots-'));
+    try {
+      setupAttributionTables(db);
+      const main = join(directory, 'main');
+      const worktree = join(directory, 'worktree');
+      const nested = join(main, 'nested');
+      mkdirSync(join(nested, '.git'), { recursive: true });
+      mkdirSync(worktree);
+      const insertEvent = db.prepare(`INSERT INTO skill_invocation_events
+        VALUES (?, 'subagent', 'writer', ?, ?, ?, ?)`);
+      insertEvent.run('main-event', 'foreign-lane', 'main-session', main, grade.taskId);
+      insertEvent.run('nested-event', 'nested-event', 'nested-session', nested, grade.taskId);
+      insertEvent.run('taskless-event', 'taskless-event', 'shared-session', worktree, null);
+      const insertLink = db.prepare('INSERT INTO session_task_links VALUES (?, ?, ?)');
+      insertLink.run(worktree, 'shared-session', grade.taskId);
+      insertLink.run(main, 'shared-session', 'TASK_2026_999');
+      insertEvent.run('worktree-event', 'worktree-event', 'shared-session', worktree, grade.taskId);
+      insertLane(db, { runId: 'foreign-lane', role: 'writer', executorKind: 'cli', phaseKind: 'review', root: nested });
+      insertLane(db, { runId: 'own-lane', role: 'writer', executorKind: 'subagent', phaseKind: null, root: worktree });
+      const mainEvent = expect.objectContaining({
+        attributionKey: 'run:foreign-lane', finalReview: null, phaseKind: null, executorKind: null,
+      });
+      expect(store.findAttributions(grade.taskId, main)).toEqual([mainEvent]);
+      expect(store.findAttributions(grade.taskId, main, [main, worktree])).toEqual([
+        mainEvent,
+        expect.objectContaining({ attributionKey: 'run:worktree-event' }),
+        expect.objectContaining({ attributionKey: 'run:own-lane' }),
+      ]);
+      expect(store.attributionFingerprint(grade.taskId, main, [main, worktree]))
+        .not.toBe(store.attributionFingerprint(grade.taskId, main));
+    } finally {
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('counts refused cross-repository keys and adopts grades from known worktrees', () => {
+    const { db, store } = setup();
+    try {
+      const main = join(process.cwd(), 'main');
+      const worktree = join(process.cwd(), 'worktree');
+      const foreign = join(process.cwd(), 'foreign');
+      const collision = { ...grade, workspaceRoot: foreign };
+      const existing = { ...grade, workspaceRoot: worktree, attributionKey: 'run:2' };
+      store.upsert(collision);
+      store.upsert(existing);
+      const refused = { ...collision, workspaceRoot: main, verdict: 'fail' as const };
+      expect(store.writeGrades(grade.taskId, main, [refused, refused, { ...existing, verdict: 'fail' }], [main, worktree])).toBe(1);
+      expect(store.listRecent('agent', 'writer', 5, foreign)).toMatchObject([{ attributionKey: 'run:1', verdict: 'pass' }]);
+      expect(store.listRecent('agent', 'writer', 5, main)).toMatchObject([{ attributionKey: 'run:2', verdict: 'fail' }]);
+      expect(store.listRecent('agent', 'writer', 5, worktree)).toEqual([]);
     } finally { db.close(); }
   });
   it('matches trailing-separator roots and excludes a different workspace', () => {

@@ -55,22 +55,11 @@ Thumbs.db
 .tribunal/
 .claude-worktrees/
 
-# ============================================
-# Docker Environment Files
-# ============================================
-# Docker Compose environment (contains local configuration)
-.env.docker
-
-# Production environment (contains secrets)
-# Glob so local derivatives are covered too — .env.prod.droplet (pulled off the
-# server), .env.prod.bak, etc. The committed template is negated back in.
+# Production environment files (may contain secrets). Kept as a guard even
+# though the server is retired, so no stray local copy gets committed.
 .env.prod*
-!.env.prod.example
 
-# Docker Compose local overrides (user-specific settings)
-docker-compose.override.yml
-
-# Database backups
+# Local backups
 backups/
 
 # Local environment files (contain secrets)
@@ -231,6 +220,18 @@ tmp-scratch-*
 # ptah:harness:begin
 # Managed by Ptah. Derived copies of ~/.ptah/user — edit the source, not these.
 # Delete this whole block to opt out, or set harness.manageGitignore to false.
+.claude/skills/astro/
+.claude/skills/codemirror/
+.claude/skills/design-taste-frontend/
+.claude/skills/electron-development/
+.claude/skills/javascript-typescript-jest/
+.claude/skills/nx-run-tasks/
+.claude/skills/nx-workspace/
+.claude/skills/playwright-best-practices/
+.claude/skills/tailwind-css-patterns/
+.claude/skills/typescript-advanced-types/
+.claude/skills/web-design-guidelines/
+.claude/skills/zod/
 # ptah:harness:end
 .opencode/agent/
 .ptah/specs/**/*.log

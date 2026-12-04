@@ -10,6 +10,7 @@
  * on in-process write counters that never move here) is rebuilt when it does.
  */
 import { NoopTracer } from '@ptah-extension/vscode-core';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { CodeSymbolStore } from './code-symbol.store';
 import { MemorySearchService } from './memory-search.service';
@@ -33,6 +34,26 @@ import type {
   SqliteDbProvider,
   VecAvailability,
 } from './sqlite-reader-deps.types';
+
+/** The parsed wire partition; every memory query kind carries the same schema. */
+type WirePartition = Extract<
+  SearchWorkerQuery,
+  { kind: 'memory' }
+>['partition'];
+
+/**
+ * The wire partition as a `MemoryPartition`; absent stays absent, so each read
+ * keeps its ordinary default. Zod parses an unowned partition without `root`
+ * as a missing key, while `MemoryPartition` declares the key, so it is rebuilt.
+ */
+function toMemoryPartition(
+  partition: WirePartition,
+): MemoryPartition | undefined {
+  if (partition === undefined) return undefined;
+  return partition.kind === 'unowned'
+    ? { kind: 'unowned', root: partition.root }
+    : partition;
+}
 
 /** Opens `dbPath` read-only; must throw when the file does not exist. */
 export type ReadOnlyDatabaseOpener = (dbPath: string) => SqliteDatabase;
@@ -319,6 +340,7 @@ export class SearchWorkerRuntime {
           query.topK,
           query.workspaceRoot,
           deadlineMs,
+          toMemoryPartition(query.partition),
         );
       }
       case 'symbols':
@@ -338,12 +360,14 @@ export class SearchWorkerRuntime {
           undefined,
           query.limit,
           0,
+          toMemoryPartition(query.partition),
         );
       case 'graph':
         return buildMemoryGraph(state.db, {
           params: query.params,
           semantic: state.vecStatus.available,
           deadlineMs,
+          partition: toMemoryPartition(query.partition),
           onSemanticUnavailable: (reason) =>
             this.logger.warn(
               '[sqlite-search-worker] graph without semantic edges',
@@ -351,7 +375,10 @@ export class SearchWorkerRuntime {
             ),
         });
       case 'chunks':
-        return state.memoryStore.getChunks(memoryId(query.memoryId));
+        return state.memoryStore.getChunks(
+          memoryId(query.memoryId),
+          toMemoryPartition(query.partition),
+        );
     }
   }
 

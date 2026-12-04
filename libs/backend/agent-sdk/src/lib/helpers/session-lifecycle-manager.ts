@@ -15,15 +15,18 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { randomUUID } from 'node:crypto';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { ConfigManager } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
+import type { WebviewManager } from '@ptah-extension/vscode-core';
 import type { SubagentToolStartCallbackRegistry } from './subagent-tool-start-callback-registry';
 import {
   SessionId,
   AISessionConfig,
   ISdkPermissionHandler,
   InlineImageAttachment,
+  MESSAGE_TYPES,
   type AIMessageOptions,
   type HeldPeerMessage,
   type QueuedFollowUpSnapshot,
@@ -291,6 +294,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Synchronous refusal message read immediately before replacing the query. */
+  readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
   mcpServerRunning?: boolean;
   enhancedPromptsContent?: string;
@@ -460,6 +465,8 @@ export class SessionLifecycleManager {
     private readonly agentNotices: AgentNoticeCallbackRegistry | null = null,
     @inject(SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY, { isOptional: true })
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
+    @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
+    private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -485,6 +492,9 @@ export class SessionLifecycleManager {
       this.idleCompaction,
       this.agentNotices,
       this.subagentStarts,
+      (tabId, sessionId, text) => {
+        void this.publishCancellationBackstop(tabId, sessionId, text);
+      },
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
@@ -501,6 +511,24 @@ export class SessionLifecycleManager {
     );
     this._registry.startEvictionSweep();
     this.watchCompactionThreshold();
+  }
+
+  private async publishCancellationBackstop(tabId: string, sessionId: string, text: string): Promise<void> {
+    if (!this.noticeWebview) return;
+    const messageId = `cancellation-backstop:${randomUUID()}`;
+    const base = { sessionId, messageId, timestamp: Date.now(), source: 'complete' as const };
+    const events = [
+      { ...base, id: `${messageId}:start`, eventType: 'message_start', role: 'assistant' },
+      { ...base, id: `${messageId}:text`, eventType: 'text_delta', delta: text, blockIndex: 0 },
+      { ...base, id: `${messageId}:complete`, eventType: 'message_complete' },
+    ];
+    try {
+      for (const event of events) {
+        await this.noticeWebview.broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, { tabId, sessionId, event });
+      }
+    } catch {
+      this.logger.warn('[SessionLifecycle] Cancellation recovery notice could not be delivered', { tabId, sessionId });
+    }
   }
 
   /** Capture synchronously before releasing the pump or awaiting result work. */
@@ -688,7 +716,11 @@ export class SessionLifecycleManager {
   }
 
   recordSubagentStop(record: SessionRecord): void {
-    this._registry.recordAbort(record, 'subagent.stop-task');
+    this._registry.recordAbort(record, 'subagent.stop-task', 'user-stop');
+  }
+
+  recordSubagentSteering(record: SessionRecord): void {
+    this._registry.falseCancellation.recordHumanInput(record, record.turnInFlight);
   }
 
   /**
@@ -986,6 +1018,9 @@ export class SessionLifecycleManager {
     );
     const rec = this._registry.find(sessionId as string);
     const realSessionId = rec?.realSessionId ?? (sessionId as string);
+    // Keep the work read and the start of teardown in the same synchronous step.
+    const blocker = config.readQueryReplacementBlocker?.();
+    if (blocker !== undefined) throw new Error(blocker);
     await this._control.endSession(sessionId, 'parent-stop');
     await config.beforeRelaunch?.();
     return this._queryExecutor.executeQuery({

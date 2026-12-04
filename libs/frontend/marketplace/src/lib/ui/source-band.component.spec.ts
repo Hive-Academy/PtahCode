@@ -43,10 +43,10 @@ import {
   `,
 })
 class HostComponent {
-  public readonly heading = signal('Smithery');
+  public readonly heading = signal('MCP Registry');
   public readonly eyebrow = signal<string | null>('MCP servers');
   public readonly description = signal<string | null>(
-    'Hosted MCP servers, installed through Smithery.',
+    'The open MCP server registry.',
   );
   public readonly meta = signal<readonly string[]>([]);
   public readonly layout = signal<SourceBandLayout>('compact');
@@ -77,7 +77,7 @@ describe('SourceBandComponent', () => {
   it('renders the heading as the page h1 by default', () => {
     const heading = q('source-band-heading');
     expect(heading?.tagName).toBe('H1');
-    expect(heading?.textContent?.trim()).toBe('Smithery');
+    expect(heading?.textContent?.trim()).toBe('MCP Registry');
     expect(element.querySelectorAll('h1')).toHaveLength(1);
   });
 
@@ -91,7 +91,7 @@ describe('SourceBandComponent', () => {
   it('renders the eyebrow and description, and drops blank ones', () => {
     expect(q('source-band-eyebrow')?.textContent?.trim()).toBe('MCP servers');
     expect(q('source-band-description')?.textContent?.trim()).toBe(
-      'Hosted MCP servers, installed through Smithery.',
+      'The open MCP server registry.',
     );
 
     host.eyebrow.set('   ');

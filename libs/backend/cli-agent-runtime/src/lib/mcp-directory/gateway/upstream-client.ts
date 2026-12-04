@@ -24,7 +24,7 @@
  * anything is sent there, so `Authorization` never crosses an origin.
  *
  * SECURITY: nothing here logs. Error messages name no URL and no header,
- * because a Smithery URL or header can carry an API key.
+ * because a hosted-MCP URL or header can carry an API key.
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -54,7 +54,7 @@ export type UpstreamFetch = (
 /** What the client needs to know about one upstream server. */
 export interface UpstreamEndpoint {
   readonly transport: 'http' | 'sse';
-  /** May carry a secret (a Smithery key); never log it. */
+  /** May carry a secret (a hosted-MCP key); never log it. */
   readonly url: string;
   /** Headers for the next request, resolved fresh each time. */
   resolveHeaders(): Promise<Readonly<Record<string, string>>>;

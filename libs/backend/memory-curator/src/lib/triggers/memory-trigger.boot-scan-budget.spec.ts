@@ -150,6 +150,7 @@ function buildHarness(opts: {
     },
   );
   const curator = {
+    setCaptureHoldCheck: jest.fn(),
     curate,
     networkDeferralMs: jest.fn(() => opts.networkDeferralMs ?? 0),
     pushEvent: jest.fn((event: CuratorEventLike) => {

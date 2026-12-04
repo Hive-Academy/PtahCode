@@ -175,7 +175,7 @@ export interface HarnessMcpSearchResult {
 }
 
 /**
- * Minimal MCP registry source surface (official or Smithery).
+ * Minimal MCP registry source surface (the official MCP Registry).
  */
 export interface HarnessMcpRegistrySource {
   listServers(options?: { query?: string; limit?: number }): Promise<{
@@ -335,7 +335,7 @@ export interface HarnessSkillResult {
 export interface HarnessMcpServerResult {
   name: string;
   description?: string;
-  source: 'official' | 'smithery';
+  source: 'official';
 }
 
 /**
@@ -434,7 +434,6 @@ export interface HarnessNamespaceDependencies {
   };
   mcpRegistry: HarnessMcpRegistrySource;
   skillsDirectory?: HarnessSkillsDirectory;
-  smitheryRegistry?: HarnessMcpRegistrySource;
   /**
    * Optional — when absent, installMcpServer degrades to a clear error instead
    * of crashing the namespace.
@@ -523,32 +522,22 @@ function sanitizeName(name: string): string {
 }
 
 /**
- * Round-robin the per-source lists into one window of at most `limit` rows,
- * dropping any server name already taken.
- *
- * Round-robin rather than concatenation is the point: every source gets an
- * equal share of a scarce window, so no source can starve the others however
- * many rows it returns.
+ * At most `limit` rows, in registry order, keeping the first row of each
+ * server name (the registry can list one server more than once).
  */
-function interleaveUnique(
-  lists: HarnessMcpServerResult[][],
+function firstUniqueByName(
+  servers: readonly HarnessMcpServerResult[],
   limit: number,
 ): HarnessMcpServerResult[] {
-  const merged: HarnessMcpServerResult[] = [];
+  const unique: HarnessMcpServerResult[] = [];
   const seen = new Set<string>();
-  const longest = Math.max(0, ...lists.map((list) => list.length));
-
-  for (let index = 0; index < longest && merged.length < limit; index++) {
-    for (const list of lists) {
-      if (merged.length >= limit) break;
-      const server = list[index];
-      if (!server || seen.has(server.name)) continue;
-      seen.add(server.name);
-      merged.push(server);
-    }
+  for (const server of servers) {
+    if (unique.length >= limit) break;
+    if (seen.has(server.name)) continue;
+    seen.add(server.name);
+    unique.push(server);
   }
-
-  return merged;
+  return unique;
 }
 
 /**
@@ -573,7 +562,6 @@ export function buildHarnessNamespace(
     pluginLoader,
     mcpRegistry,
     skillsDirectory,
-    smitheryRegistry,
     mcpInstaller,
     getWorkspaceRoot,
     getPolicyWorkspaceRoot,
@@ -899,94 +887,41 @@ export function buildHarnessNamespace(
         1,
       );
 
-      /**
-       * Ask each source for a full window, then merge — `limit` describes the
-       * MERGED set, which is what the parameter name promises. Concatenating
-       * per-source windows instead meant a caller asking for 20 got 20 official
-       * rows and never saw Smithery at all, so raising the limit made the
-       * results worse.
-       */
-      const consult = async (
-        source: HarnessMcpServerResult['source'],
-        registry: HarnessMcpRegistrySource | undefined,
-      ): Promise<{
-        servers: HarnessMcpServerResult[];
-        report: HarnessSourceReport;
-        next_cursor?: string;
-      }> => {
-        if (!registry) {
-          return {
-            servers: [],
-            report: {
-              source,
-              status: 'unavailable',
-              count: 0,
-              error: `No ${source} registry is configured on this host.`,
-            },
-          };
-        }
-        try {
-          const result = await registry.listServers({
-            query,
-            limit: effectiveLimit,
-          });
-          return {
-            servers: result.servers.map((server) => ({
-              name: server.name,
-              description: server.description,
-              source,
-            })),
-            report: { source, status: 'ok', count: result.servers.length },
-            next_cursor: result.next_cursor,
-          };
-        } catch (error: unknown) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          logger.warn(
-            `[Harness] ${source} registry search failed: ${message}. Remaining sources are still returned, and the result is marked degraded.`,
-          );
-          return {
-            servers: [],
-            report: { source, status: 'failed', count: 0, error: message },
-          };
-        }
-      };
-
-      // The official source used to be awaited unguarded, so a registry outage
-      // took Smithery down with it.
-      const [official, smithery] = await Promise.all([
-        consult('official', mcpRegistry),
-        consult('smithery', smitheryRegistry),
-      ]);
-
-      const servers = interleaveUnique(
-        [official.servers, smithery.servers],
-        effectiveLimit,
-      );
-
-      const contributed = new Map<string, number>();
-      for (const server of servers) {
-        contributed.set(
-          server.source,
-          (contributed.get(server.source) ?? 0) + 1,
+      const source: HarnessMcpServerResult['source'] = 'official';
+      try {
+        const result = await mcpRegistry.listServers({
+          query,
+          limit: effectiveLimit,
+        });
+        const servers = firstUniqueByName(
+          result.servers.map((server) => ({
+            name: server.name,
+            description: server.description,
+            source,
+          })),
+          effectiveLimit,
         );
+        return {
+          servers,
+          count: servers.length,
+          status: 'ok',
+          sources: [{ source, status: 'ok', count: servers.length }],
+          next_cursor: result.next_cursor,
+        };
+      } catch (error: unknown) {
+        // A failure must not read as "the registry has nothing": it comes back
+        // as a `failed` source and a `degraded` call (see HarnessSourceReport).
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(
+          `[Harness] ${source} registry search failed: ${message}. The result is marked degraded.`,
+        );
+        return {
+          servers: [],
+          count: 0,
+          status: 'degraded',
+          sources: [{ source, status: 'failed', count: 0, error: message }],
+        };
       }
-
-      const sources = [official.report, smithery.report].map((report) =>
-        report.status === 'ok'
-          ? { ...report, count: contributed.get(report.source) ?? 0 }
-          : report,
-      );
-
-      return {
-        servers,
-        count: servers.length,
-        status: sources.some((report) => report.status === 'failed')
-          ? 'degraded'
-          : 'ok',
-        sources,
-        next_cursor: official.next_cursor,
-      };
     },
 
     async listInstalledMcpServers() {

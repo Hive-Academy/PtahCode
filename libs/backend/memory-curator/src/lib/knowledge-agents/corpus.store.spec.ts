@@ -393,3 +393,72 @@ describe('CorpusStore quarantine exclusion (real SQLite)', () => {
     ).toEqual(['quarantined-member', 'active-member']);
   });
 });
+
+// TASK_2026_2391 B6: corpora are unowned-only. A bot-owned row never reaches a
+// prime, even when its id sits in `corpus_memories`, and corpus operations
+// leave it byte-identical.
+describe('CorpusStore owned-memory exclusion (real SQLite)', () => {
+  const BOT = '00000000-0000-4000-8000-00000000000a';
+  let t: RetentionTestDb;
+  let store: CorpusStore;
+
+  function seedOwnedMemory(id: string, workspaceRoot: string): void {
+    t.raw
+      .prepare(
+        `INSERT INTO memories
+           (id, session_id, workspace_root, tier, kind, subject, content,
+            source_message_ids, salience, decay_rate, hits, pinned,
+            created_at, updated_at, last_used_at, expires_at,
+            type, concepts_json, files_json, owner_bot_id)
+         VALUES (?, NULL, ?, 'recall', 'fact', ?, 'private', '[]', 0.5, 0.01, 0, 0,
+                 1000, 1000, 1000, NULL, 'discovery', '["memory"]', '[]', ?)`,
+      )
+      .run(id, workspaceRoot, `subj-${id}`, BOT);
+  }
+
+  function ownedSnapshot(): string {
+    const rows = t.raw
+      .prepare(
+        'SELECT * FROM memories WHERE owner_bot_id IS NOT NULL ORDER BY id',
+      )
+      .all();
+    return JSON.stringify(rows, (_key, value: unknown) =>
+      typeof value === 'bigint' ? value.toString() : value,
+    );
+  }
+
+  beforeEach(() => {
+    t = openRetentionTestDb({ memorySchema: true, vec: true });
+    store = new CorpusStore(makeLogger(), t.connection);
+  });
+  afterEach(() => t.close());
+  afterAll(() => removeRetentionTempDirs());
+
+  it('primes only unowned members and leaves owned rows byte-identical', () => {
+    seedFullMemory(t.raw, { id: 'unowned-1', workspaceRoot: '/ws/X' });
+    seedOwnedMemory('owned-1', '/ws/X');
+    seedFullMemory(t.raw, { id: 'unowned-2', workspaceRoot: '/ws/X' });
+    const before = ownedSnapshot();
+
+    const ref = store.create(baseParamsForQuarantine);
+    store.setMemberIds(ref.id, ['unowned-1', 'owned-1', 'unowned-2']);
+    const primed = store.getCorpusMemoriesForPriming('corpus-Q');
+    store.updateRebuiltAt(ref.id);
+    store.setPrimedSessionIds(ref.id, ['s-1']);
+
+    expect(primed.map((m) => m.id)).toEqual(['unowned-1', 'unowned-2']);
+    expect(primed.some((m) => m.subject === 'subj-owned-1')).toBe(false);
+    expect(ownedSnapshot()).toBe(before);
+
+    store.delete(ref.id);
+    expect(ownedSnapshot()).toBe(before);
+  });
+
+  it('returns [] for a corpus whose only member is owned', () => {
+    seedOwnedMemory('owned-only', '/ws/X');
+    const ref = store.create(baseParamsForQuarantine);
+    store.setMemberIds(ref.id, ['owned-only']);
+
+    expect(store.getCorpusMemoriesForPriming('corpus-Q')).toEqual([]);
+  });
+});

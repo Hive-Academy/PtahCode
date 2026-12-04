@@ -94,7 +94,7 @@ describe('SessionBudgetBannerComponent', () => {
     it('says it is queued inside the alert and emits Cancel', () => {
       const host = render(LIMIT, { autoHandoffQueued: true, wrapUpSent: true });
       const notice = byTestId(host, 'session-budget-auto-queued');
-      expect(notice?.textContent).toContain('Auto hand-off queued');
+      expect(notice?.textContent).toContain('Automatic handoff queued');
       expect(
         byTestId(host, 'session-budget-banner')?.getAttribute('role'),
       ).toBe('alert');
@@ -109,6 +109,25 @@ describe('SessionBudgetBannerComponent', () => {
       fixture.componentInstance.cancelAutoHandoff.subscribe(() => cancelled++);
       cancel?.click();
       expect(cancelled).toBe(1);
+    });
+
+    it('shows waiting work and emits manual Cancel', () => {
+      const host = render(LIMIT, { wrapUpSent: true });
+      fixture.componentRef.setInput('manualWrapUpQueued', true);
+      fixture.componentRef.setInput('advisoryWait', 'Waiting for 2 background tasks: task-a, task-b');
+      fixture.detectChanges();
+      expect(byTestId(host, 'session-budget-wait')?.textContent).toBe('Waiting for 2 background tasks: task-a, task-b');
+      let cancelled = 0;
+      fixture.componentInstance.cancelManualWrapUp.subscribe(() => cancelled++);
+      byTestId<HTMLButtonElement>(host, 'session-budget-manual-cancel')?.click();
+      expect(cancelled).toBe(1);
+    });
+
+    it('shows the deferred retirement notice', () => {
+      const host = render(LIMIT, { handoffLabel: 'Handoff recorded' });
+      fixture.componentRef.setInput('handoffNotice', 'Previous session stays open until 2 tasks finish');
+      fixture.detectChanges();
+      expect(byTestId(host, 'session-budget-handoff-notice')?.textContent).toBe('Previous session stays open until 2 tasks finish');
     });
 
     it('stays visible while queued even when the limit notice was dismissed', () => {

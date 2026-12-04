@@ -1,4 +1,8 @@
-import { resolveTaskKind, taskKindForRole } from './task-kind-mapping';
+import {
+  resolveTaskKind,
+  taskKindForRole,
+  phaseKindForTaskKind,
+} from './task-kind-mapping';
 import { PHASE_KINDS, ROLE_PHASE_ALIASES } from '@ptah-extension/shared';
 
 it.each(['batch', 'completion'])('maps %s to the plan outcome kind', (kind) => {
@@ -53,3 +57,12 @@ it.each(['general-purpose', 'Explore', 'unknown', 'constructor'])(
     expect(taskKindForRole(role)).toBeNull();
   },
 );
+
+describe('phaseKindForTaskKind', () => {
+  it.each(['plan', 'implement', 'review', 'research', 'tests', 'docs', null] as const)(
+    'maps %s to the matching phase kind or null',
+    (taskKind) => {
+      expect(phaseKindForTaskKind(taskKind)).toBe(taskKind);
+    },
+  );
+});

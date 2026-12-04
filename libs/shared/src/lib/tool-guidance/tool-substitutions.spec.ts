@@ -42,10 +42,10 @@ describe('TOOL_SUBSTITUTIONS (the rows)', () => {
   );
 
   it.each(TOOL_SUBSTITUTIONS.map((row) => [row.tool, row] as const))(
-    '%s names its own tool in each wording',
+    '%s names its own tool where the wording recommends it',
     (tool, row) => {
       if (row.core) expect(row.core.call.split(/[\s{]/)[0]).toBe(tool);
-      if (row.lane) expect(row.lane.prefer.startsWith(tool)).toBe(true);
+      if (row.lane && tool !== 'ptah_run_check') expect(row.lane.prefer).toContain(tool);
       for (const extra of row.also ?? []) {
         if (extra.core) expect(extra.core.call.split(/[\s{]/)[0]).toBe(tool);
         if (extra.lane) expect(extra.lane.prefer.startsWith(tool)).toBe(true);
@@ -180,21 +180,27 @@ describe('renderLaneToolTable', () => {
     });
   });
 
-  it('teaches includeIgnored for node_modules, tsc --noEmit, logs, and ptah_run_check', () => {
+  it('teaches scoped node_modules and log reads and focused verification', () => {
     expect(table).toContain('includeIgnored + scoped path for node_modules');
     expect(table).toContain('tsc --noEmit');
     expect(table).toContain('ptah_get_diagnostics { files }');
     expect(table).toContain('ptah_grep { includeIgnored: true, path }');
     expect(table).toContain('ptah_read_symbol { startLine, endLine }');
-    expect(table).toContain('ptah_run_check (Nx targets only, not arbitrary commands)');
+    expect(table).toContain('Verify changed files | Use focused test, type-check and lint commands for changed files only.');
     expect(renderLaneToolTable({ disabledNamespaces: ['agent'] })).not.toContain(
       'ptah_run_check',
     );
   });
 
-  it('aligns the separator of every line', () => {
-    const columns = new Set(table.split('\n').map((line) => line.indexOf('|')));
-    expect(columns.size).toBe(1);
+  it.each([
+    'ptah_lsp_definitions',
+    'ptah_get_dirty_files',
+    'ptah_relevance_rank_files',
+    'ptah_project_detect_monorepo',
+    'ptah_count_tokens',
+    'ptah_get_symbol_index',
+  ])('gives %s its own short row', (tool) => {
+    expect(table.split(' | ' + tool)).toHaveLength(2);
   });
 
   it('names native file tools alongside shell equivalents', () => {
@@ -379,7 +385,7 @@ describe('applyAgentToolingRules', () => {
 
 describe('limits', () => {
   it('keep the values the clients rely on', () => {
-    expect(LANE_POLICY_MAX_BYTES).toBe(3500);
+    expect(LANE_POLICY_MAX_BYTES).toBe(3_400);
     expect(SERVER_INSTRUCTIONS_MAX_CHARS).toBe(512);
   });
 });

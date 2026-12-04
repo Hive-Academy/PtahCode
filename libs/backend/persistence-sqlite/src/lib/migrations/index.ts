@@ -114,6 +114,8 @@ import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
 import { sql as sql0084Bots } from './0084_bots';
 import { sql as sql0085LaneOutcomeRouteIdentity } from './0085_lane_outcome_route_identity';
 import { sql as sql0086RoutingBypassEvents } from './0086_routing_bypass_events';
+import { sql as sql0087TaskCloseOutLearning } from './0087_task_close_out_learning';
+import { sql as sql0088MemoryOwner } from './0088_memory_owner';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -564,5 +566,15 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 86,
     name: '0086_routing_bypass_events',
     sql: sql0086RoutingBypassEvents,
+  },
+  {
+    version: 87,
+    name: '0087_task_close_out_learning',
+    sql: sql0087TaskCloseOutLearning,
+  },
+  {
+    version: 88,
+    name: '0088_memory_owner',
+    sql: sql0088MemoryOwner,
   },
 ];

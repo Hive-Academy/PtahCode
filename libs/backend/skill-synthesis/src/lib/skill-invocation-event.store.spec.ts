@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { SkillInvocationEventStore } from './skill-invocation-event.store';
 import type { TestDatabase } from './queue/queue-db.test-support';
@@ -133,6 +135,39 @@ describe('SkillInvocationEventStore reconciliation and scorecards', () => {
       ]);
     } finally {
       db.close();
+    }
+  });
+
+  maybe('reconciles known worktrees and excludes paths reclaimed by nested foreign repositories', () => {
+    const { db, store } = createStore();
+    const fixture = mkdtempSync(join(tmpdir(), 'skill-invocation-roots-'));
+    try {
+      const main = join(fixture, 'main');
+      const worktree = join(fixture, 'worktree');
+      const foreign = join(main, 'previous-workspace');
+      const foreignWorktree = join(main, 'foreign-worktree');
+      const unrelated = join(fixture, 'unrelated');
+      for (const directory of [foreign, foreignWorktree, worktree, unrelated]) {
+        mkdirSync(directory, { recursive: true });
+      }
+      mkdirSync(join(main, '.git'));
+      writeFileSync(join(worktree, '.git'), 'gitdir: ../main/.git/worktrees/worktree\n');
+      for (const [index, workspaceRoot] of [main, worktree, foreign, foreignWorktree, unrelated].entries()) {
+        record(store, 'TASK_A', index + 1, undefined, { workspaceRoot });
+      }
+      // These directories became foreign repositories after the events were recorded.
+      mkdirSync(join(foreign, '.git'));
+      writeFileSync(join(foreignWorktree, '.git'), 'gitdir: ../../unrelated/.git/worktrees/foreign\n');
+
+      expect(store.reconcileTaskEvents({
+        ...verdict, workspaceRoot: main, repositoryRoots: [main, worktree],
+      })).toBe(2);
+      expect(rows(db).map(({ succeeded, reconciled_at }) => [succeeded, reconciled_at])).toEqual([
+        [0, 5000], [0, 5000], [1, null], [1, null], [1, null],
+      ]);
+    } finally {
+      db.close();
+      rmSync(fixture, { recursive: true, force: true });
     }
   });
 

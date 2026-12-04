@@ -134,10 +134,9 @@ export function renderLaneToolTable(
       ...(row.also ?? []).flatMap((item) => (item.lane ? [item.lane] : [])),
     ])
     .sort((a, b) => a.order - b.order);
-  const width = Math.max(...rows.map((row) => row.need.length)) + 1;
   return [
-    `${'Need'.padEnd(width)}| Prefer`,
-    ...rows.map((row) => `${row.need.padEnd(width)}| ${row.prefer}`),
+    'Need | Prefer',
+    ...rows.map((row) => `${row.need} | ${row.prefer}`),
   ].join('\n');
 }
 

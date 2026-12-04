@@ -119,6 +119,18 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(setting.integer).toBe(integer);
   });
 
+  it.each([
+    'agentBudget.warnRatio',
+    'agentBudget.stopWeightedTokens',
+    'agentBudget.handoffContextTokens',
+    'agentBudget.maxDurationMin',
+  ] as const)('describes %s as advisory', (key) => {
+    const { help } = numberSetting(key);
+    expect(help).toContain('Ptah advises the agent to hand off at its next milestone');
+    expect(help).toContain('warning ratio');
+    expect(help).toContain('Ptah never pauses or stops the agent.');
+  });
+
   it('describes the seven boolean keys', () => {
     expect(booleanSettings.map((setting) => setting.key).sort()).toEqual([
       'agentOrchestration.codexWebSearch',

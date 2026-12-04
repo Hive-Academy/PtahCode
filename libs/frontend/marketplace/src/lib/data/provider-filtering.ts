@@ -52,9 +52,8 @@ const ORIGIN_RANK: Readonly<Record<McpServerOrigin, number>> = {
   'ptah-intent': 0,
   'harness-config': 1,
   'claude-user': 2,
-  smithery: 3,
-  oauth: 4,
-  'claude-connector': 5,
+  oauth: 3,
+  'claude-connector': 4,
 };
 
 /**
@@ -64,20 +63,19 @@ const ORIGIN_RANK: Readonly<Record<McpServerOrigin, number>> = {
 const STATUS_RANK: Readonly<Record<ProviderStatus, number>> = {
   failed: 0,
   'needs-auth': 1,
-  'needs-input': 2,
-  expired: 3,
-  disconnected: 4,
-  unknown: 5,
-  pending: 6,
-  disabled: 7,
-  connected: 8,
-  configured: 9,
+  expired: 2,
+  disconnected: 3,
+  unknown: 4,
+  pending: 5,
+  disabled: 6,
+  connected: 7,
+  configured: 8,
 };
 
 /**
  * Display label for a status: the word the status pill shows, read from
  * `statusPresentation()` so search, the status filter and the pill can never
- * disagree ("Pending", "Needs input"). `unknown` without its raw text reads
+ * disagree ("Pending", "Needs sign-in"). `unknown` without its raw text reads
  * "Unknown"; search matches the raw text through `statusText` separately.
  */
 export function providerStatusLabel(status: ProviderStatus): string {

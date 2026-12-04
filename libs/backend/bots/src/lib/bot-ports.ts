@@ -105,4 +105,6 @@ export const BOTS_TOKENS = {
   SOURCE_READER: Symbol.for('PtahBotSourceReader'),
   CATALOG: Symbol.for('PtahBotCatalog'),
   WORKSPACE_AUTHORIZATION: Symbol.for('PtahBotWorkspaceAuthorization'),
+  /** Multi-registration: `BotRetentionParticipant` owners of bot data. */
+  RETENTION_PARTICIPANT: Symbol.for('PtahBotRetentionParticipant'),
 } as const;

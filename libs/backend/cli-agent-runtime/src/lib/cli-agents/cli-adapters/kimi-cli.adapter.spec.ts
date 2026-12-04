@@ -132,13 +132,15 @@ describe('KimiCliAdapter', () => {
   });
 
   describe('runSdk', () => {
-    it('hands the kimi acp profile and the detected binary to the lane handle', async () => {
+    it('hands the Kimi ACP profile, detected binary and MCP options to the lane handle', async () => {
       const handle = { done: Promise.resolve(0) };
       mockCreateHandle.mockReturnValue(handle);
       const options = {
         task: 'hello',
         workingDirectory: process.cwd(),
         binaryPath: '/opt/kimi/bin/kimi',
+        mcpPort: 51821,
+        mcpToken: 'a'.repeat(43),
       };
 
       const result = await new KimiCliAdapter().runSdk(options);

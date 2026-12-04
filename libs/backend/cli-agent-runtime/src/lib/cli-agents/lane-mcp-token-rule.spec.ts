@@ -1,13 +1,43 @@
-import { laneMcpTokenCapability } from './lane-mcp-token-rule';
+import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import type { Logger } from '@ptah-extension/vscode-core';
+import { CodexAppServerLaneAdapter } from './cli-adapters/codex/codex-app-server-lane.adapter';
+import { CliDetectionService } from './cli-detection.service';
+import { laneMcpTokenCapability, laneMcpUsesSdkAssembly } from './lane-mcp-token-rule';
 
-describe('lane MCP token capability', () => {
-  it.each(['codex', 'cursor', 'copilot', 'opencode', 'grok', 'antigravity'] as const)(
-    'issues privileged for %s', (cli) => {
-      expect(laneMcpTokenCapability(cli)).toBe('privileged');
+describe('lane MCP token rule', () => {
+  const logger = createMockLogger() as unknown as Logger;
+  const registry = new CliDetectionService(
+    logger,
+    {} as ConstructorParameters<typeof CliDetectionService>[1],
+    {} as ConstructorParameters<typeof CliDetectionService>[2],
+    {} as ConstructorParameters<typeof CliDetectionService>[3],
+    null,
+    {
+      create: () => new CodexAppServerLaneAdapter(
+        {} as ConstructorParameters<typeof CodexAppServerLaneAdapter>[0],
+        {} as ConstructorParameters<typeof CodexAppServerLaneAdapter>[1],
+        {} as ConstructorParameters<typeof CodexAppServerLaneAdapter>[2],
+        logger,
+      ),
     },
   );
 
-  it('issues nothing for CLIs without a lane MCP credential', () => {
-    expect(laneMcpTokenCapability('claude')).toBeNull();
+  const sdkOwned = ['claude', 'ptah-cli'] as const;
+  it.each(sdkOwned)('leaves %s credential issuance to SDK assembly', (cli) => {
+    expect(laneMcpUsesSdkAssembly(cli)).toBe(true);
+    expect(laneMcpTokenCapability(cli)).toBeNull();
   });
+
+  it.each(SYSTEM_CLI_TYPES.filter((cli) => cli !== 'claude'))(
+    'matches MCP support for the registered %s adapter',
+    (cli) => {
+      const adapter = registry.getAdapter(cli);
+      expect(adapter).toBeDefined();
+      expect(laneMcpUsesSdkAssembly(cli)).toBe(false);
+      expect(laneMcpTokenCapability(cli)).toBe(
+        adapter?.supportsMcp === true ? 'privileged' : null,
+      );
+    },
+  );
 });

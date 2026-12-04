@@ -10,19 +10,16 @@ after `/session-handoff` (for example a context-usage figure) is context only, n
 
 ## 1. Wrap up
 
-- Start no new work. Bring the current step to a safe stopping point and finish any
-  half-made edit; never leave a file broken. Leave uncommitted work in place.
-- Check everything still running once: subagents, CLI agent lanes (`ptah_agent_status`; lane
-  mechanics live in the `agent-lanes` skill) and child sessions (`ptah_session_status`). Collect
-  the results of those that finished.
-- Do not wait for CLI lanes or child sessions. `ptah_session_handoff` hands every one still
-  running to the new session: from then on their `ptah_agent_report`, `<agent-lane-completed>`
-  signal and completion notice go to the new session, which can also use `ptah_session_status`
-  and `ptah_session_read` on the children. Waiting here only spends paid turns in this full
-  context; re-check with `ptah_agent_status` / `ptah_agent_read` at most 5 times, each at
-  least 60 s apart, instead. Never poll.
-- Subagents (Task tool) are the exception: they live inside this session and end with it. Let a
-  foreground subagent finish its step, or record it as lost.
+- The session budget is advisory. Finish your current task or milestone and save its
+  results before handing off. Finish half-made edits and leave uncommitted work in place.
+- Let foreground and background SDK subagents and shell tasks finish. Collect their results
+  before opening or closing a session. Record any scheduled wakeup that needs to be recreated,
+  including its schedule and purpose.
+- Check running CLI agent lanes with `ptah_agent_status` and child sessions with `ptah_session_status`.
+  Record each ID, its task and state, and how to read its result with `ptah_agent_read` or
+  `ptah_session_read`. Collect any results already available. The handoff can transfer running
+  lanes and child sessions. If you cannot verify the transfer of running work, provide the
+  paste-in prompt and leave this session open.
 - Record and continue: anything still running, or waiting on a permission or other outside input
   (for example `awaiting-permission`), is unfinished. Record it under **Background work** in
   HANDOFF.md (its id, its task, its state), then go on. If its report arrives before you finish,

@@ -169,6 +169,10 @@ interface CensusParticipant {
   released: boolean;
 }
 
+/** Public chunk count: unowned chunks only, through the parent memory. */
+const UNOWNED_MEMORY_CHUNK_COUNT_SQL =
+  'SELECT COUNT(*) AS n FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
+
 /**
  * Compare-and-set attempts for one lastRun write. Each miss means another
  * process wrote the row in between, so three misses in a row is rare.
@@ -455,8 +459,10 @@ export class IndexingControlService {
       });
     }
     try {
+      // Bot-owned chunks (0088) belong to their bot's private partition, so
+      // the public status counts unowned chunks only.
       const mcRow = this.sqlite.db
-        .prepare('SELECT COUNT(*) AS n FROM memory_chunks')
+        .prepare(UNOWNED_MEMORY_CHUNK_COUNT_SQL)
         .get() as { n: number } | undefined;
       memoryChunkCount = mcRow?.n ?? 0;
     } catch (error: unknown) {

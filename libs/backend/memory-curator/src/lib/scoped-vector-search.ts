@@ -1,3 +1,4 @@
+import type { SqlFragment } from './memory-partition';
 import type { CuratorLogger, SqliteDbProvider } from './sqlite-reader-deps.types';
 
 export interface VectorCandidate {
@@ -76,6 +77,46 @@ export function scopedVectorCandidates(
   return rows;
 }
 
+/**
+ * Memory KNN restricted to an eligible chunk rowid set inside the vec0 query.
+ *
+ * `eligible` is a rowid subquery, normally `eligibleChunkRowidsSql(partition,
+ * mode)`. vec0 applies a `rowid IN (subquery)` constraint before it fills the
+ * KNN heap, so the result is the exact top `k` of the eligible rows: no
+ * candidate cap, no post-filter and no recall loss, whatever share of the
+ * table the partition holds. `k = clamp(limit, 1, 100)`, as for
+ * {@link scopedVectorCandidates}.
+ */
+export function prefilteredVectorCandidates(
+  connection: Pick<SqliteDbProvider, 'db'>,
+  embedding: Buffer,
+  limit: number,
+  eligible: SqlFragment,
+): VectorCandidate[] {
+  const k = Math.max(1, Math.min(limit, 100));
+  const statement = connection.db.prepare(`
+    SELECT rowid, distance FROM memory_chunks_vec
+    WHERE embedding MATCH ? AND k = ? AND rowid IN (${eligible.sql})
+    ORDER BY distance
+  `);
+  const rows: VectorCandidate[] = [];
+  for (const raw of statement.all(embedding, k, ...eligible.params)) {
+    const candidate = parseCandidate(raw);
+    if (candidate) rows.push(candidate);
+  }
+  return rows;
+}
+
+function parseCandidate(raw: unknown): VectorCandidate | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const rowid: unknown = Reflect.get(raw, 'rowid');
+  const distance: unknown = Reflect.get(raw, 'distance');
+  const id = typeof rowid === 'bigint' ? Number(rowid) : rowid;
+  return typeof id === 'number' && typeof distance === 'number'
+    ? { rowid: id, distance }
+    : null;
+}
+
 interface ParsedRow {
   readonly inspected: number;
   readonly candidate: VectorCandidate | null;
@@ -84,15 +125,8 @@ interface ParsedRow {
 function parseRow(raw: unknown): ParsedRow | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const inspected: unknown = Reflect.get(raw, 'inspected');
-  const rowid: unknown = Reflect.get(raw, 'rowid');
-  const distance: unknown = Reflect.get(raw, 'distance');
   if (typeof inspected !== 'number') return null;
-  const id = typeof rowid === 'bigint' ? Number(rowid) : rowid;
-  return {
-    inspected,
-    candidate:
-      typeof id === 'number' && typeof distance === 'number' ? { rowid: id, distance } : null,
-  };
+  return { inspected, candidate: parseCandidate(raw) };
 }
 
 function reportCapReached(

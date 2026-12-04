@@ -11,8 +11,7 @@ import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
 import {
   SESSION_HANDOFF_COMMAND,
-  SESSION_WRAP_UP_PROMPT,
-  buildHandoffCommand,
+  buildHandoffAdvisory,
   buildWrapUpPrompt,
 } from './session-handoff-prompts';
 
@@ -47,9 +46,9 @@ const BUDGET: SessionBudgetState = {
 
 describe('SessionBudgetActionsService', () => {
   function setup(budget: SessionBudgetState | null = BUDGET) {
-    const sendOrQueueMessageMock = jest
+    const enqueueAdvisoryMock = jest
       .fn()
-      .mockResolvedValue({ success: true });
+      .mockReturnValue({ clientMessageId: 'advisory', tabId: 'tab-abc', sessionId: SESSION });
     const showErrorMock = jest.fn();
     const tab = signal<{
       sessionBudget: SessionBudgetState | null;
@@ -60,19 +59,22 @@ describe('SessionBudgetActionsService', () => {
     const compacting = signal(false);
     // Default: the workspace has no `session-handoff` skill.
     const rpcCallMock = jest.fn().mockResolvedValue(commandsResult());
-    const withdrawMock = jest.fn().mockResolvedValue(true);
+    const withdrawMock = jest.fn().mockReturnValue(true);
 
     TestBed.configureTestingModule({
       providers: [
         SessionBudgetActionsService,
-        { provide: FollowUpQueueService, useValue: { withdraw: withdrawMock } },
+        { provide: FollowUpQueueService, useValue: {
+          withdrawBudgetAdvisory: withdrawMock, enqueueBudgetAdvisory: enqueueAdvisoryMock,
+          budgetAdvisoryWait: () => null,
+        } },
         {
           provide: ActionBannerService,
           useValue: { showError: showErrorMock },
         },
         {
           provide: ChatStore,
-          useValue: { sendOrQueueMessage: sendOrQueueMessageMock, isCompactingForTab: () => compacting() },
+          useValue: { isCompactingForTab: () => compacting() },
         },
         { provide: ClaudeRpcService, useValue: { call: rpcCallMock } },
         {
@@ -95,7 +97,7 @@ describe('SessionBudgetActionsService', () => {
       tab,
       tabId,
       compacting,
-      sendOrQueueMessageMock,
+      enqueueAdvisoryMock,
       showErrorMock,
       rpcCallMock,
       withdrawMock,
@@ -110,7 +112,7 @@ describe('SessionBudgetActionsService', () => {
   });
 
   it('clears a dropped manual compaction intent when the target changes', async () => {
-    const { service, tabId, compacting, autoHandoff, sendOrQueueMessageMock } = setup();
+    const { service, tabId, compacting, autoHandoff, enqueueAdvisoryMock } = setup();
     compacting.set(true);
     await service.sendWrapUp();
     expect(autoHandoff.isManuallyWrappedUp(SESSION)).toBe(true);
@@ -118,17 +120,17 @@ describe('SessionBudgetActionsService', () => {
     TestBed.tick();
     expect(autoHandoff.isManuallyWrappedUp(SESSION)).toBe(false);
     expect(service.wrapUpSent()).toBe(false);
-    expect(sendOrQueueMessageMock).not.toHaveBeenCalled();
+    expect(enqueueAdvisoryMock).not.toHaveBeenCalled();
   });
 
   it('releases an unsent manual mark on destroy during compaction', async () => {
-    const { service, compacting, autoHandoff, sendOrQueueMessageMock } = setup();
+    const { service, compacting, autoHandoff, enqueueAdvisoryMock } = setup();
     compacting.set(true);
     await service.sendWrapUp();
     expect(autoHandoff.isManuallyWrappedUp(SESSION)).toBe(true);
     TestBed.resetTestingModule();
     expect(autoHandoff.isManuallyWrappedUp(SESSION)).toBe(false);
-    expect(sendOrQueueMessageMock).not.toHaveBeenCalled();
+    expect(enqueueAdvisoryMock).not.toHaveBeenCalled();
   });
 
   describe('display stage', () => {
@@ -192,20 +194,20 @@ describe('SessionBudgetActionsService', () => {
       expect(service.autoHandoffQueued()).toBe(true);
       await service.cancelAutoHandoff();
 
-      expect(withdrawMock).toHaveBeenCalledWith(queued, { restore: false });
+      expect(withdrawMock).toHaveBeenCalledWith(queued);
       expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
       expect(service.wrapUpSent()).toBe(false);
     });
 
     it('allows a manual wrap-up after cancelling the automatic queue', async () => {
-      const { service, followUpStore, autoHandoff, sendOrQueueMessageMock } = setup();
+      const { service, followUpStore, autoHandoff, enqueueAdvisoryMock } = setup();
       const queued = { clientMessageId: 'handoff-manual', tabId: 'tab-abc', sessionId: SESSION };
       followUpStore.add({ ...queued, content: '/session-handoff', isCommand: true, phase: 'held' });
       autoHandoff.claim(SESSION);
       autoHandoff.recordQueued(SESSION, queued);
       await service.cancelAutoHandoff();
       await service.sendWrapUp();
-      expect(sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
+      expect(enqueueAdvisoryMock).toHaveBeenCalledTimes(1);
       expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
     });
 
@@ -215,47 +217,37 @@ describe('SessionBudgetActionsService', () => {
       followUpStore.add({ ...queued, content: '/session-handoff', isCommand: true, phase: 'queued' });
       autoHandoff.claim(SESSION);
       autoHandoff.recordQueued(SESSION, queued);
-      withdrawMock.mockResolvedValueOnce(false);
+      withdrawMock.mockReturnValueOnce(false);
 
       await service.cancelAutoHandoff();
 
-      expect(autoHandoff.entry(SESSION)?.state).toBe('delivered');
+      expect(autoHandoff.entry(SESSION)?.state).toBe('pending');
       expect(service.autoHandoffQueued()).toBe(true);
     });
   });
 
   describe('sendWrapUp', () => {
     it('keeps the button disabled while a queued wrap-up waits, then re-enables it if withdrawn', async () => {
-      const { service, sendOrQueueMessageMock, followUpStore, showErrorMock } = setup();
-      const queued = { clientMessageId: 'wrap-1', tabId: 'tab-abc', sessionId: SESSION };
-      followUpStore.add({
-        ...queued,
-        content: 'wrap up',
-        isCommand: false,
-        phase: 'queued',
-      });
-      sendOrQueueMessageMock.mockResolvedValueOnce({ success: true, queued });
-
+      const { service, enqueueAdvisoryMock, showErrorMock } = setup();
       await service.sendWrapUp();
       expect(service.wrapUpSent()).toBe(true);
-      followUpStore.settle(queued.clientMessageId, 'withdrawn');
+      enqueueAdvisoryMock.mock.calls[0][0].onSettled('withdrawn');
       expect(service.wrapUpSent()).toBe(false);
       expect(showErrorMock).toHaveBeenCalledWith(
-        'The wrap-up request was not sent: it was stopped or failed before it ran.',
+        'The wrap-up request was withdrawn before it ran.',
         'tab-abc',
       );
     });
 
-    it('sends the wrap-up prompt through the composer send path, once', async () => {
-      const { service, sendOrQueueMessageMock } = setup();
+    it('sends the wrap-up prompt through the budget advisory queue, once', async () => {
+      const { service, enqueueAdvisoryMock } = setup();
 
       await service.sendWrapUp();
       await service.sendWrapUp();
 
-      expect(sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildWrapUpPrompt(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledTimes(1);
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildWrapUpPrompt(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
       expect(service.wrapUpSent()).toBe(true);
     });
@@ -267,13 +259,14 @@ describe('SessionBudgetActionsService', () => {
       );
       expect(prompt).toContain('`HANDOFF.md`');
       expect(prompt).not.toContain('{used}');
-      expect(SESSION_WRAP_UP_PROMPT).toContain('{used}');
     });
 
-    it('lets running lanes report on their own instead of waiting for them', () => {
-      expect(SESSION_WRAP_UP_PROMPT).toContain('Do not poll or call wait tools');
-      expect(SESSION_WRAP_UP_PROMPT).toContain('completion signal with its final status');
-      expect(SESSION_WRAP_UP_PROMPT).not.toMatch(/wait until every running/i);
+    it('waits for SDK work and records transferable work and wakeups', () => {
+      const prompt = buildWrapUpPrompt(BUDGET);
+      expect(prompt).toContain('Let foreground and background subagents and shell tasks finish');
+      expect(prompt).toContain('Record running CLI lanes and child sessions with their IDs');
+      expect(prompt).toContain('Record any scheduled wakeup');
+      expect(prompt).toContain('Leave this session open if the transfer of running work cannot be verified');
     });
 
     it('reads a cost budget as an amount', () => {
@@ -290,11 +283,8 @@ describe('SessionBudgetActionsService', () => {
     });
 
     it('re-enables the button when the send is not accepted', async () => {
-      const { service, sendOrQueueMessageMock, showErrorMock } = setup();
-      sendOrQueueMessageMock.mockResolvedValueOnce({
-        success: false,
-        error: 'not sent',
-      });
+      const { service, enqueueAdvisoryMock, showErrorMock } = setup();
+      enqueueAdvisoryMock.mockReturnValueOnce(null);
 
       await service.sendWrapUp();
 
@@ -304,8 +294,8 @@ describe('SessionBudgetActionsService', () => {
     });
 
     it('re-enables the button and reports a thrown send', async () => {
-      const { service, sendOrQueueMessageMock, showErrorMock } = setup();
-      sendOrQueueMessageMock.mockRejectedValueOnce(new Error('boom'));
+      const { service, enqueueAdvisoryMock, showErrorMock } = setup();
+      enqueueAdvisoryMock.mockImplementationOnce(() => { throw new Error('boom'); });
 
       await service.sendWrapUp();
 
@@ -317,23 +307,21 @@ describe('SessionBudgetActionsService', () => {
     });
 
     it('sends nothing without a tab or a budget', async () => {
-      const { service, tabId, sendOrQueueMessageMock } = setup();
+      const { service, tabId, enqueueAdvisoryMock } = setup();
       tabId.set(null);
       await service.sendWrapUp();
-      expect(sendOrQueueMessageMock).not.toHaveBeenCalled();
+      expect(enqueueAdvisoryMock).not.toHaveBeenCalled();
     });
   });
 
   describe('sendWrapUp with the session-handoff skill (TASK_2026_655)', () => {
-    it('builds the slash command with the usage figure', () => {
+    it('builds an ordinary advisory with the usage figure', () => {
       expect(SESSION_HANDOFF_COMMAND).toBe('/session-handoff');
-      expect(buildHandoffCommand(BUDGET)).toBe(
-        '/session-handoff Ptah budget monitor requested a handoff because this session used 41.2M tokens.',
-      );
+      expect(buildHandoffAdvisory(BUDGET)).toMatch(/^Ptah budget monitor requested a handoff because this session used 41.2M tokens\./);
     });
 
-    it('probes the workspace commands and sends /session-handoff once when the skill exists', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock } = setup();
+    it('probes the workspace commands and queues the advisory once when the skill exists', async () => {
+      const { service, enqueueAdvisoryMock, rpcCallMock } = setup();
       rpcCallMock.mockResolvedValue(
         commandsResult('session-handoff-notes', 'session-handoff'),
       );
@@ -347,56 +335,52 @@ describe('SessionBudgetActionsService', () => {
         maxResults: 10,
         workspaceRoot: '/ws/a',
       });
-      expect(sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildHandoffCommand(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledTimes(1);
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildHandoffAdvisory(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
       expect(service.wrapUpSent()).toBe(true);
     });
 
     it('sends the inline prompt when only a similarly named command exists', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock } = setup();
+      const { service, enqueueAdvisoryMock, rpcCallMock } = setup();
       rpcCallMock.mockResolvedValue(commandsResult('session-handoff-notes'));
 
       await service.sendWrapUp();
 
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildWrapUpPrompt(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildWrapUpPrompt(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
     });
 
     it('sends the inline prompt when the probe fails', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock } = setup();
+      const { service, enqueueAdvisoryMock, rpcCallMock } = setup();
       rpcCallMock.mockResolvedValue({ success: false, error: 'nope' });
 
       await service.sendWrapUp();
 
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildWrapUpPrompt(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildWrapUpPrompt(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
     });
 
     it('sends the inline prompt when the probe throws, without an error banner', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock, showErrorMock } =
+      const { service, enqueueAdvisoryMock, rpcCallMock, showErrorMock } =
         setup();
       rpcCallMock.mockRejectedValue(new Error('timeout'));
 
       await service.sendWrapUp();
 
-      expect(sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildWrapUpPrompt(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledTimes(1);
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildWrapUpPrompt(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
       expect(showErrorMock).not.toHaveBeenCalled();
       expect(service.wrapUpSent()).toBe(true);
     });
 
     it('a second click while the probe is in flight sends nothing more', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock } = setup();
+      const { service, enqueueAdvisoryMock, rpcCallMock } = setup();
       let resolveProbe!: (value: unknown) => void;
       rpcCallMock.mockReturnValue(
         new Promise((resolve) => {
@@ -412,17 +396,16 @@ describe('SessionBudgetActionsService', () => {
       await first;
 
       expect(rpcCallMock).toHaveBeenCalledTimes(1);
-      expect(sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
-      expect(sendOrQueueMessageMock).toHaveBeenCalledWith(
-        buildHandoffCommand(BUDGET),
-        { tabId: 'tab-abc' },
+      expect(enqueueAdvisoryMock).toHaveBeenCalledTimes(1);
+      expect(enqueueAdvisoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ content: buildHandoffAdvisory(BUDGET), tabId: 'tab-abc', automatic: false }),
       );
     });
 
-    it('re-enables the button when the slash command is not accepted', async () => {
-      const { service, sendOrQueueMessageMock, rpcCallMock } = setup();
+    it('re-enables the button when the advisory is not accepted', async () => {
+      const { service, enqueueAdvisoryMock, rpcCallMock } = setup();
       rpcCallMock.mockResolvedValue(commandsResult('session-handoff'));
-      sendOrQueueMessageMock.mockResolvedValueOnce({ success: false });
+      enqueueAdvisoryMock.mockReturnValueOnce(null);
 
       await service.sendWrapUp();
 

@@ -52,6 +52,7 @@ function fixture() {
   const loader = {
     getCliJsPath: jest.fn(async () => '/claude/cli.js' as string | null),
     getQueryFunction: jest.fn(async () => query),
+    cachedCliVersionFor: jest.fn((): string | undefined => undefined),
   };
   const callback: ReturnType<
     SdkPermissionHandler['createCallback']
@@ -277,7 +278,7 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       systemPrompt: {
         type: 'preset',
         preset: 'claude_code',
-        append: 'Role: reviewer',
+        append: expect.stringContaining('Role: reviewer\n\nTwo-way messaging:'),
       },
       tools: { type: 'preset', preset: 'claude_code' },
       permissionMode: 'default',

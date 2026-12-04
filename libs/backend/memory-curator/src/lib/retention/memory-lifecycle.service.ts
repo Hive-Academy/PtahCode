@@ -205,7 +205,13 @@ export class MemoryLifecycleService {
       // The retention service maps the attached RetentionStepError to the run outcome (database-busy -> partial, anything else -> failed), so error paths carry the error and committed counters, never a stop token.
       return result;
     } finally {
-      if (roots.size > 0) this.memoryStore.markWorkspacesChanged(roots);
+      // Lifecycle statements act on unowned rows only (fixed
+      // `owner_bot_id IS NULL`), so every touched pair is `{ null, root }`.
+      if (roots.size > 0) {
+        this.memoryStore.markPartitionsChanged(
+          [...roots].map((root) => ({ ownerBotId: null, root })),
+        );
+      }
     }
   }
 

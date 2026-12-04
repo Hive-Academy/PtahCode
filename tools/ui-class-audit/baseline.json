@@ -594,14 +594,6 @@
     "badge-sm": 1,
     "skeleton": 3
   },
-  "libs/frontend/marketplace/src/lib/smithery-surface.component.ts": {
-    "<dynamic>": 2,
-    "alert": 3,
-    "alert-error": 2,
-    "alert-sm": 3,
-    "alert-warning": 1,
-    "skeleton": 2
-  },
   "libs/frontend/marketplace/src/lib/ui/capability-toggle.component.ts": {
     "<dynamic>": 1
   },

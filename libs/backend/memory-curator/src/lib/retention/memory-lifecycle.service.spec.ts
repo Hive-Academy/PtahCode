@@ -8,6 +8,7 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type { MemoryStore } from '../memory.store';
+import type { PartitionChange } from '../memory-partition';
 import {
   MEMORY_LIFECYCLE_DEFAULTS,
   MEMORY_LIFECYCLE_KEYS,
@@ -99,9 +100,13 @@ function harness(
   const log = logger();
   const store = new FakeStore();
   const changed: Array<readonly (string | null)[]> = [];
+  const partitionChanges: Array<readonly PartitionChange[]> = [];
   const memoryStore = {
-    markWorkspacesChanged: (roots: Iterable<string | null>) =>
-      changed.push([...roots]),
+    markPartitionsChanged: (changes: Iterable<PartitionChange>) => {
+      const list = [...changes];
+      partitionChanges.push(list);
+      changed.push(list.map((change) => change.root));
+    },
   } as unknown as MemoryStore;
   const workspace = {
     getConfiguration: (_section: string, key: string, fallback?: unknown) =>
@@ -130,7 +135,16 @@ function harness(
     archiveBatchSize: 500,
     deleteBatchSize: 200,
   });
-  return { service, budget, store, changed, clock, log, workspace };
+  return {
+    service,
+    budget,
+    store,
+    changed,
+    partitionChanges,
+    clock,
+    log,
+    workspace,
+  };
 }
 
 describe('MemoryLifecycleService', () => {
@@ -158,6 +172,23 @@ describe('MemoryLifecycleService', () => {
     expect(new Set(h.changed[0])).toEqual(
       new Set(['/delete', '/archive', null]),
     );
+  });
+
+  it('bumps only unowned {owner: null, root} pairs, once per touched root', async () => {
+    const h = harness();
+    h.store.deletes = [1, 0];
+    h.store.archives = [1, 0];
+    await h.service.runStep(h.budget, 1_000_000);
+    expect(h.partitionChanges).toHaveLength(1);
+    const changes = h.partitionChanges[0];
+    expect(changes.every((change) => change.ownerBotId === null)).toBe(true);
+    expect(changes).toHaveLength(new Set(changes.map((c) => c.root)).size);
+  });
+
+  it('bumps nothing when no batch touched a row', async () => {
+    const h = harness();
+    await h.service.runStep(h.budget, 1_000_000);
+    expect(h.partitionChanges).toEqual([]);
   });
 
   it('disabled performs preview only and does not wait for the governor', async () => {
@@ -286,7 +317,9 @@ describe('MemoryLifecycleService', () => {
       }
     };
 
-    await expect(h.service.runStep(h.budget, 8 * 86_400_000)).resolves.toMatchObject({
+    await expect(
+      h.service.runStep(h.budget, 8 * 86_400_000),
+    ).resolves.toMatchObject({
       evicted: 500,
       exhausted: false,
       error: expect.objectContaining({ reason: 'sql-error' }),

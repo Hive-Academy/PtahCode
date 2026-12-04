@@ -7,6 +7,13 @@ import type { PtahAPI } from '../types';
 
 describe('task close-out MCP tools', () => {
   const input = { taskId: 'TASK_2026_898_c1a5', workspaceRoot: '/repo' };
+  it('accepts scanner-supported IDs without a numeric sequence', () => {
+    expect(
+      TaskCloseOutArgsSchema.safeParse({ ...input, taskId: 'TASK_2026_AGENT_BUDGET' })
+        .success,
+    ).toBe(true);
+  });
+
   it('rejects unknown options such as the removed harvestSkills flag', () => {
     expect(
       TaskCloseOutArgsSchema.safeParse({ ...input, harvestSkills: true })

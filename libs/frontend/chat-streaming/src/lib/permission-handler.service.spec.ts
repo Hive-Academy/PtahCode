@@ -157,6 +157,18 @@ describe('PermissionHandlerService', () => {
     });
   });
 
+  it('closes an unroutable permission without recording a hard deny', () => {
+    service.handlePermissionRequest(makePermissionRequest());
+    service.closeUnroutablePrompt('req-1');
+
+    expect(vscodePostMessage).toHaveBeenCalledWith({
+      type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+      payload: { id: 'req-1', kind: 'unroutable' },
+    });
+    expect(service.permissionRequests()).toEqual([]);
+    expect(service.consumeHardDenyToolUseIds('tab-1')).toEqual(new Set());
+  });
+
   describe('handlePermissionResponse', () => {
     it('answers a parser-produced request with Claude decisions', () => {
       const wire = {

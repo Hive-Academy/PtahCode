@@ -38,7 +38,7 @@ const OPTIONS: ProviderFilterOptions = {
   ],
   statuses: [
     { value: 'failed', label: 'Failed', count: 1 },
-    { value: 'needs-input', label: 'Needs setup', count: 1 },
+    { value: 'needs-auth', label: 'Needs setup', count: 1 },
     { value: 'unknown', label: 'Unknown', count: 1 },
     { value: 'configured', label: 'Configured', count: 3 },
   ],
@@ -186,9 +186,9 @@ describe('ProviderFiltersComponent', () => {
   });
 
   it('keeps a held origin listed when no row carries it', () => {
-    render({ origin: 'smithery' });
+    render({ origin: 'claude-connector' });
     const held = radios().at(-1);
-    expect(held?.getAttribute('data-origin')).toBe('smithery');
+    expect(held?.getAttribute('data-origin')).toBe('claude-connector');
     expect(held?.getAttribute('aria-checked')).toBe('true');
   });
 
@@ -223,7 +223,7 @@ describe('ProviderFiltersComponent', () => {
     trigger('status').click();
     await settle(fixture);
     const texts = optionTexts('status');
-    expect(texts).toContain(`${statusPresentation('needs-input').label} 1`);
+    expect(texts).toContain(`${statusPresentation('needs-auth').label} 1`);
     expect(texts).not.toContain('Needs setup 1');
     expect(texts[0]).toBe('(selected) Any status');
     expect(texts).toContain('Unknown 1');

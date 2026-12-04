@@ -35,7 +35,7 @@ import {
 /**
  * Minimal stand-in for the core `RpcResult` shape: `isSuccess()`, `.data`,
  * `.error`. Mirrors the real class's truthiness rule (success AND data !==
- * undefined) — same idiom as `smithery-surface.component.spec.ts`.
+ * undefined).
  */
 function ok<T>(data: T) {
   return {

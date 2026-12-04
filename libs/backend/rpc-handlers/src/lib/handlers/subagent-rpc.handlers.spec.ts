@@ -1155,26 +1155,17 @@ describe('SubagentRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('subagent:send-message', () => {
-    it.each([
-      [849, false],
-      [850, true],
-      [1000, true],
-    ])('gates %i tokens at the warning threshold (refuse=%s)', async (tokens, refuse) => {
+    it.each([849, 850, 1000])('forwards messages at %i context tokens', async (tokens) => {
       const h = makeHarness();
       jest.spyOn(h.budgetMonitor, 'getAgentBudgetState').mockReturnValue({
         contextTokens: tokens, handoffTokens: 1000, warningRatio: 0.85,
         stopped: false, stopState: 'none', recordPath: 'D:/ws/handoff.md',
       });
       h.handlers.register();
-      const sending = call(h, 'subagent:send-message', {
+      await expect(call(h, 'subagent:send-message', {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'resume',
-      });
-      if (refuse) {
-        await expect(sending).rejects.toThrow(/Start a new agent with a short brief from the handoff record/);
-        expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
-      } else {
-        await expect(sending).resolves.toEqual({ ok: true });
-      }
+      })).resolves.toEqual({ ok: true });
+      expect(h.dispatcher.sendToSubagent).toHaveBeenCalledWith('sess-abc', 'toolu_xyz', 'resume');
       expect(h.budgetMonitor.getAgentBudgetState).toHaveBeenCalledWith('toolu_xyz', 'sess-abc');
     });
 
@@ -1198,11 +1189,11 @@ describe('SubagentRpcHandlers', () => {
       h.handlers.register();
       await expect(call(h, 'subagent:send-message', {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'resume',
-      })).rejects.toThrow(/Ptah's budget monitor stopped this agent.*handoff record: D:\/ws\/handoff.md/);
+      })).rejects.toThrow(/Ptah stopped this agent.*handoff record: D:\/ws\/handoff.md/);
       expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
     });
 
-    it('refuses new work for a paused live agent and reports the pause reason', async () => {
+    it('forwards new work for a live agent with a legacy duration pause', async () => {
       const h = makeHarness();
       jest.spyOn(h.budgetMonitor, 'getAgentBudgetState').mockReturnValue({
         contextTokens: 0, handoffTokens: 1000, warningRatio: 0.85,
@@ -1212,11 +1203,11 @@ describe('SubagentRpcHandlers', () => {
       h.handlers.register();
       await expect(call(h, 'subagent:send-message', {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'steer',
-      })).rejects.toThrow(/Ptah budget monitor paused new work.*runtime reached its limit.*execution remains live/i);
-      expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
+      })).resolves.toEqual({ ok: true });
+      expect(h.dispatcher.sendToSubagent).toHaveBeenCalledWith('sess-abc', 'toolu_xyz', 'steer');
     });
 
-    it('directs new work to the settled handoff record', async () => {
+    it('forwards new work after an advisory handoff has settled', async () => {
       const h = makeHarness();
       jest.spyOn(h.budgetMonitor, 'getAgentBudgetState').mockReturnValue({
         contextTokens: 0, handoffTokens: 1000, warningRatio: 0.85,
@@ -1225,8 +1216,8 @@ describe('SubagentRpcHandlers', () => {
       h.handlers.register();
       await expect(call(h, 'subagent:send-message', {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'steer',
-      })).rejects.toThrow(/already returned its handoff to Ptah.*handoff record: D:\/ws\/handoff.md/);
-      expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
+      })).resolves.toEqual({ ok: true });
+      expect(h.dispatcher.sendToSubagent).toHaveBeenCalledWith('sess-abc', 'toolu_xyz', 'steer');
     });
 
     it('delegates to dispatcher.sendToSubagent and returns { ok: true }', async () => {

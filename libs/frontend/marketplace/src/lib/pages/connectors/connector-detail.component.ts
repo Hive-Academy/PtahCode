@@ -59,7 +59,7 @@ interface ConnectorFact {
  * `connectors/:connectorId` (plan C9).
  *
  * Brand header, description, category, sign-in hint, status, the server
- * address (the catalogue URL or Smithery qualified name — never a secret),
+ * address (the catalogue URL — never a secret),
  * documentation link, the date the entry was verified, the connection dates
  * the links store knows, and the same actions as the card.
  *
@@ -114,10 +114,6 @@ export class ConnectorDetailComponent {
   protected readonly connectorsLink = marketplaceRouteLink({
     page: 'connectors',
   });
-  protected readonly smitheryKeyLink = marketplaceRouteLink({
-    page: 'servers',
-    source: 'smithery',
-  });
 
   /** The `:connectorId` route parameter (component input binding). */
   public readonly connectorId = input<string | undefined>();
@@ -149,11 +145,7 @@ export class ConnectorDetailComponent {
     return connectorCardState(connector, {
       status: link.status,
       detail: link.detail ?? null,
-      managedElsewhere: link.managedElsewhere === true,
       busy: this.links.isBusy(connector),
-      polling: this.links.isPolling(connector),
-      smitheryUnavailable: this.links.smitheryUnavailable(),
-      timedOut: this.tracker.timedOutIds().has(connector.id),
       error: this.tracker.errorFor(connector.id)?.message ?? null,
     });
   });
@@ -176,15 +168,7 @@ export class ConnectorDetailComponent {
             : statusPresentation(card.pill).label,
       },
     ];
-    if (connector.kind === 'smithery') {
-      if (connector.smitheryQualifiedName) {
-        facts.push({
-          label: 'Smithery server',
-          value: connector.smitheryQualifiedName,
-          code: true,
-        });
-      }
-    } else if (connector.url) {
+    if (connector.url) {
       facts.push({ label: 'Server URL', value: connector.url, code: true });
     }
     const docs = safeDocsUrl(connector.docsUrl);
@@ -202,12 +186,6 @@ export class ConnectorDetailComponent {
         facts.push({
           label: 'Connected',
           value: formatConnectorDate(dates.connectedAt),
-        });
-      }
-      if (dates.createdAt) {
-        facts.push({
-          label: 'Created',
-          value: formatConnectorDate(dates.createdAt),
         });
       }
     }
@@ -257,12 +235,6 @@ export class ConnectorDetailComponent {
     const card = this.card();
     if (card === null || card.locked) return;
     void this.run(action, card.connector);
-  }
-
-  protected retry(): void {
-    const card = this.card();
-    if (card === null || card.locked) return;
-    void this.tracker.retry(card.connector, 'detail');
   }
 
   /** The embedded form connected or disconnected something: re-read. */

@@ -43,6 +43,7 @@ export const SESSION_CHILD_MAX_CONCURRENT: IntegerSetting = {
   max: 50,
 };
 
+/** Length of each wall-clock period for child runtime reminders. */
 export const SESSION_CHILD_MAX_RUNTIME_MINUTES: IntegerSetting = {
   key: 'agentSessions.maxRuntimeMinutes',
   fallback: 120,
@@ -50,10 +51,12 @@ export const SESSION_CHILD_MAX_RUNTIME_MINUTES: IntegerSetting = {
   max: 720,
 };
 
+/** Number of minutes before the period ends when Ptah sends the reminder. */
 export const SESSION_CHILD_RUNTIME_WARN_LEAD_MINUTES: IntegerSetting = {
   key: 'agentSessions.runtimeWarnLeadMinutes', fallback: 10, min: 1, max: 60,
 };
 
+/** Retained for configuration compatibility. Runtime reminders have no enforcement grace period. */
 export const SESSION_CHILD_HANDOFF_GRACE_MINUTES: IntegerSetting = {
   key: 'agentSessions.handoffGraceMinutes', fallback: 15, min: 1, max: 120,
 };

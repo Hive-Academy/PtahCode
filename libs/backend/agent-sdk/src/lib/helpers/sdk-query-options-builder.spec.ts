@@ -3189,6 +3189,26 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     styleDiscovery?: OutputStyleSessionActivationService['resolveSessionFields'];
   }
 
+  it.each([
+    ['2.1.333', 'initialize'],
+    ['2.1.310', undefined],
+  ] as const)(
+    'named launch on Claude Code %s: MCP delivery %s (TASK_2026_2392)',
+    async (version, delivery) => {
+      const { options } = await buildWith({
+        named: {
+          route: NAMED_ROUTE,
+          launch: {
+            ...NAMED_LAUNCH,
+            executable: { ...NAMED_LAUNCH.executable, version },
+          },
+        },
+      });
+      expect(options.mcpServersDelivery).toBe(delivery);
+      expect(options.env).toEqual(NAMED_ENV);
+    },
+  );
+
   it.each(['matching', 'missing', 'mismatched'] as const)(
     'injects only through matching admitted resources (%s)',
     async (fullPromptStyleResources) => {

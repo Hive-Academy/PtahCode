@@ -62,6 +62,7 @@ jest.mock('ngx-markdown', () => {
 });
 
 import { TestBed } from '@angular/core/testing';
+import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
 import { PTAH_CLOCK } from '@ptah-extension/ui';
 import {
   ChatViewComponent,
@@ -3773,6 +3774,7 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     budgetDismissedStage(): SessionBudgetState['stage'] | null;
     budgetWrapUpSent(): boolean;
     onBudgetWrapUp(): Promise<void>;
+    onBudgetCancelManualWrapUp(): void;
     onBudgetDismiss(): void;
   };
 
@@ -3822,17 +3824,24 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     expect(view.budgetDisplayStage()).toBe('tighten');
   });
 
-  it('sends the wrap-up prompt through the composer send path for this tab', async () => {
+  it('queues and cancels a manual budget advisory for this tab', async () => {
     const { h, view } = setup();
+    const queue = TestBed.inject(FollowUpQueueService);
+    const enqueue = jest.spyOn(queue, 'enqueueBudgetAdvisory').mockReturnValue({
+      tabId: 'tab-abc', sessionId: SESSION, clientMessageId: 'wrap-up',
+    });
+    const withdraw = jest.spyOn(queue, 'withdrawManualBudgetAdvisory').mockReturnValue(true);
 
     await view.onBudgetWrapUp();
 
-    expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(1);
-    expect(h.sendOrQueueMessageMock).toHaveBeenCalledWith(
-      expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
-      { tabId: 'tab-abc' },
-    );
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
+      tabId: 'tab-abc', sessionId: SESSION, automatic: false,
+    }));
+    expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
     expect(view.budgetWrapUpSent()).toBe(true);
+    view.onBudgetCancelManualWrapUp();
+    expect(withdraw).toHaveBeenCalledWith(SESSION);
   });
 
   it('dismisses the shown stage locally', () => {

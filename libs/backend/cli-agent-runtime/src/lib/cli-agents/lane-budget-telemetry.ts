@@ -2,10 +2,11 @@ import {
   formatAgentActionNotice,
   type AgentActionNotice,
   type AgentAdmissionAssessment,
+  type AgentBudgetRecord,
   type AgentTurnTelemetry,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { clearLaneAdmission, type TrackedAgent } from './tracked-agent';
+import { laneNoticeKey, setLaneAdmission, type TrackedAgent } from './tracked-agent';
 import { armLaneBudgetDeadline } from './lane-budget-deadline';
 import type { SdkHandle } from './cli-adapters/cli-adapter.interface';
 
@@ -13,16 +14,25 @@ export type LaneBudgetWarningOutcome = { readonly mode: 'steer' | 'queue-next-tu
 
 /** Map a budget admission assessment to the Ptah budget monitor's notice, or none while running. */
 export function laneBudgetNotice(assessment: AgentAdmissionAssessment): AgentActionNotice | undefined {
-  if (assessment.phase === 'running' || !assessment.reason) return undefined;
+  if (assessment.phase !== 'asked-handoff' || !assessment.reason || assessment.reason === 'telemetry-unavailable')
+    return undefined;
   return {
     actor: 'ptah-budget',
-    action: assessment.phase,
+    action: 'asked-handoff',
     reason: assessment.reason,
-    nextStep: assessment.phase === 'paused' ? 'review-live-agent' : 'return-report',
+    nextStep: 'return-report',
     ...(assessment.measured === undefined ? {} : { measured: assessment.measured }),
     ...(assessment.limit === undefined ? {} : { limit: assessment.limit }),
     ...(assessment.unit === undefined ? {} : { unit: assessment.unit }),
   };
+}
+
+/** Older ledgers have no notice history. Treat a prior weighted-token crossing as announced. */
+export function seedResumedBudgetNotices(tracked: TrackedAgent, record: AgentBudgetRecord): void {
+  if (!tracked.budget) return;
+  const notice = laneBudgetNotice(tracked.budget.resumedWeightedAdmission(record));
+  if (notice?.reason === 'weighted-budget')
+    (tracked.laneNoticesAnnounced ??= new Set()).add(laneNoticeKey('budget', notice));
 }
 
 /** Read-only ask copy sent to a lane: a lane has no approved notes path. */
@@ -70,23 +80,10 @@ export interface LaneBudgetDecision {
 }
 
 /**
- * Release the budget monitor's notice after a running assessment. A telemetry notice stays
- * latched: one valid sample resets the miss counter, not the turns whose usage went unseen.
- * Returns true when no budget notice remains.
- */
-export function releaseLaneBudgetNotice(tracked: TrackedAgent): boolean {
-  if (tracked.laneAdmission?.budget?.reason === 'telemetry-unavailable') return false;
-  clearLaneAdmission(tracked, 'budget');
-  return true;
-}
-
-/**
- * Applies accounting and dispatches its once-only lane side effects. Nothing here ends a
- * lane: an ask crossing sends the read-only handoff ask once, and a pause crossing publishes
- * the notice, which stops new tool calls while the lane stays live for review.
+ * Applies accounting and sends one read-only handoff advisory per budget dimension.
  *
  * `publish` owns the notice state and its deduplication: it records and announces a notice
- * and returns false when that notice was already announced (or would downgrade a pause).
+ * and returns false when that notice was already announced.
  * `ask` only delivers the ask text to the lane.
  */
 export class LaneBudgetTelemetry {
@@ -97,9 +94,12 @@ export class LaneBudgetTelemetry {
   ) {}
 
   armDeadline(agentId: string, tracked: TrackedAgent, isCurrent: () => boolean): void {
+    if (isCurrent() && tracked.budget)
+      this.dispatch(agentId, tracked, { admission: tracked.budget.admission() });
     armLaneBudgetDeadline(tracked, isCurrent, () => {
       const budget = tracked.budget;
-      if (budget) this.dispatch(agentId, tracked, { admission: budget.admission() });
+      const notice = budget && laneBudgetNotice(budget.durationAdmission());
+      if (notice) this.sendAsk(agentId, tracked, notice);
     });
   }
 
@@ -137,26 +137,14 @@ export class LaneBudgetTelemetry {
     }
     const notice = laneBudgetNotice(decision.admission);
     if (!notice) {
-      // Counters only grow, so a running assessment follows a raised limit or a rebind:
-      // release the budget monitor's notice so a later crossing is announced again.
-      releaseLaneBudgetNotice(tracked);
-      return;
-    }
-    if (notice.action === 'paused') {
-      // A single sample can jump from below the ask point past the pause point: the lane
-      // still gets its handoff ask, published before the pause.
-      if (!tracked.laneAdmission?.budget)
-        this.sendAsk(agentId, tracked, { ...notice, action: 'asked-handoff', nextStep: 'return-report' });
-      if (!this.publish(agentId, notice)) return;
-      this.logger.warn('[LaneBudgetTelemetry] Lane paused by budget monitor', {
-        agentId, reason: notice.reason, measured: notice.measured, limit: notice.limit,
-      });
+      if (tracked.laneAdmission?.budget) setLaneAdmission(tracked, 'budget', undefined);
       return;
     }
     this.sendAsk(agentId, tracked, notice);
   }
 
   private sendAsk(agentId: string, tracked: TrackedAgent, notice: AgentActionNotice): void {
+    if (tracked.laneNoticesAnnounced?.has(laneNoticeKey('budget', notice))) return;
     if (!this.publish(agentId, notice)) return;
     const text = laneBudgetAskText(notice);
     void this.ask(agentId, text).then((outcome) => {

@@ -790,7 +790,7 @@ export class StreamTransformer {
                 );
               }
               // Publish the same `mcp_servers` the log above prints. Before
-              // TASK_2026_375 this was the ONLY place it went: a Smithery
+              // TASK_2026_375 this was the ONLY place it went: a hosted MCP
               // server the CLI itself reported as `needs-auth` was logged at
               // debug level and the UI showed it as installed and working.
               //
