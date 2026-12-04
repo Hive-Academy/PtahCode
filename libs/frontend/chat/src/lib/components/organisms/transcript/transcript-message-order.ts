@@ -32,7 +32,7 @@ export function mergeTranscriptMessages(
   while (streamingIndex < streaming.length)
     merged.push(streaming[streamingIndex++]);
 
-  if (!state) return merged;
+  if (!state || !Array.isArray(state.messageEventIds)) return merged;
   const starts = state.messageEventIds.map((id) =>
     findMessageStartEvent(state, id),
   );
