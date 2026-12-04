@@ -1300,6 +1300,25 @@ Added by the coordinator after wave 6 (findings of the B18 and B14 lanes). It ru
   ```
 - Coordinator checks: `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/memory-curator`, then `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/memory-curator`.
 
+## After the pull request: CI fixes, B34 and review rounds (record)
+
+Pull request: https://github.com/Hive-Academy/PtahCode/pull/1658. All batches above are
+committed (B23 closed with no change); the batch headings still say PENDING and the wave blocks
+are the record.
+
+| Step | Commits | Result |
+| --- | --- | --- |
+| CI fixes (first run on `7cd33cfa8c` failed the degradation audit at 19 sites, 28 webview e2e Settings scenes, 1 Electron e2e scene) | `f7e854047b`, `99664086b3` | CI green except `PtahCode Review` |
+| B34 Electron integration verification, Windows dev build of `99664086b3` | `4153121a82` | 30 cells observed, 4 failed, 44 not run; see `electron-integration-verification.md` |
+| CodeRabbit round 1, 13 comments (`review-coderabbit-1.md`, `agent-output-CR1-A/B/C.md`) | `1a65b76961`, `d906e70001`, `65cc61482a`, `fb13ab3879`, `ff0de3e138` | 11 fixed with tests; C3 (manifest write before the native path check) confirmed and left open; C11 answered as policy with a copy change |
+| CodeRabbit round 2, 4 items (`review-coderabbit-2.md`, `agent-output-CR2-A/B.md`) | `0ee2b33ecc`, `c865176111`, `f6f23af1f9` | 3 fixed with tests; preview copy narrowed again |
+| Merge of `origin/main` (`721837f589`, 93 commits) into the branch | merge commit | One conflict, in the imports of `memory-curator.service.spec.ts`; resolved as the union of both sides |
+
+Open after these steps (user decisions, not taken here): the Codex `elevation-plan` phase that
+ended `bad-output` in B34; the protocol-level B34 cells that a renderer-driven run cannot
+observe; native Enhancement preview writes before Save; C3; the failing `PtahCode Review` check
+(3 of 4 lenses ran, no verified findings).
+
 ## Dependency graph
 
 - B1 <- (none)
