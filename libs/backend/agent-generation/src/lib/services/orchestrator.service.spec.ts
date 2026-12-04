@@ -75,13 +75,14 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 }));
 
 import { existsSync } from 'fs';
+import { runInNewContext } from 'node:vm';
 import * as path from 'path';
 import type { AgentModelSettings } from '@ptah-extension/settings-core';
 import type { AgentModelLayers, GenerationAgentOutcome } from '@ptah-extension/shared';
 import { Result } from '@ptah-extension/shared';
 import { BackgroundRunError } from '@ptah-extension/agent-sdk';
 import type { ResolvedSetupSnapshot, SetupLaunch } from '@ptah-extension/agent-sdk';
-import type { IFileSystemProvider } from '@ptah-extension/platform-core';
+import { FileType, type IFileSystemProvider } from '@ptah-extension/platform-core';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import {
   ProjectType,
@@ -1556,6 +1557,32 @@ describe('AgentGenerationOrchestratorService', () => {
       }),
     };
 
+    it('writes the first native agent when lstat reports missing .claude from another realm', async () => {
+      const root = path.resolve('/workspace/test-project');
+      const folder = path.join(root, '.claude');
+      const fs = createMockFileSystemProvider();
+      const { service, mocks } = createOrchestrator(undefined, fs);
+      wireHappyPath(mocks);
+      await fs.createDirectory(root);
+      expect(await fs.exists(folder)).toBe(false);
+      const missing = runInNewContext('Object.assign(new Error(), { code: "ENOENT" })');
+      fs.lstat.mockImplementation(async (candidate) => {
+        if (candidate === folder) throw missing;
+        return fs.stat(candidate);
+      });
+      mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+        content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+      }));
+
+      const result = await service.generateAgents({
+        workspacePath: root, outputRoot: root, setupLaunch: nativeLaunch,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(fs.lstat).toHaveBeenCalledWith(folder);
+      expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['untouched', 'created', 'edited'] as const)('guards a native destination that is %s during generation', async (change) => {
       const root = path.resolve('/workspace/test-project');
       const destination = path.join(root, '.claude', 'agents', 'backend-developer.md');
@@ -1599,6 +1626,104 @@ describe('AgentGenerationOrchestratorService', () => {
         }));
       }
     });
+
+    it.each(['non-directory parent', 'symlinked agents folder', 'hard link', 'case mismatch'] as const)(
+      'fails the run for an unverifiable native destination (%s)', async (layout) => {
+        const root = path.resolve('/workspace/test-project');
+        const folder = path.join(root, '.claude', 'agents');
+        const destination = path.join(folder, 'backend-developer.md');
+        const fs = createMockFileSystemProvider();
+        const { service, mocks } = createOrchestrator(undefined, fs);
+        wireHappyPath(mocks);
+        if (layout === 'non-directory parent') {
+          await fs.writeFile(path.join(root, '.claude'), 'not a directory');
+        } else {
+          await fs.writeFile(destination, 'existing agent');
+          fs.lstat.mockImplementation(async (candidate) => {
+            const stat = await fs.stat(candidate);
+            if (layout === 'symlinked agents folder' && candidate === folder) {
+              return { ...stat, type: FileType.SymbolicLink };
+            }
+            if (layout === 'hard link' && candidate === destination) {
+              return { ...stat, nlink: 2 };
+            }
+            return stat;
+          });
+          if (layout === 'case mismatch') {
+            fs.realpath.mockImplementation(async (candidate) =>
+              candidate === destination ? path.join(folder, 'Backend-developer.md') : candidate,
+            );
+          }
+        }
+        mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+          content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+        }));
+        const onAgentOutcome = jest.fn<(outcome: GenerationAgentOutcome) => void>();
+
+        const result = await service.generateAgents({
+          workspacePath: root, outputRoot: root, setupLaunch: nativeLaunch, onAgentOutcome,
+        });
+
+        expect(result.error).toMatchObject({ cause: 'output-destination-unverifiable' });
+        expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+        expect(onAgentOutcome).toHaveBeenCalledWith(expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('output-destination-unverifiable'),
+        }));
+      },
+    );
+
+    it('passes the same destination layout to the legacy SDK writer', async () => {
+      const root = path.resolve('/workspace/test-project');
+      const fs = createMockFileSystemProvider();
+      const { service, mocks } = createOrchestrator(undefined, fs);
+      wireHappyPath(mocks);
+      await fs.writeFile(path.join(root, '.claude'), 'not a directory');
+      const verify = jest.spyOn(fs, 'lstat');
+
+      const result = await service.generateAgents({
+        workspacePath: root,
+        outputRoot: root,
+        setupLaunch: {
+          kind: 'sdk',
+          snapshot: { providerId: 'anthropic', model: 'sdk-model', auth: { env: {} } },
+          target: { ...nativeLaunch.target, runtime: 'claude-sdk', providerId: 'anthropic', model: 'sdk-model' },
+        },
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(mocks.fileWriter.writeAgent).toHaveBeenCalledTimes(1);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it.each(['error result', 'rejection', 'invalid content'] as const)(
+      'classifies native validator %s without writing unvalidated content',
+      async (mode) => {
+        const { service, mocks } = createOrchestrator();
+        wireHappyPath(mocks);
+        mocks.contentGenerator.generateContent.mockResolvedValue(Result.ok({
+          content: '# Generated', warnings: [], rejectedSections: 0, tailoredSections: 1, jobId: 'job-content',
+        }));
+        const privateError = new Error('private validator details');
+        if (mode === 'error result') {
+          mocks.outputValidation.validate.mockResolvedValue(Result.err(privateError));
+        } else if (mode === 'rejection') {
+          mocks.outputValidation.validate.mockRejectedValue(privateError);
+        } else {
+          mocks.outputValidation.validate.mockResolvedValue(Result.ok(createValidationResult({ isValid: false })));
+        }
+
+        const result = await service.generateAgents({
+          workspacePath: '/workspace/test-project', setupLaunch: nativeLaunch,
+        });
+
+        expect(result.error).toMatchObject({
+          cause: mode === 'invalid content' ? 'bad-output' : 'output-validator-failed',
+          jobId: 'job-content',
+        });
+        expect(mocks.fileWriter.writeAgent).not.toHaveBeenCalled();
+      },
+    );
 
     it('returns the safe typed native failure without writing fallback content', async () => {
       const { service, mocks } = createOrchestrator();

@@ -1251,15 +1251,40 @@ Default authored fallback
       expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
     });
 
-    it('rejects invalid native JSON returned by the router with the job ID', async () => {
+  it('closes the native stream when the runner rejects', async () => {
+    const background = withBackground();
+    const onStreamEvent = jest.fn();
+    const failure = new BackgroundRunError('timeout', { providerId: nativeTarget.providerId });
+    background.runResolved.mockRejectedValue(failure);
+
+    const result = await background.service.generateContent(dynamicTemplate, mockContext, {
+      mcpServerRunning: false,
+      setupLaunch: { kind: 'native', target: nativeTarget },
+      onStreamEvent,
+    });
+
+    expect(result.error).toBe(failure);
+    expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
+      'message_start', 'message_complete',
+    ]);
+    expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain('generation failed');
+  });
+
+  it('rejects invalid native JSON returned by the router with the job ID', async () => {
       const background = withBackground();
+    const onStreamEvent = jest.fn();
       background.runResolved.mockResolvedValue({ jobId: 'bad-job', json: { sections: null } });
       const result = await background.service.generateContent(dynamicTemplate, mockContext, {
         mcpServerRunning: false,
         setupLaunch: { kind: 'native', target: nativeTarget },
+      onStreamEvent,
       });
       expect(result.error).toBeInstanceOf(BackgroundRunError);
       expect(result.error).toMatchObject({ cause: 'bad-output', jobId: 'bad-job', stage: 'turn' });
+    expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
+      'message_start', 'message_complete',
+    ]);
+    expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain('generation failed');
       expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
     });
 
