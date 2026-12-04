@@ -417,6 +417,68 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
   });
 
+  it('waits for the Ptah tool catalog when the probe supports it', async () => {
+    let listTools: (value: McpAttachment) => void = () => {
+      throw new Error('catalog waiter was not installed');
+    };
+    const waitForCatalog = jest.fn(
+      () =>
+        new Promise<McpAttachment | undefined>((resolve) => {
+          listTools = resolve;
+        }),
+    );
+    const waitFor = jest.fn(async () => ({
+      agentId: 'a-1', port: 51820, method: 'initialize' as const, time: Date.now(),
+    }));
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        attachmentProbe: {
+          get: () => undefined,
+          getAttempt: () => undefined,
+          waitFor,
+          waitForCatalog,
+        },
+      },
+    });
+    await settle();
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(0);
+    expect(waitForCatalog).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    expect(waitFor).not.toHaveBeenCalled();
+    listTools({ agentId: 'a-1', port: 51820, method: 'tools/list', time: Date.now() });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  });
+
+  it('reports a missing catalog without calling a connected MCP server disconnected', async () => {
+    const handshake: McpAttachment = {
+      agentId: 'a-1', port: 51820, method: 'initialize', time: Date.now(),
+    };
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        mcpToken: 'fixture-token',
+        attachmentProbe: {
+          get: () => handshake,
+          getAttempt: () => undefined,
+          waitFor: jest.fn(async () => handshake),
+          waitForCatalog: jest.fn(async () => undefined),
+        },
+      },
+    });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(h.infos()).toContain(
+      'Ptah MCP connected, but its tool catalog was not confirmed within 15s; retry Ptah tool discovery and report missing tools.',
+    );
+    expect(h.infos()).not.toContain('Ptah MCP did not connect within 15s; report in your final message.');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
+      expect.objectContaining({ cause: 'catalog-timeout' }),
+    );
+  });
+
   it('sends the final-message completion contract when the offered MCP attachment times out', async () => {
     const waitFor = jest.fn(async () => undefined);
     const h = start({

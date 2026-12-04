@@ -351,7 +351,7 @@ export function createProviderSessionLaneHandle(
     onSessionResolved: sessionResolved.emit,
   });
 
-  /** Wait for the lane's Ptah MCP attachment before the first prompt. */
+  /** Wait for the usable Ptah catalog when the host can observe it. */
   const awaitMcpAttachment = async (): Promise<boolean> => {
     if (
       !options.attachmentProbe ||
@@ -361,9 +361,13 @@ export function createProviderSessionLaneHandle(
     ) {
       return false;
     }
+    const probe = options.attachmentProbe;
+    const catalogObserved = probe.waitForCatalog !== undefined;
+    const waitFor = probe.waitForCatalog ?? probe.waitFor;
     const attachmentWait = new AbortController();
     const attached = await Promise.race([
-      options.attachmentProbe.waitFor(
+      waitFor.call(
+        probe,
         options.agentId,
         options.mcpPort,
         MCP_ATTACHMENT_TIMEOUT_MS,
@@ -381,6 +385,24 @@ export function createProviderSessionLaneHandle(
     ]);
     attachmentWait.abort();
     if (!attached && !session.isClosed() && !abort.signal.aborted) {
+      if (catalogObserved && probe.get(options.agentId, options.mcpPort)) {
+        logger?.warn(
+          '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
+          {
+            ...logContext,
+            cause: 'catalog-timeout',
+            agentId: options.agentId,
+            port: options.mcpPort,
+            timeoutMs: MCP_ATTACHMENT_TIMEOUT_MS,
+          },
+        );
+        segment.emit({
+          type: 'info',
+          content:
+            `Ptah MCP connected, but its tool catalog was not confirmed within ${MCP_ATTACHMENT_TIMEOUT_MS / 1000}s; retry Ptah tool discovery and report missing tools.`,
+        });
+        return true;
+      }
       mcpTimedOut = true;
       onMcpTimeout?.();
       logger?.warn(
