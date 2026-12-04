@@ -785,16 +785,19 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
     return { a: make('a'), b: make('b') };
   };
 
+  let sentry: MockSentryService;
+
   /** Build the handler for `root` (no folder when undefined) and register it. */
   const buildFor = (root: string | undefined): void => {
     rpc = createMockRpcHandler();
+    sentry = createMockSentryService();
     new McpDirectoryRpcHandlers(
       createMockLogger() as unknown as Logger,
       rpc as never,
       createMockWorkspaceProvider({
         folders: root === undefined ? [] : [root],
       }),
-      createMockSentryService() as unknown as SentryService,
+      sentry as unknown as SentryService,
       createMockAuthSecretsService(),
       createMockUserInteraction(),
       createMockHttpServerProvider(),
@@ -1033,7 +1036,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       scope: 'workspace' as const,
     });
     jest
-      .spyOn(McpInstallService.prototype, 'listInstalled')
+      .spyOn(McpInstallService.prototype, 'listInstalledStrict')
       .mockResolvedValue([
         row('local', true),
         row('shared', true),
@@ -1082,7 +1085,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       const { a } = workspaces();
       buildFor(a);
       jest
-        .spyOn(McpInstallService.prototype, 'listInstalled')
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
         .mockResolvedValue([
           {
             serverKey: 'managed',
@@ -1111,11 +1114,55 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       }
     });
 
+    it('listInstalled reports an old-format file even with no managed row', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, JSON.stringify({ version: 1, servers: {} }));
+      try {
+        const res = await call('mcpDirectory:listInstalled', {});
+
+        expect(res.data).toEqual({
+          servers: [],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+        });
+        // The store honors an override, so the copy cannot name only the default.
+        expect((res.data as { error: string }).error).toContain(
+          'PTAH_MCP_INTENT_PATH',
+        );
+      } finally {
+        fs.rmSync(intentPath, { force: true });
+      }
+    });
+
+    it('keeps the intent file content out of the Sentry report', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, 'fake-secret-value');
+      try {
+        for (const method of [
+          'mcpDirectory:listInstalled',
+          'mcpDirectory:uninstall',
+        ]) {
+          sentry.captureException.mockClear();
+          await call(method, { serverKey: 'alpha', targets: ['claude'] });
+
+          const [reported] = sentry.captureException.mock.calls[0] as [Error];
+          expect(reported.cause).toBeUndefined();
+          expect(reported.message).not.toContain('fake-secret');
+        }
+      } finally {
+        fs.rmSync(intentPath, { force: true });
+      }
+    });
+
     it('any other listInstalled failure is list-failed with fixed copy', async () => {
       const { a } = workspaces();
       buildFor(a);
       jest
-        .spyOn(McpInstallService.prototype, 'listInstalled')
+        .spyOn(McpInstallService.prototype, 'listInstalledStrict')
         .mockRejectedValue(new Error('EIO /home/u/secret-path'));
 
       const res = await call('mcpDirectory:listInstalled', {});
