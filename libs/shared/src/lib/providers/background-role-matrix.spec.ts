@@ -95,8 +95,10 @@ describe('Phase 1 background role matrix', () => {
   });
 
   it('keys direct Anthropic by the Claude picker id and leaves other ids unchanged', () => {
-    expect(toBackgroundMatrixProviderId('anthropic')).toBe('claude-cli');
-    for (const providerId of ['claude-cli', 'openai-codex', 'openrouter', 'my-custom', '']) {
+    for (const alias of ['anthropic', 'apiKey', 'claudeCli', 'claude-cli']) {
+      expect(toBackgroundMatrixProviderId(alias)).toBe('claude-cli');
+    }
+    for (const providerId of ['openai-codex', 'openrouter', 'my-custom', '']) {
       expect(toBackgroundMatrixProviderId(providerId)).toBe(providerId);
     }
     for (const roleCell of CELLS) {

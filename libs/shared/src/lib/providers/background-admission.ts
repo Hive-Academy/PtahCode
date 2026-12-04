@@ -20,15 +20,37 @@ export interface NormalizedProviderFacts {
   readonly stale: boolean;
 }
 
-export type BackgroundAdmissionCause =
-  | 'phase-not-shipped'
-  | 'deferred-provider'
-  | 'approved-exception'
-  | 'unsupported-on-host'
-  | 'not-installed'
-  | 'disconnected'
-  | 'signed-out'
-  | 'stale-credentials';
+const BACKGROUND_ADMISSION_CAUSES = [
+  'phase-not-shipped',
+  'deferred-provider',
+  'approved-exception',
+  'unsupported-on-host',
+  'not-installed',
+  'disconnected',
+  'signed-out',
+  'stale-credentials',
+] as const;
+
+export type BackgroundAdmissionCause = (typeof BACKGROUND_ADMISSION_CAUSES)[number];
+
+const backgroundRoleCells = Object.values(BACKGROUND_ROLE_CELLS).flat();
+
+export function parseBackgroundAdmissionCause(value: unknown): BackgroundAdmissionCause | undefined {
+  return BACKGROUND_ADMISSION_CAUSES.find((cause) => cause === value);
+}
+
+export function parseBackgroundRoleCell(value: unknown): BackgroundRoleCell | undefined {
+  return backgroundRoleCells.find((cell) => cell === value);
+}
+
+/** Identifies admission details on a deliberate background pin save refusal. */
+export const BACKGROUND_PIN_SAVE_REFUSAL = Symbol('background-pin-save-refusal');
+
+export interface BackgroundPinSaveRefusal {
+  readonly [BACKGROUND_PIN_SAVE_REFUSAL]: true;
+  readonly cause: BackgroundAdmissionCause;
+  readonly blockingCell?: BackgroundRoleCell;
+}
 
 export interface BackgroundAdmissionInput {
   readonly role: BackgroundRoleCell;

@@ -210,7 +210,9 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
  * the same provider, so every cell or fact lookup maps it first.
  */
 export function toBackgroundMatrixProviderId(providerId: string): string {
-  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID ? 'claude-cli' : providerId;
+  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey' || providerId === 'claudeCli'
+    ? 'claude-cli'
+    : providerId;
 }
 
 /** Resolve built-in cells and the SDK class for a registered custom provider. */
