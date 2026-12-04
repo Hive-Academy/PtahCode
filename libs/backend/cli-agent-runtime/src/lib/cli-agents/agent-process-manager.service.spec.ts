@@ -3560,6 +3560,29 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         );
       });
 
+      it.each(['gpt-5', undefined])('records the Codex turn model %s from usage evidence', async (model) => {
+        await manager.spawn({
+          task: 'Review',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+        });
+        emit({
+          type: 'info',
+          content: 'Codex turn usage.',
+          usageScope: 'turn',
+          usage: { inputTokens: 7, outputTokens: 2, model },
+        });
+        sdkControls.resolve(0);
+        await Promise.resolve();
+
+        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+          producer: 'cli-lane',
+          models: [expect.objectContaining({
+            modelId: model ?? null, inputTokens: 7, outputTokens: 2,
+          })],
+        }));
+      });
+
       it('records Copilot usage when the lane fails', async () => {
         const { agentId } = await manager.spawn({
           task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',

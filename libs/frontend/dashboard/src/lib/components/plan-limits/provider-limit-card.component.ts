@@ -142,7 +142,10 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
                 >
                   <div
                     class="h-full rounded-full"
-                    [class]="barFill[row.tone] ?? 'bg-base-content/60'"
+                    [class.bg-success]="row.tone === 'accent'"
+                    [class.bg-warning]="row.tone === 'warn'"
+                    [class.bg-error]="row.tone === 'err'"
+                    [class.bg-base-content/60]="row.tone !== 'accent' && row.tone !== 'warn' && row.tone !== 'err'"
                     [style.width.%]="row.percent"
                   ></div>
                 </div>
@@ -160,13 +163,15 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
       <footer
         class="mt-auto flex flex-col gap-ptah-controls border-t border-[var(--surface-border)] pt-ptah-heading min-w-0"
       >
-        <span
-          class="text-xs text-base-content-muted line-clamp-2 break-words"
-          [attr.title]="card().sourceLine"
-          data-testid="provider-limit-source"
-        >
-          {{ card().sourceLine }}
-        </span>
+        @if (card().sourceLine; as sourceLine) {
+          <span
+            class="text-xs text-base-content-muted line-clamp-2 break-words"
+            [attr.title]="sourceLine"
+            data-testid="provider-limit-source"
+          >
+            {{ sourceLine }}
+          </span>
+        }
         <div class="flex items-center justify-end gap-ptah-label">
           @if (card().action; as action) {
             <button
@@ -214,11 +219,6 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
   `,
 })
 export class ProviderLimitCardComponent {
-  protected readonly barFill: Partial<Record<ProviderLimitCardVm['miniRows'][number]['tone'], string>> = {
-    accent: 'bg-success',
-    warn: 'bg-warning',
-    err: 'bg-error',
-  };
   readonly card = input.required<ProviderLimitCardVm>();
   /** Emits the provider id; the parent opens chat for that provider. */
   readonly openChat = output<string>();

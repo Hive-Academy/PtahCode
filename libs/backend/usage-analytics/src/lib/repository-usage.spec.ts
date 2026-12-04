@@ -12,7 +12,8 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
       output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
       known_cost_micro_usd INTEGER, source TEXT, repository_backfill_attempted_at_ms INTEGER,
       provider_id TEXT, model_id TEXT, producer TEXT DEFAULT 'sdk', run_id TEXT,
-      native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER);
+      native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER,
+       revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced');
     CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);`);
   const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
     exec: (sql) => raw.exec(sql),

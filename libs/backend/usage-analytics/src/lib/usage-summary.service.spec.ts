@@ -15,9 +15,11 @@ describe('mergeKnownCost', () => {
 import { CodexSource } from './sources/codex.source';
 import { OpenCodeSource } from './sources/opencode.source';
 import { GrokSource } from './sources/grok.source';
+import { KimiSource } from './sources/kimi.source';
+import { UsagePricingService } from './usage-pricing.service';
 import { CliSessionSource } from './cli-session.source';
 import type { UsageSource, UsageContribution, UsageSourceResult } from './usage-source.types';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,8 +27,10 @@ import {
   SessionStatsRepository,
   SessionStoreDatabase,
   SqliteSessionRecordRepository,
+  SqliteSessionUsageSink,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
+import { parseSessionUsageContribution, providerSessionUsageContribution } from '@ptah-extension/agent-sdk';
 import type { Logger } from '@ptah-extension/vscode-core';
 
 describe('UsageAnalyticsService', () => {
@@ -40,7 +44,7 @@ describe('UsageAnalyticsService', () => {
     };
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ ...empty, contributions: [contribution, { ...contribution, key: 'two' }] });
-    for (const source of [OpenCodeSource, GrokSource, CliSessionSource]) jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
+    for (const source of [OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
     let timerFired = false;
     let sawTimerAtSecondPrice = false;
     let calls = 0;
@@ -62,9 +66,11 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
+    jest.spyOn(repository, 'getOtherWorktreeValuationRows').mockResolvedValue([]);
     const ids = jest.spyOn(repository, 'getWorkspaceRepositoryIds').mockResolvedValue(['repo-a']);
     jest.spyOn(repository, 'getRepositoryUsageTotals').mockResolvedValue({
       repositoryId: 'repo-a', worktreePaths: Array.from({ length: 1001 }, (_, index) => `/work/${index}`), inputTokens: 10,
@@ -72,7 +78,7 @@ describe('UsageAnalyticsService', () => {
       knownCostMicroUsd: 250000, hasUnknownTokens: true,
     });
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
-    for (const source of [CodexSource, OpenCodeSource, GrokSource, CliSessionSource]) {
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
       jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
     }
     const service = new UsageAnalyticsService({ read: async () => empty },
@@ -90,10 +96,12 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceRepositoryIds').mockResolvedValue(['repo-a', 'repo-b']);
+    jest.spyOn(repository, 'getOtherWorktreeValuationRows').mockResolvedValue([]);
     let timerFired = false;
     let sawTimerAtSecondQuery = false;
     jest.spyOn(repository, 'getRepositoryUsageTotals').mockImplementation(async (id) => {
@@ -106,7 +114,7 @@ describe('UsageAnalyticsService', () => {
         cacheReadTokens: 0, cacheWriteTokens: 0, knownCostMicroUsd: 0, hasUnknownTokens: false };
     });
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
-    for (const source of [CodexSource, OpenCodeSource, GrokSource, CliSessionSource]) {
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
       jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
     }
     const service = new UsageAnalyticsService({ read: async () => empty },
@@ -146,11 +154,12 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     const sessions = jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(4);
     const messages = jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(9);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
-    for (const source of [CodexSource, OpenCodeSource, GrokSource, CliSessionSource]) {
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
       jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
     }
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
@@ -195,6 +204,7 @@ describe('UsageAnalyticsService', () => {
       jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
       jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
       jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
       jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
       const service = new UsageAnalyticsService(stalled, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() });
       const pending = service.summarize({ range: 7 }, 'C:/workspace');
@@ -219,7 +229,7 @@ describe('UsageAnalyticsService', () => {
         },
       };
       const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
-      for (const source of [CodexSource, OpenCodeSource, GrokSource, CliSessionSource]) {
+      for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
         jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
       }
       const parent = new AbortController();
@@ -243,6 +253,7 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
@@ -250,6 +261,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -273,6 +285,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace', new AbortController().signal);
@@ -285,6 +298,7 @@ describe('UsageAnalyticsService', () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
@@ -294,6 +308,7 @@ describe('UsageAnalyticsService', () => {
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
@@ -314,6 +329,7 @@ describe('UsageAnalyticsService', () => {
     const current = new Date(today).toISOString().slice(0, 10);
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({ first_captured_at_ms: today, last_captured_at_ms: today });
+    jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([
       { day: yesterday, provider_id: 'unknown', model_id: 'claude-sonnet-4', source: 'live', cost_authority: 'provider-reported', input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: 2_000_000, has_unpriced: 0, session_count: 1 },
       { day: current, provider_id: 'openai', model_id: 'codex', source: 'live', cost_authority: 'unpriced', input_tokens: 4, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: null, has_unpriced: 1, session_count: 1 },
@@ -328,6 +344,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService({ read: async () => { throw new Error('JSONL should not run'); } }, { price: async () => { throw new Error('not used'); } }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -350,6 +367,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService(claude, { price: async (row) => ({ costUsd: row.sessionId === 'session-c' ? null : row.sessionId === 'session-b' ? 2 : 1, cacheSavingsUsd: null, costSource: row.sessionId === 'session-c' ? 'unpriced' as const : 'model-priced' as const, priceSource: 'bundled' as const }) }, { warn: jest.fn() });
     const summary = await service.summarize({ range: 7 }, '');
@@ -368,6 +386,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService(claude, { price: async (row) => ({ costUsd: row.sessionId === 'session-b' ? null : row.modelId === 'costly' ? 3 : 5, cacheSavingsUsd: null, costSource: row.sessionId === 'session-b' ? 'unpriced' as const : 'model-priced' as const, priceSource: 'bundled' as const }) }, { warn: jest.fn() });
     const summary = await service.summarize({ range: 7 }, '');
@@ -383,6 +402,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const warn = jest.fn();
     const service = new UsageAnalyticsService(claude, { price: async () => ({ costUsd: 1, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled' }) }, { warn });
@@ -417,6 +437,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService(claude, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() });
     const summary = await service.summarize({ range: 7 }, '');
@@ -445,6 +466,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const price = jest.fn(() => { budget.abort(); return new Promise<never>(() => undefined); });
     const service = new UsageAnalyticsService(claude, { price }, { warn: jest.fn() });
@@ -503,7 +525,7 @@ describe('UsageAnalyticsService ledger workspace key', () => {
           workspaceKey: '/home/u/proj' });
       }
       const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
-      for (const source of [CodexSource, OpenCodeSource, GrokSource, CliSessionSource]) {
+      for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
         jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
       }
       const service = new UsageAnalyticsService({ read: async () => empty },
@@ -517,5 +539,160 @@ describe('UsageAnalyticsService ledger workspace key', () => {
       store.close();
       if (original) Object.defineProperty(process, 'platform', original);
     }
+  });
+});
+
+describe('UsageAnalyticsService ledger valuation', () => {
+  const workspace = 'C:/projects/valuation-fixture';
+  const repositoryId = 'repo-a';
+  const timestampMs = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 100;
+  const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
+  const usage = {
+    sessionId: 'session-a', runId: 'run', eventKey: 'turn', turnId: 'turn', modelId: 'claude-opus-5-5-medium',
+    providerId: 'antigravity-cli', producer: 'cli-lane' as const, occurredAtMs: timestampMs,
+    inputTokens: 7, outputTokens: 3, cacheReadTokens: 11, cacheWriteTokens: 0,
+    knownCostMicroUsd: null, costAuthority: 'unpriced' as const, source: 'live' as const,
+    pricingVersion: null, revision: 1, workspaceKey: workspace, host: 'electron',
+    repositoryId, worktreePath: workspace,
+  };
+  let dir: string;
+  let store: SessionStoreDatabase;
+  let repository: SessionStatsRepository;
+  const kimiRead = KimiSource.prototype.read;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ptah-ledger-valuation-'));
+    const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as unknown as Logger;
+    store = new SessionStoreDatabase(join(dir, 'sessions.sqlite'), logger,
+      (file) => new DatabaseSync(file) as unknown as SqliteDatabase);
+    repository = new SessionStatsRepository(store);
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
+      jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
+    }
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('values separate cache buckets per event and uses the same estimates in all ledger views', async () => {
+    const router = { getPricing: jest.fn(async () =>
+      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })) };
+    const pricing = new UsagePricingService(router);
+    const price = jest.spyOn(pricing, 'price');
+    await repository.recordUsage(usage);
+    await repository.recordUsage({ ...usage, eventKey: 'zero', knownCostMicroUsd: 0, costAuthority: 'provider-reported' });
+    await repository.recordUsage({ ...usage, eventKey: 'stored', knownCostMicroUsd: 200_000, costAuthority: 'model-priced' });
+    await repository.recordUsage({ ...usage, eventKey: 'missing-cache', cacheReadTokens: null });
+    await repository.recordUsage({ ...usage, sessionId: 'marker', eventKey: 'marker', billable: false });
+    await repository.recordUsage({ ...usage, sessionId: 'worktree-session', eventKey: 'worktree',
+      workspaceKey: workspace + '-worktree', worktreePath: workspace + '-worktree', occurredAtMs: timestampMs + 1 });
+    const candidates = await repository.getAnalyticsValuationRows(workspace, timestampMs, timestampMs + 2);
+    expect(candidates.map((row) => row.timestampMs)).toEqual([timestampMs]);
+    const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(price).toHaveBeenCalledTimes(2);
+    expect(price).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'antigravity', inputUncachedTokens: 7, outputTokens: 3, cacheReadTokens: 11, cacheWriteTokens: 0,
+    }));
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ costUsd: 0.341, costSource: 'model-priced', inputUncachedTokens: 14 }),
+      expect.objectContaining({ costUsd: 0, costSource: 'provider-reported' }),
+      expect.objectContaining({ costUsd: null, costSource: 'unpriced' }),
+    ]));
+    expect(summary.pricing.source).toBe('openrouter');
+    expect(summary.topSessions).toEqual([expect.objectContaining({ sessionId: 'session-a', costUsd: 0.341, unpriced: true })]);
+    expect(summary.repositories).toEqual([expect.objectContaining({ repositoryId, knownCostMicroUsd: 482_000 })]);
+    const stored = await repository.getWorkspaceUsageGroups(workspace, timestampMs, timestampMs + 1);
+    expect(stored).toContainEqual(expect.objectContaining({ cost_authority: 'unpriced', known_cost_micro_usd: null }));
+  });
+
+  it('attributes old Codex rows using one matching native session model and keeps unmatched rows unattributed', async () => {
+    await repository.recordUsage({ ...usage, sessionId: 'ptah-codex', nativeThreadId: 'native-codex',
+      providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 });
+    await repository.recordUsage({ ...usage, sessionId: 'unmatched', providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 });
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue({
+      status: { sourceId: 'codex', status: 'complete' },
+      contributions: [{
+        key: 'disk', sourceId: 'codex', sessionId: 'native-codex', providerId: 'openai-codex',
+        modelId: 'gpt-5.5', timestampMs, inputUncachedTokens: 100, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+      }],
+    });
+    const service = new UsageAnalyticsService({ read: async () => empty }, {
+      price: async () => ({ costUsd: 0.5, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled' }),
+    }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts).toEqual([
+      expect.objectContaining({ modelId: '__unattributed__', costUsd: null }),
+      expect.objectContaining({ modelId: 'gpt-5.5', costUsd: 0.5, inputUncachedTokens: 7, sourceId: 'claude-ledger' }),
+    ]);
+    expect(summary.topSessions?.[0]).toMatchObject({ modelId: 'gpt-5.5', costUsd: 0.5 });
+  });
+
+  it.each([
+    { inRange: true, legacy: false },
+    { inRange: false, legacy: false },
+    { inRange: true, legacy: true },
+  ])('reconciles real Kimi wire usage (ledger in range: $inRange, legacy: $legacy)', async ({ inRange, legacy }) => {
+    const modelId = 'kimi-code/kimi-for-coding';
+    const nativeThreadId = 'session_43bb8554-85c8-4a9c-a774-181d30ed266b';
+    const sessionId = 'de0474cd-eb42-4373-bd1a-f17748bf0bfd';
+    const workspacePath = join(dir, 'workspace');
+    const sessionDir = join(dir, 'sessions', 'wd_workspace_hash', nativeThreadId);
+    const agentDir = join(sessionDir, 'agents', 'main');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ version: 2, id: nativeThreadId, cwd: workspacePath }));
+    const firstCompletion = timestampMs + 10;
+    const records = [
+      { type: 'metadata', protocol_version: '1.5', created_at: timestampMs },
+      { type: 'turn.prompt', agentId: 'main', turnId: 0, promptId: '82ef0fad-71f5-4f2c-a09e-617150004637', time: timestampMs },
+      { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 5, model: modelId,
+        usage: { inputOther: 7, inputCacheRead: 11, inputCacheCreation: 0, output: 3 } },
+      { type: 'turn.ended', agentId: 'main', turnId: 0, time: firstCompletion },
+      { type: 'turn.prompt', agentId: 'main', turnId: 1, time: timestampMs + 30 },
+      { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 35, model: modelId,
+        usage: { inputOther: 10, inputCacheRead: 0, inputCacheCreation: 0, output: 1 } },
+      { type: 'turn.ended', agentId: 'main', turnId: 1, time: timestampMs + 40 },
+    ];
+    writeFileSync(join(agentDir, 'wire.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    jest.mocked(KimiSource.prototype.read).mockImplementation((...args) => kimiRead.apply(new KimiSource(dir), args));
+    const summaryEnd = timestampMs - 100 + 86_400_000;
+    const endedAtMs = inRange ? firstCompletion + 5 : summaryEnd;
+    if (legacy) {
+      await new SqliteSessionRecordRepository(store, 'electron').upsert({
+        sessionId, workspacePath, name: 'Kimi session', createdAt: timestampMs, lastActiveAt: endedAtMs,
+        isChild: false, summary: {}, detail: { providerSessionThread: { nativeSessionId: nativeThreadId, processGeneration: 1 } },
+      });
+    }
+    const contribution = parseSessionUsageContribution(providerSessionUsageContribution({
+      sessionId, nativeThreadId: legacy ? undefined : nativeThreadId, workspacePath, providerId: 'kimi', model: modelId,
+      turnId: '24ae080a-2a85-4061-af8a-fffc1aadeacc',
+      startedAtMs: timestampMs - 5, endedAtMs,
+      usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 11 },
+      recorded: {
+        runId: '3c0cbab2-0a90-4731-b259-dd29a5171a53', runTurn: 1, revision: 1,
+        turnPrice: { totalCost: null, costBasis: 'unknown', pricingCoverage: 'none' },
+      },
+    }));
+    if (!contribution) throw new Error('Invalid provider-session usage fixture');
+    await new SqliteSessionUsageSink(repository, { error: jest.fn() }).recordUsage(contribution);
+    await repository.recordUsage({
+      ...usage, sessionId, nativeThreadId, workspaceKey: workspacePath,
+      providerId: 'kimi', modelId, turnId: '2', eventKey: 'marker', occurredAtMs: timestampMs + 45,
+      coverageStartMs: timestampMs + 29, coverageEndMs: timestampMs + 45,
+      inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, billable: false,
+    });
+    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null) });
+    const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspacePath);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'kimi-cli', inputUncachedTokens: inRange ? 10 : 17 }),
+      ...(inRange ? [expect.objectContaining({ sourceId: 'claude-ledger', providerId: 'kimi-cli', inputUncachedTokens: 7 })] : []),
+    ]));
+    expect(summary.facts).toHaveLength(inRange ? 2 : 1);
+    expect(summary.messageCount).toBe(2);
+    expect(summary.facts.reduce((cost, fact) => cost + (fact.costUsd ?? 0), 0)).toBeCloseTo(0.000027, 6);
   });
 });

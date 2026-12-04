@@ -1,6 +1,6 @@
 import { inject, injectable } from 'tsyringe';
 import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
-import { calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, modelPricingLookupKeys, normalizePricingModelId, pricesCacheTokens, stripPricingEffortSuffix } from '@ptah-extension/shared';
+import { calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, isKimiCodeSubscriptionAlias, modelPricingLookupKeys, normalizePricingModelId, pricesCacheTokens, stripPricingEffortSuffix } from '@ptah-extension/shared';
 import type { CostSource } from '@ptah-extension/shared';
 import type { UsageContribution } from './usage-source.types';
 
@@ -40,9 +40,13 @@ export class UsagePricingService {
     if (contribution.reportedCostUsd !== undefined && Number.isFinite(contribution.reportedCostUsd) && contribution.reportedCostUsd >= 0) {
       return { costUsd: contribution.reportedCostUsd, cacheSavingsUsd, costSource: 'provider-reported', priceSource };
     }
+    // D11 values the published K2.7 Code buckets even if the catalog omits cache writes.
+    const kimiSubscriptionEstimate = isKimiCodeSubscriptionAlias(modelId);
     const tokens = {
       input: contribution.inputUncachedTokens, output: contribution.outputTokens,
-      cacheHit: contribution.cacheReadTokens, cacheCreation: contribution.cacheWriteTokens,
+      cacheHit: contribution.cacheReadTokens,
+      cacheCreation: kimiSubscriptionEstimate && pricing?.cacheCreationCostPerToken === undefined
+        ? 0 : contribution.cacheWriteTokens,
     };
     if (!pricing || !pricesCacheTokens(pricing, tokens) || hasUnknownCacheCreationTtl(normalizePricingModelId(effortBase ?? modelId), tokens, pricing)) {
       return { costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' };

@@ -30,6 +30,7 @@ import {
 } from '../provider-account-card/plan-window.model';
 import {
   evidenceNotice,
+  isUnreadClaudeOwner,
   tileTitleLines,
   USAGE_SOURCE_LABELS,
 } from '../provider-account-card/plan-owner.model';
@@ -92,8 +93,8 @@ export interface ProviderLimitCardVm {
   readonly notice: string | null;
   readonly miniRows: readonly ProviderLimitMiniRowVm[];
   readonly hiddenRowCount: number;
-  /** One line: source and relative observation age, never raw ISO. */
-  readonly sourceLine: string;
+  /** Source and relative observation age when the badge does not already describe it. */
+  readonly sourceLine: string | null;
   readonly aged: boolean;
   /**
    * The owner has no current reading (not available, no source, no read
@@ -458,10 +459,13 @@ export function buildProviderLimitCard(
     owner.source === undefined &&
     owner.readAt === undefined;
   const badge = lastKnown ? STATUS_BADGES.unknown : STATUS_BADGES[state];
+  const unreadClaude = isUnreadClaudeOwner(owner);
   const statusText =
-    lastKnown && state !== 'unknown'
-      ? `Last known: ${STATUS_TEXT[state].toLowerCase()}`
-      : STATUS_TEXT[state];
+    unreadClaude
+      ? 'No recent reading'
+      : lastKnown && state !== 'unknown'
+        ? `Last known: ${STATUS_TEXT[state].toLowerCase()}`
+        : STATUS_TEXT[state];
   const valueText =
     ring !== null
       ? null
@@ -486,7 +490,7 @@ export function buildProviderLimitCard(
     notice: cardNotice(owner, tile, now),
     miniRows: rows,
     hiddenRowCount: Math.max(0, secondary.length - rows.length),
-    sourceLine: sourceLine(owner, now, aged),
+    sourceLine: unreadClaude ? null : sourceLine(owner, now, aged),
     aged,
     lastKnown,
     details: detailItems(owner, tile, now, time),

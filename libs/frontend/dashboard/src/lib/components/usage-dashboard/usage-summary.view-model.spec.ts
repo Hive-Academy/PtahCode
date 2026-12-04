@@ -165,6 +165,13 @@ describe('usage-summary view model helpers', () => {
       usageModelDisplayName('claude-opus-4-6', [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6' }]),
     ).toBe('Claude Opus 4.6');
   });
+
+  it('formats a Claude Fable ledger id and preserves a catalog display name', () => {
+    const id = 'claude-fable-5-2';
+    expect(usageModelDisplayName(id)).toBe('Fable 5.2');
+    expect(usageModelDisplayName(`anthropic/${id}`)).toBe('Fable 5.2');
+    expect(usageModelDisplayName(id, [{ id, name: 'Claude Fable 5.2' }])).toBe('Claude Fable 5.2');
+  });
 });
 
 describe('buildUsageViewModel', () => {

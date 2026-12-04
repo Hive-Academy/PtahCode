@@ -7,6 +7,7 @@ import type {
 } from '../types/rpc/rpc-session.types';
 import { ANTHROPIC_RATE_CARD, findAnthropicRate } from './anthropic-rate-card';
 import { CODEX_RATE_CARD } from './codex-rate-card';
+import { OPENROUTER_RATE_CARD } from './openrouter-rate-card';
 import { hasUnknownCacheCreationTtl } from './cache-creation-pricing.utils';
 export { hasUnknownCacheCreationTtl } from './cache-creation-pricing.utils';
 /**
@@ -91,10 +92,11 @@ export const DEFAULT_MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // The dated OpenAI Codex API rate card: exact published rates with
-  // provenance for the seven static Codex fallback IDs. See
+  // provenance for supported Codex model IDs. See
   // `codex-rate-card.ts` for retrieval dates and per-entry sources.
   ...CODEX_RATE_CARD,
   ...ANTHROPIC_RATE_CARD,
+  ...OPENROUTER_RATE_CARD,
 };
 
 /** Set of model IDs that have already been warned about. */
@@ -160,7 +162,7 @@ export interface FindPricingOptions {
 }
 
 /**
- * Claude Haiku 5.5 has no static rate: its tariff depends on prompt context
+ * Claude Haiku 5.5's tariff depends on prompt context
  * size. A variant-tagged id (e.g. `[1m]`) must stay unpriced here, never
  * resolve to the untagged base tariff: unlike `normalizeModelKey`, this does
  * not strip variant tags before comparing.
@@ -252,14 +254,23 @@ export function normalizePricingModelId(modelId: string): string {
   return ['claude', ...parts].join('-');
 }
 
+export function isKimiCodeSubscriptionAlias(modelId: string): boolean {
+  return /^(?:(?:kimi-code|kimi-cli)\/)?kimi-for-coding(?:-highspeed)?$/.test(modelId.trim().toLowerCase());
+}
+
 /** Exact spelling followed by compatible published catalog spellings. */
 export function modelPricingLookupKeys(modelId: string): string[] {
   const id = modelId.trim().toLowerCase();
   if (!id || id.startsWith('<')) return [];
+  // TASK_2026_2401_881a D11: value Kimi Code subscription aliases at the published K2.7 Code API rate.
+  if (isKimiCodeSubscriptionAlias(id)) {
+    return ['moonshotai/kimi-k2.7-code'];
+  }
   const model = normalizePricingModelId(id);
   const vendor = model.startsWith('claude-') ? 'anthropic'
     : model.startsWith('gemini-') ? 'google'
     : model.startsWith('kimi-') ? 'moonshotai'
+    : model === 'gpt-oss-120b' ? 'openai'
     : undefined;
   return vendor ? [...new Set([id, model, `${vendor}/${model}`])] : [id];
 }
@@ -471,12 +482,12 @@ export function calculateExactMessageCost(
   const variantTags = lowerModelId.slice(untagged.length);
   const nativeBaseId = normalizePricingModelId(untagged).replace(TRAILING_DATE_SNAPSHOT, '').replace(/(\d)\.(\d)/g, '$1-$2');
   const conditionalHaiku = nativeBaseId === 'claude-haiku-5-5';
-  const nativePricing = options.pricingProvider === 'anthropic' ||
+  const useAnthropicRate = options.pricingProvider === 'anthropic' ||
     (conditionalHaiku && options.billingMode === 'subscription');
-  if (conditionalHaiku && !nativePricing) return unavailable('rate-missing');
+  if (conditionalHaiku && !useAnthropicRate) return unavailable('rate-missing');
   const nativeModelId = nativeBaseId + variantTags;
-  const nativeRate = nativePricing ? findAnthropicRate(nativeModelId, options.contextTokens) : null;
-  const found = nativePricing
+  const nativeRate = useAnthropicRate ? findAnthropicRate(nativeModelId, options.contextTokens) : null;
+  const found = useAnthropicRate
     ? (nativeRate ? { modelIdUsed: nativeModelId, pricing: nativeRate } : null)
     : findExactModelPricing(modelId);
   // Missing rates stay unpriced; variant requests must resolve their own entry.
@@ -498,7 +509,7 @@ export function calculateExactMessageCost(
     };
   }
   // A variant resolved to its base entry stays unpriced.
-  if (!nativePricing && found.modelIdUsed !== exactCatalogKey(modelId)) {
+  if (!useAnthropicRate && found.modelIdUsed !== exactCatalogKey(modelId)) {
     return unavailable('rate-missing');
   }
   const availableBasis: SessionCostBasis =
@@ -515,12 +526,10 @@ export function calculateExactMessageCost(
   const cacheUnverified =
     ((tokens.cacheHit ?? 0) > 0 || (tokens.cacheCreation ?? 0) > 0) &&
     options.cacheSemantics !== 'disjoint';
+  const omitKimiCacheWrites = options.billingMode === 'subscription' && isKimiCodeSubscriptionAlias(modelId)
+    && !writePriced && !validRate(pricing.cacheCreationCostPerToken) && !tokens.cacheCreation1h;
   const rateMissing =
-    !inputPriced ||
-    !outputPriced ||
-    !pricesCacheTokens(pricing, tokens) ||
-    !readPriced ||
-    !writePriced;
+    !inputPriced || !outputPriced || !readPriced || (!writePriced && !omitKimiCacheWrites);
   if (rateMissing || cacheUnverified) {
     const someUsedRate =
       (tokens.input > 0 && inputPriced) ||
@@ -544,14 +553,14 @@ export function calculateExactMessageCost(
     tokens.input * pricing.inputCostPerToken +
     tokens.output * pricing.outputCostPerToken +
     (tokens.cacheHit ?? 0) * (pricing.cacheReadCostPerToken ?? 0) +
-    ((tokens.cacheCreation ?? 0) - oneHour) * (pricing.cacheCreationCostPerToken ?? 0) +
+    (omitKimiCacheWrites ? 0 : ((tokens.cacheCreation ?? 0) - oneHour) * (pricing.cacheCreationCostPerToken ?? 0)) +
     oneHour * (pricing.cacheCreation1hCostPerToken ?? 0);
   const rounded = Math.round(unrounded * 1e6) / 1e6;
   return {
     // Rounding to 6 decimals must not turn real non-zero usage into $0.
     totalCost: rounded === 0 && unrounded > 0 ? unrounded : rounded,
     costBasis: availableBasis,
-    pricingCoverage: hasUnknownCacheCreationTtl(modelId, tokens, pricing) ? 'partial' : 'full',
+    pricingCoverage: omitKimiCacheWrites || hasUnknownCacheCreationTtl(modelId, tokens, pricing) ? 'partial' : 'full',
     priceProvenance: provenance,
   };
 }
@@ -727,7 +736,7 @@ export function formatClaudeModelDisplayName(modelId: string): string {
   // Minor version OPTIONAL — Anthropic dropped it after `claude-opus-4-5`, so
   // requiring it left the whole Opus 5 line falling through to the raw id.
   const modern = noDate.match(
-    /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(.+))?$/i,
+    /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?(?:-(.+))?$/i,
   );
   if (modern) {
     const [, family, maj, min, suffix] = modern;

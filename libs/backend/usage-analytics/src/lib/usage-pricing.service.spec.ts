@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
 import { UsagePricingService } from './usage-pricing.service';
 import type { UsageContribution } from './usage-source.types';
 
@@ -20,6 +19,27 @@ describe('UsagePricingService', () => {
     expect(await service.price({ ...row, reportedCostUsd: 0.42 })).toMatchObject({
       costUsd: 0.42, cacheSavingsUsd: 0, costSource: 'provider-reported',
     });
+  });
+
+  it.each([
+    'kimi-for-coding',
+    'kimi-for-coding-highspeed',
+    'kimi-code/kimi-for-coding',
+    'kimi-code/kimi-for-coding-highspeed',
+  ])('prices the D11 Kimi alias %s from the canonical catalog key', async (modelId) => {
+    const contribution = { ...row, providerId: 'kimi-cli', modelId,
+      inputUncachedTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 };
+    router.getPricing.mockResolvedValue(null);
+    const bundled = await service.price(contribution);
+    expect(router.getPricing).toHaveBeenCalledWith('moonshotai/kimi-k2.7-code');
+    expect(bundled).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
+    expect(bundled.costUsd).toBeCloseTo(4.28, 9);
+    router.getPricing.mockResolvedValue({
+      inputCostPerToken: 0.63e-6, outputCostPerToken: 3.5e-6, cacheReadCostPerToken: 0.15e-6,
+    });
+    const runtime = await service.price(contribution);
+    expect(runtime).toMatchObject({ costSource: 'model-priced', priceSource: 'openrouter' });
+    expect(runtime.costUsd).toBeCloseTo(4.28, 9);
   });
 
   it('marks unknown models unpriced', async () => {
@@ -61,6 +81,16 @@ describe('UsagePricingService', () => {
     );
     expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
       costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter',
+    });
+  });
+
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', 0.00003],
+    ['kimi-cli', 'kimi-k2.6', 0.000013],
+  ])('uses bundled pricing offline for %s model %s', async (providerId, modelId, costUsd) => {
+    router.getPricing.mockRejectedValue(new Error('offline'));
+    expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
+      costUsd, costSource: 'model-priced', priceSource: 'bundled',
     });
   });
 

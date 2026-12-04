@@ -17,6 +17,19 @@ import type {
 } from './plan-tile.types';
 import { resetPhrase } from './plan-window.model';
 
+/** An unresolved Claude owner with no account or limit reading in the snapshot. */
+export function isUnreadClaudeOwner(owner: PlanLimitOwnerSnapshot): boolean {
+  return (
+    owner.owner.providerId === 'anthropic' &&
+    owner.owner.identityKind === 'unknown' &&
+    owner.account === undefined &&
+    owner.source === undefined &&
+    owner.readAt === undefined &&
+    !owner.windowSetEstablished &&
+    owner.windows.length === 0
+  );
+}
+
 export const USAGE_SOURCE_LABELS: Readonly<Record<UsageSourceLabel, string>> = {
   'provider-api': 'provider API',
   'provider-cli': 'CLI command',

@@ -1710,6 +1710,7 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     const [one, two] = sink.recordUsage.mock.calls.map(([c]) => c);
     expect(one).toMatchObject({
       sessionId: id,
+      nativeThreadId: h.lives[0].nativeSessionId,
       producer: 'provider-session',
       executorType: 'session',
       providerId: 'antigravity-cli',

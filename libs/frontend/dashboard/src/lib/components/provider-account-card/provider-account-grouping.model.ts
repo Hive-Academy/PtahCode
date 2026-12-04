@@ -8,6 +8,7 @@ import {
   type LocalTimeOptions,
 } from '@ptah-extension/shared';
 import { type PlanTileView, buildPlanTile } from './plan-tile-view.model';
+import { isUnreadClaudeOwner } from './plan-owner.model';
 export interface GroupedProviderAccount {
   readonly owner: PlanLimitOwnerSnapshot;
   readonly view: PlanTileView;
@@ -34,12 +35,15 @@ export function groupProviderAccounts(
   // to the current one). Only the account in use is "Selected"; the rest are
   // grouped like any other account.
   const selectedKey = activeAccountKey(
-    unique.filter((owner) => owner.owner.providerId === selectedOwnerId),
+    unique.filter(
+      (owner) => owner.owner.providerId === selectedOwnerId && !isUnreadClaudeOwner(owner),
+    ),
   );
   const records = unique
     .map<GroupedProviderAccount>((owner) => {
       const view = buildPlanTile(owner, now, time);
       const isSelectedProvider = owner.owner.key === selectedKey;
+      const unreadClaude = isUnreadClaudeOwner(owner);
       const hasReading =
         owner.windows.some(
           (window) =>
@@ -55,7 +59,7 @@ export function groupProviderAccounts(
         (owner.cooldown?.until ?? 0) > now;
       const group = isSelectedProvider
         ? 'selected'
-        : hasReading
+        : hasReading || unreadClaude
           ? 'other'
           : 'withoutReadings';
       return {
@@ -67,7 +71,9 @@ export function groupProviderAccounts(
           ? 'Selected for chat'
           : hasReading
             ? 'Reported usage or active evidence'
-            : 'Without usage readings',
+            : unreadClaude
+              ? 'No recent reading'
+              : 'Without usage readings',
       };
     });
   return {

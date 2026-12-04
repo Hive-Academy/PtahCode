@@ -15,6 +15,7 @@ import { RepositoryIdentityBackfillService } from './repository-identity-backfil
 import { CodexSource } from './sources/codex.source';
 import { OpenCodeSource } from './sources/opencode.source';
 import { GrokSource } from './sources/grok.source';
+import { KimiSource } from './sources/kimi.source';
 import { CliSessionSource } from './cli-session.source';
 import { workspaceMatches } from './sources/file-facts';
 import type { UsageContribution, UsageSource } from './usage-source.types';
@@ -30,6 +31,7 @@ describe('review lane spend in the usage summary', () => {
   const FOLDER_B = '/work/other-repo';
   const ATTEMPT_ROOT = '/userdata/review/attempts/run-1/attempt-1';
   const LANE_SESSION = 'lane-session-1';
+  const NATIVE_THREAD = 'native-thread-1';
   const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
 
   let dir: string;
@@ -44,7 +46,9 @@ describe('review lane spend in the usage summary', () => {
     eventKey: 'agent-1:t1',
     modelId: 'gpt-5',
     providerId: 'codex',
+    nativeThreadId: NATIVE_THREAD,
     occurredAtMs: today,
+    // Codex CLI lanes persist gross input, including the 10 cached tokens.
     inputTokens: 100,
     outputTokens: 40,
     cacheReadTokens: 10,
@@ -70,7 +74,7 @@ describe('review lane spend in the usage summary', () => {
     };
     jest.spyOn(CodexSource.prototype, 'read').mockImplementation((workspacePath, since, until, signal) =>
       codexStub.read(workspacePath, since, until, signal));
-    for (const source of [OpenCodeSource, GrokSource, CliSessionSource]) {
+    for (const source of [OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
       jest.spyOn(source.prototype, 'read').mockResolvedValue(empty);
     }
     return new UsageAnalyticsService({ read: async () => empty },
@@ -101,14 +105,15 @@ describe('review lane spend in the usage summary', () => {
       eventKey: 'replay:agent-1:t1',
       source: 'replay',
       workspaceKey: ATTEMPT_ROOT,
+      inputTokens: 90,
     });
   }
 
   // (iii) a Codex disk fact whose cwd is the attempt root.
   const codexDiskFact: UsageContribution = {
     key: 'rollout:evt-1', sourceId: 'codex', timestampMs: today, providerId: 'openai-codex', modelId: 'gpt-5',
-    inputUncachedTokens: 100, cacheReadTokens: 10, cacheWriteTokens: 0, outputTokens: 40,
-    sessionId: 'native-thread-1', workspaceRoot: ATTEMPT_ROOT,
+    inputUncachedTokens: 90, cacheReadTokens: 10, cacheWriteTokens: 0, outputTokens: 40,
+    sessionId: NATIVE_THREAD, workspaceRoot: ATTEMPT_ROOT,
   };
 
   function tokenTotal(summary: Awaited<ReturnType<UsageAnalyticsService['summarize']>>): number {
@@ -118,11 +123,13 @@ describe('review lane spend in the usage summary', () => {
 
   it('counts the lane turn once in folder A across ledger, replay and disk paths (6.2, 6.3, P1-P4)', async () => {
     await seedLaneAndReplay();
-    const summary = await service([codexDiskFact]).summarize({ range: 7 }, FOLDER_A);
-    expect(tokenTotal(summary)).toBe(150);
+    // Also offer the rollout in folder A to exercise native-thread deduplication.
+    const summary = await service([codexDiskFact, { ...codexDiskFact, workspaceRoot: FOLDER_A }])
+      .summarize({ range: 7 }, FOLDER_A);
+    expect(tokenTotal(summary)).toBe(140);
     expect(summary.facts).toHaveLength(1);
     expect(summary.facts[0]).toMatchObject({ providerId: 'openai-codex', sourceId: 'claude-ledger',
-      costSource: 'provider-reported', costUsd: 1.5, inputUncachedTokens: 100, outputTokens: 40, cacheReadTokens: 10 });
+      costSource: 'provider-reported', costUsd: 1.5, inputUncachedTokens: 90, outputTokens: 40, cacheReadTokens: 10 });
   });
 
   it('shows nothing for a second registered folder B (6.1, A10)', async () => {
@@ -140,7 +147,7 @@ describe('review lane spend in the usage summary', () => {
     expect(summary.sessionCount).toBe(1);
     expect(summary.messageCount).toBe(1);
     expect(summary.topSessions ?? []).toHaveLength(1);
-    expect(summary.topSessions?.[0]).toMatchObject({ sessionId: LANE_SESSION, messageCount: 1, tokens: 150, costUsd: 1.5 });
+    expect(summary.topSessions?.[0]).toMatchObject({ sessionId: LANE_SESSION, messageCount: 1, tokens: 140, costUsd: 1.5 });
   });
 
   it('keeps an unpriced lane turn unpriced, never a zero cost (6.4)', async () => {
@@ -148,7 +155,7 @@ describe('review lane spend in the usage summary', () => {
     const summary = await service().summarize({ range: 7 }, FOLDER_A);
     expect(summary.facts).toHaveLength(1);
     expect(summary.facts[0]).toMatchObject({ costSource: 'unpriced', costUsd: null });
-    expect(tokenTotal(summary)).toBe(150);
+    expect(tokenTotal(summary)).toBe(140);
     expect(summary.topSessions?.[0]).toMatchObject({ sessionId: LANE_SESSION, costUsd: null, unpriced: true });
   });
 
@@ -171,7 +178,7 @@ describe('review lane spend in the usage summary', () => {
     await new RepositoryIdentityBackfillService(repository, { resolve }, { debug: jest.fn() }).runOnce();
     const summary = await service([codexDiskFact]).summarize({ range: 7 }, FOLDER_A);
     expect(summary.repositories).toHaveLength(1);
-    expect(summary.repositories?.[0]).toMatchObject({ repositoryId: 'repo-a', inputTokens: 100, outputTokens: 40,
+    expect(summary.repositories?.[0]).toMatchObject({ repositoryId: 'repo-a', inputTokens: 90, outputTokens: 40,
       cacheReadTokens: 10, knownCostMicroUsd: 1_500_000, worktreePaths: [FOLDER_A] });
     // The replay row resolved to the attempt root, never to the reviewed repository.
     const other = await service().summarize({ range: 7 }, FOLDER_B);
@@ -184,17 +191,17 @@ describe('review lane spend in the usage summary', () => {
       await expect(repository.recordUsage({ ...base, producer: 'transcript-replay', source: 'replay',
         workspaceKey: ATTEMPT_ROOT })).rejects.toThrow(/another producer/);
       const summary = await service().summarize({ range: 7 }, FOLDER_A);
-      expect(tokenTotal(summary)).toBe(150);
+      expect(tokenTotal(summary)).toBe(140);
       expect(summary.messageCount).toBe(1);
     });
 
     it('keeps one copy in A when the replay is written again and finalization is requested', async () => {
       await seedLaneAndReplay();
       await repository.recordUsage({ ...base, producer: 'transcript-replay', eventKey: 'replay:agent-1:t1',
-        source: 'replay', workspaceKey: ATTEMPT_ROOT, revision: 2 });
+        source: 'replay', workspaceKey: ATTEMPT_ROOT, inputTokens: 90, revision: 2 });
       await repository.requestFinalization(LANE_SESSION);
       const summary = await service([codexDiskFact]).summarize({ range: 7 }, FOLDER_A);
-      expect(tokenTotal(summary)).toBe(150);
+      expect(tokenTotal(summary)).toBe(140);
       expect(summary.sessionCount).toBe(1);
       expect(summary.messageCount).toBe(1);
       expect(summary.topSessions ?? []).toHaveLength(1);
@@ -204,7 +211,7 @@ describe('review lane spend in the usage summary', () => {
       await repository.recordUsage(base);
       await repository.recordUsage(base);
       const summary = await service().summarize({ range: 7 }, FOLDER_A);
-      expect(tokenTotal(summary)).toBe(150);
+      expect(tokenTotal(summary)).toBe(140);
       expect(summary.messageCount).toBe(1);
     });
   });

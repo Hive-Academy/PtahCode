@@ -571,14 +571,15 @@ describe('SessionStatsRepository', () => {
         ready: async () => ({
           ...database,
           prepare: (sql: string) => {
-            if (sql.includes('GROUP BY day')) aggregateSql = sql;
+            if (sql.includes(' AS day,') && sql.includes('GROUP BY')) aggregateSql = sql;
             return database.prepare(sql);
           },
         }),
       };
-      await new SessionStatsRepository(tracked).getWorkspaceUsageGroups('/work/a', 0, 86_400_000);
+      const overrides = [{ rowId: 1, revision: 1, costMicroUsd: 40 }];
+      await new SessionStatsRepository(tracked).getWorkspaceUsageGroups('/work/a', 0, 86_400_000, overrides);
       expect(aggregateSql).toContain('FROM session_usage_turns');
-      const plan = store.raw.prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`).all('/work/a', 0, 86_400_000);
+      const plan = store.raw.prepare(`EXPLAIN QUERY PLAN ${aggregateSql}`).all(JSON.stringify(overrides), '/work/a', 0, 86_400_000);
       expect(plan.some((row) => String(row['detail']).includes('USING INDEX idx_session_usage_turns_time'))).toBe(true);
     } finally {
       store.close();

@@ -975,6 +975,14 @@ function statefulSettingsFixtures(
       state.ptahCliAgents.push(agent);
       return { success: true, agent };
     },
+    'ptahCli:listModels': (params: unknown) => {
+      record(state, 'ptahCli:listModels', params);
+      const { id } = params as { id: string };
+      if (!state.ptahCliAgents.some((agent) => agent.id === id)) {
+        return { models: [], source: 'unavailable', error: 'Unknown CLI instance' };
+      }
+      return { models: PROVIDER_MODELS_FIXTURE.models, source: 'live' };
+    },
     'ptahCli:update': (params: unknown) => {
       record(state, 'ptahCli:update', params);
       const p = params as { id: string } & Partial<MutablePtahCliAgent>;

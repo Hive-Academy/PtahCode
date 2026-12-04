@@ -7,6 +7,7 @@ import {
   SessionId,
   updatePricingMap,
 } from '@ptah-extension/shared';
+import { KNOWN_UNPRICED_MODELS, PRICING_MODEL_INVENTORY } from '@ptah-extension/shared/testing';
 import type { ProviderSessionChatPrepared } from './provider-session-chat-ports';
 import {
   createSessionProjector,
@@ -21,6 +22,25 @@ import {
 } from './provider-session-usage-ledger';
 
 const PRICED = 'test-priced-model';
+
+describe('provider-session catalog coverage', () => {
+  const entries = PRICING_MODEL_INVENTORY.filter(({ provider }) =>
+    ['antigravity', 'grok', 'kimi-cli', 'opencode'].includes(provider));
+
+  it.each(entries)('$provider / $modelId', ({ provider, modelId }) => {
+    const profile = provider === 'kimi-cli' ? 'kimi' : provider;
+    const billingMode = providerSessionBillingMode(profile);
+    const result = priceTurn(modelId, { inputTokens: 1000, outputTokens: 100 }, billingMode, profile);
+    if (billingMode === 'unknown') {
+      expect(result).toMatchObject({ totalCost: null, costUnavailableReason: 'billing-unknown' });
+    } else if (Object.hasOwn(KNOWN_UNPRICED_MODELS, modelId)) {
+      expect(result).toMatchObject({ totalCost: null, costUnavailableReason: 'rate-missing' });
+    } else {
+      expect(result.totalCost).toBeGreaterThan(0);
+      expect(result.costBasis).toBe('covered-by-subscription');
+    }
+  });
+});
 
 function session(
   prepared: Partial<ProviderSessionChatPrepared> = {},
@@ -121,14 +141,42 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
     expect(snapshot.costUnavailableReason).toBeUndefined();
   });
 
+  it.each([
+    ['antigravity', 'gemini-4-neon', 'google/gemini-4-neon'],
+    ['antigravity', 'gemini-4-hydrogen-high', 'google/gemini-4-hydrogen'],
+    ['antigravity', 'gpt-oss-120b-medium', 'openai/gpt-oss-120b'],
+    ['antigravity', 'Haiku 5.5', 'claude-haiku-5-5'],
+    ['kimi', 'kimi-k2.6', 'moonshotai/kimi-k2.6'],
+  ])('prices %s %s offline with catalog provenance', (profile, model, modelIdUsed) => {
+    const result = priceTurn(model, { inputTokens: 1000, outputTokens: 100 }, providerSessionBillingMode(profile), profile);
+    expect(result.totalCost).toBeGreaterThan(0);
+    expect(result).toMatchObject({ costBasis: 'covered-by-subscription', priceProvenance: { modelIdUsed } });
+  });
+
   it('keeps a labeled known subtotal when only part of the session is priced', () => {
     const ledger = new ProviderSessionUsageLedger('s1', 'subscription', false);
     ledger.record(PRICED, { inputTokens: 1000, outputTokens: 0 }, 1, undefined);
-    const { snapshot } = ledger.record('gemini-4-neon', { inputTokens: 5, outputTokens: 5 }, 1, undefined);
+    const { snapshot } = ledger.record('gemini-pro-orchestrator', { inputTokens: 5, outputTokens: 5 }, 1, undefined);
     expect(snapshot.totalCost).toBeNull();
     expect(snapshot.pricingCoverage).toBe('partial');
     expect(snapshot.knownCost).toBeCloseTo(1000 * 1e-6, 9);
     expect(snapshot.costUnavailableReason).toBeUndefined();
+  });
+
+  it.each([
+    'kimi-for-coding',
+    'kimi-for-coding-highspeed',
+    'kimi-code/kimi-for-coding',
+    'kimi-code/kimi-for-coding-highspeed',
+  ])('estimates Kimi subscription usage for %s using the D11 rate', (modelId) => {
+    const ledger = new ProviderSessionUsageLedger('kimi-session', 'subscription', false, { profile: 'kimi' });
+    const { turnPrice, snapshot } = ledger.record(modelId, {
+      inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 50_000,
+    }, 1, undefined);
+    expect(turnPrice.totalCost).toBeCloseTo(4.28, 9);
+    expect(turnPrice).toMatchObject({ costBasis: 'covered-by-subscription', pricingCoverage: 'partial',
+      priceProvenance: { modelIdUsed: 'moonshotai/kimi-k2.7-code' } });
+    expect(snapshot.costBasis).toBe('covered-by-subscription');
   });
 
   it('uses a provider-reported cost as reported', () => {
@@ -209,10 +257,10 @@ describe('resultStats for a provider-session turn (issue #1459)', () => {
       sessionId: s.id,
       tokens: { input: 36275, output: 442, cacheRead: 59325, cacheCreation: 0 },
       turnCount: 2,
-      costUnavailableReason: 'rate-missing',
+      costBasis: 'covered-by-subscription',
     });
-    expect(second.turnCost).toBeNull();
-    expect(second.modelUsage?.[0]?.costUSD).toBeNull();
+    expect(second.turnCost).toBeGreaterThan(0);
+    expect(second.modelUsage?.[0]?.costUSD).toBeGreaterThan(0);
   });
 
   it('uses the context window the agent reported, so the context fill is known', () => {
@@ -290,12 +338,14 @@ describe('Antigravity effort-suffixed model pricing', () => {
     expect(price.priceProvenance?.modelIdUsed).toBe(expected.priceProvenance?.modelIdUsed);
   });
 
-  it('prices an Opus display id and uses Haiku tiers only with observed context', () => {
+  it('prices an Opus display id and estimates Haiku at the base tier without context', () => {
     expect(priceTurn('Opus 5.5 (medium)', usage, 'subscription', 'antigravity')).toMatchObject({
       costBasis: 'covered-by-subscription',
       priceProvenance: { modelIdUsed: 'claude-opus-5-5' },
     });
-    expect(priceTurn('Haiku 5.5', usage, 'subscription', 'antigravity').totalCost).toBeNull();
+    const fallback = priceTurn('Haiku 5.5', usage, 'subscription', 'antigravity');
+    expect(fallback.totalCost).toBeGreaterThan(0);
+    expect(fallback).toEqual(priceTurn('Haiku 5.5', { ...usage, contextTokens: 100_000 }, 'subscription', 'antigravity'));
     expect(priceTurn('Haiku 5.5', { ...usage, contextTokens: 50_000 }, 'subscription', 'antigravity')).toMatchObject({
       costBasis: 'covered-by-subscription',
       priceProvenance: { modelIdUsed: 'claude-haiku-5-5' },

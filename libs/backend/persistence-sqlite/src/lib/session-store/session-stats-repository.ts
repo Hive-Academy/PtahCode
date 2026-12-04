@@ -60,6 +60,34 @@ function billableAnalyticsUsageSql(alias: string): string {
   return `${alias}.billable = 1 AND (${alias}.source <> 'replay' OR NOT ${overlappingLiveUsageSql(alias)})`;
 }
 
+// Read-time estimates are applied by row and revision without writing to the ledger.
+const overridesSql = `analytics_overrides AS MATERIALIZED (
+  SELECT json_extract(value, '$.rowId') AS row_id,
+    json_extract(value, '$.revision') AS revision,
+    json_extract(value, '$.modelId') AS model_id,
+    json_extract(value, '$.costMicroUsd') AS cost_micro_usd
+  FROM json_each(?)
+)`;
+const joinOverridesSql = 'LEFT JOIN analytics_overrides o ON o.row_id = t.rowid AND o.revision = t.revision';
+const analyticsModelSql = 'COALESCE(o.model_id, t.model_id)';
+const analyticsCostSql = "COALESCE(t.known_cost_micro_usd, CASE WHEN t.cost_authority = 'unpriced' THEN o.cost_micro_usd END)";
+// Codex CLI lanes persist gross input. Codex checkpoints and the other ledger
+// producers already store separate input buckets.
+const analyticsInputSql = `CASE WHEN t.producer = 'cli-lane'
+  AND ${canonicalProviderSql('t')} = 'openai-codex'
+  AND t.cache_read_tokens IS NOT NULL AND t.cache_write_tokens IS NOT NULL
+  THEN MAX(0, t.input_tokens - t.cache_read_tokens - t.cache_write_tokens)
+  ELSE t.input_tokens END`;
+
+export interface AnalyticsUsageOverride {
+  readonly rowId: number;
+  readonly revision: number;
+  readonly modelId?: string;
+  readonly costMicroUsd?: number;
+}
+
+export const ANALYTICS_VALUATION_LIMIT = 20_000;
+
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1);
 /** A caller's raw workspace path, turned into the key every ledger workspace_key column stores. */
@@ -131,6 +159,20 @@ const statsRowSchema = z.object({
   missing_reason: z.string().nullable(),
 });
 export type SessionStatsRow = z.infer<typeof statsRowSchema>;
+
+const valuationRowSchema = z.object({
+  rowId: safeInteger,
+  revision: safeInteger,
+  timestampMs: safeInteger,
+  providerId: z.string(),
+  modelId: z.string(),
+  nativeSessionId: z.string().nullable(),
+  inputTokens: safeInteger.nullable(),
+  outputTokens: safeInteger.nullable(),
+  cacheReadTokens: safeInteger.nullable(),
+  cacheWriteTokens: safeInteger.nullable(),
+  needsPrice: z.number().int().min(0).max(1),
+});
 
 const groupedRowSchema = z.object({
   day: z.string(),
@@ -293,20 +335,25 @@ export class SessionStatsRepository {
     }
   }
 
-  async getRepositoryUsageTotals(repositoryId: string, fromMs: number, untilMs: number): Promise<RepositoryUsageTotals> {
+  async getRepositoryUsageTotals(
+    repositoryId: string, fromMs: number, untilMs: number,
+    overrides: readonly AnalyticsUsageOverride[] = [],
+  ): Promise<RepositoryUsageTotals> {
     const db = await this.store.ready();
     const scope = text.parse(repositoryId);
     const from = safeInteger.parse(fromMs);
     const until = safeInteger.parse(untilMs);
     if (until <= from) throw new Error('Usage range must be increasing');
-    const row: unknown = db.prepare(`SELECT COALESCE(SUM(input_tokens),0) AS inputTokens,
+    const row: unknown = db.prepare(`WITH ${overridesSql}
+       SELECT COALESCE(SUM(${analyticsInputSql}),0) AS inputTokens,
       COALESCE(SUM(output_tokens),0) AS outputTokens,
       COALESCE(SUM(cache_read_tokens),0) AS cacheReadTokens,
       COALESCE(SUM(cache_write_tokens),0) AS cacheWriteTokens,
-      SUM(known_cost_micro_usd) AS knownCostMicroUsd,
+       SUM(${analyticsCostSql}) AS knownCostMicroUsd,
       COALESCE(MAX(input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL),0) AS hasUnknownTokens
-      FROM session_usage_turns t WHERE repository_id = ? AND ${billableAnalyticsUsageSql('t')}
-      AND occurred_at_ms >= ? AND occurred_at_ms < ?`).get(scope, from, until);
+       FROM session_usage_turns t ${joinOverridesSql}
+       WHERE repository_id = ? AND ${billableAnalyticsUsageSql('t')}
+       AND occurred_at_ms >= ? AND occurred_at_ms < ?`).get(JSON.stringify(overrides), scope, from, until);
     const totals = z.object({ inputTokens: safeInteger, outputTokens: safeInteger,
       cacheReadTokens: safeInteger, cacheWriteTokens: safeInteger,
       knownCostMicroUsd: safeInteger.nullable(), hasUnknownTokens: z.number().int().min(0).max(1) }).parse(row);
@@ -757,6 +804,70 @@ export class SessionStatsRepository {
     };
   }
 
+  /** Read eligible rows before aggregation so tiered rates see the original token buckets. */
+  async getAnalyticsValuationRows(workspaceKey: string, fromMs: number, untilMs: number) {
+    return this.readAnalyticsValuationRows(workspaceKey, fromMs, untilMs);
+  }
+
+  async getOtherWorktreeValuationRows(workspaceKey: string, repositoryId: string, fromMs: number, untilMs: number) {
+    return this.readAnalyticsValuationRows(workspaceKey, fromMs, untilMs, text.parse(repositoryId));
+  }
+
+  private async readAnalyticsValuationRows(workspaceKey: string, fromMs: number, untilMs: number, repositoryId?: string) {
+    const scope = 'COALESCE(s.ledger_workspace_key, t.workspace_key)';
+    const scopeSql = repositoryId === undefined
+      ? `${scope} = ?`
+      : `${scope} IS NOT ? AND t.repository_id = ?`;
+    const scopeArgs = [workspaceKeyInput.parse(workspaceKey), ...(repositoryId === undefined ? [] : [repositoryId])];
+    const db = await this.store.ready();
+    const provider = canonicalProviderSql('t');
+    const needsPrice = `(t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
+      AND t.input_tokens IS NOT NULL AND t.output_tokens IS NOT NULL
+      AND t.cache_read_tokens IS NOT NULL AND t.cache_write_tokens IS NOT NULL)`;
+    const unattributedCodex = `(${provider} = 'openai-codex' AND t.model_id = '${UNATTRIBUTED_MODEL_ID}')`;
+    const rows: unknown[] = db.prepare(`
+      SELECT t.rowid AS rowId, t.revision, t.occurred_at_ms AS timestampMs,
+        ${provider} AS providerId, t.model_id AS modelId,
+        COALESCE(t.native_thread_id, CASE WHEN t.producer = 'codex-checkpoint' THEN t.run_id ELSE t.session_id END) AS nativeSessionId,
+        ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
+        t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice
+      FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
+      WHERE ${billableAnalyticsUsageSql('t')} AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+        AND ${scopeSql}
+        AND (${unattributedCodex} OR (${needsPrice} AND t.model_id NOT IN ('${UNATTRIBUTED_MODEL_ID}', '${SESSION_RESIDUAL_MODEL_ID}')))
+      ORDER BY t.occurred_at_ms DESC, t.rowid DESC LIMIT ?
+    `).all(safeInteger.parse(fromMs), safeInteger.parse(untilMs), ...scopeArgs,
+      ANALYTICS_VALUATION_LIMIT + 1);
+    return rows.map((row) => valuationRowSchema.parse(row));
+  }
+
+  /** ACP prompts are serialized within a native session. Match the disk turn's
+   * completion to the ledger turn that covered it, using the same summary window. */
+  async hasWorkspaceKimiTurn(
+    workspaceKey: string, sessionId: string, timestampMs: number, fromMs: number, untilMs: number,
+  ): Promise<boolean> {
+    const from = safeInteger.parse(fromMs);
+    const until = safeInteger.parse(untilMs);
+    const timestamp = safeInteger.parse(timestampMs);
+    if (from >= until || timestamp < from || timestamp >= until) return false;
+    const db = await this.store.ready();
+    const nativeId = text.parse(sessionId);
+    return db.prepare(`SELECT 1 FROM session_usage_turns t
+      LEFT JOIN sessions s ON s.session_id = t.session_id
+      WHERE ${billableAnalyticsUsageSql('t')} AND ${canonicalProviderSql('t')} = 'kimi-cli'
+        AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+        AND COALESCE(t.native_thread_id,
+          CASE WHEN t.producer = 'provider-session' AND json_valid(s.detail_json)
+            THEN json_extract(s.detail_json, '$.providerSessionThread.nativeSessionId') END,
+          t.session_id) = ?
+        AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+        AND COALESCE(t.coverage_start_ms, t.occurred_at_ms) <= ?
+        AND COALESCE(t.coverage_end_ms, t.occurred_at_ms) >= ?
+        AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
+          OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
+      LIMIT 1`).get(workspaceKeyInput.parse(workspaceKey), nativeId, from, until, timestamp, timestamp) !== undefined;
+  }
+
   /** Match Codex's native thread identity, which differs from the Ptah session id. */
   async hasWorkspaceCodexRun(workspaceKey: string, nativeThreadId: string, fromMs: number, untilMs: number): Promise<boolean> {
     const from = safeInteger.parse(fromMs);
@@ -765,13 +876,15 @@ export class SessionStatsRepository {
     const db = await this.store.ready();
     const row: unknown = db.prepare(`SELECT 1 AS present FROM session_usage_turns t
       LEFT JOIN sessions s ON s.session_id = t.session_id
-      WHERE t.producer = 'codex-checkpoint' AND t.run_id = ?
+      WHERE t.producer = 'codex-checkpoint' AND COALESCE(t.native_thread_id, t.run_id) = ?
+        AND ${billableAnalyticsUsageSql('t')}
         AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
         AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
       UNION ALL
       SELECT 1 AS present FROM session_usage_turns t
       LEFT JOIN sessions s ON s.session_id = t.session_id
-      WHERE t.producer = 'cli-lane' AND t.session_id = ?
+      WHERE t.producer = 'cli-lane' AND COALESCE(t.native_thread_id, t.session_id) = ?
+        AND ${billableAnalyticsUsageSql('t')}
         AND ${canonicalProviderSql('t')} = 'openai-codex'
         AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
         AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ? LIMIT 1`)
@@ -819,6 +932,7 @@ export class SessionStatsRepository {
     workspaceKey: string,
     fromMs: number,
     untilMs: number,
+    overrides: readonly AnalyticsUsageOverride[] = [],
   ): Promise<SessionUsageGroup[]> {
     const scope = workspaceKeyInput.parse(workspaceKey);
     const from = safeInteger.parse(fromMs);
@@ -827,22 +941,25 @@ export class SessionStatsRepository {
     const db = await this.store.ready();
     const rows: unknown[] = db
       .prepare(
-        `SELECT
-      strftime('%Y-%m-%d', t.occurred_at_ms / 1000, 'unixepoch') AS day,
-      ${canonicalProviderSql('t')} AS provider_id, t.model_id, t.source, t.cost_authority,
-      COALESCE(SUM(t.input_tokens),0) AS input_tokens, COALESCE(SUM(t.output_tokens),0) AS output_tokens,
+        `WITH ${overridesSql}
+       SELECT strftime('%Y-%m-%d', t.occurred_at_ms / 1000, 'unixepoch') AS day,
+       ${canonicalProviderSql('t')} AS provider_id, ${analyticsModelSql} AS model_id, t.source,
+       CASE WHEN t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
+         AND o.cost_micro_usd IS NOT NULL THEN 'model-priced' ELSE t.cost_authority END AS cost_authority,
+       COALESCE(SUM(${analyticsInputSql}),0) AS input_tokens, COALESCE(SUM(t.output_tokens),0) AS output_tokens,
       COALESCE(SUM(t.cache_read_tokens),0) AS cache_read_tokens,
       COALESCE(SUM(t.cache_write_tokens),0) AS cache_write_tokens,
-      SUM(t.known_cost_micro_usd) AS known_cost_micro_usd,
-      MAX(t.known_cost_micro_usd IS NULL OR t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL) AS has_unpriced,
+       SUM(${analyticsCostSql}) AS known_cost_micro_usd,
+       MAX(${analyticsCostSql} IS NULL OR t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL) AS has_unpriced,
       COUNT(DISTINCT t.session_id) AS session_count
       FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
+       ${joinOverridesSql}
       WHERE ${billableAnalyticsUsageSql('t')} AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
-      GROUP BY day, 2, t.model_id, t.source, t.cost_authority
-      ORDER BY day, 2, t.model_id, t.source, t.cost_authority
+       GROUP BY 1, 2, 3, 4, 5
+       ORDER BY 1, 2, 3, 4, 5
       LIMIT 100001`,
       )
-      .all(scope, from, until);
+      .all(JSON.stringify(overrides), scope, from, until);
     return rows.map((row) => groupedRowSchema.parse(row));
   }
 
@@ -877,6 +994,7 @@ export class SessionStatsRepository {
     workspaceKey: string,
     fromMs: number,
     untilMs: number,
+    overrides: readonly AnalyticsUsageOverride[] = [],
   ): Promise<TopUsageSession[]> {
     const scope = workspaceKeyInput.parse(workspaceKey);
     const from = safeInteger.parse(fromMs);
@@ -885,9 +1003,13 @@ export class SessionStatsRepository {
     const db = await this.store.ready();
     const rows: unknown[] = db
       .prepare(
-        `WITH eligible AS (
-          SELECT t.*, COALESCE(s.name, t.session_id) AS name FROM session_usage_turns t
-          LEFT JOIN sessions s ON s.session_id = t.session_id
+        `WITH ${overridesSql}, eligible AS (
+           SELECT t.session_id, t.occurred_at_ms, t.producer, t.event_key,
+             ${analyticsInputSql} AS input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens,
+             ${canonicalProviderSql('t')} AS provider_id, ${analyticsModelSql} AS model_id,
+             ${analyticsCostSql} AS known_cost_micro_usd, COALESCE(s.name, t.session_id) AS name
+           FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
+           ${joinOverridesSql}
           WHERE ${billableAnalyticsUsageSql('t')} AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
         ), totals AS (
           SELECT session_id, MAX(name) AS title,
@@ -920,7 +1042,7 @@ export class SessionStatsRepository {
           totals.session_id
         LIMIT 5`,
       )
-      .all(scope, from, until);
+      .all(JSON.stringify(overrides), scope, from, until);
     return rows.map((row) => topSessionSchema.parse(row));
   }
 
