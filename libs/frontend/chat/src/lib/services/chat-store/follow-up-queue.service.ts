@@ -3,6 +3,7 @@ import {
   Injectable,
   effect,
   inject,
+  signal,
   untracked,
 } from '@angular/core';
 import { v4 as uuidv4 } from 'uuid';
@@ -17,6 +18,7 @@ import {
   parseRpcUserErrorCode,
   providerRuntimeFor,
   type QueuedFollowUpSnapshot,
+  type RpcMethodResult,
 } from '@ptah-extension/shared';
 import {
   CommandCenterSendLockService,
@@ -32,7 +34,6 @@ import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
-import { SessionAutoHandoffService } from '../session-auto-handoff.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import {
   parseQueuedMessageStateEvent,
@@ -43,6 +44,63 @@ import { isTabBusyGenerating } from './tab-busy';
 /** The backend's slash-command test: a message is a command only when it starts with one. */
 const SLASH_COMMAND = /^\/[a-zA-Z]/;
 const LOG = 'FollowUpQueueService';
+const ADVISORY_RECHECK_MS = 2_000;
+const MAX_ADVISORY_RECHECK_MS = 30_000;
+const HANDOFF_SLASH = /^\/session-handoff(?:\s|$)/;
+const WAITING_FOR_QUIET = 'Waiting for the session to be quiet';
+type WorkStatus = RpcMethodResult<'session:handoffWorkStatus'>;
+
+function manualWrapUpKey(sessionId: string): string {
+  return `ptah.pendingManualWrapUp.${sessionId}`;
+}
+
+export function rememberPendingManualWrapUp(sessionId: string, pending: boolean): void {
+  try {
+    if (pending) sessionStorage.setItem(manualWrapUpKey(sessionId), '1');
+    else sessionStorage.removeItem(manualWrapUpKey(sessionId));
+  } catch {
+    // Storage can be unavailable in an embedded renderer.
+  }
+}
+
+export function takePendingManualWrapUpNotice(sessionId: string): boolean {
+  try {
+    if (!sessionStorage.getItem(manualWrapUpKey(sessionId))) return false;
+    rememberPendingManualWrapUp(sessionId, false);
+    return true;
+  } catch {
+    // degradation-audit: optional-capability - session storage can be
+    // unavailable in an embedded renderer; the reload notice is then skipped.
+    return false;
+  }
+}
+
+function advisoryWaitText(status: WorkStatus): string {
+  if (status.state === 'unknown') return 'Waiting for the session work status';
+  const groups = status.work?.map(({ kind, ids }) => {
+    if (kind === 'turn') return 'the current turn';
+    const label = kind === 'sdk-work' ? 'SDK work item' : kind.replaceAll('-', ' ');
+    const unit = ids.length === 1 ? label : kind === 'child' ? 'child sessions' : `${label}s`;
+    return `${ids.length} ${unit}: ${ids.join(', ')}`;
+  });
+  return groups?.length ? `Waiting for ${groups.join(' · ')}` : WAITING_FOR_QUIET;
+}
+
+type AdvisoryOutcome = 'delivered' | 'withdrawn' | 'failed';
+
+interface BudgetAdvisory {
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly content: string;
+  readonly automatic: boolean;
+  readonly isBlocked: () => boolean;
+  readonly onSettled: (outcome: AdvisoryOutcome) => void;
+}
+
+interface PendingBudgetAdvisory extends BudgetAdvisory {
+  readonly clientMessageId: string;
+  phase: 'held' | 'checking' | 'sending';
+}
 const RECEIPT_RECHECK_DELAYS_MS = [2000, 4000, 8000, 16000, 30000] as const;
 const COMMITTED_RECEIPT_DEADLINE_MS = 10 * 60 * 1000;
 /** Shown when the outcome is unknown: the backend may still deliver the message. */
@@ -127,8 +185,13 @@ export class FollowUpQueueService {
   private readonly actionBanner = inject(ActionBannerService);
   private readonly authState = inject(AuthStateService);
   private readonly validator = inject(MessageValidationService);
-  private readonly autoHandoff = inject(SessionAutoHandoffService);
   private readonly logger = inject(LoggingService);
+  private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
+  private readonly advisoryWait = signal<ReadonlyMap<string, string>>(new Map());
+  private readonly heldHandoffTabs = new Set<string>();
+  private advisoryTimer: ReturnType<typeof setTimeout> | null = null;
+  private advisoryDelay = ADVISORY_RECHECK_MS;
+  private destroyed = false;
 
   /** Tabs with one send in flight: one at a time per tab keeps FIFO order. */
   private readonly sending = new Set<string>();
@@ -145,8 +208,12 @@ export class FollowUpQueueService {
     );
     if (offAbandoned) destroyRef.onDestroy(offAbandoned);
     destroyRef.onDestroy(() => {
+      this.destroyed = true;
       for (const id of this.receiptChecks.keys()) this.cancelReceiptCheck(id);
       this.uncertainRetries.clear();
+      this.budgetAdvisories.clear();
+      this.heldHandoffTabs.clear();
+      if (this.advisoryTimer !== null) clearTimeout(this.advisoryTimer);
     });
     // Wakes only while something is held: with no held item the effect reads
     // nothing else, so it costs nothing per tab update.
@@ -166,6 +233,148 @@ export class FollowUpQueueService {
       if (!this.tabManager.removedWorkspace$()) return;
       untracked(() => this.forgetRemovedTabs());
     });
+  }
+
+  /** Budget advice waits independently of composer traffic and its send-now actions. */
+  enqueueBudgetAdvisory(request: BudgetAdvisory): QueuedFollowUpRef | null {
+    if (this.budgetAdvisories.has(request.sessionId)) return null;
+    const entry: PendingBudgetAdvisory = { ...request, clientMessageId: uuidv4(), phase: 'held' };
+    this.budgetAdvisories.set(entry.sessionId, entry);
+    this.setAdvisoryWait(entry.sessionId, WAITING_FOR_QUIET);
+    if (!entry.automatic) rememberPendingManualWrapUp(entry.sessionId, true);
+    this.scheduleAdvisoryCheck(0);
+    return entry;
+  }
+
+  withdrawBudgetAdvisory(ref: QueuedFollowUpRef): boolean {
+    const entry = ref.sessionId && this.budgetAdvisories.get(ref.sessionId);
+    if (!entry || entry.clientMessageId !== ref.clientMessageId || entry.phase === 'sending') return false;
+    this.settleBudgetAdvisory(entry, 'withdrawn');
+    return true;
+  }
+
+  budgetAdvisoryWait(sessionId: string): string | null {
+    return this.advisoryWait().get(sessionId) ?? null;
+  }
+
+  withdrawManualBudgetAdvisory(sessionId: string): boolean {
+    const entry = this.budgetAdvisories.get(sessionId);
+    return !!entry && !entry.automatic && this.withdrawBudgetAdvisory(entry);
+  }
+
+  private setAdvisoryWait(sessionId: string, text: string | null): void {
+    this.advisoryWait.update((current) => {
+      if ((current.get(sessionId) ?? null) === text) return current;
+      const next = new Map(current);
+      if (text === null) next.delete(sessionId);
+      else next.set(sessionId, text);
+      return next;
+    });
+  }
+
+  private scheduleAdvisoryCheck(delay: number): void {
+    if (this.destroyed || this.advisoryTimer !== null) return;
+    if (this.budgetAdvisories.size === 0 && this.heldHandoffTabs.size === 0) {
+      this.advisoryDelay = ADVISORY_RECHECK_MS;
+      return;
+    }
+    this.advisoryTimer = setTimeout(() => {
+      this.advisoryTimer = null;
+      for (const tabId of [...this.heldHandoffTabs]) {
+        if (this.sending.has(tabId)) continue;
+        this.heldHandoffTabs.delete(tabId);
+        this.pump(tabId);
+      }
+      for (const entry of this.budgetAdvisories.values()) {
+        if (entry.phase === 'held') void this.flushBudgetAdvisory(entry);
+      }
+      const nextDelay = this.advisoryDelay;
+      this.advisoryDelay = Math.min(nextDelay * 2, MAX_ADVISORY_RECHECK_MS);
+      this.scheduleAdvisoryCheck(nextDelay);
+    }, delay);
+  }
+
+  private async flushBudgetAdvisory(entry: PendingBudgetAdvisory): Promise<void> {
+    if (!this.canFlushBudgetAdvisory(entry)) return;
+    const { tabId, sessionId } = entry;
+    entry.phase = 'checking';
+    try {
+      if (!(await this.hasQuietBudgetWork(entry))) return;
+      const outcome = await this.sender.sendBudgetAdvisory(
+        entry.content, tabId, SessionId.from(sessionId), async () => {
+          if (!(await this.hasQuietBudgetWork(entry))) return false;
+          entry.phase = 'sending';
+          this.setAdvisoryWait(sessionId, null);
+          if (!entry.automatic) rememberPendingManualWrapUp(sessionId, false);
+          return true;
+        },
+      );
+      // A turn won admission in the meantime. The advisory was never sent.
+      if (outcome.turnInFlight || outcome.advisoryDeferred) {
+        if (this.budgetAdvisories.get(sessionId) === entry && !this.budgetAdvisoryWait(sessionId)) {
+          this.setAdvisoryWait(sessionId, WAITING_FOR_QUIET);
+          if (!entry.automatic) rememberPendingManualWrapUp(sessionId, true);
+        }
+        return;
+      }
+      this.settleBudgetAdvisory(entry, outcome?.success === true ? 'delivered' : 'failed');
+    } catch (error: unknown) {
+      this.logger.warn(LOG, 'Budget advisory could not be sent', {
+        tabId, sessionId, errorName: error instanceof Error ? error.name : typeof error,
+      });
+      this.settleBudgetAdvisory(entry, 'failed');
+    } finally {
+      if (this.budgetAdvisories.get(sessionId) === entry) entry.phase = 'held';
+    }
+  }
+
+  private async hasQuietBudgetWork(entry: PendingBudgetAdvisory): Promise<boolean> {
+    if (!this.canFlushBudgetAdvisory(entry)) return false;
+    const { tabId, sessionId } = entry;
+    const status = await this.readHandoffWork(tabId, sessionId);
+    if (!this.canFlushBudgetAdvisory(entry)) return false;
+    if (status.state === 'quiet') return true;
+    this.setAdvisoryWait(sessionId, advisoryWaitText(status));
+    return false;
+  }
+
+  private async readHandoffWork(tabId: string, sessionId: string): Promise<WorkStatus> {
+    try {
+      const result = await this.rpc.call('session:handoffWorkStatus', { tabId, sessionId }, { timeout: 5_000 });
+      if (result.success && result.data) return result.data;
+    } catch (error: unknown) {
+      this.logger.warn(LOG, 'Budget advisory work state unavailable', {
+        tabId, sessionId, errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    return { state: 'unknown' };
+  }
+
+  private canFlushBudgetAdvisory(entry: PendingBudgetAdvisory): boolean {
+    if (this.budgetAdvisories.get(entry.sessionId) !== entry) return false;
+    const tab = this.findTab(entry.tabId);
+    if (tab?.claudeSessionId !== entry.sessionId ||
+        (entry.automatic && (tab.sessionBudget?.sessionId !== entry.sessionId ||
+          tab.sessionBudget.stage !== 'limit' || tab.sessionBudget.autoHandoff !== true))) {
+      this.settleBudgetAdvisory(entry, 'withdrawn');
+      return false;
+    }
+    return this.isIdle(tab) && !entry.isBlocked() &&
+      !this.sending.has(tab.id) && !this.sendLock.isHeld(tab.id) &&
+      !this.sender.isStartPending?.(tab.id) && !this.hasPending(tab.id);
+  }
+
+  private settleBudgetAdvisory(entry: PendingBudgetAdvisory, outcome: AdvisoryOutcome): void {
+    if (this.budgetAdvisories.get(entry.sessionId) !== entry) return;
+    this.budgetAdvisories.delete(entry.sessionId);
+    this.setAdvisoryWait(entry.sessionId, null);
+    if (!entry.automatic) rememberPendingManualWrapUp(entry.sessionId, false);
+    if (this.budgetAdvisories.size === 0 && this.heldHandoffTabs.size === 0 && this.advisoryTimer !== null) {
+      clearTimeout(this.advisoryTimer);
+      this.advisoryTimer = null;
+      this.advisoryDelay = ADVISORY_RECHECK_MS;
+    }
+    entry.onSettled(outcome);
   }
 
   /** Whether the tab's current view has a follow-up waiting. Reactive. */
@@ -442,30 +651,38 @@ export class FollowUpQueueService {
       // Every older item must be settled and the turn over: the backend
       // runs a slash command only as a normal turn.
       if (index > 0 || !this.isIdle(tab)) return;
-      if (this.isStaleAutoHandoff(entry, tab, bound)) {
-        this.logger.info(LOG, 'automatic hand-off not sent: the confirmed stage is below the limit', { tabId });
-        this.store.settle(entry.clientMessageId, 'withdrawn');
-        this.autoHandoff.release(bound);
-        this.pump(tabId);
-        return;
+      if (HANDOFF_SLASH.test(entry.content.trim())) {
+        if (!this.heldHandoffTabs.has(tabId)) void this.checkHeldHandoff(entry, bound);
+      } else {
+        void this.sendCommand(entry, bound);
       }
-      void this.sendCommand(entry, bound);
       return;
     }
     if (entries.slice(0, index).some((e) => e.phase === 'submitting')) return;
     void this.submit(entry, bound);
   }
 
-  /**
-   * The automatic hand-off was queued on the live estimate of a running turn.
-   * The turn is over here, so only the confirmed stage counts: below `limit`
-   * the command must not run. Checked at the send itself, so no withdrawal
-   * can lose a race with it.
-   */
-  private isStaleAutoHandoff(entry: QueuedFollowUpEntry, tab: TabState, bound: string): boolean {
-    const handoff = this.autoHandoff.entry(bound);
-    if (handoff?.state !== 'pending' || handoff.queued?.clientMessageId !== entry.clientMessageId) return false;
-    return tab.sessionBudget?.stage !== 'limit';
+  private async checkHeldHandoff(entry: QueuedFollowUpEntry, sessionId: SessionId): Promise<void> {
+    const { tabId, clientMessageId } = entry;
+    this.heldHandoffTabs.add(tabId);
+    this.sending.add(tabId);
+    const status = await this.readHandoffWork(tabId, sessionId);
+    this.sending.delete(tabId);
+    const tab = this.findTab(tabId);
+    const head = this.store.forTab(tabId)[0];
+    if (this.destroyed || tab?.claudeSessionId !== sessionId ||
+        head?.clientMessageId !== clientMessageId || head.phase !== 'held') {
+      this.heldHandoffTabs.delete(tabId);
+      if (!this.destroyed) this.pump(tabId);
+      return;
+    }
+    if (status.state === 'quiet' && this.isIdle(tab) && !this.sendLock.isHeld(tabId, entry.ownerToken)) {
+      this.heldHandoffTabs.delete(tabId);
+      void this.sendCommand(entry, sessionId);
+      return;
+    }
+    this.heldHandoffTabs.add(tabId);
+    this.scheduleAdvisoryCheck(this.advisoryDelay);
   }
 
   /** Held items captured for an earlier session of the tab are never sent there. */
@@ -736,6 +953,7 @@ export class FollowUpQueueService {
   }
 
   private onTabClosed(event: ClosedTabEvent): void {
+    this.heldHandoffTabs.delete(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
     if (event.kind === 'reset') {
       // The tab survives as a fresh conversation: what it still held goes
@@ -770,7 +988,7 @@ export class FollowUpQueueService {
   }
 
   /**
-   * Idle enough for a held slash command. A hidden tab gets only the status
+   * Foreground idle check. A hidden tab gets only the status
    * of its terminal `turn_state` (no tree finalization), so its status alone
    * decides; a shown tab uses the dispatcher's full predicate.
    */

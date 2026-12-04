@@ -33,9 +33,18 @@ describe('SessionHandoffService acknowledgement recovery', () => {
       },
       keys: () => [...values.keys()],
     };
+    const endSession = jest.fn(async () => undefined);
     const lifecycle = {
-      find: jest.fn(),
-      endSession: jest.fn(async () => undefined),
+      find: jest.fn((id: string) => id === predecessorSessionId ? {
+        token: 'predecessor-query',
+        query: {},
+        activityHold: { readLiveWork: () => [] },
+      } : undefined),
+      endSession,
+      endSessionIfTokenMatches: jest.fn(async () => {
+        await endSession();
+        return true;
+      }),
     };
     const closer = {
       close: jest.fn<Promise<HandoffCloseResult>, []>(async () => ({
@@ -59,11 +68,11 @@ describe('SessionHandoffService acknowledgement recovery', () => {
       });
       if (codex) scope.register(SDK_TOKENS.CODEX_CHAT_ADAPTER, { useValue: codex });
       return new SessionHandoffService(
-        { isChild: jest.fn(() => false) } as never,
+        { isChild: jest.fn(() => false), childrenOf: () => [] } as never,
         lifecycle as never,
         { getWorkspaceFolders: jest.fn(() => [root]) } as never,
         { appendLine: jest.fn() } as never,
-        { adoptLanes: jest.fn() } as never,
+        { adoptLanes: jest.fn(), listTrackedAgents: () => [] } as never,
         null,
         scope,
         null,

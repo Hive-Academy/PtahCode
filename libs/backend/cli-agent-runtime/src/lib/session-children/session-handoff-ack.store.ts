@@ -20,6 +20,8 @@ const RecordSchema = z
   .object({
     predecessorTabId: z.string().min(1),
     predecessorSdkId: z.string().min(1).nullable(),
+    predecessorRuntime: z.enum(['claude-sdk', 'codex-app-server', 'provider-session']).optional(),
+    predecessorQueryToken: z.string().min(1).optional(),
     successorTabId: z.string().min(1),
     successorSdkId: z.string().min(1).nullable(),
     workspaceRoot: z.string().min(1),

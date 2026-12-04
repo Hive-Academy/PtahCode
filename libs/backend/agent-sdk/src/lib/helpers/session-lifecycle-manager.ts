@@ -294,6 +294,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Synchronous refusal message read immediately before replacing the query. */
+  readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
   mcpServerRunning?: boolean;
   enhancedPromptsContent?: string;
@@ -1016,6 +1018,9 @@ export class SessionLifecycleManager {
     );
     const rec = this._registry.find(sessionId as string);
     const realSessionId = rec?.realSessionId ?? (sessionId as string);
+    // Keep the work read and the start of teardown in the same synchronous step.
+    const blocker = config.readQueryReplacementBlocker?.();
+    if (blocker !== undefined) throw new Error(blocker);
     await this._control.endSession(sessionId, 'parent-stop');
     await config.beforeRelaunch?.();
     return this._queryExecutor.executeQuery({

@@ -61,6 +61,8 @@ import {
   isCodexChatAdapterError,
   type StreamlessFollowUpAdmission,
   type SessionEndCallbackRegistry,
+  type SessionLifecycleManager,
+  type SessionTurnStateRegistry,
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
   type SessionIdResolvedCallbackRegistry,
@@ -76,7 +78,9 @@ import {
   type IPlatformInfo,
   type IWorkspaceProvider,
   type IFileSystemProvider,
+  type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
+import { readHandoffWorkStatus } from '../../handlers/session-handoff-rpc.handlers';
 import type { ChatSessionDriverLock } from './session-driver-lock-coordinator.interface';
 import type {
   IAgentAdapter,
@@ -552,6 +556,12 @@ export class ChatSessionService {
     private readonly childModelCatalog: SdkModelService | undefined = undefined,
     @inject(SessionChildRegistry, { isOptional: true })
     private readonly sessionChildren: SessionChildRegistry | undefined = undefined,
+    @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
+    private readonly handoffLifecycle?: SessionLifecycleManager,
+    @inject(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY, { isOptional: true })
+    private readonly handoffTurns?: SessionTurnStateRegistry,
+    @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
+    private readonly liveChatSessions?: LiveChatSessionResolver,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -2096,6 +2106,9 @@ export class ChatSessionService {
       // Every non-passthrough action of `routeFollowUpSlashCommand` is terminal,
       // so nothing downstream of it needs a live session either.
       const isSlashCommand = SlashCommandInterceptor.isSlashCommand(prompt);
+      const readHandoffBlocker = /^\/session-handoff(?:\s|$)/.test(prompt.trim())
+        ? () => this.readHandoffSlashBlocker(sessionId, tabId)
+        : undefined;
 
       let justResumed = false;
       let promptDelivered = false;
@@ -2113,7 +2126,11 @@ export class ChatSessionService {
             errorCode: error.errorCode,
           };
         }
-        await this.endDeadRecordBeforeSlashCommand(sessionId, tabId);
+        // The SDK slash relaunch checks handoff work at teardown, even if
+        // this query has lost its attached stream.
+        if (!readHandoffBlocker) {
+          await this.endDeadRecordBeforeSlashCommand(sessionId, tabId);
+        }
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
       } else {
         const resumeOutcome = await this.withUserActivation(
@@ -2151,6 +2168,10 @@ export class ChatSessionService {
           files,
         });
       }
+      const handoffBlocker = readHandoffBlocker?.();
+      if (handoffBlocker !== undefined) {
+        return { success: false, sessionId, error: handoffBlocker };
+      }
       const slashResult =
         await this.slashCommandRouter.routeFollowUpSlashCommand(
           prompt,
@@ -2158,7 +2179,11 @@ export class ChatSessionService {
           tabId,
           workspacePath,
           slashLineage
-            ? { ...params, pluginConfigAncestorRoots: slashLineage.roots }
+            ? {
+                ...params,
+                pluginConfigAncestorRoots: slashLineage.roots,
+                ...(readHandoffBlocker ? { readHandoffBlocker } : {}),
+              }
             : params,
         );
       if (slashResult) {
@@ -3931,6 +3956,26 @@ export class ChatSessionService {
           : new Error(String(cleanupError)),
       );
     }
+  }
+
+  private readHandoffSlashBlocker(sessionId: SessionId, tabId: string): string | undefined {
+    const status = readHandoffWorkStatus({ sessionId, tabId }, {
+      lifecycle: this.handoffLifecycle,
+      turns: this.handoffTurns,
+      subagents: this.subagentRegistry,
+      stream: this.streamBroadcaster,
+      lanes: this.agentProcessManager ?? undefined,
+      runtime: this.liveChatSessions,
+      children: this.sessionChildren,
+    });
+    if (status.state === 'quiet') return;
+    const work = status.work?.map(({ kind, ids }) =>
+      `${kind.replaceAll('-', ' ')} (${ids.length}) — ${ids.join(', ')}`,
+    ).join('; ');
+    if (!work) {
+      return 'The session could not check which work is still running. If nothing is running, press Stop on this session, then run /session-handoff again. Otherwise wait for the work to finish. Nothing was closed.';
+    }
+    return `Work is still running: ${work}. Wait for the work to finish or stop it deliberately, then run /session-handoff again. Nothing was closed.`;
   }
 
   /** Check the original session account before fork/rewind without resuming it. */

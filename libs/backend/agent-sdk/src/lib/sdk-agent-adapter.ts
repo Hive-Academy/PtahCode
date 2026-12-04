@@ -2268,6 +2268,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
           (providerProfile?.cliJsPath ?? this.runtimeState.getCliJsPath()) ||
           undefined,
         authEnvOverride: providerProfile?.authEnv,
+        ...(config.readQueryReplacementBlocker
+          ? { readQueryReplacementBlocker: config.readQueryReplacementBlocker }
+          : {}),
         beforeRelaunch: async () => {
           prepared.run = await this.prepareStatsForRun(
             sessionId,

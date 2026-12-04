@@ -35,7 +35,9 @@ import {
   ProviderTurnEndError,
   SessionAdmissionRefusedError,
   parseSessionEndCause,
+  type CodexChatAdapter,
   type PermissionPromptLifecycleEvent,
+  type ProviderSessionChatAdapter,
   type SdkAdapterEvents,
   type SdkAdapterTurnEndedEvent,
   type SdkAdapterTurnFailedEvent,
@@ -65,6 +67,8 @@ import {
   type IPlatformInfo,
   type ISessionOrganizationRecorder,
   type IWorkspaceProvider,
+  type LiveChatSession,
+  type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import {
   CARRIER_FILE,
@@ -140,6 +144,8 @@ import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
 import type { HandoffPredecessorCloser } from './session-handoff.port';
+import { handoffLiveWorkDetail, readHandoffSdkWork } from './handoff-sdk-work';
+import { safeErrorKind } from './safe-error-kind';
 import {
   SESSION_CHILD_FIRST_TURN_TIMEOUT_MS,
   firstTurnFailureText,
@@ -236,6 +242,10 @@ interface ChildRuntime {
   runtimeStartedAt?: number;
   warnTimer?: ReturnType<typeof setTimeout>;
   retireTimer?: ReturnType<typeof setTimeout>;
+  handoffOwner?: ChildHandoffOwner;
+  retirementDeferred?: string;
+  recheckRetirement?: boolean;
+  retirementRecheckDelayMs?: number;
   /** Advisory first-turn probe. */
   firstTurnTimer?: ReturnType<typeof setTimeout>;
   readonly lineageId: string;
@@ -266,6 +276,12 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+interface ChildHandoffOwner {
+  readonly runtime: LiveChatSession['runtime'];
+  /** SDK registration token or native runtime session ID. */
+  readonly id: string;
 }
 
 /**
@@ -372,6 +388,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   /** `SettledTurn.delivery` promises that have not settled yet. */
   private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
+  private retirementTimer?: ReturnType<typeof setTimeout>;
   /** The start promise of each pending (`starting`) child id. */
   private readonly pendingStarts = new Map<
     string,
@@ -2074,6 +2091,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.retirementTimer) clearTimeout(this.retirementTimer);
     for (const controller of this.recoveryControllers) controller.abort();
     for (const admission of this.admissions.values())
       this.cancelAdmission(admission, 'cancelled before start: host disposed');
@@ -3805,6 +3823,13 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     const settings = readSessionChildSettings(this.workspace);
     const successorId = SessionId.create();
+    if (cause === 'child-handoff') {
+      const caller = this.readChildHandoff(child.childSessionId);
+      if (!caller?.work || caller.work.length) {
+        return { ok: false, refusal: 'live-work', detail: handoffLiveWorkDetail(caller?.work) };
+      }
+      runtime.handoffOwner = caller.owner;
+    }
     const parentSdkSessionId =
       child.parentSdkSessionId ?? this.sdkIdOf(child.parentSessionId);
     const successor: SessionChildRecord = {
@@ -3856,6 +3881,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     runtime.succeeding = true;
     let adopted: string[] = [];
     let stoppedMidSuccession = false;
+    let blockedDetail: string | undefined;
     try {
       this.registry.succeed(
         child.childSessionId,
@@ -3907,6 +3933,17 @@ export class SessionSpawnerService implements ISessionSpawner {
         ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
         deliverables: child.deliverables,
       });
+      if (runtime.handoffOwner) {
+        const current = this.readChildHandoff(child.childSessionId);
+        const work = current?.owner.id === runtime.handoffOwner.id &&
+          current.owner.runtime === runtime.handoffOwner.runtime
+          ? current.work
+          : undefined;
+        if (!work || work.length) {
+          blockedDetail = handoffLiveWorkDetail(work);
+          throw new Error('handoff live work');
+        }
+      }
       const outcome = await this.startOnHost(host, {
         tabId: successorId,
         workspaceRoot: child.workspaceRoot,
@@ -3996,7 +4033,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       } else {
         this.runtimes.delete(successorId);
         this.registry.revertSuccession(child.childSessionId, successorId);
+        runtime.handoffOwner = undefined;
       }
+      if (blockedDetail) return { ok: false, refusal: 'live-work', detail: blockedDetail };
       this.log(
         `${child.childSessionId} successor start failed: ${errorMessage(error)}`,
       );
@@ -4012,7 +4051,7 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   retireAcknowledgedPredecessor(
     successorSessionId: string,
-  ): 'retired' | 'awaiting-turn-end' | 'none' {
+  ): 'retired' | 'awaiting-turn-end' | 'awaiting-work' | 'none' {
     const successor = this.registry.get(successorSessionId);
     const predecessorId = successor?.succeeds;
     const predecessor = this.registry.get(predecessorId);
@@ -4030,11 +4069,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return 'awaiting-turn-end';
     }
-    this.log(
-      `${predecessorId} retired on the acknowledgement of successor ${successor.childSessionId}`,
-    );
-    this.retirePredecessor(predecessorId);
-    return 'retired';
+    return this.retirePredecessor(predecessorId) ? 'retired' : 'awaiting-work';
   }
 
   private retireForEvent(sessionId: string): boolean {
@@ -4044,17 +4079,124 @@ export class SessionSpawnerService implements ISessionSpawner {
     return true;
   }
 
-  private retirePredecessor(childSessionId: string): void {
-    this.retiring.delete(childSessionId);
-    if (!this.runtimes.has(childSessionId)) return;
+  private retirePredecessor(childSessionId: string): boolean {
     const runtime = this.runtimes.get(childSessionId);
-    if (runtime) runtime.stopping = true;
+    const predecessor = this.registry.get(childSessionId);
+    const owner = runtime?.handoffOwner;
+    if (runtime && owner) {
+      const current = this.readChildHandoff(childSessionId);
+      const sameOwner = current?.owner.id === owner.id && current.owner.runtime === owner.runtime;
+      const work = sameOwner ? current.work : undefined;
+      const ids = [childSessionId, predecessor?.sdkSessionId];
+      const workIds = [
+        ...(work || []),
+        ...this.agents.listTrackedAgents()
+          .filter((lane) => isLiveAgentStatus(lane.status) && lane.parentSessionId && ids.includes(lane.parentSessionId))
+          .map((lane) => lane.agentId),
+        ...this.registry.childrenOf(ids).filter((child) => !child.terminalStatus).map((child) => child.childSessionId),
+      ].sort();
+      const turnInFlight = current?.turnInFlight ||
+        (owner.runtime !== 'claude-sdk' && predecessor && this.phaseOf(predecessor) === 'generating');
+      if (!work || workIds.length || turnInFlight) {
+        const deferred = JSON.stringify({
+          event: 'retirement-deferred', predecessorTabId: childSessionId,
+          successorTabId: predecessor?.succeededBy, workIds,
+          reason: !work ? 'work-state-unknown' : workIds.length ? 'live-work' : 'turn-in-flight',
+        });
+        if (runtime.retirementDeferred !== deferred) this.log(deferred);
+        runtime.retirementDeferred = deferred;
+        if (runtime.retireTimer) clearTimeout(runtime.retireTimer);
+        runtime.retireTimer = undefined;
+        // A different query now owns the tab. Preserve it and stop retrying.
+        if (!current || sameOwner) {
+          runtime.recheckRetirement = true;
+          this.retiring.add(childSessionId);
+          this.scheduleRetirementRecheck(runtime.retirementRecheckDelayMs ?? 1_000);
+        }
+        return false;
+      }
+      void this.closeChildHandoffRuntime(childSessionId, owner).then(async (stopped) => {
+        if (!stopped || predecessor?.terminalStatus !== 'handed-off') return;
+        const replacement = this.readChildHandoff(childSessionId);
+        if (replacement && (replacement.owner.id !== owner.id || replacement.owner.runtime !== owner.runtime))
+          return;
+        if (runtime.retirementDeferred) this.log(JSON.stringify({
+          event: 'retired', predecessorTabId: childSessionId, successorTabId: predecessor.succeededBy,
+        }));
+        await this.closeRetiredPredecessor(childSessionId, predecessor);
+      }).catch((error: unknown) => {
+        this.log(`handoff predecessor runtime close failed (${childSessionId}): ${safeErrorKind(error)}`);
+      });
+    }
+    this.retiring.delete(childSessionId);
+    if (!runtime) return true;
+    runtime.stopping = true;
     this.releaseResources(childSessionId);
     // The registry retains the predecessor binding after its slot moves to the successor.
-    const predecessor = this.registry.get(childSessionId);
-    void this.interruptInBackground(childSessionId).then(async (stopped) => {
-      if (!stopped || predecessor?.terminalStatus !== 'handed-off') return;
-      await this.closeRetiredPredecessor(childSessionId, predecessor);
+    if (!owner) {
+      void this.interruptInBackground(childSessionId).then(async (stopped) => {
+        if (!stopped || predecessor?.terminalStatus !== 'handed-off') return;
+        await this.closeRetiredPredecessor(childSessionId, predecessor);
+      });
+    }
+    return true;
+  }
+
+  private readChildHandoff(childSessionId: string): {
+    owner: ChildHandoffOwner;
+    work: readonly string[] | undefined;
+    turnInFlight?: boolean;
+  } | undefined {
+    try {
+      const token = PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER;
+      if (this.container?.isRegistered(token, true)) {
+        const current = this.container.resolve<LiveChatSessionResolver>(token).resolve(childSessionId);
+        if (current.kind === 'ambiguous') return undefined;
+        if (current.kind === 'resolved' && current.session.runtime !== 'claude-sdk') {
+          return { owner: { runtime: current.session.runtime, id: current.session.sessionId }, work: [] };
+        }
+      }
+      const query = this.lifecycle.find(childSessionId);
+      if (!query?.token) return undefined;
+      return {
+        owner: { runtime: 'claude-sdk', id: query.token },
+        work: readHandoffSdkWork(query),
+        turnInFlight: query.turnInFlight,
+      };
+    } catch {
+      // degradation-audit: optional-capability - an unreadable work state is
+      // `undefined`, which the retirement check treats as "work may be
+      // live": the child stays open and the deferral is logged.
+      return undefined;
+    }
+  }
+
+  private async closeChildHandoffRuntime(childSessionId: string, owner: ChildHandoffOwner): Promise<boolean> {
+    if (owner.runtime === 'claude-sdk') {
+      return this.lifecycle.endSessionIfTokenMatches(SessionId.from(childSessionId), owner.id, 'parent-stop');
+    }
+    const token = owner.runtime === 'codex-app-server'
+      ? SDK_TOKENS.CODEX_CHAT_ADAPTER
+      : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER;
+    const adapter = this.container?.resolve<CodexChatAdapter | ProviderSessionChatAdapter>(token);
+    if (!adapter) throw new Error('Handoff predecessor runtime is unavailable');
+    await adapter.closeSession(SessionId.from(owner.id));
+    return true;
+  }
+
+  private scheduleRetirementRecheck(delayMs: number): void {
+    if (this.retirementTimer) return;
+    this.retirementTimer = this.armTimer(delayMs, () => {
+      this.retirementTimer = undefined;
+      for (const childSessionId of this.retiring) {
+        const runtime = this.runtimes.get(childSessionId);
+        if (!runtime?.recheckRetirement) continue;
+        runtime.recheckRetirement = false;
+        runtime.retirementRecheckDelayMs = Math.min(
+          2 * (runtime.retirementRecheckDelayMs ?? 1_000), 30_000,
+        );
+        this.retirePredecessor(childSessionId);
+      }
     });
   }
 

@@ -40,6 +40,8 @@ export type SessionHandoffRefusalCode =
   | 'no-workspace'
   /** `handoffPath` is not an existing file inside an open workspace folder. */
   | 'handoff-file-missing'
+  /** Retry after the predecessor's query-owned work settles. */
+  | 'live-work'
   /** The host failed to start the new session. */
   | 'session-start-failed'
   | 'session-start-timeout';
@@ -87,6 +89,8 @@ export interface SessionHandoffStatusRequest {
 export interface SessionHandoffStatusResult {
   readonly state: 'absent' | 'starting' | 'recorded' | 'closePending' | 'closeCompleted' | 'unavailable';
   readonly successorSessionId: string | null;
+  readonly retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+  readonly retirementWorkCount?: number;
 }
 
 export interface SessionHandoffAckRequest {
