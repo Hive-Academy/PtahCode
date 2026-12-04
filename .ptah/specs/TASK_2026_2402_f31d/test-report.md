@@ -11,3 +11,12 @@ The first full two-project Jest wrapper and a later `--related` wrapper both acq
 One intermediate policy test failed because the revised sentence dropped an assertion's required phrase, `name the Ptah tool that failed`. The wording was restored and both runtime suites then passed again: 227/227 tests. Final changed-file total: 320/320 tests.
 
 The running Ptah Dev app has not loaded this worktree revision. Its single-instance profile is shared with this chat host, so launching the new build concurrently would take over or exit against the active instance. The live first-turn outcome remains to be checked after an intentional restart from this worktree build.
+
+## Cross-provider continuation (5 December)
+
+- Native chat host focused Jest: `codex-chat-host-ports.spec.ts` and `provider-session-open-request.spec.ts`, 101/101 passed under `verify --exec` after review fixes. The added credential-failure negative test then passed in the Codex suite, 90/90; the combined final test count is 102.
+- ACP lane focused Jest: `provider-session-lane-handle.spec.ts`, 104/104 passed under `verify --exec` after review fixes.
+- The temporary guidance-root experiment was tested (143/143), then removed after independent review found it would drop inherited guidance for worktrees without saved state. No production guidance code from that experiment remains.
+- Final scoped lint and typecheck: 6/6 tasks succeeded for `cli-agent-runtime`, `rpc-handlers`, and `vscode-lm-tools` under the repository lock. The guidance experiment was removed afterward; the remaining source diff is in the first two projects.
+- `git diff --check`: passed after the guidance experiment was removed; rerun before commit.
+- No new Ptah Dev instance was launched. Vendor behavior on the revised build remains untested live.

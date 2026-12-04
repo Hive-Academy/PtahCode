@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2402_f31d
-status: in_review
+status: in_progress
 type: BUGFIX
 title: Verify and fix Ptah tool adherence across CLI lanes
 depends_on: []
 created: '2026-12-04T22:00:53.657Z'
-updated: '2026-12-04T22:46:52.085Z'
+updated: '2026-12-04T23:21:09.788Z'
 description: >-
   Trace effective guidance, actual MCP catalogs and observed calls, then correct
   proven delivery or instruction gaps.
