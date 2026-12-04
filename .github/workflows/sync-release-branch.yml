@@ -24,13 +24,18 @@
 # --force-with-lease`, which silently destroys whatever made it diverge. We
 # never force push. Instead this job merges main into the branch on a runner
 # that has never run `npm install` (so husky/lint-staged cannot fire and
-# reformat anything), preferring main on any conflicting line, and then
-# requires the merge result to be byte-identical to main. A push of that merge
-# commit is always a fast-forward for the branch (its first parent is the
-# branch's own previous tip), so it still needs no force. If main's content
-# cannot be made to win — a real conflict, or content that survives the merge
-# because it only exists on the branch — the job fails closed and prints the
-# difference instead of guessing.
+# reformat anything), preferring main on any CONFLICTING line. That is not
+# enough on its own: a line the branch changed that main never touched does
+# not conflict, so it survives the merge untouched (this is how
+# release/electron's independent reformatting survives `-X theirs`). The job
+# therefore still requires the merge result to be byte-identical to main
+# before it pushes. A real conflict always fails closed. A non-conflicting
+# leftover difference also fails closed by default, printing it so it can be
+# reviewed; passing `discard_release_only_changes: true` after that review
+# rebuilds the branch tip with main's tree exactly instead (no working-tree
+# merge needed for that rebuild, so nothing can reformat it either). Either
+# way the push is always a fast-forward for the branch (its first parent is
+# the branch's own previous tip), so it still needs no force.
 name: Sync Release Branch
 
 on:
@@ -58,6 +63,16 @@ on:
           - minor
           - major
         default: patch
+      discard_release_only_changes:
+        description: >-
+          If merging main into the branch still leaves it differing from
+          main (lines the branch changed that main never touched, so
+          nothing conflicted), rebuild the branch tip with main's tree
+          exactly, discarding that difference. Default false fails closed
+          and prints the diff so it can be reviewed first.
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: sync-release-${{ inputs.target }}
@@ -80,6 +95,7 @@ jobs:
       - name: Sync release/${{ inputs.target }} with main
         env:
           BRANCH: release/${{ inputs.target }}
+          DISCARD_RELEASE_ONLY_CHANGES: ${{ inputs.discard_release_only_changes }}
         run: |
           set -euo pipefail
           git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
@@ -132,14 +148,23 @@ jobs:
             exit 1
           fi
 
-          if ! git diff --quiet HEAD origin/main; then
+          if git diff --quiet HEAD origin/main; then
+            NEW_SHA="$(git rev-parse HEAD)"
+          elif [ "$DISCARD_RELEASE_ONLY_CHANGES" != "true" ]; then
             {
               echo "### :x: \`$BRANCH\` carries content main does not have"
               echo
-              echo "After merging main in, \`$BRANCH\` still differs from main."
-              echo "It has real content of its own; discarding the difference"
-              echo "would lose it silently, so this job refuses to push."
-              echo "Review it, port anything real onto main, then re-run."
+              echo "After merging main in, \`$BRANCH\` still differs from main:"
+              echo "some of its lines never conflicted with main (main never"
+              echo "touched them), so the merge kept them as-is. Discarding"
+              echo "that difference would lose it silently, so this job"
+              echo "refuses to push by default."
+              echo
+              echo "Review the difference below. If it is real, port it onto"
+              echo "main first. If it is not (stale formatting, dead code"
+              echo "already superseded on main), re-run this workflow with"
+              echo "\`discard_release_only_changes: true\` to rebuild"
+              echo "\`$BRANCH\` to main's tree exactly."
               echo
               echo "Remaining difference (merge result vs main):"
               echo '```'
@@ -148,10 +173,25 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::error::$BRANCH still differs from main after merging — refusing to push."
             exit 1
+          else
+            echo "::warning::$BRANCH still differs from main after merging; discard_release_only_changes is set, rebuilding $BRANCH to main's tree exactly."
+            {
+              echo "### :warning: Discarding content unique to \`$BRANCH\`"
+              echo
+              echo "\`discard_release_only_changes\` was set. The merge left"
+              echo "this difference between \`$BRANCH\` and main; it is being"
+              echo "discarded, not ported:"
+              echo '```'
+              git diff --stat HEAD origin/main
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            # No working-tree checkout here, so nothing can reformat this --
+            # build the new commit straight from main's tree with plumbing.
+            MAIN_TREE="$(git rev-parse origin/main^{tree})"
+            NEW_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main (discard release-only changes)")"
           fi
 
-          NEW_SHA="$(git rev-parse HEAD)"
-          echo "Pushing merge of main into $BRANCH: $BRANCH_SHA -> $NEW_SHA"
+          echo "Pushing $BRANCH: $BRANCH_SHA -> $NEW_SHA"
           git push origin "$NEW_SHA:refs/heads/$BRANCH"
 
       - name: Verify the branch now matches main exactly
