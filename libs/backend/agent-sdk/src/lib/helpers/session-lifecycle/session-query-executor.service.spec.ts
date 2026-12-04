@@ -346,6 +346,29 @@ describe('hosted Claude runtime cancellation', () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
+  it('treats an authoritative root idle as quiet even when no root result arrived', async () => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const record = h.registry.find(tab);
+    if (!record) throw new Error('Expected a session record');
+    const state = {
+      type: 'system', subtype: 'session_state_changed', session_id,
+      uuid: '22222222-2222-2222-2222-222222222222',
+    } as const;
+    await run.onMessage({ ...state, state: 'running' } as SDKMessage);
+    await run.onMessage(assistant);
+    expect(record.nativeTurnActive).toBe(true);
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(record, record.token).then(settled);
+    // An acknowledged interrupt can end with `idle` and no root `result`.
+    await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(isRootBusy(record)).toBe(false);
+    // The guard keeps its turn for late-result classification.
+    expect(record.nativeTurnActive).toBe(true);
+  });
+
   it.each([false, true])(
     'recovers the next yielded turn after an interrupt (identified late result: %s)',
     async (lateResult) => {

@@ -2,10 +2,17 @@ import type { SessionRecord } from './session-registry.service';
 
 const waiters = new WeakMap<SessionRecord, Set<() => void>>();
 
+/**
+ * The SDK's root `session_state_changed` frame is authoritative once seen.
+ * Native turn activity (the cancellation guard's per-turn flag, cleared only
+ * by a root `result`) is the fallback for runtimes that emit no state frames;
+ * an `idle` frame after an interrupt with no `result` must not stay busy.
+ */
 export function isRootBusy(record: Pick<SessionRecord, 'turnInFlight' | 'nativeTurnActive' | 'rootSessionState'>): boolean {
-  return record.turnInFlight ||
-    record.nativeTurnActive === true ||
-    (record.rootSessionState !== undefined && record.rootSessionState !== 'idle');
+  if (record.turnInFlight) return true;
+  return record.rootSessionState !== undefined
+    ? record.rootSessionState !== 'idle'
+    : record.nativeTurnActive === true;
 }
 
 /**

@@ -777,6 +777,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       }
 
       if (!authResult.configured) {
+        // A config refresh no longer disposes the adapter first, so clear
+        // the flag here: no session may start under unconfigured auth.
+        this.initialized = false;
         this.runtimeState.setHealth({
           status: 'error' as ProviderStatus,
           lastCheck: Date.now(),
@@ -993,20 +996,43 @@ export class SdkAgentAdapter implements IAgentAdapter {
       return;
     }
 
-    const pending = new Set(owners);
-    const retired = new Promise<void>((resolve) => {
-      const unsubscribe = this.sessionLifecycle.onRecordRemoved((record) => {
-        if (!pending.delete(record) || pending.size !== 0) return;
-        unsubscribe();
-        resolve();
-      });
+    // A stale owner must retire before the proxy restarts. An owner the
+    // change did not mark (another workspace) only needs a quiet root: the
+    // restart must not cut its running turn, but it need not close.
+    const gone = new Set<SessionRecord>();
+    const removals = new Map<SessionRecord, () => void>();
+    const removed = new Map(owners.map((record) => [
+      record, new Promise<void>((resolve) => removals.set(record, resolve)),
+    ]));
+    const unsubscribe = this.sessionLifecycle.onRecordRemoved((record) => {
+      gone.add(record);
+      removals.get(record)?.();
     });
+    const settleOwner = async (record: SessionRecord): Promise<void> => {
+      const removal = removed.get(record) ?? Promise.resolve();
+      while (!gone.has(record) && !record.staleConfig) {
+        if (record.ending || record.retired || record.abortController.signal.aborted) break;
+        if (!isRootBusy(record)) return;
+        await Promise.race([removal, whenRootQuiet(record, record.token)]);
+      }
+      await removal;
+    };
+    const ownersSettled = async (): Promise<void> => {
+      try {
+        do {
+          await Promise.all(owners.map(settleOwner));
+        } while (owners.some((record) =>
+          !gone.has(record) && !record.staleConfig && isRootBusy(record)));
+      } finally {
+        unsubscribe();
+      }
+    };
     for (const record of owners) {
       this.logger.info('[SessionLifecycle] Automatic action', {
         origin: 'shared-proxy-refresh', sessionId: record.tabId, outcome: 'queued-for-quiet',
       });
     }
-    const refresh = retired.then(() => this.queueAdapterPass(async () => {
+    const refresh = ownersSettled().then(() => this.queueAdapterPass(async () => {
       if (this.sharedProxyRefresh === refresh) await this.initializeFresh();
     })).catch((error: unknown) => { // degradation-audit: reported - report deferred shared auth refresh failure
       this.logger.error('[SdkAgentAdapter] Deferred auth refresh failed',

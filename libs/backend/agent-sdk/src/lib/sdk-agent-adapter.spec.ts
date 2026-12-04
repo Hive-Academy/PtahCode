@@ -1359,6 +1359,40 @@ describe('SdkAgentAdapter', () => {
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
 
+    it('does not wait for an idle session of an unaffected workspace on the shared proxy', async () => {
+      const h = makeAdapter();
+      const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
+      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      await h.adapter.initialize();
+      const registry = new SessionRegistry(h.logger as unknown as Logger);
+      const options = { usageCostSource: 'reported' as const, authEnv };
+      const a = registry.register('tab_a', {}, new AbortController(), undefined, options);
+      const b = registry.register('tab_b', {}, new AbortController(), undefined, options);
+      a.turnInFlight = true;
+      h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a', 'tab_b']);
+      h.sessionLifecycle.getSessionIdsForWorkspace.mockReturnValue(['tab_a']);
+      h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.onRecordRemoved.mockImplementation((callback) =>
+        registry.onRecordRemoved(callback),
+      );
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
+        registry.remove(a);
+        return true;
+      });
+
+      await h.adapter.applyWorkspaceAuthChange('/ws/a', async () => undefined);
+      expect(a.staleConfig).toBe(true);
+      expect(b.staleConfig).toBeUndefined();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+
+      registry.markTurnEnded('tab_a');
+      await flush();
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(registry.find('tab_b')).toBe(b);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps every session when the key of a provider not in use changes', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();

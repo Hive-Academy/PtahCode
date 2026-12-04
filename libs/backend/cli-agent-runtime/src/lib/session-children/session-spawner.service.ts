@@ -4176,6 +4176,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       void this.interruptInBackground(childSessionId, 'handoff-retirement').then(async (stopped) => {
         if (!stopped) {
           runtime.stopping = false;
+          // The stop was refused (live work). Keep the predecessor running and
+          // re-arm retirement while this runtime still owns the slot.
+          if (this.runtimes.get(childSessionId) === runtime &&
+              predecessor?.terminalStatus === 'handed-off') {
+            runtime.recheckRetirement = true;
+            this.retiring.add(childSessionId);
+            this.scheduleRetirementRecheck(runtime.retirementRecheckDelayMs ?? 1_000);
+          }
           return;
         }
         this.releaseResources(childSessionId);
