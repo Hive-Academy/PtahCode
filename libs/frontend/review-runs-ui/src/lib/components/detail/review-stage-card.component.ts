@@ -51,11 +51,11 @@ import { ReviewInkDirective } from '../../review-ink.directive';
         <p class="mt-3 flex min-w-0 flex-wrap items-center gap-1.5 text-xs" data-testid="review-stage-lane">
           <lucide-angular [img]="cpuIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" />
           <span class="min-w-0 max-w-full break-all rounded-md bg-surface-3 px-1.5 py-0.5" [title]="line.title"><span class="font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="font-mono">{{ line.model }}</span>} @else {lane default}</span>
-          @if (line.family) { <span class="text-base-content-muted">family {{ line.family }}</span> }
+          @if (line.family) { <span class="min-w-0 max-w-full break-all text-base-content-muted">family {{ line.family }}</span> }
         </p>
       } @else if (stage().family) {
         <p class="mt-3 flex flex-wrap items-baseline gap-x-1.5 text-xs" data-testid="review-stage-family">
-          <span class="text-[11px] uppercase tracking-wider text-base-content-muted">Family</span><span class="font-mono">{{ stage().family }}</span>
+          <span class="text-[11px] uppercase tracking-wider text-base-content-muted">Family</span><span class="min-w-0 max-w-full break-all font-mono">{{ stage().family }}</span>
         </p>
       }
       <ptah-review-stage-notes [stage]="stage()" />
