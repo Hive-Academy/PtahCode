@@ -1,4 +1,4 @@
-import { BackgroundRunOwner } from './background-run-owner';
+import { BACKGROUND_SETTLEMENT_GRACE_MS, BackgroundRunOwner } from './background-run-owner';
 
 function deferred() {
   let resolve!: () => void;
@@ -123,7 +123,7 @@ describe('BackgroundRunOwner', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(hung).toHaveBeenCalledTimes(1);
       expect(remaining).not.toHaveBeenCalled();
-      await jest.advanceTimersByTimeAsync(2000);
+      await jest.advanceTimersByTimeAsync(BACKGROUND_SETTLEMENT_GRACE_MS);
       await failure;
       expect(remaining).toHaveBeenCalledTimes(1);
 
@@ -136,6 +136,23 @@ describe('BackgroundRunOwner', () => {
       jest.useRealTimers();
     }
   }, 1000);
+
+  it('settles when an exit receipt arrives after the runtime close deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const { owner } = openOwner();
+      const exited = deferred();
+      owner.addSettlement(exited.promise);
+      const settled = owner.settle();
+      // Codex waits 1 s for exit after stdin closes, then stops the process tree.
+      await jest.advanceTimersByTimeAsync(2500);
+      exited.resolve();
+      await expect(settled).resolves.toBeUndefined();
+      expect(BACKGROUND_SETTLEMENT_GRACE_MS).toBeGreaterThan(2500);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('aborts on the reported tool-event ceiling and still settles', async () => {
     const { owner } = openOwner();

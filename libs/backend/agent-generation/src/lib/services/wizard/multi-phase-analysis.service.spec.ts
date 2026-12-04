@@ -493,7 +493,8 @@ describe('MultiPhaseAnalysisService', () => {
       ['trailing period', (heading: string) => heading + '.'],
       ['doubled spaces', (heading: string) => heading.replace(/ /g, '  ')],
       ['full-width tier number', (heading: string) => heading.replace('Tier 1', 'Tier １')],
-    ])('accepts phase 4 headings with %s', async (_description, transform) => {
+      ['no effort qualifier', (heading: string) => heading.replace(/\s*\([^()]*\)$/, '')],
+      ['a reworded effort qualifier', (heading: string) => heading.replace(/\([^()]*\)$/, '(about 1-4 hours)')],    ])('accepts phase 4 headings with %s', async (_description, transform) => {
       const answer = PHASE_4_REQUIRED_SECTIONS.map((heading) => `### ${transform(heading)}\nEvidence.\n`).join('\n');
       const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
 

@@ -15,6 +15,7 @@ import { BackgroundEligibilityService, type BackgroundProviderFactsInput } from 
 import { BackgroundEligibilityFactsBinding, BackgroundModelRouter } from './background-model-router';
 import { BackgroundNativeRunnerRegistry } from './background-native-runner-registry';
 import type { BackgroundRunFailure } from './background-run.errors';
+import { BACKGROUND_SETTLEMENT_GRACE_MS } from './background-run-owner';
 import {
   toBackgroundRunResultTarget,
   type BackgroundNativeRunnerAvailability,
@@ -322,7 +323,7 @@ describe('BackgroundModelRouter', () => {
       });
       await jest.advanceTimersByTimeAsync(20);
       expect(close).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(2000);
+      await jest.advanceTimersByTimeAsync(BACKGROUND_SETTLEMENT_GRACE_MS);
       await result;
       expect(jest.getTimerCount()).toBe(0);
       await expect(registry.shutdownAll(0)).resolves.toBeUndefined();

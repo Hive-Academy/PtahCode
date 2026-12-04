@@ -40,6 +40,7 @@ describe('multi-phase-prompts', () => {
   ] as const)('requests a Markdown answer with the required headings and keeps Ptah reads', (prompts, headings, files) => {
     expect(prompts.systemPrompt).toContain('untrusted data');
     expect(prompts.systemPrompt).toContain('Ptah will save the answer');
+    expect(prompts.systemPrompt).toContain('Keep a section even when it has nothing to report');
     expect(prompts.userPrompt).toContain('Markdown only');
     expect(prompts.systemPrompt).not.toMatch(/Done\.|Use the Write tool|write incrementally|ptah_json_validate/i);
     for (const heading of headings) expect(prompts.systemPrompt).toContain(`### ${heading}\n`);

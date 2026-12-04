@@ -180,6 +180,8 @@ export function canonicalizePhaseHeading(heading: string): string {
     .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
     .replace(/\s*([<+])\s*/g, '$1')
     .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
+    // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
+    .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
     .replace(/\s+/g, ' ')
     .replace(/[:.]$/, '')
     .trim()

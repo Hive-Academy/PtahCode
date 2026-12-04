@@ -8,7 +8,14 @@ import {
 import type { BackgroundRunRequest, BackgroundRunTarget } from './background-run.types';
 
 type Closer = () => void | Promise<void>;
-const SETTLEMENT_GRACE_MS = 1000;
+/**
+ * Time a finished job has to release its resources before its result is discarded as
+ * `settlement-timeout`. It must exceed a runtime's own close sequence: Codex waits 1 s for
+ * the app server to exit after stdin closes, then stops the process tree. On Windows that
+ * stop is bounded by a 3 s taskkill, a liveness poll of up to 5 s and a 3 s orphan sweep.
+ * Host shutdown does not wait for this; it uses its own budget and `forceAbort`.
+ */
+export const BACKGROUND_SETTLEMENT_GRACE_MS = 15_000;
 
 export interface BackgroundRunTerminalEvent {
   readonly cause: BackgroundRunErrorCause;
@@ -159,7 +166,7 @@ export class BackgroundRunOwner {
   settle(): Promise<void> {
     if (!this.settling) {
       this.settling = true;
-      this.settlementTimer = setTimeout(() => this.failSettlement(), SETTLEMENT_GRACE_MS);
+      this.settlementTimer = setTimeout(() => this.failSettlement(), BACKGROUND_SETTLEMENT_GRACE_MS);
       this.settlementTimer.unref?.();
       void this.drain();
     }
