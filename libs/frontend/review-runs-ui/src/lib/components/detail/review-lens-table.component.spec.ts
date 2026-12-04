@@ -44,6 +44,17 @@ describe('ReviewLensTableComponent', () => {
     expect(el.querySelector('table caption')?.textContent).toBe('Lens results');
   });
 
+  it('associates each wide-layout notes cell with its lens row header', () => {
+    const el = render([lens('security'), lens('correctness')]);
+    const bodies = [...el.querySelectorAll('table tbody')];
+    const ids = bodies.map(body => body.querySelector('th[scope="row"]')?.id);
+    expect(new Set(ids).size).toBe(2);
+    bodies.forEach((body, index) => {
+      expect(ids[index]).toBeTruthy();
+      expect(body.querySelector('td[colspan="5"]')?.getAttribute('headers')).toBe(ids[index]);
+    });
+  });
+
   it('renders the narrow card list with one item per lens and repeated stat labels', () => {
     const el = render([lens('security'), lens('correctness')]);
     const items = el.querySelectorAll('ul.lens-list > li');

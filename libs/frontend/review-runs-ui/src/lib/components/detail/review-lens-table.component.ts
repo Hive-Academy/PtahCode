@@ -26,6 +26,8 @@ const FAMILY_LOOK = {
  * presentation is displayed at a time (`display: none` also removes the other from the
  * accessibility tree). The host is the size container.
  */
+let nextLensTableId = 0;
+
 @Component({
   selector: 'ptah-review-lens-table',
   standalone: true,
@@ -112,7 +114,7 @@ const FAMILY_LOOK = {
       @for (row of rows(); track $index) {
         <tbody class="border-b border-base-300 transition-colors last:border-b-0 hover:bg-surface-3">
           <tr class="align-top">
-            <th scope="row" class="px-4 pb-2 pt-3 text-left font-normal">
+            <th scope="row" [id]="idPrefix + '-' + $index" class="px-4 pb-2 pt-3 text-left font-normal">
               <span class="flex min-w-0 items-center gap-2">
                 <ng-container *ngTemplateOutlet="node; context: { $implicit: row }" />
                 <span class="min-w-0 break-words font-semibold">{{ row.label }}</span>
@@ -125,7 +127,7 @@ const FAMILY_LOOK = {
             <td class="px-4 pb-2 pt-3 text-right"><ng-container *ngTemplateOutlet="cost; context: { $implicit: row }" /></td>
           </tr>
           <tr>
-            <td colspan="5" class="pb-3 pl-12 pr-4"><ng-container *ngTemplateOutlet="identity; context: { $implicit: row }" /></td>
+            <td colspan="5" [attr.headers]="idPrefix + '-' + $index" class="pb-3 pl-12 pr-4"><ng-container *ngTemplateOutlet="identity; context: { $implicit: row }" /></td>
           </tr>
         </tbody>
       }
@@ -152,6 +154,8 @@ const FAMILY_LOOK = {
   `,
 })
 export class ReviewLensTableComponent {
+  /** Unique per instance, so each notes cell can name its lens row header in `headers`. */
+  protected readonly idPrefix = `ptah-review-lens-${nextLensTableId++}`;
   public readonly run = input.required<ReviewRun>();
   /** Findings of the run; null while they load or after a load error, so no lens shows a false 0. */
   public readonly findings = input<readonly ReviewFinding[] | null>([]);
