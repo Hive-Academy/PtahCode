@@ -173,6 +173,7 @@ function buildServiceWith(
   fs: FakeFs,
   logger: Logger,
   store: ITaskIndexStore,
+  now?: () => number,
 ): TaskIndexService {
   const scanner = new TaskScannerService(
     fs as unknown as IFileSystemProvider,
@@ -183,6 +184,7 @@ function buildServiceWith(
     fs as unknown as IFileSystemProvider,
     scanner,
     store,
+    now,
   );
 }
 
@@ -196,6 +198,81 @@ function seedTwoValidOneExcluded(fs: FakeFs): void {
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 describe('TaskIndexService.ensureStarted', () => {
+  it('bounds concurrent fingerprint reads and publishes baselines in enumeration order', async () => {
+    const fs = new FakeFs();
+    const names = ['006', '001', '005', '002', '004', '003'].map((suffix) => `TASK_2026_${suffix}`);
+    for (const name of names) fs.setFile(carrier(name), validTask(name));
+    const paths = names.map(carrier);
+    const pending = new Map<string, () => void>();
+    const completionOrder: string[] = [];
+    let blockReads = true;
+    const read = fs.readFileBoundedNoFollow.bind(fs);
+    const readSpy = jest.spyOn(fs, 'readFileBoundedNoFollow').mockImplementation(async (file, maxBytes) => {
+      if (blockReads) await new Promise<void>((release) => pending.set(file, release));
+      const result = await read(file, maxBytes);
+      completionOrder.push(file);
+      return result;
+    });
+    const service = buildService(fs);
+    const started = service.ensureStarted(ROOT);
+    try {
+      await flush();
+      expect([...pending.keys()]).toEqual(paths.slice(0, 4));
+      expect(readSpy).toHaveBeenCalledTimes(4);
+
+      // Free two slots in reverse order and let the later folders finish first.
+      const completionPaths = [paths[3], paths[2], paths[5], paths[4], paths[1], paths[0]];
+      for (const [index, file] of completionPaths.entries()) {
+        const release = pending.get(file);
+        expect(release).toBeDefined();
+        pending.delete(file);
+        release?.();
+        await flush();
+        expect(readSpy).toHaveBeenCalledTimes(Math.min(5 + index, paths.length));
+      }
+      await started;
+
+      expect(completionOrder).toEqual(completionPaths);
+      const state = service['states'].get(normalizeWorkspaceRoot(ROOT));
+      expect(state && [...state.fingerprints.keys()]).toEqual(names);
+    } finally {
+      blockReads = false;
+      for (const release of pending.values()) release();
+      await started;
+      service.dispose();
+    }
+  });
+
+  it('leaves only a failed fingerprint uncached and rebuilds it on its first echo', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const fs = new FakeFs();
+    const names = ['TASK_2026_001', 'TASK_2026_002', 'TASK_2026_003'];
+    for (const name of names) fs.setFile(carrier(name), validTask(name));
+    const read = fs.readFileBoundedNoFollow.bind(fs);
+    const readSpy = jest.spyOn(fs, 'readFileBoundedNoFollow').mockImplementation((file, maxBytes) => {
+      if (file === carrier(names[1])) return Promise.reject(new Error('Injected bounded-read failure'));
+      return read(file, maxBytes);
+    });
+    const { service, scanner } = buildServiceWithParts(fs);
+    try {
+      await service.ensureStarted(ROOT);
+      readSpy.mockRestore();
+
+      const state = service['states'].get(normalizeWorkspaceRoot(ROOT));
+      expect(state && [...state.fingerprints.keys()]).toEqual([names[0], names[2]]);
+
+      const scan = jest.spyOn(scanner, 'scanFolders');
+      for (const name of names) fs.fireChange(carrier(name));
+      jest.advanceTimersByTime(300);
+      await flush(); await flush();
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(scan).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT), [names[1]]);
+    } finally {
+      service.dispose();
+      jest.useRealTimers();
+    }
+  });
+
   it('lazily indexes the workspace and exposes it via list()', async () => {
     const fs = new FakeFs();
     seedTwoValidOneExcluded(fs);
@@ -1671,8 +1748,15 @@ describe('TaskIndexService write-order (applyFolderChange)', () => {
   it('logs separate private phase durations without carrier content or paths', async () => {
     const fs = new FakeFs();
     seedTwoValidOneExcluded(fs);
+    let now = 0;
+    const read = fs.readFileBoundedNoFollow.bind(fs);
+    jest.spyOn(fs, 'readFileBoundedNoFollow').mockImplementationOnce(async (file, maxBytes) => {
+      const result = await read(file, maxBytes);
+      now += 17;
+      return result;
+    });
     const logger = makeLogger();
-    const service = buildServiceWith(fs, logger, new InMemoryTaskIndexStore(logger));
+    const service = buildServiceWith(fs, logger, new InMemoryTaskIndexStore(logger), () => now);
     await service.ensureStarted(ROOT);
     const calls = [
       ...jest.mocked(logger.debug).mock.calls,
@@ -1682,7 +1766,7 @@ describe('TaskIndexService write-order (applyFolderChange)', () => {
     expect(timing?.[1]).toEqual(expect.objectContaining({
       trigger: 'activation', carriers: 3, rows: 2,
       rootId: expect.stringMatching(/^[a-f0-9]{8}$/), activeRoots: 1,
-      scanMs: expect.any(Number), rootRebuilds: 1, triggerRebuilds: 1,
+      fingerprintMs: 17, scanMs: 0, rootRebuilds: 1, triggerRebuilds: 1,
       enumerateMs: expect.any(Number),
       readMs: expect.any(Number),
       parseValidateMs: expect.any(Number),
