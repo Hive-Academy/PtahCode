@@ -151,6 +151,14 @@ class SetupPhaseOutputConflictError extends Error {
   }
 }
 
+/** A native job whose exit was not confirmed may still be running, so no checkpoint write is safe. */
+class SetupSettlementUnconfirmedError extends Error {
+  constructor(failure: string) {
+    super(failure);
+    this.name = 'SetupSettlementUnconfirmedError';
+  }
+}
+
 const FENCE_MARKER = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 function unwrapOuterMarkdownFence(text: string): string {
@@ -845,10 +853,12 @@ export class MultiPhaseAnalysisService {
 
       return Result.ok(manifest);
     } catch (error: unknown) {
-      const errorObj = launch.kind === 'native' && !(error instanceof SetupPhaseOutputConflictError)
+      const errorObj = launch.kind === 'native' && !(error instanceof SetupPhaseOutputConflictError) &&
+        !(error instanceof SetupSettlementUnconfirmedError)
         ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
         : error instanceof Error ? error : new Error(String(error));
-      if (checkpoint && checkpoint.manifest.lifecycle === 'running') {
+      if (checkpoint && checkpoint.manifest.lifecycle === 'running' &&
+          !(error instanceof SetupSettlementUnconfirmedError)) {
         try {
           if (launch.kind === 'native') {
             await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
@@ -1010,12 +1020,17 @@ export class MultiPhaseAnalysisService {
     } catch (error) {
       // degradation-audit: reported - a cancelled phase returns false to the caller, which
       // records the cancellation; every other failure is logged and written below.
+      const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
+      if (error instanceof BackgroundRunError && error.code === 'settlement-timeout') {
+        // The job's processes may still be running and could replace the checkpoint folder
+        // between the path check and the write, so the run ends without another write.
+        const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
+        this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`);
+        throw new SetupSettlementUnconfirmedError(failure);
+      }
       // An unsafe checkpoint destination cannot safely record even a failure.
       await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
-      if (signal.aborted && !(error instanceof BackgroundRunError && error.code === 'settlement-timeout')) {
-        return false;
-      }
-      const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
+      if (signal.aborted) return false;
       const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
       this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}`);
       await checkpoint.markFailed(phaseId, Date.now() - started, failure, jobId ?? null);

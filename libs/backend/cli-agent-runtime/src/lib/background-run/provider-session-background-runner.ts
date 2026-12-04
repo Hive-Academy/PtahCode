@@ -351,7 +351,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           const call = turnTools.get(toolCallId);
           if (call) call.name = label;
         }
-      }, autoApprove);
+      }, autoApprove, kind => logger.info('background-acp-permission-declined', { providerId, kind: kind ?? 'other' }));
       const onEvent = (event: ProviderSessionEvent): void => {
         switch (event.type) {
           case 'diagnostic': {

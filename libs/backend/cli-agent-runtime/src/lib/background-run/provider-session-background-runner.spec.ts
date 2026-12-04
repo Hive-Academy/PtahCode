@@ -267,6 +267,8 @@ describe('ProviderSessionBackgroundRunner', () => {
         { outcome: { outcome: 'selected', optionId: reject.optionId } },
         { outcome: { outcome: 'cancelled' } },
       ]);
+      expect(h.logger.info).toHaveBeenCalledWith('background-acp-permission-declined', { providerId, kind: 'edit' });
+      expect(h.logger.info).toHaveBeenCalledWith('background-acp-permission-declined', { providerId, kind: 'switch_mode' });
     },
   );
 

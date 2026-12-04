@@ -27,11 +27,16 @@ export class BackgroundApprovalSink implements ProviderApprovalSink {
     private readonly providerId: BackgroundAcpProviderId,
     private readonly onIdentity: (toolCallId: string | undefined, name: string | undefined) => void,
     private readonly autoApprove = true,
+    /** Tools-off only: reports each refused request by its ACP kind (never its title). */
+    private readonly onDeclined?: (kind: string | undefined) => void,
   ) {}
 
   async request(request: ProviderApprovalRequest, signal: AbortSignal): Promise<ProviderApprovalDecision> {
     if (signal.aborted) return 'cancel';
-    if (!this.autoApprove) return 'decline';
+    if (!this.autoApprove) {
+      this.onDeclined?.(request.kind && /^[a-z_]{1,32}$/.test(request.kind) ? request.kind : undefined);
+      return 'decline';
+    }
     this.onIdentity(request.toolCallId, backgroundPtahToolName(this.providerId, request.title));
     return signal.aborted ? 'cancel' : 'accept';
   }

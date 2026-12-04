@@ -652,6 +652,25 @@ describe('MultiPhaseAnalysisService', () => {
       });
     });
 
+    it('writes no checkpoint after a job whose process exit was not confirmed', async () => {
+      const writeManifest = jest.spyOn(storage, 'writeManifest');
+      let writesAtFailure = -1;
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        writesAtFailure = writeManifest.mock.calls.length;
+        throw new BackgroundRunError('unreachable', {
+          providerId: 'openai-codex', jobId: 'unsettled-job', stage: 'turn', code: 'settlement-timeout',
+        });
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.isErr()).toBe(true);
+      expect(writesAtFailure).toBeGreaterThan(0);
+      expect(writeManifest).toHaveBeenCalledTimes(writesAtFailure);
+      expect(runWithResolution).toHaveBeenCalledTimes(1);
+    });
+
     it('refuses every manifest write once the checkpoint folder becomes a link', async () => {
       const writeManifest = jest.spyOn(storage, 'writeManifest');
       const lstat = fs.lstat as jest.Mock<(path: string) => Promise<FileStat>>;
