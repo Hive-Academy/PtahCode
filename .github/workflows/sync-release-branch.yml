@@ -1,4 +1,4 @@
-# Fast-forward a release/* branch to main, then dispatch its pipeline.
+# Sync a release/* branch to main, then dispatch its pipeline. Never force pushes.
 #
 # WHY THIS EXISTS
 # The release branches carry no unique work — they are deploy triggers that
@@ -17,16 +17,27 @@
 # That is how release/electron ended up holding the pre-open-source premium
 # gating in gateway-chat-bridge.ts months after main deleted it (PR #443).
 #
-# A fast-forward has no merge commit, runs no hook, and has nothing to resolve,
-# so steps 3 and 4 cannot happen. If a release branch has drifted, this job
-# refuses to push and prints the divergent commits instead of papering over it.
+# A fast-forward has no merge commit, runs no hook, and has nothing to
+# resolve, so steps 3 and 4 cannot happen — this job still tries that first.
+# When the branch is NOT an ancestor of main (it picked up a merge-back commit,
+# a hand resolution, or a hotfix), the remedy used to be `git push
+# --force-with-lease`, which silently destroys whatever made it diverge. We
+# never force push. Instead this job merges main into the branch on a runner
+# that has never run `npm install` (so husky/lint-staged cannot fire and
+# reformat anything), preferring main on any conflicting line, and then
+# requires the merge result to be byte-identical to main. A push of that merge
+# commit is always a fast-forward for the branch (its first parent is the
+# branch's own previous tip), so it still needs no force. If main's content
+# cannot be made to win — a real conflict, or content that survives the merge
+# because it only exists on the branch — the job fails closed and prints the
+# difference instead of guessing.
 name: Sync Release Branch
 
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Release branch to fast-forward to main'
+        description: 'Release branch to sync to main'
         required: true
         type: choice
         options:
@@ -57,7 +68,7 @@ permissions:
   actions: write
 
 jobs:
-  fast-forward:
+  sync:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -66,7 +77,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Fast-forward release/${{ inputs.target }} to main
+      - name: Sync release/${{ inputs.target }} with main
         env:
           BRANCH: release/${{ inputs.target }}
         run: |
@@ -81,36 +92,67 @@ jobs:
             exit 0
           fi
 
-          # The whole guarantee: refuse anything that is not a fast-forward.
-          # A release branch that is not an ancestor of main has picked up work
-          # of its own -- reformatted merge commits, a hotfix landed directly,
-          # a hand-resolved conflict. Pushing over it would destroy that, and
-          # merging it back would be how the rot started. Stop and show it.
-          if ! git merge-base --is-ancestor "origin/$BRANCH" origin/main; then
+          if git merge-base --is-ancestor "origin/$BRANCH" origin/main; then
+            echo "Fast-forwarding $BRANCH: $BRANCH_SHA -> $MAIN_SHA"
+            git push origin "$MAIN_SHA:refs/heads/$BRANCH"
+            exit 0
+          fi
+
+          # $BRANCH has picked up commits main lacks -- reformatted merge-back
+          # commits, a hand-resolved conflict, a hotfix landed directly. A
+          # force push would destroy that silently, which is how the rot
+          # started. Never force push. Merge main into the branch instead,
+          # preferring main on any conflicting line, and require the result
+          # to be byte-identical to main before pushing it.
+          echo "$BRANCH is not an ancestor of main -- merging main in (no force push)."
+          echo "Commits on $BRANCH that main does not have:"
+          git log --oneline "origin/main..origin/$BRANCH"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "sync/$BRANCH" "origin/$BRANCH"
+
+          if ! git merge -X theirs --no-edit -m "chore(release): resync $BRANCH with main" origin/main; then
+            git merge --abort
             {
-              echo "### :x: \`$BRANCH\` has drifted from main"
+              echo "### :x: \`$BRANCH\` cannot be auto-merged with main"
               echo
-              echo "It is not an ancestor of main, so this cannot fast-forward."
+              echo "Merging main into \`$BRANCH\` hit a conflict even while"
+              echo "preferring main's side. Resolve it by hand: port anything"
+              echo "real from \`$BRANCH\` onto main, then merge main into"
+              echo "\`$BRANCH\` locally and push that merge commit (never"
+              echo "force push)."
               echo
               echo "Commits on \`$BRANCH\` that main does not have:"
               echo '```'
-              git log --oneline origin/main.."origin/$BRANCH"
+              git log --oneline "origin/main..origin/$BRANCH"
               echo '```'
-              echo
-              echo "Files differing from main:"
-              echo '```'
-              git diff --stat origin/main "origin/$BRANCH"
-              echo '```'
-              echo
-              echo "Decide deliberately: port anything real onto main, then"
-              echo "reset the branch with \`git push --force-with-lease\`."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::$BRANCH is not an ancestor of main — refusing to push."
+            echo "::error::$BRANCH could not be merged with main automatically."
             exit 1
           fi
 
-          echo "Fast-forwarding $BRANCH: $BRANCH_SHA -> $MAIN_SHA"
-          git push origin "$MAIN_SHA:refs/heads/$BRANCH"
+          if ! git diff --quiet HEAD origin/main; then
+            {
+              echo "### :x: \`$BRANCH\` carries content main does not have"
+              echo
+              echo "After merging main in, \`$BRANCH\` still differs from main."
+              echo "It has real content of its own; discarding the difference"
+              echo "would lose it silently, so this job refuses to push."
+              echo "Review it, port anything real onto main, then re-run."
+              echo
+              echo "Remaining difference (merge result vs main):"
+              echo '```'
+              git diff --stat HEAD origin/main
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$BRANCH still differs from main after merging — refusing to push."
+            exit 1
+          fi
+
+          NEW_SHA="$(git rev-parse HEAD)"
+          echo "Pushing merge of main into $BRANCH: $BRANCH_SHA -> $NEW_SHA"
+          git push origin "$NEW_SHA:refs/heads/$BRANCH"
 
       - name: Verify the branch now matches main exactly
         env:
