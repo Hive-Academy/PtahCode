@@ -297,7 +297,7 @@ describe('McpGateway', () => {
       });
     });
 
-    it('gives the bare alias to the smaller key and suffixes the other', async () => {
+    it('lists tools under distinct suffixed aliases for a shared base', async () => {
       const h = harness([
         endpoint('zernio', {
           key: 'https://b.example.com/mcp',
@@ -311,10 +311,10 @@ describe('McpGateway', () => {
       ]);
       const names = (await h.gateway.listTools(SESSION)).map((t) => t.name);
       expect(names).toHaveLength(2);
-      expect(names).toContain('zernio__search');
-      expect(names.find((n) => n !== 'zernio__search')).toMatch(
-        /^zernio_[0-9a-f]{4}__search$/,
-      );
+      expect(new Set(names).size).toBe(2);
+      for (const name of names) {
+        expect(name).toMatch(/^zernio_[0-9a-f]{4}__search$/);
+      }
     });
 
     it('leaves denied servers out and never connects them', async () => {
@@ -663,9 +663,10 @@ describe('McpGateway', () => {
       const literal = endpoint(`shared_${hash.slice(0, 4)}`);
       const endpoints = [first, second, literal];
       const h = harness(reverse ? endpoints.reverse() : endpoints);
+      const firstHash = createHash('sha256').update(first.key).digest('hex');
       const literalHash = createHash('sha256').update(literal.key).digest('hex');
       const routes = new Map([
-        ['shared__search', first.serverName],
+        [`shared_${firstHash.slice(0, 4)}__search`, first.serverName],
         [`shared_${hash.slice(0, 8)}__search`, second.serverName],
         [`${literal.baseAlias}_${literalHash.slice(0, 4)}__search`, literal.serverName],
       ]);
