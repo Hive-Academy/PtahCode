@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { McpGatewayScope } from '@ptah-extension/platform-core';
 import type { EffectiveCapabilitySet } from '@ptah-extension/shared';
 import { gatewayToolName } from './gateway-tool-naming';
@@ -378,13 +379,14 @@ describe('McpGateway', () => {
       expect(h.gateway.isGatewayTool('never_seen')).toBe(true);
     });
 
-    it('drops a tool whose generated name equals a host tool name', async () => {
+    it('suffixes a tool whose generated name equals a host tool name', async () => {
       const h = harness([endpoint('zernio')], {
         zernio: { listTools: async () => [tool('search'), tool('post')] },
       });
       h.gateway.registerHostToolNames(['zernio__search']);
       const names = (await h.gateway.listTools(SESSION)).map((t) => t.name);
-      expect(names).toEqual(['zernio__post']);
+      expect(names).toEqual([gatewayToolName('zernio', 'search', true), 'zernio__post']);
+      expect(names).not.toContain('zernio__search');
     });
   });
 
@@ -630,6 +632,54 @@ describe('McpGateway', () => {
         isError: true,
       });
       expect(callTool).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['repo.list', 'repo_list', 'repo_list_f51676'],
+      ['repo_list_f51676', 'repo_list', 'repo.list'],
+    ])('routes a literal suffix collision with %s listed first', async (...names) => {
+      const alias = 'context7';
+      const h = harness([endpoint(alias)], {
+        context7: { listTools: async () => names.map((name) => tool(name)) },
+      });
+      const expected = new Map([
+        ['repo.list', 'context7__repo_list_f51676bc3d8b'],
+        ['repo_list', gatewayToolName(alias, 'repo_list', true)],
+        ['repo_list_f51676', gatewayToolName(alias, 'repo_list_f51676', true)],
+      ]);
+      const listed = await h.gateway.listTools(SESSION);
+      expect(listed.map(({ name }) => name)).toEqual(names.map((name) => expected.get(name)));
+      const callTool = h.clients.get(alias)?.callTool;
+      for (const [index, { name }] of listed.entries()) {
+        await h.gateway.callTool(SESSION, name, {});
+        expect(callTool).toHaveBeenNthCalledWith(index + 1, names[index], {}, undefined);
+      }
+    });
+
+    it.each([false, true])('routes colliding server aliases with reversed order %s', async (reverse) => {
+      const first = endpoint('alpha', { baseAlias: 'shared' });
+      const second = endpoint('beta', { baseAlias: 'shared' });
+      const hash = createHash('sha256').update(second.key).digest('hex');
+      const literal = endpoint(`shared_${hash.slice(0, 4)}`);
+      const endpoints = [first, second, literal];
+      const h = harness(reverse ? endpoints.reverse() : endpoints);
+      const literalHash = createHash('sha256').update(literal.key).digest('hex');
+      const routes = new Map([
+        ['shared__search', first.serverName],
+        [`shared_${hash.slice(0, 8)}__search`, second.serverName],
+        [`${literal.baseAlias}_${literalHash.slice(0, 4)}__search`, literal.serverName],
+      ]);
+
+      const listed = await h.gateway.listTools(SESSION);
+      expect(listed.map(({ name }) => name).sort()).toEqual([...routes.keys()].sort());
+      for (const { name } of listed) {
+        await h.gateway.callTool(SESSION, name, {});
+        expect(h.clients.get(routes.get(name) ?? '')?.callTool).toHaveBeenCalledWith(
+          'search',
+          {},
+          undefined,
+        );
+      }
     });
 
     it('forwards to the upstream name with the signal and passes the result through', async () => {
