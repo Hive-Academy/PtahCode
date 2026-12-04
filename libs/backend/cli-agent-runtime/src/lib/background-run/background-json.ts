@@ -30,6 +30,8 @@ function validateOutput(request: OutputCheck, text: string, json: boolean): Back
     const decoded = request.decode(parsed);
     return decoded.ok ? { text, json: decoded.value } : null;
   } catch {
+    // degradation-audit: reported - null is an invalid answer; the caller sends one
+    // correction and then fails the job with the bad-output cause.
     return null;
   }
 }

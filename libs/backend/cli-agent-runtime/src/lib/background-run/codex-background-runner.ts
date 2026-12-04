@@ -224,6 +224,8 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
           this.processes.add(process);
           const remove = () => { this.processes.delete(process); };
           void process.exited.then(remove, remove);
+          // degradation-audit: optional-capability - best-effort kill during a forced stop;
+          // there is no further recovery for a process that refuses it.
           if (this.forceStopping) void process.forceKill().catch(() => undefined);
         },
       };

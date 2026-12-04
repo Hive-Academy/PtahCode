@@ -37,6 +37,8 @@ function validateOutput(request: BackgroundRunRequest, output: SdkOutput): SdkOu
     const decoded = request.decode(value);
     return decoded.ok ? { ...output, json: decoded.value } : undefined;
   } catch {
+    // degradation-audit: reported - undefined is an invalid answer; the caller retries
+    // once and then fails the job with the bad-output cause.
     return undefined;
   }
 }

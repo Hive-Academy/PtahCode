@@ -201,6 +201,8 @@ export class BackgroundEligibilityService {
       }
       return fallback;
     } catch {
+      // degradation-audit: reported - with no facts every provider is normalized to
+      // the not-ready state, which the eligibility response shows per cell.
       return undefined;
     }
   }
@@ -219,6 +221,8 @@ export class BackgroundEligibilityService {
         modelSource: target.modelSource === 'pinned' ? 'pin' : target.modelSource,
       };
     } catch {
+      // degradation-audit: optional-capability - the inherited target is display data;
+      // without it the response omits the inherited row and dispatch resolves again.
       return null;
     }
   }

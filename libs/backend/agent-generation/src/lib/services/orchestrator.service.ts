@@ -1137,6 +1137,9 @@ export class AgentGenerationOrchestratorService {
         try {
           entry = await this.fs.lstat(current);
         } catch (error) {
+          // degradation-audit: reported - a missing entry returns a null hash (no file yet);
+          // any other failure returns null, which the caller treats as an unverifiable
+          // destination and reports as a generation failure.
           if (typeof error === 'object' && error !== null && 'code' in error &&
               (error.code === 'ENOENT' || error.code === 'FileNotFound')) {
             return { root: realRoot, hash: null };
@@ -1153,6 +1156,8 @@ export class AgentGenerationOrchestratorService {
       const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(current, MAX_AGENT_DESTINATION_BYTES);
       return truncated ? null : { root: realRoot, hash: sha256Hex(bytes) };
     } catch {
+      // degradation-audit: reported - null means the destination could not be verified;
+      // the caller refuses the write and reports a generation failure.
       return null;
     }
   }

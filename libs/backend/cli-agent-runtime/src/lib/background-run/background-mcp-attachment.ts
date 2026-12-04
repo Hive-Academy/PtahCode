@@ -64,6 +64,8 @@ export async function acquireBackgroundMcpAttachment(
       });
       return acquired && owner.adopt(acquired, (handle) => handle.release());
     } catch {
+      // degradation-audit: reported - a required attachment that is null fails the job
+      // below; an optional one runs without the Ptah MCP server.
       return null;
     }
   });

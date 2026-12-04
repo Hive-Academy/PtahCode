@@ -945,6 +945,8 @@ export class SkillEnhancerService {
       if (path !== resolve(canonicalRoot, ...parts)) return 'invalid-target';
       return { path, body: await readFile(path, 'utf8') };
     } catch (error: unknown) {
+      // degradation-audit: reported - null means the file does not exist; every other
+      // failure returns 'invalid-target', which the caller reports as a refusal.
       if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
       return 'invalid-target';
     }

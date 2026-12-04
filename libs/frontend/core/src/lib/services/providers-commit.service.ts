@@ -631,10 +631,10 @@ export class ProvidersCommitService {
     try {
       written = await operation.write();
     } catch (error: unknown) {
-      if (error instanceof BackgroundWriteRefused) return error.rejection;
       // degradation-audit: reported - 'unconfirmed' makes the caller revert the
       // control and show a fixed alert (D15). RPC errors may contain credentials,
       // so neither their message nor the object enters UI state.
+      if (error instanceof BackgroundWriteRefused) return error.rejection;
       void error;
       return 'unconfirmed';
     }

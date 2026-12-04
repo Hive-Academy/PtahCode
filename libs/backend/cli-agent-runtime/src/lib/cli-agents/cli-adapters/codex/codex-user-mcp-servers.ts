@@ -317,11 +317,11 @@ function entryExists(path: string, warnings?: string[]): boolean {
     statSync(path);
     return true;
   } catch (error) {
+    // degradation-audit: optional-capability - a missing or unstattable `.git`
+    // entry means "not a project root here"; the walk continues upward.
     if (errorCode(error) !== 'ENOENT') {
       warnings?.push('Could not inspect a Codex project root marker.');
     }
-    // degradation-audit: optional-capability - a missing or unstattable `.git`
-    // entry means "not a project root here"; the walk continues upward.
     return false;
   }
 }

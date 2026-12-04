@@ -931,6 +931,8 @@ export class MultiPhaseAnalysisService {
         Buffer.from(normalized).toString('utf8'),
       );
     } catch (error) {
+      // degradation-audit: reported - a cancelled phase returns false to the caller, which
+      // records the cancellation; every other failure is logged and written below.
       // An unsafe checkpoint destination cannot safely record even a failure.
       await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
       if (signal.aborted && !(error instanceof BackgroundRunError && error.code === 'settlement-timeout')) {

@@ -263,6 +263,8 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
     child.on('exit', onExit);
     child.on('close', onExit);
     void child.whenSpawned.then(pid => { if (pid === null) onExit(); }, () => undefined);
+    // degradation-audit: optional-capability - best-effort kill during a forced stop;
+    // there is no further recovery for a process that refuses it.
     if (this.forceStopping) void owned.forceKill().catch(() => undefined);
     return child;
   }

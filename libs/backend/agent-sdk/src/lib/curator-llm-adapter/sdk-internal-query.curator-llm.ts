@@ -127,6 +127,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       const model = this.workspace.getConfiguration<string>(CURATOR_MODEL_SECTION, CURATOR_MODEL_KEY, '');
       return typeof model === 'string' ? model.trim() : '';
     } catch {
+      // degradation-audit: reported - logged below; the run continues on the provider default.
       this.logger.warn('[memory-curator] curator model resolution failed; using the provider default');
       return '';
     }

@@ -211,6 +211,8 @@ export class CodexAppServerProcess {
     private readonly orphanCleanup: OrphanCleanupOptions = {},
   ) {
     // Consumers of the legacy close contract may never await the exit receipt.
+    // degradation-audit: reported - the rejection reaches every awaiter of `exited`;
+    // this handler only prevents an unhandled rejection when nothing awaits it.
     void this.exited.catch(() => undefined);
   }
 

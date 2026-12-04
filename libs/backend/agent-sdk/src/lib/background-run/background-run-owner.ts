@@ -55,6 +55,8 @@ export class BackgroundRunOwner {
       this.rejectSettled = reject;
     });
     // Shutdown may observe settled after a runner has already discovered a failed stop.
+    // degradation-audit: reported - the rejection reaches the awaiter of `settled`;
+    // this handler only prevents an unhandled rejection when nothing awaits it.
     void this.settled.catch(() => undefined);
 
     request.signal.addEventListener('abort', this.onRequestAbort, { once: true });
@@ -215,6 +217,8 @@ export class BackgroundRunOwner {
 
   private async drain(): Promise<void> {
     // A forced settlement releases these waits even if a resource never acknowledges close.
+    // degradation-audit: reported - the settlement failure is thrown by settle();
+    // here the promise is only a release signal for the waits below.
     const stopWaiting = this.settled.catch(() => undefined);
     while (this.closers.length > 0) {
       const close = this.closers.pop();
