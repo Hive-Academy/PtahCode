@@ -36,6 +36,7 @@ import {
   BackgroundEligibilityService,
   SDK_TOKENS,
   registerSdkServices,
+  type IBackgroundNativeRunnerRegistry,
 } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -58,7 +59,18 @@ describe('registerSharedRpcHandlers', () => {
     });
     container.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, {});
     container.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, { getCredential: async () => undefined });
-    await expect(eligibility.decideRole('setup', 'claude-cli')).resolves.toMatchObject({ cause: 'disconnected' });
+    container.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY).register({
+      kind: 'codex-app-server',
+      availability: () => 'available',
+      run: jest.fn(),
+      shutdown: jest.fn(),
+    });
+    await expect(eligibility.decideRole('setup', 'claude-cli')).resolves.toMatchObject({
+      dispatchable: true, saveable: true, disclosures: expect.arrayContaining(['checked-on-open']),
+    });
+    await expect(eligibility.decideRole('setup', 'openai-codex')).resolves.toMatchObject({
+      dispatchable: false, saveable: false, cause: 'disconnected',
+    });
 
     registerSharedRpcHandlers(container);
     const binding = container.resolve(BackgroundEligibilityFactsBinding);
@@ -67,9 +79,9 @@ describe('registerSharedRpcHandlers', () => {
     checks.complete(checks.begin('claude-cli'), {
       status: 'verified', reason: null, checkedAt: new Date().toISOString(), latencyMs: null,
     });
-    await expect(eligibility.decideRole('setup', 'claude-cli')).resolves.toMatchObject({
-      dispatchable: true, saveable: true,
-    });
+    const verified = await eligibility.decideRole('setup', 'claude-cli');
+    expect(verified).toMatchObject({ dispatchable: true, saveable: true });
+    expect(verified.disclosures).not.toContain('checked-on-open');
   });
 
   it('registers ConnectionCheckRecorder as a container singleton', () => {

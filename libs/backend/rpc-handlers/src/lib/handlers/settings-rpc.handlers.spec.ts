@@ -6,8 +6,7 @@
  *
  * Design notes:
  *   - Direct constructor injection (no tsyringe container).
- *   - `createMockRpcHandler` from @ptah-extension/vscode-core/testing drives
- *     the real register-then-handleMessage wiring end-to-end.
+ *   - RpcHandler drives the real register-then-handleMessage wiring end-to-end.
  *   - `settings:import` reads a file via `node:fs/promises`; that dynamic
  *     import is intercepted through `jest.mock('node:fs/promises', ...)` so
  *     no real FS I/O occurs.
@@ -53,11 +52,7 @@ jest.mock('node:fs/promises', () => ({
   readFile: jest.fn(),
 }));
 
-import type { Logger } from '@ptah-extension/vscode-core';
-import {
-  createMockRpcHandler,
-  type MockRpcHandler,
-} from '@ptah-extension/vscode-core/testing';
+import { RpcHandler, type Logger } from '@ptah-extension/vscode-core';
 import type {
   ISaveDialogProvider,
   IUserInteraction,
@@ -144,7 +139,7 @@ function makeImportResult(
 interface Harness {
   handlers: SettingsRpcHandlers;
   logger: MockLogger;
-  rpcHandler: MockRpcHandler;
+  rpcHandler: RpcHandler;
   exportService: MockSettingsExportService;
   importService: MockSettingsImportService;
   saveDialogProvider: MockSaveDialogProvider;
@@ -155,7 +150,7 @@ interface Harness {
 
 function makeHarness(): Harness {
   const logger = createMockLogger();
-  const rpcHandler = createMockRpcHandler();
+  const rpcHandler = new RpcHandler(logger as unknown as Logger, undefined, undefined);
 
   const exportService: MockSettingsExportService = {
     collectSettings: jest.fn(),
@@ -191,7 +186,7 @@ function makeHarness(): Harness {
 
   const handlers = new SettingsRpcHandlers(
     logger as unknown as Logger,
-    rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
+    rpcHandler,
     exportService as unknown as SettingsExportService,
     importService as unknown as SettingsImportService,
     saveDialogProvider as unknown as ISaveDialogProvider,
@@ -362,9 +357,15 @@ describe('SettingsRpcHandlers', () => {
       const value = agreement.providers.kimi;
       const key = 'skills.enhancement.provider';
 
-      await expect(call(h, 'settings:set', { key, value })).resolves.toMatchObject({
+      await expect(h.rpcHandler.handleMessage({
+        method: 'settings:set', params: { key, value }, correlationId: 'enhancement-pin',
+      })).resolves.toStrictEqual({
         success: false,
-        error: expect.stringContaining('approved-exception'),
+        error: 'The background provider cannot be saved (enhancement: approved-exception).',
+        errorCode: 'MODEL_NOT_AVAILABLE',
+        cause: 'approved-exception',
+        blockingCell: 'enhancement',
+        correlationId: 'enhancement-pin',
       });
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
 
@@ -373,9 +374,15 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, otherProvider);
 
       const curatorKey = 'memory.curatorProvider';
-      await expect(call(h, 'settings:set', { key: curatorKey, value: 'kimi-code' })).resolves.toMatchObject({
+      await expect(h.rpcHandler.handleMessage({
+        method: 'settings:set',
+        params: { key: curatorKey, value: 'kimi-code' },
+        correlationId: 'curator-setting',
+      })).resolves.toMatchObject({
         success: false,
-        error: expect.stringContaining('unsupported-on-host'),
+        errorCode: 'MODEL_NOT_AVAILABLE',
+        cause: 'unsupported-on-host',
+        blockingCell: 'memory-curator',
       });
       await expect(call(h, 'settings:set', { key: curatorKey, value })).resolves.toEqual({ success: true });
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', curatorKey, value);

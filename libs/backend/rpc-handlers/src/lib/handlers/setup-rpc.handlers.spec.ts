@@ -159,7 +159,7 @@ import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
-import { BackgroundEligibilityService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { BackgroundEligibilityService, BackgroundRunError, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type {
   PluginLoaderService,
   ResolvedSetupSnapshot,
@@ -3437,6 +3437,18 @@ Score: 90 / 100
         errorCode: 'SETUP_MODEL_INVALID',
       });
       expect(analyzeMock).not.toHaveBeenCalled();
+    });
+
+    it('preserves the typed background analysis failure from the service', async () => {
+      const failure = new BackgroundRunError('quota', {
+        providerId: 'openai-codex',
+        retryAfterMs: 5000,
+        stage: 'turn',
+      });
+      const { h } = seedHarness({ analyzeResult: { isErr: () => true, error: failure } });
+      h.handlers.register();
+
+      await expect(h.rpcHandler.__handlers().get('wizard:deep-analyze')?.({})).rejects.toBe(failure);
     });
 
     it('[seeding-not-fired-on-analysis-failure] writer is never called when analyzeWorkspace returns Err', async () => {

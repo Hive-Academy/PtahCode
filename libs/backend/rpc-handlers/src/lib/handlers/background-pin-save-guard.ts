@@ -3,16 +3,19 @@ import type {
   BackgroundEligibilityService,
 } from '@ptah-extension/agent-sdk';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  BACKGROUND_PIN_SAVE_REFUSAL,
+  type BackgroundPinSaveRefusal,
   mapBackgroundAdmissionCause,
   providerRuntimeFor,
+  toBackgroundMatrixProviderId,
   type BackgroundAdmissionCause,
   type BackgroundRole,
   type BackgroundRoleCell,
 } from '@ptah-extension/shared';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 
-export class BackgroundPinNotSaveableError extends RpcUserError {
+export class BackgroundPinNotSaveableError extends RpcUserError implements BackgroundPinSaveRefusal {
+  readonly [BACKGROUND_PIN_SAVE_REFUSAL] = true;
   readonly refusal: ReturnType<typeof mapBackgroundAdmissionCause>;
 
   constructor(
@@ -46,9 +49,8 @@ export async function assertBackgroundPinSaveable(
   const pin = value.trim();
   if (!pin) return;
 
-  // Direct Anthropic uses the Claude picker id in the matrix. Persist the
-  // original pin, just as the router retains its original target id.
-  const providerId = pin === ANTHROPIC_DIRECT_PROVIDER_ID ? 'claude-cli' : pin;
+  // Only the eligibility lookup uses the matrix ID. The caller saves the original pin.
+  const providerId = toBackgroundMatrixProviderId(pin);
   let decision;
   try {
     decision = await eligibility.decideRole(role, providerId, options);

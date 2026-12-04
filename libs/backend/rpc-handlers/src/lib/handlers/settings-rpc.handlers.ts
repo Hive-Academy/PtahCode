@@ -64,7 +64,7 @@ import {
 } from '@ptah-extension/shared';
 import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
 import { z } from 'zod';
-import { assertBackgroundPinSaveable } from './background-pin-save-guard';
+import { assertBackgroundPinSaveable, BackgroundPinNotSaveableError } from './background-pin-save-guard';
 
 const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
 const SETUP_PAIR_KEYS = new Set(['setup.provider', 'setup.model']);
@@ -240,6 +240,7 @@ export class SettingsRpcHandlers {
         );
         return { success: true };
       } catch (error: unknown) {
+        if (error instanceof BackgroundPinNotSaveableError) throw error;
         if (error instanceof RpcUserError) {
           return { success: false, error: error.message };
         }

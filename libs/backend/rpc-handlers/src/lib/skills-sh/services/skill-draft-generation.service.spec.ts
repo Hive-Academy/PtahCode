@@ -166,11 +166,41 @@ describe('SkillDraftGenerationService', () => {
     expect(request.systemPrompt).toContain('untrusted data');
     expect(request.decode?.(json)).toEqual({ ok: true, value: json });
     expect(request.decode?.({ ...json, body: '   ' })).toEqual({ ok: false });
+    expect(request.decode?.({ ...json, body: 'é'.repeat(512 * 1024) }).ok).toBe(false);
     expect(result).toMatchObject({
       ok: true,
       destinationSlug: 'project-conventions',
       pairUsed: { provider: 'codex', model: 'confirmed-model' },
     });
+  });
+
+  it.each(['raw text', 'decoded JSON'] as const)('rejects oversized native %s returned by the runner', async (oversized) => {
+    const { service, runResolved } = makeService();
+    const json = { name: 'Conventions', description: 'Project conventions.', body: '# Conventions' };
+    runResolved.mockResolvedValue({
+      jobId: 'oversized-job',
+      target: toBackgroundRunResultTarget(NATIVE_TARGET),
+      runtime: NATIVE_TARGET.runtime,
+      providerId: NATIVE_TARGET.providerId,
+      model: NATIVE_TARGET.model,
+      modelConfirmation: 'exact',
+      toolCalls: [],
+      json: oversized === 'decoded JSON' ? { ...json, body: 'é'.repeat(512 * 1024) } : json,
+      text: (oversized === 'raw text' ? ' '.repeat(1024 * 1024) : '') + JSON.stringify(json),
+    });
+
+    await expect(service.generateDraft(PARAMS, '/project', {
+      kind: 'native', target: NATIVE_TARGET,
+    })).resolves.toMatchObject({ ok: false, category: 'invalid-output' });
+  });
+
+  it('refuses native dispatch without a workspace', async () => {
+    const { service, runResolved } = makeService();
+
+    await expect(service.generateDraft(PARAMS, undefined, {
+      kind: 'native', target: NATIVE_TARGET,
+    })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('workspace') });
+    expect(runResolved).not.toHaveBeenCalled();
   });
 
   it('uses the frozen SDK snapshot without another Setup lookup', async () => {

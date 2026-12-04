@@ -116,6 +116,12 @@ describe('assertBackgroundPinSaveable', () => {
     await expect(assertBackgroundPinSaveable(eligibility, 'memory-curator', provider)).resolves.toBeUndefined();
   });
 
+  it.each(['anthropic', 'apiKey', 'claudeCli'])('checks %s against the Claude matrix entry', async pin => {
+    const { eligibility, readProviderFacts } = eligibilityWith(connected);
+    await expect(assertBackgroundPinSaveable(eligibility, 'setup', pin)).resolves.toBeUndefined();
+    expect(readProviderFacts).toHaveBeenCalledWith(['claude-cli'], undefined, undefined);
+  });
+
   it('returns a fixed RPC error if the eligibility lookup throws', async () => {
     const eligibility = { decideRole: jest.fn().mockRejectedValue(new Error('upstream private response')) };
     await expect(

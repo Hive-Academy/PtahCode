@@ -33,6 +33,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   TOKENS,
+  RpcHandler,
   RpcUserError,
   ALLOWED_METHOD_PREFIXES,
 } from '@ptah-extension/vscode-core';
@@ -1238,13 +1239,27 @@ describe('MemoryRpcHandlers — memory:getTriggers', () => {
   });
 
   it('refuses a non-saveable curator pin before changing any settings', async () => {
-    const { rpcHandler, workspaceProvider } = buildHandlers();
+    const { rpcHandler, workspaceProvider, logger } = buildHandlers();
     workspaceProvider.__state.config.set('ptah.memory.curatorProvider', agreement.providers.codex);
+    const serializer = new RpcHandler(logger as unknown as Logger, undefined, undefined);
+    const method = 'memory:setTriggers';
+    serializer.registerMethod(method, (params) => rpcHandler.call(method, params));
 
-    await expect(rpcHandler.call('memory:setTriggers', {
-      triggers: { curatorProvider: agreement.providers.grok, idleMs: 20_000 },
-      enabled: false,
-    })).rejects.toMatchObject({ cause: 'deferred-provider', errorCode: 'MODEL_NOT_AVAILABLE' });
+    await expect(serializer.handleMessage({
+      method,
+      params: {
+        triggers: { curatorProvider: agreement.providers.grok, idleMs: 20_000 },
+        enabled: false,
+      },
+      correlationId: 'curator-pin',
+    })).resolves.toStrictEqual({
+      success: false,
+      error: 'The background provider cannot be saved (memory-curator: deferred-provider).',
+      errorCode: 'MODEL_NOT_AVAILABLE',
+      cause: 'deferred-provider',
+      blockingCell: 'memory-curator',
+      correlationId: 'curator-pin',
+    });
     expect(workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     expect(workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider')).toBe(agreement.providers.codex);
   });

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
+  BackgroundRunError,
   InternalQueryQueueTimeoutError,
   isBackgroundRunError,
   SDK_TOKENS,
@@ -60,6 +61,7 @@ const NORMAL_MIN_BUDGET_MS = 5_000;
 /** Leaves room for a corrective second Normal call after invalid output. */
 const NORMAL_RETRY_MIN_MS = 10_000;
 const NORMAL_DETAIL_MAX = 300;
+const MAX_NATIVE_JUDGE_BYTES = 1024 * 1024;
 /**
  * The exact output contract of `skill-judge.schema.ts`. Every key name and
  * limit the parser enforces is spelled out, because a model that has to guess
@@ -741,6 +743,13 @@ export class SkillJudgeService {
         proposals: [],
       };
     };
+    const workspaceRoot = request.workspaceRoot;
+    if (target && !workspaceRoot) {
+      return fail('unavailable', [], true, 'Open a workspace to judge skills with this Setup provider.');
+    }
+
+    const isBounded = (value: unknown) =>
+      Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8') <= MAX_NATIVE_JUDGE_BYTES;
     let runnerStarted = false;
     const run = async (correction?: string) => {
       const prompt = JSON.stringify({
@@ -750,8 +759,7 @@ export class SkillJudgeService {
       const systemPrompt = correction === undefined
         ? NORMAL_INSTRUCTIONS
         : `${NORMAL_INSTRUCTIONS} Your previous answer was rejected: ${correction}. Answer again with only the JSON object in the exact shape above.`;
-      if (target && backgroundRunner) {
-        const workspaceRoot = request.workspaceRoot ?? process.cwd();
+      if (target && backgroundRunner && workspaceRoot) {
         runnerStarted = true;
         try {
           return await backgroundRunner.runResolved({
@@ -767,6 +775,7 @@ export class SkillJudgeService {
             systemPrompt,
             outputSchema: SKILL_JUDGE_TRANSPORT_SCHEMA,
             decode: (value) =>
+              isBounded(value) &&
               parseNormalOutput(items, { structuredOutput: value }, []).ok
                 ? { ok: true, value }
                 : { ok: false },
@@ -839,6 +848,11 @@ export class SkillJudgeService {
         if (result === badOutput) {
           parsed = { ok: false, detail: 'the response did not pass output validation' };
         } else if ('jobId' in result) {
+          if (Buffer.byteLength(result.text, 'utf8') > MAX_NATIVE_JUDGE_BYTES || !isBounded(result.json)) {
+            throw new BackgroundRunError('bad-output', {
+              providerId: result.providerId, jobId: result.jobId, stage: 'turn',
+            });
+          }
           trace.pairUsed = { provider: result.providerId, model: result.model };
           parsed = parseNormalOutput(items, { structuredOutput: result.json }, invalidItemIds);
         } else {

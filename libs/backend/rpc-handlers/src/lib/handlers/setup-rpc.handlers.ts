@@ -39,7 +39,7 @@ import {
   AnalysisFreshnessService,
   AnalysisClaudeMdLinker,
 } from '@ptah-extension/agent-generation';
-import { BackgroundEligibilityService, SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
+import { BackgroundEligibilityService, isBackgroundRunError, SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import type {
   IBackgroundTargetResolver,
   SetupLaunch,
@@ -707,6 +707,7 @@ export class SetupRpcHandlers {
       );
 
       if (multiPhaseResult.isErr() || !multiPhaseResult.value) {
+        if (isBackgroundRunError(multiPhaseResult.error)) throw multiPhaseResult.error;
         throw new Error(
           multiPhaseResult.error?.message ||
             'Multi-phase analysis failed. Please try again.',

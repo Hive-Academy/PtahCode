@@ -238,6 +238,19 @@ function nodeFileSystem() {
         size: s.size,
       };
     },
+    lstat: async (p: string) => {
+      const s = await fsp.lstat(p);
+      return {
+        type: s.isSymbolicLink() ? FileType.SymbolicLink
+          : s.isDirectory() ? FileType.Directory
+          : s.isFile() ? FileType.File : FileType.Unknown,
+        ctime: s.ctimeMs,
+        mtime: s.mtimeMs,
+        size: s.size,
+        nlink: s.nlink,
+      };
+    },
+    realpath: (p: string) => fsp.realpath(p),
     readDirectory: async (p: string) =>
       (await fsp.readdir(p, { withFileTypes: true })).map((entry) => ({
         name: entry.name,
@@ -643,7 +656,10 @@ describe('wizard:preview-generation fidelity against the real wizard:submit-sele
     });
     const runResolved = jest.fn().mockResolvedValue({ json, jobId: 'wizard-job' });
     const f = buildFixture({ dispatch: { resolution, execute, runResolved } });
-    expect((await generate(f, ['reviewer'])).terminalStatus).toBe('completed');
+    expect(fs.existsSync(path.join(f.workspace, '.claude'))).toBe(false);
+    const completion = await generate(f, ['reviewer']);
+    expect(completion.terminalStatus).toBe('completed');
+    expect(writtenAgentPaths(f.workspace)).toContain('.claude/agents/reviewer.md');
     if (kind === 'native') {
       expect(runResolved).toHaveBeenCalledTimes(1);
       expect(runResolved.mock.calls[0][1]).toBe(target);

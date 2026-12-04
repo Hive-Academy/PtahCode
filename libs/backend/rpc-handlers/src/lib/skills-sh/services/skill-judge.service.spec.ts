@@ -293,6 +293,47 @@ describe('SkillJudgeService', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('rejects oversized raw native output even when the JSON is small', async () => {
+    const { service, runResolved } = fixture();
+    const item = stackItem('React');
+    const json = { items: [noSkill(item)] };
+    runResolved.mockResolvedValue({
+      jobId: 'oversized-job',
+      target: toBackgroundRunResultTarget(NATIVE_TARGET),
+      runtime: NATIVE_TARGET.runtime,
+      providerId: NATIVE_TARGET.providerId,
+      model: NATIVE_TARGET.model,
+      modelConfirmation: 'exact',
+      toolCalls: [],
+      json,
+      text: ' '.repeat(1024 * 1024) + JSON.stringify(json),
+    });
+
+    const result = await service.judge({
+      workspaceRoot: '/project',
+      rpcEntry: Date.now(),
+      items: [item],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+    expect(result.stages[1]).toMatchObject({ status: 'failed', category: 'invalid-output' });
+  });
+
+  it('refuses native dispatch without a workspace', async () => {
+    const { service, runResolved } = fixture();
+
+    const result = await service.judge({
+      rpcEntry: Date.now(),
+      items: [stackItem('React')],
+      setupLaunch: { kind: 'native', target: NATIVE_TARGET },
+    });
+    expect(result.stages[1]).toMatchObject({
+      status: 'failed',
+      category: 'unavailable',
+      detail: expect.stringContaining('workspace'),
+    });
+    expect(runResolved).not.toHaveBeenCalled();
+  });
+
   it('uses the launch Setup snapshot rather than workspace, picker or tab routing', async () => {
     const { service, execute, workspaceLlm } = fixture();
     const item = stackItem('React', [candidate('React')]);
