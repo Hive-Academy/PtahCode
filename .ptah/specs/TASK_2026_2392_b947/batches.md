@@ -179,6 +179,13 @@ Coordinator gate on the final tree: `--related`, `lint,typecheck` over the thirt
 `typecheck-templates` all pass. Every batch heading below still says PENDING; the wave blocks are the
 record. Only B34 (Electron integration verification) is open.
 
+Pushed on 2026-12-04: pull request #1658 (https://github.com/Hive-Academy/PtahCode/pull/1658), head
+`7cd33cfa8c` (planning documents commit). CI watch runs in the background (`.ptah/tmp/pr-checks.log`).
+`context.md` has the PR number but that edit is NOT committed yet; commit it with the B34 report or the
+next CI fix. B34 preparation: the installed production app is `Ptah.exe` (this session runs inside it);
+a dev build uses the separate profile `%APPDATA%\Ptah Dev` and `~/.ptah-dev`, so launching the branch
+build does not touch production data. Dev build started under the verify lock (`.ptah/tmp/b34-build.log`).
+
 Also binding from the notes' Consistency section: B1 and B8 qualify "full" tool access on Codex by the documented sandbox and disabled features; B33 includes the `settings:import` route in the agreement cases.
 
 Total batches: 34 (33 implementation or verification batches plus 1 coordinator verification batch) | Waves: 13 | Complete: 0/34

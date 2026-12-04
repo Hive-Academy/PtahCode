@@ -145,7 +145,7 @@ This task is the program. Its own pull request delivers Phase 1.
 
 | Phase | Content | Task ID | Pull request | State |
 | --- | --- | --- | --- | --- |
-| 1 | Shared background executor for Codex and the Electron-admitted provider sessions; Setup, Memory curator, Enhancement; their Settings pickers | TASK_2026_2392_b947 | opened from `feat/background-roles-all-providers` (number recorded after the first push) | Implementation and independent logic review complete; in review. Electron integration verification (B34) pending before merge |
+| 1 | Shared background executor for Codex and the Electron-admitted provider sessions; Setup, Memory curator, Enhancement; their Settings pickers | TASK_2026_2392_b947 | [#1658](https://github.com/Hive-Academy/PtahCode/pull/1658) | Implementation and independent logic review complete; in review. Electron integration verification (B34) pending before merge |
 | 2 | Decision model (structured kind) and the skill-synthesis lanes | not created | none | not started |
 | 3 | Scheduled (cron) model jobs, harness AI actions, commit-message generation | not created | none | not started |
 | 4 | Grok and OpenCode as background providers | not created | none | not started |
