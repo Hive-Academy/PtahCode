@@ -258,18 +258,28 @@ export function makeHarness(
   /** The parent record's live level; what the autopilot toggle rewrites. */
   const parentLevel: { value: PermissionLevel } = { value: 'yolo' };
   const readLiveWork = jest.fn<readonly string[] | undefined, []>(() => []);
+  const queryRecords = new Map<string, {
+    tabId: string;
+    token: string;
+    nativeTurnActive: boolean;
+    abortController: AbortController;
+    query: object;
+    activityHold: { readLiveWork: typeof readLiveWork };
+  }>();
   const lifecycle = {
-    find: jest.fn((id: string) =>
-      lifecycleIds.has(id) || (active.has(id) && registry.isChild(id))
-        ? {
-            realSessionId: lifecycleIds.get(id) ?? registry.get(id)?.sdkSessionId ?? null,
-            permissionLevel: parentLevel.value,
-            token: id,
-            query: {},
-            activityHold: { readLiveWork },
-          }
-        : undefined,
-    ),
+    find: jest.fn((id: string) => {
+      if (!lifecycleIds.has(id) && !(active.has(id) && registry.isChild(id)) && !queryRecords.has(id))
+        return undefined;
+      const record = queryRecords.get(id) ?? {
+        tabId: id, token: id, nativeTurnActive: false, abortController: new AbortController(),
+        query: {}, activityHold: { readLiveWork },
+      };
+      queryRecords.set(id, record);
+      return Object.assign(record, {
+        realSessionId: lifecycleIds.get(id) ?? registry.get(id)?.sdkSessionId ?? null,
+        permissionLevel: parentLevel.value,
+      });
+    }),
     endSessionIfTokenMatches: jest.fn(async (id: string, _token: string, cause: string) => {
       await adapter.interruptSession(id, cause);
       return true;
@@ -440,6 +450,7 @@ export function makeHarness(
     lanes,
     agents,
     lifecycle,
+    queryRecords,
     readLiveWork,
     lifecycleIds,
     parentLevel,
@@ -3058,37 +3069,21 @@ describe('SessionSpawnerService.send', () => {
     });
   });
 
-  it('steer on a working child interrupts first; a failed interrupt sends nothing', async () => {
+  it('queues a busy steer with peer origin and keeps the current turn running', async () => {
     const { h, child } = await started();
     h.phases.set(child.childSessionId, 'generating');
-    h.adapter.interruptCurrentTurn.mockResolvedValueOnce(false);
 
-    const refused = await h.spawner.send({
+    await expect(h.spawner.send({
       callerSessionId: PARENT,
       childSessionId: child.childSessionId,
-      message: 'stop that',
+      message: 'redirect',
       mode: 'steer',
+    })).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
+    expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+    expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(h.adapter.sendMessageToSession.mock.calls[0][2]).toMatchObject({
+      origin: { kind: 'peer' },
     });
-    expect(refused).toMatchObject({
-      delivered: false,
-      reason: 'interrupt-failed',
-    });
-    expect(h.adapter.sendMessageToSession).not.toHaveBeenCalled();
-
-    const steered = await h.spawner.send({
-      callerSessionId: PARENT,
-      childSessionId: child.childSessionId,
-      message: 'stop that',
-      mode: 'steer',
-    });
-    expect(steered).toEqual({
-      delivered: true,
-      effect: 'interrupted-and-started',
-    });
-    expect(h.adapter.interruptCurrentTurn).toHaveBeenCalledWith(
-      child.childSessionId,
-      'parent-steer',
-    );
   });
 
   it.each([
@@ -3125,6 +3120,38 @@ describe('SessionSpawnerService.send', () => {
 });
 
 describe('SessionSpawnerService.stop', () => {
+  it.each([false, true])('waits for native work and rechecks ownership (replacement: %s)', async (replace) => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const id = child.childSessionId;
+    const record = {
+      tabId: id,
+      token: 'query-token',
+      nativeTurnActive: true,
+      abortController: new AbortController(),
+      query: {},
+      activityHold: { readLiveWork: h.readLiveWork },
+    };
+    h.queryRecords.set(id, record);
+    const pending = h.spawner.stop({ callerSessionId: PARENT, childSessionId: id });
+    expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+
+    if (replace) h.queryRecords.set(id, { ...record, token: 'replacement' });
+    record.nativeTurnActive = false;
+    // A boundary releases whenRootQuiet's waiter without retiring this record.
+    record.abortController.signal.dispatchEvent(new Event('abort'));
+
+    if (replace) {
+      await expect(pending).resolves.toMatchObject({ ok: false, reason: 'still-active' });
+      expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    } else {
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(h.lifecycle.endSessionIfTokenMatches).toHaveBeenCalledWith(id, 'query-token', 'parent-stop', true);
+    }
+    expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+  });
+
   it('interrupts, ends as stopped, releases policy and MCP root, keeps the worktree, no push', async () => {
     const h = makeHarness();
     const child = await h.startChild();
@@ -3335,6 +3362,8 @@ describe('SessionSpawnerService.stop', () => {
   it('records an interrupt failure in the end reason and still stops', async () => {
     const h = makeHarness();
     const child = await h.startChild();
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
     h.adapter.interruptSession.mockRejectedValueOnce(new Error('gone'));
 
     await expect(
@@ -3356,6 +3385,8 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   it('starts the host turn interrupt before session end and retains its cause for consumers', async () => {
     const h = makeHarness();
     const child = await h.startChild();
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
     let recordedCause: string | undefined;
     let sessionEndStarted = false;
     h.adapter.interruptCurrentTurn.mockImplementation(
@@ -3379,6 +3410,8 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   it('hard-ends the session when the soft interrupt leaves it active', async () => {
     const h = makeHarness();
     const child = await h.startChild();
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
     h.adapter.interruptSession.mockImplementationOnce(async () => undefined);
 
     const result = await h.spawner.stop({
@@ -3394,6 +3427,8 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   it('refuses and does not mark stopped while the adapter stays active', async () => {
     const h = makeHarness();
     const child = await h.startChild();
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
     h.adapter.interruptSession.mockImplementation(async () => undefined);
     h.adapter.endSession.mockImplementation(() => undefined);
 
@@ -3410,10 +3445,13 @@ describe('SessionSpawnerService.stop - hard stop verification (D13)', () => {
   it('checks and ends the SDK session id when it differs from the child id', async () => {
     const h = makeHarness();
     const child = await h.startChild();
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
     const sdkId = '00000000-0000-4000-8000-0000000000aa';
     h.registry.bindSdkSessionId(child.childSessionId, sdkId);
     h.active.delete(child.childSessionId);
     h.active.add(sdkId);
+    h.phases.set(sdkId, 'idle');
     h.adapter.interruptSession.mockImplementation(async () => undefined);
 
     const result = await h.spawner.stop({

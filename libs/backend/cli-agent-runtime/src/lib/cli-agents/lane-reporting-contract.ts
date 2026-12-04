@@ -43,7 +43,7 @@ const TWO_WAY_MESSAGING_GUIDANCE = [
   '- Call `ptah_agent_report` only for blockers, partial work, open decisions, or progress the parent must act on. Clean success uses the completion signal and deliverable file. A closing success report, if sent, sets `final: true` and may be held for completion. Do not retry pending reports.',
   '- Parent messages may arrive between turns and override this task.',
   '- Before spawning, read `ptah_agent_list`; names and capabilities vary by run.',
-  '- `ptah_agent_message` queues by default. `delivery: now` steers if supported; interrupt-resume needs `allowPartialTurnLoss: true`. Read mode and receipt id; accepted is not settled. Check `ptah_agent_message_status`.',
+  '- `ptah_agent_message` queues by default. `delivery: now` steers if supported; interrupt-resume needs `allowPartialTurnLoss: true` and some lanes refuse it. Read mode and receipt id; accepted is not settled. Check `ptah_agent_message_status`.',
 ].join('\n');
 
 export function renderLaneMessagingGuidance(

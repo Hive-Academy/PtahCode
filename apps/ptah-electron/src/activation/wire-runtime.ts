@@ -44,7 +44,7 @@ import {
   type ISessionSpawner,
 } from '@ptah-extension/cli-agent-runtime';
 
-import type { BootCoordinator } from './boot-coordinator';
+import type { BootCoordinator, BootRefs } from './boot-coordinator';
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
@@ -612,10 +612,7 @@ export function captureShutdownHandles(
     coordinator.refs.sdkAdapter = container.isRegistered(
       SDK_TOKENS.SDK_AGENT_ADAPTER,
     )
-      ? container.resolve<{
-          dispose: () => Promise<void>;
-          getLiveSessionUsageIds?: () => string[];
-        }>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(SDK_TOKENS.SDK_AGENT_ADAPTER)
       : null;
   } catch (error: unknown) {
     // degradation-audit: reported - shutdown can continue without an adapter.

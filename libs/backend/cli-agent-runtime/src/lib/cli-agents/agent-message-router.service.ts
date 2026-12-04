@@ -44,6 +44,7 @@ import {
   type AgentMessageDispatchJournal,
 } from './messaging/agent-message-dispatch-journal.port';
 import { classifyContinuationFailureDetail } from './messaging/continuation-failure.classifier';
+import { CLAUDE_INTERRUPT_RESUME_REFUSAL } from './messaging/agent-delivery-planner';
 import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-capabilities';
 
 /**
@@ -366,6 +367,16 @@ export class AgentMessageRouter {
         }
       }
       if (turnInFlight && caps.interrupt && caps.continuation && handle?.interrupt) {
+        if (tracked.info.cli === 'claude' || handle.isRootBusy) {
+          this.logger.info('[AgentMessageRouter] Automatic action refused', {
+            origin: 'interrupt-resume', sessionId: tracked.info.cliSessionId ?? agentId,
+            disposition: 'refused',
+          });
+          return {
+            mode: 'unsupported', reasonCode: 'immediate-unavailable',
+            detail: CLAUDE_INTERRUPT_RESUME_REFUSAL,
+          };
+        }
         if (!allowPartialTurnLoss)
           return { mode: 'unsupported', reasonCode: 'confirmation-required', detail: 'Confirm partial turn work loss before interrupting.' };
         return this.interruptAndResume(agentId, tracked, message, dispatcher, messageId, input);

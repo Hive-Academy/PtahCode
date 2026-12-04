@@ -148,7 +148,6 @@ import {
   OUTPUT_STYLE_TOKENS,
   type OutputStyleSessionActivationService,
 } from '@ptah-extension/output-styles';
-import { hasStopIntent } from './chat-stop-intent';
 import { applyLiveTurnSettings } from './live-turn-settings';
 import type {
   SessionMcpStatusRecord,
@@ -2248,42 +2247,6 @@ export class ChatSessionService {
       let nativeFollowUp = false;
       let queueState: 'queued' | 'admitted' | undefined;
       try {
-        // A queued follow-up never interrupts the running turn, even when its
-        // text reads like a stop request: Stop is the explicit control.
-        // An idle-only send has no turn to stop: a busy session refuses it.
-        if (
-          !justResumed &&
-          !followUp &&
-          !requireIdle &&
-          hasStopIntent(prompt)
-        ) {
-          const autopilotEnabled = this.configManager.getWithDefault<boolean>(
-            'autopilot.enabled',
-            false,
-          );
-          const permissionLevel = this.configManager.getWithDefault<string>(
-            'autopilot.permissionLevel',
-            'ask',
-          );
-          if (
-            autopilotEnabled &&
-            (permissionLevel === 'yolo' || permissionLevel === 'auto-edit')
-          ) {
-            this.logger.info(
-              'RPC: chat:continue - stop intent detected, interrupting current turn',
-              { sessionId, permissionLevel, prompt: prompt.substring(0, 80) },
-            );
-            const interrupted =
-              await this.sdkAdapter.interruptCurrentTurn(sessionId);
-            if (!interrupted) {
-              return {
-                success: false,
-                error:
-                  'The current turn could not be interrupted safely. Your follow-up was not sent. Retry to resume the session.',
-              };
-            }
-          }
-        }
         const images = params.images ?? [];
         nativeFollowUp =
           !this.streamBroadcaster.isStreaming(sessionId as string) &&

@@ -34,6 +34,7 @@ import type {
 } from '@ptah-extension/shared';
 
 import { SessionControl } from './session-control.service';
+import { isRootBusy, whenRootQuiet } from './root-quiet';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import type { IModelResolver } from '../../auth-env.port';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
@@ -298,6 +299,118 @@ describe('hosted Claude runtime cancellation', () => {
     },
   } as SDKMessage;
   const result = { type: 'result', subtype: 'success', session_id } as SDKMessage;
+
+  it('waits for the root result through SDK-native tool activity and a child result', async () => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const record = h.registry.find(tab);
+    if (!record) throw new Error('Expected a session record');
+    await run.onMessage(assistant);
+    expect(record.turnInFlight).toBe(false);
+    expect(isRootBusy(record)).toBe(true);
+
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(record, record.token).then(settled);
+    await run.onMessage({ ...result, parent_tool_use_id: toolUseId } as SDKMessage);
+    expect(isRootBusy(record)).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    await run.onMessage(result);
+    h.registry.markTurnEnded(tab);
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['idle', 'retirement'] as const)('wakes a state-based root waiter on %s', async (boundary) => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const record = h.registry.find(tab);
+    if (!record) throw new Error('Expected a session record');
+    const state = {
+      type: 'system', subtype: 'session_state_changed', session_id,
+      uuid: '11111111-1111-1111-1111-111111111111',
+    } as const;
+    await run.onMessage({ ...state, state: 'requires_action' } as SDKMessage);
+    expect(isRootBusy(record)).toBe(true);
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(record, record.token).then(settled);
+    await run.onMessage({ ...state, state: 'idle', parent_tool_use_id: toolUseId } as SDKMessage);
+    expect(isRootBusy(record)).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    if (boundary === 'idle') {
+      await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+      expect(isRootBusy(record)).toBe(false);
+    } else {
+      h.registry.remove(record);
+    }
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an authoritative root idle as quiet even when no root result arrived', async () => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const record = h.registry.find(tab);
+    if (!record) throw new Error('Expected a session record');
+    const state = {
+      type: 'system', subtype: 'session_state_changed', session_id,
+      uuid: '22222222-2222-2222-2222-222222222222',
+    } as const;
+    await run.onMessage({ ...state, state: 'running' } as SDKMessage);
+    await run.onMessage(assistant);
+    expect(record.nativeTurnActive).toBe(true);
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(record, record.token).then(settled);
+    // An acknowledged interrupt can end with `idle` and no root `result`.
+    await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(isRootBusy(record)).toBe(false);
+    // The guard keeps its turn for late-result classification.
+    expect(record.nativeTurnActive).toBe(true);
+  });
+
+  it('wakes a quiet waiter on root idle after an acknowledged interrupt and still classifies a late result', async () => {
+    const logger = makeLogger();
+    const h = makeHarness('ask', {}, { logger });
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const rec = h.registry.find(tab);
+    if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+    const state = {
+      type: 'system', subtype: 'session_state_changed', session_id,
+      uuid: '33333333-3333-3333-3333-333333333333',
+    } as const;
+
+    const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+    await h.streamPump.sendMessage(tab, 'First turn');
+    await input.next();
+    rec.currentTurnUserMessageUuid = 'interrupted-uuid';
+    await run.onMessage({ ...state, state: 'running' } as SDKMessage);
+    await run.onMessage(assistant);
+    const control = new SessionControl(
+      makeLogger(), h.registry, {} as ISdkPermissionHandler,
+      {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+    );
+    await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+    expect(rec.nativeTurnActive).toBe(true);
+
+    const settled = jest.fn();
+    const quiet = whenRootQuiet(rec, rec.token).then(settled);
+    // The interrupted turn ends with root idle and no root result.
+    await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+    await quiet;
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(isRootBusy(rec)).toBe(false);
+
+    // A later turn starts; the interrupted turn's result then arrives late.
+    await h.streamPump.sendMessage(tab, 'Follow-up turn');
+    await input.next();
+    rec.currentTurnUserMessageUuid = 'follow-up-uuid';
+    await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+      classification: 'stale-turn', tabId: tab, turnSequence: 1, operationId: expect.any(String),
+    }));
+    await input.return?.();
+  });
 
   it.each([false, true])(
     'recovers the next yielded turn after an interrupt (identified late result: %s)',

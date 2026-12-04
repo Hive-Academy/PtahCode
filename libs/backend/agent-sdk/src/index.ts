@@ -323,6 +323,7 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
+export { isRootBusy, whenRootQuiet } from './lib/helpers/session-lifecycle/root-quiet';
 export { SessionTitleService } from './lib/helpers';
 export {
   CallbackRegistryBase,

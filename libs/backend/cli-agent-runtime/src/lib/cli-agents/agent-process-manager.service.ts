@@ -4075,7 +4075,7 @@ export class AgentProcessManager {
    * already finished with its process, and the `scheduleCleanup` backstop
    * catches it at TTL either way.
    */
-  private scheduleIdleRelease(agentId: string): void {
+  private scheduleIdleRelease(agentId: string, deferred = false): void {
     const tracked = this.agents.get(agentId);
     if (!tracked || tracked.subprocessReleased || tracked.restored) return;
     if (!tracked.sdkHandle || !tracked.sdkAbortController) return;
@@ -4090,6 +4090,11 @@ export class AgentProcessManager {
         // Cancellation can remove the last held receipt without a settings event.
         if (this.holdsQueuedWork(agentId, tracked)) {
           this.scheduleIdleRelease(agentId);
+          return;
+        }
+        if (tracked.sdkHandle?.isRootBusy?.()) {
+          if (!deferred) this.logBusyRelease(tracked, 'idle-release', 'deferred');
+          this.scheduleIdleRelease(agentId, true);
           return;
         }
         void this.releaseTracked(agentId, 'idle');
@@ -4121,7 +4126,17 @@ export class AgentProcessManager {
       const notice = currentLaneNotice(tracked);
       if (notice) throw new AgentLanePausedError(formatBudgetPauseNotice(notice, agentId));
     }
+    if (tracked.sdkHandle?.isRootBusy?.()) {
+      this.logBusyRelease(tracked, 'cold-resume', 'refused');
+      throw new AgentContinueError('busy', 'The lane root is still running.');
+    }
     await this.releaseTracked(agentId, 'idle');
+  }
+
+  private logBusyRelease(tracked: TrackedAgent, origin: string, disposition: string): void {
+    this.logger.info('[AgentProcessManager] Automatic action deferred or refused', {
+      origin, sessionId: tracked.info.cliSessionId ?? tracked.info.agentId, disposition,
+    });
   }
 
   /** Look up an agent and release it. No-op for an id that is already gone. */
@@ -4829,7 +4844,7 @@ export class AgentProcessManager {
    * Schedule removal of a completed agent from the map after TTL.
    * Prevents memory leaks from agents that are never read after completion.
    */
-  private scheduleCleanup(agentId: string): void {
+  private scheduleCleanup(agentId: string, deferred = false): void {
     const tracked = this.agents.get(agentId);
     if (!tracked) return;
     if (tracked.cleanupHandle) {
@@ -4847,6 +4862,11 @@ export class AgentProcessManager {
         if (record !== tracked) return;
         if (this.holdsQueuedWork(agentId, tracked)) {
           this.scheduleCleanup(agentId);
+          return;
+        }
+        if (record.sdkHandle?.isRootBusy?.()) {
+          if (!deferred) this.logBusyRelease(record, 'ttl-release', 'deferred');
+          this.scheduleCleanup(agentId, true);
           return;
         }
         if (record) {

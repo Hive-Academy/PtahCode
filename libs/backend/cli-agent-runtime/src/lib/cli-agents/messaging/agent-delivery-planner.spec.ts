@@ -34,6 +34,17 @@ describe('planAgentDelivery', () => {
       .toBe('steer');
   });
 
+  it('refuses Claude interrupt fallback and offers queued delivery', () => {
+    const preview = planAgentDelivery({
+      agentId, info: { ...info, cli: 'claude' }, delivery: 'now',
+      effectiveCapabilities: { ...caps, messaging: { ...caps.messaging, steer: no } },
+      hasLiveHandle: true,
+    });
+    expect(preview).toMatchObject({ mode: 'unsupported', supported: false });
+    expect(preview.reason).toContain('Use queued delivery');
+    expect(preview.lossDisclosure).toBeUndefined();
+  });
+
   it('discloses partial turn loss for interrupt fallback', () => {
     const preview = planAgentDelivery({ agentId, info, delivery: 'now', effectiveCapabilities: { ...caps, messaging: { ...caps.messaging, steer: no } }, hasLiveHandle: true });
     expect(preview.mode).toBe('interrupt-resume');

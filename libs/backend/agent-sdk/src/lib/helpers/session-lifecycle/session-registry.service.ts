@@ -34,6 +34,7 @@ import type {
 import { blankToUndefined, formatExplicitUserStopContext } from '@ptah-extension/shared';
 
 import type { Query, SDKUserMessage } from '../session-lifecycle-manager';
+import { notifyRootBoundary } from './root-quiet';
 import {
   NoActivityWatchdog,
   type ActivityHold,
@@ -133,6 +134,10 @@ export interface SessionRecord {
    * model never sees it. Measured: 180 removed queue items, 0 delivered.
    */
   turnInFlight: boolean;
+  readonly nativeTurnActive?: boolean;
+  rootSessionState?: 'running' | 'requires_action' | 'idle';
+  staleConfig?: boolean;
+  retired?: boolean;
   promotingFollowUpId?: string | null;
   /** Current model ID (may differ from config.model after setModel calls). */
   currentModel: string;
@@ -373,6 +378,7 @@ export class SessionRegistry {
     accounting: QueryAccounting = UNCLASSIFIED_ACCOUNTING,
     capacityRoute: ContextCapacityRoute = { kind: 'proxy', providerId: null },
   ): SessionRecord {
+    const cancellationGuard = this.falseCancellation;
     const rec: SessionRecord = {
       token: randomUUID(),
       usageCostSource: accounting.usageCostSource,
@@ -393,6 +399,9 @@ export class SessionRegistry {
       resultCount: 0,
       resolveNext: null,
       turnInFlight: false,
+      get nativeTurnActive() {
+        return cancellationGuard.isNativeTurnActive(this);
+      },
       currentModel: config.model || '',
       currentEffort: config.effort,
       permissionLevel: 'ask',
@@ -550,6 +559,8 @@ export class SessionRegistry {
    * this call actually took the tab entry away.
    */
   remove(rec: SessionRecord): void {
+    rec.retired = true;
+    notifyRootBoundary(rec);
     const ownedTabIndex = this.byTabId.get(rec.tabId) === rec;
     if (ownedTabIndex) {
       this.byTabId.delete(rec.tabId);
@@ -793,7 +804,7 @@ export class SessionRegistry {
    *
    * @returns true when a live record was found and cleared.
    */
-  markTurnEnded(idOrTabId: string): boolean {
+  markTurnEnded(idOrTabId: string, rootResult = true): boolean {
     const rec = this.find(idOrTabId);
     if (!rec) return false;
     rec.activityHold?.endTurn?.();
@@ -806,6 +817,7 @@ export class SessionRegistry {
       rec.resolveNext = null;
       wake();
     }
+    if (rootResult) notifyRootBoundary(rec);
     return true;
   }
 
