@@ -68,7 +68,13 @@ export interface CreateTaskOptions {
 }
 
 export type CreateTaskResult =
-  | { success: true; task: TaskSpecSummary; requestId: string }
+  | {
+      success: true;
+      task: TaskSpecSummary;
+      requestId: string;
+      /** The index has yet to confirm this carrier is visible in listings. */
+      indexPending?: true;
+    }
   | {
       success: false;
       requestId: string;
@@ -146,10 +152,29 @@ const CREATE_RESPONSE_BUDGET_MS = 15_000;
 const CREATE_OPERATION_RETENTION_MS = 10 * 60_000;
 const MAX_CREATE_OPERATIONS = 128;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/**
+ * How long a create's result waits for the index notification after the
+ * carrier is on disk. A warm index answers well inside this; a cold one (the
+ * first start of a new worktree root measured 30-40 s) must not turn a
+ * written task into a timed-out create. The notification keeps running and
+ * the write stays in flight (`hasWriteInFlight`) until it finishes.
+ */
+const CREATE_NOTIFY_WAIT_MS = 2_000;
+
+type CarrierWriteResult =
+  | { success: true; task: TaskSpecSummary }
+  | {
+      success: false;
+      error: { code: 'WRITE_FAILED'; message: string };
+    };
 
 interface CreateContext extends CreateTaskOptions {
   phase: string;
   claimPossible: boolean;
+  /** The post-write index notification, once the carrier is written. */
+  notification?: Promise<boolean>;
+  /** Validated carrier result available while the index notification runs. */
+  writtenResult?: Extract<CreateTaskResult, { success: true }>;
 }
 
 interface CreateOperation {
@@ -504,23 +529,38 @@ export class TaskWriterService {
       };
     }
 
-    const promise = this.trackWrite(root, () =>
-      Promise.resolve().then(() => this.runCreate(root, input, context)),
-    )
-      .then(
-        (result) => {
-          operation.result = result;
-          operation.settledAt = Date.now();
-          return result;
-        },
-        (error: unknown) => {
-          const result = this.createFailure(error, context);
-          operation.result = result;
-          operation.settledAt = Date.now();
-          return result;
-        },
-      );
+    // The result is published as soon as the create settles, which can be
+    // before its index notification finishes (see CREATE_NOTIFY_WAIT_MS); the
+    // tracked write ends only after that notification, so the write-settle
+    // signal still covers it.
+    let publish!: (result: CreateTaskResult) => void;
+    const promise = new Promise<CreateTaskResult>((resolve) => {
+      publish = resolve;
+    });
     const operation: CreateOperation = { context, fingerprint, promise };
+    const settle = (result: CreateTaskResult): void => {
+      operation.result = result;
+      operation.settledAt = Date.now();
+      publish(result);
+    };
+    void this.trackWrite(root, async () => {
+      try {
+        settle(
+          await Promise.resolve().then(() =>
+            this.runCreate(root, input, context),
+          ),
+        );
+      } catch (error: unknown) {
+        settle(this.createFailure(error, context));
+      }
+      await context.notification;
+    }).catch((error: unknown) => {
+      if (!operation.result) {
+        settle(context.writtenResult ?? this.createFailure(error, context));
+      } else {
+        this.logCreateError('[task-specs] tracked create failed', error);
+      }
+    });
     this.createOperations.set(key, operation);
     return this.awaitCreateOperation(operation, context.responseDeadlineMs);
   }
@@ -574,9 +614,11 @@ export class TaskWriterService {
   ): Promise<CreateTaskResult> {
     if (operation.result) return operation.result;
     const { context } = operation;
-    const onTimeout = () => context.claimPossible || Date.now() < context.preClaimDeadlineMs
-      ? this.unknownCreateOutcome(context, responseDeadlineMs)
-      : this.createFailure(createTimeout(context, context.phase), context);
+    const onTimeout = () =>
+      operation.result ?? context.writtenResult ??
+      (context.claimPossible || Date.now() < context.preClaimDeadlineMs
+        ? this.unknownCreateOutcome(context, responseDeadlineMs)
+        : this.createFailure(createTimeout(context, context.phase), context));
     const remaining = responseDeadlineMs - Date.now();
     if (remaining <= 0) return onTimeout();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -632,15 +674,20 @@ export class TaskWriterService {
         },
       };
     }
-    this.logger.error(
-      '[task-specs] create failed',
-      error instanceof Error ? error : new Error(String(error)),
-    );
+    this.logCreateError('[task-specs] create failed', error);
     return {
       success: false,
       requestId: context.requestId,
       error: { code: 'WRITE_FAILED', message: 'Failed to write task.md.' },
     };
+  }
+
+  private logCreateError(message: string, error: unknown): void {
+    try {
+      this.logger.error(message, error instanceof Error ? error : new Error(String(error)));
+    } catch {
+      // Diagnostics must not prevent publishing a create result.
+    }
   }
 
   private pruneCreateOperations(now: number): void {
@@ -793,14 +840,15 @@ export class TaskWriterService {
       // The folder is ours and provably brand new: an exclusive create cannot
       // succeed onto an existing path, so there is no carrier here to clobber.
       context.phase = 'carrierWrite';
-      const written = await this.traceCreatePhase(
+      return await this.traceCreatePhase(
         context,
         'carrierWrite',
         context.responseDeadlineMs,
         () =>
-          this.writeCarrier(
+          this.writeCreatedCarrier(
             root,
             claimedId as string,
+            context,
             renderTaskMd({
               id: claimedId as string,
               title: input.title,
@@ -817,7 +865,6 @@ export class TaskWriterService {
             }),
           ),
       );
-      return { ...written, requestId: context.requestId };
     } catch (error: unknown) {
       return this.createFailure(error, context);
     }
@@ -928,13 +975,52 @@ export class TaskWriterService {
     root: string,
     folderName: string,
     content: string,
-  ): Promise<
-    | { success: true; task: TaskSpecSummary }
-    | {
-        success: false;
-        error: { code: 'WRITE_FAILED'; message: string };
-      }
-  > {
+  ): Promise<CarrierWriteResult> {
+    const written = await this.writeCarrierFile(root, folderName, content);
+    if (written.success) await this.notify(root, folderName);
+    return written;
+  }
+
+  /**
+   * `writeCarrier` for a fresh create: the file is written first (R3.5
+   * write-order) and the index notified, but the result waits for that
+   * notification at most {@link CREATE_NOTIFY_WAIT_MS}. The notification is
+   * kept on `context` so the tracked create write ends only after it.
+   */
+  private async writeCreatedCarrier(
+    root: string,
+    folderName: string,
+    context: CreateContext,
+    content: string,
+  ): Promise<CreateTaskResult> {
+    const written = await this.writeCarrierFile(root, folderName, content);
+    const result = { ...written, requestId: context.requestId };
+    if (!result.success) return result;
+    const pending = { ...result, indexPending: true as const };
+    context.writtenResult = pending;
+    const notification = this.notify(root, folderName);
+    context.notification = notification;
+    if (context.responseDeadlineMs - Date.now() <= CREATE_NOTIFY_WAIT_MS) {
+      return pending;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), CREATE_NOTIFY_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      return (await Promise.race([notification, waited])) ? result : pending;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Write a rendered carrier and round-trip it through `parseTaskFile`. */
+  private async writeCarrierFile(
+    root: string,
+    folderName: string,
+    content: string,
+  ): Promise<CarrierWriteResult> {
     const carrier = path.join(root, '.ptah', 'specs', folderName, CARRIER_FILE);
     await this.fs.writeFile(carrier, content);
 
@@ -948,8 +1034,6 @@ export class TaskWriterService {
         },
       };
     }
-
-    await this.notify(root, folderName);
     return { success: true, task: parsed.task };
   }
 
@@ -1307,14 +1391,24 @@ export class TaskWriterService {
     };
   }
 
-  private async notify(root: string, folderName: string): Promise<void> {
+  private async notify(root: string, folderName: string): Promise<boolean> {
     try {
-      await this.indexNotifier.applyFolderChange(root, folderName);
+      // `false` = accepted but not persisted (index store offline): the
+      // carrier is written, its index row is not visible yet.
+      return (await this.indexNotifier.applyFolderChange(root, folderName)) !== false;
     } catch (error: unknown) {
-      this.logger.warn('[task-specs] index notify failed', {
-        folderName,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // degradation-audit: optional-capability - the carrier file is the
+      // source of truth; a failed index notification is logged and reported
+      // to the caller as `false` (index visibility pending), never thrown.
+      try {
+        this.logger.warn('[task-specs] index notify failed', {
+          folderName,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } catch {
+        // A failed warning sink must not reject the tracked write.
+      }
+      return false;
     }
   }
 
