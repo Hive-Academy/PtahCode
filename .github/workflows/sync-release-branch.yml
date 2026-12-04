@@ -1,4 +1,4 @@
-# Fast-forward a release/* branch to main, then dispatch its pipeline.
+# Sync a release/* branch to main, then dispatch its pipeline. Never force pushes.
 #
 # WHY THIS EXISTS
 # The release branches carry no unique work — they are deploy triggers that
@@ -17,16 +17,38 @@
 # That is how release/electron ended up holding the pre-open-source premium
 # gating in gateway-chat-bridge.ts months after main deleted it (PR #443).
 #
-# A fast-forward has no merge commit, runs no hook, and has nothing to resolve,
-# so steps 3 and 4 cannot happen. If a release branch has drifted, this job
-# refuses to push and prints the divergent commits instead of papering over it.
+# A fast-forward has no merge commit, runs no hook, and has nothing to
+# resolve, so steps 3 and 4 cannot happen — this job still tries that first.
+# When the branch is NOT an ancestor of main (it picked up a merge-back commit,
+# a hand resolution, or a hotfix), the remedy used to be `git push
+# --force-with-lease`, which silently destroys whatever made it diverge. We
+# never force push. Instead this job checks whether a NEUTRAL merge of main
+# into the branch — no side preferred, done entirely with `git merge-tree
+# --write-tree` plumbing so there is never a working-tree checkout for
+# husky/lint-staged to reformat — produces main's tree exactly. If that merge
+# hits a real conflict, or if it resolves cleanly but the result still differs
+# from main (a line the branch changed that main never touched, so nothing
+# conflicted — this is how release/electron's independent reformatting used
+# to survive), the job fails closed and pushes nothing, printing the
+# conflicting files (if any) and the release-only patch (the branch's content
+# since the merge base) so it can be reviewed. In that default mode
+# (`discard_release_only_changes: false`) there is no "prefer main"
+# fallback: a real conflict always fails closed, with no push, exactly like
+# a clean merge that still differs from main. Passing
+# `discard_release_only_changes: true` after that review skips the merge
+# entirely (a modify/delete or rename conflict could abort one anyway) and
+# rebuilds the branch tip straight from main's tree with `git commit-tree`
+# plumbing, discarding whatever the branch carried that main does not have
+# — including content that would have conflicted.
+# Either way the push is always a fast-forward for the branch (its first
+# parent is the branch's own previous tip), so it still needs no force.
 name: Sync Release Branch
 
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Release branch to fast-forward to main'
+        description: 'Release branch to sync to main'
         required: true
         type: choice
         options:
@@ -47,6 +69,17 @@ on:
           - minor
           - major
         default: patch
+      discard_release_only_changes:
+        description: >-
+          Default false fails closed and prints the conflicting files and
+          the release-only patch, whether the cause is a real conflict or a
+          clean merge that still differs from main, so it can be reviewed
+          first. Set true to skip the merge entirely and rebuild the branch
+          to main's tree exactly, discarding everything release-only,
+          including conflicting content.
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: sync-release-${{ inputs.target }}
@@ -57,7 +90,7 @@ permissions:
   actions: write
 
 jobs:
-  fast-forward:
+  sync:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -66,64 +99,162 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Fast-forward release/${{ inputs.target }} to main
+      - name: Sync release/${{ inputs.target }} with main
+        id: sync
         env:
           BRANCH: release/${{ inputs.target }}
+          DISCARD_RELEASE_ONLY_CHANGES: ${{ inputs.discard_release_only_changes }}
         run: |
           set -euo pipefail
           git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
 
           MAIN_SHA="$(git rev-parse origin/main)"
           BRANCH_SHA="$(git rev-parse "origin/$BRANCH")"
+          echo "main_sha=$MAIN_SHA" >> "$GITHUB_OUTPUT"
 
           if [ "$MAIN_SHA" = "$BRANCH_SHA" ]; then
             echo "$BRANCH is already at main ($MAIN_SHA). Nothing to push."
             exit 0
           fi
 
-          # The whole guarantee: refuse anything that is not a fast-forward.
-          # A release branch that is not an ancestor of main has picked up work
-          # of its own -- reformatted merge commits, a hotfix landed directly,
-          # a hand-resolved conflict. Pushing over it would destroy that, and
-          # merging it back would be how the rot started. Stop and show it.
-          if ! git merge-base --is-ancestor "origin/$BRANCH" origin/main; then
+          set +e
+          git merge-base --is-ancestor "origin/$BRANCH" origin/main
+          IS_ANCESTOR=$?
+          set -e
+
+          if [ "$IS_ANCESTOR" -eq 0 ]; then
+            echo "Fast-forwarding $BRANCH: $BRANCH_SHA -> $MAIN_SHA"
+            git push origin "$MAIN_SHA:refs/heads/$BRANCH"
+            exit 0
+          elif [ "$IS_ANCESTOR" -ne 1 ]; then
+            echo "::error::git merge-base --is-ancestor exited $IS_ANCESTOR checking $BRANCH against main."
+            exit "$IS_ANCESTOR"
+          fi
+
+          # $BRANCH has picked up commits main lacks -- reformatted merge-back
+          # commits, a hand-resolved conflict, a hotfix landed directly. A
+          # force push would destroy that silently, which is how the rot
+          # started. Never force push.
+          echo "$BRANCH is not an ancestor of main -- resyncing it (no force push)."
+          echo "Commits on $BRANCH that main does not have:"
+          git log --oneline "origin/main..origin/$BRANCH"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          MAIN_TREE="$(git rev-parse origin/main^{tree})"
+          MERGE_BASE="$(git merge-base "origin/$BRANCH" origin/main)"
+
+          print_release_only_patch() {
+            local patch_file="$RUNNER_TEMP/release-only.patch"
+            local patch_lines
+            git diff "$MERGE_BASE" "origin/$BRANCH" > "$patch_file"
+            patch_lines="$(wc -l < "$patch_file")"
             {
-              echo "### :x: \`$BRANCH\` has drifted from main"
               echo
-              echo "It is not an ancestor of main, so this cannot fast-forward."
+              echo "Release-only changes since the merge base (\`git diff $MERGE_BASE origin/$BRANCH\`):"
+              echo '```'
+              git diff --stat "$MERGE_BASE" "origin/$BRANCH"
               echo
-              echo "Commits on \`$BRANCH\` that main does not have:"
+              head -n 400 "$patch_file"
+              if [ "$patch_lines" -gt 400 ]; then
+                echo
+                echo "(patch truncated: $patch_lines lines total)"
+              fi
               echo '```'
-              git log --oneline origin/main.."origin/$BRANCH"
-              echo '```'
-              echo
-              echo "Files differing from main:"
-              echo '```'
-              git diff --stat origin/main "origin/$BRANCH"
-              echo '```'
-              echo
-              echo "Decide deliberately: port anything real onto main, then"
-              echo "reset the branch with \`git push --force-with-lease\`."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::$BRANCH is not an ancestor of main — refusing to push."
+          }
+
+          if [ "$DISCARD_RELEASE_ONLY_CHANGES" = "true" ]; then
+            echo "::warning::discard_release_only_changes is set -- rebuilding $BRANCH to main's tree exactly, no merge attempted."
+            {
+              echo "### :warning: Discarding content unique to \`$BRANCH\`"
+              echo
+              echo "\`discard_release_only_changes\` was set, so no merge was attempted"
+              echo "(a modify/delete or rename conflict could abort one anyway)."
+              echo "\`$BRANCH\` is being rebuilt to main's tree exactly; anything it"
+              echo "carries that main does not have is discarded, not ported:"
+            } >> "$GITHUB_STEP_SUMMARY"
+            print_release_only_patch
+            NEW_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main (discard release-only changes)")"
+            echo "Pushing $BRANCH: $BRANCH_SHA -> $NEW_SHA"
+            git push origin "$NEW_SHA:refs/heads/$BRANCH"
+            exit 0
+          fi
+
+          set +e
+          MERGE_OUTPUT="$(git merge-tree --write-tree "origin/$BRANCH" origin/main)"
+          MERGE_EXIT=$?
+          set -e
+
+          if [ "$MERGE_EXIT" -gt 1 ]; then
+            echo "::error::git merge-tree exited $MERGE_EXIT merging $BRANCH with main."
+            exit "$MERGE_EXIT"
+          fi
+
+          if [ "$MERGE_EXIT" -eq 1 ]; then
+            CONFLICTS="$(printf '%s\n' "$MERGE_OUTPUT" | grep -E $'^[0-7]{6} [0-9a-f]{40} [1-3]\t' | cut -f2- | sort -u || true)"
+            {
+              echo "### :x: \`$BRANCH\` cannot be synced to main without dropping content"
+              echo
+              echo "A neutral merge of main into \`$BRANCH\` (no side preferred) hit a"
+              echo "real conflict, so this job refuses to push -- doing so would silently"
+              echo "pick one side. Resolve it by hand: port anything real from"
+              echo "\`$BRANCH\` onto main, then merge main into \`$BRANCH\` locally and"
+              echo "push that merge commit (never force push)."
+              echo
+              echo "Conflicting files:"
+              echo '```'
+              echo "$CONFLICTS"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            print_release_only_patch
+            echo "::error::$BRANCH has a real conflict with main -- refusing to push."
             exit 1
           fi
 
-          echo "Fast-forwarding $BRANCH: $BRANCH_SHA -> $MAIN_SHA"
-          git push origin "$MAIN_SHA:refs/heads/$BRANCH"
+          MERGE_TREE="$(printf '%s\n' "$MERGE_OUTPUT" | head -n1)"
+
+          if [ "$MERGE_TREE" = "$MAIN_TREE" ]; then
+            NEW_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main")"
+            echo "Pushing $BRANCH: $BRANCH_SHA -> $NEW_SHA"
+            git push origin "$NEW_SHA:refs/heads/$BRANCH"
+            exit 0
+          fi
+
+          {
+            echo "### :x: \`$BRANCH\` carries content main does not have"
+            echo
+            echo "A neutral merge of main into \`$BRANCH\` succeeded with no conflicts,"
+            echo "but its tree still differs from main: some of its lines never"
+            echo "conflicted with main (main never touched them), so the merge kept"
+            echo "them as-is. Discarding that difference would lose it silently, so"
+            echo "this job refuses to push by default."
+            echo
+            echo "Review the difference below. If it is real, port it onto main first."
+            echo "If it is not (stale formatting, dead code already superseded on"
+            echo "main), re-run this workflow with \`discard_release_only_changes: true\`"
+            echo "to rebuild \`$BRANCH\` to main's tree exactly."
+          } >> "$GITHUB_STEP_SUMMARY"
+          print_release_only_patch
+          echo "::error::$BRANCH still differs from main after a clean merge -- refusing to push."
+          exit 1
 
       - name: Verify the branch now matches main exactly
         env:
           BRANCH: release/${{ inputs.target }}
+          MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
         run: |
           set -euo pipefail
           git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
-          if ! git diff --quiet origin/main "origin/$BRANCH"; then
-            echo "::error::$BRANCH still differs from main after the push."
-            git diff --stat origin/main "origin/$BRANCH"
+          MAIN_TREE="$(git rev-parse "${MAIN_SHA}^{tree}")"
+          BRANCH_TREE="$(git rev-parse "origin/$BRANCH^{tree}")"
+          if [ "$MAIN_TREE" != "$BRANCH_TREE" ]; then
+            echo "::error::$BRANCH still differs from main ($MAIN_SHA) after the push."
+            git diff --stat "$MAIN_SHA" "origin/$BRANCH"
             exit 1
           fi
-          echo ":white_check_mark: \`$BRANCH\` is byte-identical to main." >> "$GITHUB_STEP_SUMMARY"
+          echo ":white_check_mark: \`$BRANCH\` matches main ($MAIN_SHA) exactly." >> "$GITHUB_STEP_SUMMARY"
 
       # A push made with GITHUB_TOKEN does not trigger other workflows, so the
       # deploy/publish job that listens on `push: release/*` will NOT fire on

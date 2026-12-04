@@ -77,7 +77,6 @@ import {
   type InstalledMcpServer,
   type McpInstallProvenance,
   type McpInstallResult,
-  type McpInstallResultCode,
   type McpInstallTarget,
   type McpOAuthConnectedRecord,
   type McpServerConfig,
@@ -129,9 +128,8 @@ export interface McpInstallServiceOptions {
   /** The handler's own OAuth manifest store. Omitted = no OAuth rows. */
   oauth?: McpOAuthInstalledReader;
   /**
-   * Where the raw cause of a failed target goes (the host logger). Results
-   * carry only fixed copy per {@link McpInstallResultCode}; omitted = the
-   * cause is dropped.
+   * Where diagnostics go (the host logger). Intent-store failures report only
+   * safe details, and results carry fixed copy.
    */
   warn?: (message: string, detail?: unknown) => void;
   /**
@@ -224,7 +222,7 @@ export class McpInstallService {
    * targets for a workspace install); the store records what it is given.
    *
    * No config file is written. Every target succeeds once the intent is saved,
-   * and every target fails with `intent-not-saved` when it is not.
+   * and every target reports the read or write failure when it cannot be saved.
    *
    * @param serverName - Registry name for tracking (e.g. `io.github.user/server`)
    * @param serverKey - Config key (e.g. `github`, `filesystem`)
@@ -836,9 +834,17 @@ export class McpInstallService {
     this.options.warn?.('[mcp-install] The MCP intent change was not saved', {
       serverKey,
       ...causeDetail(error),
-      cause: causeDetail(error.cause).error,
+      code: error.code,
     });
-    return targets.map((target) => failed(target, 'intent-not-saved'));
+    const code =
+      error.code === 'read-failed' ? 'intent-unreadable' : 'intent-not-saved';
+    return targets.map((target) => ({
+      target,
+      configPath: '',
+      success: false,
+      code,
+      error: MCP_INSTALL_RESULT_COPY[code],
+    }));
   }
 }
 
@@ -864,20 +870,6 @@ function recorded(
     configPath: '',
     success: true,
     ...flag,
-  };
-}
-
-/** A failed target with the fixed copy for `code`. */
-function failed(
-  target: McpInstallTarget,
-  code: McpInstallResultCode,
-): McpInstallResult {
-  return {
-    target,
-    configPath: '',
-    success: false,
-    code,
-    error: MCP_INSTALL_RESULT_COPY[code],
   };
 }
 

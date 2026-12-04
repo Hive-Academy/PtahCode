@@ -35,7 +35,11 @@
 
 import { z } from 'zod';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { IHarnessCliDetector } from '@ptah-extension/harness-sync';
+import {
+  McpIntentPersistError,
+  type IHarnessCliDetector,
+} from '@ptah-extension/harness-sync';
+import { MCP_DIRECTORY_CALL_FAILURE_COPY } from '@ptah-extension/shared';
 import type {
   CapabilityScope,
   ExternalPluginMcpServer,
@@ -288,9 +292,12 @@ export class ExternalPluginMcpService {
         this.collectFailures(server.name, results, outcome.warnings);
         if (intentSaved(results)) outcome.serverKeys.push(server.name);
       } catch (error: unknown) {
-        // Fixed copy for the UI (L6); the raw cause stays in the log.
+        const detail =
+          error instanceof McpIntentPersistError && error.code === 'read-failed'
+            ? MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable']
+            : 'See the Ptah log for details.';
         outcome.warnings.push(
-          `MCP server "${server.name}" could not be removed. See the Ptah log for details.`,
+          `MCP server "${server.name}" could not be removed. ${detail}`,
         );
         this.logger.warn('External plugin MCP uninstall failed', {
           pluginId,
@@ -410,12 +417,14 @@ export class ExternalPluginMcpService {
 }
 
 /**
- * `McpInstallService` reports an intent-store failure as an `intent-not-saved`
- * RESULT, not a throw, so the key only counts as recorded (or forgotten) when
- * no result says the request was not saved.
+ * A key counts as recorded or forgotten only if no result reports an
+ * intent-store read or write failure.
  */
 function intentSaved(results: readonly McpInstallResult[]): boolean {
-  return !results.some((result) => result.code === 'intent-not-saved');
+  return !results.some(
+    (result) =>
+      result.code === 'intent-unreadable' || result.code === 'intent-not-saved',
+  );
 }
 
 /**

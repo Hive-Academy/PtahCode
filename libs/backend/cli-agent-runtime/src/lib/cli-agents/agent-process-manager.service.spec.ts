@@ -6674,6 +6674,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.readOutput(agentId).stdout).toContain('work in progress');
     });
 
+    it('defers idle release and TTL expiry while the SDK root is busy', async () => {
+      let busy = true;
+      const agentId = await spawnContinuable();
+      controls.handle.isRootBusy = () => busy;
+      const abortSpy = jest.spyOn(controls.abortController, 'abort');
+      await completeTurn1();
+
+      jest.advanceTimersByTime(COMPLETED_AGENT_TTL);
+      expect(abortSpy).not.toHaveBeenCalled();
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+
+      busy = false;
+      jest.advanceTimersByTime(SDK_IDLE_RELEASE_MS);
+      await settleRelease();
+      expect(abortSpy).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(COMPLETED_AGENT_TTL);
+      expect(() => manager.getStatus(agentId)).toThrow(/not found/i);
+    });
+
     it('rejects a continuation with `released` and names the resume path', async () => {
       const agentId = await spawnContinuable();
       await completeTurn1();

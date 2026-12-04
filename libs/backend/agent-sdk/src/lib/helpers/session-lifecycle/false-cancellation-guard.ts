@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { TurnStopCause } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { attributeHostShutdownToolResult } from '../../message-transform/user-message.transformer';
 
 import {
   isReplayMessage,
@@ -80,6 +81,7 @@ interface HostRecoveries {
 
 interface QueryState {
   turn: Turn;
+  hostShutdown?: AbortDiagnostic;
   finishedNativeTurn?: Turn;
   diagnostics: AbortDiagnostic[];
   humanInputCount: number;
@@ -174,6 +176,9 @@ export class FalseCancellationGuard {
       toolUseIds: [...turn.activeToolIds],
     };
     const record = { ...target, origin, stopCause };
+    // Quit applies for the lifetime of the query, including any late results
+    // that arrive after a turn boundary or a subsequent teardown interrupt.
+    if (stopCause === 'host-shutdown') state.hostShutdown ??= record;
     // An escalation still targets the operation's original turn even if it closed.
     if (turn.id === target.turnId) {
       turn.active = true;
@@ -254,6 +259,10 @@ export class FalseCancellationGuard {
     }
   }
 
+  isNativeTurnActive(query: QueryIdentity): boolean {
+    return this.queries.get(query)?.turn.active ?? false;
+  }
+
   recordHostTurn(query: QueryIdentity, trigger: SDKMessageOrigin['kind']): void {
     this.state(query).turn = { ...newTurn(), trigger };
   }
@@ -316,6 +325,7 @@ export class FalseCancellationGuard {
           : content;
         const shape = cancellationShape(text);
         if (shape) {
+          if (shape === 'A' && state.hostShutdown) attributeHostShutdownToolResult(block);
           if (turn.candidates.has(toolUseId)) continue;
           turn.candidates.set(toolUseId, shape);
           const cause = turn.humanStop ?? turn.deliberateStop ?? turn.userDeny ??
@@ -360,27 +370,32 @@ export class FalseCancellationGuard {
 
     const toolUseIds = [...turn.candidates.keys()];
     const hostCause = turn.hostAbort ?? toolUseIds.map((id) => turn.hostCloses.get(id)).find(Boolean);
-    const cause = turn.humanStop ?? turn.deliberateStop ?? turn.userDeny ?? hostCause;
+    const shutdown = toolUseIds.some((id) => turn.candidates.get(id) === 'A')
+      ? state.hostShutdown
+      : undefined;
+    const cause = shutdown ?? turn.humanStop ?? turn.deliberateStop ?? turn.userDeny ?? hostCause;
     const diagnostic = {
       ...this.identity(query, turn),
       toolUseIds,
       origin: cause?.origin,
-      stopCause: (turn.humanStop ?? turn.deliberateStop ?? turn.hostAbort)?.stopCause,
+      stopCause: (shutdown ?? turn.humanStop ?? turn.deliberateStop ?? turn.hostAbort)?.stopCause,
       operationId: cause?.operationId,
     };
     let classification = hostCause ? 'host-attributed' : 'ambiguous';
-    if (turn.humanStop) classification = 'human-stop';
+    if (shutdown) classification = 'host-shutdown';
+    else if (turn.humanStop) classification = 'human-stop';
     else if (turn.deliberateStop) classification = 'deliberate-stop';
     else if (turn.userDeny) classification = 'user-deny';
     else if (turn.humanSteering) classification = 'human-steering';
     else if (message.subtype !== 'success' || message.is_error === true) classification = 'failed-result';
     else if (turn.otherToolError) classification = 'other-tool-error';
     this.log('Cancellation result classified', { ...diagnostic, classification });
-    if (classification !== 'host-attributed' && classification !== 'ambiguous') return;
+    if (state.hostShutdown || (classification !== 'host-attributed' && classification !== 'ambiguous')) return;
 
     const { humanInputCount } = state;
     const isNativeNotification = () => nextTurn.trigger === 'task-notification';
     const isCurrent = () =>
+      !state.hostShutdown &&
       (state.turn === nextTurn ||
         (state.finishedNativeTurn === nextTurn && !state.turn.trigger && !state.turn.active)) &&
       (nextTurn.trigger === undefined || isNativeNotification()) &&

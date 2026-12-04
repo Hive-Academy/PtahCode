@@ -17,6 +17,9 @@ export interface AgentDeliveryPlanInput {
   readonly hasLiveHandle: boolean;
 }
 
+export const CLAUDE_INTERRUPT_RESUME_REFUSAL =
+  'Claude lanes cannot interrupt a running turn for message delivery. Use queued delivery.';
+
 /** Pure plan used for both preview and the send-time recheck. */
 export function planAgentDelivery(input: AgentDeliveryPlanInput): AgentMessagePreview {
   const { agentId, delivery, info, effectiveCapabilities, hasLiveHandle } = input;
@@ -45,6 +48,8 @@ export function planAgentDelivery(input: AgentDeliveryPlanInput): AgentMessagePr
   }
   if (!running) return refuse('There is no active turn to steer.');
   if (has('steer')) return { ...base, mode: 'steer', supported: true, usesResume: false };
+  if (info.cli === 'claude' && has('interrupt') && has('continuation'))
+    return refuse(CLAUDE_INTERRUPT_RESUME_REFUSAL);
   if (has('interrupt') && has('continuation')) return {
     ...base, mode: 'interrupt-resume', supported: true, usesResume: false,
     lossDisclosure: { kind: 'partial-turn-work-lost', confirmationRequired: true, text: 'Interrupting discards unfinished work from the current turn.' },

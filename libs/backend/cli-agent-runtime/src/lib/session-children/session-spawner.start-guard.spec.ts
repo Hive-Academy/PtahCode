@@ -301,7 +301,7 @@ describe('SessionSpawnerService memory admission', () => {
     h.spawner.dispose();
   });
 
-  it('interrupts a host start completed after the parent SDK session ends', async () => {
+  it('waits for a late host start to go quiet before rolling it back', async () => {
     const h = queuedHarness();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -317,7 +317,19 @@ describe('SessionSpawnerService memory admission', () => {
     await flush();
     expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
     h.sessionEnd.notifyAll({ sessionId: PARENT_SDK_ID, workspaceRoot: start.child.worktreePath, cause: 'succeed' });
+    const id = start.child.childSessionId;
+    const record = {
+      tabId: id, token: 'late-start', nativeTurnActive: true, abortController: new AbortController(),
+      query: {}, activityHold: { readLiveWork: h.readLiveWork },
+    };
+    h.queryRecords.set(id, record);
     release();
+    await flush();
+    expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(h.provisioner.rollback).not.toHaveBeenCalled();
+
+    record.nativeTurnActive = false;
+    record.abortController.signal.dispatchEvent(new Event('abort'));
     await flush();
     expect(h.adapter.interruptSession).toHaveBeenCalledWith(start.child.childSessionId, expect.anything());
     expect(h.provisioner.rollback).toHaveBeenCalledTimes(1);

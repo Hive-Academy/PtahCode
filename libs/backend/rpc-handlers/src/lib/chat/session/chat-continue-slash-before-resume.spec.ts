@@ -763,24 +763,19 @@ describe('chat:continue — dead record (registered, not streaming)', () => {
   });
 });
 
-it('reports failed interruption as not delivered rather than sending to retired session', async () => {
+it('sends a typed "stop" as an ordinary follow-up without interrupting the running turn', async () => {
   const { service, interruptCurrentTurn, sendMessageToSession } = makeHarness(
     LIVE,
     true,
   );
-  interruptCurrentTurn.mockResolvedValue(false);
-  const result = await service.continueSession({
+  await service.continueSession({
     sessionId: SESSION_ID,
     tabId: TAB_ID,
     prompt: 'stop',
     workspacePath: OPEN_FOLDER,
   } as ChatContinueParams);
-  expect(interruptCurrentTurn).toHaveBeenCalledTimes(1);
-  expect(sendMessageToSession).not.toHaveBeenCalled();
-  expect(result).toEqual({
-    success: false,
-    error: expect.stringContaining('Your follow-up was not sent'),
-  });
+  expect(interruptCurrentTurn).not.toHaveBeenCalled();
+  expect(sendMessageToSession).toHaveBeenCalledTimes(1);
 });
 
 it('forwards a first-message skill through chat:start to the SDK adapter', async () => {

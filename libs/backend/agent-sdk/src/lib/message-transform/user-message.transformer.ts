@@ -33,6 +33,13 @@ interface ProviderToolStop {
 // Associate the exact live SDK frame with tool IDs captured before Ptah
 // closed the owned query. Replayed transcript entries carry no attribution.
 const providerToolStops = new WeakMap<SDKUserMessage, ProviderToolStop>();
+const hostShutdownToolResults = new WeakSet<Pick<ToolResultBlock, 'type' | 'tool_use_id'>>();
+
+export function attributeHostShutdownToolResult(
+  result: Pick<ToolResultBlock, 'type' | 'tool_use_id'>,
+): void {
+  hostShutdownToolResults.add(result);
+}
 
 export function attributeProviderToolResults(
   message: SDKUserMessage,
@@ -48,6 +55,7 @@ function renderToolResult(
   result: ToolResultBlock,
   stop: ProviderToolStop | undefined,
 ): ToolResultBlock['content'] {
+  if (hostShutdownToolResults.has(result)) return 'The tool call stopped because the app was shutting down.';
   if (!result.is_error || !stop?.toolUseIds.has(result.tool_use_id)) return result.content;
   if (result.content === SDK_STOCK_CANCELLATION) return stop.text;
   if (!Array.isArray(result.content)) return result.content;

@@ -101,8 +101,8 @@ export function buildSessionSendTool(): MCPToolDefinition {
     description:
       'Send a message to one of your child sessions: the primary way to steer ' +
       'it. mode "queue" (default) starts a turn now when it is idle, or holds ' +
-      'the message until its current turn ends; "steer" interrupts the turn in ' +
-      'flight and starts a new one with the message; "if-idle" delivers only ' +
+      'the message until its current turn ends. "steer" also queues while busy. ' +
+      '"if-idle" delivers only ' +
       'when it is idle and is refused as busy otherwise. The result states the ' +
       'effect, or the refusal with its reason. ' +
       HELD_NOTE,
@@ -147,7 +147,7 @@ export function buildSessionStopTool(): MCPToolDefinition {
   return {
     name: SESSION_STOP_TOOL_NAME,
     description:
-      'Stop one of your child sessions (cancels queued admission if not yet started). ' +
+      'Stop a child when its turn is quiet, or cancel a queued start. ' +
       'On a handed-off id it refuses and names the successor unless followHandoff: true. ' +
       'Tab, transcript, worktree and branch remain. ' +
       HELD_NOTE,
