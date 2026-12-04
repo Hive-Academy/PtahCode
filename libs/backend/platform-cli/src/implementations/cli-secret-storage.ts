@@ -252,7 +252,10 @@ export class CliSecretStorage implements ISecretStorage {
     try {
       return decrypted + decipher.final('utf-8');
     } catch {
-      // Authentication failures are reported by readSnapshot without payloads.
+      // degradation-audit: reported — warns without exposing secret material.
+      console.warn(
+        '[CliSecretStorage] Failed to decrypt secrets file — starting fresh',
+      );
       return null;
     }
   }
@@ -276,12 +279,7 @@ export class CliSecretStorage implements ISecretStorage {
 
     const salt = Buffer.from(store.data.salt, 'hex');
     const plaintext = this.decrypt(store.data, salt);
-    if (plaintext === null) {
-      console.warn(
-        '[CliSecretStorage] Failed to decrypt secrets file — starting fresh',
-      );
-      return emptySnapshot();
-    }
+    if (plaintext === null) return emptySnapshot();
 
     const parsed = parseJson(plaintext);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
