@@ -168,7 +168,7 @@ describe('decideBackgroundAdmission', () => {
       ...base,
       facts: { ...AUTHENTICATED, auth: 'checked-on-open' },
     });
-    const disclosures = ['native-automatic-mode', 'vendor-retains-history', 'tools-off-reads-workspace', 'not-verified'];
+    const disclosures = ['vendor-retains-history', 'tools-off-reads-workspace', 'not-verified'];
     expect(admitted.disclosures).toEqual([...disclosures, 'checked-on-open']);
     expect(admitted.cause).toBeUndefined();
     expect(admitted.reasonKey).toBeUndefined();

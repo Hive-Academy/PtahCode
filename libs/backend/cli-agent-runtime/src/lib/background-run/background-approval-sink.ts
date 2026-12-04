@@ -26,10 +26,12 @@ export class BackgroundApprovalSink implements ProviderApprovalSink {
   constructor(
     private readonly providerId: BackgroundAcpProviderId,
     private readonly onIdentity: (toolCallId: string | undefined, name: string | undefined) => void,
+    private readonly autoApprove = true,
   ) {}
 
   async request(request: ProviderApprovalRequest, signal: AbortSignal): Promise<ProviderApprovalDecision> {
     if (signal.aborted) return 'cancel';
+    if (!this.autoApprove) return 'decline';
     this.onIdentity(request.toolCallId, backgroundPtahToolName(this.providerId, request.title));
     return signal.aborted ? 'cancel' : 'accept';
   }

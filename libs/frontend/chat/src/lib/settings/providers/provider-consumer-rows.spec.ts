@@ -173,7 +173,7 @@ describe('provider consumer rows', () => {
     expect(enhancement.excludedProviderReasons['grok-cli']).toBe('planned for a later phase');
     expect(enhancement.excludedProviderReasons['opencode-cli']).toBe('planned for a later phase');
     expect(setup.providerNotices['kimi-cli']).toEqual(expect.arrayContaining([
-      expect.stringContaining('can read and write project files'),
+      expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),
       expect.stringContaining('keeps its own local history'),
       'Sign-in is checked when the job starts.',
     ]));
@@ -183,6 +183,18 @@ describe('provider consumer rows', () => {
       'Setup’s tools-off steps run with no tools.',
     ]);
     expect(decideConsumerAdmission('setup', 'kimi-cli', data).saveable).toBe(true);
+  });
+
+  it('shows the tools-off disclosure for native ACP Enhancement', () => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX);
+    const [, , enhancement] = buildConsumerRows(sources(), route, () => null, { ...available, data });
+    for (const provider of ['kimi-cli', 'antigravity-cli']) {
+      expect(enhancement.providerNotices[provider]).toEqual([
+        expect.stringContaining('keeps its own local history'),
+        expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),
+      ]);
+    }
+    expect(enhancement.providerNotices['openai-codex']).toBeUndefined();
   });
 
   it('uses both Setup cells when one blocks the role', () => {

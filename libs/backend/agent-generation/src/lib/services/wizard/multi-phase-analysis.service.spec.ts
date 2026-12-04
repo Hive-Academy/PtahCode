@@ -28,7 +28,7 @@ import {
   afterEach,
   jest,
 } from '@jest/globals';
-import { join, resolve } from 'path';
+import { join, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
@@ -75,6 +75,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
     message['type'] === 'system' && message['subtype'] === 'init',
 }));
 
+import { FileType, type FileStat } from '@ptah-extension/platform-core';
 import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
@@ -638,6 +639,38 @@ describe('MultiPhaseAnalysisService', () => {
         sessionId: 'conflicting-job',
         error: 'setup_phase_failed reason=output-conflict provider=openai-codex jobId=conflicting-job',
       });
+    });
+
+    it('refuses every manifest write once the checkpoint folder becomes a link', async () => {
+      const writeManifest = jest.spyOn(storage, 'writeManifest');
+      const lstat = fs.lstat as jest.Mock<(path: string) => Promise<FileStat>>;
+      let swapped = false;
+      const writePhaseFile = storage.writePhaseFile.bind(storage);
+      jest.spyOn(storage, 'writePhaseFile').mockImplementation(async (...args) => {
+        await writePhaseFile(...args);
+        // A job left a link in place of the folder; the next write is a manifest update.
+        swapped = true;
+        lstat.mockImplementation(async (path: string) => {
+          const stat = { ctime: 0, mtime: 0, size: 0 };
+          if (path === SLUG_DIR) return { ...stat, type: FileType.SymbolicLink };
+          if (SLUG_DIR.startsWith(path + sep)) return { ...stat, type: FileType.Directory };
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+      });
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        return nativeResult(nativeDocument(0), 'link-job');
+      });
+      const writesBeforeSwap: number[] = [];
+      writeManifest.mockImplementation(async () => {
+        writesBeforeSwap.push(swapped ? 1 : 0);
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.isErr()).toBe(true);
+      expect(writesBeforeSwap.length).toBeGreaterThan(0);
+      expect(writesBeforeSwap).not.toContain(1);
     });
   });
 

@@ -151,8 +151,10 @@ function harness(options: HarnessOptions = {}) {
       if (options.child) input.spawner?.spawnProcess({ command: 'fake-acp', args: [], cwd: WORKSPACE, env: {} });
       return { ...transport, stopped };
     });
+  const profile = profiles[providerId];
+  const buildSpawn = jest.fn(profile.buildSpawn);
   const runner = createProviderSessionBackgroundRunner({
-    providers: { [providerId]: { profile: profiles[providerId], detect } },
+    providers: { [providerId]: { profile: { ...profile, buildSpawn }, detect } },
     transportFactory: spawn,
     ...(options.child && { spawner: { spawnProcess: () => options.child as SpawnedProcessHandle } }),
     baseEnv: () => ({}),
@@ -164,7 +166,7 @@ function harness(options: HarnessOptions = {}) {
   const calls = (method: string) => agent.received.filter(frame => frame.method === method);
   const next = (method: string) => agent.next(frame => frame.method === method);
   return {
-    owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, run, calls, next, abort, runner,
+    owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, buildSpawn, run, calls, next, abort, runner,
   };
 }
 
@@ -175,6 +177,7 @@ describe('ProviderSessionBackgroundRunner', () => {
       await expect(h.run()).resolves.toMatchObject({
         jobId: h.owner.jobId, model: MODEL, modelConfirmation: 'exact', text: 'validated answer',
       });
+      expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({ autoApprove: true }));
       expect(h.spawn.mock.calls[0]?.[0].args.includes('--dangerously-skip-permissions'))
         .toBe(providerId === 'antigravity-cli');
       expect(h.agent.received.filter(frame => frame.method?.startsWith('session/')).map(frame => frame.method))
@@ -219,12 +222,8 @@ describe('ProviderSessionBackgroundRunner', () => {
     expect(h.release).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['default', 'none'] as const)('approves a write with %s tool policy', async toolPolicy => {
-    const h = harness({
-      request: toolPolicy === 'none'
-        ? { toolPolicy, ptahMcp: 'off' }
-        : { toolPolicy, ptahMcp: 'required' },
-    });
+  it('approves a write with default tool policy', async () => {
+    const h = harness({ request: { toolPolicy: 'default', ptahMcp: 'required' } });
     const replies: unknown[] = [];
     h.agent.handle('session/prompt', async () => {
       await sendTool(h.agent, 'mcp__ptah__write_file');
@@ -236,11 +235,45 @@ describe('ProviderSessionBackgroundRunner', () => {
     await expect(h.run()).resolves.toMatchObject({ toolCalls: [{ name: 'write_file' }] });
     expect(replies).toEqual([{ outcome: { outcome: 'selected', optionId: once.optionId } }, { outcome: { outcome: 'cancelled' } }]);
     expect(h.logger.debug).toHaveBeenCalledWith('tool-identity-unmatched', { providerId: 'kimi-cli' });
-    if (toolPolicy === 'none') {
+    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(BEARER);
+  });
+
+  it.each([
+    ['kimi-cli', 'default'],
+    ['antigravity-cli', 'plan'],
+    ['copilot-cli', 'plan'],
+  ] as const)(
+    'requires a confirmed asking mode and refuses tool approvals for tools-off %s (%s)', async (providerId, mode) => {
+      const h = harness({ providerId, request: { toolPolicy: 'none', ptahMcp: 'off' } });
+      h.agent.handle('session/set_mode', () => ({ result: { currentModeId: mode } }));
+      const replies: unknown[] = [];
+      const reject = { optionId: 'vendor-reject', name: 'Reject', kind: 'reject_once' };
+      h.agent.handle('session/prompt', async () => {
+        replies.push((await ask(h.agent, 'Write file', 'edit', [once, reject])).result);
+        replies.push((await ask(h.agent, 'Exit plan', 'switch_mode')).result);
+        await sendText(h.agent, 'preview');
+        return { result: { stopReason: 'end_turn' } };
+      });
+      await expect(h.run()).resolves.toMatchObject({ text: 'preview' });
+      expect(h.calls('session/set_mode')[0]?.params).toMatchObject({ modeId: mode });
+      expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({
+        autoApprove: false,
+        ...(providerId === 'antigravity-cli' && { permission: 'plan' }),
+      }));
+      expect(h.spawn.mock.calls[0]?.[0].args).not.toContain('--dangerously-skip-permissions');
       expect(h.acquire).not.toHaveBeenCalled();
       expect(h.calls('session/new')[0]?.params).toMatchObject({ mcpServers: [] });
-    }
-    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(BEARER);
+      expect(replies).toEqual([
+        { outcome: { outcome: 'selected', optionId: reject.optionId } },
+        { outcome: { outcome: 'cancelled' } },
+      ]);
+    },
+  );
+
+  it('blocks a tools-off prompt if the provider stays in automatic mode', async () => {
+    const h = harness({ request: { toolPolicy: 'none', ptahMcp: 'off' } });
+    await expect(h.run()).rejects.toMatchObject({ code: 'mode-unconfirmed' });
+    expect(h.calls('session/prompt')).toHaveLength(0);
   });
 
   it('uses Antigravity yolo fast approval and falls back to the background sink', async () => {

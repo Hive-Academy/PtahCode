@@ -91,7 +91,7 @@ const ADMISSION_REASONS: Readonly<Record<BackgroundAdmissionCause, string>> = {
 
 const DISCLOSURE_COPY: Readonly<Record<BackgroundDisclosureKey, string>> = {
   'tools-off-reads-workspace':
-    'Tools-off steps run from the workspace folder using the CLI’s built-in tools and can read and write project files.',
+    'In tools-off runs, the CLI can read workspace files with its built-in tools. Ptah refuses every edit, command and mode change it asks for.',
   'vendor-retains-history':
     'This CLI keeps its own local history of the prompt. Ptah cannot remove it.',
   'not-verified': 'Not verified on a real install.',
@@ -381,10 +381,10 @@ function makeRow(
       reasons.push([candidate, admissionReason(id, candidate, eligibility, decision)]);
     } else {
       const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
-      const toolsOffDisclosures = id === 'setup' &&
-        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell.disclosures;
-      if (toolsOffDisclosures && toolsOffDisclosures.includes('native-automatic-mode') &&
-          !toolsOffDisclosures.includes('tools-off-reads-workspace')) {
+      const toolsOffCell = id === 'setup' &&
+        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell;
+      if (toolsOffCell && toolsOffCell.status === 'supported' &&
+          decision.disclosures.includes('native-automatic-mode')) {
         copy.push('Setup’s tools-off steps run with no tools.');
       }
       if (decision.reasonKey) copy.unshift(ADMISSION_REASONS[decision.reasonKey]);

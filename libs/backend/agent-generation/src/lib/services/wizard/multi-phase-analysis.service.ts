@@ -585,6 +585,9 @@ export class MultiPhaseAnalysisService {
           await this.validateNativeCheckpointPath(workspacePath, nativeRoot, slugDir);
         }
       }
+      // A native job runs in automatic mode and can replace the checkpoint folder with a
+      // link before the next manifest write, so every native write re-checks the path.
+      const checkedRoot = nativeRoot;
       checkpoint = await AnalysisRunCheckpoint.open(
         this.storageService,
         this.fs,
@@ -593,6 +596,9 @@ export class MultiPhaseAnalysisService {
         folderName,
         analysisPair,
         resume,
+        launch.kind === 'native'
+          ? (directory) => this.validateNativeCheckpointPath(workspacePath, checkedRoot, directory)
+          : undefined,
       );
       const { slugDir, manifest } = checkpoint;
       runRecord.runId = manifest.runId;
@@ -796,6 +802,10 @@ export class MultiPhaseAnalysisService {
       if (!paused) {
         await checkpoint.finish();
         if (manifest.lifecycle === 'completed') {
+          if (launch.kind === 'native') {
+            // The sharing files live in the analysis folder a native job could have replaced.
+            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+          }
           await this.storageService.ensureSharingFiles(workspacePath);
           const linked = await this.claudeMdLinker.link(workspacePath);
           if (linked.error) this.logger.warn(`${SERVICE_TAG} ${linked.error}`);

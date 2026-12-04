@@ -60,14 +60,14 @@ Provider support for the Decision model, skill-synthesis lanes, scheduled jobs, 
 | Background role or step | Claude and existing providers | OpenAI Codex | Kimi and Antigravity | GitHub Copilot | Grok and OpenCode CLI |
 | --- | --- | --- | --- | --- | --- |
 | Setup steps that use tools | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
-| Setup steps that run without tools on Claude | No tools | No tools | CLI tools | CLI tools (unverified) | Unavailable |
+| Setup steps that run without tools on Claude | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
 | Memory curator | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
-| Enhancement | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
+| Enhancement | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
 
-Codex, Kimi, Antigravity, and Copilot background jobs run unattended in automatic mode. Ptah approves the permission requests it receives. If Ptah cannot confirm automatic mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude keeps its existing behavior and default tools.
+Codex, Kimi, Antigravity, and Copilot background jobs that use tools run unattended in automatic mode, and Ptah approves the permission requests it receives. Steps that run without tools, including Enhancement, run in a mode that asks first, and Ptah refuses every request. If Ptah cannot confirm the mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude keeps its existing behavior and default tools.
 
 - **OpenAI Codex** — Steps that need tools can read and write files inside the workspace sandbox. The sandbox is limited to the workspace and has no network access. Web search, apps, plugins, agents, and skills are disabled. Steps that need no tools run without tools, including tools from configured servers. All Codex background jobs use ephemeral threads and stay out of Codex history.
-- **Kimi, Antigravity, and GitHub Copilot** — These CLIs cannot switch off their built-in tools. Even a step that runs without tools on Claude runs from the workspace with the CLI's tools and can read and write project files. These CLIs may keep the prompt in their local history. Ptah cannot remove it.
+- **Kimi, Antigravity, and GitHub Copilot** — These CLIs cannot switch off their built-in tools. A step that runs without tools on Claude still runs from the workspace, where the CLI can read project files. Ptah refuses its edits, commands, and mode changes. Kimi runs these steps in its default mode, and Antigravity and Copilot in plan mode. Plan mode can still write the CLI's own plan files outside the workspace. These CLIs may keep the prompt in their local history. Ptah cannot remove it.
 
 When Ptah attaches a tool server to a background job, it attaches only its own. Servers configured in the CLI may also be available when the job can use them. Setup steps that run without tools on Claude receive no server from Ptah.
 

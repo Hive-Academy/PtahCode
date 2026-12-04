@@ -303,6 +303,11 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
       const binding = this.options.providers[providerId];
       if (!binding) throw owner.classify({ cause: 'unsupported-on-host' });
 
+      const autoApprove = request.toolPolicy === 'default';
+      // Tools-off refuses every permission request. Kimi's plan mode ends a task by asking to
+      // leave plan mode, so its refusal cancels the turn; Kimi's default mode asks before edits
+      // and shell commands instead. Antigravity's default mode was seen writing without asking.
+      const requiredMode = autoApprove ? 'auto' : providerId === 'kimi-cli' ? 'default' : 'plan';
       owner.setStage('acquire');
       const detection = await whileActive(signal, () => binding.detect(signal));
       if (!detection.installed) throw owner.classify({ cause: 'not-installed' });
@@ -346,7 +351,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           const call = turnTools.get(toolCallId);
           if (call) call.name = label;
         }
-      });
+      }, autoApprove);
       const onEvent = (event: ProviderSessionEvent): void => {
         switch (event.type) {
           case 'diagnostic': {
@@ -415,8 +420,8 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
             agentId: owner.jobId,
             workingDirectory: request.cwd,
             consumer: 'lane',
-            autoApprove: true,
-            ...(providerId === 'antigravity-cli' && { permission: 'yolo' }),
+            autoApprove,
+            ...(providerId === 'antigravity-cli' && { permission: autoApprove ? 'yolo' : 'plan' }),
             mcp,
             instructions: request.systemPrompt,
             model: requestedModel,
@@ -463,10 +468,10 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         throw owner.classify(failure);
       }
       const modelConfirmationDeadline = performance.now() + MODEL_CONFIRMATION_WINDOW_MS;
-      if (providerId !== 'antigravity-cli' && !(await whileActive(signal, () => session.setMode('auto')))) {
+      if (providerId !== 'antigravity-cli' && !(await whileActive(signal, () => session.setMode(requiredMode)))) {
         throw owner.classify(modeFailure());
       }
-      if (session.currentModeId !== 'auto') throw owner.classify(modeFailure());
+      if (session.currentModeId !== requiredMode) throw owner.classify(modeFailure());
       if (request.ptahMcp === 'required' && !session.attachedMcpServers()) {
         throw owner.classify({ cause: 'unreachable', stage: 'acquire', code: 'ptah-mcp-unavailable' });
       }
@@ -485,7 +490,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           owner.recordTerminal({ cause: 'unreachable', code: 'disconnected' });
           throw owner.classify();
         }
-        if (session.currentModeId !== 'auto') {
+        if (session.currentModeId !== requiredMode) {
           owner.recordTerminal(modeFailure());
           throw owner.classify();
         }

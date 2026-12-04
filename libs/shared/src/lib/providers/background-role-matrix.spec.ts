@@ -41,12 +41,13 @@ describe('Phase 1 background role matrix', () => {
   it.each(CELLS)('keeps Codex ephemeral, Copilot unverified, and excluded providers deferred in %s', (roleCell) => {
     const providers = BACKGROUND_ROLE_MATRIX[roleCell];
 
-    expect(providers['openai-codex']?.disclosures).toEqual(['native-automatic-mode']);
+    const toolsOff = roleCell === 'setup-tools-off' || roleCell === 'enhancement';
+    expect(providers['openai-codex']?.disclosures).toEqual(toolsOff ? undefined : ['native-automatic-mode']);
     expect(providers['copilot-cli']?.status).toBe('supported-unverified');
     for (const providerId of ['kimi-cli', 'antigravity-cli', 'copilot-cli']) {
       expect(providers[providerId]?.disclosures).toEqual(expect.arrayContaining([
         'vendor-retains-history',
-        'native-automatic-mode',
+        toolsOff ? 'tools-off-reads-workspace' : 'native-automatic-mode',
       ]));
     }
     for (const providerId of ['grok-cli', 'opencode-cli']) {
@@ -54,16 +55,16 @@ describe('Phase 1 background role matrix', () => {
     }
   });
 
-  it('records tools-off workspace access for all three Phase 1 ACP providers', () => {
-    const cells = BACKGROUND_ROLE_MATRIX['setup-tools-off'];
+  it.each(['setup-tools-off', 'enhancement'] as const)('records plan-mode workspace access for %s', role => {
+    const cells = BACKGROUND_ROLE_MATRIX[role];
     for (const providerId of ['kimi-cli', 'antigravity-cli']) {
       expect(cells[providerId]).toMatchObject({
         status: 'supported-with-difference',
-        disclosures: expect.arrayContaining(['tools-off-reads-workspace']),
+        differenceRef: 'tools-off-reads-workspace',
+        disclosures: ['vendor-retains-history', 'tools-off-reads-workspace'],
       });
     }
     expect(cells['copilot-cli']?.disclosures).toEqual(expect.arrayContaining([
-      'native-automatic-mode',
       'vendor-retains-history',
       'not-verified',
       'tools-off-reads-workspace',

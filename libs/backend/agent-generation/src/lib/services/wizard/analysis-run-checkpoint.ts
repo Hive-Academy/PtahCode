@@ -54,6 +54,7 @@ export class AnalysisRunCheckpoint {
     readonly slugDir: string,
     readonly manifest: MultiPhaseManifestV4,
     readonly resumed: boolean,
+    private readonly beforeWrite?: (slugDir: string) => Promise<void>,
   ) {
     this.baseDurationMs = manifest.totalDurationMs;
   }
@@ -62,6 +63,7 @@ export class AnalysisRunCheckpoint {
    * Open a run, pinning resume to the exact `(provider, model)` pair because
    * SDK sessions and outputs are provider- and model-specific. Legacy
    * pair-less unfinished checkpoints are incompatible and start fresh.
+   * `beforeWrite` runs before every manifest write and may throw to refuse it.
    */
   static async open(
     storage: AnalysisStorageService,
@@ -71,6 +73,7 @@ export class AnalysisRunCheckpoint {
     projectDescription: string,
     pair: ModelPair,
     resume: boolean,
+    beforeWrite?: (slugDir: string) => Promise<void>,
   ): Promise<AnalysisRunCheckpoint> {
     const analysisPair: ModelPair = {
       provider: pair.provider,
@@ -143,6 +146,7 @@ export class AnalysisRunCheckpoint {
         resumeDir,
         manifest,
         true,
+        beforeWrite,
       );
       await checkpoint.persist();
       return checkpoint;
@@ -189,6 +193,7 @@ export class AnalysisRunCheckpoint {
       created.slugDir,
       manifest,
       false,
+      beforeWrite,
     );
     await checkpoint.persist();
     return checkpoint;
@@ -333,6 +338,7 @@ export class AnalysisRunCheckpoint {
     this.manifest.updatedAt = new Date().toISOString();
     this.manifest.totalDurationMs =
       this.baseDurationMs + (Date.now() - this.sessionStart);
+    await this.beforeWrite?.(this.slugDir);
     await this.storage.writeManifest(
       this.slugDir,
       MultiPhaseManifestV4Schema.parse(this.manifest),

@@ -468,7 +468,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(networkBackoffs.remainingMs(ACTIVE_PROVIDER_KEY)).toBe(0);
   });
 
-  it.each([undefined, 51820])('passes the resolved SDK auth with MCP port %s', async mcpPort => {
+  it.each([undefined, 51820])('passes the resolved SDK auth and disables tools with MCP port %s', async mcpPort => {
     const h = makeHarness({ judgeDecision: PASS, candidateText: IMPROVED, mcpPort });
     const preview = await h.svc.generateProposal('deep-research', makeSettings(), { userInitiated: true });
     expect(preview.proposed).toBe(true);
@@ -484,7 +484,8 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
       cwd: '/home/u/project',
       model: AMBIENT_SDK_TARGET.model,
       prompt: request.prompt,
-      mcpServerRunning: mcpPort !== undefined,
+      mcpServerRunning: false,
+      toolAccess: 'none',
       ...(mcpPort === undefined ? {} : { mcpPort }),
       maxTurns: 1,
       lane: USER_ACTION_QUERY_LANE,
@@ -567,7 +568,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(h.judge.judge).toHaveBeenCalledTimes(1);
   });
 
-  it('uses a pinned native target with available Ptah MCP and saves through the host writer', async () => {
+  it('previews with a tools-off pinned native target and writes only on apply', async () => {
     const target: BackgroundRunTarget = {
       runtime: 'codex-app-server',
       providerId: 'openai-codex',
@@ -631,28 +632,30 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
       configSeed: { 'skills.enhancement.provider': 'openai-codex', 'skills.enhancement.model': 'gpt-fixture' },
     });
 
-    await expect(h.svc.enhance('deep-research', makeSettings())).resolves.toMatchObject({ changed: true });
+    const proposal = await h.svc.generateProposal('deep-research', makeSettings());
+    expect(proposal).toMatchObject({ proposed: true, proposedBody: IMPROVED });
+    expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
     expect(h.run).toHaveBeenCalledWith(expect.objectContaining({
       role: 'enhancement', providerId: 'openai-codex', model: 'gpt-fixture', scope: 'lane',
       workspaceRoot, cwd: workspaceRoot,
-      toolPolicy: 'default', ptahMcp: 'optional', maxTurns: 1, maxCorrections: 0,
+      toolPolicy: 'none', ptahMcp: 'off', maxTurns: 1, maxCorrections: 0,
       timeoutMs: ENHANCE_TIMEOUT_DEFAULT_MS, signal: expect.any(AbortSignal),
     }), expect.any(Function));
-    expect(acquire).toHaveBeenCalledWith({
-      jobId: expect.any(String), workspaceRoot, signal: expect.any(AbortSignal),
-    });
+    expect(acquire).not.toHaveBeenCalled();
     expect(h.assertTargetDispatchable).toHaveBeenCalledWith(target);
     expect(Object.isFrozen(target)).toBe(true);
     expect(configs).toMatchObject([{
       ephemeral: true,
-      sandbox: 'workspace-write',
+      sandbox: 'read-only',
       config: {
         approval_policy: 'never',
-        mcp_servers: { ptah: { url, default_tools_approval_mode: 'approve' } },
+        features: { shell_tool: false, unified_exec: false, apply_patch_freeform: false },
       },
     }]);
-    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).not.toHaveBeenCalled();
     expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    await expect(h.svc.applyProposal('skill', 'deep-research', proposal.proposalId as string))
+      .resolves.toMatchObject({ applied: true });
     expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledTimes(1);
     expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledWith({
       slug: 'deep-research',

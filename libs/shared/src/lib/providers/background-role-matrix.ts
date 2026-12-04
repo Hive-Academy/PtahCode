@@ -72,10 +72,12 @@ const SDK_CELLS = {
 // Codex tools-off disables tools. Both policies use ephemeral threads.
 const CODEX_DISCLOSURES = ['native-automatic-mode'] as const;
 
-// Both ACP policies can read and write project files in automatic mode.
-// Tools-off omits Ptah-supplied attachments.
+// ACP defaults run in automatic mode with workspace reads and writes.
+// Tools-off uses a confirmed mode that asks before edits (Kimi default, others plan):
+// built-in workspace reads may run, and every permission request is refused.
+// Ptah MCP is detached.
 const ACP_DISCLOSURES = ['native-automatic-mode', 'vendor-retains-history'] as const;
-const ACP_TOOLS_OFF_DISCLOSURES = [...ACP_DISCLOSURES, 'tools-off-reads-workspace'] as const;
+const ACP_TOOLS_OFF_DISCLOSURES = ['vendor-retains-history', 'tools-off-reads-workspace'] as const;
 
 const COPILOT_CELL = {
   status: 'supported-unverified',
@@ -123,7 +125,6 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       // P3b observed no shell calls. Disabling user MCP by name is inferred.
       evidence: ['P3b', 'P4'],
       observation: 'inferred',
-      disclosures: CODEX_DISCLOSURES,
     },
     'kimi-cli': {
       status: 'supported-with-difference',
@@ -175,29 +176,28 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   enhancement: {
     ...SDK_CELLS,
     'openai-codex': {
-      status: 'supported-with-difference',
-      evidence: ['P2', 'P3a'],
-      observation: 'observed',
-      differenceRef: 'native-automatic-mode',
-      disclosures: CODEX_DISCLOSURES,
+      status: 'supported',
+      evidence: ['P3b', 'P4'],
+      observation: 'inferred',
     },
     'kimi-cli': {
       status: 'supported-with-difference',
-      evidence: ['P1'],
+      evidence: ['P3', 'P4'],
       observation: 'observed',
-      differenceRef: 'native-automatic-mode',
-      disclosures: ACP_DISCLOSURES,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
     'antigravity-cli': {
       status: 'supported-with-difference',
-      evidence: ['P1'],
+      evidence: ['P3', 'P4'],
       observation: 'observed',
-      differenceRef: 'native-automatic-mode',
-      disclosures: ACP_DISCLOSURES,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
     'copilot-cli': {
       ...COPILOT_CELL,
-      differenceRef: 'native-automatic-mode',
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
     },
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
