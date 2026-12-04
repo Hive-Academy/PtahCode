@@ -110,9 +110,9 @@ describe('SdkBackgroundRunner', () => {
   it('matches the former Enhancement text query with MCP on and off', async () => {
     const { run, execute } = harness();
     const input = request({ role: 'enhancement', maxTurns: 1, systemPrompt: undefined, lane: 'enhancement' });
-    await expect(run(input)).resolves.toMatchObject({ text: 'final answer' });
+    await expect(run(input)).resolves.toMatchObject({ text: 'draftfinal answer' });
     await expect(run({ ...input, mcp: { running: false } }, { ...target, auth: null }))
-      .resolves.toMatchObject({ text: 'final answer' });
+      .resolves.toMatchObject({ text: 'draftfinal answer' });
 
     const expected = {
       cwd: input.cwd, model: target.model, prompt: input.prompt, maxTurns: 1, lane: 'enhancement',
@@ -122,6 +122,33 @@ describe('SdkBackgroundRunner', () => {
       execute.mock.calls;
     expect(attached).toStrictEqual({ ...expected, mcpServerRunning: true, mcpPort: 51820, auth: target.auth });
     expect(ambient).toStrictEqual({ ...expected, mcpServerRunning: false, auth: undefined });
+  });
+
+  it('keeps accumulated Enhancement text when a tool call hits the turn ceiling', async () => {
+    const { run } = harness([
+      assistant('first '),
+      assistant('second'),
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool', name: 'Read' }] } },
+      { type: 'result', subtype: 'error_max_turns', is_error: true },
+    ]);
+    const input = request({ role: 'enhancement', maxTurns: 1 });
+    await expect(run(input)).resolves.toMatchObject({
+      text: 'first second', hitTurnCeiling: true, toolCalls: [{ name: 'Read' }],
+    });
+  });
+
+  it.each([
+    ['error_max_turns', []],
+    ['error_during_execution', [assistant('candidate text')]],
+  ] as const)('returns a typed Enhancement failure for %s without usable output', async (subtype, messages) => {
+    const { run, close } = harness([
+      ...messages,
+      { type: 'result', subtype, is_error: true, errors: ['private upstream detail'] },
+    ]);
+    await expect(run(request({ role: 'enhancement', maxTurns: 1 }))).rejects.toMatchObject({
+      cause: 'unreachable', message: 'The background run could not reach or stop its runtime.',
+    });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('forwards tools-off access and only retries when validation rejects an output', async () => {

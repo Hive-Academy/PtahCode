@@ -110,6 +110,33 @@ describe('BackgroundRunOwner', () => {
     expect(owner.classify().message).not.toContain('raw runtime details');
   });
 
+  it('starts remaining and late cleanup even when the first closer hangs', async () => {
+    jest.useFakeTimers();
+    try {
+      const { owner } = openOwner();
+      const remaining = jest.fn();
+      const hung = jest.fn(() => new Promise<void>(() => undefined));
+      owner.addCloser(remaining);
+      owner.addCloser(hung);
+
+      const failure = expect(owner.settle()).rejects.toMatchObject({ code: 'settlement-timeout' });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(hung).toHaveBeenCalledTimes(1);
+      expect(remaining).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2000);
+      await failure;
+      expect(remaining).toHaveBeenCalledTimes(1);
+
+      const late = jest.fn();
+      owner.addCloser(late);
+      await Promise.resolve();
+      expect(late).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 1000);
+
   it('aborts on the reported tool-event ceiling and still settles', async () => {
     const { owner } = openOwner();
     owner.setStage('turn');

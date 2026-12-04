@@ -107,6 +107,8 @@ export interface IBackgroundNativeRunner {
   availability(providerId: string): BackgroundNativeRunnerAvailability;
   run(request: BackgroundRunRequest, target: BackgroundRunTarget, owner: BackgroundRunOwner): Promise<BackgroundRunResult>;
   shutdown(budgetMs: number): Promise<void>;
+  /** Escalate shutdown for owned native processes and fence late acquisitions. */
+  forceKill?(): Promise<void>;
 }
 
 export interface IBackgroundNativeRunnerRegistry {

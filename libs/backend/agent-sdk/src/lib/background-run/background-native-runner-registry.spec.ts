@@ -135,4 +135,26 @@ describe('BackgroundNativeRunnerRegistry', () => {
     });
     expect(warn.mock.calls).toEqual([['settlement-timeout', { kind: 'codex-app-server' }]]);
   });
+
+  it('forces cleanup at budget expiry even when the caller never starts settlement', async () => {
+    const { registry } = makeRegistry();
+    const owner = registry.openJob(request('openai-codex'));
+    const close = jest.fn(() => new Promise<void>(() => undefined));
+    owner.addCloser(close);
+    const forceKill = jest.fn().mockResolvedValue(undefined);
+    registry.register({
+      kind: 'codex-app-server',
+      availability: () => 'available',
+      run: jest.fn(),
+      shutdown: jest.fn().mockResolvedValue(undefined),
+      forceKill,
+    });
+
+    await expect(registry.shutdownAll(1)).rejects.toMatchObject({ code: 'settlement-timeout' });
+    expect(owner.signal.aborted).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(forceKill).toHaveBeenCalledTimes(1);
+    await expect(owner.settle()).rejects.toMatchObject({ code: 'settlement-timeout' });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });

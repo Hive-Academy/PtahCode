@@ -1,6 +1,6 @@
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   mapBackgroundAdmissionCause,
+  toBackgroundMatrixProviderId,
   type BackgroundRoleCell,
 } from '@ptah-extension/shared';
 import { inject, injectable } from 'tsyringe';
@@ -87,16 +87,16 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
     try {
       const target = Object.freeze(await whileActive(owner, () => resolve(owner.signal)));
       owner.setTarget(target);
+      const sdkEnhancement = target.runtime === 'claude-sdk' && request.role === 'enhancement';
+      if (sdkEnhancement || (target.runtime === 'claude-sdk' && request.role === 'memory-curator')) {
+        owner.disarmDeadline();
+      }
       await whileActive(owner, () => this.targetResolver.assertTargetDispatchable(target));
 
       const cell: BackgroundRoleCell = request.role === 'setup'
         ? (request.toolPolicy === 'none' ? 'setup-tools-off' : 'setup-tools')
         : request.role;
-      // SDK snapshots use the direct transport id. The eligibility matrix uses
-      // the picker id for that same provider. Attribution keeps the snapshot id.
-      const providerId = target.runtime === 'claude-sdk' && target.providerId === ANTHROPIC_DIRECT_PROVIDER_ID
-        ? 'claude-cli'
-        : target.providerId;
+      const providerId = toBackgroundMatrixProviderId(target.providerId);
       const decision = await whileActive(owner, () => this.eligibility.decideCell(cell, providerId, {
         isSavedPin: target.authSource === 'pinned',
         workspaceRoot: request.workspaceRoot,
@@ -106,12 +106,14 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
         const refusal = mapBackgroundAdmissionCause(decision.cause ?? 'unsupported-on-host').router;
         throw owner.classify(refusal);
       }
-      if (target.authSource === 'fallback-active' && decision.disclosures.includes('checked-on-open')) {
+      if (target.runtime !== 'claude-sdk' &&
+          target.authSource === 'fallback-active' && decision.disclosures.includes('checked-on-open')) {
         throw owner.classify({ cause: 'auth' });
       }
 
       const runner = target.runtime === 'claude-sdk' ? this.sdk : this.registry.get(target.runtime);
       if (!runner) throw owner.classify({ cause: 'unsupported-on-host' });
+      if (sdkEnhancement) owner.restartDeadline();
       const output = await whileActive(owner, () => runner.run(request, target, owner));
       result = { ...output, jobId: owner.jobId, target: toBackgroundRunResultTarget(target) };
     } catch (error) {

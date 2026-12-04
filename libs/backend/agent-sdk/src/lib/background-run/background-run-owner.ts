@@ -8,6 +8,7 @@ import {
 import type { BackgroundRunRequest, BackgroundRunTarget } from './background-run.types';
 
 type Closer = () => void | Promise<void>;
+const SETTLEMENT_GRACE_MS = 1000;
 
 export interface BackgroundRunTerminalEvent {
   readonly cause: BackgroundRunErrorCause;
@@ -25,12 +26,14 @@ export class BackgroundRunOwner {
 
   private readonly closers: Closer[] = [];
   private readonly pending = new Set<Promise<void>>();
-  private readonly deadline: ReturnType<typeof setTimeout>;
+  private deadline?: ReturnType<typeof setTimeout>;
+  private settlementTimer?: ReturnType<typeof setTimeout>;
   private readonly onRequestAbort = () => this.abort('cancelled');
   private readonly onShutdown = () => this.abort('cancelled', 'host-shutting-down');
   private resolveSettled!: () => void;
   private rejectSettled!: (failure: BackgroundRunError) => void;
   private settling = false;
+  private finished = false;
   private terminal?: BackgroundRunTerminalEvent;
   private abortFailure?: BackgroundRunError;
   private settlementFailure?: BackgroundRunError;
@@ -56,7 +59,7 @@ export class BackgroundRunOwner {
 
     request.signal.addEventListener('abort', this.onRequestAbort, { once: true });
     shutdownSignal?.addEventListener('abort', this.onShutdown, { once: true });
-    this.deadline = setTimeout(() => this.abort('timeout'), request.timeoutMs);
+    this.restartDeadline();
     if (shutdownSignal?.aborted) this.onShutdown();
     if (request.signal.aborted) this.onRequestAbort();
   }
@@ -79,6 +82,18 @@ export class BackgroundRunOwner {
 
   setStage(stage: BackgroundRunStage): void {
     this.stage = stage;
+  }
+
+  disarmDeadline(): void {
+    clearTimeout(this.deadline);
+    this.deadline = undefined;
+  }
+
+  restartDeadline(): void {
+    this.disarmDeadline();
+    if (this.settling || this.signal.aborted) return;
+    this.deadline = setTimeout(() => this.abort('timeout'), this.request.timeoutMs);
+    this.deadline.unref?.();
   }
 
   /** The runner calls this when the job's reported tool-event count hits the ceiling. */
@@ -142,20 +157,32 @@ export class BackgroundRunOwner {
   settle(): Promise<void> {
     if (!this.settling) {
       this.settling = true;
+      this.settlementTimer = setTimeout(() => this.failSettlement(), SETTLEMENT_GRACE_MS);
+      this.settlementTimer.unref?.();
       void this.drain();
     }
     return this.settled;
   }
 
-  /** Permanently fail the receipt while any outstanding cleanup continues. */
-  failSettlement(): BackgroundRunError {
+  /** Stop waiting at host shutdown and start any cleanup the caller has not reached. */
+  forceAbort(): BackgroundRunError {
+    this.abort('cancelled', 'host-shutting-down');
+    return this.failSettlement();
+  }
+
+  private failSettlement(): BackgroundRunError {
     const failure = this.rememberSettlementFailure();
-    this.rejectSettled(failure);
+    this.settling = true;
+    for (const close of this.closers.splice(0).reverse()) {
+      this.startCloser(close);
+    }
+    this.finishSettlement();
     return failure;
   }
 
   private abort(cause: BackgroundRunErrorCause, code?: BackgroundRunErrorCode): void {
     if (this.signal.aborted) return;
+    this.disarmDeadline();
     this.abortFailure = this.error(cause, code);
     this.controller.abort(this.abortFailure);
   }
@@ -178,7 +205,7 @@ export class BackgroundRunOwner {
       () => { this.pending.delete(tracked); },
       () => { this.pending.delete(tracked); },
     );
-    this.pending.add(tracked);
+    if (!this.finished) this.pending.add(tracked);
     return tracked;
   }
 
@@ -187,14 +214,24 @@ export class BackgroundRunOwner {
   }
 
   private async drain(): Promise<void> {
+    // A forced settlement releases these waits even if a resource never acknowledges close.
+    const stopWaiting = this.settled.catch(() => undefined);
     while (this.closers.length > 0) {
       const close = this.closers.pop();
-      if (close) await this.startCloser(close);
+      if (close) await Promise.race([this.startCloser(close), stopWaiting]);
     }
     while (this.pending.size > 0) {
-      await Promise.all(this.pending);
+      await Promise.race([Promise.all(this.pending), stopWaiting]);
     }
-    clearTimeout(this.deadline);
+    this.finishSettlement();
+  }
+
+  private finishSettlement(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.pending.clear();
+    clearTimeout(this.settlementTimer);
+    this.disarmDeadline();
     this.request.signal.removeEventListener('abort', this.onRequestAbort);
     this.shutdownSignal?.removeEventListener('abort', this.onShutdown);
     if (this.settlementFailure) {

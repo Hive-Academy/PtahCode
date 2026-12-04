@@ -264,6 +264,38 @@ function makeSdkAdapter(
 
 const EXTRACT_TRANSCRIPT = 'some real transcript content for extraction';
 
+it('completes an SDK curator pass beyond the old deadline after waiting for a slot', async () => {
+  jest.useFakeTimers();
+  try {
+    const query = makeInternalQuery({
+      messages: [
+        [{ type: 'tool_use', name: 'Read' }],
+        [{ type: 'text', text: '{"memories":[]}' }],
+      ],
+    });
+    const delayedQuery = makeInternalQuery({});
+    jest.mocked(delayedQuery.execute).mockImplementationOnce(async config => {
+      await new Promise<void>(resolve => setTimeout(resolve, 40_000));
+      const handle = await query.execute(config);
+      return {
+        ...handle,
+        stream: (async function* () {
+          await new Promise<void>(resolve => setTimeout(resolve, 125_000));
+          yield* handle.stream;
+        })(),
+      };
+    });
+    const adapter = makeSdkAdapter(makeLogger(), delayedQuery, makeWorkspace(''));
+    const extraction = adapter.extract(EXTRACT_TRANSCRIPT);
+    const completion = expect(extraction).resolves.toEqual({ status: 'extracted', drafts: [] });
+    await jest.advanceTimersByTimeAsync(165_000);
+    await completion;
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it.each([4080, null])('passes the former curator config through the router with MCP port %s', async port => {
   const query = makeInternalQuery({ text: '{"memories":[]}' });
   const adapter = makeSdkAdapter(

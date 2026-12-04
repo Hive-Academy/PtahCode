@@ -19,6 +19,7 @@ import {
   getAnthropicProvider,
   getBackgroundRoleCell,
   providerRuntimeFor,
+  toBackgroundMatrixProviderId,
   type BackgroundRole,
   type SetupPairState,
 } from '@ptah-extension/shared';
@@ -73,7 +74,8 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
       providerId, scope, request.workspaceRoot.trim(), request.model,
     );
     this.workspace.assertBackgroundQuota(providerId);
-    if (BACKGROUND_ROLE_CELLS[request.role].some(cell => getBackgroundRoleCell(cell, providerId)?.status === 'deferred')) {
+    const matrixProviderId = toBackgroundMatrixProviderId(providerId);
+    if (BACKGROUND_ROLE_CELLS[request.role].some(cell => getBackgroundRoleCell(cell, matrixProviderId)?.status === 'deferred')) {
       throw new BackgroundRunError('deferred-provider', { providerId });
     }
     if (!isKnownProvider(providerId)) {
@@ -123,8 +125,9 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
       const quotaProvider = ['claudeCli', 'claude-cli', 'apiKey'].includes(providerId)
         ? ANTHROPIC_DIRECT_PROVIDER_ID : providerId;
       this.workspace.assertBackgroundQuota(quotaProvider);
+      const matrixProviderId = toBackgroundMatrixProviderId(providerId);
       for (const cellId of BACKGROUND_ROLE_CELLS.setup) {
-        const cell = getBackgroundRoleCell(cellId, providerId);
+        const cell = getBackgroundRoleCell(cellId, matrixProviderId);
         if (cell?.status === 'deferred') {
           return state({ kind: 'unavailable', ...attempt, cause: 'deferred-provider' });
         }
@@ -171,8 +174,6 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
       }
       const { snapshot } = resolution;
       this.workspace.assertBackgroundQuota(snapshot.providerId);
-      Object.freeze(snapshot.auth.env);
-      Object.freeze(snapshot.auth);
       const workspaceModel = active && this.workspace.readBackgroundWorkspaceModel(providerId, active.authMethod, path);
       let modelSource: BackgroundRunTarget['modelSource'] = 'tier';
       if (pinnedModel && snapshot.model.toLowerCase() === pinnedModel.toLowerCase()) modelSource = 'pinned';
@@ -184,7 +185,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
         saved,
         target: Object.freeze({
           runtime, providerId: snapshot.providerId, model: snapshot.model, modelSource,
-          scope: 'mainAgent', authSource, auth: snapshot.auth,
+          scope: 'mainAgent', authSource, auth: freezeAuth(snapshot.auth),
         }),
       };
     } catch (error: unknown) {
@@ -253,7 +254,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     const { snapshot } = resolved;
     const target = Object.freeze({
       runtime: 'claude-sdk' as const, providerId: snapshot.providerId, model, modelSource,
-      authSource, scope, auth: snapshot.auth ?? null,
+      authSource, scope, auth: snapshot.auth ? freezeAuth(snapshot.auth) : null,
     });
     return { kind: 'ready-sdk', snapshot, target };
   }

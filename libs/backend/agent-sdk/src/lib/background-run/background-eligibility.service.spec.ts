@@ -169,6 +169,9 @@ describe('BackgroundEligibilityService', () => {
     expect(result.facts['openai-codex']).toEqual({
       connection: 'disconnected', auth: 'signed-out', stale: false,
     });
+    expect(await service.decideCell('memory-curator', 'claude-cli')).toMatchObject({
+      dispatchable: false, cause: 'disconnected',
+    });
     expect(result.inherited).toEqual({ setup: null, 'memory-curator': null, enhancement: null });
     expect(await service.decideCell('setup-tools', 'openai-codex')).toMatchObject({
       cause: 'disconnected',

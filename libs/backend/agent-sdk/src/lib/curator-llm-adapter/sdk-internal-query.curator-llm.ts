@@ -44,7 +44,8 @@ import type { ModelDispatchRoute } from './model-dispatch-provenance';
 const CURATOR_MODEL_SECTION = 'ptah';
 const CURATOR_MODEL_KEY = 'memory.curatorModel';
 const CURATOR_PROVIDER_KEY = 'memory.curatorProvider';
-const CURATOR_TIMEOUT_MS = 120_000;
+// Bounds target resolution and native runs. The SDK query has its own queue timeout and turn ceiling.
+const CURATOR_BACKGROUND_TIMEOUT_MS = 120_000;
 const CURATOR_MAX_TOOL_EVENTS = 48;
 
 // Input schemas describe the JSON before the curator normalizes individual drafts.
@@ -162,7 +163,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       ptahMcp: mcp.mcpServerRunning ? 'optional' : 'off',
       mcp: { running: mcp.mcpServerRunning, port: mcp.mcpPort },
       maxTurns: CURATOR_MAX_TURNS,
-      timeoutMs: CURATOR_TIMEOUT_MS,
+      timeoutMs: CURATOR_BACKGROUND_TIMEOUT_MS,
       maxToolEvents: CURATOR_MAX_TOOL_EVENTS,
       maxCorrections: 0,
       signal,

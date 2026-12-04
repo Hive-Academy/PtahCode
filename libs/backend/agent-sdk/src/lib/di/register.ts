@@ -1039,10 +1039,9 @@ export function registerSdkServices(
       {
         readProviderFacts: (...args) => {
           // The host can register its live adapter after constructing the SDK graph.
-          if (!c.isRegistered(BackgroundEligibilityFactsBinding, true)) {
-            throw new Error('Background eligibility facts adapter is not registered.');
-          }
-          return c.resolve(BackgroundEligibilityFactsBinding).facts.readProviderFacts(...args);
+          return c.isRegistered(BackgroundEligibilityFactsBinding, true)
+            ? c.resolve(BackgroundEligibilityFactsBinding).facts.readProviderFacts(...args)
+            : undefined;
         },
       },
       {
@@ -1050,6 +1049,8 @@ export function registerSdkServices(
           SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
         ).resolveInheritedTarget(...args),
       },
+      undefined,
+      c.resolve(TOKENS.LOGGER),
     )),
   });
   container.register<IBackgroundModelRunner>(

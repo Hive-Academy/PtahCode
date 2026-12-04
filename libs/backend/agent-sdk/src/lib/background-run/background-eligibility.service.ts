@@ -20,6 +20,7 @@ import {
   type MatrixCell,
   type NormalizedProviderFacts,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import type { BackgroundRunTarget, IBackgroundNativeRunnerRegistry } from './background-run.types';
 
@@ -34,11 +35,12 @@ export interface BackgroundProviderFactsInput {
 
 /** Reads safe host status metadata without opening or refreshing a session. */
 export interface BackgroundEligibilityFactsPort {
+  /** A host without a facts binding returns undefined. */
   readProviderFacts(
     providerIds: readonly string[],
     workspaceRoot?: string,
     signal?: AbortSignal,
-  ): Promise<ReadonlyMap<string, BackgroundProviderFactsInput>>;
+  ): Promise<ReadonlyMap<string, BackgroundProviderFactsInput>> | undefined;
 }
 
 /** Reads the target resolver's workspace selection without initializing auth or a runtime. */
@@ -58,6 +60,17 @@ const ROLE_CELLS = Object.values(BACKGROUND_ROLE_CELLS).flat();
 const PROVIDER_SESSION_IDS = new Set<string>(PROVIDER_SESSION_PROVIDER_IDS);
 const SDK_HOST: BackgroundHostFacts = { runner: 'present', availability: 'available' };
 const ABSENT_HOST: BackgroundHostFacts = { runner: 'absent', availability: 'not-admitted' };
+const SDK_FACTS_WITHOUT_BINDING: BackgroundProviderFactsInput = {
+  connection: 'connected',
+  authenticated: false,
+  authenticationCheckedOnOpen: true,
+  stale: false,
+};
+
+function eligibilityRuntimeFor(providerId: string) {
+  // Reserved ACP ids still report host availability while their cells are deferred.
+  return PROVIDER_SESSION_IDS.has(providerId) ? 'provider-session' : providerRuntimeFor(providerId);
+}
 
 function normalizeFacts(
   providerId: string,
@@ -82,6 +95,7 @@ export class BackgroundEligibilityService {
     private readonly providerFacts: BackgroundEligibilityFactsPort,
     private readonly targetResolver: BackgroundEligibilityTargetPort,
     private readonly matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
+    private readonly logger?: Pick<Logger, 'debug'>,
   ) {}
 
   async decideCell(
@@ -161,8 +175,7 @@ export class BackgroundEligibilityService {
   }
 
   private hostFor(providerId: string): BackgroundHostFacts {
-    // The reserved ACP ids can report host availability even while their matrix cells are deferred.
-    const runtime = PROVIDER_SESSION_IDS.has(providerId) ? 'provider-session' : providerRuntimeFor(providerId);
+    const runtime = eligibilityRuntimeFor(providerId);
     if (runtime === 'claude-sdk') return SDK_HOST;
 
     const runner = this.registry.get(runtime);
@@ -176,7 +189,17 @@ export class BackgroundEligibilityService {
 
   private async readFacts(providerIds: readonly string[], workspaceRoot?: string, signal?: AbortSignal) {
     try {
-      return await this.providerFacts.readProviderFacts(providerIds, workspaceRoot, signal);
+      const inputs = this.providerFacts.readProviderFacts(providerIds, workspaceRoot, signal);
+      if (inputs) return await inputs;
+
+      const fallback = new Map<string, BackgroundProviderFactsInput>();
+      for (const providerId of providerIds) {
+        if (eligibilityRuntimeFor(providerId) === 'claude-sdk') {
+          this.logger?.debug('Background facts adapter absent. SDK checks auth on open.', { providerId });
+          fallback.set(providerId, SDK_FACTS_WITHOUT_BINDING);
+        }
+      }
+      return fallback;
     } catch {
       return undefined;
     }

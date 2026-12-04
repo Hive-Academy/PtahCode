@@ -149,7 +149,8 @@ describe('BackgroundTargetResolver', () => {
   });
 
   it('keeps the strict SDK Setup snapshot with the supplied model-only pin', async () => {
-    const { resolver, profile } = harness();
+    const { resolver, profile, workspace } = harness();
+    const build = jest.spyOn(workspace, 'resolveBackgroundSetupSdk');
     const pin = { provider: null, model: 'setup-model' };
     const result = await resolver.resolveSetupTarget(workspaceRoot, pin);
     expect(result.kind).toBe('ready-sdk');
@@ -157,6 +158,16 @@ describe('BackgroundTargetResolver', () => {
     expect(profile.buildSetupProfile).toHaveBeenCalledTimes(1);
     expect(result.saved).toEqual({ ...pin, provenance: 'set' });
     expect(result.target).toMatchObject({ model: pin.model, modelSource: 'pinned', auth: result.snapshot.auth });
+    const original = await build.mock.results[0].value;
+    expect(original).toHaveProperty('snapshot');
+    if ('snapshot' in original) {
+      expect(Object.isFrozen(original.snapshot.auth)).toBe(false);
+      expect(Object.isFrozen(original.snapshot.auth.env)).toBe(false);
+      expect(result.target.auth).not.toBe(original.snapshot.auth);
+      expect(result.target.auth?.env).not.toBe(original.snapshot.auth.env);
+    }
+    expect(Object.isFrozen(result.target.auth)).toBe(true);
+    expect(Object.isFrozen(result.target.auth?.env)).toBe(true);
   });
 
   it('checks quota before SDK auth, availability or validation and rechecks only the dispatched provider', async () => {
@@ -195,6 +206,7 @@ describe('BackgroundTargetResolver', () => {
     const expected = await providerAuth.resolve(providerId, 'lane');
     resolveAuth.mockClear();
     const target = await resolver.resolveTarget({ ...request, providerId });
+    expect(target.providerId).toBe(providerId);
     expect(target.auth).toEqual(expected);
     expect(resolveAuth).toHaveBeenCalledTimes(1);
     if (target.auth) {
@@ -209,7 +221,24 @@ describe('BackgroundTargetResolver', () => {
     expect(result.kind).toBe('ready-sdk');
     if (result.kind !== 'ready-sdk') return;
     expect(profile.buildProfileForProvider).toHaveBeenCalledTimes(1);
-    expect(result.target.auth).toBe(result.snapshot.auth);
+    expect(result.target.auth).toEqual(result.snapshot.auth);
+  });
+
+  it('freezes a copy of inherited SDK auth and its env without mutating the snapshot', async () => {
+    const { resolver, workspace } = harness();
+    const auth = { env: {} };
+    const snapshot = { providerId: 'claude-cli', model: 'sonnet', auth };
+    jest.spyOn(workspace, 'resolveBackgroundForPath').mockResolvedValueOnce({
+      kind: 'sdk', snapshot, model: snapshot.model, modelSource: 'workspace',
+    });
+    const result = await resolver.resolveWorkspaceTarget('enhancement', workspaceRoot);
+    expect(result.target.auth).toEqual(auth);
+    expect(result.target.auth).not.toBe(auth);
+    expect(result.target.auth?.env).not.toBe(auth.env);
+    expect(Object.isFrozen(result.target.auth)).toBe(true);
+    expect(Object.isFrozen(result.target.auth?.env)).toBe(true);
+    expect(Object.isFrozen(auth)).toBe(false);
+    expect(Object.isFrozen(auth.env)).toBe(false);
   });
 
   it('checks a pre-aborted signal on every entry point and suppresses the abort reason', async () => {

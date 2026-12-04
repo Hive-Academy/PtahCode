@@ -11,7 +11,7 @@ import type { IBackgroundTargetResolver } from '../auth/background-target-resolv
 import { registerSdkServices } from '../di/register';
 import { SDK_TOKENS } from '../di/tokens';
 import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-timeout.error';
-import { BackgroundEligibilityService } from './background-eligibility.service';
+import { BackgroundEligibilityService, type BackgroundProviderFactsInput } from './background-eligibility.service';
 import { BackgroundEligibilityFactsBinding, BackgroundModelRouter } from './background-model-router';
 import { BackgroundNativeRunnerRegistry } from './background-native-runner-registry';
 import type { BackgroundRunFailure } from './background-run.errors';
@@ -66,7 +66,7 @@ function harness(resolved = target(), matrix?: BackgroundRoleMatrix) {
     resolveWorkspaceTarget: jest.fn(),
     assertTargetDispatchable: jest.fn().mockResolvedValue(undefined),
   };
-  const readProviderFacts = jest.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, {
+  const readProviderFacts = jest.fn(async (ids: readonly string[]) => new Map<string, BackgroundProviderFactsInput>(ids.map(id => [id, {
     connection: 'connected' as const, authenticated: true, stale: false, freshnessConfirmed: true,
   }])));
   const eligibility = new BackgroundEligibilityService(registry, { readProviderFacts }, {
@@ -95,6 +95,9 @@ function makeRunner<K extends BackgroundRunTarget['runtime']>(kind: K) {
 
 const runtimes = [
   ['claude-sdk', 'anthropic'],
+  ['claude-sdk', 'apiKey'],
+  ['claude-sdk', 'claudeCli'],
+  ['claude-sdk', 'claude-cli'],
   ['codex-app-server', agreement.providers.codex],
   ['provider-session', agreement.providers.kimi],
 ] as const;
@@ -147,6 +150,94 @@ describe('BackgroundModelRouter', () => {
     });
   });
 
+  it('lets an SDK curator run finish after the old 120-second deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const { router, sdk } = harness(target('claude-sdk', 'anthropic'));
+      const reply = sdk.run.getMockImplementation();
+      if (!reply) throw new Error('Expected an SDK runner fixture');
+      sdk.run.mockImplementationOnce(async (...args) => {
+        await new Promise<void>(resolve => setTimeout(resolve, 120_001));
+        return reply(...args);
+      });
+      const result = router.run(request({ role: 'memory-curator', timeoutMs: 120_000 }));
+      void result.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(120_001);
+      await expect(result).resolves.toMatchObject({ text: 'answer' });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['caller', 'host'] as const)('cancels a disarmed SDK curator run on %s abort', async source => {
+    jest.useFakeTimers();
+    try {
+      const { router, sdk, registry } = harness(target('claude-sdk', 'anthropic'));
+      sdk.run.mockImplementationOnce(() => new Promise(() => undefined));
+      const controller = new AbortController();
+      const expected = source === 'host' ? { cause: 'cancelled', code: 'host-shutting-down' } : { cause: 'cancelled' };
+      const result = router.run(request({
+        role: 'memory-curator', timeoutMs: 20, signal: controller.signal,
+      }));
+      void result.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(sdk.run).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(21);
+      if (source === 'host') await registry.shutdownAll(100);
+      else controller.abort();
+      await expect(result).rejects.toMatchObject(expected);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['native dispatch', 'SDK target resolution'] as const)('keeps the deadline during %s', async stage => {
+    jest.useFakeTimers();
+    try {
+      const { router, registry, resolver, sdk } = harness();
+      const native = makeRunner('codex-app-server');
+      registry.register(native);
+      if (stage === 'native dispatch') native.run.mockImplementationOnce(() => new Promise(() => undefined));
+      else resolver.resolveTarget.mockImplementationOnce(() => new Promise(() => undefined));
+      const result = expect(router.run(request({ role: 'memory-curator', timeoutMs: 20 })))
+        .rejects.toMatchObject({ cause: 'timeout' });
+      await jest.advanceTimersByTimeAsync(20);
+      await result;
+      expect(native.run).toHaveBeenCalledTimes(stage === 'native dispatch' ? 1 : 0);
+      expect(sdk.run).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('gives SDK Enhancement its full configured query timeout after resolution', async () => {
+    jest.useFakeTimers();
+    try {
+      const { router, sdk, resolver } = harness();
+      resolver.assertTargetDispatchable.mockImplementationOnce(() => new Promise(resolve => setTimeout(resolve, 3)));
+      let dispatched: AbortSignal | undefined;
+      sdk.run.mockImplementationOnce((_request, _target, owner) => {
+        dispatched = owner.signal;
+        return new Promise(() => undefined);
+      });
+      const result = expect(router.runWithResolution(request({ role: 'enhancement', timeoutMs: 20 }), async () => {
+        await new Promise<void>(resolve => setTimeout(resolve, 15));
+        return target('claude-sdk', 'anthropic');
+      })).rejects.toMatchObject({ cause: 'timeout' });
+      await jest.advanceTimersByTimeAsync(37);
+      expect(dispatched?.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await result;
+      expect(dispatched?.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('refuses fallback if authentication drops to checked-on-open on the final facts read', async () => {
     const kimi = agreement.providers.kimi;
     const { registry, router, readProviderFacts, eligibility } = harness();
@@ -181,6 +272,42 @@ describe('BackgroundModelRouter', () => {
     expect(readProviderFacts).toHaveBeenCalledTimes(1);
     expect(sdk.run.mock.calls[0][1]).toBe(fallback);
   });
+
+  it('dispatches an SDK fallback when authentication is checked on open', async () => {
+    const { router, sdk, readProviderFacts } = harness();
+    const fallback = { ...target('claude-sdk', 'anthropic'), authSource: 'fallback-active' } as const;
+    readProviderFacts.mockResolvedValueOnce(new Map([['claude-cli', {
+      connection: 'connected', authenticated: false, stale: false, authenticationCheckedOnOpen: true,
+    }]]));
+    await expect(router.runResolved(request({ role: 'memory-curator' }), fallback))
+      .resolves.toMatchObject({ runtime: 'claude-sdk' });
+    expect(sdk.run.mock.calls[0][1]).toBe(fallback);
+  });
+
+  it('returns a typed settlement timeout after the run deadline and removes the owner', async () => {
+    jest.useFakeTimers();
+    try {
+      const { router, registry } = harness();
+      const runner = makeRunner('codex-app-server');
+      registry.register(runner);
+      const close = jest.fn(() => new Promise<void>(() => undefined));
+      runner.run.mockImplementation(async (_request, _target, owner) => {
+        owner.addCloser(close);
+        return new Promise(() => undefined);
+      });
+      const result = expect(router.run(request({ timeoutMs: 20 }))).rejects.toMatchObject({
+        cause: 'unreachable', code: 'settlement-timeout',
+      });
+      await jest.advanceTimersByTimeAsync(20);
+      expect(close).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(2000);
+      await result;
+      expect(jest.getTimerCount()).toBe(0);
+      await expect(registry.shutdownAll(0)).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 1000);
 
   it('checks quota on the frozen provider before reading admission facts', async () => {
     const { router, resolver, readProviderFacts } = harness();
@@ -306,13 +433,22 @@ describe('BackgroundModelRouter', () => {
     const router = child.resolve<IBackgroundModelRunner>(SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER);
     const service = child.resolve(BackgroundEligibilityService);
     const checked = jest.spyOn(service, 'decideCell');
-    await expect(router.run(request())).rejects.toMatchObject({ cause: 'unreachable', code: 'disconnected' });
+    const native = makeRunner('codex-app-server');
+    child.resolve<BackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY).register(native);
+    await expect(router.run(request({ role: 'memory-curator' }))).resolves.toMatchObject({ runtime: 'claude-sdk' });
+    expect(logger.debug).toHaveBeenCalledWith(expect.any(String), { providerId: agreement.providers.sdk });
+    await expect(service.decideRole('setup', agreement.providers.sdk)).resolves.toMatchObject({ saveable: true });
+    const { facts } = await service.getEligibility();
+    expect(facts[agreement.providers.sdk]).toEqual({ connection: 'connected', auth: 'checked-on-open', stale: false });
+    expect(facts[agreement.providers.codex]).toEqual({ connection: 'disconnected', auth: 'signed-out', stale: false });
+    await expect(router.runResolved(request(), target())).rejects.toMatchObject({ cause: 'unreachable', code: 'disconnected' });
+    expect(native.run).not.toHaveBeenCalled();
 
     child.registerInstance(BackgroundEligibilityFactsBinding, new BackgroundEligibilityFactsBinding({ readProviderFacts }));
     await expect(service.decideRole('setup', agreement.providers.sdk)).resolves.toMatchObject({ saveable: true });
     await expect(router.run(request())).resolves.toMatchObject({ runtime: 'claude-sdk' });
-    expect(checked).toHaveBeenCalledTimes(2);
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(checked).toHaveBeenCalledTimes(3);
+    expect(execute).toHaveBeenCalledTimes(2);
     expect(child.resolve(BackgroundEligibilityService)).toBe(service);
     expect(readProviderFacts).toHaveBeenCalledWith([agreement.providers.sdk], undefined, undefined);
   });

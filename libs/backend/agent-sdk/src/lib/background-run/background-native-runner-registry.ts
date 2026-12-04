@@ -37,10 +37,8 @@ export class BackgroundNativeRunnerRegistry implements IBackgroundNativeRunnerRe
     this.assertOpen(request.providerId);
     const owner = new BackgroundRunOwner(request, this.shutdownController.signal);
     this.owners.add(owner);
-    void owner.settled.then(
-      () => { this.owners.delete(owner); },
-      () => { /* Keep the failed owner visible for shutdown diagnostics. */ },
-    );
+    const removeOwner = () => { this.owners.delete(owner); };
+    void owner.settled.then(removeOwner, removeOwner);
     return owner;
   }
 
@@ -93,6 +91,7 @@ export class BackgroundNativeRunnerRegistry implements IBackgroundNativeRunnerRe
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budgetExpired = new Promise<void>(resolve => {
       timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+      timer.unref?.();
     });
     try {
       await Promise.race([Promise.all([...ownerWaits, ...runnerWaits]), budgetExpired]);
@@ -102,7 +101,7 @@ export class BackgroundNativeRunnerRegistry implements IBackgroundNativeRunnerRe
 
     let failure: BackgroundRunError | undefined;
     for (const owner of [...failedOwners, ...pendingOwners]) {
-      const ownerFailure = owner.failSettlement();
+      const ownerFailure = owner.forceAbort();
       failure ??= ownerFailure;
       this.logger.warn('settlement-timeout', { jobId: owner.jobId, providerId: owner.providerId, pid: owner.pid });
     }
@@ -110,6 +109,9 @@ export class BackgroundNativeRunnerRegistry implements IBackgroundNativeRunnerRe
       this.logger.warn('settlement-timeout', { kind: runner.kind });
       failure ??= new BackgroundRunError('unreachable', { providerId: '', code: 'settlement-timeout' });
     }
-    if (failure) throw failure;
+    if (failure) {
+      await Promise.allSettled(runners.map(async runner => runner.forceKill?.()));
+      throw failure;
+    }
   }
 }

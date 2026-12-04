@@ -156,7 +156,7 @@ export class SdkBackgroundRunner {
       network.observe(message);
       if (isAssistantMessage(message)) {
         failed = message.error !== undefined;
-        text = '';
+        if (request.role !== 'enhancement') text = '';
         if (failed) continue;
         for (const block of message.message.content) {
           if (isTextBlock(block)) {
@@ -183,8 +183,9 @@ export class SdkBackgroundRunner {
           outputTokens: message.usage?.output_tokens,
         });
         if (isErrorResult(message)) {
-          // Curator has historically kept the final assistant text at its turn ceiling.
-          hitTurnCeiling = request.role === 'memory-curator' && message.subtype === 'error_max_turns';
+          // Both roles can use the text already produced at their turn ceiling.
+          hitTurnCeiling = message.subtype === 'error_max_turns' &&
+            (request.role === 'memory-curator' || (request.role === 'enhancement' && text.length > 0));
           failed ||= !hitTurnCeiling;
         } else {
           failed ||= message.is_error;
