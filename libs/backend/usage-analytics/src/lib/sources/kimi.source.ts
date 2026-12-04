@@ -50,6 +50,8 @@ interface Turn {
 }
 
 function parseJson(text: string): unknown {
+  // degradation-audit: reported - undefined fails the caller's schema parse, which counts the
+  // record as malformed and marks the Kimi source partial.
   try { return JSON.parse(text); } catch { return undefined; }
 }
 

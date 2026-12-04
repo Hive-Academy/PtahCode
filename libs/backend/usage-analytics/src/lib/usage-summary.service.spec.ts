@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  ANALYTICS_VALUATION_LIMIT,
   SessionStatsRepository,
   SessionStoreDatabase,
   SqliteSessionRecordRepository,
@@ -596,7 +597,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(price).toHaveBeenCalledTimes(2);
     expect(price).toHaveBeenCalledWith(expect.objectContaining({
       providerId: 'antigravity', inputUncachedTokens: 7, outputTokens: 3, cacheReadTokens: 11, cacheWriteTokens: 0,
-    }));
+    }), expect.any(AbortController));
     expect(summary.facts).toEqual(expect.arrayContaining([
       expect.objectContaining({ costUsd: 0.341, costSource: 'model-priced', inputUncachedTokens: 14 }),
       expect.objectContaining({ costUsd: 0, costSource: 'provider-reported' }),
@@ -609,26 +610,139 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(stored).toContainEqual(expect.objectContaining({ cost_authority: 'unpriced', known_cost_micro_usd: null }));
   });
 
-  it('attributes old Codex rows using one matching native session model and keeps unmatched rows unattributed', async () => {
+  it('attributes old Codex rows by exact native ID across rollout CWDs without adding disk spend', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, CODEX_HOME: dir });
+    jest.mocked(CodexSource.prototype.read).mockRestore();
+    const date = new Date(timestampMs).toISOString().slice(0, 10);
+    const folder = join(dir, 'sessions', ...date.split('-'));
+    mkdirSync(folder, { recursive: true });
+    const rollout = (filenameId: string, nativeId: string, models: string[]) => {
+      const timestamp = new Date(timestampMs).toISOString();
+      const records = [
+        { timestamp, type: 'session_meta', payload: { id: nativeId, cwd: 'C:/other/worktree' } },
+        ...models.map((model) => ({ timestamp, type: 'turn_context', payload: { model } })),
+        { timestamp, type: 'event_msg', payload: { type: 'token_count', info: {
+          last_token_usage: { input_tokens: 100, output_tokens: 1 },
+        } } },
+      ];
+      writeFileSync(join(folder, `rollout-${date}T00-00-00-${filenameId}.jsonl`), records.map((row) => JSON.stringify(row)).join('\n'));
+    };
+    rollout('native-codex', 'native-codex', ['gpt-5.5']);
+    rollout('wrong-id', 'different-id', ['gpt-5.5']);
+    rollout('conflicting', 'conflicting', ['gpt-5.5', 'gpt-6-luna']);
     await repository.recordUsage({ ...usage, sessionId: 'ptah-codex', nativeThreadId: 'native-codex',
       providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 });
-    await repository.recordUsage({ ...usage, sessionId: 'unmatched', providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 });
-    jest.mocked(CodexSource.prototype.read).mockResolvedValue({
-      status: { sourceId: 'codex', status: 'complete' },
-      contributions: [{
-        key: 'disk', sourceId: 'codex', sessionId: 'native-codex', providerId: 'openai-codex',
-        modelId: 'gpt-5.5', timestampMs, inputUncachedTokens: 100, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
-      }],
-    });
+    for (const threadId of ['missing', 'wrong-id', 'conflicting']) {
+      await repository.recordUsage({ ...usage, sessionId: threadId, nativeThreadId: threadId,
+        providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 });
+    }
     const service = new UsageAnalyticsService({ read: async () => empty }, {
       price: async () => ({ costUsd: 0.5, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled' }),
     }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts).toEqual([
-      expect.objectContaining({ modelId: '__unattributed__', costUsd: null }),
+      expect.objectContaining({ modelId: '__unattributed__', costUsd: null, inputUncachedTokens: 21 }),
       expect.objectContaining({ modelId: 'gpt-5.5', costUsd: 0.5, inputUncachedTokens: 7, sourceId: 'claude-ledger' }),
     ]);
     expect(summary.topSessions?.[0]).toMatchObject({ modelId: 'gpt-5.5', costUsd: 0.5 });
+  });
+
+  it('prices known models and enriches legacy rows before a slow Codex spend scan finishes', async () => {
+    await repository.recordUsage(usage);
+    await repository.recordUsage({ ...usage, sessionId: 'legacy', nativeThreadId: 'native',
+      providerId: 'codex', modelId: '__unattributed__' });
+    let finishScan: (result: UsageSourceResult) => void = () => undefined;
+    jest.mocked(CodexSource.prototype.read).mockReturnValue(new Promise((resolve) => { finishScan = resolve; }));
+    const price = jest.fn(async () => ({
+      costUsd: 0.5, cacheSavingsUsd: null, costSource: 'model-priced' as const, priceSource: 'bundled' as const,
+    }));
+    jest.spyOn(CodexSource.prototype, 'readLedgerModels').mockImplementation(async () => {
+      expect(price).toHaveBeenCalledTimes(1);
+      finishScan({ contributions: [], status: { sourceId: 'codex', status: 'partial', reason: 'time-budget' } });
+      return new Map([['native', 'gpt-5.5']]);
+    });
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'antigravity', costUsd: 0.5 }),
+      expect.objectContaining({ providerId: 'openai-codex', modelId: 'gpt-5.5', costUsd: 0.5 }),
+    ]));
+    expect(summary.sources).toContainEqual(expect.objectContaining({ sourceId: 'codex', reason: 'time-budget' }));
+    expect(summary.sources.find(({ sourceId }) => sourceId === 'claude-ledger')?.reason)
+      .not.toContain('Stored usage valuation is partial');
+  });
+
+  it('reports a model lookup deadline and keeps completed known-model pricing', async () => {
+    await repository.recordUsage(usage);
+    await repository.recordUsage({ ...usage, sessionId: 'legacy', nativeThreadId: 'native',
+      providerId: 'codex', modelId: '__unattributed__' });
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const modelBudget = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 5_000 ? modelBudget.signal : timeout(ms));
+    jest.spyOn(CodexSource.prototype, 'readLedgerModels').mockImplementation(() => {
+      queueMicrotask(() => modelBudget.abort());
+      return new Promise(() => undefined);
+    });
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'antigravity', costSource: 'model-priced' }),
+      expect.objectContaining({ modelId: '__unattributed__', costUsd: null }),
+    ]));
+    expect(summary.sources).toContainEqual(expect.objectContaining({
+      sourceId: 'claude-ledger', reason: 'Stored usage valuation is partial (Codex model lookup time budget)',
+    }));
+  });
+
+  it.each(['row limit', 'candidate read error'])('reports the workspace valuation %s', async (reason) => {
+    await repository.recordUsage(usage);
+    const candidates = await repository.getAnalyticsValuationRows(workspace, timestampMs, timestampMs + 1);
+    const read = jest.spyOn(repository, 'getAnalyticsValuationRows');
+    if (reason === 'row limit') {
+      const overflow = { ...candidates[0], needsPrice: 0 };
+      read.mockResolvedValue([...candidates, ...Array<typeof overflow>(ANALYTICS_VALUATION_LIMIT).fill(overflow)]);
+    } else {
+      read.mockRejectedValue(new Error('fixture read failure'));
+    }
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.sources).toContainEqual(expect.objectContaining({
+      sourceId: 'claude-ledger', reason: `Stored usage valuation is partial (${reason})`,
+    }));
+  });
+
+  it.each(['row limit', 'time budget'])('reports a foreign valuation %s on the repository only', async (reason) => {
+    await repository.recordUsage(usage);
+    await repository.recordUsage({ ...usage, sessionId: 'foreign', modelId: 'gemini-4-neon',
+      workspaceKey: workspace + '-worktree', worktreePath: workspace + '-worktree' });
+    const foreign = await repository.getOtherWorktreeValuationRows(workspace, repositoryId, timestampMs, timestampMs + 1);
+    const foreignBudget = new AbortController();
+    const pricing = new UsagePricingService({ getPricing: async () => null });
+    if (reason === 'row limit') {
+      const overflow = { ...foreign[0], needsPrice: 0 };
+      jest.spyOn(repository, 'getOtherWorktreeValuationRows')
+        .mockResolvedValue([...foreign, ...Array<typeof overflow>(ANALYTICS_VALUATION_LIMIT).fill(overflow)]);
+    } else {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      jest.spyOn(AbortSignal, 'timeout')
+        .mockImplementationOnce(timeout).mockImplementationOnce(() => foreignBudget.signal);
+      const price = pricing.price.bind(pricing);
+      jest.spyOn(pricing, 'price').mockImplementation((fact, budget) => {
+        if (fact.modelId !== 'gemini-4-neon') return price(fact, budget);
+        queueMicrotask(() => foreignBudget.abort());
+        return new Promise(() => undefined);
+      });
+    }
+    const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.repositories).toEqual([expect.objectContaining({
+      repositoryId, valuationPartialReason: `Other worktree valuation reached its ${reason}`,
+    })]);
+    expect(summary.facts).toEqual([expect.objectContaining({ modelId: usage.modelId, costSource: 'model-priced' })]);
+    expect(summary.sources.find(({ sourceId }) => sourceId === 'claude-ledger')?.reason)
+      .not.toContain('Stored usage valuation is partial');
   });
 
   it.each([

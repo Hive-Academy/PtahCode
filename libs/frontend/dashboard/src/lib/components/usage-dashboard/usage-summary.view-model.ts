@@ -125,7 +125,6 @@ export interface UsageViewModel {
     /** Known priced cost of the repository; `null` when nothing is priced. */
     readonly knownCostUsd: number | null;
     /** Share of the total known cost (at most 1); `null` when either is unknown. */
-    readonly knownCostShare: number | null;
     readonly knownCostLabel: string;
   })[];
   readonly topSessions: readonly UsageSessionRow[];
@@ -294,14 +293,12 @@ export function buildUsageViewModel(
       const knownCostUsd = repository.knownCostMicroUsd === null
         ? null
         : repository.knownCostMicroUsd / 1_000_000;
-      const share = shareOf(knownCostUsd, totalCostUsd);
       return {
         ...repository,
         displayName: repositoryDisplayName(repository.repositoryId),
         recordedTokens: (repository.inputTokens ?? 0) + (repository.outputTokens ?? 0) +
           (repository.cacheReadTokens ?? 0) + (repository.cacheWriteTokens ?? 0),
         knownCostUsd,
-        knownCostShare: share === null ? null : Math.min(1, share),
         knownCostLabel: knownCostUsd === null ? 'No priced cost recorded' : formatTableUsd(knownCostUsd),
       };
     }),

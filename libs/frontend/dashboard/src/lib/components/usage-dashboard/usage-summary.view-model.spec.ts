@@ -569,15 +569,13 @@ describe('repository usage view model', () => {
         worktreePaths: ['/work/tree'],
         recordedTokens: 15,
         knownCostUsd: 0.25,
-        // No priced fact in range: the total is unknown, so is the share.
-        knownCostShare: null,
         knownCostLabel: '$0.25',
         hasUnknownTokens: true,
       }),
     ]);
   });
 
-  it('names a repository by its last path segment and shares its cost of the known total', () => {
+  it('keeps repository known cost and workspace known cost independent', () => {
     const summary = UsageSummarySchema.parse({
       version: 1,
       generatedAt: '2026-10-20T12:00:00.000Z',
@@ -595,7 +593,8 @@ describe('repository usage view model', () => {
           outputTokens: 0,
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
-          knownCostMicroUsd: 1_000_000,
+          knownCostMicroUsd: 5_000_000,
+          valuationPartialReason: 'Other worktree valuation reached its time budget',
           hasUnknownTokens: false,
         },
         {
@@ -610,16 +609,17 @@ describe('repository usage view model', () => {
         },
       ],
     });
-    const [priced, unpriced] = buildUsageViewModel(summary)?.repositories ?? [];
+    const view = buildUsageViewModel(summary);
+    expect(view?.totalCostUsd).toBe(4);
+    const [priced, unpriced] = view?.repositories ?? [];
     expect(priced).toEqual(expect.objectContaining({
       displayName: 'ptah-extension',
-      knownCostUsd: 1,
-      knownCostShare: 0.25,
-      knownCostLabel: '$1.00',
+      knownCostUsd: 5,
+      knownCostLabel: '$5.00',
+      valuationPartialReason: 'Other worktree valuation reached its time budget',
     }));
     expect(unpriced).toEqual(expect.objectContaining({
       knownCostUsd: null,
-      knownCostShare: null,
       knownCostLabel: 'No priced cost recorded',
     }));
   });

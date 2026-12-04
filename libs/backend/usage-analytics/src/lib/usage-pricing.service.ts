@@ -1,14 +1,17 @@
 import { inject, injectable } from 'tsyringe';
 import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
 import { calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, isKimiCodeSubscriptionAlias, modelPricingLookupKeys, normalizePricingModelId, pricesCacheTokens, stripPricingEffortSuffix } from '@ptah-extension/shared';
-import type { CostSource } from '@ptah-extension/shared';
+import type { CostSource, ModelPricing } from '@ptah-extension/shared';
 import type { UsageContribution } from './usage-source.types';
+import { ABORTED, untilAborted } from './usage-deadline';
+
+const CATALOG_LOOKUP_BUDGET_MS = 500;
 
 @injectable()
 export class UsagePricingService {
   constructor(@inject(OpenRouterPricingService) private readonly openRouter: Pick<OpenRouterPricingService, 'getPricing'>) {}
 
-  async price(contribution: UsageContribution): Promise<{ costUsd: number | null; cacheSavingsUsd: number | null; costSource: CostSource; priceSource: 'openrouter' | 'bundled' | 'unavailable' }> {
+  async price(contribution: UsageContribution, catalogBudget = new AbortController()): Promise<{ costUsd: number | null; cacheSavingsUsd: number | null; costSource: CostSource; priceSource: 'openrouter' | 'bundled' | 'unavailable' }> {
     let pricing = null;
     let priceSource: 'openrouter' | 'bundled' | 'unavailable' = 'unavailable';
     const modelId = contribution.modelProviderId || contribution.modelId.includes('/')
@@ -18,15 +21,20 @@ export class UsagePricingService {
     const effortBase = base && (contribution.providerId === 'antigravity' || normalizePricingModelId(base).startsWith('gemini-'))
       ? base : undefined;
     const keys = new Set([...modelPricingLookupKeys(modelId), ...modelPricingLookupKeys(effortBase ?? '')]);
-    try {
-      for (const key of keys) {
-        pricing = await this.openRouter.getPricing(key);
-        if (pricing) {
+    if (!catalogBudget.signal.aborted) {
+      // One stalled lookup switches this summary to bundled pricing. Cached
+      // catalog lookups can still succeed throughout a long, healthy valuation.
+      const timer = setTimeout(() => catalogBudget.abort(), CATALOG_LOOKUP_BUDGET_MS);
+      try {
+        const catalogPrice = await untilAborted(this.findCatalogPrice(keys, catalogBudget.signal), catalogBudget.signal);
+        if (catalogPrice !== ABORTED && catalogPrice) {
+          pricing = catalogPrice;
           priceSource = 'openrouter';
-          break;
         }
+      } finally {
+        clearTimeout(timer);
       }
-    } catch { /* The bundled card is the offline fallback. */ }
+    }
     if (!pricing) {
       const contextTokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens;
       pricing = findModelPricing(modelId, contextTokens) ??
@@ -53,5 +61,16 @@ export class UsagePricingService {
     }
     const costUsd = calculateMessageCost(contribution.modelId, tokens, pricing);
     return { costUsd, cacheSavingsUsd: costUsd === null ? null : cacheSavingsUsd, costSource: costUsd === null ? 'unpriced' : 'model-priced', priceSource };
+  }
+
+  private async findCatalogPrice(keys: ReadonlySet<string>, signal: AbortSignal): Promise<ModelPricing | null> {
+    try {
+      for (const key of keys) {
+        if (signal.aborted) break;
+        const pricing = await this.openRouter.getPricing(key);
+        if (pricing) return pricing;
+      }
+    } catch { /* The bundled card is the offline fallback. */ }
+    return null;
   }
 }

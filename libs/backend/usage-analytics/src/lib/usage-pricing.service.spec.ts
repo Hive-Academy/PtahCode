@@ -46,6 +46,21 @@ describe('UsagePricingService', () => {
     router.getPricing.mockResolvedValue(null);
     expect(await service.price(row)).toMatchObject({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced' });
   });
+
+  it.each(['gemini-4-neon', 'claude-opus-5-5-medium', 'gemini-4-hydrogen-high'])(
+    'prices %s from its bundled card when the shared catalog deadline expires',
+    async (modelId) => {
+      router.getPricing.mockReturnValue(new Promise(() => undefined));
+      const deadline = new AbortController();
+      const contribution = { ...row, providerId: 'antigravity', modelId, cacheReadTokens: 100 };
+      const result = await service.price(contribution, deadline);
+      expect(deadline.signal.aborted).toBe(true);
+      expect(result).toMatchObject({ priceSource: 'bundled', costSource: 'model-priced' });
+      expect(result.costUsd).toBeGreaterThan(0);
+      expect(await service.price(contribution, deadline)).toEqual(result);
+      expect(router.getPricing).toHaveBeenCalledTimes(1);
+    },
+  );
   it('marks bundled Claude writes with an unknown TTL split unpriced', async () => {
     router.getPricing.mockResolvedValue(null);
     expect(await service.price({ ...row, modelId: 'claude-sonnet-5-5', cacheWriteTokens: 10 })).toMatchObject({

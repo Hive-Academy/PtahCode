@@ -10,20 +10,25 @@ import { OpenCodeSource } from './sources/opencode.source';
 import { GrokSource } from './sources/grok.source';
 import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
+import { ABORTED, untilAborted } from './usage-deadline';
 import type { UsageContribution, UsageSource, UsageSourceResult } from './usage-source.types';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 
 const DAY_MS = 86_400_000;
 const LEDGER_SLICE_MS = 3_600_000;
 const SOURCE_BUDGET_MS = 10_000;
+// Reserve room for source reads and ledger aggregation within Electron's 24 s RPC.
+const CODEX_MODEL_BUDGET_MS = 5_000;
 const SOURCE_ABORT_GRACE_MS = 1_000;
 const MAX_FACTS = 100_000;
 /** Source ids in the same order as `UsageAnalyticsService.sources`. */
 const EXTERNAL_SOURCE_IDS = ['codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud'] as const;
 type PriceSource = UsageSummary['pricing']['source'];
+type ValuationRows = Awaited<ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>>;
 
 @injectable()
 export class UsageAnalyticsService {
+  private readonly codex = new CodexSource();
   private readonly sources: readonly UsageSource[];
   private readonly sourceIds: readonly string[];
 
@@ -33,7 +38,7 @@ export class UsageAnalyticsService {
     @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'warn'>,
     @inject(SessionStatsRepository, { isOptional: true }) private readonly statsRepository?: SessionStatsRepository,
   ) {
-    const external = [new CodexSource(), new OpenCodeSource(), new GrokSource(), new KimiSource(), new CliSessionSource('antigravity'), new CliSessionSource('ollama-cloud')];
+    const external = [this.codex, new OpenCodeSource(), new GrokSource(), new KimiSource(), new CliSessionSource('antigravity'), new CliSessionSource('ollama-cloud')];
     this.sources = statsRepository ? external : [claude, ...external];
     this.sourceIds = statsRepository ? EXTERNAL_SOURCE_IDS : ['claude-ledger', ...EXTERNAL_SOURCE_IDS];
   }
@@ -62,6 +67,11 @@ export class UsageAnalyticsService {
     let repositories: UsageRepositoryTotals[] | undefined;
     let repositoryIds: string[] = [];
     const overrides: AnalyticsUsageOverride[] = [];
+    const catalogBudget = new AbortController();
+    const takeBudget = (ms: number): AbortSignal => {
+      const deadline = AbortSignal.timeout(ms);
+      return signal ? AbortSignal.any([signal, deadline]) : deadline;
+    };
     // Start independent disk/SQLite readers together. Consume in source order so
     // deduplication, partial statuses, and fact-limit behavior remain stable.
     const sourceBudgets: AbortController[] = [];
@@ -105,34 +115,59 @@ export class UsageAnalyticsService {
         if (signal?.aborted) throw new Error('time-budget');
         const coverage = await this.statsRepository.getWorkspaceCoverage(workspaceKey);
         const byHour = new Map<number, AnalyticsUsageOverride[]>();
-        let valuationPartial = false;
+        const valuationReasons = new Set<string>();
         try {
           if (!signal?.aborted) repositoryIds = await this.statsRepository.getWorkspaceRepositoryIds(workspaceKey, since, until);
         } catch (error: unknown) {
           this.logger.warn('[UsageAnalytics] Repository identities unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
         }
+        let valuationStep = 'candidate read';
         try {
           if (!signal?.aborted) {
             const candidates = await this.statsRepository.getAnalyticsValuationRows(workspaceKey, since, until);
-            const budget = AbortSignal.timeout(SOURCE_BUDGET_MS);
-            const valuationSignal = signal ? AbortSignal.any([signal, budget]) : budget;
-            const codex = candidates.some((row) => row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID)
-              ? await untilAborted(sourceReads[0], valuationSignal) : undefined;
-            const models = codex && codex !== ABORTED && codex.ok
-              ? codexSessionModels(codex.result.contributions) : new Map<string, string | null>();
-            const valued = await valueLedgerRows(candidates, models, this.pricing, valuationSignal);
-            valuationPartial = valued.partial;
-            priceSource = valued.priceSource;
-            for (const { timestampMs, ...override } of valued.overrides) {
-              overrides.push(override);
-              const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
-              const slice = byHour.get(hour);
-              if (slice) slice.push(override);
-              else byHour.set(hour, [override]);
+            if (candidates.length > ANALYTICS_VALUATION_LIMIT) valuationReasons.add('row limit');
+            const known: ValuationRows = [];
+            const legacy: ValuationRows = [];
+            const threadIds = new Set<string>();
+            for (const row of candidates.slice(0, ANALYTICS_VALUATION_LIMIT)) {
+              if (row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID) {
+                if (row.nativeSessionId) {
+                  legacy.push(row);
+                  threadIds.add(row.nativeSessionId);
+                }
+              } else {
+                known.push(row);
+              }
+            }
+            const value = async (rows: ValuationRows, models: ReadonlyMap<string, string | null>, step: string) => {
+              if (!rows.length) return;
+              const valued = await valueLedgerRows(rows, models, this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
+              if (valued.timedOut) valuationReasons.add(`${step} time budget`);
+              if (valued.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = valued.priceSource;
+              for (const { timestampMs, ...override } of valued.overrides) {
+                overrides.push(override);
+                const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
+                const slice = byHour.get(hour);
+                if (slice) slice.push(override);
+                else byHour.set(hour, [override]);
+              }
+            };
+            valuationStep = 'known-model pricing';
+            await value(known, new Map(), valuationStep);
+            if (threadIds.size && !signal?.aborted) {
+              valuationStep = 'Codex model lookup';
+              const modelSignal = takeBudget(CODEX_MODEL_BUDGET_MS);
+              const models = await untilAborted(this.codex.readLedgerModels(threadIds, modelSignal), modelSignal);
+              if (models === ABORTED || modelSignal.aborted) {
+                valuationReasons.add('Codex model lookup time budget');
+              } else {
+                valuationStep = 'Codex pricing';
+                await value(legacy, models, valuationStep);
+              }
             }
           }
         } catch (error: unknown) {
-          valuationPartial = true;
+          valuationReasons.add(`${valuationStep} error`);
           this.logger.warn('[UsageAnalytics] Ledger valuation unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
         }
         let factLimitReached = false;
@@ -197,7 +232,7 @@ export class UsageAnalyticsService {
         }
         }
         statuses.push({ sourceId: 'claude-ledger', status: 'partial', ...(coverage ? { coverageStart: new Date(coverage.first_captured_at_ms).toISOString().slice(0, 10) } : {}), reason: signal?.aborted ? 'time-budget' : factLimitReached
-          ? 'fact-limit' : valuationPartial ? 'Stored usage valuation is partial' : coverage
+          ? 'fact-limit' : valuationReasons.size ? `Stored usage valuation is partial (${[...valuationReasons].join(', ')})` : coverage
             ? hasReplay ? 'Historical replay included; coverage may remain incomplete; subagent counts unavailable' : `Historical sessions were not backfilled; data starts ${new Date(coverage.first_captured_at_ms).toISOString()}; subagent counts unavailable`
             : 'Historical sessions were not backfilled; no live usage captured yet' });
       } catch (error: unknown) {
@@ -216,11 +251,13 @@ export class UsageAnalyticsService {
         for (const id of repositoryIds) {
           if (signal?.aborted) break;
           const foreignRows = await this.statsRepository.getOtherWorktreeValuationRows(workspaceKey, id, since, until);
-          const budget = AbortSignal.timeout(SOURCE_BUDGET_MS);
-          const valuationSignal = signal ? AbortSignal.any([signal, budget]) : budget;
-          const foreign = await valueLedgerRows(foreignRows, new Map(), this.pricing, valuationSignal);
+          const foreign = await valueLedgerRows(foreignRows, new Map(), this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
           const totals = await this.statsRepository.getRepositoryUsageTotals(id, since, until, [...overrides, ...foreign.overrides]);
-          repositories.push({ ...totals, worktreePaths: totals.worktreePaths.slice(0, 1000) });
+          const reasons = [foreign.capped ? 'row limit' : null, foreign.timedOut ? 'time budget' : null].filter(Boolean);
+          repositories.push({
+            ...totals, worktreePaths: totals.worktreePaths.slice(0, 1000),
+            ...(reasons.length ? { valuationPartialReason: `Other worktree valuation reached its ${reasons.join(' and ')}` } : {}),
+          });
           if (performance.now() - lastRepositoryYield >= 20) {
             await yieldImmediate();
             if (signal?.aborted) break;
@@ -280,7 +317,7 @@ export class UsageAnalyticsService {
           const dedupKey = `${contribution.sourceId}:${contribution.key}`;
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
-          const priced = await untilAborted(this.pricing.price(contribution), signal);
+          const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
           const key = JSON.stringify([day, contribution.providerId, contribution.modelId, contribution.sourceId, priced.costSource]);
@@ -396,35 +433,26 @@ function usableModel(model: string): boolean {
   return model !== 'unknown' && !isUsageSentinelModelId(model) && UsageTopSessionSchema.shape.modelId.safeParse(model).success;
 }
 
-/** A session-wide ledger total can only be attributed when disk evidence agrees on one model. */
-function codexSessionModels(contributions: readonly UsageContribution[]): Map<string, string | null> {
-  const models = new Map<string, string | null>();
-  for (const { sessionId, modelId } of contributions) {
-    if (!sessionId || !usableModel(modelId)) continue;
-    const previous = models.get(sessionId);
-    models.set(sessionId, previous === undefined || previous === modelId ? modelId : null);
-  }
-  return models;
-}
-
 async function valueLedgerRows(
-  rows: Awaited<ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>>,
+  rows: ValuationRows,
   models: ReadonlyMap<string, string | null>,
   pricing: Pick<UsagePricingService, 'price'>,
   signal: AbortSignal,
+  catalogBudget: AbortController,
 ) {
   const overrides: (AnalyticsUsageOverride & { timestampMs: number })[] = [];
   let priceSource: PriceSource = 'unavailable';
   let lastYield = performance.now();
-  let partial = rows.length > ANALYTICS_VALUATION_LIMIT;
+  let timedOut = false;
   for (const row of rows.slice(0, ANALYTICS_VALUATION_LIMIT)) {
     if (performance.now() - lastYield >= 20) {
       await yieldImmediate();
       lastYield = performance.now();
     }
-    if (signal.aborted) { partial = true; break; }
-    const resolvedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
-      ? models.get(row.nativeSessionId) ?? undefined : undefined;
+    if (signal.aborted) { timedOut = true; break; }
+    const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
+      ? models.get(row.nativeSessionId) : undefined;
+    const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
     const modelId = resolvedModel ?? row.modelId;
     const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
     let costMicroUsd: number | undefined;
@@ -434,8 +462,8 @@ async function valueLedgerRows(
         key: String(rowId), timestampMs, providerId: row.providerId, modelId, sourceId: 'claude-ledger',
         // The repository normalizes gross Codex lane input to disjoint buckets.
         inputUncachedTokens: inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-      }), signal);
-      if (priced === ABORTED) { partial = true; break; }
+      }, catalogBudget), signal);
+      if (priced === ABORTED) { timedOut = true; break; }
       if (priced.costSource === 'model-priced' && priced.costUsd !== null) {
         const microUsd = Math.round(priced.costUsd * 1_000_000);
         if (Number.isSafeInteger(microUsd) && microUsd >= 0) {
@@ -448,20 +476,7 @@ async function valueLedgerRows(
       overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd });
     }
   }
-  return { overrides, priceSource, partial };
-}
-
-const ABORTED: unique symbol = Symbol('aborted');
-
-/** Stops this caller's wait on abort; the shared work behind `work` keeps running for other callers. */
-function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | typeof ABORTED> {
-  if (!signal) return work;
-  if (signal.aborted) return Promise.resolve(ABORTED);
-  return new Promise<T | typeof ABORTED>((resolve, reject) => {
-    const onAbort = (): void => resolve(ABORTED);
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
+  return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };
 }
 
 function validContribution(row: UsageContribution, since: number, until: number): boolean {

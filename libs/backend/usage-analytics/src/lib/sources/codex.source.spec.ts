@@ -1,12 +1,105 @@
+import { createReadStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
 import { CodexSource } from './codex.source';
+
+jest.mock('node:fs', () => {
+  const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
+  return { ...actual, createReadStream: jest.fn(actual.createReadStream) };
+});
 
 describe('CodexSource', () => {
   let home: string;
   beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-codex-')); });
-  afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
+  afterEach(async () => {
+    jest.mocked(createReadStream).mockClear();
+    await fs.rm(home, { recursive: true, force: true });
+  });
+
+  async function rolloutFolder(): Promise<string> {
+    const folder = path.join(home, 'sessions', '2026', '10', '20');
+    await fs.mkdir(folder, { recursive: true });
+    return folder;
+  }
+
+  function rolloutName(id: string): string {
+    return `rollout-2026-10-20T00-00-00-${id}.jsonl`;
+  }
+
+  function modelHead(id: string): string {
+    return [
+      JSON.stringify({ type: 'session_meta', payload: { id } }),
+      JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5' } }),
+      '',
+    ].join('\n');
+  }
+
+  it('reads only a matching rollout head on a cold lookup and caches the confirmed model', async () => {
+    const folder = await rolloutFolder();
+    for (let i = 0; i < 512; i += 32) {
+      await Promise.all(Array.from({ length: 32 }, (_, offset) =>
+        fs.writeFile(path.join(folder, rolloutName(`other-${i + offset}`)), '')));
+    }
+    const file = path.join(folder, rolloutName('wanted'));
+    await fs.writeFile(file, modelHead('wanted'));
+    await fs.truncate(file, 128 * 1024 * 1024);
+    const source = new CodexSource(home);
+    const ids = new Set(['wanted']);
+    const signal = AbortSignal.timeout(5_000);
+
+    expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+    expect(signal.aborted).toBe(false);
+    const streamMock = jest.mocked(createReadStream);
+    expect(streamMock.mock.calls.map(([name]) => name)).toEqual([file]);
+    expect(streamMock.mock.results[0].value.bytesRead).toBeLessThan(256 * 1024);
+    expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+    expect(streamMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps accepted models when a matching rollout emits a read error and retries the unreadable ID', async () => {
+    const folder = await rolloutFolder();
+    const ids = new Set(['accepted', 'unreadable']);
+    for (const id of ids) await fs.writeFile(path.join(folder, rolloutName(id)), modelHead(id));
+    const streamMock = jest.mocked(createReadStream);
+    const { createReadStream: realOpen } = jest.requireActual<typeof import('node:fs')>('node:fs');
+    // Use a stream error so the test works on hosts where chmod cannot deny this process access.
+    streamMock.mockImplementation((file, options) => file === path.join(folder, rolloutName('unreadable'))
+      ? new Readable({ read() { this.destroy(new Error('unreadable rollout')); } }) as ReturnType<typeof createReadStream>
+      : realOpen(file, options));
+    const source = new CodexSource(home);
+    const signal = new AbortController().signal;
+    try {
+      expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['accepted', 'gpt-5']]));
+    } finally {
+      streamMock.mockImplementation(realOpen);
+    }
+    streamMock.mockClear();
+    expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['accepted', 'gpt-5'], ['unreadable', 'gpt-5']]));
+    expect(streamMock.mock.calls.map(([file]) => file)).toEqual([path.join(folder, rolloutName('unreadable'))]);
+  });
+
+  it('caps head bytes and retries an ID whose rollout has no model evidence', async () => {
+    const folder = await rolloutFolder();
+    const file = path.join(folder, rolloutName('wanted'));
+    await fs.writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id: 'wanted' } }) + '\n');
+    await fs.truncate(file, 512 * 1024);
+    const source = new CodexSource(home);
+    const ids = new Set(['wanted']);
+    const signal = new AbortController().signal;
+
+    expect(await source.readLedgerModels(ids, signal)).toEqual(new Map());
+    expect(jest.mocked(createReadStream).mock.results[0].value.bytesRead).toBe(256 * 1024);
+    await fs.writeFile(file, modelHead('wanted'));
+    expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+  });
+
+  it('surfaces a directory walk failure', async () => {
+    await fs.writeFile(path.join(home, 'sessions'), '');
+    await expect(new CodexSource(home).readLedgerModels(new Set(['wanted']), new AbortController().signal))
+      .rejects.toMatchObject({ code: 'ENOTDIR' });
+  });
 
   it('reports a missing session store', async () => {
     expect((await new CodexSource(home).read('', 0, 100)).status.status).toBe('unavailable');

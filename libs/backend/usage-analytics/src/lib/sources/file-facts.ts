@@ -11,11 +11,11 @@ const MAX_CACHED_FACTS = 100_000;
 export interface ParsedFile { facts: UsageContribution[]; malformed: number; partial: boolean }
 
 /** Cache complete file projections; identity changes when a file is appended or replaced. */
-export class FileFactsCache {
-  private readonly entries = new Map<string, ParsedFile>();
+export class FileFactsCache<T extends ParsedFile = ParsedFile> {
+  private readonly entries = new Map<string, T>();
   private factCount = 0;
 
-  async read(file: string, parse: (lines: AsyncIterable<string>, mtimeMs: number) => Promise<ParsedFile>, signal?: AbortSignal): Promise<ParsedFile> {
+  async read(file: string, parse: (lines: AsyncIterable<string>, mtimeMs: number) => Promise<T>, signal?: AbortSignal): Promise<T | ParsedFile> {
     const stat = await fs.stat(file);
     if (stat.size > MAX_FILE_BYTES) return { facts: [], malformed: 0, partial: true };
     const key = `${file}\0${stat.size}\0${stat.mtimeMs}`;
