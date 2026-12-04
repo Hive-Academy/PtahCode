@@ -89,17 +89,23 @@ describe('gateway tool naming', () => {
     const smaller = 'https://mcp.zernio.com/mcp';
     const larger = 'https://zernio.example.org/mcp';
 
-    it('gives the smaller key the bare alias and suffixes the other', () => {
+    it('gives every distinct claimant a keyed suffix', () => {
       const aliases = assignGatewayAliases([
         { key: larger, baseAlias: 'zernio' },
         { key: smaller, baseAlias: 'zernio' },
       ]);
-      expect(aliases.get(smaller)).toBe('zernio');
+      expect(aliases.get(smaller)).toBe(`zernio_${hex(smaller, 4)}`);
       expect(aliases.get(larger)).toBe(`zernio_${hex(larger, 4)}`);
-      expect(aliases.get(larger)).toMatch(/^zernio_[0-9a-f]{4}$/);
     });
 
-    it('is stable regardless of input order and when servers are added', () => {
+    it('keeps a bare alias when repeated entries have the same key', () => {
+      expect(assignGatewayAliases([
+        { key: 'only', baseAlias: 'My Server' },
+        { key: 'only', baseAlias: 'my-server' },
+      ])).toEqual(new Map([['only', 'my_server']]));
+    });
+
+    it('is stable under reordering and additions without new candidate collisions', () => {
       const first = assignGatewayAliases([
         { key: smaller, baseAlias: 'zernio' },
         { key: larger, baseAlias: 'zernio' },
@@ -132,9 +138,27 @@ describe('gateway tool naming', () => {
       ];
       const aliases = assignGatewayAliases(candidates);
       expect(aliases).toEqual(new Map([
-        [smaller, 'zernio'],
+        [smaller, `zernio_${hex(smaller, 4)}`],
         [larger, `zernio_${hex(larger, 8)}`],
         ['literal', `${contested}_${hex('literal', 4)}`],
+      ]));
+      expect(assignGatewayAliases([...candidates].reverse())).toEqual(aliases);
+    });
+
+    it('reserves a shared base alias against suffix candidates from other groups', () => {
+      const contested = `zernio_${hex(larger, 4)}`;
+      const candidates = [
+        { key: smaller, baseAlias: 'zernio' },
+        { key: larger, baseAlias: 'zernio' },
+        { key: 'literal-a', baseAlias: contested },
+        { key: 'literal-b', baseAlias: contested },
+      ];
+      const aliases = assignGatewayAliases(candidates);
+      expect(aliases).toEqual(new Map([
+        [smaller, `zernio_${hex(smaller, 4)}`],
+        [larger, `zernio_${hex(larger, 8)}`],
+        ['literal-a', `${contested}_${hex('literal-a', 4)}`],
+        ['literal-b', `${contested}_${hex('literal-b', 4)}`],
       ]));
       expect(assignGatewayAliases([...candidates].reverse())).toEqual(aliases);
     });
@@ -184,7 +208,7 @@ describe('gateway tool naming', () => {
         { key: 'b', baseAlias: 'Zernio' },
         { key: 'a', baseAlias: 'zernio' },
       ]);
-      expect(aliases.get('a')).toBe('zernio');
+      expect(aliases.get('a')).toBe(`zernio_${hex('a', 4)}`);
       expect(aliases.get('b')).toBe(`zernio_${hex('b', 4)}`);
     });
   });
