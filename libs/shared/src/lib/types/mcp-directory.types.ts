@@ -502,9 +502,13 @@ export function mcpApprovalKindCopy(config: McpServerConfig): string {
     : 'sends values of this computer to its address';
 }
 
+const MCP_INTENT_UNREADABLE_COPY =
+  'Ptah could not read its MCP server file (.ptah/mcp-installed.json in your home folder, or the file that PTAH_MCP_INTENT_PATH names). Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.';
+
 /** Fixed reasons a per-target MCP install, uninstall or make-global result carries. */
 export type McpInstallResultCode =
   | 'deferred-no-workspace'
+  | 'intent-unreadable'
   | 'intent-not-saved'
   | 'reconciler-unavailable'
   | 'reconcile-failed'
@@ -523,6 +527,7 @@ export const MCP_INSTALL_RESULT_COPY: Readonly<
 > = {
   'deferred-no-workspace':
     'Saved for all workspaces. Config files are written when you open a folder.',
+  'intent-unreadable': MCP_INTENT_UNREADABLE_COPY,
   'intent-not-saved': 'Ptah could not save this change. Nothing was written.',
   'reconciler-unavailable': 'This app cannot write MCP config files.',
   'reconcile-failed': 'The config file could not be updated.',
@@ -938,7 +943,7 @@ export interface McpDirectoryUninstallResult {
 
 /**
  * Why a whole `mcpDirectory:listInstalled` or `mcpDirectory:uninstall` call
- * failed. The host logs the cause; the UI shows
+ * failed. The host logs safe diagnostics and the UI shows
  * {@link MCP_DIRECTORY_CALL_FAILURE_COPY} for the code.
  */
 export type McpDirectoryCallFailureCode =
@@ -948,8 +953,7 @@ export type McpDirectoryCallFailureCode =
 export const MCP_DIRECTORY_CALL_FAILURE_COPY: Readonly<
   Record<McpDirectoryCallFailureCode, string>
 > = {
-  'intent-unreadable':
-    'Ptah could not read its MCP server file (.ptah/mcp-installed.json in your home folder, or the file that PTAH_MCP_INTENT_PATH names). Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.',
+  'intent-unreadable': MCP_INTENT_UNREADABLE_COPY,
   'list-failed': 'Could not load the installed MCP servers.',
   'uninstall-failed': 'The MCP server could not be removed.',
 };

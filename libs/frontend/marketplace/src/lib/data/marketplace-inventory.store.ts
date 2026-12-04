@@ -145,7 +145,7 @@ export type InventoryConversionOutcome =
     }
   | {
       readonly status: 'failed';
-      /** "Could not change where {name} is installed." */
+      /** Fixed conversion failure or MCP intent recovery copy. */
       readonly message: string;
     }
   | {
@@ -820,7 +820,12 @@ export class MarketplaceInventoryStore {
           serverKey: group.serverKey,
           homeTargets: [...homeTargets],
         });
-        if (!result.isSuccess() || !result.data.success) return null;
+        if (!result.isSuccess()) return null;
+        if (!result.data.success) {
+          const recoveryCopy =
+            MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'];
+          return result.data.error === recoveryCopy ? recoveryCopy : null;
+        }
         return {
           convertedSkills: [],
           failedTargets: result.data.results
@@ -861,9 +866,8 @@ export class MarketplaceInventoryStore {
   }
 
   /**
-   * Run one conversion under its row id. `perform` answers `null` for any
-   * refusal; the user sees the fixed failure copy, and the host has already
-   * logged the cause.
+   * Run one conversion under its row id. On failure, `perform` returns fixed
+   * recovery copy or `null` to use the generic conversion failure message.
    */
   private async convert(
     id: string,
@@ -871,7 +875,7 @@ export class MarketplaceInventoryStore {
     perform: () => Promise<{
       convertedSkills: readonly string[];
       failedTargets: readonly McpInstallTarget[];
-    } | null>,
+    } | string | null>,
   ): Promise<InventoryConversionOutcome> {
     if (this._convertingIds().has(id) || this._pendingIds().has(id)) {
       return {
@@ -883,8 +887,8 @@ export class MarketplaceInventoryStore {
     this.setConverting(id, true);
     try {
       const done = await perform();
-      if (done === null) {
-        return { status: 'failed', message: conversionFailedCopy(name) };
+      if (done === null || typeof done === 'string') {
+        return { status: 'failed', message: done ?? conversionFailedCopy(name) };
       }
       if (!this.destroyed) this.notifyContentChanged();
       return { status: 'converted', message: convertedCopy(name), ...done };
