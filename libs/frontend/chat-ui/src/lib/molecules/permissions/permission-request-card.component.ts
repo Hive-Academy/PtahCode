@@ -8,7 +8,7 @@ import {
   inject,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { injectWallClock, WallClockService } from '@ptah-extension/core';
+import { injectWallClock, VSCodeService, WallClockService } from '@ptah-extension/core';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   LucideAngularModule,
@@ -23,7 +23,7 @@ import {
   CheckCircle,
   Clock,
 } from 'lucide-angular';
-import { PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
 import {
   isReadToolInput,
@@ -205,11 +205,12 @@ export class PermissionRequestCardComponent {
   protected readonly CheckCircleIcon = CheckCircle;
   protected readonly ClockIcon = Clock;
   private readonly clockNow = inject(WallClockService).now('second');
+  private readonly vscode = inject(VSCodeService);
   readonly expired = computed(() => {
     const timeout = this.request().timeoutAt;
     return timeout > 0 && this.clockNow() >= timeout;
   });
-  private deniedRequestId: string | null = null;
+  private expiredRequestId: string | null = null;
   private readonly _isDenyPopoverOpen = signal(false);
   readonly isDenyPopoverOpen = this._isDenyPopoverOpen.asReadonly();
 
@@ -258,9 +259,12 @@ export class PermissionRequestCardComponent {
     injectWallClock('second', () => this.request().timeoutAt > 0 && !this.expired());
     effect(() => {
       const requestId = this.request().id;
-      if (this.expired() && requestId !== this.deniedRequestId) {
-        this.deniedRequestId = requestId;
-        this.respond('deny', 'Request timeout');
+      if (this.expired() && requestId !== this.expiredRequestId) {
+        this.expiredRequestId = requestId;
+        this.vscode.postMessage({
+          type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+          payload: { id: requestId, kind: 'expired' },
+        });
       }
     });
   }

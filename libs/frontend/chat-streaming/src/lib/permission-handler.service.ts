@@ -426,6 +426,14 @@ export class PermissionHandlerService {
     }
   }
 
+  closeUnroutablePrompt(id: string): void {
+    this.vscodeService.postMessage({
+      type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+      payload: { id, kind: 'unroutable' },
+    });
+    this.cancelPrompt(id, null);
+  }
+
   /**
    * Handle user response to permission request
    *

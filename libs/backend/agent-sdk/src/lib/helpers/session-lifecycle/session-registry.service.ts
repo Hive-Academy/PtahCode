@@ -39,7 +39,13 @@ import {
   type ActivityHold,
   type ProviderTurnEndError,
 } from '../no-activity-watchdog';
-import { FalseCancellationGuard, recordAbortSafely, type ContinuationAdmission } from './false-cancellation-guard';
+import {
+  FalseCancellationGuard,
+  recordAbortSafely,
+  type AbortDiagnostic,
+  type ContinuationAdmission,
+  type HostStopCause,
+} from './false-cancellation-guard';
 import type { UsageCostSource } from '../../session-stats/session-stats-owner.service';
 
 /**
@@ -294,8 +300,13 @@ export class SessionRegistry {
     this.falseCancellation = new FalseCancellationGuard(logger, () => this._now());
   }
 
-  recordAbort(rec: SessionRecord, origin: string): void {
-    this.falseCancellation.recordAbort(rec, rec.realSessionId ?? rec.tabId, origin);
+  recordAbort(
+    rec: SessionRecord,
+    origin: string,
+    stopCause: HostStopCause = 'internal-abort',
+    operation?: AbortDiagnostic,
+  ): AbortDiagnostic {
+    return this.falseCancellation.recordAbort(rec, rec.realSessionId ?? rec.tabId, origin, stopCause, operation);
   }
 
   /**

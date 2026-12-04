@@ -37,6 +37,7 @@ describe('IpcBridge Codex permission ownership', () => {
   ) {
     const child = container.createChildContainer();
     const handleResponse = jest.fn();
+    const cancelRequest = jest.fn();
     child.registerInstance(TOKENS.RPC_HANDLER, { handleMessage: jest.fn() });
     child.registerInstance(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {
       get: jest.fn(),
@@ -53,7 +54,7 @@ describe('IpcBridge Codex permission ownership', () => {
         useFactory: () => providerSessionPorts,
       });
     }
-    child.registerInstance(Symbol.for('SdkPermissionHandler'), { handleResponse });
+    child.registerInstance(Symbol.for('SdkPermissionHandler'), { handleResponse, cancelRequest });
     if (mcpService) child.registerInstance(TOKENS.PERMISSION_PROMPT_SERVICE, mcpService);
     bridge = new IpcBridge(
       child,
@@ -63,7 +64,7 @@ describe('IpcBridge Codex permission ownership', () => {
     bridge.initialize();
     const rpc = ipcMainListeners.get('rpc');
     if (!rpc) throw new Error('RPC listener was not installed');
-    const send = async (response: unknown, field = 'payload') => {
+    const send = async (response: unknown, field = 'payload', type: string = MESSAGE_TYPES.SDK_PERMISSION_RESPONSE) => {
       await rpc(
         {
           sender: {
@@ -74,11 +75,11 @@ describe('IpcBridge Codex permission ownership', () => {
           },
           senderFrame: MAIN_FRAME,
         },
-        { type: MESSAGE_TYPES.SDK_PERMISSION_RESPONSE, [field]: response },
+        { type, [field]: response },
       );
       await new Promise((resolve) => setImmediate(resolve));
     };
-    return { handleResponse, send };
+    return { handleResponse, cancelRequest, send };
   }
 
   beforeEach(() => ipcMainListeners.clear());
@@ -198,6 +199,44 @@ describe('IpcBridge Codex permission ownership', () => {
     await h.send({ id: 'mcp-request', decision: 'allow', injected: { owner: 'other' } });
     expect(resolveRequest).toHaveBeenCalledTimes(1);
     expect(Object.keys(resolveRequest.mock.calls[0][0] as object).sort()).toEqual(['decision', 'id']);
+  });
+
+  it.each([
+    ['expired', 'host-timeout'],
+    ['unroutable', 'host-delivery-failed'],
+  ])('routes %s through host closure even with a forged human decision', async (kind, origin) => {
+    const h = setup();
+    await h.send({ id: 'pending', kind, decision: 'deny', origin: 'host-disposal' }, 'payload', MESSAGE_TYPES.SDK_PERMISSION_CLOSE);
+    expect(h.cancelRequest).toHaveBeenCalledWith('pending', origin);
+    expect(h.handleResponse).not.toHaveBeenCalled();
+  });
+
+  it('validates the closure operation before resolving the request', async () => {
+    const h = setup();
+    await h.send({ id: 'pending', kind: 'host-disposal' }, 'payload', MESSAGE_TYPES.SDK_PERMISSION_CLOSE);
+    expect(h.cancelRequest).not.toHaveBeenCalled();
+    expect(h.handleResponse).not.toHaveBeenCalled();
+  });
+
+  it('keeps provider approvals fail-closed on renderer expiry', async () => {
+    const handlePermissionResponse = jest.fn(() => true);
+    const h = setup(null, undefined, { handlePermissionResponse });
+    await h.send({ id: 'provider-1', kind: 'expired' }, 'payload', MESSAGE_TYPES.SDK_PERMISSION_CLOSE);
+    expect(handlePermissionResponse).toHaveBeenCalledWith({
+      id: 'provider-1',
+      decision: 'deny',
+      origin: 'host-timeout',
+      reason: expect.stringContaining('the request timed out. The user did not deny it.'),
+    });
+    expect(h.cancelRequest).not.toHaveBeenCalled();
+    expect(h.handleResponse).not.toHaveBeenCalled();
+  });
+
+  it('strips a forged origin from a legacy human answer', async () => {
+    const h = setup();
+    await h.send({ id: 'pending', decision: 'deny', origin: 'host-timeout', kind: 'expired' });
+    expect(h.handleResponse).toHaveBeenCalledWith('pending', { id: 'pending', decision: 'deny' });
+    expect(h.cancelRequest).not.toHaveBeenCalled();
   });
 
   it('logs the real Error when Codex routing fails', async () => {

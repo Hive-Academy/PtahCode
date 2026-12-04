@@ -52,6 +52,11 @@ export const PermissionResponseSchema = z.object({
   reason: z.string().optional(),
 });
 
+export const PermissionClosureRequestSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['expired', 'unroutable']),
+});
+
 /**
  * Zod schema for PermissionRule runtime validation
  *
