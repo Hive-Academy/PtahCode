@@ -172,14 +172,14 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
         this.ports.capturePaths(request.cwd, owner.signal));
       const account = await raceOwner(owner, () => this.ports.readAccount({
         codexHome, selection, signal: owner.signal,
-      })).catch(() => {
-        throw owner.classify({ cause: 'auth' });
-      });
-      if (account.status !== 'signed-in') {
-        throw owner.classify({
-          cause: 'auth',
-          ...(account.status === 'signed-out' && { code: 'signed-out' }),
-        });
+      }));
+      switch (account.status) {
+        case 'signed-out':
+          throw owner.classify({ cause: 'auth', code: 'signed-out' });
+        case 'timeout':
+          throw owner.classify({ cause: 'timeout' });
+        case 'unavailable':
+          throw owner.classify({ cause: 'unreachable' });
       }
 
       let disabledUserMcpServers: readonly string[] = [];

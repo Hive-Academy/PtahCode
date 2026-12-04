@@ -249,15 +249,31 @@ describe('CodexBackgroundRunner', () => {
     expect(f.open).not.toHaveBeenCalled();
   });
 
-  it('maps binary absence and signed-out account before open', async () => {
+  it('maps binary absence before probing the account', async () => {
     const missing = rig();
     missing.resolveExecutable.mockResolvedValueOnce(null);
     await expect(missing.run()).rejects.toMatchObject({ cause: 'not-installed', stage: 'acquire' });
     expect(missing.readAccount).not.toHaveBeenCalled();
-    const signedOut = rig();
-    signedOut.readAccount.mockResolvedValueOnce({ status: 'signed-out' });
-    await expect(signedOut.run()).rejects.toMatchObject({ cause: 'auth', code: 'signed-out' });
-    expect(signedOut.createScope).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['signed-out', { cause: 'auth', code: 'signed-out' }],
+    ['timeout', { cause: 'timeout' }],
+    ['unavailable', { cause: 'unreachable' }],
+  ] as const)('classifies a %s account probe before opening the runtime', async (status, failure) => {
+    const f = rig();
+    f.readAccount.mockResolvedValueOnce({ status });
+
+    await expect(f.run()).rejects.toMatchObject({ ...failure, stage: 'acquire' });
+    expect(f.createScope).not.toHaveBeenCalled();
+  });
+
+  it('classifies a rejected account probe as unreachable', async () => {
+    const f = rig();
+    f.readAccount.mockRejectedValueOnce(new Error('probe failed'));
+
+    await expect(f.run()).rejects.toMatchObject({ cause: 'unreachable', stage: 'acquire' });
+    expect(f.createScope).not.toHaveBeenCalled();
   });
 
   it('filters startup errors and releases the attachment while awaiting scope exit', async () => {

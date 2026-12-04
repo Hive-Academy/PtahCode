@@ -158,12 +158,22 @@ function unwrapOuterMarkdownFence(text: string): string {
   const opening = FENCE_MARKER.exec(lines[0].trimEnd());
   if (!opening || !/^(?:markdown|md)?$/i.test(opening[2].trim())) return text;
 
-  // The closer is the last line, so inner fenced blocks (```stack-summary) stay in the document.
-  const last = lines.length - 1;
-  const closing = last > 0 ? FENCE_MARKER.exec(lines[last].trimEnd()) : null;
-  return closing && closing[1].startsWith(opening[1]) && !closing[2].trim()
-    ? lines.slice(1, last).join('')
-    : text;
+  let innerMarker: string | undefined;
+  for (let index = 1; index < lines.length; index++) {
+    const fence = FENCE_MARKER.exec(lines[index].trimEnd());
+    if (!fence) continue;
+    const [, marker, info] = fence;
+    const bare = !info.trim();
+    if (innerMarker) {
+      if (bare && marker.startsWith(innerMarker)) innerMarker = undefined;
+    } else if (bare && marker.startsWith(opening[1])) {
+      return index === lines.length - 1 ? lines.slice(1, index).join('') : text;
+    } else {
+      // An info string also lets a same-length fence open an inner block.
+      innerMarker = marker;
+    }
+  }
+  return text;
 }
 
 export function canonicalizePhaseHeading(heading: string): string {

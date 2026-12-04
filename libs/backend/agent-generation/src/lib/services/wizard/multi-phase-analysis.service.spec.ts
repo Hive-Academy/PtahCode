@@ -238,8 +238,8 @@ describe('MultiPhaseAnalysisService', () => {
   }
 
   function manifestWrites(): MultiPhaseManifest[] {
-    return fs.writeFile.mock.calls
-      .filter(([path]) => String(path).endsWith('manifest.json'))
+    return fs.writeFileExclusive.mock.calls
+      .filter(([path]) => /\.manifest\.json\.[^.]+\.tmp$/.test(path))
       .map(([, content]) => JSON.parse(String(content)) as MultiPhaseManifest);
   }
 
@@ -526,6 +526,17 @@ describe('MultiPhaseAnalysisService', () => {
 
       expect((await readManifest()).phases[PHASE_CONFIGS[0].id].status).toBe('completed');
       expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(document);
+    });
+
+    it('keeps fenced examples on both sides of the required phase headings', async () => {
+      const document = '```markdown\nFirst example\n```\n' + nativeDocument(3)
+        + '```markdown\nLast example\n```\n';
+      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? document : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
     });
 
     const missingTier = nativeDocument(3).replace(`### ${PHASE_4_REQUIRED_SECTIONS[1]}\nEvidence.\n`, '');
@@ -1045,6 +1056,7 @@ describe('MultiPhaseAnalysisService', () => {
       await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
       await storage.writePhaseFile(SLUG_DIR, FILES[1], 'stale partial');
       fs.writeFile.mockClear();
+      fs.writeFileExclusive.mockClear();
       scenarios = FILES.slice(1).map((file) => agentWritesFile(file));
 
       const result = await service.analyzeWorkspace(WORKSPACE, {
@@ -1685,7 +1697,7 @@ describe('MultiPhaseAnalysisService', () => {
   });
 
   it('returns an error and starts no SDK work when the first checkpoint cannot be written', async () => {
-    fs.writeFile.mockRejectedValueOnce(new Error('EROFS'));
+    fs.writeFileExclusive.mockRejectedValueOnce(new Error('EROFS'));
     scenarios = FILES.map((file) => agentWritesFile(file));
 
     const result = await service.analyzeWorkspace(WORKSPACE, {
