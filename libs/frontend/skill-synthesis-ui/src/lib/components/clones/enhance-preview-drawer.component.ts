@@ -62,7 +62,7 @@ import { LazyDiffViewComponent } from './lazy-diff-view.component';
               data-testid="preview-loading"
             >
               <span class="loading loading-spinner loading-sm"></span>
-              Generating and judging a proposal — this clone is not changed yet.
+              Generating and judging a proposal — Ptah has not applied anything yet.
             </div>
           } @else if (error() && !preview()) {
             <div
@@ -169,7 +169,7 @@ import { LazyDiffViewComponent } from './lazy-diff-view.component';
           class="flex items-center justify-between gap-2 border-t border-base-300 px-4 py-3"
         >
           <span class="text-[11px] text-base-content-muted">
-            This clone is not changed until you press Save.
+            Ptah applies this proposal only when you press Save.
           </span>
           <span class="flex items-center gap-2">
             <button

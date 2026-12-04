@@ -530,8 +530,8 @@ export class SkillEnhancerService {
    * Redeem a previously generated proposal: snapshot the clone to history,
    * write the exact previewed body, refresh the sidecar, and re-propagate.
    *
-   * Consumes the cache entry, so a `proposalId` applies at most once. Throws
-   * {@link ProposalNotFoundError} on an unknown / expired id or when
+   * A successful write consumes the cache entry, so a `proposalId` applies at
+   * most once. Throws {@link ProposalNotFoundError} on an unknown / expired id or when
    * `(kind, slug)` do not match the cached proposal — never regenerates.
    *
    * `origin` reaches the re-propagation: the `skillSynthesis:applyProposal`
@@ -580,7 +580,7 @@ export class SkillEnhancerService {
           target.path !== proposal.targetPath || target.body !== proposal.currentBody) {
         return this.refusedApply(proposal, 'stale-proposal');
       }
-      this.takeProposal(kind, slug, proposalId);
+      this.requireProposal(kind, slug, proposalId);
 
       const expectedBodyHash = formatSourceHash(proposal.currentBody);
       const written =
@@ -608,6 +608,7 @@ export class SkillEnhancerService {
       if ('stale' in written && written.stale === true) {
         return this.refusedApply(proposal, 'stale-proposal');
       }
+      this.proposals.delete(proposalId);
 
       this.registry.markEnhanced(
         proposal.kind,
@@ -821,16 +822,6 @@ export class SkillEnhancerService {
     if (proposal.kind !== kind || proposal.slug !== slug) {
       throw new ProposalNotFoundError('mismatch', proposalId);
     }
-    return proposal;
-  }
-
-  private takeProposal(
-    kind: SkillRegistryKind,
-    slug: string,
-    proposalId: string,
-  ): EnhancementProposal {
-    const proposal = this.requireProposal(kind, slug, proposalId);
-    this.proposals.delete(proposalId);
     return proposal;
   }
 

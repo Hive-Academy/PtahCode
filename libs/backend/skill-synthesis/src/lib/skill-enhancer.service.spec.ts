@@ -823,6 +823,38 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
     expect(h.mirror.writeEnhancedSkill).not.toHaveBeenCalled();
   });
 
+  it('retains a proposal after a stale write refusal and consumes it after a successful retry', async () => {
+    const h = passingHarness();
+    const { proposalId } = await h.svc.generateProposal(
+      'deep-research',
+      makeSettings(),
+    );
+    const apply = () => h.svc.applyProposal('skill', 'deep-research', proposalId as string);
+    const stale = { applied: false, skipReason: 'stale-proposal' };
+    h.mirror.writeEnhancedSkill.mockResolvedValueOnce({
+      slug: 'deep-research',
+      historyTs: null,
+      stale: true,
+    });
+
+    await expect(apply()).resolves.toMatchObject(stale);
+    expect(h.registry.markEnhanced).not.toHaveBeenCalled();
+    expect(h.repropagation.repropagate).not.toHaveBeenCalled();
+
+    h.mirror.writeEnhancedSkill.mockImplementationOnce(async () => {
+      await expect(apply()).resolves.toMatchObject(stale);
+      return {
+        slug: 'deep-research',
+        historyTs: '1700000000000',
+        currentContentHash: 'sha256:new',
+      };
+    });
+
+    await expect(apply()).resolves.toMatchObject({ applied: true });
+    expect(h.mirror.writeEnhancedSkill).toHaveBeenCalledTimes(2);
+    await expect(apply()).rejects.toBeInstanceOf(ProposalNotFoundError);
+  });
+
   it('applyProposal with an unknown proposalId throws not-found and writes nothing', async () => {
     const h = passingHarness();
     await expect(
