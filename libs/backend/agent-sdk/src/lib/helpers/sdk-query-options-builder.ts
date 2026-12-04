@@ -159,7 +159,8 @@ import {
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
 } from '@ptah-extension/shared';
-import { PTAH_CORE_SYSTEM_PROMPT, PTAH_UI_HINT } from '../prompt-harness';
+import { PTAH_UI_HINT } from '../prompt-harness';
+import { buildPtahInstructionBundle } from '../prompt-harness/ptah-instruction-bundle';
 import {
   buildPtahFullPrompt,
   SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
@@ -361,20 +362,29 @@ export function assembleSystemPrompt(
   input: AssembleSystemPromptInput,
 ): SystemPromptAssemblyResult {
   const {
-    providerId,
-    resolvedModel,
+    identityPrompt,
+    corePrompt,
+    uiHint,
     userSystemPrompt,
-    enhancedPromptsContent,
     outputStyleBody,
-  } = input;
+    enhancedPromptsContent,
+  } = buildPtahInstructionBundle({
+    identityPrompt: buildModelIdentityPrompt(
+      input.providerId,
+      input.resolvedModel,
+    ),
+    ptahUiHint: input.ptahUiHint,
+    userSystemPrompt: input.userSystemPrompt,
+    outputStyleBody: input.outputStyleBody,
+    enhancedPromptsContent: input.enhancedPromptsContent,
+  });
   const appendParts: string[] = [];
-  const identityPrompt = buildModelIdentityPrompt(providerId, resolvedModel);
   if (identityPrompt) {
     appendParts.push(identityPrompt);
   }
-  appendParts.push(PTAH_CORE_SYSTEM_PROMPT);
-  if (input.ptahUiHint === true) {
-    appendParts.push(PTAH_UI_HINT);
+  appendParts.push(corePrompt);
+  if (uiHint !== undefined) {
+    appendParts.push(uiHint);
   }
   if (userSystemPrompt) {
     appendParts.push(userSystemPrompt);
