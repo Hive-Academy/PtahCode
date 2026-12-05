@@ -1,4 +1,5 @@
 import { createMockSecretStorage, createMockStateStorage, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
+import { decideTrace } from './brief/trace-gate.test-support';
 import type { CliDetectionResult, LaneOutcomeSummary, RouteCalibration } from '@ptah-extension/shared';
 import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-model/decision-caller';
@@ -141,7 +142,7 @@ describe('rankForSpawn', () => {
       facts: { laneId: 'claude' },
       alternative: { laneId: 'codex', model: 'gpt-5.4', effort: 'high' },
     });
-    const gate = await service.decide({
+    const gate = await decideTrace(service, {
       stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
       phases: [{ id: 'build', kind: 'implement' }],
     }, candidates);
@@ -452,7 +453,7 @@ describe('rankForSpawn', () => {
         { ...systemRow('copilot'), family: 'copilot' },
       ],
     };
-    const gate = await service.decide({
+    const gate = await decideTrace(service, {
       stage: 'gate-0.1', request: 'Write and review the plan', taskType: 'FEATURE', depth: 'Full',
       phases: [{ id: 'plan', kind: 'plan' }, { id: 'review', kind: 'document-review' }],
       pins: [{ phaseId: 'plan', executor: 'claude' }, { phaseId: 'review', executor: 'codex' }],

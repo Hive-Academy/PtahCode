@@ -98,7 +98,9 @@ export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/e
 export {
   RouteDecideService,
   type RouteDecideDependencies,
+  type RouteDecideOutput,
 } from './lib/route-decide.service';
+export { toPreflightWire } from './lib/brief/preflight-wire';
 export {
   BRIEF_DETAILS,
   DEPTHS,

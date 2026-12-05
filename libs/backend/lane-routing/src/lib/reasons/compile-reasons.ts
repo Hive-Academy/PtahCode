@@ -399,13 +399,26 @@ function uniqueMissing(inputs: readonly MissingInput[]): MissingInput[] {
   return unique;
 }
 
+/**
+ * The candidate total the row `score` carries (R15.1): the sum of the parts
+ * when present (they sum to the total, R15.3), else the scored value.
+ */
+function candidateTotalOf(input: { readonly score: number; readonly parts?: ScoreParts }): number {
+  const parts = input.parts;
+  if (parts === undefined) return input.score;
+  return parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
+    (parts.override ?? 0);
+}
+
 /** Format score parts compactly for the single-sentence explanation. */
 export function formatScoreParts(parts: ScoreParts): string {
   const pieces: string[] = [
     `prior ${parts.prior} (${parts.priorSource ?? 'neutral'})`,
-    parts.exploration !== undefined || parts.sampleCount !== undefined
-      ? `learned ${signed(parts.learned)} (exploration ${signed(parts.exploration ?? 0)}, n=${parts.sampleCount ?? 0})`
+    parts.sampleCount !== undefined
+      ? `learned ${signed(parts.learned)} (n=${parts.sampleCount})`
       : `learned ${signed(parts.learned)}`,
+    // Exploration is its own part, outside `learned` (R15.3).
+    ...(parts.exploration !== undefined ? [`exploration ${signed(parts.exploration)}`] : []),
     `preference ${signed(parts.preference)}`,
     `limit ${signed(parts.limit)}`,
   ];
@@ -632,7 +645,7 @@ export function compileChosenReason(input: ChosenReasonInput): string {
     scoredPair
       ? `model ${input.model} effort ${effort} (${evidence}, ${sampleCount} samples)`
       : `model ${input.model}`,
-    `score ${input.score}`,
+    `score ${candidateTotalOf(input)}`,
     provenanceClause(input.cell),
     `limit state ${input.limitState}`,
     `rotation ${changedPhrase(input.rotationChangedChoice)}`,

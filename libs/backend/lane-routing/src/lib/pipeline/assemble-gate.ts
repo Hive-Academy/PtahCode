@@ -618,7 +618,7 @@ function unavailableEntry(
   };
 }
 
-function effortCheckOf(
+export function effortCheckOf(
   candidate: RoutingCandidate,
   model: string,
   requested: ModelEffort,

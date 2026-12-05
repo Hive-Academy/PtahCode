@@ -1,4 +1,6 @@
 import { container } from 'tsyringe';
+import { DecisionBriefSchema } from './contracts/decision-brief.schema';
+import { decideTrace } from './brief/trace-gate.test-support';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { DECISION_MODEL_TIMEOUT_MIN_MS, DECISION_MODEL_TIMEOUT_SETTING_KEY, ROUTING_RULES_SETTING_KEY } from '@ptah-extension/shared';
 import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
@@ -315,6 +317,54 @@ const SIX_LANES: readonly CliDetectionResult[] = [
   { ...lane('ptah-cli'), ptahCliId: 'codex-secondary', family: 'codex' },
 ];
 
+describe('Decision Brief wire (R1, R20.3)', () => {
+  const twoPhases = () => ({
+    ...implement(),
+    phases: [{ id: 'build', kind: 'implement' as const }, { id: 'review', kind: 'review' as const }],
+  });
+
+  it('returns the brief by default with no trace field and valid against its schema (R1.1)', async () => {
+    const run = harness({ rows: SIX_LANES, rotate: false });
+    const brief = await run.service.decide(twoPhases(), run.source);
+    if (brief.stage !== 'gate-0.1') throw new Error('expected a gate brief');
+    expect(DecisionBriefSchema.safeParse(brief).success).toBe(true);
+    expect(brief.detail).toBe('brief');
+    expect(brief.phases.map((card) => card.phase)).toEqual(['build', 'review']);
+    const text = JSON.stringify(brief);
+    for (const key of ['"candidates"', '"explanation"', '"reason"', '"excluded"', '"reasons"', '"trace"', '"option"']) {
+      expect(text).not.toContain(key);
+    }
+    expect(brief.phases[1].reviews?.covers).toEqual(['build']);
+    expect(brief.decidedBy.asked).toEqual(expect.arrayContaining(['build']));
+  });
+
+  it('stores the same route records for a brief and a trace call, and the same brief values (R1.2, R20.3)', async () => {
+    const decideOnce = async (detail?: 'trace') => {
+      const run = harness({ rows: SIX_LANES, rotate: false });
+      const decided = await run.service.decide({ ...twoPhases(), ...(detail === undefined ? {} : { detail }) }, run.source);
+      if (decided.stage !== 'gate-0.1') throw new Error('expected a gate brief');
+      const records = ['build', 'review'].map((phaseId) => ({
+        facts: run.service.spawnFacts(decided.routeId, phaseId),
+        context: run.service.spawnContext(decided.routeId, phaseId),
+      }));
+      // Route ids are random per call; compare everything else.
+      const normalise = <T>(value: T): T => JSON.parse(JSON.stringify(value).split(decided.routeId).join('ROUTE'));
+      return { brief: normalise(decided), records: normalise(records) };
+    };
+    const plain = await decideOnce();
+    const traced = await decideOnce('trace');
+    expect(traced.records).toEqual(plain.records);
+    const { overallSource: _source, overallConfidence: _confidence, excluded: _excluded, reasons: _reasons, ...rest } = traced.brief;
+    const stripped = JSON.parse(JSON.stringify({
+      ...rest,
+      detail: 'brief',
+      usage: { ...rest.usage, costUsd: undefined },
+      phases: rest.phases.map(({ trace: _trace, ...card }) => card),
+    }));
+    expect(stripped).toEqual({ ...JSON.parse(JSON.stringify(plain.brief)), issuedAt: stripped.issuedAt, expiresAt: stripped.expiresAt });
+  });
+});
+
 it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and defers route publication', async (modelBudget) => {
   const fetchImpl = jest.fn(async () => { throw new Error('Unexpected probe'); });
   const run = harness({ rows: SIX_LANES, fetchImpl });
@@ -362,7 +412,7 @@ it('rotates cap-four membership over six tied lanes even with fixed picks and wi
   const args = { ...implement(), phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }] };
   const seen = new Set<string>();
   for (const _lane of SIX_LANES) {
-    const result = GateResultSchema.parse(await run.service.decide(args, run.source));
+    const result = GateResultSchema.parse(await decideTrace(run.service, args, run.source));
     const candidates = result.roster[0].candidates ?? [];
     const capped = candidates.filter((candidate) => candidate.cause === 'option-cap');
     const kept = candidates.filter((candidate) => candidate.disposition !== 'excluded');
@@ -374,9 +424,9 @@ it('rotates cap-four membership over six tied lanes even with fixed picks and wi
   expect(run.calls).toHaveLength(6);
 });
 
-it('finalizes review proposals in roster order and ignores later authors', async () => {
+it('finalizes review proposals in roster order, ignores later authors and never forbids an earlier reviewer (R7.3)', async () => {
   const run = harness({ rows: [lane('claude'), ...THREE], rotate: false });
-  const result = GateResultSchema.parse(await run.service.decide({
+  const result = GateResultSchema.parse(await decideTrace(run.service, {
     ...implement(),
     phases: [
       { id: 'plan', kind: 'plan', role: 'custom-role' },
@@ -390,13 +440,13 @@ it('finalizes review proposals in roster order and ignores later authors', async
   expect(result.roster).toMatchObject([
     { phaseId: 'plan', executor: { family: 'claude' } },
     { phaseId: 'document-check', source: 'model', executor: { family: 'codex' } },
-    { phaseId: 'code-check', source: 'ranking', executor: { family: 'grok' } },
+    { phaseId: 'code-check', source: 'model', executor: { family: 'codex' } },
     { phaseId: 'later-build', executor: { family: 'codex' } },
   ]);
-  expect(result.roster[2].candidates).toEqual(expect.arrayContaining([
-    expect.objectContaining({ candidate: 'claude', rule: 'reviewer-family' }),
-    expect.objectContaining({ candidate: 'codex', rule: 'reviewer-family' }),
-  ]));
+  const forbidden = (result.roster[2].candidates ?? [])
+    .filter((candidate) => candidate.rule === 'reviewer-family')
+    .map((candidate) => candidate.candidate);
+  expect(forbidden).toEqual(['claude']);
 });
 
 it('keeps a valid review proposal after the earlier review leaves one eligible candidate', async () => {
@@ -407,7 +457,7 @@ it('keeps a valid review proposal after the earlier review leaves one eligible c
       choice: phaseId === 'second' ? 'o2' : 'o1', confidence: 0.9,
     })),
   });
-  const result = GateResultSchema.parse(await run.service.decide({
+  const result = GateResultSchema.parse(await decideTrace(run.service, {
     ...implement(),
     phases: [
       { id: 'plan', kind: 'plan', role: 'custom-role' },
@@ -420,9 +470,9 @@ it('keeps a valid review proposal after the earlier review leaves one eligible c
   expect(result.roster[2]).toMatchObject({ source: 'model', executor: { family: 'grok' } });
 });
 
-it('revalidates a review pin after an earlier review has picked its family', async () => {
+it('accepts a review pin on the family an earlier review picked (R7.3)', async () => {
   const run = harness({ rows: [lane('claude'), ...THREE], rotate: false });
-  const result = GateResultSchema.parse(await run.service.decide({
+  const result = GateResultSchema.parse(await decideTrace(run.service, {
     ...implement(),
     phases: [
       { id: 'plan', kind: 'plan', role: 'custom-role' },
@@ -433,12 +483,12 @@ it('revalidates a review pin after an earlier review has picked its family', asy
   }, run.source));
   expect(run.calls).toHaveLength(1);
   expect(result.roster[1]).toMatchObject({ executor: { family: 'codex' } });
-  expect(result.roster[2]).toMatchObject({ source: 'ranking', executor: { family: 'grok' } });
+  expect(result.roster[2]).toMatchObject({ source: 'pin', executor: { family: 'codex' } });
 });
 
 it('discloses the fallback when every eligible document reviewer shares the plan family', async () => {
   const run = harness({ rows: [lane('claude')] });
-  const result = GateResultSchema.parse(await run.service.decide({
+  const result = GateResultSchema.parse(await decideTrace(run.service, {
     ...implement(),
     phases: [
       { id: 'plan', kind: 'plan', role: 'custom-role' },
@@ -474,7 +524,7 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
     { id: 'visual-review', kind: 'visual-review' },
     { id: 'final-plan', kind: 'plan' },
   ].map((phase) => ({ ...phase, role: 'custom-role' }));
-  const result = GateResultSchema.parse(await run.service.decide({
+  const result = GateResultSchema.parse(await decideTrace(run.service, {
     ...implement(), phases, pins: [{ phaseId: 'plan', executor: 'claude' }],
   }, run.source));
   expect(result.roster.map((row) => [row.phaseId, row.status])).toEqual([
@@ -522,10 +572,10 @@ it.each([
   });
   const sessionKey = 'tab-1';
   reuse.confirmRevision(sessionKey, 1);
-  const result = await service.decide({ stage: 'pre-flight', request: 'ship the change' }, source, { sessionKey });
+  const result = await decideTrace(service, { stage: 'pre-flight', request: 'ship the change' }, source, { sessionKey });
   if (result.stage !== 'pre-flight') throw new Error('expected pre-flight');
   reuse.put(sessionKey, { revision: 1, modelFingerprint: JSON.stringify(config.getSelection()), result });
-  const gate = await service.decide(implement(), source, { sessionKey });
+  const gate = await decideTrace(service, implement(), source, { sessionKey });
   if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
   expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
     taskType: 'FEATURE', depth: 'Full', proposalTaskType: task < 0.5 ? 'o1' : null,
@@ -536,7 +586,7 @@ it.each([
 describe('gate route budget', () => {
   it.each([0, -1])('checks the exact request floor with offset %i', async (offset) => {
     const run = harness({ seams: { monotonicNow: () => 100 } });
-    const result = await run.service.decide(implement(), run.source, {
+    const result = await decideTrace(run.service, implement(), run.source, {
       deadlineAtMs: 100 + DECISION_MODEL_TIMEOUT_MIN_MS + ROUTE_RETURN_RESERVE_MS + offset,
     });
     expect(run.calls).toHaveLength(offset === 0 ? 1 : 0);
@@ -550,7 +600,7 @@ describe('gate route budget', () => {
       readPrefillTokensPerSecond: () => 100,
       seams: { monotonicNow: () => 100 },
     });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       request: 'route '.repeat(300),
       phases: [...implement().phases, { id: 'second', kind: 'implement' }, { id: 'third', kind: 'implement' }],
@@ -577,19 +627,19 @@ describe('gate route budget', () => {
         readPrefillTokensPerSecond: () => 1000,
         seams: { systemOne: () => ({ decide }) },
       });
-      const pending = run.service.decide(implement(), run.source, {
+      const pending = decideTrace(run.service, implement(), run.source, {
         deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 1800,
       });
       await jest.advanceTimersByTimeAsync(0);
       expect(decide).toHaveBeenCalledTimes(1);
 
-      const overlapping = await run.service.decide(implement(), run.source);
+      const overlapping = await decideTrace(run.service, implement(), run.source);
       expect(overlapping).toMatchObject({ roster: [{ source: 'ranking', fallbackCause: 'model-busy' }] });
       expect(decide).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1800);
       expect(await pending).toMatchObject({ roster: [{ fallbackCause: 'deadline' }] });
 
-      const recovered = await run.service.decide(implement(), run.source);
+      const recovered = await decideTrace(run.service, implement(), run.source);
       expect(recovered).toMatchObject({ roster: [{ source: 'model', fallbackCause: null }] });
       expect(decide).toHaveBeenCalledTimes(2);
     } finally {
@@ -606,7 +656,7 @@ describe('gate route budget', () => {
         return answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 }));
       },
     });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       phases: [...implement().phases, { id: 'check', kind: 'review', reviews: ['build'] }],
     }, run.source, { deadlineAtMs: 4100 });
@@ -620,7 +670,7 @@ describe('gate route budget', () => {
     try {
       const run = harness({});
       const rows = jest.fn(() => new Promise<never>(() => undefined));
-      const pending = run.service.decide(implement(), { ...run.source, rows }, {
+      const pending = decideTrace(run.service, implement(), { ...run.source, rows }, {
         deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 200,
       });
       await jest.advanceTimersByTimeAsync(200);
@@ -634,7 +684,7 @@ describe('gate route budget', () => {
 
   it('explains the deadline on an unavailable row with a null fallback cause', async () => {
     const run = harness({ seams: { monotonicNow: () => 100 } });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       pins: [{ phaseId: 'build', executor: 'codex' }],
     }, run.source, { deadlineAtMs: 100 + ROUTE_RETURN_RESERVE_MS });
@@ -651,7 +701,7 @@ describe('gate route budget', () => {
       const { source, dependencies, seedReady } = rankingMatrixFixture();
       await seedReady;
       const { service } = harness({ ...dependencies, selection: { kind: 'unset' } });
-      const pending = service.decide(implement(), source);
+      const pending = decideTrace(service, implement(), source);
       await jest.advanceTimersByTimeAsync(GATHER_BUDGET_MS);
       const result = await pending;
       if (result.stage !== 'gate-0.1') throw new Error('expected gate');
@@ -675,7 +725,7 @@ describe('gate route budget', () => {
     jest.useFakeTimers();
     try {
       const run = harness({});
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [...implement().phases, { id: 'other', kind: 'implement' }],
         pins: [{ phaseId: 'build', executor: 'codex' }],
@@ -700,7 +750,7 @@ describe('gate route budget', () => {
     jest.useFakeTimers();
     try {
       const run = harness({ selection: { kind: 'unset' } });
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [...implement().phases, { id: 'check', kind: 'review', reviews: ['build'] }],
       }, { ...run.source, rows: () => new Promise(() => undefined) });
@@ -724,7 +774,7 @@ describe('gate route budget', () => {
         tools: async () => [],
         seams: { systemOne: () => ({ decide: () => new Promise(() => undefined) }) },
       });
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [...implement().phases, { id: 'look', kind: 'visual-review' }],
       }, run.source, { deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 1200 });
@@ -744,7 +794,7 @@ describe('gate route budget', () => {
     jest.useFakeTimers();
     try {
       const run = harness({ selection: { kind: 'unset' } });
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }],
         pins: [{ phaseId: 'build', executor: 'subagent:custom-role' }],
@@ -766,7 +816,7 @@ describe('gate route budget', () => {
         tools: async () => [],
         phaseDefinitionReader: { read: () => new Promise(() => undefined) },
       });
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [{ id: 'draw', kind: 'design' }],
       }, run.source);
@@ -788,7 +838,7 @@ describe('gate route budget', () => {
           ? new Promise(() => undefined)
           : [],
       });
-      const pending = run.service.decide({
+      const pending = decideTrace(run.service, {
         ...implement(),
         phases: [{ id: 'look', kind: 'visual-review' }],
         pins: [{ phaseId: 'look', executor: 'codex' }],
@@ -810,7 +860,7 @@ describe('gate route budget', () => {
     for (const args of [{ stage: 'pre-flight', request: 'describe the change' } as const, implement()]) {
       guardFetch.mockClear();
       const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: guardFetch }) });
-      const result = await run.service.decide(args, run.source);
+      const result = await decideTrace(run.service, args, run.source);
       const fallbackCause = resident ? null : 'model-cold';
       expect(result).toMatchObject(args.stage === 'pre-flight'
         ? { taskType: { fallbackCause }, depth: { fallbackCause } }
@@ -824,14 +874,14 @@ describe('gate route budget', () => {
 
   it.each(['{"models":[]}', '{}'])('skips a local daemon without positive residency (%s)', async (body) => {
     const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: fakeFetch({ '/api/ps': { status: 200, body } }) }) });
-    const result = await run.service.decide(implement(), run.source);
+    const result = await decideTrace(run.service, implement(), run.source);
     expect(run.calls).toHaveLength(0);
     expect(result).toMatchObject({ roster: [{ status: 'chosen', source: 'ranking', fallbackCause: 'model-cold' }] });
   });
 
   it.each([Number.NaN, Infinity])('uses the default gate deadline for %s', async (deadlineAtMs) => {
     const run = harness({ seams: { monotonicNow: () => 100 } });
-    const result = await run.service.decide(implement(), run.source, { deadlineAtMs });
+    const result = await decideTrace(run.service, implement(), run.source, { deadlineAtMs });
     expect(run.calls).toHaveLength(1);
     expect(result).toMatchObject({ roster: [{ source: 'model', fallbackCause: null }] });
   });
@@ -847,7 +897,7 @@ describe('gate route budget', () => {
         return { ok: false, status: 503, text: async () => 'private response' };
       };
       const run = harness({ logger, guard: new DecisionGuard(logger, { fetch: residencyFetch }) });
-      const pending = run.service.decide(implement(), run.source);
+      const pending = decideTrace(run.service, implement(), run.source);
       await jest.advanceTimersByTimeAsync(1500);
       expect(await pending).toMatchObject({ roster: [{ fallbackCause: 'model-cold' }] });
       expect(run.calls).toHaveLength(0);
@@ -892,7 +942,7 @@ describe('gate route budget', () => {
         createMockSecretStorage(), createMockStateStorage(), logger,
       );
       const run = harness({ config, logger, realSystemOne: true });
-      const pending = run.service.decide(implement(), run.source, {
+      const pending = decideTrace(run.service, implement(), run.source, {
         deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 1200,
       });
       await jest.advanceTimersByTimeAsync(1205);
@@ -927,7 +977,7 @@ describe('gate route budget', () => {
         selection: { kind: 'structured', providerId: 'anthropic', model: 'claude' },
         structured: { complete, isReady: async () => true },
       });
-      const pending = run.service.decide(implement(), run.source, {
+      const pending = decideTrace(run.service, implement(), run.source, {
         deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 1200,
       });
       await jest.advanceTimersByTimeAsync(1199);
@@ -949,7 +999,7 @@ describe('gate route budget', () => {
       const config = configFor(OLLAMA, warmResidency);
       jest.spyOn(config, 'resolveSystemOneTarget').mockImplementation(() => new Promise(() => undefined));
       const run = harness({ config });
-      const pending = run.service.decide(implement(), run.source, {
+      const pending = decideTrace(run.service, implement(), run.source, {
         deadlineAtMs: performance.now() + ROUTE_RETURN_RESERVE_MS + 200,
       });
       await jest.advanceTimersByTimeAsync(200);
@@ -965,7 +1015,7 @@ describe('gate route budget', () => {
       selection: { kind: 'custom', baseUrl: 'http://127.0.0.1:9911', model: 'custom-model' },
       guard: new DecisionGuard(testLogger(), { fetch: residencyFetch }),
     });
-    const result = await run.service.decide(implement(), run.source);
+    const result = await decideTrace(run.service, implement(), run.source);
     expect(residencyFetch).toHaveBeenCalledTimes(1);
     expect(run.calls).toHaveLength(1);
     expect(result).toMatchObject({ roster: [{ source: 'model', fallbackCause: null }] });
@@ -987,7 +1037,7 @@ describe('gate route budget', () => {
     const service = child.resolve<RouteDecideService>(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE);
     const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 500 }));
     try {
-      const result = await service.decide({ stage: 'pre-flight', request: 'describe the change' }, candidateSource([]));
+      const result = await decideTrace(service, { stage: 'pre-flight', request: 'describe the change' }, candidateSource([]));
       expect(fetch).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         taskType: { fallbackCause: 'deadline' },
@@ -1017,7 +1067,7 @@ describe('gate route budget', () => {
     registerLaneRoutingServices(child, testLogger());
     child.registerInstance(LANE_ROUTING_TOKENS.CAPABILITY_MATRIX_STORE, neutralMatrix());
     const service = child.resolve<RouteDecideService>(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE);
-    const result = await service.decide({
+    const result = await decideTrace(service, {
       ...implement(),
       phases: [...implement().phases, { id: 'check', kind: 'review' }],
     }, candidateSource([...THREE]));
@@ -1037,14 +1087,14 @@ describe('gate phase policy roster', () => {
       rows: [lane('codex')], rotate: false, selection: { kind: 'unset' },
       tools: async (candidate) => candidate.kind === 'lane' ? ['ptah_browser_navigate'] : null,
     });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen', executor: { kind: 'lane', id: 'codex' } });
   });
 
   it('reports missing browser capability when no candidate has one', async () => {
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [] });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'missing-capability' });
     expect(result.roster[0].reason).toContain('browser');
@@ -1052,7 +1102,7 @@ describe('gate phase policy roster', () => {
 
   it('requires browser for design when the caller omits machine requirements', async () => {
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [] });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'missing-capability' });
     expect(result.roster[0].reason).toContain('browser');
@@ -1060,7 +1110,7 @@ describe('gate phase policy roster', () => {
 
   it('honors an explicit empty machine list over the browser fallback', async () => {
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [] });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'draw', kind: 'design', requiredCapabilities: [] }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'draw', kind: 'design', requiredCapabilities: [] }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen' });
     expect(run.tools).not.toHaveBeenCalled();
@@ -1068,7 +1118,7 @@ describe('gate phase policy roster', () => {
 
   it('names browser when an incapable visual-review candidate is pinned', async () => {
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [] });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'look', kind: 'visual-review' }], pins: [{ phaseId: 'look', executor: 'codex' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'look', kind: 'visual-review' }], pins: [{ phaseId: 'look', executor: 'codex' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'pin-unavailable', pinRule: 'missing-capability' });
     expect(result.roster[0].reason).toContain('browser');
@@ -1078,7 +1128,7 @@ describe('gate phase policy roster', () => {
     const text = `---\nversion: 2\nkind: design\ninput: [brief]\ndeliverable: [design]\nverdict: [ready]\nacceptanceStep: [review]\nrequiredCapabilities: [design]\nmachineCapabilities: [browser]\ntoolProfile:\n  disallowedTools: []\n  permission: prompt\n---\n## Method\nDesign.\n## Output contract\nDocument.\n## Return value\nReturn.\n## Refusals\nRefuse.\n## Escalation protocol\nEscalate.\n`;
     const reader = jest.fn(async () => text);
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [], phaseDefinitionReader: { read: reader } });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'missing-capability' });
     expect(reader).toHaveBeenCalledWith('design');
@@ -1089,7 +1139,7 @@ describe('gate phase policy roster', () => {
     const text = `---\nversion: 1\nkind: design\ninput: [brief]\ndeliverable: [design]\nverdict: [ready]\nacceptanceStep: [review]\nrequiredCapabilities: [design]\ntoolProfile:\n  disallowedTools: []\n  permission: prompt\n---\n## Method\nDesign.\n## Output contract\nDocument.\n## Return value\nReturn.\n## Refusals\nRefuse.\n## Escalation protocol\nEscalate.\n`;
     const logger = testLogger();
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [], logger, phaseDefinitionReader: { read: async () => explicitEmpty ? text.replace('requiredCapabilities: [design]', 'requiredCapabilities: [design]\nmachineCapabilities: []') : text } });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'draw', kind: 'design' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'missing-capability' });
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('version 1 phase definition'), { kind: 'design' });
@@ -1102,7 +1152,7 @@ describe('gate phase policy roster', () => {
       join(resolve(__dirname, '../../../../..'), 'plugins'),
     );
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' }, tools: async () => [], phaseDefinitionReader: reader });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'look', kind: 'visual-review' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'unavailable', exclusionReason: 'missing-capability' });
     expect(result.roster[0].reason).toContain('browser');
@@ -1110,21 +1160,21 @@ describe('gate phase policy roster', () => {
 
   it('does not read candidate tools on pre-flight or a capability-free phase', async () => {
     const run = harness({ rotate: false, selection: { kind: 'unset' } });
-    await run.service.decide({ stage: 'pre-flight', request: 'ship the change' }, run.source);
-    await run.service.decide(implement(), run.source);
+    await decideTrace(run.service, { stage: 'pre-flight', request: 'ship the change' }, run.source);
+    await decideTrace(run.service, implement(), run.source);
     expect(run.tools).not.toHaveBeenCalled();
   });
 
   it.each(['batch', 'completion'] as const)('routes %s to an eligible lane', async (kind) => {
     const run = harness({ rotate: false, selection: { kind: 'unset' } });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: kind, kind }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: kind, kind }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen', executor: { id: 'codex' }, taskKind: 'plan' });
   });
 
   it.each(['batch', 'completion'] as const)('uses the phase subagent with no lane for %s', async (kind) => {
     const run = harness({ rows: [], rotate: false, selection: { kind: 'unset' } });
-    const result = await run.service.decide({ ...implement(), phases: [{ id: kind, kind }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: kind, kind }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen', executor: { kind: 'subagent', id: `subagent:${kind}`, phaseKind: kind } });
     expect(result.roster[0].reason).not.toContain('-Infinity');
@@ -1133,7 +1183,7 @@ describe('gate phase policy roster', () => {
   it('preserves exclusion detail when a batch lane is unavailable', async () => {
     const run = harness({ rows: [lane('codex')], limits: new Map<string, LaneLimitState>([['codex', 'at-limit']]), rotate: false, selection: { kind: 'unset' } });
     // An unlisted legacy role gives no subagent candidate, so no executor is eligible.
-    const result = await run.service.decide({ ...implement(), phases: [{ id: 'batch', kind: 'batch', role: 'unlisted-role' }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: 'batch', kind: 'batch', role: 'unlisted-role' }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     const entry = result.roster[0];
     expect(entry).toMatchObject({ status: 'unavailable', exclusionReason: 'no-eligible-candidate' });
@@ -1143,14 +1193,14 @@ describe('gate phase policy roster', () => {
   it.each(['batch', 'completion'] as const)('accepts an explicit role for %s', async (kind) => {
     const run = harness({ rows: [], roles: ['legacy-role'], rotate: false, selection: { kind: 'unset' } });
     const role = 'legacy-role';
-    const result = await run.service.decide({ ...implement(), phases: [{ id: kind, kind, role }] }, run.source);
+    const result = await decideTrace(run.service, { ...implement(), phases: [{ id: kind, kind, role }] }, run.source);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen', taskKind: 'plan' });
     expect(result.roster[0].reason).not.toContain('No executor; the orchestrator does this phase');
   });
   it('keeps the legacy executor and adds the default policy to its row', async () => {
     const run = harness({ rotate: false, selection: { kind: 'unset' } });
-    const result = await run.service.decide(implement(), run.source);
+    const result = await decideTrace(run.service, implement(), run.source);
     expect(GateResultSchema.safeParse(result).success).toBe(true);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster).toHaveLength(1);
@@ -1167,7 +1217,7 @@ describe('gate phase policy roster', () => {
 
   it('produces the documented R2 review ranking and deciding factor', async () => {
     const run = harness({ rows: [lane('codex')], rotate: false, selection: { kind: 'unset' } });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       phases: [{ id: 'review', kind: 'review', shape: 'review', role: 'unlisted-role' }],
     }, run.source);
@@ -1188,10 +1238,10 @@ describe('gate phase policy roster', () => {
     ];
     const baseline = harness({ rotate: false, selection: { kind: 'unset' } });
     const weighted = harness({ rotate: false, selection: { kind: 'unset' } });
-    const baseResult = await baseline.service.decide(
+    const baseResult = await decideTrace(baseline.service, 
       { ...implement(), phases: phases.map(({ id, kind }) => ({ id, kind })) }, baseline.source,
     );
-    const result = await weighted.service.decide({ ...implement(), phases }, weighted.source);
+    const result = await decideTrace(weighted.service, { ...implement(), phases }, weighted.source);
     expect(GateResultSchema.safeParse(baseResult).success).toBe(true);
     expect(GateResultSchema.safeParse(result).success).toBe(true);
     if (baseResult.stage !== 'gate-0.1' || result.stage !== 'gate-0.1')
@@ -1208,7 +1258,7 @@ describe('gate phase policy roster', () => {
 
   it('uses a pinned subagent tier while retaining policy effort', async () => {
     const run = harness({ rotate: false, selection: { kind: 'unset' } });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       phases: [{ id: 'build', kind: 'implement', shape: 'mechanical', weight: 2000 }],
       pins: [{ phaseId: 'build', executor: 'subagent:implement', model: 'sonnet' }],
@@ -1224,7 +1274,7 @@ describe('gate phase policy roster', () => {
 
   it('keeps policy fields and fallback text when the decision model times out', async () => {
     const run = harness({ reply: () => ({ ok: false, cause: 'timeout', notFound: false, detail: 'slow' }) });
-    const result = await run.service.decide(implement(), run.source);
+    const result = await decideTrace(run.service, implement(), run.source);
     expect(GateResultSchema.safeParse(result).success).toBe(true);
     if (result.stage !== 'gate-0.1') throw new Error('expected a gate result');
     expect(result.roster[0]).toMatchObject({ status: 'chosen', source: 'ranking', fallbackCause: 'timeout', tier: 'sonnet', effort: 'medium' });
@@ -1237,7 +1287,7 @@ describe('gate phase policy roster', () => {
       ['codex', 'at-limit'], ['grok', 'at-limit'], ['opencode', 'at-limit'],
     ]);
     const run = harness({ limits });
-    const result = await run.service.decide({
+    const result = await decideTrace(run.service, {
       ...implement(),
       phases: [{ id: 'build', kind: 'implement', role: 'custom-role', shape: 'logic', weight: 9000 }],
     }, run.source);
@@ -1263,7 +1313,7 @@ describe('route decide outcome figures', () => {
       }),
     };
     const run = harness({ matrix });
-    await run.service.decide(implement(), run.source);
+    await decideTrace(run.service, implement(), run.source);
     expect(run.calls).toHaveLength(1);
     const payload = run.calls[0];
     const offered = Object.values(payload.state.availableExecutors).map(
@@ -1304,7 +1354,7 @@ describe('route decide gate', () => {
   it('logs one safe gate summary after routing and survives a throwing logger', async () => {
     const logger = testLogger();
     const run = harness({ logger, seams: { now: () => 200 } });
-    await run.service.decide({ ...implement(), request: 'SECRET REQUEST' }, run.source);
+    await decideTrace(run.service, { ...implement(), request: 'SECRET REQUEST' }, run.source);
     expect(logger.info).toHaveBeenCalledTimes(1);
     expect(logger.info).toHaveBeenCalledWith('[lane-routing] route decided', expect.objectContaining({
       stage: 'gate-0.1', outcome: 'ok', durationMs: 0, requests: 1, outcomeFigures: 0,
@@ -1316,7 +1366,7 @@ describe('route decide gate', () => {
     const broken = testLogger();
     broken.info = jest.fn(() => { throw new Error('secret error'); });
     const next = harness({ logger: broken });
-    await expect(next.service.decide(implement(), next.source)).resolves.toMatchObject({ stage: 'gate-0.1' });
+    await expect(decideTrace(next.service, implement(), next.source)).resolves.toMatchObject({ stage: 'gate-0.1' });
     expect(broken.warn).toHaveBeenCalledWith('[lane-routing] route summary failed', { name: expect.any(String) });
   });
 
@@ -1331,7 +1381,7 @@ describe('route decide gate', () => {
       rows: jest.fn(async () => { throw new Error('source unavailable'); }),
     };
 
-    await expect(run.service.decide(implement(), failingSource)).rejects.toBe(failure);
+    await expect(decideTrace(run.service, implement(), failingSource)).rejects.toBe(failure);
     expect(logger.info).toHaveBeenCalledTimes(1);
     expect(logger.info).toHaveBeenCalledWith('[lane-routing] route decided', {
       stage: 'gate-0.1', outcome: 'error', name: 'other', durationMs: 0,
@@ -1345,7 +1395,7 @@ describe('route decide gate', () => {
     const recheck = jest.spyOn(config, 'recheckAfterLiveNotFound');
     const success = jest.spyOn(config, 'recordLiveSuccess');
 
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     await recheck.mock.results[0]?.value;
     const status = await config.getStatus();
 
@@ -1364,7 +1414,7 @@ describe('route decide gate', () => {
     const recheck = jest.spyOn(config, 'recheckAfterLiveNotFound').mockImplementation(pending);
     const save = jest.spyOn(rotation, 'save').mockImplementation(pending);
 
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
 
     expect(recheck).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledTimes(1);
@@ -1383,10 +1433,10 @@ describe('route decide gate', () => {
         .mockRejectedValueOnce(new Error('write failed'))
         .mockReturnValue(saved);
       const run = harness({ logger, rotation, selection: { kind: 'unset' } });
-      await run.service.decide(implement('first'), run.source);
-      await run.service.decide(implement('expired'), run.source, { deadlineAtMs: 500 });
-      await run.service.decide(implement('second'), run.source);
-      await run.service.decide(implement('third'), run.source);
+      await decideTrace(run.service, implement('first'), run.source);
+      await decideTrace(run.service, implement('expired'), run.source, { deadlineAtMs: 500 });
+      await decideTrace(run.service, implement('second'), run.source);
+      await decideTrace(run.service, implement('third'), run.source);
 
       expect(save).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1000);
@@ -1409,7 +1459,7 @@ describe('route decide gate', () => {
     const logger = testLogger();
     const { service, source, config } = probeHarness(READY_ROUTES, logger);
     jest.spyOn(config, 'recheckAfterLiveNotFound').mockRejectedValue(new Error('recheck failed'));
-    await expect(service.decide(implement(), source)).resolves.toMatchObject({ stage: 'gate-0.1' });
+    await expect(decideTrace(service, implement(), source)).resolves.toMatchObject({ stage: 'gate-0.1' });
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledWith('[lane-routing] decision model live recheck failed', { name: 'Error' });
   });
@@ -1419,7 +1469,7 @@ describe('route decide gate', () => {
     const mark = jest.spyOn(config, 'markUnsupported');
     const recheck = jest.spyOn(config, 'recheckAfterLiveNotFound');
 
-    await service.decide(implement(), source);
+    await decideTrace(service, implement(), source);
     await recheck.mock.results[0]?.value;
     const status: DecisionModelStatusDto = await config.getStatus();
 
@@ -1440,7 +1490,7 @@ describe('route decide gate', () => {
         detail: 'slow',
       }),
     });
-    await service.decide(implement(), source);
+    await decideTrace(service, implement(), source);
     expect(seen[0]?.timeoutMs).toBe(DECISION_REQUEST_TIMEOUT_MS);
     expect(
       systemOneClientOptions({
@@ -1458,7 +1508,7 @@ describe('route decide gate', () => {
     const { service, source, calls, rows } = harness({
       selection: { kind: 'unset' },
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     expect(rows).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
     expect(result).toMatchObject({
@@ -1479,7 +1529,7 @@ describe('route decide gate', () => {
     const unused = candidateSource([]);
     const rows = jest.spyOn(unused, 'rows');
     await expect(
-      service.decide({ stage: 'gate-0.1', request: 'x' }, unused),
+      decideTrace(service, { stage: 'gate-0.1', request: 'x' }, unused),
     ).rejects.toThrow(/invalid route decide args at taskType/);
     expect(rows).not.toHaveBeenCalled();
     expect(calls).toHaveLength(0);
@@ -1501,7 +1551,7 @@ describe('route decide gate', () => {
         },
       }),
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     const text = JSON.stringify(result);
     expect(text).not.toContain('invented-lane');
     expect(text).not.toContain('invented-model');
@@ -1519,7 +1569,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, () => ({ choice: 'o2', confidence: 0.8 })),
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({
       status: 'chosen',
@@ -1534,7 +1584,7 @@ describe('route decide gate', () => {
     const built = harness({});
     const ids: string[] = [];
     for (let index = 0; index < 3; index += 1) {
-      const result = await built.service.decide(implement(), built.source);
+      const result = await decideTrace(built.service, implement(), built.source);
       const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
       if (entry?.status !== 'chosen') throw new Error('expected a choice');
       ids.push(entry.executor.id);
@@ -1545,7 +1595,7 @@ describe('route decide gate', () => {
   it('keeps the first ranking choice and cursor when rotation is off', async () => {
     const built = harness({ rotate: false, selection: { kind: 'unset' } });
     for (let index = 0; index < 2; index += 1) {
-      const result = await built.service.decide(implement(), built.source);
+      const result = await decideTrace(built.service, implement(), built.source);
       const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
       expect(entry?.status).toBe('chosen');
       if (entry?.status === 'chosen') expect(entry.executor.id).toBe('codex');
@@ -1568,7 +1618,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 })),
     });
-    await accepted.service.decide(args, accepted.source);
+    await decideTrace(accepted.service, args, accepted.source);
     expect(JSON.stringify(accepted.calls[1])).not.toContain('lane codex');
 
     let attempt = 0;
@@ -1585,7 +1635,7 @@ describe('route decide gate', () => {
         return answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 }));
       },
     });
-    const result = await failed.service.decide(args, failed.source);
+    const result = await decideTrace(failed.service, args, failed.source);
     expect(JSON.stringify(failed.calls[1])).not.toContain('lane codex');
     const build = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(build).toMatchObject({ status: 'chosen', source: 'ranking' });
@@ -1599,7 +1649,7 @@ describe('route decide gate', () => {
       ['opencode', 'at-limit'],
     ]);
     const { service, source, calls } = harness({ limits });
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       {
         ...implement(),
         phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }],
@@ -1633,7 +1683,7 @@ describe('route decide gate', () => {
       ['opencode', 'at-limit'],
     ]);
     const { service, source, calls } = harness({ limits });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     expect(calls).toHaveLength(0);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({
@@ -1655,7 +1705,7 @@ describe('route decide gate', () => {
     const { service, source } = harness({
       reply: () => ({ ok: false, cause, notFound: false, detail: 'down' }),
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({
       status: 'chosen',
@@ -1669,7 +1719,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, () => ({ choice: 'o1', confidence: 0.2 })),
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({
       status: 'chosen',
@@ -1684,7 +1734,7 @@ describe('route decide gate', () => {
     const { service, source, calls } = harness({
       seams: { maxRequestBytes: 1 },
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     expect(calls).toHaveLength(0);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({
@@ -1700,7 +1750,7 @@ describe('route decide gate', () => {
       kind: 'implement' as const,
     }));
     const { service, source, calls } = harness({});
-    const result = await service.decide({ ...implement(), phases }, source);
+    const result = await decideTrace(service, { ...implement(), phases }, source);
     expect(calls).toHaveLength(1);
     expect(Object.keys(calls[0]?.questions ?? {})).toHaveLength(
       DECISION_QUESTIONS_PER_CALL,
@@ -1722,6 +1772,29 @@ describe('route decide gate', () => {
           entry.status === 'chosen' && entry.fallbackCause === 'question-cap',
       ),
     ).toHaveLength(68);
+  });
+
+  it('asks the heaviest phases first in each pass and lists the rest as not asked (R13)', async () => {
+    const { service, source, calls } = harness({ rows: SIX_LANES, rotate: false });
+    const brief = await service.decide({
+      ...implement(),
+      phases: [
+        { id: 'plan', kind: 'plan' as const, weight: 8000 },
+        { id: 'tests', kind: 'tests' as const },
+        { id: 'implement', kind: 'implement' as const, weight: 12000 },
+        { id: 'design-review', kind: 'review' as const, weight: 1000, reviews: ['tests'] },
+        { id: 'plan-review', kind: 'review' as const, reviews: ['plan'] },
+        { id: 'code-review', kind: 'review' as const, reviews: ['implement'] },
+      ],
+    }, source);
+    if (brief.stage !== 'gate-0.1') throw new Error('expected a gate brief');
+    expect(calls).toHaveLength(2);
+    expect(Object.keys(calls[0]?.questions ?? {}).sort()).toHaveLength(DECISION_QUESTIONS_PER_CALL);
+    expect(brief.decidedBy.asked).toEqual(['plan', 'implement', 'plan-review', 'code-review']);
+    expect(brief.decidedBy.notAsked).toEqual(['tests', 'design-review']);
+    for (const phase of brief.decidedBy.notAsked) {
+      expect(brief.phases.find((card) => card.phase === phase)?.warnings).toContainEqual({ code: 'question-cap' });
+    }
   });
 
   it('keeps a fast model list when a sibling misses the budget', async () => {
@@ -1747,7 +1820,7 @@ describe('route decide gate', () => {
       listing,
       seams: { listingBudgetMs: 30 },
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     const text = JSON.stringify(calls[0]);
     expect(text).toContain('fast-model');
     expect(text).toContain('lane-default');
@@ -1769,7 +1842,7 @@ describe('route decide gate', () => {
           confidence: index === 0 ? 0.9 : 0.6,
         })),
     });
-    const paired = await both.service.decide(
+    const paired = await decideTrace(both.service, 
       {
         ...implement(),
         phases: [
@@ -1788,7 +1861,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, () => ({ choice: 'o1', confidence: 0.8 })),
     });
-    const withSingle = await mixed.service.decide(
+    const withSingle = await decideTrace(mixed.service, 
       {
         ...implement(),
         phases: [
@@ -1810,7 +1883,7 @@ describe('route decide gate', () => {
           ...(index === 0 ? { confidence: 0.8 } : {}),
         })),
     });
-    const withNull = await missing.service.decide(
+    const withNull = await decideTrace(missing.service, 
       {
         ...implement(),
         phases: [
@@ -1836,7 +1909,7 @@ describe('route decide gate', () => {
       },
       structured: { isReady: async () => true, complete },
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     expect(calls).toHaveLength(0);
     expect(complete).toHaveBeenCalledTimes(1);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
@@ -1855,7 +1928,7 @@ describe('route decide gate', () => {
     const { service, source, calls } = harness({
       selection: { kind: 'jev', model: 'jev-1.13.0' },
     });
-    const result = await service.decide(implement(), source);
+    const result = await decideTrace(service, implement(), source);
     expect(calls).toHaveLength(0);
     const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
     expect(entry).toMatchObject({ source: 'ranking', fallbackCause: 'auth' });
@@ -1863,7 +1936,7 @@ describe('route decide gate', () => {
 
   it('does not emit an invalid pin model id', async () => {
     const { service, source, calls } = harness({});
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       {
         ...implement(),
         pins: [{ phaseId: 'build', executor: 'grok', model: 'not-a-model' }],
@@ -1886,7 +1959,7 @@ describe('route decide gate', () => {
       throw new Error('agent list down');
     });
     const { service, calls } = harness({});
-    const result = await service.decide(implement(), {
+    const result = await decideTrace(service, implement(), {
       rows,
       limits: async () => new Map(),
       roles: async () => [],
@@ -2000,7 +2073,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
       .mockReturnValue(CUSTOM_B);
     const recheck = jest.spyOn(h.config, 'recheckAfterLiveNotFound');
 
-    await h.service.decide(implement(), candidateSource([...THREE]));
+    await decideTrace(h.service, implement(), candidateSource([...THREE]));
 
     expect(h.seen).toHaveLength(1);
     expect(h.seen[0]).toMatchObject({
@@ -2029,7 +2102,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
     });
     const recheck = jest.spyOn(h.config, 'recheckAfterLiveNotFound');
 
-    await h.service.decide(implement(), candidateSource([...THREE]));
+    await decideTrace(h.service, implement(), candidateSource([...THREE]));
 
     expect(h.config.getSelection()).toEqual(CUSTOM_B);
     expect(h.seen).toHaveLength(1);
@@ -2053,7 +2126,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
     hostile.name = `Authorization: Bearer ${SENTINEL}`;
     h.secrets.get.mockRejectedValue(hostile);
 
-    await h.service.decide(implement(), candidateSource([...THREE]));
+    await decideTrace(h.service, implement(), candidateSource([...THREE]));
 
     expect(h.logger.warn).toHaveBeenCalledWith(
       '[lane-routing] decision model target could not be resolved',
@@ -2072,7 +2145,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
     });
     h.secrets.get.mockRejectedValue(failure);
 
-    await h.service.decide(implement(), candidateSource([...THREE]));
+    await decideTrace(h.service, implement(), candidateSource([...THREE]));
 
     expect(h.logger.warn).toHaveBeenCalledWith(
       '[lane-routing] decision model target could not be resolved',
@@ -2090,7 +2163,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
       Object.assign(new Error('rejected'), { code: secretShaped }),
     );
 
-    await h.service.decide(implement(), candidateSource([...THREE]));
+    await decideTrace(h.service, implement(), candidateSource([...THREE]));
 
     expect(h.logger.warn).toHaveBeenCalledWith(
       '[lane-routing] decision model target could not be resolved',
@@ -2269,7 +2342,7 @@ describe('performance-backed gate routing', () => {
       matrix: pairEvidenceMatrix(matrixLoad),
     });
 
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       {
         ...implement('build'),
         phases: [
@@ -2318,7 +2391,7 @@ describe('performance-backed gate routing', () => {
       matrix: pairEvidenceMatrix(matrixLoad),
     });
 
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       implement(),
       candidateSource([{ ...lane('codex'), family: 'openai' }]),
     );
@@ -2363,7 +2436,7 @@ describe('performance-backed gate routing', () => {
       matrix: pairEvidenceMatrix(matrixLoad),
     });
 
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       implement(),
       candidateSource([{ ...lane('codex'), family: 'openai' }]),
     );
@@ -2404,7 +2477,7 @@ describe('performance-backed gate routing', () => {
       replyConfidence: 0.2,
     });
 
-    const result = await service.decide(
+    const result = await decideTrace(service, 
       {
         ...implement('build'),
         phases: [
@@ -2497,13 +2570,13 @@ describe('performance-backed gate routing', () => {
       ],
     };
 
-    await service.decide(args, candidateSource([...THREE]));
+    await decideTrace(service, args, candidateSource([...THREE]));
     expect(isEnabled).toHaveBeenCalledTimes(1);
     const catalogReadsAfterOn = catalog.get.mock.calls.length;
     expect(catalogReadsAfterOn).toBe(THREE.length);
     expect(list).not.toHaveBeenCalled();
 
-    await service.decide(args, candidateSource([...THREE]));
+    await decideTrace(service, args, candidateSource([...THREE]));
     expect(isEnabled).toHaveBeenCalledTimes(2);
     expect(catalog.get).toHaveBeenCalledTimes(catalogReadsAfterOn);
     expect(list).toHaveBeenCalledTimes(THREE.length);

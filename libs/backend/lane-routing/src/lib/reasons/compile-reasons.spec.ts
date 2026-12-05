@@ -360,10 +360,10 @@ describe('requirement 13.2 chosen facts', () => {
   );
 
   it.each([true, null])('omits the native-list clause when inList is %p', (inList) => {
-    const baseline = chosen();
+    // The score clause prints the candidate total, so the baseline carries the same parts.
+    const baseline = { ...chosen(), parts: { ...scoreParts, sampleCount: 7 } };
     expect(compileChosenReason({
       ...baseline,
-      parts: { ...scoreParts, sampleCount: 7 },
       effortCheck: {
         requested: 'high',
         provenance: inList ? 'native' : 'unknown',
@@ -1205,7 +1205,7 @@ describe('B08 one-sentence explanations and per-lane reason deduplication', () =
     expect(explanation).not.toContain('\n');
     expect(explanation.endsWith('.')).toBe(true);
     expect(explanation).toContain(
-      'Selected Kimi Code (kimi-cli) (model kimi-k2) with total 87 [prior 70 (seed), learned +5 (exploration +5, n=0), preference +12, limit +0]',
+      'Selected Kimi Code (kimi-cli) (model kimi-k2) with total 87 [prior 70 (seed), learned +5 (n=0), exploration +5, preference +12, limit +0]',
     );
     expect(explanation).toContain('over runner-up codex at total 85');
     expect(explanation).toContain('(gap +2)');

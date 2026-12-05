@@ -14,6 +14,7 @@
  * exploration bonuses.
  */
 import { readFile } from 'node:fs/promises';
+import { decideTrace } from '../brief/trace-gate.test-support';
 import { join } from 'node:path';
 
 import {
@@ -548,7 +549,7 @@ describe('route off golden', () => {
         listing: goldenCase.listing,
         modelUnavailable: goldenCase.modelUnavailable,
       });
-      const result = await run.service.decide(
+      const result = await decideTrace(run.service, 
         gateArgs(goldenCase.phases),
         run.source,
       );

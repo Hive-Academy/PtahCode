@@ -14,7 +14,9 @@ import type { StructuredDecisionCompleter } from './decision-model/structured-de
 import type { SystemOneFetch } from './decision-model/system-one.client';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import { DECISION_REQUEST_TIMEOUT_MS, ROUTE_RETURN_RESERVE_MS } from './routing-constants';
+import { CONFIDENCE_THRESHOLD, DECISION_REQUEST_TIMEOUT_MS, ROUTE_RETURN_RESERVE_MS } from './routing-constants';
+import { toPreflightWire } from './brief/preflight-wire';
+import { DEPTHS } from './contracts/route-decide-args.schema';
 import {
   RouteDecideService,
   type RouteDecideSeams,
@@ -446,10 +448,20 @@ describe('route decide preflight', () => {
       modelProposal: { option: 'o1', confidence: 0.2 },
     });
     expect(result.depth.fallbackCause).toBe('low-confidence');
+    // R18.1: the proposal carries its decoded value and the threshold it missed.
     expect(result.depth.modelProposal).toEqual({
       option: 'o2',
+      value: expect.any(String),
       confidence: 0.4,
+      threshold: CONFIDENCE_THRESHOLD,
     });
+    expect(DEPTHS).toContain(result.depth.modelProposal?.value);
+    // The wire projection shows the decoded value only, never the label.
+    const wire = toPreflightWire(result);
+    expect(wire.depth.modelProposal).toEqual({
+      value: result.depth.modelProposal?.value, confidence: 0.4, threshold: CONFIDENCE_THRESHOLD,
+    });
+    expect(JSON.stringify(wire)).not.toContain('"option"');
   });
 
   it('keeps structured confidence null', async () => {
@@ -480,6 +492,7 @@ describe('route decide preflight', () => {
       },
       overallConfidence: null,
     });
+    if (result.stage !== 'pre-flight') throw new Error('expected preflight');
     expect(result.reasons.join('\n')).toContain('no confidence reported');
     expect(JSON.stringify(result)).not.toContain('low-confidence');
   });

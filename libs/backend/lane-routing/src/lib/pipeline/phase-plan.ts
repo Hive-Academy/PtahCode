@@ -537,25 +537,6 @@ function alternateOptions(
   return options;
 }
 
-/**
- * @deprecated Use `reviewCoverageOf(...).authors` (`./review-coverage`). Kept
- * only until the route-decide service stops calling it (TASK_2026_2404 B5).
- */
-export function earlierAuthorsOf(
-  phaseId: string,
-  phases: readonly GatePhase[],
-  resolutions: ReadonlyMap<string, PhaseResolution>,
-): KnownPhaseExecutor[] {
-  const known: KnownPhaseExecutor[] = [];
-  for (const phase of phases) {
-    if (phase.id === phaseId) break;
-    const resolution = resolutions.get(phase.id);
-    if (resolution?.kind !== 'chosen') continue;
-    known.push({ phaseId: phase.id, kind: phase.kind, family: resolution.candidate.family });
-  }
-  return known;
-}
-
 export function candidatesFor(phase: GatePhase, gathered: GatheredCall, laneOnly = false): RoutingCandidate[] {
   return laneOnly ? [...gathered.lanes].filter((candidate) => candidate.kind === 'lane') : candidatesForPhase(phase, gathered);
 }
