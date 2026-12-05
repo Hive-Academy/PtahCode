@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { normalizeCodexWorkspaceKey } from './codex-home-path';
 import type { CodexContext } from './codex-runtime.types';
 
@@ -14,7 +15,10 @@ export class CodexActiveSkillCatalog {
   }
 
   async list(workspaceRoot: string): Promise<readonly string[]> {
-    const key = normalizeCodexWorkspaceKey(workspaceRoot, process.platform);
+    // Contexts register their resolved cwd; resolve a symlinked picker root
+    // the same way so both sides compare the same key.
+    const canonical = await realpath(workspaceRoot).catch(() => workspaceRoot);
+    const key = normalizeCodexWorkspaceKey(canonical, process.platform);
     for (const [context, root] of this.contexts) {
       if (root === key) return context.listSkillCommands?.(workspaceRoot) ?? [];
     }

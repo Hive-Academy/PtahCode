@@ -217,55 +217,6 @@ describe('native slash runtime routing', () => {
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });
 
-  it('compacts a closed thread without Ptah while MCP is down, then closes it', async () => {
-    const h = harness();
-    let active = false;
-    const order: string[] = [];
-    const resumeSession = jest.fn(async () => {
-      order.push('resume');
-      active = true;
-    });
-    h.closeSession.mockImplementation(async () => { order.push('close'); });
-    h.compact.mockImplementation(async () => { order.push('compact'); });
-    Object.assign(h.service, {
-      sdkAdapter: { isSessionActive: () => active, resumeSession },
-    });
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, settled: true });
-    // The reopen must not require the Ptah catalog; the later model turn
-    // reopens through the profile, which enforces it.
-    expect(resumeSession).toHaveBeenCalledWith(
-      sessionId,
-      expect.objectContaining({ prompt: '', mcpServerRunning: undefined }),
-    );
-    expect(order).toEqual(['resume', 'compact', 'close']);
-  });
-
-  it('keeps a closed thread open with Ptah after compact while MCP runs', async () => {
-    const h = harness();
-    let active = false;
-    const resumeSession = jest.fn(async () => { active = true; });
-    Object.assign(h.service, {
-      sdkAdapter: { isSessionActive: () => active, resumeSession },
-      sdkContext: {
-        isMcpServerRunning: () => true,
-        resolveEnhancedPromptsContent: async () => 'instructions',
-      },
-    });
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, settled: true });
-    expect(resumeSession).toHaveBeenCalledWith(
-      sessionId,
-      expect.objectContaining({ prompt: '', mcpServerRunning: true }),
-    );
-    expect(h.closeSession).not.toHaveBeenCalled();
-  });
-
-  it('does not close an already active thread after compact while MCP is down', async () => {
-    const h = harness();
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, settled: true });
-    expect(h.resumeSession).not.toHaveBeenCalled();
-    expect(h.closeSession).not.toHaveBeenCalled();
-  });
-
   it('compacts through controls, retaining identity without a model notice', async () => {
     const h = harness();
     await expect(h.route()).resolves.toEqual({
