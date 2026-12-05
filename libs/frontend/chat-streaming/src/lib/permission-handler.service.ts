@@ -138,7 +138,7 @@ export class PermissionHandlerService {
    * Constructor - sets up cleanup effect for expired requests
    */
   constructor() {
-    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId }) => {
+    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId, kind }) => {
       const stalePromptIds = new Set<string>();
       let targetsChanged = false;
       for (const request of this._permissionRequests()) {
@@ -156,6 +156,18 @@ export class PermissionHandlerService {
         }
       }
       if (stalePromptIds.size > 0) {
+        // `forceClose` (pop-out transfer, failed Command Center restore)
+        // deliberately keeps the session's stream running. Pending approvals
+        // live only in this webview, so no other panel can answer them. Close
+        // each one explicitly so the backend stops waiting.
+        if (kind === 'forceClose') {
+          for (const id of stalePromptIds) {
+            this.vscodeService.postMessage({
+              type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+              payload: { id, kind: 'unroutable' },
+            });
+          }
+        }
         this._permissionRequests.update((requests) =>
           requests.filter((request) => !stalePromptIds.has(request.id)),
         );
@@ -351,6 +363,13 @@ export class PermissionHandlerService {
     );
     if (targetRequests.length === 0) return [];
 
+    // Inline tool cards use the active-session lookup. An inactive pane with
+    // the matching tool still needs its own fallback approval card.
+    const canShowInline = this.tabManager.activeTabId() === tabId;
+    if (!canShowInline || !targetRequests.some((request) => request.toolUseId)) {
+      return targetRequests;
+    }
+
     const toolIds = new Set<string>();
     for (const message of tab.messages ?? []) {
       if (message.streamingState) this.extractToolIds(message.streamingState, toolIds);
@@ -358,11 +377,8 @@ export class PermissionHandlerService {
     for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
       toolIds.add(toolId);
     }
-    // Inline tool cards use the active-session lookup. An inactive pane with
-    // the matching tool still needs its own fallback approval card.
-    const canShowInline = this.tabManager.activeTabId() === tabId;
     return targetRequests.filter((request) =>
-      !canShowInline || !request.toolUseId || !toolIds.has(request.toolUseId),
+      !request.toolUseId || !toolIds.has(request.toolUseId),
     );
   }
 

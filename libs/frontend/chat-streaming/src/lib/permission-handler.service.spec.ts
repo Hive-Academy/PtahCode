@@ -98,7 +98,10 @@ describe('PermissionHandlerService', () => {
   let tabSignals: TabManagerSignalsMock;
   let vscodePostMessage: jest.Mock;
   let consoleWarn: jest.SpyInstance;
-  let emitTabClosed: (tabId: string) => void;
+  let emitTabClosed: (
+    tabId: string,
+    kind?: 'close' | 'forceClose' | 'reset',
+  ) => void;
 
   beforeEach(() => {
     tabSignals = {
@@ -130,8 +133,10 @@ describe('PermissionHandlerService', () => {
         tabSignals.activeTabStreamingState(),
       ),
       tabs: computed(() => tabSignals.tabs()),
-      onTabClosed: (listener: (event: { tabId: string }) => void) => {
-        emitTabClosed = (tabId) => listener({ tabId });
+      onTabClosed: (
+        listener: (event: { tabId: string; kind: 'close' | 'forceClose' | 'reset' }) => void,
+      ) => {
+        emitTabClosed = (tabId, kind = 'close') => listener({ tabId, kind });
         return () => { emitTabClosed = () => undefined; };
       },
       findTabByIdAcrossWorkspaces: (id: string) => {
@@ -621,6 +626,29 @@ describe('PermissionHandlerService', () => {
       expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
     });
 
+    it('skips the transcript walk when the pane cannot render the approval inline', () => {
+      const messagesRead = jest.fn(() => []);
+      const pane = { id: 'tab-2', claudeSessionId: 'sess-2' };
+      Object.defineProperty(pane, 'messages', { get: messagesRead });
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-active' }, pane]);
+      const withTool = makePermissionRequest({ id: 'inactive', tabId: 'tab-2', toolUseId: 'tool-x' });
+      service.handlePermissionRequest(withTool);
+      service.attachPromptTargets(withTool.id, ['tab-2']);
+
+      // Inactive pane: no inline card can render, so no traversal.
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([withTool]);
+      expect(messagesRead).not.toHaveBeenCalled();
+
+      // Active pane whose approvals carry no tool id: nothing to match.
+      service.cancelPrompt(withTool.id, null);
+      const noToolId = makePermissionRequest({ id: 'connector', tabId: 'tab-2', toolUseId: undefined });
+      service.handlePermissionRequest(noToolId);
+      service.attachPromptTargets(noToolId.id, ['tab-2']);
+      tabSignals.activeTabId.set('tab-2');
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([noToolId]);
+      expect(messagesRead).not.toHaveBeenCalled();
+    });
+
     it('keeps a tab in another workspace eligible for fallback approval', () => {
       tabSignals.backgroundTabs.set([{ id: 'tab-background', claudeSessionId: 'sess-background' }]);
       const request = makePermissionRequest({
@@ -699,6 +727,37 @@ describe('PermissionHandlerService', () => {
 
       expect(service.permissionRequests()).toEqual([request]);
       expect(service.targetTabsFor(request.id)).toEqual(['tab-2']);
+    });
+
+    it('does not post a backend close when a normal close drops the prompt', () => {
+      const request = makePermissionRequest({ id: 'closed', tabId: 'tab-1' });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      emitTabClosed('tab-1', 'close');
+
+      expect(service.permissionRequests()).toEqual([]);
+      expect(vscodePostMessage).not.toHaveBeenCalled();
+    });
+
+    it('closes the prompt on the backend when a force-close drops its only target', () => {
+      const request = makePermissionRequest({ id: 'transferred', tabId: 'tab-1' });
+      const shared = makePermissionRequest({ id: 'shared-transfer', tabId: 'tab-1' });
+      service.handlePermissionRequest(request);
+      service.handlePermissionRequest(shared);
+      service.attachPromptTargets(request.id, ['tab-1']);
+      service.attachPromptTargets(shared.id, ['tab-1', 'tab-2']);
+
+      emitTabClosed('tab-1', 'forceClose');
+
+      expect(vscodePostMessage).toHaveBeenCalledTimes(1);
+      expect(vscodePostMessage).toHaveBeenCalledWith({
+        type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+        payload: { id: 'transferred', kind: 'unroutable' },
+      });
+      expect(service.permissionRequests()).toEqual([shared]);
+      expect(service.targetTabsFor(request.id)).toEqual([]);
+      expect(service.targetTabsFor(shared.id)).toEqual(['tab-2']);
     });
   });
 
