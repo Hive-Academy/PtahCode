@@ -10,6 +10,8 @@ const Manifest = z.object({
 });
 
 interface ProjectionHealth {
+  /** Root reconcile actually wrote to (normalized from the caller's cwd). */
+  readonly workspaceRoot: string;
   readonly sources: string;
   readonly collisions: readonly { readonly shadowedPluginId?: string; readonly reason: string }[];
   readonly targets: readonly {
@@ -46,10 +48,11 @@ function isAuthoredUserClone(source: string, sourceDir: string, skillId: string)
 /** A completed reconcile is not proof that the newly authored source won its native path. */
 export function assertCreatedSkillProjection(
   health: ProjectionHealth,
-  workspaceRoot: string,
   skillId: string,
   sourceDir: string,
 ): void {
+  // Verify where reconcile wrote, not the caller's (possibly nested) cwd.
+  const workspaceRoot = health.workspaceRoot;
   if (health.sources === 'policy-unknown') {
     throw new Error('Skill projection is waiting for a readable capability policy');
   }
@@ -79,7 +82,8 @@ export function assertCreatedSkillProjection(
       target.foreign.includes(relativePath) ||
       target.keptLocalEdit.includes(relativePath) ||
       target.writeFailed.some((failure) =>
-        failure.relPath === '(target)' || failure.relPath === relativePath
+        failure.relPath === '(target)' || failure.relPath === relativePath ||
+        failure.relPath === `.ptah/harness/${target.target}.manifest.json`
       ) ||
       !existsSync(nativeSkillPath)
     ) {

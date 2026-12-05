@@ -141,59 +141,70 @@ async function launchIsolatedDev(
   options: { homeDir?: string; copyIntent?: boolean } = {},
 ): Promise<{ app: ElectronApplication; page: Page; temp: string; telemetry: LaunchTelemetry }> {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-provider-parity-'));
-  const home = options.homeDir ?? path.join(temp, 'home');
-  fs.mkdirSync(home, { recursive: true });
-  const realHome = os.homedir();
-  const intentSource = path.join(realHome, '.ptah', 'mcp-installed.json');
-  if (options.copyIntent !== false && fs.existsSync(intentSource)) {
-    const isolatedIntentDir = path.join(home, '.ptah');
-    fs.mkdirSync(isolatedIntentDir, { mode: 0o700 });
-    const isolatedIntent = path.join(isolatedIntentDir, 'mcp-installed.json');
-    fs.copyFileSync(intentSource, isolatedIntent);
-    fs.chmodSync(isolatedIntent, 0o600);
-  }
-  if (provider === 'Grok' && fs.existsSync(path.join(realHome, '.grok'))) {
-    fs.symlinkSync(path.join(realHome, '.grok'), path.join(home, '.grok'), 'dir');
-  }
-  const env: Record<string, string> = {
-    ...process.env as Record<string, string>,
-    NODE_ENV: 'development',
-    XDG_CONFIG_HOME: path.join(temp, 'xdg'),
-    HOME: home,
-    USERPROFILE: home,
-    CODEX_HOME: process.env['CODEX_HOME'] ?? path.join(realHome, '.codex'),
-    CLAUDE_CONFIG_DIR: process.env['CLAUDE_CONFIG_DIR'] ?? path.join(realHome, '.claude'),
-    GROK_HOME: provider === 'Grok' ? path.join(realHome, '.grok') : path.join(home, '.grok'),
-    PTAH_DB_PATH: path.join(temp, 'state.sqlite'),
-  };
-  delete env['ELECTRON_RUN_AS_NODE'];
-  // The isolated profile must not inherit another provider's SDK placeholders.
-  delete env['ANTHROPIC_AUTH_TOKEN'];
-  delete env['ANTHROPIC_BASE_URL'];
-  const app = await _electron.launch({
-    args: [resolveElectronEntry(), fixture, `--user-data-dir=${path.join(temp, 'user-data')}`],
-    env,
-    timeout: 120_000,
-  });
-  // Retain only boolean startup/attachment evidence; never persist raw logs.
-  const telemetry: LaunchTelemetry = {
-    mcpStarted: false, mcpUnavailable: false, chatMcpNotReady: false,
-    codexAttached: false, codexCredentialUnavailable: false,
-  };
-  for (const stream of [app.process().stdout, app.process().stderr]) {
-    let tail = '';
-    stream?.on('data', (chunk: Buffer | string) => {
-      tail = (tail + String(chunk)).slice(-2_048);
-      telemetry.mcpStarted ||= tail.includes('CodeExecutionMCP server started');
-      telemetry.mcpUnavailable ||= tail.includes('No fallback port left - the MCP server did not start');
-      telemetry.chatMcpNotReady ||= tail.includes('chat:start - Ptah MCP server not ready');
-      telemetry.codexAttached ||= tail.includes('Ptah MCP is attached to Codex chat');
-      telemetry.codexCredentialUnavailable ||= tail.includes('Ptah MCP credential is unavailable');
+  let app: ElectronApplication | undefined;
+  let isolatedIntent: string | undefined;
+  try {
+    const home = options.homeDir ?? path.join(temp, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const realHome = os.homedir();
+    const intentSource = path.join(realHome, '.ptah', 'mcp-installed.json');
+    if (options.copyIntent !== false && fs.existsSync(intentSource)) {
+      const isolatedIntentDir = path.join(home, '.ptah');
+      fs.mkdirSync(isolatedIntentDir, { mode: 0o700 });
+      isolatedIntent = path.join(isolatedIntentDir, 'mcp-installed.json');
+      fs.copyFileSync(intentSource, isolatedIntent);
+      fs.chmodSync(isolatedIntent, 0o600);
+    }
+    if (provider === 'Grok' && fs.existsSync(path.join(realHome, '.grok'))) {
+      fs.symlinkSync(path.join(realHome, '.grok'), path.join(home, '.grok'), 'dir');
+    }
+    const env: Record<string, string> = {
+      ...process.env as Record<string, string>,
+      NODE_ENV: 'development',
+      XDG_CONFIG_HOME: path.join(temp, 'xdg'),
+      HOME: home,
+      USERPROFILE: home,
+      CODEX_HOME: process.env['CODEX_HOME'] ?? path.join(realHome, '.codex'),
+      CLAUDE_CONFIG_DIR: process.env['CLAUDE_CONFIG_DIR'] ?? path.join(realHome, '.claude'),
+      GROK_HOME: provider === 'Grok' ? path.join(realHome, '.grok') : path.join(home, '.grok'),
+      PTAH_DB_PATH: path.join(temp, 'state.sqlite'),
+    };
+    delete env['ELECTRON_RUN_AS_NODE'];
+    // The isolated profile must not inherit another provider's SDK placeholders.
+    delete env['ANTHROPIC_AUTH_TOKEN'];
+    delete env['ANTHROPIC_BASE_URL'];
+    app = await _electron.launch({
+      args: [resolveElectronEntry(), fixture, `--user-data-dir=${path.join(temp, 'user-data')}`],
+      env,
+      timeout: 120_000,
     });
-    stream?.resume();
+    // Retain only boolean startup/attachment evidence; never persist raw logs.
+    const telemetry: LaunchTelemetry = {
+      mcpStarted: false, mcpUnavailable: false, chatMcpNotReady: false,
+      codexAttached: false, codexCredentialUnavailable: false,
+    };
+    for (const stream of [app.process().stdout, app.process().stderr]) {
+      let tail = '';
+      stream?.on('data', (chunk: Buffer | string) => {
+        tail = (tail + String(chunk)).slice(-2_048);
+        telemetry.mcpStarted ||= tail.includes('CodeExecutionMCP server started');
+        telemetry.mcpUnavailable ||= tail.includes('No fallback port left - the MCP server did not start');
+        telemetry.chatMcpNotReady ||= tail.includes('chat:start - Ptah MCP server not ready');
+        telemetry.codexAttached ||= tail.includes('Ptah MCP is attached to Codex chat');
+        telemetry.codexCredentialUnavailable ||= tail.includes('Ptah MCP credential is unavailable');
+      });
+      stream?.resume();
+    }
+    const page = await waitForPtahRenderer(app, 120_000);
+    return { app, page, temp, telemetry };
+  } catch (error: unknown) {
+    // Callers clean up only a returned launch: close a started app and remove
+    // the copied intent file (it can hold MCP credentials) before rethrowing.
+    await app?.close().catch(() => undefined);
+    if (isolatedIntent) fs.rmSync(isolatedIntent, { force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
+    throw error;
   }
-  const page = await waitForPtahRenderer(app, 120_000);
-  return { app, page, temp, telemetry };
 }
 
 test('@live Ptah Dev Claude main spawns a Grok connector and guidance probe', async () => {

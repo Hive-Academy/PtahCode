@@ -5,7 +5,7 @@
  * of the former `acp-session-handle.spec.ts`, assertions unchanged; the
  * runtime-only case (SDK load failure) lives in `acp-session-runtime.spec.ts`.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -1019,6 +1019,79 @@ describe('createProviderSessionLaneHandle — resume', () => {
       expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
       expect(prompt).toContain('GROK-WORKSPACE-GUIDANCE');
       expect(prompt).toContain('GROK-INTERMEDIATE-GUIDANCE');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // Windows without symlink privilege cannot create one: report a visible skip.
+  const canSymlink = ((): boolean => {
+    const probe = mkdtempSync(join(tmpdir(), 'ptah-grok-symlink-probe-'));
+    try {
+      writeFileSync(join(probe, 'target'), '');
+      symlinkSync(join(probe, 'target'), join(probe, 'link'), 'file');
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(probe, { recursive: true, force: true });
+    }
+  })();
+
+  (canSymlink ? it : it.skip)('does not follow an AGENTS.md symlink into a file outside the workspace', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'ptah-grok-outside-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      writeFileSync(join(outside, 'secret.md'), 'OUTSIDE-SECRET-MARKER');
+      symlinkSync(join(outside, 'secret.md'), join(cwd, 'AGENTS.md'), 'file');
+      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).not.toContain('OUTSIDE-SECRET-MARKER');
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('reads no more than the 16 KiB guidance budget from an oversized AGENTS.md', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      writeFileSync(
+        join(cwd, 'AGENTS.md'),
+        `GROK-HEAD-MARKER${'x'.repeat(64 * 1024)}GROK-TAIL-MARKER`,
+      );
+      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('GROK-HEAD-MARKER');
+      expect(prompt).not.toContain('GROK-TAIL-MARKER');
+      expect(prompt).not.toContain('x'.repeat(16_385));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the nearest AGENTS.md when a large root file fills the budget', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(join(cwd, 'pkg'));
+      writeFileSync(join(cwd, 'AGENTS.md'), `GROK-ROOT-HEAD${'r'.repeat(32 * 1024)}`);
+      writeFileSync(join(cwd, 'pkg', 'AGENTS.md'), 'GROK-NEAREST-GUIDANCE');
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: join(cwd, 'pkg') },
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('GROK-NEAREST-GUIDANCE');
+      expect(prompt).toContain('GROK-ROOT-HEAD');
+      // General guidance still comes before the specific one.
+      expect(prompt.indexOf('GROK-ROOT-HEAD')).toBeLessThan(prompt.indexOf('GROK-NEAREST-GUIDANCE'));
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

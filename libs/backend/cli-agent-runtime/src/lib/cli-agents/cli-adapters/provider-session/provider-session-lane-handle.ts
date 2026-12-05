@@ -50,7 +50,7 @@ import {
   createAcpSession,
   toAcpPromptContent,
 } from '@ptah-extension/acp-runtime';
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type {
   AcpAvailableCommand,
@@ -97,6 +97,45 @@ import {
 import { buildLaneMcpAttachments } from './lane-mcp-attachments';
 import { laneStderrLine } from './lane-stderr-redaction';
 
+/** Upper bound of the guidance Grok's first prompt carries, in bytes. */
+const GROK_GUIDANCE_MAX_BYTES = 16_384;
+
+/**
+ * Reads at most `maxBytes` of a regular AGENTS.md. A symlink or a non-regular
+ * entry (FIFO, device, directory) is skipped: its target may sit outside the
+ * workspace and would otherwise be sent to the provider.
+ */
+function readBoundedGuidanceFile(
+  path: string,
+  maxBytes: number,
+  logger?: Logger,
+): string | undefined {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return undefined;
+  if (!entry.isFile()) {
+    logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that is not a regular file', {
+      path,
+      symlink: entry.isSymbolicLink(),
+    });
+    return undefined;
+  }
+  const fd = openSync(path, 'r');
+  try {
+    // The entry may have been swapped between lstat and open.
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buffer = Buffer.alloc(maxBytes);
+    let length = 0;
+    while (length < maxBytes) {
+      const read = readSync(fd, buffer, length, maxBytes - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.subarray(0, length).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Grok does not load the workspace AGENTS.md that Codex and Claude receive natively. */
 function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined {
   const root = resolveHarnessWorkspaceRoot(cwd);
@@ -110,10 +149,17 @@ function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined
     if (parent === directory) break;
     directory = parent;
   }
-  for (const directory of directories.reverse()) {
+  // Spend the budget nearest-first so the most specific guidance survives a
+  // large root file, then emit root-first (general before specific).
+  let budget = GROK_GUIDANCE_MAX_BYTES;
+  for (const directory of directories) {
+    if (budget <= 0) break;
     try {
-      const content = readFileSync(join(directory, 'AGENTS.md'), 'utf8').trim();
-      if (content) guidance.push(content);
+      const content = readBoundedGuidanceFile(join(directory, 'AGENTS.md'), budget, logger)?.trim();
+      if (!content) continue;
+      guidance.unshift(content);
+      // Reserve the `\n\n` separator too, so the joined text stays within the cap.
+      budget -= Buffer.byteLength(content) + 2;
     } catch (error: unknown) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
       logger?.warn('[AcpSessionHandle] Could not read Grok workspace guidance', {
@@ -124,7 +170,7 @@ function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined
   }
   if (guidance.length === 0) return undefined;
   // Keep the first prompt bounded even when a project has large guidance files.
-  return Buffer.from(guidance.join('\n\n')).subarray(0, 16_384).toString('utf8');
+  return Buffer.from(guidance.join('\n\n')).subarray(0, GROK_GUIDANCE_MAX_BYTES).toString('utf8');
 }
 
 /**

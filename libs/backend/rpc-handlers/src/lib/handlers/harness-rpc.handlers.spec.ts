@@ -879,6 +879,89 @@ describe('HarnessRpcHandlers (thin facade)', () => {
       }
     });
 
+    it.each([
+      ['an unrelated retirement', '.claude/skills/retired-skill', false],
+      ['a legacy migration', '.claude/legacy-agents.md', false],
+      ['the ownership manifest', '.ptah/harness/claude.manifest.json', true],
+      ['the whole target', '(target)', true],
+    ])(
+      'harness:create-skill scopes a write failure on %s to the authored skill',
+      async (_label, relPath, rejects) => {
+        const { suite, cleanup } = projectedSkillSuite();
+        try {
+          const report = await suite.harnessPropagation.propagateWithReport(
+            'unused',
+            'unused',
+          );
+          const health = report.health;
+          if (health === null) throw new Error('Fixture health is absent');
+          suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+            health: {
+              ...health,
+              targets: health.targets.map((target) => ({
+                ...target,
+                writeFailed: [{ relPath, reason: 'EACCES' }],
+              })),
+            },
+            userLayer: 'refreshed',
+          });
+          suite.handlers.register();
+          const call = getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          });
+          if (rejects) {
+            await expect(call).rejects.toThrow(
+              /native projection failed: claude did not reconcile/,
+            );
+          } else {
+            await expect(call).resolves.toBeDefined();
+          }
+        } finally {
+          cleanup();
+        }
+      },
+    );
+
+    it('harness:create-skill rejects a retained local edit of the native copy', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        const report = await suite.harnessPropagation.propagateWithReport(
+          'unused',
+          'unused',
+        );
+        const health = report.health;
+        if (health === null) throw new Error('Fixture health is absent');
+        suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+          health: {
+            ...health,
+            targets: health.targets.map((target) => ({
+              ...target,
+              keptLocalEdit: ['.claude/skills/demo-skill'],
+            })),
+          },
+          userLayer: 'refreshed',
+        });
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(/claude did not reconcile/);
+      } finally {
+        cleanup();
+      }
+    });
+
     it('harness:create-skill rejects a clean report that omitted the authored skill', async () => {
       const { suite, cleanup } = projectedSkillSuite();
       try {

@@ -1087,7 +1087,9 @@ export class PtahAPIBuilder {
               mode: 'full',
               reason: 'harness:create-skill',
             });
-            assertCreatedSkillProjection(health, workspaceRoot, skillId, sourceDir);
+            // Checks health.workspaceRoot: reconcile normalizes a nested cwd
+            // to the repo root and writes there.
+            assertCreatedSkillProjection(health, skillId, sourceDir);
           },
           getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {

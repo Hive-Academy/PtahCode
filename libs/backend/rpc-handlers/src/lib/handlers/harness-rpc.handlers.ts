@@ -405,11 +405,19 @@ export class HarnessRpcHandlers {
     for (const target of targets) {
       const skillsRoot = target.target === 'claude' ? '.claude' : '.agents';
       const relPath = `${skillsRoot}/skills/${skillId}`;
+      const manifestRelPath = `.ptah/harness/${target.target}.manifest.json`;
+      // Only failures that touch this skill count: a failed retirement of an
+      // unrelated path or a legacy migration does not undo this projection.
       if (
         target.missing.includes(relPath) ||
         target.foreign.includes(relPath) ||
         target.keptLocalEdit.includes(relPath) ||
-        target.writeFailed.length > 0
+        target.writeFailed.some(
+          (failure) =>
+            failure.relPath === '(target)' ||
+            failure.relPath === relPath ||
+            failure.relPath === manifestRelPath,
+        )
       ) {
         throw new Error(`${target.target} did not reconcile ${relPath}`);
       }

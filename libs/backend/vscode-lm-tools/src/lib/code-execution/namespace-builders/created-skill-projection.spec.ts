@@ -30,6 +30,7 @@ describe('assertCreatedSkillProjection', () => {
 
   function health() {
     return {
+      workspaceRoot: root,
       sources: 'ok',
       collisions: [] as { shadowedPluginId?: string; reason: string }[],
       targets: [{
@@ -66,7 +67,7 @@ describe('assertCreatedSkillProjection', () => {
     mkdirSync(source, { recursive: true });
     writeFileSync(join(source, 'SKILL.md'), '# Proof');
     manifest(source);
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source)).not.toThrow();
+    expect(() => assertCreatedSkillProjection(health(), skillId, source)).not.toThrow();
   });
 
   it('rejects a stale native body despite a valid ownership manifest', () => {
@@ -74,7 +75,7 @@ describe('assertCreatedSkillProjection', () => {
     mkdirSync(source, { recursive: true });
     writeFileSync(join(source, 'SKILL.md'), '# Updated proof');
     manifest(source);
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/did not receive the authored skill/);
   });
 
@@ -91,7 +92,7 @@ describe('assertCreatedSkillProjection', () => {
       JSON.stringify({ entries: { [codexRelPath]: { source } } }));
     const result = health();
     result.targets[0].target = 'codex';
-    expect(() => assertCreatedSkillProjection(result, root, skillId, source)).not.toThrow();
+    expect(() => assertCreatedSkillProjection(result, skillId, source)).not.toThrow();
   });
 
   it('rejects pending sources even when an old native copy and manifest remain', () => {
@@ -99,7 +100,7 @@ describe('assertCreatedSkillProjection', () => {
     manifest(source);
     const result = health();
     result.sources = 'pending-download';
-    expect(() => assertCreatedSkillProjection(result, root, skillId, source))
+    expect(() => assertCreatedSkillProjection(result, skillId, source))
       .toThrow(/sources are not ready/);
   });
 
@@ -112,7 +113,7 @@ describe('assertCreatedSkillProjection', () => {
       if (caseName === 'none') result.targets.splice(0);
       if (caseName === 'undetected') result.targets[0].detected = false;
       if (caseName === 'unsupported') result.targets[0].facets.skills = 'unsupported';
-      expect(() => assertCreatedSkillProjection(result, root, skillId, source))
+      expect(() => assertCreatedSkillProjection(result, skillId, source))
         .toThrow(/No detected native skill target/);
     },
   );
@@ -122,7 +123,7 @@ describe('assertCreatedSkillProjection', () => {
     manifest(source);
     const result = health();
     result.targets[0].writeFailed.push({ relPath: '(target)' });
-    expect(() => assertCreatedSkillProjection(result, root, skillId, source))
+    expect(() => assertCreatedSkillProjection(result, skillId, source))
       .toThrow(/did not receive/);
   });
 
@@ -131,38 +132,72 @@ describe('assertCreatedSkillProjection', () => {
     manifest(source);
     const result = health();
     result.targets[0].keptLocalEdit.push(relPath);
-    expect(() => assertCreatedSkillProjection(result, root, skillId, source))
+    expect(() => assertCreatedSkillProjection(result, skillId, source))
+      .toThrow(/did not receive/);
+  });
+
+  it('ignores a write failure on an unrelated path of the same target', () => {
+    const source = join(root, 'source');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'SKILL.md'), '# Proof');
+    manifest(source);
+    const result = health();
+    result.targets[0].writeFailed.push({ relPath: '.claude/skills/retired-other' });
+    expect(() => assertCreatedSkillProjection(result, skillId, source)).not.toThrow();
+  });
+
+  it('rejects a failed ownership manifest write for the target', () => {
+    const source = join(root, 'source');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'SKILL.md'), '# Proof');
+    manifest(source);
+    const result = health();
+    result.targets[0].writeFailed.push({ relPath: '.ptah/harness/claude.manifest.json' });
+    expect(() => assertCreatedSkillProjection(result, skillId, source))
+      .toThrow(/did not receive/);
+  });
+
+  it('verifies the normalized root that reconcile reported, not a nested cwd', () => {
+    const source = join(root, 'source');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'SKILL.md'), '# Proof');
+    manifest(source);
+    // A nested package dir holds no native copy; the reported root does.
+    mkdirSync(join(root, 'packages', 'app'), { recursive: true });
+    expect(() => assertCreatedSkillProjection(health(), skillId, source)).not.toThrow();
+    const nested = { ...health(), workspaceRoot: join(root, 'packages', 'app') };
+    expect(() => assertCreatedSkillProjection(nested, skillId, source))
       .toThrow(/did not receive/);
   });
 
   it('accepts the matching user-layer clone of an authored user skill', () => {
     const source = userClone();
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source)).not.toThrow();
+    expect(() => assertCreatedSkillProjection(health(), skillId, source)).not.toThrow();
   });
 
   it('rejects a user-layer clone owned by another plugin', () => {
     const source = userClone('ptah-harness-other-skill');
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/different skill/);
   });
 
   it('reports an unreadable clone ownership record as a projection failure', () => {
     const source = userClone();
     writeFileSync(join(root, 'home', '.ptah', 'user', 'skills', skillId, ORIGIN_SIDECAR_FILENAME), '{');
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/Cannot verify authored skill clone ownership/);
   });
 
   it('rejects a stale user-layer clone with different instructions', () => {
     const source = userClone(`ptah-harness-${skillId}`, '# Older proof');
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/different skill/);
   });
 
   it('rejects a same-slug native copy owned by another source', () => {
     const source = join(root, 'new-source');
     manifest(join(root, 'old-source'));
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/different skill/);
   });
 
@@ -170,7 +205,7 @@ describe('assertCreatedSkillProjection', () => {
     const source = join(root, 'source');
     manifest(source);
     rmSync(join(root, relPath), { recursive: true });
-    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+    expect(() => assertCreatedSkillProjection(health(), skillId, source))
       .toThrow(/did not receive/);
   });
 });
