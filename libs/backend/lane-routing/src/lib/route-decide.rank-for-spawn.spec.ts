@@ -1,5 +1,5 @@
 import { createMockSecretStorage, createMockStateStorage, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import type { CliDetectionResult, RouteCalibration } from '@ptah-extension/shared';
+import type { CliDetectionResult, LaneOutcomeSummary, RouteCalibration } from '@ptah-extension/shared';
 import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-model/decision-caller';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
@@ -159,8 +159,9 @@ describe('rankForSpawn', () => {
       limitEvidence: async () => new Map([['antigravity', antigravityLimits(0)]]),
     });
     expect(result).toMatchObject({ kind: 'chosen', facts: { model: 'gemini-3-pro' } });
+    // R15.1: the row score is the candidate total (the trace total), not the Gemini cell score 72.
     expect(store.mock.calls[0][1][0]).toMatchObject({
-      score: 72,
+      score: 77,
       reason: expect.stringMatching(/Claude and GPT.*Gemini/),
       candidates: [expect.objectContaining({ candidate: 'antigravity', total: 77, parts: expect.objectContaining({ limit: 0 }) })],
     });
@@ -246,6 +247,43 @@ describe('rankForSpawn', () => {
         expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: -5 }) }),
       ]),
     });
+  });
+
+  it.each([
+    ['document-review', 'review', 'high'],
+    ['implement', 'implement', 'low'],
+  ] as const)('stores %s spawn facts at the policy effort floor on thin lower-effort evidence (R14.7)', async (phaseKind, taskKind, expected) => {
+    const nowMs = Date.now();
+    const run = (effort: 'low' | 'high', verdict: 'delivered' | 'failed', index: number): LaneOutcomeSummary => ({
+      runId: `${effort}-${index}`, laneId: 'codex', family: 'codex', taskKind, model: 'gpt-5.4', effort, verdict,
+      finalReview: null, failureClass: null, reviseRounds: 0, endedAt: nowMs, durationMs: null,
+      inputTokens: null, outputTokens: null, costUsd: null, routingSource: 'not-routed',
+    });
+    // Two delivered `low` runs beat twelve failed `high` runs without a floor.
+    const rows = [
+      ...Array.from({ length: 2 }, (_, index) => run('low', 'delivered', index)),
+      ...Array.from({ length: 12 }, (_, index) => run('high', 'failed', index)),
+    ];
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      listing: { list: async () => [{
+        id: 'gpt-5.4', provenance: 'reported',
+        efforts: { provenance: 'native', supported: ['low', 'medium', 'high'], default: null },
+      }] },
+      matrix: { load: async () => ({
+        reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        evidence: deriveChoiceEvidence(rows, nowMs, []),
+        resolve: (family, model, kind) => ({
+          family, model, taskKind: kind, profileModel: FAMILY_PROFILE_MODEL,
+          cell: { kind: 'unknown' }, score: 50, noProfile: true,
+        }),
+      }) },
+    });
+    const result = await service.rankForSpawn({ task: 'Review the plan', phaseKind }, {
+      ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false,
+    });
+    // document-review policy effort is `high` (rule R2); implement has no floor.
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'codex', model: 'gpt-5.4', effort: expected } });
   });
 
   it('excludes earlier author families forwarded from verified route history', async () => {

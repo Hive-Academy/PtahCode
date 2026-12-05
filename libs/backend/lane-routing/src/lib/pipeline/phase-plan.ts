@@ -56,6 +56,7 @@ import { resolvePhase } from './phase-resolve';
 import { scoreCandidate } from './phase-score';
 import {
   applyRoutingRule,
+  EFFORT_FLOOR_PHASE_KINDS,
   policyForPhase,
   type PhasePolicy,
 } from './tier-effort-policy';
@@ -149,9 +150,16 @@ export interface ChosenResolution {
   readonly candidate: RoutingCandidate;
   readonly selectedScore?: CandidateScore;
   readonly cause: FallbackCause | null;
+  /**
+   * The decision model's rejected proposal. `value` decodes `option` to
+   * `<executorId>/<model>` (null when the label named no offered option), and
+   * `threshold` is the confidence it had to reach (Requirement 18.1).
+   */
   readonly proposal: {
     readonly option: string;
+    readonly value: string | null;
     readonly confidence: number | null;
+    readonly threshold: number;
   } | null;
   readonly reported: number | null;
   /** True when model refinement chose another offered executor or alternate model. */
@@ -206,11 +214,16 @@ export function planRoutePhases(
     const taskKind = taskKindFor(phase.kind);
     const evidence = gathered.matrix.evidence;
     // The scorer checks the lane's limit, default-pair samples and routed-run slot.
+    const effortFixed = pin !== undefined || matchedRule?.set.effort !== undefined;
+    // Requirement 14: the policy effort is a floor for plan, architecture and
+    // review kinds. A pin or a rule effort keeps precedence (R14.5).
+    const floored = !effortFixed && EFFORT_FLOOR_PHASE_KINDS.some((kind) => kind === phase.kind);
     const choice: ChoiceInput | undefined = evidence === undefined ? undefined : {
       evidence,
       policyEffort: policy.effort,
-      effortFixed: pin !== undefined || matchedRule?.set.effort !== undefined,
+      effortFixed,
       exploreTurn: taskKind !== 'review' && pin === undefined && matchedRule === undefined,
+      ...(floored ? { effortFloor: policy.effort } : {}),
     };
     const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
     const tools = toolNamesByPhase?.get(phase.id);
@@ -424,11 +437,14 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
 /**
  * Compute per-lane model-offer dispositions and first applicable prune cause
  * (`below-band`, `option-cap`, or `payload-fit`). Dropping only an alternate
- * model never prunes its lane.
+ * model never prunes its lane. The chosen candidate (`chosenId`) is never
+ * pruned: a ranking fallback can pick a lane the model was not offered, and
+ * that lane is recorded as offered (Requirement 17).
  */
 export function computeLaneOfferDispositions(
   plan: PhasePlan,
   outcome?: ModelRequestOutcome | null,
+  chosenId?: string,
 ): ReadonlyMap<string, LaneOfferDisposition> {
   const question = laneQuestion(plan);
   const inBandIds = new Set(
@@ -468,7 +484,7 @@ export function computeLaneOfferDispositions(
       dispositions.set(id, { candidateId: id, inBand, offered: false });
       continue;
     }
-    if (offeredLaneIds.has(id)) {
+    if (offeredLaneIds.has(id) || id === chosenId) {
       dispositions.set(id, { candidateId: id, inBand, offered: true });
       continue;
     }
@@ -521,6 +537,10 @@ function alternateOptions(
   return options;
 }
 
+/**
+ * @deprecated Use `reviewCoverageOf(...).authors` (`./review-coverage`). Kept
+ * only until the route-decide service stops calling it (TASK_2026_2404 B5).
+ */
 export function earlierAuthorsOf(
   phaseId: string,
   phases: readonly GatePhase[],

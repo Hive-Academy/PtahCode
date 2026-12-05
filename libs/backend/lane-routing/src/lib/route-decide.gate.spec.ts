@@ -2381,7 +2381,8 @@ describe('performance-backed gate routing', () => {
       model: 'gpt-5.4',
       effort: 'high',
       provenance: 'reported',
-      score: 90,
+      // R15.1: the row score is the candidate total (cell 90 plus its other parts).
+      score: 85,
       effortCheck: {
         requested: 'high',
         provenance: 'native',

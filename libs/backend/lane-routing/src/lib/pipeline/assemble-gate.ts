@@ -103,8 +103,9 @@ export function assembleGateResult(
     const plan = requiredPlan(plans, phase.id);
     const resolution = requiredResolution(resolutions, phase.id);
     const outcome = outcomeForPhase(outcomes, phase.id);
-    const dispositions = computeLaneOfferDispositions(plan, outcome);
-    pushExcluded(excluded, reasonExcluded, plan, dispositions);
+    const chosenId = resolution.kind === 'chosen' ? resolution.candidate.id : undefined;
+    const dispositions = computeLaneOfferDispositions(plan, outcome, chosenId);
+    pushExcluded(excluded, reasonExcluded, plan, dispositions, chosenId);
     if (plan.ruleDiagnostics !== undefined) {
       ruleDiagnostics.push(...plan.ruleDiagnostics);
     }
@@ -269,9 +270,12 @@ function pushExcluded(
   reasonExcluded: ExcludedCandidateFact[],
   plan: PhasePlan,
   dispositions: ReadonlyMap<string, LaneOfferDisposition>,
+  chosenId: string | undefined,
 ): void {
   if (plan.constraint.status === 'eligible' || plan.constraint.status === 'unavailable') {
     for (const entry of plan.constraint.excluded) {
+      // Requirement 17, defence in depth: a chosen candidate is never excluded.
+      if (entry.candidate === chosenId) continue;
       excluded.push({
         phaseId: plan.phaseId,
         candidate: entry.candidate,
@@ -283,7 +287,7 @@ function pushExcluded(
   }
   for (const row of plan.ranked) {
     const cause: PrunedCause | undefined = dispositions.get(row.candidate.id)?.prunedCause;
-    if (cause === undefined) continue;
+    if (cause === undefined || row.candidate.id === chosenId) continue;
     excluded.push({ phaseId: plan.phaseId, candidate: row.candidate.id, rule: 'pruned', cause });
     reasonExcluded.push({ phaseId: plan.phaseId, candidate: row.candidate.id, rule: 'pruned' });
   }
@@ -735,7 +739,9 @@ function chosenEntry(
     effort,
     ...(effortCheck !== undefined ? { effortCheck } : {}),
     provenance: selected.provenance,
-    score: selected.score,
+    // Requirement 15.1: the row score is the candidate's total; the raw
+    // matrix cell score stays available as `parts.cellScore`.
+    score: effectiveTotal(selected),
     source: draft.resolution.source,
     taskKind: plan.taskKind,
     confidence,

@@ -402,7 +402,8 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
         executor: { kind: 'lane', id: 'openrouter-main' },
         model: 'glm-4.7-max',
         provenance: 'reported',
-        score: 67,
+        // R15.1: the row score equals the candidate total below.
+        score: 60,
       });
       expect(candidateRow(result, 'openrouter-main')).toMatchObject({
         total: 60,
@@ -454,7 +455,8 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
         executor: { kind: 'lane', id: 'openrouter-main' },
         model: 'glm-4.7-air',
         provenance: 'configured',
-        score: 64,
+        // R15.1: the row score equals the candidate total below.
+        score: 59,
       });
       expect(candidateRow(result, 'openrouter-main')).toMatchObject({
         total: 59,
