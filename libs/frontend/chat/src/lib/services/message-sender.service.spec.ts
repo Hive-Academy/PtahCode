@@ -515,7 +515,7 @@ describe('MessageSenderService', () => {
       expect(payload).not.toHaveProperty('queueIntent');
     });
 
-    it('withdraws the bubble and keeps the tab status when the backend says TURN_IN_FLIGHT', async () => {
+    it.each(['TURN_IN_FLIGHT', 'HANDOFF_WORK_RUNNING'])('withdraws the bubble and keeps the tab status on %s', async errorCode => {
       tabsSignal.set([
         makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'awaiting-background' }),
       ]);
@@ -525,14 +525,16 @@ describe('MessageSenderService', () => {
             ? { success: true, data: { exists: true } }
             : {
                 success: true,
-                data: { success: false, errorCode: 'TURN_IN_FLIGHT', error: 'busy' },
+                data: { success: false, errorCode, error: 'busy' },
               },
         ),
       );
 
       const outcome = await service.send('late', { tabId: 'tab-1', idleOnly: true });
 
-      expect(outcome).toEqual({ success: false, turnInFlight: true });
+      expect(outcome).toEqual(errorCode === 'TURN_IN_FLIGHT'
+        ? { success: false, turnInFlight: true }
+        : { success: false, errorCode, error: 'busy' });
       expect(tabsSignal()[0].messages).toEqual([]);
       expect(tabsSignal()[0].status).toBe('awaiting-background');
       expect(removeBoundary).toHaveBeenCalled();

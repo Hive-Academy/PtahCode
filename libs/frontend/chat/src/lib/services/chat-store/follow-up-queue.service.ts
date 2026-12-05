@@ -39,6 +39,7 @@ import {
   parseQueuedMessageStateEvent,
   validSnapshots,
 } from './queued-follow-up-event';
+import { HANDOFF_SLASH, isHandoffWorkBlocker } from './handoff-work-blocker';
 import { isTabBusyGenerating } from './tab-busy';
 
 /** The backend's slash-command test: a message is a command only when it starts with one. */
@@ -46,7 +47,6 @@ const SLASH_COMMAND = /^\/[a-zA-Z]/;
 const LOG = 'FollowUpQueueService';
 const ADVISORY_RECHECK_MS = 2_000;
 const MAX_ADVISORY_RECHECK_MS = 30_000;
-const HANDOFF_SLASH = /^\/session-handoff(?:\s|$)/;
 const WAITING_FOR_QUIET = 'Waiting for the session to be quiet';
 type WorkStatus = RpcMethodResult<'session:handoffWorkStatus'>;
 
@@ -73,17 +73,6 @@ export function takePendingManualWrapUpNotice(sessionId: string): boolean {
     // unavailable in an embedded renderer; the reload notice is then skipped.
     return false;
   }
-}
-
-function advisoryWaitText(status: WorkStatus): string {
-  if (status.state === 'unknown') return 'Waiting for the session work status';
-  const groups = status.work?.map(({ kind, ids }) => {
-    if (kind === 'turn') return 'the current turn';
-    const label = kind === 'sdk-work' ? 'SDK work item' : kind.replaceAll('-', ' ');
-    const unit = ids.length === 1 ? label : kind === 'child' ? 'child sessions' : `${label}s`;
-    return `${ids.length} ${unit}: ${ids.join(', ')}`;
-  });
-  return groups?.length ? `Waiting for ${groups.join(' · ')}` : WAITING_FOR_QUIET;
 }
 
 type AdvisoryOutcome = 'delivered' | 'withdrawn' | 'failed';
@@ -188,6 +177,7 @@ export class FollowUpQueueService {
   private readonly logger = inject(LoggingService);
   private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
   private readonly advisoryWait = signal<ReadonlyMap<string, string>>(new Map());
+  private readonly observedHandoffs = new Set<string>();
   private readonly heldHandoffTabs = new Set<string>();
   private advisoryTimer: ReturnType<typeof setTimeout> | null = null;
   private advisoryDelay = ADVISORY_RECHECK_MS;
@@ -213,6 +203,8 @@ export class FollowUpQueueService {
       this.uncertainRetries.clear();
       this.budgetAdvisories.clear();
       this.heldHandoffTabs.clear();
+      this.observedHandoffs.clear();
+      this.workSince.clear();
       if (this.advisoryTimer !== null) clearTimeout(this.advisoryTimer);
     });
     // Wakes only while something is held: with no held item the effect reads
@@ -242,7 +234,7 @@ export class FollowUpQueueService {
     this.budgetAdvisories.set(entry.sessionId, entry);
     this.setAdvisoryWait(entry.sessionId, WAITING_FOR_QUIET);
     if (!entry.automatic) rememberPendingManualWrapUp(entry.sessionId, true);
-    this.scheduleAdvisoryCheck(0);
+    this.scheduleAdvisoryCheck(0, true);
     return entry;
   }
 
@@ -262,7 +254,42 @@ export class FollowUpQueueService {
     return !!entry && !entry.automatic && this.withdrawBudgetAdvisory(entry);
   }
 
+  private readonly workSince = new Map<string, { signature: string; since: number }>();
+
+  private advisoryWaitText(key: string, status: WorkStatus): string {
+    const groups = status.work?.filter(group => group.kind !== 'wakeup') ?? [];
+    if (status.state !== 'unknown' && (status.state !== 'busy' || !groups.length)) {
+      this.workSince.delete(key);
+      return WAITING_FOR_QUIET;
+    }
+    const signature = status.state === 'unknown' ? 'unknown' : JSON.stringify(groups.map(({ kind, ids }) =>
+      JSON.stringify([kind, [...ids].sort()])).sort());
+    const previous = this.workSince.get(key);
+    if (previous?.signature !== signature) this.workSince.set(key, { signature, since: Date.now() });
+    const escalated = previous?.signature === signature && Date.now() - previous.since >= 600_000;
+    if (status.state === 'unknown') {
+      return escalated
+        ? 'The session work status could not be read for 10 min. If nothing is running, press Stop.'
+        : 'Waiting for the session work status';
+    }
+    const description = groups.map(({ kind, ids, items }) => {
+      if (kind === 'turn') return 'the current turn';
+      const noun = kind === 'sdk-work' ? 'SDK work item' : kind === 'child' ? 'child session' : kind.replaceAll('-', ' ');
+      const names = new Map(items?.map(item => [item.id, item.label.trim()]));
+      const labels = ids.flatMap(id => {
+        const label = names.get(id);
+        if (label === id || label?.startsWith('background tool ')) return [];
+        return [label || id];
+      });
+      return `${ids.length} ${noun}${ids.length === 1 ? '' : 's'}${labels.length ? ` (${labels.join(', ')})` : ''}`;
+    }).join(' · ');
+    return escalated
+      ? `No change for 10 min — still waiting for ${description}. Stop that work, or Cancel the handoff.`
+      : `Waiting for ${description}`;
+  }
+
   private setAdvisoryWait(sessionId: string, text: string | null): void {
+    if (text === null) this.workSince.delete(`advisory:${sessionId}`);
     this.advisoryWait.update((current) => {
       if ((current.get(sessionId) ?? null) === text) return current;
       const next = new Map(current);
@@ -272,7 +299,11 @@ export class FollowUpQueueService {
     });
   }
 
-  private scheduleAdvisoryCheck(delay: number): void {
+  private scheduleAdvisoryCheck(delay: number, reschedule = false): void {
+    if (reschedule && this.advisoryTimer !== null) {
+      clearTimeout(this.advisoryTimer);
+      this.advisoryTimer = null;
+    }
     if (this.destroyed || this.advisoryTimer !== null) return;
     if (this.budgetAdvisories.size === 0 && this.heldHandoffTabs.size === 0) {
       this.advisoryDelay = ADVISORY_RECHECK_MS;
@@ -333,8 +364,11 @@ export class FollowUpQueueService {
     const { tabId, sessionId } = entry;
     const status = await this.readHandoffWork(tabId, sessionId);
     if (!this.canFlushBudgetAdvisory(entry)) return false;
-    if (status.state === 'quiet') return true;
-    this.setAdvisoryWait(sessionId, advisoryWaitText(status));
+    if (status.state === 'quiet') {
+      this.workSince.delete(`advisory:${sessionId}`);
+      return true;
+    }
+    this.setAdvisoryWait(sessionId, this.advisoryWaitText(`advisory:${sessionId}`, status));
     return false;
   }
 
@@ -675,6 +709,14 @@ export class FollowUpQueueService {
 
   private async checkHeldHandoff(entry: QueuedFollowUpEntry, sessionId: SessionId): Promise<void> {
     const { tabId, clientMessageId } = entry;
+    if (!this.observedHandoffs.has(clientMessageId)) {
+      this.observedHandoffs.add(clientMessageId);
+      this.store.onSettled(clientMessageId, () => {
+        this.observedHandoffs.delete(clientMessageId);
+        this.heldHandoffTabs.delete(tabId);
+        this.workSince.delete(`handoff:${clientMessageId}`);
+      });
+    }
     this.heldHandoffTabs.add(tabId);
     this.sending.add(tabId);
     const status = await this.readHandoffWork(tabId, sessionId);
@@ -689,9 +731,11 @@ export class FollowUpQueueService {
     }
     if (status.state === 'quiet' && this.isIdle(tab) && !this.sendLock.isHeld(tabId, entry.ownerToken)) {
       this.heldHandoffTabs.delete(tabId);
+      this.workSince.delete(`handoff:${clientMessageId}`);
       void this.sendCommand(entry, sessionId);
       return;
     }
+    this.noteFor(entry, this.advisoryWaitText(`handoff:${clientMessageId}`, status));
     this.heldHandoffTabs.add(tabId);
     this.scheduleAdvisoryCheck(this.advisoryDelay);
   }
@@ -906,6 +950,13 @@ export class FollowUpQueueService {
         tabId,
         ...(entry.ownerToken ? { ownerToken: entry.ownerToken } : {}),
       });
+      if (isHandoffWorkBlocker(entry.content, outcome) && this.store.get(clientMessageId)) {
+        this.heldHandoffTabs.add(tabId);
+        this.store.update(clientMessageId, { phase: 'held' });
+        this.advisoryDelay = ADVISORY_RECHECK_MS;
+        this.scheduleAdvisoryCheck(this.advisoryDelay, true);
+        return;
+      }
       delivered = outcome?.success === true;
     } catch (error: unknown) {
       this.logger.warn(LOG, 'held slash command send failed', { errorName: error instanceof Error ? error.name : typeof error });

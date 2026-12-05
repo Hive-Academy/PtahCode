@@ -52,7 +52,7 @@ export function groupLaneEvents(
 ): ReadonlyMap<string, LaneSlot> {
   const slots = new Map<string, LaneSlot>();
   const earlierByAgent = new Map<string, LaneEventItem[]>();
-  let previousRow: { row: LaneEventRow; events: LaneEventItem[] } | undefined;
+  let previousRow: { row: LaneEventRow; events: LaneEventItem[]; cli: string } | undefined;
   for (const message of messages) {
     const envelope = message.inboundPeer
       ? parseLaneEnvelope(message.rawContent ?? '')
@@ -72,7 +72,7 @@ export function groupLaneEvents(
       files: message.files,
       imageCount: message.imageCount,
     };
-    const existing = previousRow?.row.agentId === envelope.agentId ? previousRow : undefined;
+    const existing = previousRow?.row.agentId === envelope.agentId && previousRow.cli === envelope.cli ? previousRow : undefined;
     if (existing) {
       existing.events.push(event);
       slots.set(message.id, { kind: 'merged', rowKey: existing.row.rowKey });
@@ -85,13 +85,13 @@ export function groupLaneEvents(
           envelope.cli === 'subagent'
             ? message.inboundPeer?.label.trim() || envelope.agent
             : envelope.agent,
-        cli: envelope.cli,
+        cli: envelope.cli === 'ptah-budget-monitor' ? 'Ptah budget monitor' : envelope.cli,
         peerLabel: message.inboundPeer?.label.trim() || 'peer session',
         events,
         earlier: earlierByAgent.get(envelope.agentId)?.slice() ?? [],
         liveLane: liveAgentIds.has(envelope.agentId),
       };
-      previousRow = { row, events };
+      previousRow = { row, events, cli: envelope.cli };
       slots.set(message.id, { kind: 'row', row });
     }
     const previous = earlierByAgent.get(envelope.agentId);

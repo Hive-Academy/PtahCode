@@ -243,7 +243,7 @@ describe('FollowUpQueueService', () => {
       });
       enqueue(settled);
       await jest.advanceTimersByTimeAsync(0);
-      expect(service.budgetAdvisoryWait(S1)).toBe('Waiting for 2 background tasks: task-a, task-b');
+      expect(service.budgetAdvisoryWait(S1)).toBe('Waiting for 2 background tasks (task-a, task-b)');
       expect(rpcCall).toHaveBeenCalledTimes(1);
       for (const delay of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
         const calls = rpcCall.mock.calls.length;
@@ -259,6 +259,60 @@ describe('FollowUpQueueService', () => {
       expect(rpcCall).toHaveBeenCalledTimes(7);
       expect(sendBudgetAdvisory).not.toHaveBeenCalled();
       expect(settled.mock.calls).toEqual([['withdrawn']]);
+    });
+
+    it('escalates unchanged work and resets when its ids change', async () => {
+      const work = (ids: string[]) => ({ success: true, data: { state: 'busy', work: [
+        { kind: 'background-task', ids, items: [
+          { id: 'a', label: 'npm run verify' }, { id: 'b', label: 'background tool 2' },
+          { id: 'c', label: 'c' },
+        ] },
+        { kind: 'wakeup', ids: ['timer'] },
+      ] } });
+      rpcCall.mockResolvedValue(work(['a', 'b', 'c']));
+      enqueue(jest.fn());
+      await jest.advanceTimersByTimeAsync(599_999);
+      expect(service.budgetAdvisoryWait(S1)).toBe('Waiting for 3 background tasks (npm run verify)');
+      rpcCall.mockResolvedValue(work(['c', 'b', 'a']));
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(service.budgetAdvisoryWait(S1)).toBe(
+        'No change for 10 min — still waiting for 3 background tasks (npm run verify). Stop that work, or Cancel the handoff.',
+      );
+      rpcCall.mockResolvedValue(work(['new']));
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(service.budgetAdvisoryWait(S1)).toBe('Waiting for 1 background task (new)');
+    });
+
+    it('checks a new advisory immediately while a handoff retry is pending', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { state: 'unknown' } });
+      service.enqueue('tab-1', '/session-handoff');
+      await jest.advanceTimersByTimeAsync(0);
+      rpcCall.mockClear();
+      const clearPending = jest.spyOn(globalThis, 'clearTimeout');
+      enqueue(jest.fn());
+      expect(clearPending).toHaveBeenCalledTimes(1);
+      clearPending.mockRestore();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(rpcCall).toHaveBeenCalled();
+    });
+
+    it('shows Stop guidance after ten minutes of unreadable held handoff status', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { state: 'unknown' } });
+      const ref = service.enqueue('tab-1', '/session-handoff')!;
+      await jest.advanceTimersByTimeAsync(630_000);
+      expect(store.get(ref.clientMessageId)?.note).toContain('If nothing is running, press Stop');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('holds a handoff refused after a quiet check and retries it once', async () => {
+      rpcCall.mockResolvedValue(quiet);
+      send.mockResolvedValueOnce({ success: false, errorCode: 'HANDOFF_WORK_RUNNING' });
+      service.enqueue('tab-1', '/session-handoff');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(service.budgetAdvisoryWait(S1)).toBeNull();
     });
 
     it('leaves an unsent manual marker across renderer destruction', () => {
