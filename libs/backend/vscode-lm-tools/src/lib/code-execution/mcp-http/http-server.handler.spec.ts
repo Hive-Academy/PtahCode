@@ -379,23 +379,25 @@ describe('HTTP request handling', () => {
     mcpAttachmentObserver.clear();
   });
 
-  it('does not report attachment for a populated tools/list response', async () => {
-    const catalog = mcpAttachmentObserver.waitForCatalog('lane-a', port, 1000);
+  it('does not report attachment or lane readiness for a legacy untokened tools/list', async () => {
+    // The legacy grace path (no credential) still gets its catalog, but the
+    // URL agent id is not proof of identity, so lane readiness stays unset.
+    const catalog = mcpAttachmentObserver.waitForCatalog('lane-a', port, 150);
     onMCPRequest.mockResolvedValueOnce({
       jsonrpc: '2.0',
       id: 5,
       result: { tools: [{ name: 'ptah_grep' }] },
     });
-    await fetchPath(
+    const listed = await fetchPath(
       port,
       'POST',
       '/agent/lane-a',
       JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }),
     );
+    expect(listed.status).toBe(200);
+    expect(JSON.parse(listed.body).result.tools).toEqual([{ name: 'ptah_grep' }]);
     expect(mcpAttachmentObserver.get('lane-a', port)).toBeUndefined();
-    expect(await catalog).toMatchObject({
-      agentId: 'lane-a', port, method: 'tools/list',
-    });
+    expect(await catalog).toBeUndefined();
     await fetchPath(
       port,
       'POST',
@@ -1507,6 +1509,96 @@ describe('HTTP caller authentication', () => {
     expect((await post('tools/call', { params: { name: 'ptah_agent_spawn' } })).status).toBe(403);
     expect(mcpAttachmentObserver.getSessionEvidence(key)?.lastToolCall?.outcome).toBe('denied');
     expect(mcpAttachmentObserver.getSessionEvidence({ ...key, port: port + 1 })).toBeUndefined();
+  });
+
+  describe('catalog readiness is published only after the reply finishes', () => {
+    const sentinelCatalog = { tools: [{ name: 'ptah_grep' }] };
+
+    /** POST tools/list with a credential and drop the socket mid-listing. */
+    function postToolsListThenDrop(path: string, token: string, listing: Promise<void>): void {
+      const req = http.request({
+        host: 'localhost', port, method: 'POST', path,
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+      });
+      req.on('error', () => undefined);
+      req.end(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }));
+      void listing.then(() => req.destroy());
+    }
+
+    /** Hold tools/list open until the server sees the caller close, then reply. */
+    function replyAfterCallerCloses(): { listing: Promise<void>; served: Promise<void> } {
+      let listingStarted!: () => void;
+      let replied!: () => void;
+      const listing = new Promise<void>((resolve) => (listingStarted = resolve));
+      const served = new Promise<void>((resolve) => (replied = resolve));
+      onMCPRequest.mockImplementationOnce(async (request) => {
+        const signal = request._abortSignal;
+        if (signal === undefined) throw new Error('expected an abort signal');
+        const closed = new Promise((resolve) => signal.addEventListener('abort', resolve));
+        listingStarted();
+        await closed;
+        setImmediate(replied);
+        return { jsonrpc: '2.0', id: 9, result: sentinelCatalog };
+      });
+      return { listing, served };
+    }
+
+    beforeEach(() => mcpAttachmentObserver.clear());
+    afterAll(() => mcpAttachmentObserver.clear());
+
+    it('releases the lane waiter for the bound agent after a normal reply', async () => {
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      const token = registry.issue(
+        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' }, 'lane-a', 60_000,
+      );
+      await listen((input) => registry.authorize(input));
+      const waiting = mcpAttachmentObserver.waitForCatalog('lane-a', port, 1000);
+      onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: sentinelCatalog });
+      const listed = await fetchPath(port, 'POST', '/agent/lane-a', JSON.stringify({
+        jsonrpc: '2.0', id: 9, method: 'tools/list',
+      }), { authorization: `Bearer ${token}` });
+      expect(listed.status).toBe(200);
+      expect(await waiting).toMatchObject({ agentId: 'lane-a', port, method: 'tools/list' });
+    });
+
+    it('does not release the lane waiter when the caller closes before the reply', async () => {
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      const token = registry.issue(
+        { kind: 'agent', agentId: 'lane-a', capability: 'privileged' }, 'lane-a', 60_000,
+      );
+      await listen((input) => registry.authorize(input));
+      const { listing, served } = replyAfterCallerCloses();
+      postToolsListThenDrop('/agent/lane-a', token, listing);
+      await served;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await mcpAttachmentObserver.waitForCatalog('lane-a', port, 50)).toBeUndefined();
+    });
+
+    it('does not record main-chat catalog evidence when the caller closes before the reply', async () => {
+      const workspaceRoot = '/Projects/Ptah/';
+      const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+      const token = registry.issue({
+        kind: 'session', sessionId: 'tab-a', workspaceRoot,
+        toolProfile: 'coding', capability: 'privileged',
+      }, 'tab-a', 60_000);
+      await listen((input) => registry.authorize(input));
+      const path = `/session/tab-a/workspace/${encodeURIComponent(workspaceRoot)}/profile/coding`;
+      const key = { port, sessionId: 'tab-a', workspaceRoot, toolProfile: 'coding' as const };
+      const { listing, served } = replyAfterCallerCloses();
+      postToolsListThenDrop(path, token, listing);
+      await served;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
+
+      onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: sentinelCatalog });
+      const listed = await fetchPath(port, 'POST', path, JSON.stringify({
+        jsonrpc: '2.0', id: 9, method: 'tools/list',
+      }), { authorization: `Bearer ${token}` });
+      expect(listed.status).toBe(200);
+      const evidence = mcpAttachmentObserver.getSessionEvidence(key);
+      expect(evidence?.catalogServedAt).toBeDefined();
+      expect(evidence?.catalogServedAt).toBeGreaterThanOrEqual(evidence?.catalogRequestedAt ?? Infinity);
+    });
   });
 });
 

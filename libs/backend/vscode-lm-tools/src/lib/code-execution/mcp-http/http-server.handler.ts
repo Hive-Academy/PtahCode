@@ -423,6 +423,22 @@ function extractCallerToolProfile(url: string | undefined): string | undefined {
 }
 
 /**
+ * Run `publish` once the response has been fully handed to the socket. A
+ * response that closes first (the caller went away mid-write) never fires
+ * `finish`, so the observation is discarded.
+ */
+function onResponseFinished(
+  res: http.ServerResponse,
+  publish: () => void,
+): void {
+  if (res.writableFinished) {
+    publish();
+    return;
+  }
+  res.once('finish', publish);
+}
+
+/**
  * A signal aborted when the response closes before its reply finished — the
  * caller dropped the connection (a client-side timeout, a cancelled tool call,
  * a killed agent). A normal reply finishes the response first, so it never
@@ -643,22 +659,14 @@ async function handleHttpRequest(
       const catalog = mcpRequest.method === 'tools/list'
         ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
         : undefined;
-      if (
-        mcpRequest._callerAgentId &&
-        /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
-        mcpRequest.method === 'tools/list' &&
-        !mcpResponse.error &&
-        catalog?.success &&
-        catalog.data.tools.some(({ name }) => name === 'ptah_grep') &&
-        req.socket.localPort
-      ) {
-        mcpAttachmentObserver.recordCatalog({
-          agentId: mcpRequest._callerAgentId,
-          method: 'tools/list',
-          port: req.socket.localPort,
-          time: Date.now(),
-        });
-      }
+      const servedSentinelCatalog =
+        mcpRequest.method === 'tools/list' && !mcpResponse.error &&
+        catalog?.success === true &&
+        catalog.data.tools.some(({ name }) => name === 'ptah_grep');
+      // Evidence is keyed only by the authenticated token binding. The body
+      // and the URL cannot supply an identity, and a legacy, untokened caller
+      // is excluded.
+      const binding = accepted.binding;
       // The caller is gone: there is no one to write the reply to.
       if (res.destroyed) return;
 
@@ -673,9 +681,23 @@ async function handleHttpRequest(
         owner: externalOwner, initialOwner: accepted.externalOwner,
         outbox: completionOutbox, connections: connectionOwners, logger,
       });
-      // Evidence is keyed only by the authenticated token binding. The body
-      // cannot supply an identity and a legacy, untokened caller is excluded.
-      const binding = accepted.binding;
+      const laneAgentId = binding.agentId;
+      if (
+        servedSentinelCatalog && !accepted.legacy &&
+        binding.kind === 'agent' && laneAgentId !== undefined &&
+        /^[A-Za-z0-9-]{1,128}$/.test(laneAgentId) &&
+        req.socket.localPort
+      ) {
+        const lanePort = req.socket.localPort;
+        onResponseFinished(res, () => {
+          mcpAttachmentObserver.recordCatalog({
+            agentId: laneAgentId,
+            method: 'tools/list',
+            port: lanePort,
+            time: Date.now(),
+          });
+        });
+      }
       if (
         res.writableEnded && !res.destroyed && !accepted.legacy &&
         binding.kind === 'session' && binding.sessionId &&
@@ -698,13 +720,14 @@ async function handleHttpRequest(
         const time = Date.now();
         if (mcpRequest.method === 'initialize' && !mcpResponse.error) {
           recordEvidence({ kind: 'initialize', time });
-        } else if (
-          mcpRequest.method === 'tools/list' && !mcpResponse.error &&
-          catalog?.success &&
-          catalog.data.tools.some(({ name }) => name === 'ptah_grep')
-        ) {
-          recordEvidence({
-            kind: 'catalog-served', time, requestedAt: requestStartedAt,
+        } else if (servedSentinelCatalog) {
+          // `writableEnded` is true at `res.end()`, before the payload
+          // flushes; only a finished response proves the catalog went out.
+          onResponseFinished(res, () => {
+            recordEvidence({
+              kind: 'catalog-served', time: Date.now(),
+              requestedAt: requestStartedAt,
+            });
           });
         } else if (mcpRequest.method === 'tools/call') {
           const toolName = mcpRequest.params?.['name'];

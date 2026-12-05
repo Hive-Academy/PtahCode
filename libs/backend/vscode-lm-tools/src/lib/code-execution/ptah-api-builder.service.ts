@@ -27,6 +27,7 @@ import { parentLanePermission } from './parent-lane-permission';
 import { assertCreatedSkillProjection } from './namespace-builders/created-skill-projection';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import type { AgentMessageCoordinator } from '@ptah-extension/cli-agent-runtime';
+import type { IUserLayerRefresher } from '@ptah-extension/harness-sync';
 import { TOKENS, Logger, FileSystemManager } from '@ptah-extension/vscode-core';
 import type { WebviewManager } from '@ptah-extension/vscode-core';
 import type {
@@ -237,6 +238,18 @@ const SDK_PLUGIN_LOADER = Symbol.for('SdkPluginLoader');
  * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
  */
 const HARNESS_SYNC_RECONCILER = Symbol.for('HarnessSyncReconciler');
+
+/**
+ * `HARNESS_SYNC_TOKENS.USER_LAYER_REFRESHER`, declared locally like the
+ * reconciler token above. A created skill reaches the reconciler's desired
+ * state (`~/.ptah/user`) only after this refresh mirrors its plugin.
+ *
+ * @warning Keep the `Symbol.for()` string in sync with
+ * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
+ */
+const HARNESS_SYNC_USER_LAYER_REFRESHER = Symbol.for(
+  'HarnessSyncUserLayerRefresher',
+);
 
 /**
  * Duplicated from MEMORY_TOKENS.MEMORY_SEARCH to avoid circular dependency
@@ -1082,6 +1095,15 @@ export class PtahAPIBuilder {
           reconcileCreatedSkill: async (workspaceRoot, skillId, sourceDir) => {
             if (!this.harnessReconciler) {
               throw new Error('Harness reconciliation is unavailable on this host');
+            }
+            // Same order as HarnessPropagationService: refresh the user layer
+            // (the reconciler's desired state) so it holds the new plugin,
+            // then reconcile. A refresher never rejects; 'failed' or
+            // 'skipped' leaves the projection assertion to report the gap.
+            if (this.container?.isRegistered(HARNESS_SYNC_USER_LAYER_REFRESHER, true)) {
+              await this.container
+                .resolve<IUserLayerRefresher>(HARNESS_SYNC_USER_LAYER_REFRESHER)
+                .refresh(workspaceRoot);
             }
             const health = await this.harnessReconciler.reconcile(workspaceRoot, {
               mode: 'full',
