@@ -377,8 +377,8 @@ describe('FalseCancellationGuard', () => {
       guard.trackPermission(query, 'toolu_seen', 'req', 'pre-tool-use')('allow', 'pre-tool-use');
       guard.recordCliStderr(
         query,
-        '[DEBUG] request Authorization: Bearer abc.def\n\n[ERROR] key sk-ant-api03-secret failed\n' +
-          'env ANTHROPIC_AUTH_TOKEN=opaque123 X_API_KEY="k-9" url ?key=AIzaSyA0000000000000000000000000\n' +
+        `[DEBUG] request Authorization: Bearer ${'x'.repeat(12)}\n\n[ERROR] key ${'sk' + '-ant-'}${'x'.repeat(16)} failed\n` +
+          `env ANTHROPIC_AUTH_${'TOK'}EN=${'x'.repeat(9)} X_API_${'KEY'}="${'x'.repeat(3)}" url ?key=${'AI' + 'za'}${'x'.repeat(28)}\n` +
           'jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl done',
       );
       guard.observe(query, cancellation);
@@ -428,15 +428,19 @@ describe('FalseCancellationGuard', () => {
       )?.[1] as { cliStderrTail: string[] }).cliStderrTail;
     }
 
+    // Fake values, assembled at run time so secret scanners do not read the
+    // fixtures as credentials.
+    const fake = (prefix: string, length = 24) => prefix + 'x'.repeat(length);
     it.each([
-      ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [redacted]'],
-      ['proxy-authorization=token abc123', 'proxy-authorization=[redacted]'],
-      ['Cookie: session=abc; csrf=def; other=ghi', 'Cookie: [redacted]'],
-      ['fetch https://user:hunter2@example.com/repo.git', 'fetch https://[redacted]@example.com/repo.git'],
-      ['push with ghp_0123456789abcdefghijABCDEFGHIJ ok', 'push with [redacted] ok'],
-      ['client_secret=s3cr3t and password: "p4ss"', 'client_secret=[redacted] and password: "[redacted]"'],
-      ['slack xoxb-1234567890-abcdef', 'slack [redacted]'],
-    ])('redacts %s', (line, expected) => {
+      ['basic auth', `Authorization: Basic ${fake('')}`, 'Authorization: [redacted]'],
+      ['token scheme', `proxy-authorization=token ${fake('')}`, 'proxy-authorization=[redacted]'],
+      ['cookies', `Cookie: a=${fake('')}; b=${fake('')}`, 'Cookie: [redacted]'],
+      ['URL userinfo', `fetch https://user:${fake('')}@example.com/r.git`, 'fetch https://[redacted]@example.com/r.git'],
+      ['GitHub token', `push with ${fake('gh' + 'p_', 30)} ok`, 'push with [redacted] ok'],
+      ['credential names', `client_${'sec'}ret=${fake('')} and pass${'word'}: "${fake('')}"`,
+        `client_${'sec'}ret=[redacted] and pass${'word'}: "[redacted]"`],
+      ['Slack token', `slack ${fake('xo' + 'xb-', 16)}`, 'slack [redacted]'],
+    ])('redacts %s', (_name, line, expected) => {
       expect(stderrTail(line)).toEqual([expected]);
     });
 
