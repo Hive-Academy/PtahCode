@@ -196,6 +196,12 @@ appx:
   publisherDisplayName: Ptah Orchestra
   applicationId: Ptah
   displayName: Ptah
+  # Electron requires Windows 10 1809+ anyway; also Partner Center rejects any
+  # package whose manifest MinVersion is <= 10.0.17134.0 (1803). Without this,
+  # electron-builder's own default (10.0.14316.0) is below that floor and the
+  # upload is rejected. The store job in publish-electron.yml fails fast on the
+  # built manifest before calling msstore, as a second gate on this value.
+  minVersion: 10.0.17763.0
   backgroundColor: transparent
   languages:
     - en-US
