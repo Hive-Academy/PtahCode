@@ -736,13 +736,13 @@ jobs:
           path: store-pkg
 
       # Fails fast on a regression of appx.minVersion in electron-builder.yml
-      # (or of electron-builder's own default) before ever calling msstore:
-      # Partner Center rejects a package whose manifest TargetDeviceFamily
-      # MinVersion is <= 10.0.17134.0 (Windows 10 1803) - confirmed by the
-      # "Package acceptance validation error" on a real manual upload of a
-      # package built before this gate existed. The .appx container is a plain
-      # zip (same format .NET uses for .msix), so AppxManifest.xml is read
-      # straight out of it with System.IO.Compression.
+      # (or of electron-builder's own default) before ever calling msstore, by
+      # enforcing that same configured value (10.0.17763.0) rather than only
+      # the Store's absolute rejection threshold, 10.0.17134.0 (Windows 10
+      # 1803) - confirmed by the "Package acceptance validation error" on a
+      # real manual upload of a package built before this gate existed. The
+      # .appx container is a plain zip (same format .NET uses for .msix), so
+      # AppxManifest.xml is read straight out of it with System.IO.Compression.
       - name: Check appx minimum OS version
         id: manifest
         if: steps.cfg.outputs.configured == 'true'
@@ -763,13 +763,19 @@ jobs:
           [xml]$manifest = $manifestXml
           $families = @($manifest.SelectNodes("//*[local-name()='TargetDeviceFamily']"))
           if ($families.Count -eq 0) { throw "No TargetDeviceFamily element found in $($pkg[0].Name)'s AppxManifest.xml" }
-          $floor = [version]'10.0.17134.0'
+          # Enforces the workflow's own configured floor (matching appx.minVersion
+          # in electron-builder.yml), not just the Store's absolute rejection
+          # threshold (10.0.17134.0 / Windows 10 1803): a manifest sitting between
+          # the two (e.g. 10.0.17762.0) would otherwise pass here but represent a
+          # drift from what electron-builder.yml was configured to produce.
+          $configuredFloor = [version]'10.0.17763.0'
+          $storeRejectionFloor = [version]'10.0.17134.0'
           foreach ($family in $families) {
             $min = [version]$family.MinVersion
-            if ($min -le $floor) {
-              throw "$($pkg[0].Name): TargetDeviceFamily '$($family.Name)' MinVersion $($family.MinVersion) is <= $floor (Windows 10 1803); Partner Center rejects this package. Raise appx.minVersion in apps/ptah-electron/electron-builder.yml to at least 10.0.17763.0."
+            if ($min -lt $configuredFloor) {
+              throw "$($pkg[0].Name): TargetDeviceFamily '$($family.Name)' MinVersion $($family.MinVersion) is below the workflow's configured floor $configuredFloor (Partner Center's own rejection threshold is $storeRejectionFloor, Windows 10 1803); appx.minVersion in apps/ptah-electron/electron-builder.yml must be at least 10.0.17763.0 and must match what was actually built."
             }
-            Write-Host "$($family.Name) MinVersion: $($family.MinVersion) (ok, > $floor)"
+            Write-Host "$($family.Name) MinVersion: $($family.MinVersion) (ok, >= $configuredFloor)"
           }
           # Read from the local manifest, not from the Store's report of our
           # own just-uploaded package (whose Architecture may not be
@@ -971,18 +977,22 @@ jobs:
           # submission with a same-named leftover package - e.g. on a
           # rerun): msstore publish stages the new file as
           # PendingUpload/Uploaded before --noCommit returns, so its exact
-          # filename must already be listed and active, AND the submission
-          # itself must not already be in (or past) commit processing - a
-          # positive "this is a fresh draft" status is not reliably known
-          # (undocumented), so this rejects the known committed/in-flight
-          # statuses instead of requiring a specific draft value.
-          $committedOrInFlightStatuses = @('PendingCommit', 'CommitStarted', 'PreProcessing', 'Certification', 'Release', 'Publishing', 'Published', 'PendingPublication')
+          # filename must already be listed and active, AND the submission's
+          # own Status must be the one documented value for exactly that
+          # state - a new submission with an uploaded package and nothing
+          # committed yet reads as 'PendingCommit' (Microsoft's Submission
+          # API). A positive match on that single expected value, rather
+          # than a list of statuses to exclude, is deliberate: an excluded-
+          # list approach would default to trusting an unrecognized status
+          # (including a missing/null one, or 'Canceled'), which is exactly
+          # the gap this must close before a package-list mutation or a
+          # commit is allowed to proceed.
           $uploaded = $null
           if ($packagesReadable) {
             $uploaded = @($packages | Where-Object { $_.FileName -eq $env:MSIX_NAME -and $_.FileStatus -in @('PendingUpload', 'Uploaded') })
           }
           $uploadOk = [string]::IsNullOrEmpty($submission.Id) -eq $false -and $null -ne $uploaded -and $uploaded.Count -eq 1 -and
-            ($submission.Status -notin $committedOrInFlightStatuses)
+            ($submission.Status -eq 'PendingCommit')
           if ($result.ExitCode -ne 0 -or -not $submission -or -not $packagesReadable -or -not $uploadOk) {
             $msg = "Could not verify Submission $env:MSSTORE_PRODUCT_ID's package list, or could not find this run's upload ($env:MSIX_NAME) active in it (msstore submission get exited $($result.ExitCode)). Refusing to assume no legacy package is present."
             if ($env:STORE_MODE -eq 'commit') {
@@ -1039,7 +1049,10 @@ jobs:
             $tmp = New-TemporaryFile
             try {
               ($submission | ConvertTo-Json -Depth 30) | Set-Content -LiteralPath $tmp -Encoding utf8
-              & msstore submission update $env:MSSTORE_PRODUCT_ID $tmp.FullName
+              # Suppressed: a successful response includes FileUploadUrl, a
+              # signed upload credential (confirmed in msstore-cli's
+              # UpdateCommand.cs), which must never land in the Actions log.
+              & msstore submission update $env:MSSTORE_PRODUCT_ID $tmp.FullName | Out-Null
               $updateExitCode = $LASTEXITCODE
             } finally {
               Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
@@ -1051,10 +1064,16 @@ jobs:
             } else {
               # Verify it actually took: re-read the submission and confirm
               # none of the targeted packages are still active, instead of
-              # trusting the update call's exit code alone.
+              # trusting the update call's exit code alone. The re-read must
+              # be this same submission (by Id) before its package list is
+              # trusted at all - msstore submission get falls back to the
+              # last published submission when no pending one exists, and a
+              # mismatched Id must never be read as "package not found,
+              # therefore deleted".
               $verify = Get-Submission
               $verifyPackages = $null
-              if ($verify.ExitCode -eq 0 -and $verify.Submission -and $verify.Submission.ContainsKey('ApplicationPackages')) {
+              if ($verify.ExitCode -eq 0 -and $verify.Submission -and $verify.Submission.ContainsKey('ApplicationPackages') -and
+                  $verify.Submission.Id -eq $submission.Id) {
                 $verifyPackages = $verify.Submission.ApplicationPackages
               }
               foreach ($pkg in $toDelete) {
@@ -1118,7 +1137,13 @@ jobs:
           # EnumerateSubmissionStatusAsync); running it as a background job
           # with its own bounded wait - instead of calling it directly -
           # reserves time for the verification loop below out of this step's
-          # timeout-minutes, rather than letting poll consume all of it.
+          # timeout-minutes, rather than letting poll consume all of it. A
+          # poll timeout does not fail the step by itself: the Store may
+          # have already reached a real terminal status that the poll
+          # command itself simply failed to observe (a hiccup in the poll
+          # call, not necessarily in the commit), so this falls through to
+          # the same status verification loop used after a normal poll
+          # instead of trusting the poll call's own completion.
           $pollReserveSeconds = 12 * 60
           $pollJob = Start-Job -ScriptBlock {
             param($ProductId)
@@ -1126,24 +1151,30 @@ jobs:
             $LASTEXITCODE
           } -ArgumentList $env:MSSTORE_PRODUCT_ID
           $pollFinished = Wait-Job -Job $pollJob -Timeout $pollReserveSeconds
-          if (-not $pollFinished) {
+          if ($pollFinished) {
+            $pollExitCode = Receive-Job -Job $pollJob
+            Remove-Job -Job $pollJob -Force
+            if ($pollExitCode -ne 0) { throw "msstore submission poll reported a failed commit" }
+          } else {
             Stop-Job -Job $pollJob
             Remove-Job -Job $pollJob -Force
-            throw "msstore submission poll did not return within $($pollReserveSeconds / 60) minutes; the commit's outcome is unverified. Check status in Partner Center."
+            Write-Host "::warning::msstore submission poll did not return within $($pollReserveSeconds / 60) minutes; checking the submission's own status directly instead of trusting the poll call."
           }
-          $pollExitCode = Receive-Job -Job $pollJob
-          Remove-Job -Job $pollJob -Force
-          if ($pollExitCode -ne 0) { throw "msstore submission poll reported a failed commit" }
-          # poll's own exit code is not enough: HandleLastSubmissionStatusAsync
-          # (same file) only returns non-zero for the literal status
-          # 'CommitFailed'; any other terminal status - including documented
-          # failure statuses such as PreProcessingFailed - still exits 0 as
-          # long as the submission can be re-fetched. Re-read the submission
-          # (same JSON document as "Check for legacy Store package" above),
-          # retrying within a bounded deadline while the Id does not match the
-          # committed draft or the status is still mid-transition, then fail
-          # on an unreadable status, a mismatched Id, or an unrecognized or
-          # failing status.
+          # poll's own exit code is not enough even when it does return:
+          # HandleLastSubmissionStatusAsync (same file) only returns non-zero
+          # for the literal status 'CommitFailed'; any other terminal status
+          # - including documented failure statuses such as
+          # PreProcessingFailed - still exits 0 as long as the submission can
+          # be re-fetched. Re-read the submission (same JSON document as
+          # "Check for legacy Store package" above), retrying within a
+          # bounded deadline while the Id does not match the committed draft
+          # or the status is still mid-transition, then fail on an unreadable
+          # status, a mismatched Id, or an unrecognized or failing status.
+          # Each lookup is itself bounded by the time remaining in that same
+          # deadline (also via a background job), instead of running an
+          # unbounded `msstore submission get` that could consume the rest of
+          # this step's timeout-minutes without ever reaching the scripted
+          # failure message below.
           $pendingStatuses = @('PendingCommit', 'CommitStarted')
           # PendingPublication: certification succeeded and the handoff is
           # verified; the submission is only waiting on a manual or scheduled
@@ -1153,9 +1184,28 @@ jobs:
           $rejectedStatuses = @('Canceled')
           $deadline = (Get-Date).AddMinutes(3)
           do {
-            Start-Sleep -Seconds 10
-            $finalOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
-            $finalLookupExitCode = $LASTEXITCODE
+            $remainingSeconds = [Math]::Max(0, ($deadline - (Get-Date)).TotalSeconds)
+            if ($remainingSeconds -le 0) {
+              $finalLookupExitCode = -1; $finalStatus = $null; $finalId = $null; $idMatches = $false; $stillPending = $false
+              break
+            }
+            Start-Sleep -Seconds ([Math]::Min(10, $remainingSeconds))
+            $remainingSeconds = [Math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)
+            $getJob = Start-Job -ScriptBlock {
+              param($ProductId)
+              [PSCustomObject]@{ Output = (msstore submission get $ProductId | Out-String); ExitCode = $LASTEXITCODE }
+            } -ArgumentList $env:MSSTORE_PRODUCT_ID
+            $getFinished = Wait-Job -Job $getJob -Timeout $remainingSeconds
+            if (-not $getFinished) {
+              Stop-Job -Job $getJob
+              Remove-Job -Job $getJob -Force
+              $finalLookupExitCode = -1; $finalStatus = $null; $finalId = $null; $idMatches = $false; $stillPending = $false
+              break
+            }
+            $getResult = Receive-Job -Job $getJob
+            Remove-Job -Job $getJob -Force
+            $finalOut = $getResult.Output
+            $finalLookupExitCode = $getResult.ExitCode
             $finalStatus = $null
             $finalId = $null
             if ($finalLookupExitCode -eq 0) {
@@ -1179,6 +1229,9 @@ jobs:
             $needsRetry = (-not $idMatches) -or $stillPending
           } while ($needsRetry -and (Get-Date) -lt $deadline)
 
+          if ($finalLookupExitCode -eq -1) {
+            throw "A 'msstore submission get' lookup for Submission $env:MSSTORE_PRODUCT_ID did not return within its remaining share of the 3-minute verification deadline; the commit's outcome is unverified. Check status in Partner Center."
+          }
           if ($finalLookupExitCode -ne 0 -or [string]::IsNullOrEmpty($finalStatus) -or [string]::IsNullOrEmpty($finalId)) {
             throw "Could not verify Submission $env:MSSTORE_PRODUCT_ID's status after commit (msstore submission get exited $finalLookupExitCode)."
           }
@@ -1186,7 +1239,7 @@ jobs:
             throw "Submission $env:MSSTORE_PRODUCT_ID's post-commit lookup returned Id '$finalId', not the committed draft's Id '$env:DRAFT_SUBMISSION_ID' (msstore submission get falls back to the last published submission when no pending one exists). Refusing to treat this as verified; check status in Partner Center."
           }
           if ($stillPending) {
-            throw "Submission $env:MSSTORE_PRODUCT_ID was still '$finalStatus' 3 minutes after 'msstore submission poll' returned; re-check status in Partner Center."
+            throw "Submission $env:MSSTORE_PRODUCT_ID was still '$finalStatus' 3 minutes after commit was initiated; re-check status in Partner Center."
           }
           if ($finalStatus -like '*Failed' -or $finalStatus -in $rejectedStatuses) {
             throw "Store submission $env:MSSTORE_PRODUCT_ID reported failure status '$finalStatus' after commit."
