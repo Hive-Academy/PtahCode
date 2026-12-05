@@ -3,8 +3,12 @@ import { childEventParent } from './codex-context';
 import { RuntimeContext } from './codex-context';
 import { CodexRequestRejectedError } from './codex-app-server-process';
 import { CodexEventTranslator } from './codex-event-translator';
+import { buildCodexExecutionProfile } from './codex-execution-profile';
+import { buildCodexThreadConfig } from './codex-mcp-config';
+import { CodexPermissionRuleStore } from './codex-permission-rule-store';
 import type {
   CodexApprovalRequest,
+  CodexExecutionProfile,
   CodexRuntimeEvent,
   CodexUserInputAnswer,
 } from './codex-runtime.types';
@@ -45,6 +49,50 @@ describe('skill command discovery', () => {
       cwds: ['/work'],
     }, undefined);
   });
+});
+
+describe('tools-off Codex item admission', () => {
+  it.each([
+    { type: 'plan', id: 'plan', text: 'example' },
+    { type: 'imageView', id: 'image', path: 'fixture.png' },
+    { type: 'futureTool', id: 'new-tool' },
+  ])('rejects $type before translation can drop or reclassify it', item => {
+    const context = Object.assign(Object.create(RuntimeContext.prototype), {
+      profile: { consumer: 'background', background: { toolPolicy: 'none' } },
+    }) as RuntimeContext;
+    const notify = Reflect.get(context, 'onNotification');
+    expect(() => Reflect.apply(notify, context, [{
+      method: 'item/started',
+      params: { threadId: 'thread', turnId: 'turn', item, startedAtMs: 0 },
+    }])).toThrow('Codex tools-off thread reported tool activity');
+  });
+});
+
+it.each([
+  ['unauthorized', 'unauthorized'],
+  ['rateLimitExceeded', 'rateLimitExceeded'],
+  [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, 'rateLimitExceeded'],
+])('keeps a safe typed Codex background terminal code for %j', (codexErrorInfo, code) => {
+  const admitEvent = jest.fn();
+  const context = Object.assign(Object.create(RuntimeContext.prototype), {
+    profile: { consumer: 'background', background: { toolPolicy: 'none' } },
+    state: 'running',
+    committedIdentity: { contextId: 'context', processGeneration: 1, threadId: 'thread' },
+    translator: new CodexEventTranslator('context', 1),
+    limitedNativeChildren: new Set(),
+    terminalTurns: new Set(),
+    admitEvent,
+  }) as RuntimeContext;
+  Reflect.apply(Reflect.get(context, 'onNotification'), context, [{
+    method: 'turn/completed',
+    params: { threadId: 'thread', turn: {
+      id: 'turn', items: [], status: 'failed', error: { codexErrorInfo, message: 'private provider detail' },
+    } },
+  }]);
+  expect(admitEvent).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'terminal', error: expect.objectContaining({ code }),
+  }), undefined);
+  expect(JSON.stringify(admitEvent.mock.calls)).not.toContain('private provider detail');
 });
 
 describe('native child event admission', () => {
@@ -862,6 +910,214 @@ it('flushes v1 child notifications once toolStarted supplies agentThreadIds', ()
 });
 
 describe('CodexContext thread frame boundary', () => {
+  const profileInput = {
+    session: {
+      contextId: 'context',
+      providerId: 'codex',
+      workspaceId: 'workspace',
+      cwd: '/work',
+      model: 'model',
+      permissionLevel: 'ask',
+      systemPrompt: 'System',
+      developerPrompt: 'Developer',
+    },
+    defaultHome: '/home',
+    paths: {
+      platform: 'posix',
+      baseDirectory: '/',
+      entries: {
+        '/work': { kind: 'directory', realpath: '/work' },
+        '/home': { kind: 'directory', realpath: '/home' },
+      },
+    },
+  } as const;
+
+  function wireContext(profile: CodexExecutionProfile) {
+    const request = jest.fn()
+      .mockResolvedValueOnce({ thread: { id: 'root', turns: [] }, model: 'model' })
+      .mockResolvedValueOnce({ turn: { id: 'first', status: 'completed', items: [] } })
+      .mockResolvedValueOnce({ turn: { id: 'second', status: 'inProgress', items: [] } });
+    const store = { persist: jest.fn(), markInactive: jest.fn(), read: jest.fn() };
+    store.persist.mockResolvedValue(undefined);
+    const context = new RuntimeContext(
+      {
+        spawner: { spawnProcess: jest.fn() },
+        selectionSnapshot: {
+          selectForOpen: jest.fn(), current: jest.fn(),
+          activateFallback: jest.fn(), markUnsupported: jest.fn(),
+        },
+        executable: { path: '/codex', version: 'test', source: 'bundled', reason: 'test' },
+        store,
+        sink: { request: jest.fn() },
+        clock: { now: jest.fn(), setTimeout: jest.fn() },
+        logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      },
+      new CodexPermissionRuleStore(),
+      profile,
+      1,
+      buildCodexThreadConfig(profile),
+      jest.fn(),
+    );
+    const exited = Promise.resolve();
+    Reflect.set(context, 'process', {
+      start: jest.fn(), close: jest.fn(), request, exited, verifiedCodexHome: '/home',
+    });
+    return { context, request, store, exited };
+  }
+
+  it('forwards the process exit receipt', () => {
+    const profile = buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, consumer: 'chat' },
+    });
+    const { context, exited } = wireContext(profile);
+    expect(context.exited).toBe(exited);
+  });
+
+  it.each(['default', 'none'] as const)(
+    'opens and runs an ephemeral background thread with tool policy %s',
+    async (toolPolicy) => {
+      const profile = buildCodexExecutionProfile({
+        ...profileInput,
+        session: {
+          ...profileInput.session,
+          consumer: 'background',
+          codexSandboxMode: 'danger-full-access',
+          background: { toolPolicy, disabledUserMcpServers: ['ptah', 'remote'] },
+        },
+      });
+      const { context, request, store } = wireContext(profile);
+      const toolsOff = toolPolicy === 'none';
+      await context.open();
+      expect(request).toHaveBeenNthCalledWith(1, 'thread/start', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        baseInstructions: 'System',
+        developerInstructions: 'Developer',
+        cwd: '/work',
+        model: 'model',
+        sandbox: toolsOff ? 'read-only' : 'workspace-write',
+        ephemeral: true,
+        config: {
+          agents: { enabled: false },
+          features: {
+            plugins: false,
+            apps: false,
+            ...(toolsOff ? {
+              shell_tool: false, unified_exec: false, apply_patch_freeform: false,
+            } : {}),
+          },
+          skills: { include_instructions: false },
+          web_search: 'disabled',
+          approval_policy: 'never',
+          ...(toolsOff ? {
+            mcp_servers: { ptah: { enabled: false }, remote: { enabled: false } },
+          } : {
+            sandbox_workspace_write: {
+              network_access: false,
+              writable_roots: ['/work'],
+              exclude_slash_tmp: true,
+              exclude_tmpdir_env_var: true,
+            },
+          }),
+        },
+      });
+      expect(context.identity.threadId).toBe('root');
+
+      const expectedTurn = {
+        threadId: 'root',
+        input: [{ type: 'text', text: 'hello' }],
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        cwd: '/work',
+        effort: null,
+        model: 'model',
+        sandboxPolicy: toolsOff
+          ? { type: 'readOnly', networkAccess: false }
+          : {
+              type: 'workspaceWrite', networkAccess: false, writableRoots: ['/work'],
+              excludeSlashTmp: true, excludeTmpdirEnvVar: true,
+            },
+      };
+      const outputSchema = {
+        type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'],
+      };
+      await context.startTurn({ text: 'hello', outputSchema });
+      expect(request).toHaveBeenNthCalledWith(2, 'turn/start', { ...expectedTurn, outputSchema });
+      await context.updateNextTurn({ permissionLevel: 'yolo' });
+      await context.startTurn({ text: 'hello' });
+      expect(request).toHaveBeenNthCalledWith(3, 'turn/start', expectedTurn);
+      await context.close();
+      expect(store.persist).not.toHaveBeenCalled();
+      expect(store.markInactive).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['chat', 'gateway', 'lane', 'usage'] as const)(
+    'preserves the serialized %s thread and turn payloads',
+    async (consumer) => {
+      const lane = consumer === 'lane';
+      const profile = buildCodexExecutionProfile({
+        ...profileInput,
+        session: {
+          ...profileInput.session,
+          consumer,
+          codexSandboxMode: 'workspace-write-no-network',
+          ...(lane ? { lane: { suppressedTools: [], explicitFullAccess: false } } : {
+            mcpServers: [{ name: 'local', transport: 'stdio', command: 'server', args: [], envReferences: {} }],
+          }),
+        },
+      });
+      const { context, request, store } = wireContext(profile);
+      await context.open();
+      await context.startTurn({ text: 'hello' });
+      await context.close();
+
+      const usage = consumer === 'usage';
+      const approvalPolicy = lane ? 'never' : usage ? {
+        granular: {
+          mcp_elicitations: true,
+          rules: true,
+          sandbox_approval: true,
+          request_permissions: true,
+          skill_approval: true,
+        },
+      } : 'untrusted';
+      expect(JSON.stringify(request.mock.calls)).toBe(JSON.stringify([
+        ['thread/start', {
+          approvalPolicy,
+          approvalsReviewer: 'user',
+          baseInstructions: 'System',
+          developerInstructions: 'Developer',
+          config: lane ? {
+            agents: { enabled: false },
+            features: { plugins: false, apps: false },
+            skills: { include_instructions: false },
+            web_search: 'disabled',
+            approval_policy: 'never',
+          } : { 'mcp_servers.local': { command: 'server', args: [] } },
+          cwd: '/work',
+          model: 'model',
+          sandbox: usage ? 'read-only' : 'workspace-write',
+        }],
+        ['turn/start', {
+          threadId: 'root',
+          input: [{ type: 'text', text: 'hello' }],
+          approvalPolicy,
+          approvalsReviewer: 'user',
+          cwd: '/work',
+          effort: null,
+          model: 'model',
+          sandboxPolicy: usage
+            ? { type: 'readOnly', networkAccess: false }
+            : { type: 'workspaceWrite', networkAccess: false, writableRoots: ['/work'] },
+        }],
+      ]));
+      expect(store.persist).toHaveBeenCalledWith(context.identity);
+      expect(store.markInactive).toHaveBeenCalledWith(context.identity);
+    },
+  );
+
   it.each(['thread/start', 'thread/resume'] as const)(
     'reports native settings from %s and subsequent root settings frames',
     async (method) => {

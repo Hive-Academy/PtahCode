@@ -30,6 +30,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   calculateExactMessageCost,
+  stripPricingEffortSuffix,
   type ContextCapacity,
   type ExactCostResult,
   type PriceProvenance,
@@ -42,7 +43,7 @@ import type { ProviderUsage } from '@ptah-extension/provider-session-contracts';
 import type { SessionUsageTotals } from '@ptah-extension/platform-core';
 
 /**
- * How a profile's sign-in bills. Antigravity and Grok run on the user's
+ * How a profile's sign-in bills. Antigravity, Grok, and Kimi run on the user's
  * signed-in account (a plan), so a priced turn is a published-rate value
  * covered by that plan. OpenCode can bill any provider key: unknown.
  */
@@ -52,6 +53,7 @@ const BILLING_BY_PROFILE: Readonly<Record<string, ProviderSessionBillingMode>> =
   {
     antigravity: 'subscription',
     grok: 'subscription',
+    kimi: 'subscription',
   };
 
 export function providerSessionBillingMode(
@@ -62,23 +64,12 @@ export function providerSessionBillingMode(
     : 'unknown';
 }
 
-/**
- * Profiles whose model ids end in a reasoning-effort suffix the rate tables
- * do not carry. Anchored and narrow: only these exact suffixes are removed.
- */
-const EFFORT_SUFFIX_BY_PROFILE: Readonly<Record<string, RegExp>> = {
-  antigravity: /-(?:low|medium|high|xhigh)$/,
-};
-
 /** The base model id to price `model` at for `profile`, when it differs. */
 export function providerSessionPricingFallback(
   profile: string | undefined,
   model: string | undefined,
 ): string | undefined {
-  if (!profile || !model || !Object.hasOwn(EFFORT_SUFFIX_BY_PROFILE, profile))
-    return undefined;
-  const base = model.replace(EFFORT_SUFFIX_BY_PROFILE[profile], '');
-  return base !== model && base.length > 0 ? base : undefined;
+  return profile === 'antigravity' && model ? stripPricingEffortSuffix(model) : undefined;
 }
 
 /** What a resumed session persisted before this process. */
@@ -420,7 +411,7 @@ export function priceTurn(
         cacheHit: usage.cacheReadTokens ?? 0,
         cacheCreation: usage.cacheWriteTokens ?? 0,
       },
-      { billingMode, cacheSemantics: 'disjoint', usageObserved: true },
+      { billingMode, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens },
     );
   const exact = price(model ?? '');
   // Only a model the tables do not list at all: a listed model whose rate

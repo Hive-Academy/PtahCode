@@ -28,6 +28,21 @@ export type SetupPairState =
       provider: string;
       model: string;
       cause: 'provider-unavailable';
+    }
+  | {
+      kind: 'unavailable';
+      source: 'setup' | 'workspace';
+      provider: string;
+      model: string | null;
+      cause: 'deferred-provider' | 'role-exception' | 'not-installed' | 'runtime-unavailable';
+    }
+  | {
+      kind: 'unavailable';
+      source: 'setup' | 'workspace';
+      provider: string;
+      model: string | null;
+      cause: 'cooling-down';
+      retryAfterMs: number;
     };
 
 export type SkillJudgeStageCategory =

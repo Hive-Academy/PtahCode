@@ -1,8 +1,17 @@
 import 'reflect-metadata';
 import { container as rootContainer } from 'tsyringe';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundEligibilityService,
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  SDK_TOKENS,
+  toBackgroundRunResultTarget,
+} from '@ptah-extension/agent-sdk';
 import type {
+  BackgroundRunTarget,
+  IBackgroundModelRunner,
+  IBackgroundNativeRunner,
   InternalQueryConfig,
   InternalQueryHandle,
   InternalQueryService,
@@ -520,7 +529,7 @@ describe('SkillRecommendationService.recommendAnalysis', () => {
 describe('SkillRecommendationService judge assembly, identity, and deadlines', () => {
   const workspaceRoot = '/fake-workspace';
 
-  function createJudgeHarness() {
+  function createJudgeHarness(backgroundRunner?: Pick<IBackgroundModelRunner, 'runResolved'>) {
     const localLogger = {
       warn: jest.fn(),
       error: jest.fn(),
@@ -563,6 +572,7 @@ describe('SkillRecommendationService judge assembly, identity, and deadlines', (
       localLogger as unknown as Logger,
       { rankSkillCandidates },
       runner,
+      backgroundRunner,
     );
     const recommendationService = new SkillRecommendationService(
       localLogger as unknown as Logger,
@@ -581,6 +591,85 @@ describe('SkillRecommendationService judge assembly, identity, and deadlines', (
     jest.restoreAllMocks();
     jest.useRealTimers();
     jest.clearAllMocks();
+  });
+
+  it('reaches the native judge on the tools-off Setup cell with the original frozen target', async () => {
+    const target: BackgroundRunTarget = Object.freeze({
+      runtime: 'provider-session',
+      providerId: 'kimi-cli',
+      model: 'pinned-model',
+      modelSource: 'pinned',
+      authSource: 'pinned',
+      scope: 'mainAgent',
+    });
+    const registry = new BackgroundNativeRunnerRegistry(logger);
+    const eligibility = new BackgroundEligibilityService(registry, {
+      readProviderFacts: async (ids) => new Map(ids.map((id) => [id, {
+        connection: 'connected',
+        authenticated: true,
+        stale: false,
+        freshnessConfirmed: true,
+      }])),
+    }, { resolveInheritedTarget: jest.fn().mockResolvedValue(null) });
+    const decideCell = jest.spyOn(eligibility, 'decideCell');
+    const resolver = {
+      resolveTarget: jest.fn(),
+      resolveSetupTarget: jest.fn(),
+      resolveFallbackTarget: jest.fn(),
+      resolveWorkspaceTarget: jest.fn(),
+      assertTargetDispatchable: jest.fn().mockResolvedValue(undefined),
+    };
+    const sdk = { run: jest.fn() };
+    const router = new BackgroundModelRouter(registry, resolver, eligibility, sdk);
+    const runResolved = jest.spyOn(router, 'runResolved');
+    const run = jest.fn<ReturnType<IBackgroundNativeRunner['run']>, Parameters<IBackgroundNativeRunner['run']>>(
+      async (request, resolved, owner) => {
+        const json = { items: [{
+          itemId: 'framework:angular',
+          outcomes: [{ verdict: 'no-skill', reason: 'No project skill needed.' }],
+        }] };
+        expect(request.decode?.(json)).toEqual({ ok: true, value: json });
+        return {
+          jobId: owner.jobId,
+          target: toBackgroundRunResultTarget(resolved),
+          runtime: resolved.runtime,
+          providerId: resolved.providerId,
+          model: resolved.model,
+          modelConfirmation: 'exact',
+          toolCalls: [],
+          json,
+          text: JSON.stringify(json),
+        };
+      },
+    );
+    registry.register({
+      kind: 'provider-session',
+      availability: () => 'available',
+      run,
+      shutdown: jest.fn(),
+    });
+    const { recommendationService, execute, rankSkillCandidates } = createJudgeHarness(router);
+    const result = await recommendationService.recommendAnalysis({
+      workspaceRoot,
+      items: [{ name: 'Angular', kind: 'framework', evidence: 'Declared in package.json.', sourcePhase: 'stack' }],
+      summarySource: 'structured',
+      search: jest.fn().mockResolvedValue([entry]),
+      setupLaunch: { kind: 'native', target },
+    });
+
+    expect(rankSkillCandidates).toHaveBeenCalledTimes(1);
+    expect(runResolved).toHaveBeenCalledTimes(1);
+    expect(runResolved.mock.calls[0][1]).toBe(target);
+    expect(decideCell).toHaveBeenCalledTimes(1);
+    expect(decideCell).toHaveBeenCalledWith('setup-tools-off', 'kimi-cli', expect.any(Object));
+    expect(run.mock.calls[0][1]).toBe(target);
+    expect((await run.mock.results[0].value).jobId).toEqual(expect.any(String));
+    expect(resolver.assertTargetDispatchable).toHaveBeenCalledWith(target);
+    expect(resolver.resolveSetupTarget).not.toHaveBeenCalled();
+    expect(resolver.resolveTarget).not.toHaveBeenCalled();
+    expect(sdk.run).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.judge.method).toBe('normal');
   });
 
   it('preserves heuristic selection when the optional judge is explicitly undefined', async () => {

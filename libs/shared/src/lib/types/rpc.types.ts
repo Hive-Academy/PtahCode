@@ -134,6 +134,10 @@ import type { CodexSandboxMode } from './advanced-settings.types';
 export * from './rpc/rpc-config.types';
 export * from './rpc/rpc-auth.types';
 export * from './rpc/rpc-providers.types';
+
+export interface ProviderGetBackgroundEligibilityParams {
+  workspaceRoot?: string;
+}
 export * from './rpc/rpc-provider-accounts.types';
 export * from './rpc/rpc-setup.types';
 export * from './rpc/rpc-setup-decisions.types';
@@ -445,6 +449,8 @@ import type {
   LlmClearProviderBaseUrlParams,
   LlmClearProviderBaseUrlResponse,
 } from './rpc/rpc-providers.types';
+
+import type { BackgroundEligibilityResult } from './rpc/rpc-background-roles.types';
 
 import type {
   SetupStatusGetParams,
@@ -1749,6 +1755,10 @@ export interface RpcMethodRegistry
   'provider:getPlanLimits': {
     params: ProviderGetPlanLimitsParams;
     result: ProviderGetPlanLimitsResult;
+  };
+  'provider:getBackgroundEligibility': {
+    params: ProviderGetBackgroundEligibilityParams;
+    result: BackgroundEligibilityResult;
   };
   'chat:subagent-query': {
     params: SubagentQueryParams;
@@ -3913,6 +3923,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'provider:testCustomEntry': true,
   'provider:getAccountUsage': true,
   'provider:getPlanLimits': true,
+  'provider:getBackgroundEligibility': true,
   // TASK_2026_712 provider accounts (registry merged via `extends`). `provider:`
   // is already in `ALLOWED_METHOD_PREFIXES`. Capability-gated to Electron in
   // RPC_HANDLER_MANIFEST (`providerAccounts`).

@@ -47,6 +47,28 @@ function setup() {
 }
 
 describe('FalseCancellationGuard', () => {
+  it('classifies Shape A as host shutdown and does not recover it', () => {
+    const { guard, logger } = setup();
+    const query = queryIdentity();
+    const reportBackstop = jest.fn();
+    guard.recordAbort(query, sessionId, 'host.shutdown', 'host-shutdown');
+    guard.recordAbort(query, sessionId, 'control.interrupt-current-turn', 'user-stop');
+
+    guard.observe(query, cancellation);
+
+    expect(guard.observe(query, result, reportBackstop)).toBeUndefined();
+    expect(reportBackstop).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      '[SessionLifecycle] Cancellation result classified',
+      expect.objectContaining({
+        classification: 'host-shutdown',
+        stopCause: 'host-shutdown',
+        origin: 'host.shutdown',
+        toolUseIds: [toolUseId],
+      }),
+    );
+  });
+
   it('caps a session across query replacements and reopens its rolling window', () => {
     const { guard, logger, setTime } = setup();
     const firstQuery = queryIdentity();
@@ -69,7 +91,7 @@ describe('FalseCancellationGuard', () => {
     expect(attempt(resumedQuery)).toBe(false);
   });
 
-  it.each(['input', 'abort', 'deny'] as const)(
+  it.each(['input', 'abort', 'deny', 'shutdown'] as const)(
     'rechecks %s while the continuation is being queued or delivered',
     (event) => {
       const { guard } = setup();
@@ -81,6 +103,7 @@ describe('FalseCancellationGuard', () => {
         if (event === 'input') guard.recordHumanInput(query);
         if (event === 'abort') guard.recordAbort(query, sessionId, 'control.interrupt-current-turn', 'user-stop');
         if (event === 'deny') guard.trackPermission(query, toolUseId)('user-deny', 'user-response');
+        if (event === 'shutdown') guard.recordAbort(query, sessionId, 'host.shutdown', 'host-shutdown');
         expect(admission?.isCurrent()).toBe(false);
         expect(admission?.admit()).toBe(false);
       }

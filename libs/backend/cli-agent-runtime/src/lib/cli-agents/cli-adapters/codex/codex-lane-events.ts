@@ -95,18 +95,19 @@ export class CodexLaneEvents {
           ],
           terminal: 'completed',
         };
+      const modelId = event.evidence?.modelId ?? this.usageModelId;
       return {
         segments: [
           {
             type: 'info',
             content: 'Codex turn usage.',
             usageScope: 'turn',
-            usage: laneUsage(event.usage),
+            usage: laneUsage(event.usage, modelId),
             turnTelemetry: completedTurnTelemetry({
               ...turnIdentity({
                 provider: 'codex',
                 turnId: this.identity.turnId,
-                modelId: event.evidence?.modelId ?? this.usageModelId,
+                modelId,
                 source: 'stream',
               }),
               usage: laneUsage(event.usage),
@@ -269,11 +270,13 @@ export class CodexLaneEvents {
         this.sawError = true;
         return { segments: [] };
       case 'subagentActivity':
-        // Native Codex subagent cards render in the chat UI, not in lane output.
+      case 'steeredUserMessage':
+        // These events supply structure to the chat transcript.
         return { segments: [] };
       case 'terminal': {
         this.terminal = true;
         const usage = event.usage ?? this.usage;
+        const modelId = event.evidence?.modelId ?? this.usageModelId;
         const segments: CliOutputSegment[] =
           this.sawError || event.error || event.status === 'failed'
             ? this.error(event.error?.limitReached)
@@ -288,6 +291,7 @@ export class CodexLaneEvents {
             usage.inputTokens < 0 ||
             usage.outputTokens < 0)
         ) {
+          this.usageModelId = modelId;
           this.pendingTerminal = true;
           return { segments, awaitingUsage: true };
         }
@@ -295,7 +299,7 @@ export class CodexLaneEvents {
           ...turnIdentity({
             provider: 'codex',
             turnId: this.identity.turnId,
-            modelId: event.evidence?.modelId ?? this.usageModelId,
+            modelId,
             source: 'stream',
           }),
           usage: usage ? laneUsage(usage) : undefined,
@@ -313,7 +317,7 @@ export class CodexLaneEvents {
             type: 'info',
             content: 'Codex turn usage.',
             usageScope: 'turn',
-            usage: laneUsage(usage),
+            usage: laneUsage(usage, modelId),
             turnTelemetry: telemetry,
           });
         this.text.clear();
@@ -382,8 +386,10 @@ function validUsage(usage: CodexReportedUsage): boolean {
 
 function laneUsage(
   usage: CodexReportedUsage,
+  modelId?: string,
 ): NonNullable<CliOutputSegment['usage']> {
   return {
+    ...(modelId ? { model: modelId } : {}),
     ...(usage.inputTokens === undefined
       ? {}
       : { inputTokens: usage.inputTokens }),

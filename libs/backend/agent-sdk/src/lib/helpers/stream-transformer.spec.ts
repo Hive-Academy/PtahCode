@@ -2010,6 +2010,26 @@ describe('StreamTransformer — usage-less result stats', () => {
 });
 
 describe('StreamTransformer — onTurnEnd (TASK_2026_294)', () => {
+  it('keeps the root turn open on a subagent result', async () => {
+    const { transformer } = makeHarness();
+    const onTurnEnd = jest.fn();
+    const root = resultMessage(MODEL, { inputTokens: 10, outputTokens: 20 });
+    async function* messages(): AsyncGenerator<SDKMessage> {
+      yield { ...root, parent_tool_use_id: 'toolu_child' } as SDKMessage;
+      expect(onTurnEnd).not.toHaveBeenCalled();
+      yield root;
+    }
+
+    await drain(transformer.transform({
+      sdkQuery: messages(),
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
+      onResultStats: jest.fn(),
+      onTurnEnd,
+    }));
+    expect(onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
   it('fires on the result message', async () => {
     const { transformer } = makeHarness();
     const onTurnEnd = jest.fn();

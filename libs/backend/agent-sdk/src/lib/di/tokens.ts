@@ -182,6 +182,10 @@ export const SDK_TOKENS = {
 
   SDK_INTERNAL_QUERY_SERVICE: Symbol.for('SdkInternalQueryService'),
 
+  SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('SdkBackgroundModelRunner'),
+  SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY: Symbol.for('SdkBackgroundNativeRunnerRegistry'),
+  SDK_BACKGROUND_TARGET_RESOLVER: Symbol.for('SdkBackgroundTargetResolver'),
+
   SDK_PLUGIN_LOADER: Symbol.for('SdkPluginLoader'),
 
   SDK_SLASH_COMMAND_INTERCEPTOR: Symbol.for('SdkSlashCommandInterceptor'),

@@ -201,6 +201,7 @@ export interface OneShotRunInput {
   outputFormat?: OutputFormat;
   abortController?: AbortController;
   auth?: OneShotAuthOverride;
+  assertAmbientProviderCurrent?: () => void;
   /** Defaults to `'claude-code'`. */
   toolAccess?: OneShotToolAccess;
   /**
@@ -469,6 +470,7 @@ export class SdkQueryRunner {
     );
     const credentialSubject = `claude-internal-query:${randomUUID()}`;
     try {
+      input.assertAmbientProviderCurrent?.();
       const options = this.buildOneShotOptions(
         input,
         abortController,

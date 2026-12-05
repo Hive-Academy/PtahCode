@@ -121,6 +121,7 @@ interface WorkspaceState {
 const DEBOUNCE_MS = 300;
 const MAX_WAIT_MS = 1000;
 const MAX_FOLDER_REBUILD = 64;
+const FULL_FINGERPRINT_WORKERS = 4;
 const FLUSH_RETRY_MS = [1000, 5000, 30000] as const;
 const UNKNOWN_FLUSH_RETRY = '\u0000unknown';
 export const TASK_INDEX_CLOCK = Symbol('task-index.clock');
@@ -865,13 +866,16 @@ export class TaskIndexService implements ITaskIndexNotifier {
     let carriers = 0;
     let rows = 0;
     let failed = true;
+    let fingerprintMs = 0;
     let scanMs = 0;
     let mode: 'full' | 'folders' = 'full';
     try {
     const state = this.states.get(root);
     if (state) {
       state.eventsDuringRebuild.clear();
+      const fingerprintStarted = this.now();
       await this.captureFingerprints(root, state, folderNames);
+      fingerprintMs = this.now() - fingerprintStarted;
     }
     const scanStarted = this.now();
     let folderScan: Awaited<ReturnType<TaskScannerService['scanFolders']>> | null = null;
@@ -1017,7 +1021,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
       this.triggerRebuildCounts.set(trigger, triggerRebuilds);
       logRebuildTiming(this.logger, {
         trigger, rootId: createHash('sha256').update(root).digest('hex').slice(0, 8),
-        activeRoots: this.states.size, scanMs, rootRebuilds, triggerRebuilds,
+        activeRoots: this.states.size, fingerprintMs, scanMs, rootRebuilds, triggerRebuilds,
         enumerateMs, readMs, parseValidateMs, sqliteReplaceMs: replaceMs,
         listenerMs, waitedMs, totalMs: this.now() - started + waitedMs,
         carriers, rows, coalesced, failed, mode,
@@ -1050,19 +1054,33 @@ export class TaskIndexService implements ITaskIndexNotifier {
       const full = touched.length === 0;
       const entries = full ? await this.fs.readDirectory(path.join(root, '.ptah', 'specs')) : [];
       const names = entries.filter((entry) => entry.type === FileType.Directory &&
-        isSingleTaskPathSegment(entry.name)).map((entry) => entry.name);
+        isSingleTaskPathSegment(entry.name)).slice(0, 512).map((entry) => entry.name);
       const next = full ? new Map<string, string | null>() : new Map(state.fingerprints);
-      for (const name of names.slice(0, 512)) {
-        try { next.set(name, await this.fingerprintFolder(root, name)); }
-        catch (error: unknown) {
-          this.logger.debug('[task-specs] folder fingerprint unavailable', {
-            error: error instanceof Error ? error.name : 'UnknownError',
-          });
+      if (full) {
+        const fingerprints: Array<string | null | undefined> = new Array(names.length);
+        const pending = names.entries();
+        const worker = async (): Promise<void> => {
+          for (const [index, name] of pending) {
+            try { fingerprints[index] = await this.fingerprintFolder(root, name); }
+            catch (error: unknown) {
+              // degradation-audit: reported - logged at debug; an uncached folder will be checked on its next event.
+              this.logger.debug('[task-specs] folder fingerprint unavailable', {
+                error: error instanceof Error ? error.name : 'UnknownError',
+              });
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(FULL_FINGERPRINT_WORKERS, names.length) }, worker));
+        // Keep insertion order independent of I/O completion so eviction follows enumeration order.
+        for (const [index, name] of names.entries()) {
+          const fingerprint = fingerprints[index];
+          if (fingerprint !== undefined) next.set(name, fingerprint);
         }
       }
       for (const name of touched) {
         try { next.set(name, await this.fingerprintFolder(root, name)); }
         catch (error: unknown) {
+          // degradation-audit: reported - logged at debug; discard the stale baseline so the next event is checked.
           next.delete(name);
           this.logger.debug('[task-specs] touched folder fingerprint unavailable', {
             error: error instanceof Error ? error.name : 'UnknownError',
@@ -1076,6 +1094,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
       }
       state.fingerprints = next;
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at debug; clear baselines so subsequent events are checked.
       this.logger.debug('[task-specs] fingerprint capture unavailable', {
         error: error instanceof Error ? error.name : 'UnknownError',
       });

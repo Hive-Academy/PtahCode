@@ -297,7 +297,6 @@ export class ChatSlashCommandRouterService {
       this.logger.info(
         '[RPC] chat:continue - SDK slash command intercepted, starting new query',
         {
-          command: interceptResult.rawCommand,
           sessionId,
         },
       );
@@ -544,7 +543,7 @@ export class ChatSlashCommandRouterService {
           slashError instanceof Error ? slashError.message : String(slashError);
         this.logger.warn(
           '[RPC] chat:continue - executeSlashCommand rejected by runtime',
-          { sessionId, command, error: message },
+          { sessionId, command: interceptResult.commandName, error: message },
         );
         const result: ChatContinueResult = {
           success: false,

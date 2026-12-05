@@ -1,6 +1,7 @@
 /** Accumulation and grouping internals for usage summaries. */
 import type { UsageSummary } from '@ptah-extension/shared';
-import { resolveModelDisplayName } from '@ptah-extension/shared';
+import { canonicalUsageProviderId } from '@ptah-extension/shared';
+import { usageModelDisplayName } from './usage-formatting';
 
 export const KEY_SEPARATOR = '\u0000';
 
@@ -135,7 +136,9 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
       savingsUnknownFactCount++;
     }
 
-    const provider = providers.get(fact.providerId) ?? {
+    // Aliases (claude-cli, codex, ...) fold into one canonical provider row.
+    const providerId = canonicalUsageProviderId(fact.providerId, fact.modelId);
+    const provider = providers.get(providerId) ?? {
       cost: 0,
       costKnown: false,
       tokens: 0,
@@ -163,9 +166,9 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
     }
     addSavings(provider, savings);
     provider.tokensByDay[index] += tokens;
-    providers.set(fact.providerId, provider);
+    providers.set(providerId, provider);
 
-    const modelKey = `${fact.providerId}${KEY_SEPARATOR}${fact.modelId}`;
+    const modelKey = `${providerId}${KEY_SEPARATOR}${fact.modelId}`;
     const model = models.get(modelKey) ?? {
       cost: 0,
       costKnown: false,
@@ -174,7 +177,7 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
       savings: 0,
       savingsKnown: false,
       savingsUnknown: 0,
-      providerId: fact.providerId,
+      providerId,
       modelId: fact.modelId,
     };
     model.tokens += tokens;
@@ -276,7 +279,7 @@ export function buildDayRows(
       topModelDisplayName: !topAcc
         ? null
         : topAcc.modelId
-          ? resolveModelDisplayName(topAcc.modelId, availableModels)
+          ? usageModelDisplayName(topAcc.modelId, availableModels)
           : 'Model not recorded',
       cacheSavingsUsd: daySavingsKnown ? daySavings : null,
       savingsUnknownFactCount: daySavingsUnknown,

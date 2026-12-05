@@ -103,6 +103,7 @@ import type {
   Query,
 } from '../session-lifecycle-manager';
 import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import { isSubagentMessage, notifyRootBoundary } from './root-quiet';
 import {
   classifyInterruptedResult,
   type ResultUserMessageIdentity,
@@ -2020,6 +2021,12 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
+          if (message.type === 'system' &&
+              message.subtype === 'session_state_changed' && !isSubagentMessage(message)) {
+            rec.rootSessionState = message.state;
+            if (message.state === 'idle') notifyRootBoundary(rec);
+          }
+          if (message.type === 'result' && isSubagentMessage(message)) return;
           if (!abortController.signal.aborted) subagentStartTap?.observe(message);
           const lateInterruptResult = message.type === 'result' &&
             rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
@@ -2032,6 +2039,15 @@ export class SessionQueryExecutor {
             cancellationGuard.recordLateResult(
               rec, message.session_id, rec.interruptAwaitingResultYieldSequence,
             );
+          }
+          if (message.type === 'result' &&
+              rec.interruptAwaitingResultYieldSequence === (rec.yieldSequence ?? 0)) {
+            // The human interrupt released the pump. This result closes its
+            // original root turn without settling a successor prompt. The turn
+            // has ended, so clear its state; a queued successor's own
+            // `running` frame arrives after this result.
+            rec.rootSessionState = 'idle';
+            notifyRootBoundary(rec);
           }
           const compaction = compactionTap.observe(message, rec.capacityRoute);
           if (

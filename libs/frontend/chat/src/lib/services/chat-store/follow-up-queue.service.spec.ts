@@ -918,6 +918,24 @@ describe('FollowUpQueueService', () => {
   });
 
   describe('Withdraw and Send now', () => {
+    it('shows a native-consumed prompt once when the stream beats the queue receipt', async () => {
+      patchTab('tab-1', { providerId: 'openai-codex' });
+      const ref = service.enqueue('tab-1', 'steer me')!;
+      await flush();
+
+      service.handleConsumedPrompt('another-session', ref.clientMessageId, 'steered', 400);
+      expect(store.isPending(ref.clientMessageId)).toBe(true);
+      service.handleConsumedPrompt(S1, ref.clientMessageId, 'steered', 500);
+      service.handleStateEvent({
+        sessionId: S1, tabId: 'tab-1', clientMessageId: ref.clientMessageId, state: 'steered',
+      });
+
+      expect(store.isPending(ref.clientMessageId)).toBe(false);
+      expect(tab().messages.map((message) => message.id)).toEqual([ref.clientMessageId]);
+      expect(tab().messages[0].timestamp).toBe(500);
+      expect(recordBoundary).not.toHaveBeenCalled();
+    });
+
     it('withdraws a queued item through the backend and restores its text', async () => {
       const ref = service.enqueue('tab-1', 'never mind')!;
       await flush();

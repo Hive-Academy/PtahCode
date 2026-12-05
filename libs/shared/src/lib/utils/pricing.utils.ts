@@ -7,6 +7,7 @@ import type {
 } from '../types/rpc/rpc-session.types';
 import { ANTHROPIC_RATE_CARD, findAnthropicRate } from './anthropic-rate-card';
 import { CODEX_RATE_CARD } from './codex-rate-card';
+import { OPENROUTER_RATE_CARD } from './openrouter-rate-card';
 import { hasUnknownCacheCreationTtl } from './cache-creation-pricing.utils';
 export { hasUnknownCacheCreationTtl } from './cache-creation-pricing.utils';
 /**
@@ -91,10 +92,11 @@ export const DEFAULT_MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // The dated OpenAI Codex API rate card: exact published rates with
-  // provenance for the seven static Codex fallback IDs. See
+  // provenance for supported Codex model IDs. See
   // `codex-rate-card.ts` for retrieval dates and per-entry sources.
   ...CODEX_RATE_CARD,
   ...ANTHROPIC_RATE_CARD,
+  ...OPENROUTER_RATE_CARD,
 };
 
 /** Set of model IDs that have already been warned about. */
@@ -160,7 +162,7 @@ export interface FindPricingOptions {
 }
 
 /**
- * Claude Haiku 5.5 has no static rate: its tariff depends on prompt context
+ * Claude Haiku 5.5's tariff depends on prompt context
  * size. A variant-tagged id (e.g. `[1m]`) must stay unpriced here, never
  * resolve to the untagged base tariff: unlike `normalizeModelKey`, this does
  * not strip variant tags before comparing.
@@ -170,7 +172,7 @@ function findConditionalAnthropicRate(
   contextTokens?: number,
 ): ModelPricing | null {
   const lower = modelId.trim().toLowerCase();
-  const baseId = stripProviderPrefix(lower)
+  const baseId = normalizePricingModelId(lower)
     .replace(TRAILING_DATE_SNAPSHOT, '')
     .replace(/(\d)\.(\d)/g, '$1-$2');
   return baseId === 'claude-haiku-5-5'
@@ -190,9 +192,11 @@ export function findModelPricing(
     return null;
   }
 
+  const base = stripPricingEffortSuffix(modelId);
   const found =
     lookupPricingEntry(modelId) ??
-    findConditionalAnthropicRate(modelId, contextTokens);
+    findConditionalAnthropicRate(modelId, contextTokens) ??
+    (base && normalizePricingModelId(base).startsWith('gemini-') ? lookupPricingEntry(base) : null);
   if (found) {
     return found;
   }
@@ -230,6 +234,47 @@ function stripProviderPrefix(modelId: string): string {
   return modelId.slice(modelId.lastIndexOf('/') + 1);
 }
 
+/** Remove only a recognized trailing reasoning-effort label. */
+export function stripPricingEffortSuffix(modelId: string): string | undefined {
+  const id = modelId.trim();
+  const base = id.replace(/(?:-(?:low|medium|high|xhigh)|\((?:low|medium|high|xhigh)\))$/i, '').trimEnd();
+  return base && base !== id ? base : undefined;
+}
+
+/** Unqualified model identity used when resolving a published rate. */
+export function normalizePricingModelId(modelId: string): string {
+  const tail = stripProviderPrefix(modelId.trim().toLowerCase());
+  const displayId = tail.endsWith(')') ? stripPricingEffortSuffix(tail) ?? tail : tail;
+  const claude = /^(?:claude )?(opus|sonnet|haiku|fable) +(\d+)(?:[.-](\d+))?$/.exec(displayId);
+  if (!claude) return displayId;
+
+  const [, family, generation, minor] = claude;
+  const version = minor ? [generation, minor] : [generation];
+  const parts = Number(generation) < 4 ? [...version, family] : [family, ...version];
+  return ['claude', ...parts].join('-');
+}
+
+export function isKimiCodeSubscriptionAlias(modelId: string): boolean {
+  return /^(?:(?:kimi-code|kimi-cli)\/)?kimi-for-coding(?:-highspeed)?$/.test(modelId.trim().toLowerCase());
+}
+
+/** Exact spelling followed by compatible published catalog spellings. */
+export function modelPricingLookupKeys(modelId: string): string[] {
+  const id = modelId.trim().toLowerCase();
+  if (!id || id.startsWith('<')) return [];
+  // TASK_2026_2401_881a D11: value Kimi Code subscription aliases at the published K2.7 Code API rate.
+  if (isKimiCodeSubscriptionAlias(id)) {
+    return ['moonshotai/kimi-k2.7-code'];
+  }
+  const model = normalizePricingModelId(id);
+  const vendor = model.startsWith('claude-') ? 'anthropic'
+    : model.startsWith('gemini-') ? 'google'
+    : model.startsWith('kimi-') ? 'moonshotai'
+    : model === 'gpt-oss-120b' ? 'openai'
+    : undefined;
+  return vendor ? [...new Set([id, model, `${vendor}/${model}`])] : [id];
+}
+
 /** Reduce a model id to the spelling every key space shares: trimmed, */
 export function normalizeModelKey(modelId: string): string {
   const lower = stripModelVariantTags(modelId.trim().toLowerCase());
@@ -247,9 +292,9 @@ function lookupPricingEntry(
     : lowerId;
   // Candidate spellings, most specific first; duplicates are harmless.
   const exactIds = [
-    lowerId,
+    ...modelPricingLookupKeys(lowerId),
     stripProviderPrefix(lowerId),
-    untaggedId,
+    ...modelPricingLookupKeys(untaggedId),
     stripProviderPrefix(untaggedId),
   ];
   // Resolve tagged catalog spellings before considering an untagged base.
@@ -260,9 +305,8 @@ function lookupPricingEntry(
   for (const id of exactIds) {
     // Own keys only: an id such as `x/constructor` or `__proto__` must not
     // resolve to an inherited Object.prototype member and yield NaN costs.
-    if (id && Object.hasOwn(modelPricingMap, id) && modelPricingMap[id]) {
-      return modelPricingMap[id];
-    }
+    const key = resolvePricingKey(id);
+    if (key !== null) return modelPricingMap[key];
   }
 
   const normalizedId = untaggedId;
@@ -354,20 +398,23 @@ export interface ExactModelPricing {
   readonly pricing: ModelPricing;
 }
 
-/** Resolve only the exact catalog key, except Claude's documented `[1m]` */
+function exactCatalogKey(modelId: string): string | null {
+  for (const key of modelPricingLookupKeys(modelId)) {
+    const resolved = resolvePricingKey(key);
+    if (resolved !== null) return resolved;
+  }
+  return null;
+}
+
+/** Resolve the exact model identity, except Claude's documented `[1m]` fallback. */
 export function findExactModelPricing(
   modelId: string,
 ): ExactModelPricing | null {
-  if (!modelId || modelId.startsWith('<')) return null;
-  const key = modelId.toLowerCase();
-  if (Object.hasOwn(modelPricingMap, key)) {
-    const pricing = modelPricingMap[key];
-    return pricing ? { modelIdUsed: key, pricing } : null;
-  }
-  const spelled = resolvePricingKey(key);
+  const spelled = exactCatalogKey(modelId);
   if (spelled !== null) {
     return { modelIdUsed: spelled, pricing: modelPricingMap[spelled] };
   }
+  const key = modelId.toLowerCase();
   if (!/^claude-[a-z0-9.-]+\[1m\]$/.test(key)) return null;
   const baseKey = resolvePricingKey(key.slice(0, -4));
   if (baseKey === null) return null;
@@ -430,13 +477,17 @@ export function calculateExactMessageCost(
     !Number.isSafeInteger(count) || count < 0) ||
     (counts.every((count) => count === 0) && !options.usageObserved) ||
     (tokens.cacheCreation1h ?? 0) > (tokens.cacheCreation ?? 0);
-  if (normalizeModelKey(modelId).replace(/(haiku-5)\.5$/, '$1-5') === 'claude-haiku-5-5' &&
-    (options.pricingProvider !== 'anthropic' || options.contextTokens === undefined || !Number.isSafeInteger(options.contextTokens) || options.contextTokens < 0)) return unavailable('rate-missing');
   const lowerModelId = modelId.trim().toLowerCase();
-  const variantTags = lowerModelId.slice(stripModelVariantTags(lowerModelId).length);
-  const nativeModelId = normalizeModelKey(modelId).replace(/(\d)\.(\d)/g, '$1-$2') + variantTags;
-  const nativeRate = options.pricingProvider === 'anthropic' ? findAnthropicRate(nativeModelId, options.contextTokens) : null;
-  const found = options.pricingProvider === 'anthropic'
+  const untagged = stripModelVariantTags(lowerModelId);
+  const variantTags = lowerModelId.slice(untagged.length);
+  const nativeBaseId = normalizePricingModelId(untagged).replace(TRAILING_DATE_SNAPSHOT, '').replace(/(\d)\.(\d)/g, '$1-$2');
+  const conditionalHaiku = nativeBaseId === 'claude-haiku-5-5';
+  const useAnthropicRate = options.pricingProvider === 'anthropic' ||
+    (conditionalHaiku && options.billingMode === 'subscription');
+  if (conditionalHaiku && !useAnthropicRate) return unavailable('rate-missing');
+  const nativeModelId = nativeBaseId + variantTags;
+  const nativeRate = useAnthropicRate ? findAnthropicRate(nativeModelId, options.contextTokens) : null;
+  const found = useAnthropicRate
     ? (nativeRate ? { modelIdUsed: nativeModelId, pricing: nativeRate } : null)
     : findExactModelPricing(modelId);
   // Missing rates stay unpriced; variant requests must resolve their own entry.
@@ -458,7 +509,7 @@ export function calculateExactMessageCost(
     };
   }
   // A variant resolved to its base entry stays unpriced.
-  if (options.pricingProvider !== 'anthropic' && found.modelIdUsed !== resolvePricingKey(modelId.toLowerCase())) {
+  if (!useAnthropicRate && found.modelIdUsed !== exactCatalogKey(modelId)) {
     return unavailable('rate-missing');
   }
   const availableBasis: SessionCostBasis =
@@ -475,12 +526,10 @@ export function calculateExactMessageCost(
   const cacheUnverified =
     ((tokens.cacheHit ?? 0) > 0 || (tokens.cacheCreation ?? 0) > 0) &&
     options.cacheSemantics !== 'disjoint';
+  const omitKimiCacheWrites = options.billingMode === 'subscription' && isKimiCodeSubscriptionAlias(modelId)
+    && !writePriced && !validRate(pricing.cacheCreationCostPerToken) && !tokens.cacheCreation1h;
   const rateMissing =
-    !inputPriced ||
-    !outputPriced ||
-    !pricesCacheTokens(pricing, tokens) ||
-    !readPriced ||
-    !writePriced;
+    !inputPriced || !outputPriced || !readPriced || (!writePriced && !omitKimiCacheWrites);
   if (rateMissing || cacheUnverified) {
     const someUsedRate =
       (tokens.input > 0 && inputPriced) ||
@@ -504,14 +553,14 @@ export function calculateExactMessageCost(
     tokens.input * pricing.inputCostPerToken +
     tokens.output * pricing.outputCostPerToken +
     (tokens.cacheHit ?? 0) * (pricing.cacheReadCostPerToken ?? 0) +
-    ((tokens.cacheCreation ?? 0) - oneHour) * (pricing.cacheCreationCostPerToken ?? 0) +
+    (omitKimiCacheWrites ? 0 : ((tokens.cacheCreation ?? 0) - oneHour) * (pricing.cacheCreationCostPerToken ?? 0)) +
     oneHour * (pricing.cacheCreation1hCostPerToken ?? 0);
   const rounded = Math.round(unrounded * 1e6) / 1e6;
   return {
     // Rounding to 6 decimals must not turn real non-zero usage into $0.
     totalCost: rounded === 0 && unrounded > 0 ? unrounded : rounded,
     costBasis: availableBasis,
-    pricingCoverage: hasUnknownCacheCreationTtl(modelId, tokens, pricing) ? 'partial' : 'full',
+    pricingCoverage: omitKimiCacheWrites || hasUnknownCacheCreationTtl(modelId, tokens, pricing) ? 'partial' : 'full',
     priceProvenance: provenance,
   };
 }
@@ -687,7 +736,7 @@ export function formatClaudeModelDisplayName(modelId: string): string {
   // Minor version OPTIONAL — Anthropic dropped it after `claude-opus-4-5`, so
   // requiring it left the whole Opus 5 line falling through to the raw id.
   const modern = noDate.match(
-    /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(.+))?$/i,
+    /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?(?:-(.+))?$/i,
   );
   if (modern) {
     const [, family, maj, min, suffix] = modern;

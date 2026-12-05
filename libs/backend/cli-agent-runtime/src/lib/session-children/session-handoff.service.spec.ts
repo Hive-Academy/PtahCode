@@ -1675,6 +1675,40 @@ describe('SessionHandoffService', () => {
       });
     }
 
+    it('waits for a native root turn and rechecks live work after the wake', async () => {
+      const h = makeHarness();
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('handoff should start');
+      const caller = h.records.get(CALLER);
+      if (!caller) throw new Error('expected caller record');
+      const record = Object.assign(caller, {
+        nativeTurnActive: true, abortController: new AbortController(),
+      });
+      const waiting = new Promise<string>((resolve) => {
+        h.output.appendLine.mockImplementation((line) => {
+          if (line.includes('turn-in-flight')) resolve('waiting');
+          return h.lines.push(line);
+        });
+      });
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const pending = acknowledgeAfterFlush(h, result.tabId);
+        await expect(Promise.race([waiting, pending])).resolves.toBe('waiting');
+        expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+        expect(h.closer.close).not.toHaveBeenCalled();
+
+        h.readLiveWork.mockReturnValue(['late-work']);
+        record.nativeTurnActive = false;
+        record.abortController.signal.dispatchEvent(new Event('abort'));
+        await expect(pending).resolves.toMatchObject({
+          status: 'retryable-failure', reason: expect.stringContaining('live-work'),
+        });
+        expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it.each([
       { work: ['sdk-agent-1'], detail: '1 subagents/tasks are still running (sdk-agent-1)' },
       { work: undefined, detail: 'could not check whether subagents or tasks are still running' },
@@ -1746,6 +1780,9 @@ describe('SessionHandoffService', () => {
           .toMatchObject({ state: 'closePending', retirementDeferred: 'live-work', retirementWorkCount: 1 });
         expect(h.lines).toContainEqual(expect.stringContaining(JSON.stringify({
           event: 'retirement-deferred',
+          origin: 'handoff-ack',
+          sessionId: CALLER_SDK,
+          disposition: 'live-work',
           predecessorTabId: CALLER,
           predecessorSessionId: CALLER_SDK,
           successorTabId: result.tabId,

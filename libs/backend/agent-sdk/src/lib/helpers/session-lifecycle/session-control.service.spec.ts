@@ -155,6 +155,29 @@ function makeCredentialBuilder() {
 }
 
 describe('SessionControl provider end ownership', () => {
+  it('keeps the live query and MCP subject during config refresh until a root result', async () => {
+    const revoke = jest.fn();
+    const h = makeHarness(null, null, revoke);
+    const record = h.registry.register(KEY, makeConfig(), new AbortController());
+    const interrupt = jest.fn();
+    record.query = { interrupt } as never;
+    h.registry.markTurnStarted(record);
+
+    await expect(h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'))
+      .resolves.toBe(false);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
+    expect(record.abortController.signal.aborted).toBe(false);
+    expect(h.cleanupPendingPermissions).not.toHaveBeenCalled();
+
+    h.registry.markTurnEnded(KEY);
+    await expect(h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'))
+      .resolves.toBe(true);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(record.abortController.signal.aborted).toBe(true);
+    expect(revoke).toHaveBeenCalledWith(KEY);
+  });
+
   it.each(['user-stop', 'unknown'] as const)('only attributes a trusted explicit stop (%s)', async (cause) => {
     const { control, registry, notifyAll } = makeHarness();
     const sdkId = 'sdk-explicit';

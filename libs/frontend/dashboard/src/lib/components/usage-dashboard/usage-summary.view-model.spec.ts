@@ -19,6 +19,7 @@ import {
   formatPercent,
   formatUsd,
   providerDisplayName,
+  usageModelDisplayName,
 } from './usage-formatting';
 import { usageFact, usageSummary } from '../../services/dashboard-rpc.testing';
 
@@ -142,6 +143,34 @@ describe('usage-summary view model helpers', () => {
     expect(providerDisplayName('anthropic')).toBe('Anthropic');
     expect(providerDisplayName('z-ai')).toBe('Z.ai');
     expect(providerDisplayName('some-new-agent')).toBe('Some New Agent');
+  });
+
+  it('reads provider aliases as their canonical provider name', () => {
+    expect(providerDisplayName('claude-cli')).toBe('Anthropic');
+    expect(providerDisplayName('claude-code')).toBe('Anthropic');
+    expect(providerDisplayName('openai-codex')).toBe('Codex');
+    expect(providerDisplayName('codex')).toBe('Codex');
+    expect(providerDisplayName('codex-cli')).toBe('Codex');
+    expect(providerDisplayName('kimi-cli')).toBe('Kimi');
+    expect(providerDisplayName('kimi')).toBe('Kimi');
+    expect(providerDisplayName('antigravity')).toBe('Antigravity');
+    expect(providerDisplayName('antigravity-cli')).toBe('Antigravity');
+    expect(providerDisplayName('unknown')).toBe('Unattributed');
+  });
+
+  it('labels the ledger sentinel model ids instead of showing them raw', () => {
+    expect(usageModelDisplayName('__unattributed__')).toBe('Unattributed model');
+    expect(usageModelDisplayName('__session_residual__')).toBe('Session overhead');
+    expect(
+      usageModelDisplayName('claude-opus-4-6', [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6' }]),
+    ).toBe('Claude Opus 4.6');
+  });
+
+  it('formats a Claude Fable ledger id and preserves a catalog display name', () => {
+    const id = 'claude-fable-5-2';
+    expect(usageModelDisplayName(id)).toBe('Fable 5.2');
+    expect(usageModelDisplayName(`anthropic/${id}`)).toBe('Fable 5.2');
+    expect(usageModelDisplayName(id, [{ id, name: 'Claude Fable 5.2' }])).toBe('Claude Fable 5.2');
   });
 });
 
@@ -540,15 +569,13 @@ describe('repository usage view model', () => {
         worktreePaths: ['/work/tree'],
         recordedTokens: 15,
         knownCostUsd: 0.25,
-        // No priced fact in range: the total is unknown, so is the share.
-        knownCostShare: null,
         knownCostLabel: '$0.25',
         hasUnknownTokens: true,
       }),
     ]);
   });
 
-  it('names a repository by its last path segment and shares its cost of the known total', () => {
+  it('keeps repository known cost and workspace known cost independent', () => {
     const summary = UsageSummarySchema.parse({
       version: 1,
       generatedAt: '2026-10-20T12:00:00.000Z',
@@ -566,7 +593,8 @@ describe('repository usage view model', () => {
           outputTokens: 0,
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
-          knownCostMicroUsd: 1_000_000,
+          knownCostMicroUsd: 5_000_000,
+          valuationPartialReason: 'Other worktree valuation reached its time budget',
           hasUnknownTokens: false,
         },
         {
@@ -581,16 +609,17 @@ describe('repository usage view model', () => {
         },
       ],
     });
-    const [priced, unpriced] = buildUsageViewModel(summary)?.repositories ?? [];
+    const view = buildUsageViewModel(summary);
+    expect(view?.totalCostUsd).toBe(4);
+    const [priced, unpriced] = view?.repositories ?? [];
     expect(priced).toEqual(expect.objectContaining({
       displayName: 'ptah-extension',
-      knownCostUsd: 1,
-      knownCostShare: 0.25,
-      knownCostLabel: '$1.00',
+      knownCostUsd: 5,
+      knownCostLabel: '$5.00',
+      valuationPartialReason: 'Other worktree valuation reached its time budget',
     }));
     expect(unpriced).toEqual(expect.objectContaining({
       knownCostUsd: null,
-      knownCostShare: null,
       knownCostLabel: 'No priced cost recorded',
     }));
   });
@@ -607,5 +636,55 @@ describe('repository usage view model', () => {
       pricing: { source: 'unavailable', asOf: null },
     });
     expect(buildUsageViewModel(summary)?.repositories).toEqual([]);
+  });
+});
+
+describe('buildUsageViewModel provider aliases', () => {
+  it('merges provider aliases into one canonical row and legend entry', () => {
+    const vm = buildUsageViewModel(
+      usageSummary([
+        usageFact({ providerId: 'anthropic', costUsd: 1 }),
+        usageFact({ providerId: 'claude-cli', costUsd: 2 }),
+        usageFact({ providerId: 'openai-codex', modelId: 'gpt-5-codex', costUsd: 3 }),
+        usageFact({ providerId: 'codex', modelId: 'gpt-5-codex', costUsd: 4 }),
+      ]),
+    )!;
+
+    expect(vm.providers.map((p) => [p.providerId, p.displayName, p.costUsd])).toEqual([
+      ['openai-codex', 'Codex', 7],
+      ['anthropic', 'Anthropic', 3],
+    ]);
+    expect(vm.providerSeries.map((s) => s.providerId)).toEqual(['openai-codex', 'anthropic']);
+    // One model row per canonical provider and model, not per alias.
+    expect(vm.modelRows.map((m) => [m.providerId, m.modelId])).toEqual(
+      expect.arrayContaining([
+        ['openai-codex', 'gpt-5-codex'],
+        ['anthropic', 'claude-sonnet-4-5'],
+      ]),
+    );
+    expect(vm.modelRows).toHaveLength(2);
+  });
+
+  it('labels unattributed provider rows and sentinel model rows', () => {
+    const vm = buildUsageViewModel(
+      usageSummary([
+        usageFact({ providerId: 'unknown', modelId: '__unattributed__', costUsd: 1 }),
+        usageFact({ providerId: 'unknown', modelId: '__session_residual__', costUsd: 2 }),
+      ]),
+    )!;
+
+    expect(vm.providers.map((p) => p.displayName)).toEqual(['Unattributed']);
+    expect(vm.modelRows.map((m) => m.modelDisplayName).sort()).toEqual([
+      'Session overhead',
+      'Unattributed model',
+    ]);
+    expect(vm.dayRows[0]!.topModelDisplayName).toBe('Session overhead');
+  });
+
+  it('attributes an unknown-provider Claude model to Anthropic', () => {
+    const vm = buildUsageViewModel(
+      usageSummary([usageFact({ providerId: 'unknown', modelId: 'claude-opus-4-6' })]),
+    )!;
+    expect(vm.providers.map((p) => p.providerId)).toEqual(['anthropic']);
   });
 });

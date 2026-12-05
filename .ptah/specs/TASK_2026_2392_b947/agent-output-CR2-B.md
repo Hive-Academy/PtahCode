@@ -1,0 +1,20 @@
+# CR2-B
+
+## D2 — Confirmed and fixed
+
+- `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.ts:225-234` documents that a refused write leaves the proposal cached. Before the fix, line 583 called `takeProposal`, which deleted the cache entry. `libs/backend/user-layer-composition/src/lib/user-layer/user-layer-mirror.service.ts:1209-1219` can then return `stale: true` from inside the slug lock, before taking a snapshot or writing the file. The Save RPC forwards Apply's refusal at `libs/backend/rpc-handlers/src/lib/handlers/skills-synthesis-rpc.handlers.ts:446-453`.
+- `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.ts:574-583` uses the existing target-path guard to exclude overlapping applies and revalidates the cache entry before invoking the writer, preserving the existing expiry check. Lines 608-611 return the stale refusal with the entry intact and delete directly after a successful writer result, before the registry update and repropagation. Line 640 releases the guard in `finally`. Ordinary cache TTL and capacity rules still apply.
+- Files changed: `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.ts` and `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.spec.ts`.
+- Test added at `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.spec.ts:826-855`. It simulates a mirror refusal after the precheck, verifies no registry update or repropagation, retries with the same ID, checks that a concurrent Apply during the retry cannot enter the writer, and verifies the ID is consumed after success.
+- Exact checks run:
+  - `npx jest --config libs/backend/skill-synthesis/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/skill-synthesis/src/lib/skill-enhancer.service.spec.ts` — PowerShell blocked the `npx.ps1` shim before Jest started.
+  - `npx.cmd jest --config libs/backend/skill-synthesis/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/skill-synthesis/src/lib/skill-enhancer.service.spec.ts` — before the production fix, 59 passed and the new test failed on retry with `ProposalNotFoundError`.
+  - `npx.cmd jest --config libs/backend/skill-synthesis/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/skill-synthesis/src/lib/skill-enhancer.service.spec.ts libs/backend/skill-synthesis/src/lib/skill-enhancer.phase-file.spec.ts` — after the fix, 2 suites passed, 72 tests passed.
+- Verification used a mocked mirror result for the refusal. No live filesystem race, standalone TypeScript check, or lint run was performed. The focused Jest run used the project's ts-jest configuration.
+
+## D3 — Confirmed by source inspection
+
+- `libs/backend/skill-synthesis/src/lib/skill-enhancer.service.ts:395-403` takes the cwd from `resolveCwd` before candidate generation. Lines 1298-1305 return `os.homedir()` when the host supplies no workspace root. Lines 1071-1090 send that directory as both `cwd` and `workspaceRoot` with `toolPolicy: 'default'` when running the enhancement job.
+- `libs/backend/platform-core/src/file-settings-manager.ts:72-93` resolves Ptah home to `~/.ptah` by default and allows an absolute `PTAH_SETTINGS_DIR` override. `libs/backend/user-layer-composition/src/lib/user-layer/user-layer-mirror.service.ts:412-422` places the clone roots under Ptah home's `user` directory. Lines 1210-1212 locate a skill clone body at `~/.ptah/user/skills/<slug>/SKILL.md` by default.
+- `libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.ts:198-210` passes the request cwd and tool policy into the background execution profile. `libs/backend/codex-runtime/src/lib/codex-execution-profile.ts:210-218` gives that tools-enabled background profile workspace-write access rooted at cwd. With no workspace open and default settings, a Codex enhancement job can therefore change the clone before Save if filesystem permissions allow it.
+- Files changed and tests added for D3: none. Evidence is from source inspection. No native job or live pre-Save write was run.

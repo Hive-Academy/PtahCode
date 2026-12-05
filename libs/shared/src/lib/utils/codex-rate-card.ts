@@ -41,8 +41,19 @@ import type { ModelPricing } from './pricing.utils';
 /** One retrieval of the cited OpenAI pages; refresh the card when they change. */
 const RETRIEVED = 'retrieved 2026-11-02';
 
-/** The dated rate card for the seven static Codex fallback model IDs. */
+/** The dated rate card for Codex fallback and observed usage model IDs. */
 export const CODEX_RATE_CARD: Record<string, ModelPricing> = {
+  'gpt-6.2-sol': {
+    // Standard short-context rates, verified 2026-12-04 at
+    // https://platform.openai.com/docs/pricing and https://openrouter.ai/api/v1/models.
+    inputCostPerToken: 2e-6,
+    outputCostPerToken: 10e-6,
+    cacheReadCostPerToken: 0.1e-6,
+    cacheCreationCostPerToken: 2.5e-6, // 30-minute cache write
+    provider: 'openai',
+    catalogSource: 'https://platform.openai.com/docs/pricing',
+    catalogVersion: 'retrieved 2026-12-04',
+  },
   'gpt-6.1-sol': {
     inputCostPerToken: 2e-6, // $2.00 per 1M input
     outputCostPerToken: 10e-6, // $10.00 per 1M output

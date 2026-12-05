@@ -30,6 +30,7 @@ import {
 } from '../provider-account-card/plan-window.model';
 import {
   evidenceNotice,
+  isUnreadClaudeOwner,
   tileTitleLines,
   USAGE_SOURCE_LABELS,
 } from '../provider-account-card/plan-owner.model';
@@ -92,9 +93,14 @@ export interface ProviderLimitCardVm {
   readonly notice: string | null;
   readonly miniRows: readonly ProviderLimitMiniRowVm[];
   readonly hiddenRowCount: number;
-  /** One line: source and relative observation age, never raw ISO. */
-  readonly sourceLine: string;
+  /** Source and relative observation age when the badge does not already describe it. */
+  readonly sourceLine: string | null;
   readonly aged: boolean;
+  /**
+   * The owner has no current reading (not available, no source, no read
+   * time): its windows are recorded evidence, shown as last known.
+   */
+  readonly lastKnown: boolean;
   /** Popover content; the only place absolute local times appear. */
   readonly details: readonly PtahDescriptionItem[];
   readonly action: PlanTileActionView | null;
@@ -202,6 +208,8 @@ function sourceLine(
   now: number,
   aged: boolean,
 ): string {
+  if (owner.source === undefined && owner.readAt === undefined)
+    return 'No recent reading';
   const source =
     owner.source === undefined
       ? 'Source unknown'
@@ -446,7 +454,24 @@ export function buildProviderLimitCard(
       ? null
       : ringFor(facts, state, tile.label, primary.label);
   const aged = state === 'aged' || owner.status === 'stale';
-  const badge = STATUS_BADGES[state];
+  const lastKnown =
+    owner.status !== 'available' &&
+    owner.source === undefined &&
+    owner.readAt === undefined;
+  const badge = lastKnown ? STATUS_BADGES.unknown : STATUS_BADGES[state];
+  const unreadClaude = isUnreadClaudeOwner(owner);
+  const statusText =
+    unreadClaude
+      ? 'No recent reading'
+      : lastKnown && state !== 'unknown'
+        ? `Last known: ${STATUS_TEXT[state].toLowerCase()}`
+        : STATUS_TEXT[state];
+  const valueText =
+    ring !== null
+      ? null
+      : facts !== null
+        ? facts.valueText
+        : accountingText(tile.accounting);
   return {
     key: tile.key,
     providerId: tile.providerId,
@@ -454,23 +479,20 @@ export function buildProviderLimitCard(
     ...titleParts(owner),
     selected,
     state,
-    statusText: STATUS_TEXT[state],
+    statusText,
     statusTone: badge.tone,
     statusGlyph: badge.glyph,
     windowLabel: primary?.label ?? null,
     ring,
     primaryValueText:
-      ring !== null
-        ? null
-        : facts !== null
-          ? facts.valueText
-          : accountingText(tile.accounting),
+      lastKnown && valueText === 'Used: unknown' ? null : valueText,
     resetLine,
     notice: cardNotice(owner, tile, now),
     miniRows: rows,
     hiddenRowCount: Math.max(0, secondary.length - rows.length),
-    sourceLine: sourceLine(owner, now, aged),
+    sourceLine: unreadClaude ? null : sourceLine(owner, now, aged),
     aged,
+    lastKnown,
     details: detailItems(owner, tile, now, time),
     action: tile.action,
   };

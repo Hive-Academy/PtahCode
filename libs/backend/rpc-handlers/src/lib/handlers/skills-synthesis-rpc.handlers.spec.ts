@@ -2088,6 +2088,7 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
         judgeReason: null,
         proposalId: null,
         skipReason,
+        ...(skipReason === 'cooldown' ? { retryAfterMs: 3_600 } : {}),
       });
 
       const result = await rpcHandler.call(
@@ -2107,6 +2108,7 @@ describe('SkillsSynthesisRpcHandlers — previewEnhancement / applyProposal', ()
         proposed: false,
         skipReason,
         proposalId: null,
+        ...(skipReason === 'cooldown' ? { retryAfterMs: 3_600 } : {}),
       });
     },
   );

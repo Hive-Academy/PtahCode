@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  isRootBusy,
   ClaudeCertifiedLaunchRefusal,
   assertCertifiedLaunch,
   claudeIdentityReference,
@@ -332,6 +333,8 @@ export class ClaudeSdkLaneRunner {
     // frame without `user_message_uuids` passed is unproven: that frame may
     // have folded it in, so a later frame cannot prove it missed.
     let toolInFlight = false;
+    let nativeTurnActive = false;
+    let rootSessionState: Parameters<typeof isRootBusy>[0]['rootSessionState'];
     const pendingSteers = new Map<string, { anchor?: InFlightTurn; unproven: boolean }>();
     /** Every steer uuid sent to the CLI, until a result frame lists it. */
     const sentSteers = new Set<string>();
@@ -397,6 +400,17 @@ export class ClaudeSdkLaneRunner {
           void lanePlanLimits.settled.then(() => {
             for (const turn of settled) turn.resolve(exitCode);
           });
+      },
+      observeRootActivity: (message) => {
+        if ('parent_tool_use_id' in message && typeof message.parent_tool_use_id === 'string') return;
+        if (message.type === 'system' && message.subtype === 'session_state_changed') {
+          rootSessionState = message.state;
+          if (message.state === 'idle') nativeTurnActive = false;
+        } else if (message.type === 'result') {
+          nativeTurnActive = false;
+        } else if (message.type === 'assistant' || message.type === 'stream_event') {
+          nativeTurnActive = true;
+        }
       },
       onToolInFlightChange: (toolRunning) => {
         toolInFlight = toolRunning;
@@ -758,6 +772,11 @@ export class ClaudeSdkLaneRunner {
           mailbox.push(turn, resolvedSessionId ?? undefined);
         return Promise.resolve({ done });
       },
+      isRootBusy: () => !closed && !finished && isRootBusy({
+        turnInFlight: turnRunning() || toolInFlight || pendingSteers.size > 0,
+        nativeTurnActive,
+        rootSessionState,
+      }),
       supportsInterrupt: turnRunning,
       interrupt: async () => {
         const running = inFlight[0];

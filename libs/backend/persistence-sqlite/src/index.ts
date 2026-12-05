@@ -125,6 +125,8 @@ export { SqliteSessionRecordRepository } from './lib/session-store/sqlite-sessio
 export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-run-lease-repository';
 export {
   SessionStatsRepository,
+  ANALYTICS_VALUATION_LIMIT,
+  type AnalyticsUsageOverride,
   sessionUsageContributionSchema,
   usageExecutorTypeSchema,
   usagePhaseKindSchema,

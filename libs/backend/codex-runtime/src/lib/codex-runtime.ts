@@ -86,6 +86,8 @@ type RuntimeOptions = CodexRuntimeOptions & {
   /** When set, each opened context gets exactly one child-budget observer. */
   readonly childBudget?: CodexChildBudgetPort | null;
   readonly activeSkillCatalog?: import('./codex-active-skill-catalog').CodexActiveSkillCatalog;
+  /** Called synchronously after each context process spawns, before initialization. */
+  readonly onProcessAcquired?: (exited: Promise<void>) => void;
 };
 
 const limitsUpdatedEnvelope = z.object({
@@ -186,6 +188,15 @@ class RateLimitsObserver {
   }
 }
 
+export class CodexRuntimeClosedError extends Error {
+  readonly code = 'codexRuntimeClosed';
+
+  constructor() {
+    super('Codex runtime is closed');
+    this.name = 'CodexRuntimeClosedError';
+  }
+}
+
 /** Host-owned instance; contexts share only the scoped, in-memory permission rules. */
 export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private readonly contexts = new Map<string, RuntimeContext>();
@@ -197,6 +208,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private readonly generations = new Map<string, number>();
   private readonly rules = new CodexPermissionRuleStore();
   private readonly historyReads = new Map<AbortController, Promise<void>>();
+  private readonly pendingOpens = new Map<
+    string,
+    { readonly controller: AbortController; readonly done: Promise<void> }
+  >();
   private readonly contextSelections = new WeakMap<CodexContext, CodexSelection>();
   private closed = false;
 
@@ -284,9 +299,57 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     resume?: CodexThreadIdentity,
     secrets?: CodexMcpSecrets,
     selection?: CodexSelection,
-    options?: { readonly preserveTurnSettings: boolean },
+    options?: { readonly preserveTurnSettings?: boolean; readonly signal?: AbortSignal },
   ): Promise<CodexContext> {
-    if (this.closed) throw new Error('Codex runtime is closed');
+    return this.runPendingOpen(profile.contextId, options?.signal, (signal) =>
+      this.openContext(profile, signal, resume, secrets, selection, options?.preserveTurnSettings),
+    );
+  }
+
+  private assertOpen(signal?: AbortSignal): void {
+    if (this.closed || signal?.aborted) throw new CodexRuntimeClosedError();
+  }
+
+  private async runPendingOpen(
+    contextId: string,
+    callerSignal: AbortSignal | undefined,
+    open: (signal: AbortSignal) => Promise<CodexContext>,
+  ): Promise<CodexContext> {
+    this.assertOpen(callerSignal);
+    if (this.pendingOpens.has(contextId))
+      throw new Error('Codex context is already open');
+    const controller = new AbortController();
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, controller.signal])
+      : controller.signal;
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    this.pendingOpens.set(contextId, { controller, done });
+    try {
+      const context = await open(signal);
+      if (this.closed || signal.aborted) {
+        await context.close();
+        this.assertOpen(signal);
+      }
+      return context;
+    } catch (error) {
+      this.assertOpen(signal);
+      throw error;
+    } finally {
+      this.pendingOpens.delete(contextId);
+      finish();
+    }
+  }
+
+  private async openContext(
+    profile: CodexExecutionProfile,
+    signal: AbortSignal,
+    resume?: CodexThreadIdentity,
+    secrets?: CodexMcpSecrets,
+    selection?: CodexSelection,
+    preserveTurnSettings?: boolean,
+  ): Promise<CodexContext> {
+    this.assertOpen(signal);
     if (this.contexts.has(profile.contextId))
       throw new Error('Codex context is already open');
     if (!this.options.sink || typeof this.options.sink.request !== 'function')
@@ -321,112 +384,138 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     const openedSelection = selection ?? await this.options.selectionSnapshot.selectForOpen();
     let executable: CodexExecutableSelection = openedSelection.selected;
     for (let attempt = 0; attempt < 2; attempt++) {
-    const generation =
-      Math.max(
-        this.generations.get(profile.contextId) ?? 0,
-        resume?.processGeneration ?? 0,
-      ) + 1;
-    this.generations.set(profile.contextId, generation);
-    const observer = this.options.usage?.onRateLimitsUpdated
-      ? new RateLimitsObserver(this.options, profile)
-      : undefined;
-    const context = new RuntimeContext(
-      { ...this.options, executable,
-        ...(observer ? { spawner: observer.spawner } : {}) },
-      this.rules,
-      profile,
-      generation,
-      mcpConfig,
-      () => {
-        if (this.contexts.get(profile.contextId) === context)
-          this.contexts.delete(profile.contextId);
-        this.options.activeSkillCatalog?.unregister(context);
+      this.assertOpen(signal);
+      const generation =
+        Math.max(
+          this.generations.get(profile.contextId) ?? 0,
+          resume?.processGeneration ?? 0,
+        ) + 1;
+      this.generations.set(profile.contextId, generation);
+      const guardedOptions: RuntimeOptions = {
+        ...this.options,
+        spawner: {
+          spawnProcess: (request) => {
+            this.assertOpen(signal);
+            const child = this.options.spawner.spawnProcess(request);
+            try {
+              this.options.onProcessAcquired?.(context.exited);
+            } catch {
+              // The process must retain its child handle even if the observer fails.
+              this.options.logger.warn('Codex process acquisition observer failed');
+            }
+            return child;
+          },
+        },
+      };
+      const observer = this.options.usage?.onRateLimitsUpdated
+        ? new RateLimitsObserver(guardedOptions, profile)
+        : undefined;
+      const context = new RuntimeContext(
+        { ...guardedOptions, executable,
+          ...(observer ? { spawner: observer.spawner } : {}) },
+        this.rules,
+        profile,
+        generation,
+        mcpConfig,
+        () => {
+          if (this.contexts.get(profile.contextId) === context)
+            this.contexts.delete(profile.contextId);
+          this.options.activeSkillCatalog?.unregister(context);
+          observer?.dispose();
+          this.observers.delete(profile.contextId);
+          this.stopChildBudget(profile.contextId, context);
+        },
+      );
+      this.contexts.set(profile.contextId, context);
+      if (observer) this.observers.set(profile.contextId, observer);
+      const onAbort = () => { void context.close(); };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await context.open(resume, preserveTurnSettings);
+        this.assertOpen(signal);
+        try {
+          await context.listModels();
+        } catch (error: unknown) {
+          if (error instanceof CodexUnsupportedMethodError) throw error;
+          this.options.logger.warn('Codex model catalog is unavailable', {
+            errorClass: errorClass(error),
+          });
+        }
+        this.assertOpen(signal);
+        this.options.usage?.onContextOpened?.(profile.contextId);
+        this.assertOpen(signal);
+        observer?.activate();
+        this.contextSelections.set(context, executable === openedSelection.selected
+          ? openedSelection : { selected: executable });
+        this.options.activeSkillCatalog?.register(context, profile.cwd);
+        this.attachChildBudget(profile.contextId, context);
+        return context;
+      } catch (error) {
+        await context.close();
         observer?.dispose();
         this.observers.delete(profile.contextId);
-        this.stopChildBudget(profile.contextId, context);
-      },
-    );
-    this.contexts.set(profile.contextId, context);
-    if (observer) this.observers.set(profile.contextId, observer);
-    try {
-      await context.open(resume, options?.preserveTurnSettings);
-      try {
-        await context.listModels();
-      } catch (error: unknown) {
+        this.assertOpen(signal);
+        if (error instanceof CodexUnsupportedMethodError &&
+            executable.source === 'installed' && attempt === 0 &&
+            ['initialize', 'model/list', 'thread/start', 'thread/resume'].includes(error.method)) {
+          executable = await this.options.selectionSnapshot.activateFallback(executable, error.method);
+          this.assertOpen(signal);
+          this.options.logger.info('Codex switched to bundled executable', {
+            method: error.method, version: executable.version,
+          });
+          continue;
+        }
+        const method =
+          error instanceof CodexProcessFailureError ||
+          error instanceof CodexRequestRejectedError ||
+          error instanceof CodexUnsupportedMethodError ||
+          error instanceof CodexProtocolError
+            ? error.method
+            : undefined;
+        let root: unknown = error;
+        const seen = new Set<unknown>();
+        while (
+          root instanceof Error &&
+          root.cause !== undefined &&
+          !seen.has(root)
+        ) {
+          seen.add(root);
+          root = root.cause;
+        }
+        this.options.logger.error('Codex context could not be opened', {
+          errorClass:
+            error instanceof Error ? error.constructor.name : typeof error,
+          errorMessage: diagnosticMessage(error),
+          ...(method ? { failedMethod: redactCodexDiagnostics(method) } : {}),
+          ...(error instanceof CodexRequestRejectedError
+            ? { rpcCode: error.rpcCode }
+            : {}),
+          ...(root !== error
+            ? {
+                rootCauseClass:
+                  root instanceof Error ? root.constructor.name : typeof root,
+                rootCauseMessage: diagnosticMessage(root),
+              }
+            : {}),
+          stderrTail: context.stderrTail(2048),
+        });
+        if (error instanceof CodexHomeMismatchError) throw error;
         if (error instanceof CodexUnsupportedMethodError) throw error;
-        this.options.logger.warn('Codex model catalog is unavailable', {
-          errorClass: errorClass(error),
-        });
+        if (
+          profile.consumer === 'lane' &&
+          (error instanceof CodexRequestRejectedError ||
+            error instanceof CodexProcessFailureError) &&
+          (error.method === 'thread/start' || error.method === 'thread/resume') &&
+          isPreTurnConfigRejection(context.stderrTail(2048))
+        ) {
+          throw new CodexPreTurnConfigRejectedError(
+            error.method, rejectedConfigKey(context.stderrTail(2048)),
+          );
+        }
+        throw new Error('Codex context could not be opened', { cause: error });
+      } finally {
+        signal.removeEventListener('abort', onAbort);
       }
-      this.options.usage?.onContextOpened?.(profile.contextId);
-      observer?.activate();
-      this.contextSelections.set(context, executable === openedSelection.selected
-        ? openedSelection : { selected: executable });
-      this.options.activeSkillCatalog?.register(context, profile.cwd);
-      this.attachChildBudget(profile.contextId, context);
-      return context;
-    } catch (error) {
-      await context.close();
-      observer?.dispose();
-      this.observers.delete(profile.contextId);
-      if (error instanceof CodexUnsupportedMethodError &&
-          executable.source === 'installed' && attempt === 0 &&
-          ['initialize', 'model/list', 'thread/start', 'thread/resume'].includes(error.method)) {
-        executable = await this.options.selectionSnapshot.activateFallback(executable, error.method);
-        this.options.logger.info('Codex switched to bundled executable', {
-          method: error.method, version: executable.version,
-        });
-        continue;
-      }
-      const method =
-        error instanceof CodexProcessFailureError ||
-        error instanceof CodexRequestRejectedError ||
-        error instanceof CodexUnsupportedMethodError ||
-        error instanceof CodexProtocolError
-          ? error.method
-          : undefined;
-      let root: unknown = error;
-      const seen = new Set<unknown>();
-      while (
-        root instanceof Error &&
-        root.cause !== undefined &&
-        !seen.has(root)
-      ) {
-        seen.add(root);
-        root = root.cause;
-      }
-      this.options.logger.error('Codex context could not be opened', {
-        errorClass:
-          error instanceof Error ? error.constructor.name : typeof error,
-        errorMessage: diagnosticMessage(error),
-        ...(method ? { failedMethod: redactCodexDiagnostics(method) } : {}),
-        ...(error instanceof CodexRequestRejectedError
-          ? { rpcCode: error.rpcCode }
-          : {}),
-        ...(root !== error
-          ? {
-              rootCauseClass:
-                root instanceof Error ? root.constructor.name : typeof root,
-              rootCauseMessage: diagnosticMessage(root),
-            }
-          : {}),
-        stderrTail: context.stderrTail(2048),
-      });
-      if (error instanceof CodexHomeMismatchError) throw error;
-      if (error instanceof CodexUnsupportedMethodError) throw error;
-      if (
-        profile.consumer === 'lane' &&
-        (error instanceof CodexRequestRejectedError ||
-          error instanceof CodexProcessFailureError) &&
-        (error.method === 'thread/start' || error.method === 'thread/resume') &&
-        isPreTurnConfigRejection(context.stderrTail(2048))
-      ) {
-        throw new CodexPreTurnConfigRejectedError(
-          error.method, rejectedConfigKey(context.stderrTail(2048)),
-        );
-      }
-      throw new Error('Codex context could not be opened', { cause: error });
-    }
     }
     throw new Error('Codex context could not be opened');
   }
@@ -446,23 +535,31 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
     secrets: CodexMcpSecrets | undefined,
     method: string,
   ): Promise<CodexContext> {
+    this.assertOpen();
     const selection = this.contextSelections.get(context);
     if (!selection || selection.selected.source !== 'installed' || method !== 'turn/start')
       throw new Error('Codex bundled retry is unavailable');
     const resume = context instanceof RuntimeContext && context.hasTurnHistory
       ? context.identity : undefined;
-    await context.close();
-    const fallback = await this.options.selectionSnapshot.activateFallback(selection.selected, method);
-    return this.open(profile, resume, secrets, { selected: fallback });
+    return this.runPendingOpen(profile.contextId, undefined, async (signal) => {
+      await context.close();
+      this.assertOpen(signal);
+      const fallback = await this.options.selectionSnapshot.activateFallback(selection.selected, method);
+      this.assertOpen(signal);
+      return this.openContext(profile, signal, resume, secrets, { selected: fallback });
+    });
   }
 
   async close(): Promise<void> {
     this.closed = true;
+    const pending = [...this.pendingOpens.values()];
+    for (const { controller } of pending) controller.abort();
     for (const controller of this.historyReads.keys()) controller.abort();
     await Promise.all(
       [
         ...[...this.contexts.values()].map((context) => context.close()),
         ...this.historyReads.values(),
+        ...pending.map(({ done }) => done),
       ],
     );
     for (const observer of this.observers.values()) observer.dispose();

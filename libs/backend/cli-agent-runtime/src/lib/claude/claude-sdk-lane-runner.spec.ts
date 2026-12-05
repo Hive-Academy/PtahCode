@@ -1386,6 +1386,24 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
 
   afterEach(() => jest.useRealTimers());
 
+  it('tracks native root state after the host turn settles', async () => {
+    const f = fixture();
+    expect(f.handle.isRootBusy?.()).toBe(true);
+    f.config.onTurnComplete?.(0);
+    await f.handle.done;
+    expect(f.handle.isRootBusy?.()).toBe(false);
+    f.config.observeRootActivity?.({
+      type: 'system', subtype: 'session_state_changed', state: 'running',
+      session_id: 'session-1', uuid: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(f.handle.isRootBusy?.()).toBe(true);
+    f.config.observeRootActivity?.({
+      type: 'system', subtype: 'session_state_changed', state: 'idle',
+      session_id: 'session-1', uuid: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(f.handle.isRootBusy?.()).toBe(false);
+  });
+
   it('interrupts the running turn, then continues on the same session id', async () => {
     const f = fixture();
     f.config.onSessionResolved?.('session-1');

@@ -28,7 +28,7 @@ import {
   afterEach,
   jest,
 } from '@jest/globals';
-import { join, resolve } from 'path';
+import { join, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
@@ -44,8 +44,10 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  ...jest.requireActual<typeof import('@ptah-extension/agent-sdk')>('@ptah-extension/agent-sdk'),
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
+    SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('BackgroundModelRunner'),
   },
   // Drains the stream like the real processor and emits a throttled UI text
   // delta that MUST NOT reach any persisted phase file.
@@ -73,17 +75,34 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
     message['type'] === 'system' && message['subtype'] === 'init',
 }));
 
+import { FileType, type FileStat } from '@ptah-extension/platform-core';
 import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
 } from '@ptah-extension/platform-core/testing';
-import type { IWorkspaceLlmResolver } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundEligibilityService,
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  BackgroundRunError,
+  type BackgroundRunTarget,
+  type IBackgroundModelRunner,
+  type IBackgroundNativeRunner,
+  type IWorkspaceLlmResolver,
+} from '@ptah-extension/agent-sdk';
 import { AnalysisStorageService } from '../analysis-storage.service';
 import { AnalysisClaudeMdLinker } from '../analysis-claude-md-linker';
 import { computeWorkspaceFingerprint } from '../analysis-fingerprint';
-import { buildPhase1Prompts } from './multi-phase-prompts';
+import {
+  buildPhase1Prompts,
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+} from './multi-phase-prompts';
 import {
   MultiPhaseAnalysisService,
+  canonicalizePhaseHeading,
   PER_PHASE_TIMEOUT_MS,
   PHASE_MAX_AGENT_TURNS,
   DEFAULT_MAX_AGENT_TURNS,
@@ -99,6 +118,14 @@ import {
 const WORKSPACE = resolve('/ws/demo');
 const SLUG_DIR = join(WORKSPACE, '.ptah', 'analysis', 'demo');
 const FILES = PHASE_CONFIGS.map((c) => c.file);
+const REQUIRED_SECTIONS = [
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+];
+const nativeDocument = (phaseIndex: number, eol = '\n') =>
+  REQUIRED_SECTIONS[phaseIndex].map((heading) => `### ${heading}${eol}Evidence.${eol}`).join(eol);
 
 type SdkMessage = Record<string, unknown>;
 type Scenario = (signal: AbortSignal) => AsyncIterable<SdkMessage>;
@@ -189,6 +216,7 @@ describe('MultiPhaseAnalysisService', () => {
   let broadcastMessage: jest.Mock;
   let resolveLlm: jest.Mock<IWorkspaceLlmResolver['resolveForPath']>;
   let resolveSetup: jest.Mock<IWorkspaceLlmResolver['resolveSetup']>;
+  let runWithResolution: jest.Mock<IBackgroundModelRunner['runWithResolution']>;
   const SNAPSHOT_AUTH = { env: { ANTHROPIC_AUTH_TOKEN: 'ws-key' } };
   const logger = {
     debug: jest.fn(),
@@ -210,8 +238,8 @@ describe('MultiPhaseAnalysisService', () => {
   }
 
   function manifestWrites(): MultiPhaseManifest[] {
-    return fs.writeFile.mock.calls
-      .filter(([path]) => String(path).endsWith('manifest.json'))
+    return fs.writeFileExclusive.mock.calls
+      .filter(([path]) => /\.manifest\.json\.[^.]+\.tmp$/.test(path))
       .map(([, content]) => JSON.parse(String(content)) as MultiPhaseManifest);
   }
 
@@ -250,6 +278,7 @@ describe('MultiPhaseAnalysisService', () => {
         auth: SNAPSHOT_AUTH,
       },
     }));
+    runWithResolution = jest.fn<IBackgroundModelRunner['runWithResolution']>();
     service = new MultiPhaseAnalysisService(
       logger as never,
       { broadcastMessage } as never,
@@ -261,11 +290,418 @@ describe('MultiPhaseAnalysisService', () => {
       } as never,
       fs,
       new AnalysisClaudeMdLinker(storage, fs, logger as never),
+      { runWithResolution, run: jest.fn(), runResolved: jest.fn() } as IBackgroundModelRunner,
     );
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  describe('native Setup', () => {
+    const target = Object.freeze({
+      runtime: 'codex-app-server', providerId: 'openai-codex', model: 'test-model',
+      modelSource: 'pinned', authSource: 'pinned', scope: 'mainAgent',
+    } satisfies BackgroundRunTarget);
+    const options = {
+      setupLaunch: { kind: 'native', target } as const,
+      mcpServerRunning: true,
+    };
+
+    function nativeResult(text: string, jobId: string) {
+      return {
+        text, jobId, target, providerId: target.providerId, model: target.model, runtime: target.runtime,
+        modelConfirmation: 'exact' as const, toolCalls: [],
+      };
+    }
+
+    function attachNativeRunner(
+      runtime: IBackgroundNativeRunner['kind'],
+      answer: (jobIndex: number) => string,
+      mcpAvailable = true,
+    ) {
+      const prompts = jest.fn<(prompt: string) => void>();
+      const jobIds: string[] = [];
+      const release = jest.fn(async () => undefined);
+      const registry = new BackgroundNativeRunnerRegistry(logger);
+      const runtimeTarget = Object.freeze({
+        ...target, runtime, providerId: runtime === 'codex-app-server' ? 'openai-codex' : 'kimi-cli',
+      });
+      const run = jest.fn<IBackgroundNativeRunner['run']>(async (request, resolved, owner) => {
+        expect(resolved).toBe(runtimeTarget);
+        expect(request.ptahMcp).toBe('required');
+        const phaseIndex = jobIds.push(owner.jobId) - 1;
+        if (!mcpAvailable) {
+          throw owner.classify({ cause: 'unreachable', stage: 'acquire', code: 'ptah-mcp-unavailable' });
+        }
+        owner.addCloser(release);
+
+        let outputBytes = 0;
+        const submit = (prompt: string) => {
+          prompts(prompt);
+          const text = answer(phaseIndex);
+          outputBytes += Buffer.byteLength(text, 'utf8');
+          if (outputBytes > 1024 * 1024) {
+            throw owner.classify({ cause: 'bad-output', stage: 'turn' });
+          }
+          return text;
+        };
+
+        let text = submit(request.prompt);
+        if (!request.validateText?.(text).ok && request.maxCorrections === 1) {
+          text = submit('Correct the phase document');
+        }
+        if (!request.validateText?.(text).ok) {
+          throw owner.classify({ cause: 'bad-output', stage: 'turn' });
+        }
+        return {
+          ...nativeResult(text, owner.jobId),
+          target: runtimeTarget,
+          providerId: resolved.providerId,
+          runtime,
+        };
+      });
+      registry.register({
+        kind: runtime,
+        availability: () => 'available',
+        run,
+        shutdown: async () => undefined,
+      });
+      const eligibility = new BackgroundEligibilityService(registry, {
+        readProviderFacts: async (ids) => new Map(ids.map(id => [id, {
+          connection: 'connected', authenticated: true, stale: false, freshnessConfirmed: true,
+        }])),
+      }, { resolveInheritedTarget: async () => null });
+      const sdkRun = jest.fn<IBackgroundNativeRunner['run']>();
+      const unexpectedResolution = jest.fn(async () => { throw new Error('Unexpected target resolution'); });
+      const router = new BackgroundModelRouter(registry, {
+        resolveTarget: unexpectedResolution,
+        resolveSetupTarget: unexpectedResolution,
+        resolveWorkspaceTarget: unexpectedResolution,
+        resolveFallbackTarget: unexpectedResolution,
+        assertTargetDispatchable: async (resolved) => { expect(resolved).toBe(runtimeTarget); },
+      }, eligibility, { run: sdkRun });
+      runWithResolution.mockImplementation(router.runWithResolution.bind(router));
+      return {
+        options: { ...options, setupLaunch: { kind: 'native', target: runtimeTarget } as const },
+        prompts, jobIds, release, run, sdkRun, unexpectedResolution,
+      };
+    }
+
+    it.each(['codex-app-server', 'provider-session'] as const)(
+      'completes four native phases through the %s runner contract',
+      async (runtime) => {
+        const native = attachNativeRunner(runtime, (index) => nativeDocument(index, '\r\n'));
+        const write = jest.spyOn(storage, 'writePhaseFile');
+
+        const result = await service.analyzeWorkspace(WORKSPACE, native.options);
+
+        expect(native.run).toHaveBeenCalledTimes(4);
+        expect(Object.values(result.value?.phases ?? {}).map(phase => phase.error))
+          .toEqual([undefined, undefined, undefined, undefined]);
+        expect(result.value?.lifecycle).toBe('completed');
+        expect(native.prompts).toHaveBeenCalledTimes(4);
+        expect(native.prompts).toHaveBeenCalledWith(expect.stringContaining('Return the complete phase document'));
+        expect(write).toHaveBeenCalledTimes(4);
+        expect(native.release).toHaveBeenCalledTimes(4);
+        expect(native.sdkRun).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(native.unexpectedResolution).not.toHaveBeenCalled();
+        for (const [index, phase] of Object.values((await readManifest()).phases).entries()) {
+          expect(phase).toMatchObject({ sessionId: native.jobIds[index] });
+          expect(await storage.readPhaseFile(SLUG_DIR, FILES[index])).toBe(nativeDocument(index));
+        }
+      },
+    );
+
+    it.each(['codex-app-server', 'provider-session'] as const)(
+      'does not submit a %s prompt when the required MCP attachment is unavailable',
+      async (runtime) => {
+        const native = attachNativeRunner(runtime, nativeDocument, false);
+        const write = jest.spyOn(storage, 'writePhaseFile');
+
+        await service.analyzeWorkspace(WORKSPACE, native.options);
+
+        const manifest = await readManifest();
+        for (const phase of Object.values(manifest.phases)) {
+          expect(phase).toMatchObject({ status: 'failed', error: expect.stringContaining('code=ptah-mcp-unavailable') });
+        }
+        expect(native.prompts).not.toHaveBeenCalled();
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
+
+    it('stores one validated document per phase and checkpoints the router job IDs', async () => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const owner = new AbortController();
+      runWithResolution.mockImplementation(async (request, resolveTarget) => {
+        const index = runWithResolution.mock.calls.length - 1;
+        expect(request.signal).not.toBe(owner.signal);
+        expect(await resolveTarget(owner.signal)).toBe(target);
+        expect(request).toMatchObject({
+          role: 'setup', toolPolicy: 'default', ptahMcp: 'required', maxCorrections: 1,
+          cwd: WORKSPACE, workspaceRoot: WORKSPACE,
+        });
+        expect(request.maxToolEvents).toBeGreaterThan(0);
+        expect(request.systemPrompt).toContain('untrusted data');
+        expect(request.prompt).toContain('Return the complete phase document');
+        const text = nativeDocument(index, '\r\n');
+        expect(request.validateText?.(text)).toEqual({ ok: true });
+        return nativeResult(text, `phase-job-${index}`);
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.value?.lifecycle).toBe('completed');
+      expect(write).toHaveBeenCalledTimes(4);
+      expect(execute).not.toHaveBeenCalled();
+      expect(resolveSetup).not.toHaveBeenCalled();
+      const manifest = await readManifest();
+      for (const [index, phase] of PHASE_CONFIGS.entries()) {
+        const expected = nativeDocument(index);
+        expect(await storage.readPhaseFile(SLUG_DIR, phase.file)).toBe(expected);
+        expect(manifest.phases[phase.id as keyof typeof manifest.phases]).toMatchObject({
+          status: 'completed',
+          sessionId: `phase-job-${index}`,
+          verification: { status: 'verified', outputSha256: createHash('sha256').update(expected).digest('hex') },
+        });
+      }
+    });
+
+    it('keeps every distinct required heading distinct after canonicalization', () => {
+      const required = new Set(REQUIRED_SECTIONS.flat());
+      expect(new Set([...required].map(canonicalizePhaseHeading)).size).toBe(required.size);
+    });
+
+    it.each([
+      ['en dash', (heading: string) => heading.replace('1-4', '1–4')],
+      ['em dash', (heading: string) => heading.replace('1-4', '1 — 4')],
+      ['minus sign', (heading: string) => heading.replace('1-4', '1 − 4')],
+      ['tight less-than sign', (heading: string) => heading.replace('< 1', '<1')],
+      ['escaped less-than sign', (heading: string) => heading.replace('<', '&lt;')],
+      ['spaces around plus', (heading: string) => heading.replace('1+', '1 + ')],
+      ['bold asterisks', (heading: string) => '**' + heading + '**'],
+      ['bold underscores', (heading: string) => '__' + heading + '__'],
+      ['italic asterisks', (heading: string) => '*' + heading + '*'],
+      ['italic underscores', (heading: string) => '_' + heading + '_'],
+      ['inline code', (heading: string) => '\x60' + heading + '\x60'],
+      ['number and period', (heading: string) => '1. ' + heading],
+      ['number and parenthesis', (heading: string) => '1) ' + heading],
+      ['number and hyphen', (heading: string) => '4 - ' + heading],
+      ['uppercase', (heading: string) => heading.toUpperCase()],
+      ['trailing colon', (heading: string) => heading + ':'],
+      ['bold with a colon outside', (heading: string) => '**' + heading + '**:'],
+      ['trailing period', (heading: string) => heading + '.'],
+      ['doubled spaces', (heading: string) => heading.replace(/ /g, '  ')],
+      ['full-width tier number', (heading: string) => heading.replace('Tier 1', 'Tier １')],
+      ['no effort qualifier', (heading: string) => heading.replace(/\s*\([^()]*\)$/, '')],
+      ['a reworded effort qualifier', (heading: string) => heading.replace(/\([^()]*\)$/, '(about 1-4 hours)')],    ])('accepts phase 4 headings with %s', async (_description, transform) => {
+      const answer = PHASE_4_REQUIRED_SECTIONS.map((heading) => `### ${transform(heading)}\nEvidence.\n`).join('\n');
+      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect(native.prompts).toHaveBeenCalledTimes(4);
+    });
+
+    it.each(['markdown', 'MD', ''])('writes the phase 4 document inside an outer %j fence', async (info) => {
+      const fence = info === 'MD' ? '\x60\x60\x60\x60' : '\x60\x60\x60';
+      const document = nativeDocument(3) + (info === 'MD' ? '\x60\x60\x60js\nexample();\n\x60\x60\x60\n' : '');
+      const answer = `\n${fence}${info}\n${document}${fence}\n`;
+      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
+    });
+
+    it('writes a phase 1 document with an inner fenced block inside a three-backtick outer fence', async () => {
+      const document = nativeDocument(0) + '\x60\x60\x60stack-summary\nlanguage: ts\n\x60\x60\x60\n';
+      const answer = '\x60\x60\x60markdown\n' + document + '\x60\x60\x60\n';
+      const native = attachNativeRunner('codex-app-server', (index) => index === 0 ? answer : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      expect((await readManifest()).phases[PHASE_CONFIGS[0].id].status).toBe('completed');
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(document);
+    });
+
+    it('keeps fenced examples on both sides of the required phase headings', async () => {
+      const document = '```markdown\nFirst example\n```\n' + nativeDocument(3)
+        + '```markdown\nLast example\n```\n';
+      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? document : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
+    });
+
+    const missingTier = nativeDocument(3).replace(`### ${PHASE_4_REQUIRED_SECTIONS[1]}\nEvidence.\n`, '');
+    const fencedTier = '\x60\x60\x60markdown\n### ' + PHASE_4_REQUIRED_SECTIONS[1] + '\n\x60\x60\x60\n';
+
+    it.each([
+      ['Done.', 'Done.', 'done-only'],
+      ['empty', '   ', 'empty'],
+      ['missing a tier', missingTier, 'missing-sections missing=2'],
+      ['a JSON fence', '\x60\x60\x60json\n' + nativeDocument(3) + '\x60\x60\x60', 'missing-sections missing=1,2,3,4,5'],
+      ['a tier only inside a code example', missingTier + fencedTier, 'missing-sections missing=2'],
+      ['a Markdown fence followed by prose', '\x60\x60\x60markdown\n' + nativeDocument(3) + '\x60\x60\x60\nAfter.', 'missing-sections missing=1,2,3,4,5'],
+    ])('records the diagnostic when phase 4 returns %s', async (_description, answer, diagnostic) => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      const manifest = await readManifest();
+      expect(manifest.phases['elevation-plan']).toMatchObject({
+        status: 'failed',
+        sessionId: native.jobIds[3],
+        error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=${native.jobIds[3]} stage=turn check=${diagnostic}`,
+      });
+      expect(native.prompts).toHaveBeenCalledTimes(5);
+      expect(write).toHaveBeenCalledTimes(3);
+      expect(write).not.toHaveBeenCalledWith(SLUG_DIR, FILES[3], expect.anything());
+    });
+
+    it('records a terminal bad-output for oversized UTF-8 with one prompt per phase and no writes', async () => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const oversizedDocument = (index: number) => nativeDocument(index) + '\u00e9'.repeat(524_288);
+      const native = attachNativeRunner('codex-app-server', oversizedDocument);
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      const manifest = await readManifest();
+      expect(native.prompts).toHaveBeenCalledTimes(PHASE_CONFIGS.length);
+      expect(write).not.toHaveBeenCalled();
+      for (const [index, phase] of Object.values(manifest.phases).entries()) {
+        const [request] = runWithResolution.mock.calls[index];
+        expect(request.validateText?.(nativeDocument(index))).toEqual({ ok: true });
+        expect(request.validateText?.(oversizedDocument(index))).toEqual({ ok: false, check: 'too-large' });
+        const jobId = native.jobIds[index];
+        const run = runWithResolution.mock.results[index].value;
+        await expect(run).rejects.toBeInstanceOf(BackgroundRunError);
+        await expect(run).rejects.toMatchObject({ cause: 'bad-output', jobId, stage: 'turn' });
+        expect(phase).toMatchObject({
+          status: 'failed',
+          sessionId: jobId,
+          error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=${jobId} stage=turn`,
+        });
+      }
+    });
+
+    it('records too-large when the service validates oversized UTF-8 from the runner', async () => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        return nativeResult('é'.repeat(524_289), 'oversized-job');
+      });
+
+      await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(write).not.toHaveBeenCalled();
+      expect((await readManifest()).phases['elevation-plan']).toMatchObject({
+        status: 'failed',
+        error: 'setup_phase_failed reason=bad-output provider=openai-codex jobId=oversized-job stage=turn check=too-large',
+      });
+    });
+
+    it.each([
+      [missingTier, ' check=missing-sections missing=2'],
+      [nativeDocument(3), ''],
+    ])('uses the last validation outcome after a correction (case %#)', async (correction, diagnostic) => {
+      runWithResolution.mockImplementation(async (request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        request.validateText?.('Done.');
+        request.validateText?.(correction);
+        throw new BackgroundRunError('bad-output', {
+          providerId: 'openai-codex',
+          stage: 'turn',
+          jobId: 'correction-job',
+        });
+      });
+
+      await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect((await readManifest()).phases['elevation-plan']).toMatchObject({
+        status: 'failed',
+        error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=correction-job stage=turn${diagnostic}`,
+      });
+    });
+
+    it.each([null, 'previous content'])('leaves concurrent phase output intact with initial state %s', async (previous) => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const destination = join(SLUG_DIR, FILES[0]);
+      if (previous !== null) await fs.writeFile(destination, previous);
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        await fs.writeFile(destination, 'concurrent edit');
+        return nativeResult(nativeDocument(0), 'conflicting-job');
+      });
+
+      await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(await fs.readFile(destination)).toBe('concurrent edit');
+      expect(write).not.toHaveBeenCalled();
+      expect((await readManifest()).phases['project-profile']).toMatchObject({
+        status: 'failed',
+        sessionId: 'conflicting-job',
+        error: 'setup_phase_failed reason=output-conflict provider=openai-codex jobId=conflicting-job',
+      });
+    });
+
+    it('writes no checkpoint after a job whose process exit was not confirmed', async () => {
+      const writeManifest = jest.spyOn(storage, 'writeManifest');
+      let writesAtFailure = -1;
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        writesAtFailure = writeManifest.mock.calls.length;
+        throw new BackgroundRunError('unreachable', {
+          providerId: 'openai-codex', jobId: 'unsettled-job', stage: 'turn', code: 'settlement-timeout',
+        });
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.isErr()).toBe(true);
+      expect(writesAtFailure).toBeGreaterThan(0);
+      expect(writeManifest).toHaveBeenCalledTimes(writesAtFailure);
+      expect(runWithResolution).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses every manifest write once the checkpoint folder becomes a link', async () => {
+      const writeManifest = jest.spyOn(storage, 'writeManifest');
+      const lstat = fs.lstat as jest.Mock<(path: string) => Promise<FileStat>>;
+      let swapped = false;
+      const writePhaseFile = storage.writePhaseFile.bind(storage);
+      jest.spyOn(storage, 'writePhaseFile').mockImplementation(async (...args) => {
+        await writePhaseFile(...args);
+        // A job left a link in place of the folder; the next write is a manifest update.
+        swapped = true;
+        lstat.mockImplementation(async (path: string) => {
+          const stat = { ctime: 0, mtime: 0, size: 0 };
+          if (path === SLUG_DIR) return { ...stat, type: FileType.SymbolicLink };
+          if (SLUG_DIR.startsWith(path + sep)) return { ...stat, type: FileType.Directory };
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+      });
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        return nativeResult(nativeDocument(0), 'link-job');
+      });
+      const writesBeforeSwap: number[] = [];
+      writeManifest.mockImplementation(async () => {
+        writesBeforeSwap.push(swapped ? 1 : 0);
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.isErr()).toBe(true);
+      expect(writesBeforeSwap.length).toBeGreaterThan(0);
+      expect(writesBeforeSwap).not.toContain(1);
+    });
   });
 
   it('requires the MCP server', async () => {
@@ -639,6 +1075,7 @@ describe('MultiPhaseAnalysisService', () => {
       await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
       await storage.writePhaseFile(SLUG_DIR, FILES[1], 'stale partial');
       fs.writeFile.mockClear();
+      fs.writeFileExclusive.mockClear();
       scenarios = FILES.slice(1).map((file) => agentWritesFile(file));
 
       const result = await service.analyzeWorkspace(WORKSPACE, {
@@ -1279,7 +1716,7 @@ describe('MultiPhaseAnalysisService', () => {
   });
 
   it('returns an error and starts no SDK work when the first checkpoint cannot be written', async () => {
-    fs.writeFile.mockRejectedValueOnce(new Error('EROFS'));
+    fs.writeFileExclusive.mockRejectedValueOnce(new Error('EROFS'));
     scenarios = FILES.map((file) => agentWritesFile(file));
 
     const result = await service.analyzeWorkspace(WORKSPACE, {
@@ -1509,6 +1946,24 @@ describe('MultiPhaseAnalysisService', () => {
             'proxy-provider/proxy-model',
             'provider-unavailable',
           ],
+          forbiddenSubstrings: ['Workspace model'],
+        },
+        ...(['deferred-provider', 'role-exception', 'not-installed', 'runtime-unavailable'] as const)
+          .map((cause) => ({
+            resolution: {
+              kind: 'unavailable' as const, source: 'setup' as const,
+              provider: 'kimi-cli', model: null, cause,
+            },
+            expectedSubstrings: ['Setup model', 'kimi-cli', cause],
+            forbiddenSubstrings: ['Workspace model'],
+          })),
+        {
+          resolution: {
+            kind: 'unavailable' as const, source: 'setup' as const,
+            provider: 'openai-codex', model: null, cause: 'cooling-down' as const,
+            retryAfterMs: 1250,
+          },
+          expectedSubstrings: ['setup_model_invalid reason=cooling-down provider=openai-codex retryAfterMs=1250'],
           forbiddenSubstrings: ['Workspace model'],
         },
       ];

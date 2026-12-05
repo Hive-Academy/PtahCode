@@ -13,6 +13,7 @@ export interface UsageContribution {
   readonly requestCount?: number;
   readonly sourceId: string;
   readonly sessionId?: string;
+  readonly nativePromptId?: string;
   readonly sessionTitle?: string;
   readonly subagentId?: string;
   readonly modelProviderId?: string;

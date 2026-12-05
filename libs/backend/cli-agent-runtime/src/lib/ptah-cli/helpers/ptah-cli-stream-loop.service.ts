@@ -230,6 +230,7 @@ export interface PtahCliStreamLoopConfig {
    * interrupted: an `error_during_execution` result then exits 0 with an
    * info segment instead of an error.
    */
+  readonly observeRootActivity?: (message: SDKMessage) => void;
   readonly onTurnResult?: (result: PtahCliTurnResult) => { readonly interrupted: boolean };
   /**
    * Called when the main thread starts its first tool call without a result
@@ -404,6 +405,7 @@ export class PtahCliStreamLoop {
     try {
       try {
         for await (const msg of sdkQuery) {
+          this.config.observeRootActivity?.(msg);
           // SHAPE FIRST, origin second. `origin` is permitted on a result
           // message as well as a user turn, and a result that fell into the
           // peer branch would skip the usage, error and `onTurnComplete`

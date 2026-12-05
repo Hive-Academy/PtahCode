@@ -1,155 +1,335 @@
-/**
- * The memory curator and the provider-session refusal: a provider-session
- * provider stalls the pass as `provider-unsupported` before any query, so
- * the internal query runner (and `SdkQueryRunner` behind it) is never
- * reached. The registry lookup is mocked: no entry carries
- * `providerSession` until an admitting phase adds one.
- */
-jest.mock('@ptah-extension/shared', () => {
-  const actual = jest.requireActual('@ptah-extension/shared');
-  return {
-    ...actual,
-    getProviderSessionProfile: (id: string) =>
-      id === 'antigravity-cli' ? 'antigravity' : undefined,
-    isProviderSessionProviderId: (id: string) => id === 'antigravity-cli',
-  };
-});
-
 import 'reflect-metadata';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
+import { BackgroundEligibilityService } from '../background-run/background-eligibility.service';
+import { BackgroundModelRouter } from '../background-run/background-model-router';
+import { BackgroundNativeRunnerRegistry } from '../background-run/background-native-runner-registry';
+import { BackgroundRunError } from '../background-run/background-run.errors';
+import type { BackgroundRunOwner } from '../background-run/background-run-owner';
+import {
+  toBackgroundRunResultTarget,
+  type BackgroundRunRequest,
+  type BackgroundRunResult,
+  type BackgroundRunTarget,
+} from '../background-run/background-run.types';
 import { SdkInternalQueryCuratorLlm } from './sdk-internal-query.curator-llm';
-import { providerSessionNativeRuntimeRequiredMessage } from '@ptah-extension/shared';
-import { AuthRequiredError } from '../errors';
-import type { IProviderAuthResolver } from '../auth/provider-auth-resolver.port';
-import type { InternalQueryService } from '../internal-query';
 
-const PROVIDER = 'antigravity-cli';
-const TRANSCRIPT = 'some real transcript content for extraction';
+const ROOT = '/workspaces/curated';
+const PIN = 'antigravity-cli';
+const FALLBACK = 'kimi-cli';
+const TRANSCRIPT = 'Release branches must pass integration tests before deployment.';
+const DRAFT = {
+  kind: 'fact' as const,
+  content: TRANSCRIPT,
+  subject: 'release-branch-policy',
+  salienceHint: 0.7,
+};
 
-function logger(): Logger {
-  return {
-    info: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-    debug: jest.fn(),
-  } as unknown as Logger;
+function nativeTarget(providerId: string, authSource: BackgroundRunTarget['authSource']): BackgroundRunTarget {
+  return Object.freeze({
+    runtime: providerId === 'openai-codex' ? 'codex-app-server' : 'provider-session',
+    providerId,
+    model: 'selected-model',
+    modelSource: 'tier',
+    authSource,
+    scope: 'mainAgent',
+  });
 }
 
-function workspace(config: Record<string, unknown>): IWorkspaceProvider {
-  return {
-    getWorkspaceRoot: jest.fn(() => undefined),
-    getConfiguration: jest.fn(
-      <T>(_section: string, key: string, fallback?: T): T | undefined =>
-        key in config ? (config[key] as T) : fallback,
-    ),
-  } as unknown as IWorkspaceProvider;
-}
-
-function refusal(): AuthRequiredError {
-  return new AuthRequiredError(
-    providerSessionNativeRuntimeRequiredMessage(PROVIDER),
-    { providerId: PROVIDER },
-  );
-}
-
-function internalQuery(throwOnExecute?: Error): InternalQueryService {
-  return {
-    execute: jest.fn(async () => {
-      if (throwOnExecute) throw throwOnExecute;
-      throw new Error('the runner must not be reached');
+function harness({
+  pin = PIN,
+  available = true,
+  fallbackFresh = true,
+  fallbackAuthenticated = true,
+}: {
+  pin?: string;
+  available?: boolean;
+  fallbackFresh?: boolean;
+  fallbackAuthenticated?: boolean;
+} = {}) {
+  const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn() } as unknown as Logger;
+  const workspace = {
+    getConfiguration: jest.fn((_section, key, fallback) => key === 'memory.curatorProvider' ? pin : fallback),
+    getWorkspaceRoot: jest.fn(() => '/workspaces/active'),
+    updateConfiguration: jest.fn(),
+  };
+  const primary = nativeTarget(pin || PIN, pin ? 'pinned' : 'inherited-workspace');
+  const fallback = nativeTarget(FALLBACK, 'fallback-active');
+  const resolver = {
+    resolveTarget: jest.fn(async () => primary),
+    resolveFallbackTarget: jest.fn(async () => fallback),
+    resolveSetupTarget: jest.fn(),
+    resolveWorkspaceTarget: jest.fn(),
+    assertTargetDispatchable: jest.fn(),
+  } satisfies IBackgroundTargetResolver;
+  const registry = new BackgroundNativeRunnerRegistry(logger);
+  const openJob = jest.spyOn(registry, 'openJob');
+  const nativeRun = jest.fn(async (
+    request: BackgroundRunRequest, target: BackgroundRunTarget, owner: BackgroundRunOwner,
+  ): Promise<BackgroundRunResult> => ({
+    text: JSON.stringify({
+      memories: [request.prompt.includes('Existing:') ? { ...DRAFT, mergeTargetId: 'prior' } : DRAFT],
     }),
-  } as unknown as InternalQueryService;
+    jobId: owner.jobId,
+    target: toBackgroundRunResultTarget(target),
+    providerId: target.providerId,
+    model: 'confirmed-model',
+    modelConfirmation: 'base-only' as const,
+    runtime: target.runtime,
+    toolCalls: [],
+  }));
+  if (available) {
+    registry.register({
+      kind: primary.runtime === 'codex-app-server' ? 'codex-app-server' : 'provider-session',
+      availability: () => 'available',
+      run: nativeRun,
+      shutdown: jest.fn(),
+    });
+  }
+
+  const readProviderFacts = jest.fn(async (ids: readonly string[]) => new Map(ids.map(
+    (id) => [id, {
+      connection: 'connected' as const,
+      authenticated: id !== FALLBACK || fallbackAuthenticated,
+      freshnessConfirmed: id !== FALLBACK || fallbackFresh,
+      stale: false,
+    }],
+  )));
+  const eligibility = new BackgroundEligibilityService(
+    registry, { readProviderFacts }, { resolveInheritedTarget: jest.fn() },
+  );
+  const sdk = { run: jest.fn() };
+  const router = new BackgroundModelRouter(registry, resolver, eligibility, sdk);
+  const adapter = new SdkInternalQueryCuratorLlm(
+    logger, router, workspace as unknown as IWorkspaceProvider, resolver, eligibility,
+    { getPort: () => 4080 },
+  );
+  return { adapter, fallback, logger, nativeRun, openJob, primary, readProviderFacts, resolver, sdk, workspace };
 }
 
-describe('SdkInternalQueryCuratorLlm with a provider-session provider', () => {
-  it('pinned provider: stalls before the query runner is reached', async () => {
-    const query = internalQuery();
-    const log = logger();
-    const adapter = new SdkInternalQueryCuratorLlm(
-      log,
-      query,
-      workspace({ 'memory.curatorProvider': PROVIDER }),
-      {
-        resolve: jest.fn(async () => {
-          throw refusal();
-        }),
-      } as unknown as IProviderAuthResolver,
-    );
-
-    const result = await adapter.extract(TRANSCRIPT);
-
-    expect(result).toEqual({
-      status: 'stalled',
-      reason: 'provider-unsupported',
-      providerId: PROVIDER,
+describe('curator native background routing', () => {
+  const pins = [PIN, FALLBACK, 'copilot-cli', 'openai-codex', ''];
+  it.each(pins)('dispatches extract and resolve with separate schemas (pin %s)', async (pin) => {
+    const h = harness({ pin });
+    const options = { workspaceRoot: ROOT };
+    await expect(h.adapter.extract(TRANSCRIPT, undefined, options)).resolves.toMatchObject({
+      status: 'extracted', drafts: [DRAFT],
     });
-    expect(query.execute).not.toHaveBeenCalled();
-    expect(log.warn).toHaveBeenCalledWith(
-      '[memory-curator] curator provider not supported for background curation; pass skipped',
-      {
-        providerId: PROVIDER,
-        error: providerSessionNativeRuntimeRequiredMessage(PROVIDER),
-      },
-    );
+    await expect(h.adapter.resolve(
+      [DRAFT], [{ id: 'prior', subject: DRAFT.subject, content: DRAFT.content }], undefined, options,
+    )).resolves.toMatchObject([{ ...DRAFT, mergeTargetId: 'prior' }]);
+
+    expect(h.resolver.resolveTarget).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: pin, workspaceRoot: ROOT, model: '',
+    }), expect.any(AbortSignal));
+    expect(h.workspace.getWorkspaceRoot).not.toHaveBeenCalled();
+    expect(h.sdk.run).not.toHaveBeenCalled();
+
+    const [[extract, extractTarget], [resolve, resolveTarget]] = h.nativeRun.mock.calls;
+    expect(extractTarget).toBe(h.primary);
+    expect(resolveTarget).toBe(h.primary);
+    expect(extract).toMatchObject({
+      role: 'memory-curator', cwd: ROOT, lane: 'memory-curator',
+      toolPolicy: 'default', ptahMcp: 'optional', maxCorrections: 0,
+      mcp: { running: true, port: 4080 },
+    });
+    expect(extract).not.toHaveProperty('decode');
+    expect(resolve).not.toHaveProperty('decode');
+    expect(extract.outputSchema).toHaveProperty('properties.memories.items.properties.kind');
+    expect(extract.outputSchema).not.toHaveProperty('properties.memories.items.properties.mergeTargetId');
+    expect(resolve.outputSchema).toHaveProperty('properties.memories.items.properties.mergeTargetId');
+    expect(resolve.outputSchema).not.toEqual(extract.outputSchema);
+    for (const callKind of ['extract', 'resolve']) {
+      expect(h.logger.debug).toHaveBeenCalledWith(
+        '[memory-curator] background query completed',
+        expect.objectContaining({
+          callKind, target: h.primary, confirmedProvider: h.primary.providerId, confirmedModel: 'confirmed-model',
+        }),
+      );
+    }
   });
 
-  it('inherited workspace provider: stalls before the query runner is reached', async () => {
-    const query = internalQuery();
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger(),
-      query,
-      workspace({}),
-      null,
-      null,
-      {
-        resolveForPath: jest.fn(async () => {
-          throw refusal();
-        }),
-        resolveSetup: jest.fn(),
-      },
-    );
-
-    expect(await adapter.extract(TRANSCRIPT)).toEqual({
-      status: 'stalled',
-      reason: 'provider-unsupported',
-      providerId: PROVIDER,
-    });
-    expect(query.execute).not.toHaveBeenCalled();
+  it('validates parsed native extraction and resolution with literal braces in content', async () => {
+    const h = harness();
+    const draft = { ...DRAFT, content: 'The delimiter is }' };
+    const resolved = { ...draft, mergeTargetId: 'prior' };
+    const reply = h.nativeRun.getMockImplementation();
+    if (!reply) throw new Error('Expected a native runner fixture');
+    h.nativeRun
+      .mockImplementationOnce(async (...args) => ({
+        ...await reply(...args),
+        text: JSON.stringify({ memories: [draft] }),
+        json: { memories: [draft] },
+      }))
+      .mockImplementationOnce(async (...args) => ({
+        ...await reply(...args),
+        text: '',
+        json: { memories: [resolved] },
+      }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({ status: 'extracted', drafts: [draft] });
+    await expect(h.adapter.resolve(
+      [draft], [{ id: 'prior', subject: draft.subject, content: draft.content }],
+    )).resolves.toMatchObject([resolved]);
   });
 
-  it('a runner-level refusal is reported the same way', async () => {
-    const query = internalQuery(refusal());
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger(),
-      query,
-      workspace({ 'memory.curatorProvider': PROVIDER }),
+  const invalid = { ...DRAFT, kind: 'unknown' };
+  it.each([
+    { memories: [invalid], expected: { status: 'no-output', usedTools: false, toolNames: [] } },
+    { memories: [], expected: { status: 'extracted', drafts: [] } },
+    { memories: [invalid, DRAFT], expected: { status: 'extracted', drafts: [DRAFT] } },
+  ])('validates a native extraction array with $memories.length items', async ({ memories, expected }) => {
+    const h = harness();
+    const reply = h.nativeRun.getMockImplementation();
+    if (!reply) throw new Error('Expected a native runner fixture');
+    h.nativeRun.mockImplementationOnce(async (...args) => ({
+      ...await reply(...args),
+      text: JSON.stringify({ memories }),
+      json: { memories },
+    }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject(expected);
+  });
+
+  it('does not fall back to another provider after a pinned ambient provider changes', async () => {
+    const h = harness({ pin: 'anthropic' });
+    h.resolver.resolveTarget.mockResolvedValueOnce({
+      ...h.primary, runtime: 'claude-sdk', auth: null,
+    });
+    h.sdk.run.mockRejectedValueOnce(new BackgroundRunError('auth', {
+      code: 'active-provider-changed', providerId: 'anthropic',
+    }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: 'anthropic',
+    });
+    expect(h.sdk.run).toHaveBeenCalledTimes(1);
+    expect(h.resolver.resolveFallbackTarget).not.toHaveBeenCalled();
+  });
+
+  it('reports unsupported-on-host for an empty runtime registry', async () => {
+    const h = harness({ available: false });
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reason: 'provider-unsupported', reasonKey: 'unsupported-on-host', providerId: PIN,
+    });
+    expect(h.sdk.run).not.toHaveBeenCalled();
+    expect(h.nativeRun).not.toHaveBeenCalled();
+  });
+
+  it('opens the fallback owner before resolving and dispatches its exact authenticated target', async () => {
+    const h = harness();
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));
+    h.resolver.resolveFallbackTarget.mockImplementationOnce(async () => {
+      expect(h.openJob).toHaveBeenCalledTimes(2);
+      expect(h.resolver.resolveFallbackTarget).toHaveBeenCalledWith(
+        'memory-curator', ROOT, h.openJob.mock.results[1].value.signal,
+      );
+      return h.fallback;
+    });
+
+    await expect(h.adapter.extract(TRANSCRIPT, undefined, { workspaceRoot: ROOT })).resolves.toMatchObject({
+      status: 'extracted', drafts: [DRAFT],
+    });
+    expect(h.nativeRun.mock.calls[0][1]).toBe(h.fallback);
+    expect(h.readProviderFacts).toHaveBeenCalledWith([FALLBACK], ROOT, h.openJob.mock.results[1].value.signal);
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      '[memory-curator] background query completed',
+      expect.objectContaining({
+        callKind: 'extract', originalPin: PIN,
+        target: h.fallback, confirmedProvider: FALLBACK, confirmedModel: 'confirmed-model',
+      }),
     );
-    expect(await adapter.extract(TRANSCRIPT)).toEqual({
-      status: 'stalled',
-      reason: 'provider-unsupported',
-      providerId: PROVIDER,
+    expect(h.workspace.updateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['checked-on-open', { fallbackFresh: false }],
+    ['signed-out', { fallbackAuthenticated: false }],
+    ['unavailable runtime', { available: false }],
+  ])('preserves the auth stall and original pin when fallback is %s', async (_name, config) => {
+    const h = harness(config);
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: PIN,
+    });
+    expect(h.nativeRun).not.toHaveBeenCalled();
+    expect(h.workspace.updateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('preserves the original auth stall if the admitted fallback fails', async () => {
+    const h = harness();
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));
+    h.nativeRun.mockRejectedValueOnce(new BackgroundRunError('unreachable', { providerId: FALLBACK }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: PIN,
+    });
+    expect(h.nativeRun.mock.calls[0][1]).toBe(h.fallback);
+    expect(h.workspace.updateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve fallback after inherited auth failure', async () => {
+    const h = harness({ pin: '' });
+    h.nativeRun.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: PIN,
+    });
+    expect(h.resolver.resolveFallbackTarget).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolution', 'run'])('carries retryAfterMs and never falls back on quota during %s', async (phase) => {
+    const h = harness();
+    const error = new BackgroundRunError('quota', { providerId: PIN, retryAfterMs: 1000 });
+    if (phase === 'resolution') h.resolver.assertTargetDispatchable.mockRejectedValueOnce(error);
+    else h.nativeRun.mockRejectedValueOnce(error);
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reason: 'provider-cooling-down', reasonKey: 'quota', providerId: PIN, retryAfterMs: 1000,
+    });
+    expect(h.resolver.resolveFallbackTarget).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not-installed', 'provider-unsupported'],
+    ['unsupported-on-host', 'provider-unsupported'],
+    ['deferred-provider', 'provider-unsupported'],
+    ['role-exception', 'provider-unsupported'],
+    ['phase-not-shipped', 'provider-unsupported'],
+    ['model-unavailable', 'provider-unsupported'],
+    ['timeout', 'provider-unreachable'],
+    ['unreachable', 'provider-unreachable'],
+  ] as const)('maps %s to a stall with the original reason key', async (cause, reason) => {
+    const h = harness();
+    h.nativeRun.mockRejectedValueOnce(new BackgroundRunError(cause, { providerId: PIN }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toMatchObject({
+      status: 'stalled', reason, reasonKey: cause, providerId: PIN,
+    });
+    expect(h.resolver.resolveFallbackTarget).not.toHaveBeenCalled();
+  });
+
+  it('maps typed bad-output to no-output', async () => {
+    const h = harness();
+    h.nativeRun.mockRejectedValueOnce(new BackgroundRunError('bad-output', { providerId: PIN }));
+    await expect(h.adapter.extract(TRANSCRIPT)).resolves.toEqual({
+      status: 'no-output', usedTools: false, toolNames: [],
     });
   });
 
-  it('another AuthRequiredError for the same provider is not the refusal', async () => {
-    const signedOut = new AuthRequiredError('signed out', {
-      providerId: PROVIDER,
+  it('keeps raw runtime errors out of curator results and logs', async () => {
+    const h = harness();
+    const detail = 'private upstream detail';
+    h.nativeRun.mockRejectedValueOnce(new Error(detail));
+    const result = await h.adapter.extract(TRANSCRIPT);
+    expect(result).toMatchObject({ status: 'stalled', reasonKey: 'unreachable' });
+    expect(JSON.stringify([result, (h.logger.warn as jest.Mock).mock.calls])).not.toContain(detail);
+  });
+
+  it('uses the abort path when cancelled during fallback resolution', async () => {
+    const h = harness();
+    const controller = new AbortController();
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));
+    h.resolver.resolveFallbackTarget.mockImplementationOnce(async () => {
+      controller.abort();
+      return h.fallback;
     });
-    const adapter = new SdkInternalQueryCuratorLlm(
-      logger(),
-      internalQuery(),
-      workspace({ 'memory.curatorProvider': PROVIDER }),
-      {
-        resolve: jest.fn(async () => {
-          throw signedOut;
-        }),
-      } as unknown as IProviderAuthResolver,
-    );
-    // An ordinary auth failure stays today's query failure, not a stall.
-    await expect(adapter.extract(TRANSCRIPT)).rejects.toMatchObject({
-      name: 'CuratorLlmQueryError',
-      cause: signedOut,
-    });
+    await expect(h.adapter.extract(TRANSCRIPT, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(h.nativeRun).not.toHaveBeenCalled();
+    expect(h.logger.warn).not.toHaveBeenCalled();
   });
 });

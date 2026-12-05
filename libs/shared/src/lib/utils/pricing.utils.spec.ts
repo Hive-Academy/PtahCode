@@ -20,6 +20,7 @@ import {
   getModelPricingDescription,
   getPricingMap,
   normalizeModelKey,
+  normalizePricingModelId,
   pricesCacheTokens,
   registerProviderPricing,
   stripModelVariantTags,
@@ -38,6 +39,53 @@ import { parseSessionStatsLivePayload } from '../types/messages/session-stats-li
 function resetPricingMap(): void {
   resetPricingMapForTesting();
 }
+
+describe('pricing aliases for provider session model ids', () => {
+  beforeEach(() => resetPricingMapForTesting());
+  afterEach(() => resetPricingMapForTesting());
+
+  it('resolves display names to their exact Claude rates', () => {
+    expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(findModelPricing('claude-opus-5-5'));
+    expect(findExactModelPricing('Sonnet 5.5')?.modelIdUsed).toBe('claude-sonnet-5-5');
+    expect(findExactModelPricing('Sonnet 5')?.modelIdUsed).toBe('claude-sonnet-5');
+  });
+
+  it.each([
+    ['Haiku 3.5', 'claude-3-5-haiku'],
+    ['Sonnet 3.5', 'claude-3-5-sonnet'],
+    ['Opus 3', 'claude-3-opus'],
+    ['Opus 5.5', 'claude-opus-5-5'],
+  ])('normalizes Claude display id %s to %s', (display, key) => {
+    expect(normalizePricingModelId(display)).toBe(key);
+  });
+
+  it('prices a Claude id with parenthetical effort from its base rate', () => {
+    expect(findExactModelPricing('claude-sonnet-4-5 (medium)')?.modelIdUsed).toBe('claude-sonnet-4-5');
+  });
+
+  it('keeps Haiku 5.5 conditional after display-name normalization', () => {
+    expect(findModelPricing('Haiku 5.5')?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
+    expect(findModelPricing('Haiku 5.5 (high)', 100_000)?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
+    expect(findModelPricing('Haiku 5.5', 100_001)?.inputCostPerToken).toBeCloseTo(0.5e-6, 12);
+  });
+
+  it('looks up prefixed Gemini and Kimi catalog keys, preserving an exact effort rate', () => {
+    const rate = { inputCostPerToken: 1e-6, outputCostPerToken: 4e-6 };
+    const highRate = { ...rate, outputCostPerToken: 6e-6 };
+    updatePricingMap({
+      'google/gemini-4-hydrogen': rate,
+      'google/gemini-4-hydrogen-high': highRate,
+      'moonshotai/kimi-k2.5': rate,
+      'moonshotai/kimi-k2.7-code': rate,
+    });
+    expect(findModelPricing('gemini-4-hydrogen-high')).toEqual(highRate);
+    expect(findModelPricing('gemini-4-hydrogen-low')).toEqual(rate);
+    expect(findExactModelPricing('kimi-code/kimi-k2.5')?.modelIdUsed).toBe('moonshotai/kimi-k2.5');
+    expect(findModelPricing('kimi-for-coding')).toEqual(rate);
+    expect(findModelPricing('kimi-k2.5 (high)')).toEqual(rate);
+    expect(findModelPricing('gemini-4-neon')?.catalogSource).toBe('https://openrouter.ai/api/v1/models');
+  });
+});
 
 describe('pricing.utils', () => {
   it("does not borrow another provider's context capacity for the same model", () => {
@@ -254,8 +302,8 @@ describe('pricing.utils', () => {
       );
     });
 
-    it('resolves claude-haiku-5-5 only when the caller supplies a request context size', () => {
-      expect(findModelPricing('claude-haiku-5-5')).toBeNull();
+  it('selects the claude-haiku-5-5 base tier when context is missing', () => {
+    expect(findModelPricing('claude-haiku-5-5')?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
       expect(findModelPricing('claude-haiku-5-5', 1000)).toMatchObject({
         inputCostPerToken: 0.1e-6,
       });
@@ -1048,8 +1096,7 @@ describe('pricing.utils', () => {
     it('keeps every ID outside the card unavailable', () => {
       for (const modelId of [
         'gpt-7-nova', // synthetic future-model fixture, never a real rate
-        'gpt-6.2-sol', // a plausible live model absent from the card
-        'gpt-5.4', // a live slug outside the dated seven-ID fallback
+        'gpt-5.4', // a live slug outside the dated card
       ]) {
         expect(findExactModelPricing(modelId)).toBeNull();
         expect(
@@ -1153,16 +1200,18 @@ describe('pricing.utils', () => {
       return mod;
     }
 
-    it('unpriced discovered {id:"gpt-6.2-sol", contextLength:400000} → getModelContextWindow 400000', () => {
+    it('uses the discovered context window independently of the GPT-6.2 Sol rate', () => {
       const mod = freshModule();
-      // `gpt-6.2-sol` is not in the bundled Codex rate card: a live model
-      // outside the dated seven-ID fallback stays unpriced, and its context
-      // window still comes from provider discovery alone.
       expect(mod.getModelContextWindow('gpt-6.2-sol')).toBe(0);
       mod.registerModelContextWindows([
         { id: 'gpt-6.2-sol', contextLength: 400_000 },
       ]);
-      expect(mod.findModelPricing('gpt-6.2-sol')).toBeNull();
+      expect(mod.findModelPricing('gpt-6.2-sol')).toMatchObject({
+        inputCostPerToken: 2e-6,
+        outputCostPerToken: 10e-6,
+        cacheReadCostPerToken: 0.1e-6,
+        cacheCreationCostPerToken: 2.5e-6,
+      });
       expect(mod.getModelContextWindow('gpt-6.2-sol')).toBe(400_000);
     });
 
@@ -1345,6 +1394,8 @@ describe('pricing.utils', () => {
       ['claude-haiku-4-5', 'Haiku 4.5'],
       ['claude-opus-4-8', 'Opus 4.8'],
       ['claude-sonnet-5-0', 'Sonnet 5.0'],
+      ['claude-fable-5-2', 'Fable 5.2'],
+      ['anthropic/claude-fable-5-2', 'Fable 5.2'],
     ])('renders modern Claude %s as %s', (id, expected) => {
       expect(formatClaudeModelDisplayName(id)).toBe(expected);
     });
@@ -1433,8 +1484,12 @@ describe('pricing.utils', () => {
       const anthropic = entries.filter(
         ([, pricing]) => pricing.provider === 'anthropic',
       );
-      expect(anthropic).toHaveLength(14);
-      expect(anthropic.every(([, rate]) => rate.catalogVersion === '2026-11-18')).toBe(true);
+      expect(anthropic).toHaveLength(16);
+      for (const [id, rate] of anthropic) {
+        expect(rate.catalogVersion).toBe(
+          id === 'claude-opus-5' || id === 'claude-sonnet-5' ? '2026-12-04' : '2026-11-18',
+        );
+      }
       expect(DEFAULT_MODEL_PRICING['claude-haiku-5-5']).toBeUndefined();
     });
   });
@@ -1647,8 +1702,9 @@ describe('native Anthropic valuation', () => {
       { billingMode: 'unknown', providerReportedCost: 123 })).toMatchObject({ totalCost: null,
         costBasis: 'unknown', pricingCoverage: 'none', costUnavailableReason: 'billing-unknown' });
   });
-  it('keeps ambiguous Haiku unpriced', () => {
-    expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1, output: 1 },
-      { billingMode: 'api-key', pricingProvider: 'anthropic' }).totalCost).toBeNull();
+  it('estimates native Haiku at the base tier when context is unknown', () => {
+    expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1000, output: 0 },
+      { billingMode: 'api-key', pricingProvider: 'anthropic' }))
+      .toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
   });
 });

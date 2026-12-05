@@ -304,6 +304,10 @@ describe('CodexChatAdapter', () => {
   });
   it('accepts a busy next-turn follow-up and admits it only after idle', async () => {
     const h = setup();
+    const published: FlatStreamEventUnion[] = [];
+    jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
+      for await (const event of stream) published.push(event);
+    });
     const release = deferred<void>();
     h.context.events.mockImplementation(() =>
       (async function* () {
@@ -338,6 +342,12 @@ describe('CodexChatAdapter', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.context.startTurn).toHaveBeenCalledTimes(2);
     expect(states).toContain('delivered');
+    expect(published).toContainEqual(expect.objectContaining({
+      eventType: 'message_start',
+      role: 'user',
+      messageId: 'next-1',
+      promptBoundary: 'delivered',
+    }));
     await h.adapter.dispose();
   });
 
@@ -390,6 +400,10 @@ describe('CodexChatAdapter', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.context.startTurn).toHaveBeenCalledTimes(1);
     expect(h.context.steer).toHaveBeenCalledTimes(1);
+    expect(h.context.steer).toHaveBeenCalledWith(
+      expect.objectContaining({ clientUserMessageId: 'steer-1', text: 'steer me' }),
+      'turn',
+    );
     await h.adapter.dispose();
   });
 

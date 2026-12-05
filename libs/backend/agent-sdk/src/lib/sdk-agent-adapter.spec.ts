@@ -77,6 +77,7 @@ import {
 } from './session-stats/session-stats-owner.service';
 import { SessionBudgetService } from './helpers/session-budget/session-budget.service';
 import { SessionLifecycleManager } from './helpers/session-lifecycle-manager';
+import { SessionRegistry } from './helpers/session-lifecycle/session-registry.service';
 import { ContextUsagePort } from './helpers/compaction/context-usage.port';
 import { SessionEndCallbackRegistry } from './helpers/session-end-callback-registry';
 import type {
@@ -133,6 +134,7 @@ function createMockSentry(): jest.Mocked<
 function createMockIAuthEnvProvider(): jest.Mocked<
   Pick<
     IAuthEnvProvider,
+    | 'getAuthEnv'
     | 'configureAuthentication'
     | 'clearAuthentication'
     | 'resolveActiveAuth'
@@ -144,6 +146,7 @@ function createMockIAuthEnvProvider(): jest.Mocked<
     .fn()
     .mockReturnValue({ authMethod: 'apiKey', providerId: 'anthropic' });
   return {
+    getAuthEnv: jest.fn().mockReturnValue({}),
     configureAuthentication: jest.fn().mockResolvedValue({
       configured: true,
       details: [],
@@ -222,6 +225,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     | 'getSessionIdsForWorkspace'
     | 'getLiveWorkspaceRoots'
     | 'disposeSessionsForWorkspace'
+    | 'onRecordRemoved'
     | 'dispose'
     | 'endSession'
     | 'find'
@@ -247,6 +251,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     getSessionIdsForWorkspace: jest.fn().mockReturnValue([]),
     getLiveWorkspaceRoots: jest.fn().mockReturnValue([]),
     disposeSessionsForWorkspace: jest.fn().mockResolvedValue(undefined),
+    onRecordRemoved: jest.fn(),
     dispose: jest.fn(),
     endSession: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockReturnValue(undefined),
@@ -866,7 +871,7 @@ describe('SdkAgentAdapter', () => {
       // Two real passes: the in-flight one, then the reset's own. A reset
       // answered by the guard would leave the adapter on pre-reset state.
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
-      expect(h.authManager.clearAuthentication).toHaveBeenCalledTimes(1);
+      expect(h.authManager.clearAuthentication).not.toHaveBeenCalled();
       expect(h.cliDetector.findExecutable).toHaveBeenCalledTimes(2);
       expect(h.adapter.getHealth().status).toBe('available');
     });
@@ -937,31 +942,7 @@ describe('SdkAgentAdapter', () => {
   // reached from the other side. The second reset also disposed the adapter
   // while the pass it was about to be handed was still building it.
   describe('concurrent reset() serialisation (TASK_2026_308 F3-3)', () => {
-    /**
-     * The adapter's teardown/bring-up events in the order they really happened.
-     *
-     * `configureAuthentication` is called once per init pass and
-     * `clearAuthentication` once per `dispose()`, both on the same mock object,
-     * so jest's globally increasing `invocationCallOrder` interleaves them into
-     * a single trace. That trace IS the contract: every `dispose` must be
-     * followed by an `init` of its own before its caller returns.
-     */
-    function lifecycleTrace(h: AdapterHarness): string[] {
-      const events: Array<{ order: number; label: string }> = [];
-      for (const order of h.authManager.configureAuthentication.mock
-        .invocationCallOrder) {
-        events.push({ order, label: 'init' });
-      }
-      for (const order of h.authManager.clearAuthentication.mock
-        .invocationCallOrder) {
-        events.push({ order, label: 'dispose' });
-      }
-      return events
-        .sort((a, b) => a.order - b.order)
-        .map((event) => event.label);
-    }
-
-    it('gives each of two concurrent resets its own dispose and its own fresh pass', async () => {
+    it('gives each concurrent config refresh its own initialization pass', async () => {
       const h = makeAdapter();
       const gate = deferred<AuthConfigureResult>();
       h.authManager.configureAuthentication.mockReturnValueOnce(gate.promise);
@@ -975,19 +956,8 @@ describe('SdkAgentAdapter', () => {
       gate.resolve({ configured: true, details: [] });
       await Promise.all([first, resetA, resetB]);
 
-      // Before the fix this was ['init', 'dispose', 'init', 'dispose'] — reset
-      // B disposed and was then handed reset A's pass by the guard, so its own
-      // init never happened and the trailing `dispose` was never answered.
-      expect(lifecycleTrace(h)).toEqual([
-        'init',
-        'dispose',
-        'init',
-        'dispose',
-        'init',
-      ]);
-      // Three real passes: the original, then one per reset.
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(3);
-      expect(h.authManager.clearAuthentication).toHaveBeenCalledTimes(2);
+      expect(h.authManager.clearAuthentication).not.toHaveBeenCalled();
       expect(h.adapter.getHealth().status).toBe('available');
     });
 
@@ -998,19 +968,17 @@ describe('SdkAgentAdapter', () => {
     // goes red.
     it('does not wedge the chain when the reset ahead of it fails', async () => {
       const h = makeAdapter();
-      h.authManager.clearAuthentication.mockImplementationOnce(() => {
-        throw new Error('teardown exploded');
+      h.cliDetector.clearCache.mockImplementationOnce(() => {
+        throw new Error('cache clear failed');
       });
 
       const resetA = h.adapter.reset();
       const resetB = h.adapter.reset();
 
-      await expect(resetA).rejects.toThrow('teardown exploded');
+      await expect(resetA).rejects.toThrow('cache clear failed');
       await expect(resetB).resolves.toBeUndefined();
 
-      // A died inside its dispose and never initialized. B still ran its own
-      // dispose and its own pass.
-      expect(lifecycleTrace(h)).toEqual(['dispose', 'dispose', 'init']);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
       expect(h.adapter.getHealth().status).toBe('available');
     });
   });
@@ -1281,11 +1249,19 @@ describe('SdkAgentAdapter', () => {
   });
 
   describe('workspace-scoped auth change (applyWorkspaceAuthChange)', () => {
-    it('ends only that workspace and re-configures auth, without disposing the adapter', async () => {
+    it('refreshes auth immediately and retires the stale owner after its result', async () => {
       const h = makeAdapter({ workspaceRoot: '/ws/a' });
       await h.adapter.initialize();
       h.sessionLifecycle.getSessionIdsForWorkspace.mockReturnValue(['tab_a']);
-      h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a']);
+      const registry = new SessionRegistry(h.logger as unknown as Logger);
+      const record = registry.register('tab_a', {}, new AbortController());
+      record.turnInFlight = true;
+      h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
+        registry.remove(record);
+        return true;
+      });
       const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
       const disposed = jest.fn();
       h.events.onDisposed(disposed);
@@ -1294,17 +1270,24 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.applyWorkspaceAuthChange('/ws/a', write);
 
       expect(write).toHaveBeenCalledTimes(1);
-      expect(
-        h.sessionLifecycle.disposeSessionsForWorkspace,
-      ).toHaveBeenCalledWith('/ws/a', 'config-reinit');
+      expect(record.staleConfig).toBe(true);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
       expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
       expect(disposed).not.toHaveBeenCalled();
       expect(h.authManager.clearAuthentication).not.toHaveBeenCalled();
-      expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_a');
+      expect(h.sessionBudget.release).not.toHaveBeenCalled();
       expect(finalize).not.toHaveBeenCalled();
       // A fresh pass picks up the new auth for the active workspace.
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
       expect(h.adapter.getHealth().status).toBe('available');
+      registry.markTurnEnded('tab_a');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledWith(
+        'tab_a', record.token, 'config-reinit',
+      );
+      expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_a');
+      expect(finalize).toHaveBeenCalledWith('tab_a');
     });
 
     it('a config change fired while the write runs (a saved key) does not dispose every session', async () => {
@@ -1330,10 +1313,8 @@ describe('SdkAgentAdapter', () => {
       h.events.emitConfigChanged({ key: 'authMethod', timestamp: Date.now() });
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledWith(
-        'config-reinit',
-      );
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -1343,6 +1324,74 @@ describe('SdkAgentAdapter', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
     }
+
+    it('keeps the shared proxy configured until its stale owner retires', async () => {
+      const h = makeAdapter();
+      const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
+      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      await h.adapter.initialize();
+      const registry = new SessionRegistry(h.logger as unknown as Logger);
+      const record = registry.register('tab_a', {}, new AbortController(), undefined, {
+        usageCostSource: 'reported', authEnv,
+      });
+      record.turnInFlight = true;
+      h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a']);
+      h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.onRecordRemoved.mockImplementation((callback) =>
+        registry.onRecordRemoved(callback),
+      );
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
+        registry.remove(record);
+        return true;
+      });
+
+      await h.adapter.reset();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+      expect(record.staleConfig).toBe(true);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+      await expect(h.adapter.startChatSession(makeSessionConfig()))
+        .rejects.toThrow('Shared authentication is refreshing');
+
+      registry.markTurnEnded('tab_a');
+      await flush();
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not wait for an idle session of an unaffected workspace on the shared proxy', async () => {
+      const h = makeAdapter();
+      const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
+      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      await h.adapter.initialize();
+      const registry = new SessionRegistry(h.logger as unknown as Logger);
+      const options = { usageCostSource: 'reported' as const, authEnv };
+      const a = registry.register('tab_a', {}, new AbortController(), undefined, options);
+      const b = registry.register('tab_b', {}, new AbortController(), undefined, options);
+      a.turnInFlight = true;
+      h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a', 'tab_b']);
+      h.sessionLifecycle.getSessionIdsForWorkspace.mockReturnValue(['tab_a']);
+      h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.onRecordRemoved.mockImplementation((callback) =>
+        registry.onRecordRemoved(callback),
+      );
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
+        registry.remove(a);
+        return true;
+      });
+
+      await h.adapter.applyWorkspaceAuthChange('/ws/a', async () => undefined);
+      expect(a.staleConfig).toBe(true);
+      expect(b.staleConfig).toBeUndefined();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
+
+      registry.markTurnEnded('tab_a');
+      await flush();
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(registry.find('tab_b')).toBe(b);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
 
     it('keeps every session when the key of a provider not in use changes', async () => {
       const h = makeAdapter();
@@ -1378,7 +1427,8 @@ describe('SdkAgentAdapter', () => {
       });
       await flush();
 
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
       expect(finalize).not.toHaveBeenCalled();
     });
 
@@ -1392,7 +1442,8 @@ describe('SdkAgentAdapter', () => {
       });
       await flush();
 
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
 
     it('ends only the sessions of a workspace that uses the changed provider', async () => {
@@ -1417,22 +1468,22 @@ describe('SdkAgentAdapter', () => {
 
       expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
       expect(
-        h.sessionLifecycle.disposeSessionsForWorkspace,
+        h.sessionLifecycle.getSessionIdsForWorkspace,
       ).toHaveBeenCalledTimes(1);
       expect(
-        h.sessionLifecycle.disposeSessionsForWorkspace,
-      ).toHaveBeenCalledWith('/ws/b', 'config-reinit');
+        h.sessionLifecycle.getSessionIdsForWorkspace,
+      ).toHaveBeenCalledWith('/ws/b');
     });
 
     it('a burst during a queued pass joins it; one during a running pass adds one', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
-      let releaseDispose: () => void = () => undefined;
-      h.sessionLifecycle.disposeAllSessions.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseDispose = resolve;
-          }),
+      let releaseConfigure: () => void = () => undefined;
+      h.authManager.configureAuthentication.mockImplementationOnce(
+        async () => {
+          await new Promise<void>((resolve) => { releaseConfigure = resolve; });
+          return { configured: true, details: [], errorMessage: undefined };
+        },
       );
 
       // A settings import writes several auth keys back to back: one pass.
@@ -1440,57 +1491,55 @@ describe('SdkAgentAdapter', () => {
         h.events.emitConfigChanged({ key: 'authMethod', timestamp: i });
       }
       await flush();
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
 
       // More changes while that pass runs: exactly one more pass.
       for (let i = 0; i < 4; i++) {
         h.events.emitConfigChanged({ key: 'authMethod', timestamp: 10 + i });
       }
-      releaseDispose();
+      releaseConfigure();
       await flush();
 
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(2);
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(3);
     });
 
     it('a reset waits for a running config re-initialization', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       const order: string[] = [];
-      let releaseDispose: () => void = () => undefined;
-      h.sessionLifecycle.disposeAllSessions.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            order.push('config:dispose');
-            releaseDispose = resolve;
-          }),
-      );
-      h.authManager.configureAuthentication.mockImplementation(async () => {
-        order.push('configure');
-        return { configured: true, details: [], errorMessage: undefined };
-      });
+      let releaseConfigure: () => void = () => undefined;
+      h.authManager.configureAuthentication
+        .mockImplementationOnce(async () => {
+          order.push('config:configure');
+          await new Promise<void>((resolve) => { releaseConfigure = resolve; });
+          return { configured: true, details: [], errorMessage: undefined };
+        })
+        .mockImplementationOnce(async () => {
+          order.push('reset:configure');
+          return { configured: true, details: [], errorMessage: undefined };
+        });
 
       h.events.emitConfigChanged({ key: 'authMethod', timestamp: 1 });
       await flush();
       const resetting = h.adapter.reset();
       await flush();
-      // The reset has not run its dispose + initialize yet.
-      expect(order).toEqual(['config:dispose']);
+      expect(order).toEqual(['config:configure']);
 
-      releaseDispose();
+      releaseConfigure();
       await resetting;
 
       // Config pass initializes first, then the reset's own pass.
-      expect(order).toEqual(['config:dispose', 'configure', 'configure']);
+      expect(order).toEqual(['config:configure', 'reset:configure']);
     });
 
     it('a failed reset rejects to its caller and does not block later passes', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
-      jest.spyOn(h.adapter, 'dispose').mockImplementationOnce(() => {
-        throw new Error('dispose failed');
+      h.cliDetector.clearCache.mockImplementationOnce(() => {
+        throw new Error('cache clear failed');
       });
 
-      await expect(h.adapter.reset()).rejects.toThrow('dispose failed');
+      await expect(h.adapter.reset()).rejects.toThrow('cache clear failed');
 
       h.authManager.configureAuthentication.mockClear();
       await h.adapter.reset();
@@ -1575,16 +1624,22 @@ describe('SdkAgentAdapter', () => {
       },
     );
 
-    it('records the executed shared-auth route when a new session reports its real ID', async () => {
+    it.each([undefined, 'openrouter'])('records the executed provider in stats and metadata (capacity route: %s)', async (capacityProviderId) => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
         sdkQuery: createFakeQuery(),
         initialModel: 'claude',
         abortController: new AbortController(),
-        capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+        capacityRoute: capacityProviderId ? { kind: 'proxy', providerId: capacityProviderId } : undefined,
       } as ExecuteQueryResult);
-      await h.adapter.startChatSession(makeSessionConfig());
+      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+      const config = {
+        ...makeSessionConfig(),
+        ...(!capacityProviderId && { providerProfile: { providerId: 'openrouter' } as ProviderProfile }),
+      };
+      await h.adapter.startChatSession(config);
+      expect(beginRun.mock.calls[0][4]).toMatchObject({ providerId: 'openrouter' });
       const resolved =
         h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
       if (!resolved) throw new Error('Expected session ID callback');
@@ -3825,7 +3880,7 @@ describe('SdkAgentAdapter', () => {
 
       (arg.onTurnEnd as () => void)();
 
-      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith('tab_1');
+      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith('tab_1', false, arg.runToken);
       expect(callOrder).toEqual(['terminal', 'markTurnEnded']);
     });
 
@@ -5014,12 +5069,12 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
     const h = slashHarness();
     await h.adapter.initialize();
     const sessionId = 'sess-1' as SessionId;
-    const endSession = jest.fn();
+    const endSessionIfTokenMatches = jest.fn();
     const executeQuery = jest.fn();
     const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
       logger: h.logger,
       _registry: { find: () => ({ realSessionId: sessionId }) },
-      _control: { endSession },
+      _control: { endSessionIfTokenMatches },
       _queryExecutor: { executeQuery },
     }) as SessionLifecycleManager;
     h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
@@ -5039,9 +5094,30 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
       readQueryReplacementBlocker,
     })).rejects.toThrow(message);
 
-    expect(endSession).not.toHaveBeenCalled();
+    expect(endSessionIfTokenMatches).not.toHaveBeenCalled();
     expect(executeQuery).not.toHaveBeenCalled();
     expect(h.streamTransformer.transform).not.toHaveBeenCalled();
+  });
+
+  it('refuses slash relaunch while the CLI owns a native root turn', async () => {
+    const h = slashHarness();
+    await h.adapter.initialize();
+    const endSessionIfTokenMatches = jest.fn();
+    const executeQuery = jest.fn();
+    const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
+      logger: h.logger,
+      _registry: { find: () => ({ realSessionId: 'sess-1', rootSessionState: 'running' }) },
+      _control: { endSessionIfTokenMatches },
+      _queryExecutor: { executeQuery },
+    }) as SessionLifecycleManager;
+    h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
+      lifecycle.executeSlashCommandQuery.bind(lifecycle),
+    );
+
+    await expect(h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {}))
+      .rejects.toThrow('The session is busy');
+    expect(endSessionIfTokenMatches).not.toHaveBeenCalled();
+    expect(executeQuery).not.toHaveBeenCalled();
   });
 
   it('a named slash relaunch runs the named lifecycle with the resolved selection', async () => {

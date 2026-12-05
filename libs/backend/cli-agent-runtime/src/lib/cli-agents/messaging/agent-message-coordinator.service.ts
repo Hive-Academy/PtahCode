@@ -16,7 +16,7 @@ import { AgentMessageError } from '../agent-message-router.service';
 import type { CliDetectionService } from '../cli-detection.service';
 import type { LaneTurnOptionsCatalog, SdkHandle, StoppedLaneCatalog } from '../cli-adapters/cli-adapter.interface';
 import { filterLaneCommands, matchesLaneCommand } from '../cli-adapters/lane-command-filter';
-import { turnInputRefusal, type TurnInputRefusal } from './agent-delivery-planner';
+import { CLAUDE_INTERRUPT_RESUME_REFUSAL, turnInputRefusal, type TurnInputRefusal } from './agent-delivery-planner';
 import {
   AgentMessageAttachmentCapacityError,
   type AgentMessageAttachmentStore,
@@ -247,6 +247,11 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
       const plan = this.preview({ agentId: laneId, delivery });
       const info = this.deps.manager.findAgentInfo(laneId);
       const refusal = refusalFor(request, plan);
+      if (plan.reason === CLAUDE_INTERRUPT_RESUME_REFUSAL) {
+        this.deps.logger.info('[AgentMessageCoordinator] Automatic action refused', {
+          origin: 'interrupt-resume', sessionId: info?.cliSessionId ?? laneId, disposition: 'refused',
+        });
+      }
       if (refusal || !info) return this.refuse({ ...base, lineage }, refusal ?? 'not_found', plan.reason);
       // Turn input the plan cannot take: refused, and nothing is stored.
       const turnRefusal = turnInputRefusal(plan, request.message, request.turn, info);

@@ -168,6 +168,7 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
     h.registry.markTurnEnded(TAB);
     expect(await h.iterator.next()).toMatchObject({ value: {
       origin: { kind: 'task-notification' },
+      priority: 'later',
       message: { content: [
         { type: 'text', text: 'Background task completed' },
         { type: 'text', text: expect.stringContaining('The user did not deny anything') },

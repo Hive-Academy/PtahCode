@@ -2,6 +2,36 @@ import 'reflect-metadata';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { WebviewMessageHandlerService } from './webview-message-handler.service';
 
+it('forwards the structured background pin refusal to the webview', async () => {
+  const refusal = {
+    success: false,
+    error: 'Pin refused',
+    errorCode: 'AUTH_REQUIRED',
+    cause: 'signed-out',
+    blockingCell: 'memory-curator',
+    correlationId: 'curator-pin',
+  };
+  const handleMessage = jest.fn().mockResolvedValue(refusal);
+  const postMessage = jest.fn();
+  const service = new WebviewMessageHandlerService(
+    { debug: jest.fn() } as never,
+    { handleMessage } as never,
+    { resolveRequest: jest.fn() },
+    {} as never,
+  );
+
+  await service.handleMessage({ webviewId: 'chat', webview: { postMessage } as never }, {
+    type: MESSAGE_TYPES.RPC_CALL,
+    payload: { method: 'memory:setTriggers', params: {}, correlationId: refusal.correlationId },
+  });
+
+  expect(postMessage).toHaveBeenCalledWith({
+    type: MESSAGE_TYPES.RPC_RESPONSE,
+    data: undefined,
+    ...refusal,
+  });
+});
+
 describe('WebviewMessageHandlerService permission replies', () => {
   const logger = {
     debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), trace: jest.fn(),

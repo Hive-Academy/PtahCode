@@ -90,7 +90,15 @@ export {
   type CodexProfileSettings,
   type CodexExecutionProfileInput,
   type BuiltCodexExecutionProfile,
+  type CodexBackgroundExecutionProfile,
+  type CodexBackgroundExecutionProfileInput,
+  type CodexBackgroundToolPolicy,
 } from './lib/codex-execution-profile';
+export {
+  buildCodexBackgroundThreadConfig,
+  codexBackgroundThreadConfigSchema,
+  type CodexBackgroundThreadConfig,
+} from './lib/codex-background-thread-config';
 export {
   buildCodexLaneThreadConfig,
   codexLaneThreadConfigSchema,

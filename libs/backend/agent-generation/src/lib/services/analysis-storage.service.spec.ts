@@ -15,7 +15,8 @@
 
 import 'reflect-metadata';
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
+import { FileType } from '@ptah-extension/platform-core';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
   Logger: jest.fn(),
@@ -235,7 +236,7 @@ describe('AnalysisStorageService', () => {
   });
 
   it('logs a sharing-file write failure and continues with the other file', async () => {
-    jest.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('denied'));
+    fs.writeFileExclusive.mockRejectedValueOnce(new Error('denied'));
 
     await expect(
       service.ensureSharingFiles(WORKSPACE),
@@ -245,6 +246,21 @@ describe('AnalysisStorageService', () => {
     expect(await fs.readFile(join(ANALYSIS_ROOT, '.gitattributes'))).toBe(
       'manifest.json text eol=lf\n*.md text eol=lf\n',
     );
+  });
+
+  it('skips a dangling sharing-file link and an entry created after lstat', async () => {
+    const ignore = join(ANALYSIS_ROOT, '.gitignore');
+    const attributes = join(ANALYSIS_ROOT, '.gitattributes');
+    fs.lstat.mockResolvedValueOnce({ type: FileType.SymbolicLink, ctime: 0, mtime: 0, size: 0 });
+    fs.writeFileExclusive.mockRejectedValueOnce(Object.assign(new Error('already exists'), { code: 'EEXIST' }));
+
+    await service.ensureSharingFiles(WORKSPACE);
+
+    expect(fs.lstat).toHaveBeenNthCalledWith(1, ignore);
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(fs.writeFileExclusive).toHaveBeenCalledTimes(1);
+    expect(fs.writeFileExclusive).toHaveBeenCalledWith(attributes, expect.any(String));
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   describe('resolveAuthorizedAnalysisDir', () => {
@@ -383,6 +399,64 @@ describe('AnalysisStorageService', () => {
 
   describe('analysis manifest (v3)', () => {
     const slugDir = join(ANALYSIS_ROOT, 'demo');
+
+    it('stages the original JSON bytes and renames over the destination', async () => {
+      const manifest = manifestV3();
+      await service.writeManifest(slugDir, manifest);
+      await service.writeManifest(slugDir, manifest);
+
+      const [[first, content], [second]] = fs.writeFileExclusive.mock.calls;
+      expect(first).not.toBe(second);
+      expect(dirname(first)).toBe(slugDir);
+      expect(content).toBe(JSON.stringify(manifest, null, 2));
+      expect(fs.rename).toHaveBeenNthCalledWith(1, first, join(slugDir, 'manifest.json'));
+      expect(fs.rename).toHaveBeenNthCalledWith(2, second, join(slugDir, 'manifest.json'));
+      expect(fs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('attempts staged manifest cleanup on rename failure (cleanup fails: %s)', async (cleanupFails) => {
+      const failure = new Error('rename denied');
+      fs.rename.mockRejectedValueOnce(failure);
+      if (cleanupFails) fs.delete.mockRejectedValueOnce(new Error('delete denied'));
+
+      await expect(service.writeManifest(slugDir, manifestV3())).rejects.toBe(failure);
+
+      const [[temp]] = fs.writeFileExclusive.mock.calls;
+      expect(fs.delete).toHaveBeenCalledWith(temp);
+      expect(await fs.exists(temp)).toBe(cleanupFails);
+    });
+
+    it('retries a rename that a transient Windows lock refuses', async () => {
+      const locked = Object.assign(new Error('locked'), { code: 'EPERM' });
+      fs.rename.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+      const manifest = manifestV3();
+
+      await service.writeManifest(slugDir, manifest);
+
+      expect(fs.rename).toHaveBeenCalledTimes(3);
+      expect(await fs.readFile(join(slugDir, 'manifest.json'))).toBe(JSON.stringify(manifest, null, 2));
+    });
+
+    it('gives up after five refused renames and cleans up the staged file', async () => {
+      const locked = Object.assign(new Error('locked'), { code: 'EBUSY' });
+      fs.rename.mockRejectedValue(locked);
+
+      await expect(service.writeManifest(slugDir, manifestV3())).rejects.toBe(locked);
+
+      expect(fs.rename).toHaveBeenCalledTimes(5);
+      const [[temp]] = fs.writeFileExclusive.mock.calls;
+      expect(fs.delete).toHaveBeenCalledWith(temp);
+    });
+
+    it('leaves a staging path alone if exclusive creation finds an existing entry', async () => {
+      const failure = Object.assign(new Error('already exists'), { code: 'EEXIST' });
+      fs.writeFileExclusive.mockRejectedValueOnce(failure);
+
+      await expect(service.writeManifest(slugDir, manifestV3())).rejects.toBe(failure);
+
+      expect(fs.rename).not.toHaveBeenCalled();
+      expect(fs.delete).not.toHaveBeenCalled();
+    });
 
     it('round-trips a version-3 manifest', async () => {
       const manifest = manifestV3({ lifecycle: 'paused' });
@@ -561,8 +635,10 @@ describe('AnalysisStorageService', () => {
   describe('legacy archive', () => {
     const slugDir = join(ANALYSIS_ROOT, 'demo');
 
-    it('copies all files before deleting the source and keeps the archive listed', async () => {
+    it('copies run files, skips staging files, and keeps the archive listed', async () => {
       await service.writeManifest(slugDir, manifestV3());
+      const [[stagingPath]] = fs.writeFileExclusive.mock.calls;
+      await fs.writeFile(stagingPath, 'partial manifest');
       await fs.writeFile(join(slugDir, '01-project-profile.md'), 'phase');
       await fs.createDirectory(join(slugDir, 'nested'));
       await fs.writeFile(join(slugDir, 'nested', 'note.txt'), 'nested');
@@ -572,6 +648,7 @@ describe('AnalysisStorageService', () => {
 
       expect(archive).toContain('demo-v3-archive-');
       expect(await fs.exists(slugDir)).toBe(false);
+      expect(fs.copy).not.toHaveBeenCalledWith(stagingPath, expect.anything(), expect.anything());
       expect(await fs.readFile(join(archive, 'manifest.json'))).toBe(original);
       expect(await fs.readFile(join(archive, '01-project-profile.md'))).toBe(
         'phase',

@@ -9,6 +9,7 @@ import {
   registerCuratorAuthServices,
 } from './register';
 import { ProviderAuthResolver } from '../auth/provider-auth-resolver';
+import { BackgroundTargetResolver } from '../auth/background-target-resolver';
 import { DraftVerificationService } from '../auth/draft-verification.service';
 import { OpenRouterPricingService } from '../providers/openrouter';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -62,6 +63,21 @@ describe('required auth registration without the memory curator', () => {
     expect(
       c.resolve(AUTH_PROVIDERS_TOKENS.SDK_DRAFT_VERIFICATION),
     ).toBeInstanceOf(DraftVerificationService);
+  });
+
+  it('resolves the background target resolver before native runner registration', () => {
+    const { c } = setup();
+    c.registerInstance(TOKENS.SENTRY_SERVICE, {
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    });
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, { findExecutable: jest.fn() });
+    expect(
+      c.isRegistered(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY, true),
+    ).toBe(false);
+    expect(c.resolve(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER)).toBeInstanceOf(
+      BackgroundTargetResolver,
+    );
   });
 
   it('registers without persistence and resolves account singletons after phased startup without reading the DB', async () => {

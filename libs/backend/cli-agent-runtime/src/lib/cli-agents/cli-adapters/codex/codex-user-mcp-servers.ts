@@ -140,14 +140,24 @@ const ROOT_MARKERS_KEY_RE = /^["']?project_root_markers["']?\s*=\s*(.*)$/;
 const DEFAULT_ROOT_MARKERS_RE =
   /^\[\s*(?:"\.git"|'\.git')\s*,?\s*\]\s*(?:#.*)?$/;
 
+// The trust reader accepts only these table headers and doesn't decode basic-string keys.
+const SCANNED_PROJECT_HEADER_RE = /^\[projects\.(?:'[^']+'|"[^"\\]+")\]$/;
+const PROJECT_HEADER_LIKE_RE = /^\[\[?\s*["']?projects\b/;
+const PROJECT_KEY_LIKE_RE = /^["']?projects["']?\s*[.=]/;
+
 /** Longest excerpt of a config line quoted in a warning. */
 const LINE_EXCERPT_MAX = 120;
 
 export interface CodexUserMcpServerNames {
-  /** Distinct server names, sorted, `ptah` excluded. */
+  /** Distinct server names, sorted. The lane omits `ptah`. */
   names: string[];
   /** One line per file, name or declaration that could not be read. */
   warnings: string[];
+}
+
+interface CodexUserMcpDiscovery extends CodexUserMcpServerNames {
+  /** False when any configuration or project layer could not be classified. */
+  complete: boolean;
 }
 
 /**
@@ -155,9 +165,17 @@ export interface CodexUserMcpServerNames {
  * `workspaceRoot`. `options` exists for specs (`homeDir`, `codexHome`,
  * `caseInsensitive`); hosts pass nothing.
  */
+export function readCodexUserMcpServerNames(
+  workspaceRoot: string,
+  options: CodexTrustOptions & { includePtah: true },
+): Promise<CodexUserMcpDiscovery>;
+export function readCodexUserMcpServerNames(
+  workspaceRoot: string,
+  options?: CodexTrustOptions,
+): Promise<CodexUserMcpServerNames>;
 export async function readCodexUserMcpServerNames(
   workspaceRoot: string,
-  options: CodexTrustOptions = {},
+  options: CodexTrustOptions & { includePtah?: true } = {},
 ): Promise<CodexUserMcpServerNames> {
   const names = new Set<string>();
   const warnings: string[] = [];
@@ -169,7 +187,11 @@ export async function readCodexUserMcpServerNames(
   const homeText =
     homePath === null
       ? null
-      : await collectFrom(homePath, 'home Codex config', names, warnings);
+      : await collectFrom(homePath, 'home Codex config', names, warnings, options.includePtah);
+
+  if (options.includePtah && workspaceRoot && homeText !== null && hasUnclassifiedProjectTrust(homeText)) {
+    warnings.push('Could not classify project trust from the home Codex config.');
+  }
 
   const customMarkers =
     homeText === null ? null : customRootMarkersLine(homeText);
@@ -186,15 +208,24 @@ export async function readCodexUserMcpServerNames(
       workspaceRoot,
       options,
       warnings,
+      options.includePtah,
     )) {
       const path = workspaceFacet.configPath(layer);
       if (path !== null) {
-        await collectFrom(path, 'workspace Codex config', names, warnings);
+        await collectFrom(path, 'workspace Codex config', names, warnings, options.includePtah);
       }
     }
   }
 
-  return { names: [...names].sort(compareCodeUnits), warnings };
+  const result = { names: [...names].sort(compareCodeUnits), warnings };
+  if (!options.includePtah) return result;
+  const complete = warnings.length === 0;
+  const discovery: CodexUserMcpDiscovery = {
+    names: result.names,
+    warnings: complete ? [] : ['Codex MCP discovery could not classify all configured servers.'],
+    complete,
+  };
+  return discovery;
 }
 
 /**
@@ -205,6 +236,7 @@ function trustedProjectLayers(
   workspaceRoot: string,
   options: CodexTrustOptions,
   warnings: string[],
+  strict = false,
 ): string[] {
   // Codex compares the CANONICAL working directory with the trust keys
   // (header probe), so the walk and every comparison run on the real path.
@@ -216,7 +248,7 @@ function trustedProjectLayers(
     warnings,
   );
   if (start === null) return [];
-  const gitRoot = findGitRoot(start);
+  const gitRoot = findGitRoot(start, strict ? warnings : undefined);
   if (gitRoot === null) {
     return codexProjectTrusted(start, options) ? [start] : [];
   }
@@ -229,6 +261,9 @@ function trustedProjectLayers(
 
   const roots = [gitRoot];
   const pointedMainRoot = worktreeMainRoot(gitRoot);
+  if (strict && pointedMainRoot === null && statSync(join(gitRoot, GIT_ENTRY)).isFile()) {
+    warnings.push('Could not classify the Codex project worktree root.');
+  }
   const mainRoot =
     pointedMainRoot === null
       ? null
@@ -268,22 +303,25 @@ function realPathOrWarn(
 }
 
 /** The nearest directory at or above `start` holding a `.git` entry. */
-function findGitRoot(start: string): string | null {
+function findGitRoot(start: string, warnings?: string[]): string | null {
   for (let dir = start; ;) {
-    if (entryExists(join(dir, GIT_ENTRY))) return dir;
+    if (entryExists(join(dir, GIT_ENTRY), warnings)) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
 }
 
-function entryExists(path: string): boolean {
+function entryExists(path: string, warnings?: string[]): boolean {
   try {
     statSync(path);
     return true;
-  } catch {
+  } catch (error) {
     // degradation-audit: optional-capability - a missing or unstattable `.git`
     // entry means "not a project root here"; the walk continues upward.
+    if (errorCode(error) !== 'ENOENT') {
+      warnings?.push('Could not inspect a Codex project root marker.');
+    }
     return false;
   }
 }
@@ -311,6 +349,20 @@ function customRootMarkersLine(text: string): string | null {
   return null;
 }
 
+function hasUnclassifiedProjectTrust(text: string): boolean {
+  let topLevel = true;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('[')) {
+      topLevel = false;
+      if (PROJECT_HEADER_LIKE_RE.test(line) && !SCANNED_PROJECT_HEADER_RE.test(line)) return true;
+    } else if (topLevel && PROJECT_KEY_LIKE_RE.test(line)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Read one config file and add its server names. Returns the file text, or
  * `null` when the file is missing or unreadable.
@@ -320,6 +372,7 @@ async function collectFrom(
   label: string,
   names: Set<string>,
   warnings: string[],
+  includePtah = false,
 ): Promise<string | null> {
   let text: string;
   try {
@@ -343,7 +396,7 @@ async function collectFrom(
       );
       continue;
     }
-    if (name !== PTAH_SERVER_NAME) names.add(name);
+    if (includePtah || name !== PTAH_SERVER_NAME) names.add(name);
   }
 
   for (const line of unscannedDeclarations(text)) {

@@ -4,6 +4,7 @@
  * Consumed by every spec in the monorepo. Kept deliberately framework-agnostic
  * (no VS Code, no Angular, no Nest) so it can load inside any Jest runner.
  */
+export { KNOWN_UNPRICED_MODELS, PRICING_MODEL_INVENTORY } from '../lib/utils/pricing-model-inventory';
 export {
   createMockLogger,
   type LoggerLike,

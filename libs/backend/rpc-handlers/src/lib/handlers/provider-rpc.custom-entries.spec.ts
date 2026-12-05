@@ -138,6 +138,7 @@ function buildSuite(activeProviderId = 'anthropic'): Suite {
     },
     { listModels: jest.fn(async () => []) },
     { read: jest.fn() },
+    { getEligibility: jest.fn() },
   );
   handlers.register();
 
@@ -165,26 +166,25 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderRpcHandlers — custom-entry registration', () => {
-  it('declares the five new methods on METHODS', () => {
-    expect(ProviderRpcHandlers.METHODS).toEqual(
-      expect.arrayContaining([
-        'provider:listCustomEntries',
-        'provider:addCustomEntry',
-        'provider:updateCustomEntry',
-        'provider:removeCustomEntry',
-        'provider:testCustomEntry',
-      ]),
-    );
-  });
-
   it('registers every declared method exactly once', () => {
     const { rpc } = buildSuite();
     const registered = (rpc.registerMethod as jest.Mock).mock.calls.map(
       ([name]) => name as string,
     );
-    for (const method of ProviderRpcHandlers.METHODS) {
-      expect(registered.filter((name) => name === method)).toHaveLength(1);
-    }
+    expect(registered.sort()).toEqual([
+      'provider:addCustomEntry',
+      'provider:clearModelTier',
+      'provider:getAccountUsage',
+      'provider:getBackgroundEligibility',
+      'provider:getModelTiers',
+      'provider:getPlanLimits',
+      'provider:listCustomEntries',
+      'provider:listModels',
+      'provider:removeCustomEntry',
+      'provider:setModelTier',
+      'provider:testCustomEntry',
+      'provider:updateCustomEntry',
+    ]);
   });
 });
 

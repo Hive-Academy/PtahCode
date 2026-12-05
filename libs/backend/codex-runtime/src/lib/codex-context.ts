@@ -95,6 +95,27 @@ const MAX_NATIVE_CHILDREN = 256;
 const NATIVE_CHILD_LIMIT_MESSAGE =
   `Not tracked: native child limit (${MAX_NATIVE_CHILDREN}) reached; the child may still be running.`;
 const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'interrupted']);
+const PASSIVE_ITEM_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'contextCompaction']);
+const BACKGROUND_TERMINAL_CODES = new Set(['unauthorized', 'usageLimitExceeded', 'rateLimitExceeded', 'modelNotFound']);
+const backgroundHttpError = z.union([
+  z.object({ httpConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.httpConnectionFailed),
+  z.object({ responseStreamConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamConnectionFailed),
+  z.object({ responseStreamDisconnected: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamDisconnected),
+  z.object({ responseTooManyFailedAttempts: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseTooManyFailedAttempts),
+]);
+
+function backgroundTerminalCode(info: unknown): string | undefined {
+  if (typeof info === 'string' && BACKGROUND_TERMINAL_CODES.has(info)) return info;
+  if (typeof info !== 'object' || info === null) return undefined;
+  const parsed = backgroundHttpError.safeParse(info);
+  if (parsed.success && parsed.data.httpStatusCode === 401) return 'unauthorized';
+  if (parsed.success && parsed.data.httpStatusCode === 429) return 'rateLimitExceeded';
+  return undefined;
+}
+
+interface BackgroundProcessObserver {
+  onBackgroundProcess?(process: { readonly exited: Promise<void>; forceKill(): Promise<void> }): void;
+}
 
 interface NativeChildState {
   cardToolCallId: string;
@@ -111,6 +132,7 @@ interface NativeChildState {
 
 /** Operations serialize RPC admission, never the lifetime of a running turn. */
 class RuntimeContext implements CodexContext {
+  /** The live thread identity, also kept in memory for ephemeral threads. */
   private committedIdentity?: CodexThreadIdentity;
   private readonly process: CodexAppServerProcess;
   private readonly translator: CodexEventTranslator;
@@ -270,10 +292,18 @@ class RuntimeContext implements CodexContext {
       },
       options.logger,
     );
+    if (this.ephemeral) {
+      const observer = profile as CodexExecutionProfile & BackgroundProcessObserver;
+      observer.onBackgroundProcess?.(this.process);
+    }
   }
 
   stderrTail(maxBytes?: number): string {
     return this.process.stderrTail(maxBytes);
+  }
+
+  get exited(): Promise<void> {
+    return this.process.exited;
   }
 
   setUserInputAnswerHandler(
@@ -330,10 +360,36 @@ class RuntimeContext implements CodexContext {
     return this.settings.permissionLevel ?? this.profile.permissionLevel;
   }
 
+  private get ephemeral(): boolean {
+    return this.profile?.consumer === 'background';
+  }
+
+  private get toolsOff(): boolean {
+    return this.ephemeral && this.profile.background?.toolPolicy === 'none';
+  }
+
+  private checkBackgroundItems(items: readonly { readonly type: string }[]): void {
+    if (this.toolsOff && items.some(item => !PASSIVE_ITEM_TYPES.has(item.type))) {
+      throw new Error('Codex tools-off thread reported tool activity');
+    }
+  }
+
+  private resolveLevelPolicy(level: CodexPermissionLevel) {
+    return resolveCodexLevelPolicy(
+      this.profile.consumer,
+      level,
+      this.profile.cwd,
+      this.profile.codexSandboxMode,
+      this.profile.background?.toolPolicy,
+    );
+  }
+
   async open(
     resume?: CodexThreadIdentity,
     preserveTurnSettings = false,
   ): Promise<void> {
+    if (resume && this.ephemeral)
+      throw new Error('Codex background threads require a fresh open');
     this.turnHistory = resume !== undefined;
     this.preserveTurnSettings = this.turnHistory && preserveTurnSettings;
     await this.process.start();
@@ -347,12 +403,15 @@ class RuntimeContext implements CodexContext {
       .filter(Boolean)
       .join('\n\n');
     const threadConfig = this.threadConfig;
+    const threadPolicy = this.ephemeral
+      ? this.resolveLevelPolicy(this.profile.permissionLevel)
+      : this.profile;
     const params = codexRequestSchemas['thread/start'].params.parse({
       cwd: this.profile.cwd,
       ...(this.profile.model === undefined ? {} : { model: this.profile.model }),
-      approvalPolicy: this.profile.approvalPolicy,
+      approvalPolicy: threadPolicy.approvalPolicy,
       approvalsReviewer: 'user',
-      sandbox: this.profile.sandboxPolicy.mode,
+      sandbox: threadPolicy.sandboxPolicy.mode,
       ...(this.profile.systemPrompt !== undefined
         ? { baseInstructions: this.profile.systemPrompt }
         : {}),
@@ -360,6 +419,7 @@ class RuntimeContext implements CodexContext {
       ...(threadConfig && Object.keys(threadConfig).length > 0
         ? { config: threadConfig }
         : {}),
+      ...(this.ephemeral ? { ephemeral: true } : {}),
     });
     const result = resume
       ? await this.process.request('thread/resume', {
@@ -384,10 +444,14 @@ class RuntimeContext implements CodexContext {
       providerId: this.profile.providerId,
       profileFingerprint: this.profile.profileFingerprint,
     });
-    this.persistence = this.options.store.persist(identity).then(() => {
+    if (this.ephemeral) {
       this.committedIdentity = identity;
-    });
-    await this.persistence;
+    } else {
+      this.persistence = this.options.store.persist(identity).then(() => {
+        this.committedIdentity = identity;
+      });
+      await this.persistence;
+    }
     if (this.isClosed()) throw new Error('Codex context closed');
     if (resume) this.seedSubagentActivity({
       rootThreadId: result.thread.id, threads: [result.thread],
@@ -500,7 +564,16 @@ class RuntimeContext implements CodexContext {
   private onNotification(
     frame: Parameters<CodexAppServerHandlers['onNotification']>[0],
   ): void {
-    if (this.state === 'closed' || !this.committedIdentity) return;
+    if (this.state === 'closed') return;
+    if (this.toolsOff && (frame.method === 'item/started' || frame.method === 'item/completed')) {
+      this.checkBackgroundItems([codexNotificationSchemas[frame.method].parse(frame.params).item]);
+    }
+    const backgroundTurn = this.ephemeral &&
+      (frame.method === 'turn/started' || frame.method === 'turn/completed')
+      ? codexNotificationSchemas[frame.method].parse(frame.params).turn
+      : undefined;
+    if (backgroundTurn) this.checkBackgroundItems(backgroundTurn.items);
+    if (!this.committedIdentity) return;
     if (frame.method === 'thread/started') {
       const started = z.object({ thread: z.object({
         id: z.string(), parentThreadId: z.string().nullish(), model: z.string().nullish(),
@@ -619,6 +692,10 @@ class RuntimeContext implements CodexContext {
         this.bindChildTurn(parsed.threadId, parsed.turn.id);
     }
     for (let event of this.translator.translate(frame)) {
+      if (event.type === 'terminal' && event.error && backgroundTurn?.error) {
+        const code = backgroundTerminalCode(backgroundTurn.error.codexErrorInfo);
+        if (code) event = { ...event, error: { ...event.error, code } };
+      }
       // Events of an untracked child are dropped; its card says so.
       if (this.limitedNativeChildren.has(event.threadId)) continue;
       let linkNative = false;
@@ -1072,7 +1149,9 @@ class RuntimeContext implements CodexContext {
   private async start(input: CodexTurnInput): Promise<CodexTurnReceipt> {
     if (this.state !== 'idle') throw new Error('Codex turn is already active');
     const level = this.settings.permissionLevel ?? this.profile.permissionLevel;
-    const levelPolicy = this.levelPolicy;
+    const levelPolicy = this.ephemeral
+      ? this.resolveLevelPolicy(level)
+      : this.levelPolicy;
     const params = codexRequestSchemas['turn/start'].params.parse({
       threadId: this.identity.threadId,
       input: this.wireInput(input, !this.sentInitialInput),
@@ -1084,12 +1163,16 @@ class RuntimeContext implements CodexContext {
       approvalPolicy: levelPolicy.approvalPolicy,
       approvalsReviewer: 'user',
       cwd: this.profile.cwd,
+      ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       sandboxPolicy:
         levelPolicy.sandboxPolicy.mode === 'workspace-write'
           ? {
               type: 'workspaceWrite',
               networkAccess: levelPolicy.sandboxPolicy.networkAccess,
               writableRoots: [...levelPolicy.sandboxPolicy.writableRoots],
+              ...(this.ephemeral
+                ? { excludeSlashTmp: true, excludeTmpdirEnvVar: true }
+                : {}),
             }
           : levelPolicy.sandboxPolicy.mode === 'danger-full-access'
             ? { type: 'dangerFullAccess' }
@@ -1108,6 +1191,7 @@ class RuntimeContext implements CodexContext {
       if (params.model)
         this.translator.setThreadModel(this.identity.threadId, params.model);
       const result = await this.process.request('turn/start', params);
+      this.checkBackgroundItems(result.turn.items);
       if (!input.preservePendingUserInput) this.cancelPendingUserInput();
       const turnId = result.turn.id;
       if (params.model) this.translator.setTurnModel(this.identity.threadId, turnId, params.model);
@@ -1370,6 +1454,9 @@ class RuntimeContext implements CodexContext {
           threadId: this.identity.threadId,
           expectedTurnId: activeTurnId,
           input: wireInput,
+          ...(input.clientUserMessageId === undefined
+            ? {}
+            : { clientUserMessageId: input.clientUserMessageId }),
         });
         if (result.turnId !== activeTurnId)
           throw new Error('Codex steer identity mismatch');
@@ -1451,14 +1538,8 @@ class RuntimeContext implements CodexContext {
         .safeParse(patch);
       if (!parsed.success) throw new Error('Invalid Codex turn settings');
       const level = parsed.data.permissionLevel;
-      let nextPolicy = this.levelPolicy;
       if (level !== undefined && level !== this.settings.permissionLevel) {
-        nextPolicy = resolveCodexLevelPolicy(
-          this.profile.consumer,
-          level,
-          this.profile.cwd,
-          this.profile.codexSandboxMode,
-        );
+        const nextPolicy = this.resolveLevelPolicy(level);
         const nextIdentity: CodexThreadIdentity = Object.freeze({
           ...this.identity,
           profileFingerprint: codexProfileFingerprint({
@@ -1475,23 +1556,30 @@ class RuntimeContext implements CodexContext {
           ...('effort' in patch ? { effort: parsed.data.effort } : {}),
           permissionLevel: level,
         };
-        this.persistence = this.options.store.persist(nextIdentity).then(async () => {
-          if (this.isClosed()) {
-            try {
-              await this.options.store.markInactive(nextIdentity);
-            } catch {
-              this.options.logger.error(
-                'Codex identity could not be marked inactive',
-              );
-            }
-            throw new Error('Codex context closed');
-          }
+        const applySettings = () => {
           this.committedIdentity = nextIdentity;
           this.settings = nextSettings;
           this.levelPolicy = nextPolicy;
-        });
-        await this.persistence;
-        if (this.isClosed()) throw new Error('Codex context closed');
+        };
+        if (this.ephemeral) {
+          applySettings();
+        } else {
+          this.persistence = this.options.store.persist(nextIdentity).then(async () => {
+            if (this.isClosed()) {
+              try {
+                await this.options.store.markInactive(nextIdentity);
+              } catch {
+                this.options.logger.error(
+                  'Codex identity could not be marked inactive',
+                );
+              }
+              throw new Error('Codex context closed');
+            }
+            applySettings();
+          });
+          await this.persistence;
+          if (this.isClosed()) throw new Error('Codex context closed');
+        }
       } else {
         this.settings = {
           ...this.settings,
@@ -1652,7 +1740,7 @@ class RuntimeContext implements CodexContext {
     } catch {
       /* Failed persistence never adopts the orphan. */
     }
-    if (this.committedIdentity) {
+    if (this.committedIdentity && !this.ephemeral) {
       try {
         await this.options.store.markInactive(this.committedIdentity);
       } catch {

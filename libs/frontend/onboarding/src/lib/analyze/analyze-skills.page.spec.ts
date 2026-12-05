@@ -41,6 +41,9 @@ jest.mock('@ptah-extension/setup-wizard', () => ({
   isTerminalSetupRunStatus: jest.requireActual<
     typeof import('@ptah-extension/setup-wizard')
   >('@ptah-extension/setup-wizard').isTerminalSetupRunStatus,
+  safeFailureCopy: jest.requireActual<
+    typeof import('@ptah-extension/setup-wizard')
+  >('@ptah-extension/setup-wizard').safeFailureCopy,
   SetupRunStore: class SetupRunStore {},
   WizardRpcService: class WizardRpcService {},
 }));
@@ -1930,6 +1933,80 @@ describe('AnalyzeSkillsPage', () => {
     expect(page.state.consentOpen()).toBe(false);
   });
 
+  it.each([
+    [
+      'deferred-provider',
+      'grok',
+      'This provider is not available for background tasks yet. Choose another provider.',
+      'Choose a provider',
+    ],
+    [
+      'role-exception',
+      'openai-codex',
+      'This provider cannot run this step. Choose another provider.',
+      'Choose a provider',
+    ],
+    [
+      'not-installed',
+      'kimi-cli',
+      'This provider’s command-line app is not installed. Install it and try again.',
+        'Open provider settings',
+    ],
+    [
+      'runtime-unavailable',
+      'antigravity-cli',
+      'This provider could not start. Try again.',
+        'Open provider settings',
+    ],
+    [
+      'cooling-down',
+      'copilot-cli',
+      'This provider has reached a usage limit. Try again in 3 seconds.',
+      'Retry',
+    ],
+    [
+      'provider-unsupported',
+      'openai-codex',
+      'Setup cannot run with OpenAI Codex. Choose another provider.',
+      'Choose a provider',
+    ],
+  ] as const)(
+    'shows cause-specific Setup recovery for %s',
+    async (cause, provider, message, action) => {
+      const pair = { source: 'setup', provider, model: null } as const;
+      if (cause === 'cooling-down') {
+        setupStateResponse = {
+          ...pair,
+          kind: 'unavailable',
+          cause,
+          retryAfterMs: 2001,
+        };
+      } else if (cause === 'provider-unsupported') {
+        setupStateResponse = { ...pair, kind: 'invalid', cause };
+      } else {
+        setupStateResponse = { ...pair, kind: 'unavailable', cause };
+      }
+      const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const element = fixture.nativeElement as HTMLElement;
+      expect(
+        element.querySelector('[data-testid="setup-model-blocked"]')
+          ?.textContent,
+      ).toContain(message);
+      const recovery = element.querySelector<HTMLButtonElement>('[data-testid="setup-model-recovery-action"]');
+      expect(recovery?.textContent?.trim()).toBe(action);
+      if (action === 'Open provider settings') {
+        recovery?.click();
+        expect(requestSettingsTab).toHaveBeenCalledWith({
+          tab: 'providers', section: 'setup', providerId: provider,
+        });
+      }
+      fixture.destroy();
+    },
+  );
+
   it('blocked initial load hides skeleton and prior-result copy; blocked Re-run retains prior result; clicking Choose/Sign-in/Retry invokes settings deep link or retries', async () => {
     // 1. Blocked initial load (model-stale on Setup)
     setupStateResponse = {
@@ -1953,7 +2030,8 @@ describe('AnalyzeSkillsPage', () => {
     const alertText =
       element.querySelector('[data-testid="setup-model-blocked"]')
         ?.textContent ?? '';
-    expect(alertText).toContain('claude-old');
+    expect(alertText).toContain('no longer offers');
+    expect(alertText).not.toContain('claude-old');
     expect(alertText.toLowerCase()).not.toContain('previous');
     expect(alertText.toLowerCase()).not.toContain('workspace model');
     const actionBtn = element.querySelector<HTMLButtonElement>(
@@ -2040,7 +2118,7 @@ describe('AnalyzeSkillsPage', () => {
       section: 'setup',
     });
 
-    // 4b. #1586: the retired kimi-code id names its replacement instead of "no longer offered".
+    // A retired provider names its replacement.
     setupStateResponse = {
       kind: 'invalid',
       source: 'setup',
@@ -2054,7 +2132,7 @@ describe('AnalyzeSkillsPage', () => {
     expect(
       element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
     ).toContain(
-      'Setup uses kimi-code, a retired provider id. Its replacement, Kimi Code, runs only as a chat provider, which Setup cannot use. Choose another provider.',
+      'Setup uses a provider that has been replaced. Choose Kimi Code or another provider.',
     );
 
     // 5. Blocked Re-run (provider-unavailable -> Retry re-runs F27 guard + request)
@@ -2168,7 +2246,10 @@ describe('AnalyzeSkillsPage', () => {
     const element = fixture.nativeElement as HTMLElement;
     expect(
       element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
-    ).toContain('stale-race');
+    ).toContain('no longer offers');
+    expect(
+      element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
+    ).not.toContain('stale-race');
     expect(element.textContent).toContain('Angular Patterns');
     expect(
       element.querySelector('ptah-stack-skill-table td:has([role="alert"])'),

@@ -11,7 +11,6 @@ import {
   PtahBadgeDirective,
   PtahButtonDirective,
   PtahDescriptionListComponent,
-  PtahMeterComponent,
   PtahRingComponent,
   PtahSurfaceDirective,
 } from '@ptah-extension/ui';
@@ -31,7 +30,6 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
     PtahBadgeDirective,
     PtahButtonDirective,
     PtahDescriptionListComponent,
-    PtahMeterComponent,
     PtahRingComponent,
     PtahSurfaceDirective,
   ],
@@ -133,15 +131,24 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
                 <span class="tabular-nums text-base-content-muted">{{ row.valueText }}</span>
               </div>
               @if (row.percent !== null) {
-                <ptah-meter
-                  size="xs"
-                  [value]="row.percent"
-                  [max]="100"
-                  [label]="row.label"
-                  [tone]="row.tone"
-                  [hideLabel]="true"
-                  [showValue]="false"
-                />
+                <div
+                  class="h-2 overflow-hidden rounded-full bg-base-content/20"
+                  role="progressbar"
+                  [attr.aria-label]="row.label"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="row.percent"
+                  [attr.aria-valuetext]="row.valueText"
+                >
+                  <div
+                    class="h-full rounded-full"
+                    [class.bg-success]="row.tone === 'accent'"
+                    [class.bg-warning]="row.tone === 'warn'"
+                    [class.bg-error]="row.tone === 'err'"
+                    [class.bg-base-content/60]="row.tone !== 'accent' && row.tone !== 'warn' && row.tone !== 'err'"
+                    [style.width.%]="row.percent"
+                  ></div>
+                </div>
               }
             </div>
           }
@@ -156,13 +163,15 @@ import type { ProviderLimitCardVm } from './provider-limit-card.view-model';
       <footer
         class="mt-auto flex flex-col gap-ptah-controls border-t border-[var(--surface-border)] pt-ptah-heading min-w-0"
       >
-        <span
-          class="text-xs text-base-content-muted line-clamp-2 break-words"
-          [attr.title]="card().sourceLine"
-          data-testid="provider-limit-source"
-        >
-          {{ card().sourceLine }}
-        </span>
+        @if (card().sourceLine; as sourceLine) {
+          <span
+            class="text-xs text-base-content-muted line-clamp-2 break-words"
+            [attr.title]="sourceLine"
+            data-testid="provider-limit-source"
+          >
+            {{ sourceLine }}
+          </span>
+        }
         <div class="flex items-center justify-end gap-ptah-label">
           @if (card().action; as action) {
             <button

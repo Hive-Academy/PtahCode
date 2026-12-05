@@ -56,3 +56,12 @@ export {
 } from './retired-provider-ids';
 
 export { isChatBuiltinCommand } from './chat-builtin-commands';
+export {
+  UNKNOWN_USAGE_PROVIDER_ID,
+  USAGE_PROVIDER_ALIASES,
+  UNATTRIBUTED_MODEL_ID,
+  SESSION_RESIDUAL_MODEL_ID,
+  canonicalUsageProviderId,
+  isUsageSentinelModelId,
+  usageSentinelModelLabel,
+} from './usage-attribution';

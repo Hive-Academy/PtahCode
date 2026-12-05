@@ -1,19 +1,73 @@
+import { createReadStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
+import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 const usage = z.object({ input_tokens: z.number().int().nonnegative().default(0), cached_input_tokens: z.number().int().nonnegative().default(0), cache_write_input_tokens: z.number().int().nonnegative().default(0), output_tokens: z.number().int().nonnegative().default(0) }).passthrough();
 const lineSchema = z.object({ timestamp: z.string().optional(), type: z.string(), payload: z.record(z.string(), z.unknown()).optional() }).passthrough();
 const payloadSchema = z.object({ type: z.string().optional(), info: z.object({ last_token_usage: usage.optional() }).optional(), model: z.string().optional(), cwd: z.string().optional() }).passthrough();
+const rolloutThread = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/;
+const sessionMeta = z.object({ id: z.string().min(1) });
+const modelContext = z.object({ model: z.string().optional() });
+const MODEL_HEAD_BYTES = 256 * 1024;
+const MODEL_CHUNK_BYTES = 16 * 1024;
+const MAX_CACHED_LEDGER_MODELS = 20_000;
 
 export class CodexSource implements UsageSource {
   private readonly cache = new FileFactsCache();
+  // The host's singleton analytics service owns this cache across requests.
+  private readonly ledgerModels = new Map<string, string>();
   constructor(private readonly home = process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex')) {}
+
+  /** The ledger already scoped these native IDs. This lookup only supplies model evidence. */
+  async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal): Promise<ReadonlyMap<string, string | null>> {
+    const models = new Map<string, string | null>();
+    const missing = new Set<string>();
+    for (const id of threadIds) {
+      const cached = this.ledgerModels.get(id);
+      if (cached) models.set(id, cached);
+      else missing.add(id);
+    }
+    if (signal.aborted || !missing.size) return models;
+
+    const unreadableIds = new Set<string>();
+    const root = path.join(this.home, 'sessions');
+    for await (const folder of rolloutFolders(root, signal)) {
+      const names = await readRolloutDirectory(folder);
+      for (const name of names) {
+        if (signal.aborted) return models;
+        const threadId = rolloutThread.exec(name.name)?.[1];
+        if (!threadId || !missing.has(threadId) || !name.isFile()) continue;
+        try {
+          const model = await readRolloutModel(path.join(folder, name.name), threadId, signal);
+          if (model === undefined) continue;
+          models.set(threadId, !models.has(threadId) || models.get(threadId) === model ? model : null);
+        } catch {
+          if (signal.aborted) return models;
+          // A rollout can disappear or be unreadable while Codex is writing it.
+          unreadableIds.add(threadId);
+        }
+      }
+    }
+    if (!signal.aborted) {
+      for (const id of missing) {
+        const model = models.get(id);
+        if (!model || unreadableIds.has(id)) continue;
+        if (this.ledgerModels.size >= MAX_CACHED_LEDGER_MODELS) {
+          const oldest = this.ledgerModels.keys().next().value;
+          if (oldest !== undefined) this.ledgerModels.delete(oldest);
+        }
+        this.ledgerModels.set(id, model);
+      }
+    }
+    return models;
+  }
 
   async read(workspacePath: string, since: number, until: number, signal?: AbortSignal): Promise<UsageSourceResult> {
     const root = path.join(this.home, 'sessions');
@@ -60,18 +114,76 @@ export class CodexSource implements UsageSource {
       if (!payload.success) { malformed++; continue; }
       if (entry.data.type === 'session_meta') {
         cwd = payload.data.cwd ?? cwd;
-        const meta = z.object({ id: z.string().min(1) }).safeParse(entry.data.payload);
+        const meta = sessionMeta.safeParse(entry.data.payload);
         if (meta.success) sessionId = meta.data.id;
       }
-      if (entry.data.type === 'turn_context' || entry.data.type === 'session_meta') model = payload.data.model ?? model;
+      if (entry.data.type === 'turn_context' || entry.data.type === 'session_meta') {
+        model = payload.data.model ?? model;
+      }
       if (entry.data.type !== 'event_msg' || payload.data.type !== 'token_count') continue;
       const tokens = usage.safeParse(payload.data.info?.last_token_usage);
       if (!tokens.success) { malformed++; continue; }
       const timestampMs = Date.parse(entry.data.timestamp ?? '');
       if (!Number.isFinite(timestampMs) || tokens.data.cached_input_tokens > tokens.data.input_tokens) { malformed++; continue; }
       const eventId = createHash('sha256').update(JSON.stringify([entry.data.timestamp, model, tokens.data])).digest('hex');
-      facts.push({ key: `${sessionId ?? path.basename(file)}:${eventId}`, timestampMs, sessionId: sessionId ?? path.basename(file), sessionTitle: "Session " + (sessionId ?? path.basename(file)).slice(0, 8), providerId: 'codex', modelId: model, workspaceRoot: cwd, inputUncachedTokens: tokens.data.input_tokens - tokens.data.cached_input_tokens, cacheReadTokens: tokens.data.cached_input_tokens, cacheWriteTokens: tokens.data.cache_write_input_tokens, outputTokens: tokens.data.output_tokens, sourceId: 'codex', requestCount: 1 });
+      facts.push({ key: `${sessionId ?? path.basename(file)}:${eventId}`, timestampMs, sessionId: sessionId ?? path.basename(file), sessionTitle: "Session " + (sessionId ?? path.basename(file)).slice(0, 8), providerId: 'openai-codex', modelId: model, workspaceRoot: cwd, inputUncachedTokens: tokens.data.input_tokens - tokens.data.cached_input_tokens, cacheReadTokens: tokens.data.cached_input_tokens, cacheWriteTokens: tokens.data.cache_write_input_tokens, outputTokens: tokens.data.output_tokens, sourceId: 'codex', requestCount: 1 });
     }
     return { facts, malformed, partial: signal?.aborted ?? false };
   }
+}
+
+/** Confirm the ID and model from the rollout head without projecting usage events. */
+async function readRolloutModel(file: string, threadId: string, signal: AbortSignal): Promise<string | null | undefined> {
+  const stream = createReadStream(file, { encoding: 'utf8', end: MODEL_HEAD_BYTES - 1, highWaterMark: MODEL_CHUNK_BYTES, signal });
+  let pending = '';
+  let verified = false;
+  const models = new Set<string>();
+  const accept = (line: string): boolean => {
+    let raw: unknown;
+    // degradation-audit: reported - a malformed head line is skipped; without model evidence the
+    // ledger row stays visible as "Unattributed model" and is retried on the next lookup.
+    try { raw = JSON.parse(line); } catch { return true; }
+    const entry = lineSchema.safeParse(raw);
+    if (!entry.success) return true;
+    const { type, payload } = entry.data;
+    if (type === 'session_meta') {
+      const meta = sessionMeta.safeParse(payload);
+      if (meta.success && meta.data.id !== threadId) return false;
+      verified ||= meta.success;
+    }
+    if (type === 'session_meta' || type === 'turn_context') {
+      const context = modelContext.safeParse(payload);
+      const model = context.success ? context.data.model : undefined;
+      if (model && model !== 'unknown' && !isUsageSentinelModelId(model)) models.add(model);
+    }
+    return true;
+  };
+  for await (const chunk of stream) {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop() ?? '';
+    // Check all complete records already read for contradictory evidence.
+    for (const line of lines) if (!accept(line)) return undefined;
+    if (verified && models.size) return models.size === 1 ? [...models][0] : null;
+  }
+  if (pending && stream.bytesRead < MODEL_HEAD_BYTES && !accept(pending)) return undefined;
+  if (verified && models.size) return models.size === 1 ? [...models][0] : null;
+  return undefined;
+}
+
+async function readRolloutDirectory(folder: string) {
+  try {
+    return await fs.readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function* rolloutFolders(root: string, signal: AbortSignal, depth = 0): AsyncGenerator<string> {
+  if (signal.aborted) return;
+  if (depth === 3) { yield root; return; }
+  const entries = await readRolloutDirectory(root);
+  const pattern = depth === 0 ? /^\d{4}$/ : /^\d{2}$/;
+  const names = entries.filter((entry) => entry.isDirectory() && pattern.test(entry.name)).map((entry) => entry.name);
+  for (const name of names.sort().reverse()) yield* rolloutFolders(path.join(root, name), signal, depth + 1);
 }

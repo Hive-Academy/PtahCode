@@ -152,14 +152,15 @@ test.describe('Config-change permission survival (TASK_2026_264, pins TASK_2026_
     )) as { data?: { success?: boolean } };
     expect(authResponse.data?.success).toBe(true);
 
-    // Placebo guard for THIS trigger: prove a real disposal actually ran
+    // Placebo guard for THIS trigger: prove the real config refresh ran
     // rather than the request surviving because nothing happened at all.
-    // `auth:saveSettings` reaches `disposeAllSessions()` through its own
-    // explicit `sdkAdapter.reset()` (see the note above) rather than through
-    // ConfigWatcher for this particular RPC — that is still a real,
-    // production-triggered disposal, just not the watcher-mediated one.
+    // `auth:saveSettings` calls `sdkAdapter.reset()` (see the note above).
+    // Since TASK_2026_2400 that refresh no longer disposes every session at
+    // once: it marks live sessions stale, retires each at its turn boundary
+    // and re-initializes. The handler logs this line only after `reset()`
+    // has finished.
     await stdoutLog.waitForLine(
-      '[SessionLifecycle] Disposing all active sessions...',
+      'RPC: auth:saveSettings adapter reset completed',
       15_000,
     );
 

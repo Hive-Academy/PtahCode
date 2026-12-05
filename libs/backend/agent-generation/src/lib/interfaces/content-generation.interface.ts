@@ -9,7 +9,7 @@
 
 import { Result } from '@ptah-extension/shared';
 import type { GenerationStreamPayload } from '@ptah-extension/shared';
-import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
+import type { ResolvedSetupSnapshot, SetupLaunch } from '@ptah-extension/agent-sdk';
 import {
   AgentTemplate,
   AgentProjectContext,
@@ -17,12 +17,14 @@ import {
 } from '../types/core.types';
 
 /**
- * SDK configuration for internal query execution during content generation.
+ * Dispatch configuration for content generation.
  */
 export interface ContentGenerationSdkConfig {
   mcpServerRunning: boolean;
   mcpPort?: number;
   model?: string;
+  /** Frozen Setup launch. Takes precedence over the legacy snapshot and model. */
+  setupLaunch?: SetupLaunch;
   /**
    * Ephemeral per-launch Setup provider/model/auth snapshot. When present,
    * content generation dispatches directly with this snapshot's exact model
@@ -36,7 +38,7 @@ export interface ContentGenerationSdkConfig {
   enhancedPromptContent?: string;
   /** Absolute paths to plugin directories */
   pluginPaths?: string[];
-  /** Cancels remaining SDK work for this generation run. */
+  /** Cancels remaining content generation work for this run. */
   abortSignal?: AbortSignal;
 }
 
@@ -113,6 +115,8 @@ export interface IContentGenerationService {
         rejectedSections: number;
         /** Number of accepted, non-empty LLM section replacements. */
         tailoredSections: number;
+        /** Correlation ID for a native job that generated these sections. */
+        jobId?: string;
       },
       Error
     >

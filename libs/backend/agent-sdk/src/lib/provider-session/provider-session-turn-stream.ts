@@ -256,6 +256,7 @@ export async function* streamProviderSessionTurn(
         deps.stats(turn.payload);
         deps.usage?.record({
           sessionId: session.id,
+          nativeThreadId: session.nativeSessionId,
           providerId: session.prepared.seed.providerId,
           workspacePath: session.prepared.seed.workspacePath,
           turnId,

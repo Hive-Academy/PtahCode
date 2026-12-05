@@ -262,6 +262,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
  * AgentProcessManager uses this instead of ChildProcess when present.
  */
 export interface SdkHandle extends LaneAccountBindingFields {
+  /** Includes native turns that can run after the host's last submitted turn. */
+  isRootBusy?(): boolean;
   /** Native session values, when the adapter has a native source. */
   reportedSession?(): LaneReportedSession;
   /** Subscribes to the latest native session evidence, including while idle. */

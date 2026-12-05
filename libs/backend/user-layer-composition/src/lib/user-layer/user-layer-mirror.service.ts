@@ -320,18 +320,26 @@ export interface SaveCloneBodyResult {
 export interface WriteEnhancedSkillArgs {
   slug: string;
   newBody: string;
+  expectedBodyHash?: string;
 }
 
 export interface WriteEnhancedFileCloneArgs extends WorkspaceScopedArgs {
   kind: 'agent' | 'command';
   slug: string;
   newBody: string;
+  expectedBodyHash?: string;
 }
 
 export interface WriteEnhancedResult {
   slug: string;
   historyTs: string | null;
   currentContentHash: string;
+}
+
+interface StaleEnhancementResult {
+  slug: string;
+  historyTs: null;
+  stale: true;
 }
 
 export interface RevertCloneArgs extends WorkspaceScopedArgs {
@@ -1190,12 +1198,26 @@ export class UserLayerMirrorService {
   }
 
   async writeEnhancedSkill(
+    args: WriteEnhancedSkillArgs & { expectedBodyHash?: undefined },
+  ): Promise<WriteEnhancedResult>;
+  async writeEnhancedSkill(
     args: WriteEnhancedSkillArgs,
-  ): Promise<WriteEnhancedResult> {
+  ): Promise<WriteEnhancedResult | StaleEnhancementResult>;
+  async writeEnhancedSkill(
+    args: WriteEnhancedSkillArgs,
+  ): Promise<WriteEnhancedResult | StaleEnhancementResult> {
     return this.withSlugLock('skill', args.slug, async () => {
       const roots = this.getUserLayerRoots();
       const cloneDir = join(roots.skills, args.slug);
+      const skillFile = join(cloneDir, 'SKILL.md');
       this.assertUnderUserLayer(cloneDir);
+      this.assertUnderUserLayer(skillFile);
+
+      if (args.expectedBodyHash !== undefined &&
+          (!(await this.fileExists(skillFile)) ||
+            await this.isStaleSource(skillFile, args.expectedBodyHash))) {
+        return { slug: args.slug, historyTs: null, stale: true };
+      }
 
       let historyTs: string | null = null;
       if (await this.dirExists(cloneDir)) {
@@ -1204,8 +1226,6 @@ export class UserLayerMirrorService {
         await mkdir(cloneDir, { recursive: true });
       }
 
-      const skillFile = join(cloneDir, 'SKILL.md');
-      this.assertUnderUserLayer(skillFile);
       await this.writeTextAtomic(skillFile, args.newBody);
 
       const currentContentHash = await computeSourceHash(cloneDir);
@@ -1249,8 +1269,14 @@ export class UserLayerMirrorService {
   }
 
   async writeEnhancedFileClone(
+    args: WriteEnhancedFileCloneArgs & { expectedBodyHash?: undefined },
+  ): Promise<WriteEnhancedResult>;
+  async writeEnhancedFileClone(
     args: WriteEnhancedFileCloneArgs,
-  ): Promise<WriteEnhancedResult> {
+  ): Promise<WriteEnhancedResult | StaleEnhancementResult>;
+  async writeEnhancedFileClone(
+    args: WriteEnhancedFileCloneArgs,
+  ): Promise<WriteEnhancedResult | StaleEnhancementResult> {
     return this.withSlugLock(args.kind, args.slug, async () => {
       const roots = this.getUserLayerRoots(args.workspaceRoot);
       const rootDir = args.kind === 'agent' ? roots.agents : roots.commands;
@@ -1259,8 +1285,14 @@ export class UserLayerMirrorService {
       this.assertUnderUserLayer(cloneFile);
       this.assertUnderUserLayer(sidecarPath);
 
+      const exists = await this.fileExists(cloneFile);
+      if (args.expectedBodyHash !== undefined &&
+          (!exists || await this.isStaleSource(cloneFile, args.expectedBodyHash))) {
+        return { slug: args.slug, historyTs: null, stale: true };
+      }
+
       let historyTs: string | null = null;
-      if (await this.fileExists(cloneFile)) {
+      if (exists) {
         this.assertUnderUserLayer(cloneFile);
         historyTs = basename(
           await this.snapshotFileToHistory(rootDir, args.slug, cloneFile),

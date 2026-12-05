@@ -466,6 +466,17 @@ export class FollowUpQueueService {
     }
   }
 
+  /** The ordered stream can confirm consumption before the queue receipt arrives. */
+  handleConsumedPrompt(
+    sessionId: string,
+    clientMessageId: string,
+    outcome: 'delivered' | 'steered',
+    timestamp: number,
+  ): void {
+    const entry = this.store.get(clientMessageId);
+    if (entry?.sessionId === sessionId) this.deliver(clientMessageId, outcome, timestamp);
+  }
+
   /** Add the backend's held items of a session view this renderer missed. */
   async reconcile(tabId: string, sessionId: string): Promise<void> {
     const session = SessionId.safeParse(sessionId);
@@ -914,10 +925,14 @@ export class FollowUpQueueService {
     this.pump(tabId);
   }
 
-  private deliver(clientMessageId: string, outcome: 'delivered' | 'steered'): void {
+  private deliver(
+    clientMessageId: string,
+    outcome: 'delivered' | 'steered',
+    consumedAt?: number,
+  ): void {
     this.cancelReceiptCheck(clientMessageId);
     const entry = this.store.settle(clientMessageId, outcome);
-    if (entry) this.appendDeliveredBubble(entry);
+    if (entry) this.appendDeliveredBubble(entry, consumedAt);
   }
 
   private fail(clientMessageId: string, reason?: string, message?: string): void {
@@ -935,7 +950,7 @@ export class FollowUpQueueService {
   }
 
   /** The user bubble, once a turn took the item, on the tab still showing its session. */
-  private appendDeliveredBubble(entry: QueuedFollowUpEntry): void {
+  private appendDeliveredBubble(entry: QueuedFollowUpEntry, consumedAt?: number): void {
     const tab = this.findTab(entry.tabId);
     if (!tab?.claudeSessionId || tab.claudeSessionId !== entry.sessionId) return;
     if (tab.messages.some((message) => message.id === entry.clientMessageId)) return;
@@ -944,12 +959,13 @@ export class FollowUpQueueService {
       id: entry.clientMessageId,
       role: 'user',
       rawContent: entry.content,
+      ...(consumedAt === undefined ? {} : { timestamp: consumedAt }),
       files: entry.options?.files,
       ...(images && images.length > 0 ? { imageCount: images.length } : {}),
       sessionId: tab.claudeSessionId,
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
-    this.streamingHandler.recordUserPromptBoundary(tab.id, message);
+    if (consumedAt === undefined) this.streamingHandler.recordUserPromptBoundary(tab.id, message);
   }
 
   private onTabClosed(event: ClosedTabEvent): void {

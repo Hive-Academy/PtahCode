@@ -114,9 +114,8 @@ export class ConnectionSettingsMethods {
         const applyTo: 'global' | 'app' | 'workspace' =
           validated.applyTo ?? 'global';
         if (applyTo === 'workspace') {
-          // A workspace-scoped save affects only the active workspace: end
-          // its sessions and re-configure auth for it. `reset()` would end
-          // every workspace's sessions in this process.
+          // A workspace-scoped save refreshes auth and schedules retirement
+          // only for queries belonging to the active workspace.
           const workspacePath = scopeResolver.getActivePath();
           if (!workspacePath) {
             throw new RpcUserError(

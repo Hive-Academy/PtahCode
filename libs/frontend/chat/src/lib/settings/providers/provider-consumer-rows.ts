@@ -1,12 +1,20 @@
 import {
-  PROVIDER_SESSION_PROVIDER_IDS,
+  decideBackgroundAdmission,
+  decideRoleAdmission,
   getAnthropicProvider,
+  providerRuntimeFor,
   retiredProviderSuccessor,
-  unknownSetupProviderDetail,
+  toBackgroundMatrixProviderId,
+  type BackgroundAdmissionCause,
+  type BackgroundDisclosureKey,
+  type BackgroundEligibilityResult,
+  type BackgroundRoleAdmissionDecision,
   type ProviderModelTier,
   type SetupPairState,
 } from '@ptah-extension/shared';
 import type {
+  BackgroundSaveRejection,
+  ProvidersBackgroundEligibilitySection,
   ProvidersSettingsPatch,
   ProvidersSettingsSection,
   ProvidersSetupRowState,
@@ -70,22 +78,125 @@ export function formatProviderDisplayName(id: string): string {
   return id;
 }
 
-/**
- * Providers the Memory curator cannot run on. The backend refuses `openai-codex` for SDK-internal queries such as
- * curation (`libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts:165-167`, `codexNativeRuntimeRequired`):
- * Codex runs only through its native runtime. The picker lists it disabled ("not supported here") and readiness
- * blocks a save.
- */
-export const CURATOR_UNSUPPORTED_PROVIDER_IDS = [
-  'openai-codex',
-  ...PROVIDER_SESSION_PROVIDER_IDS,
-] as const;
+const ADMISSION_REASONS: Readonly<Record<BackgroundAdmissionCause, string>> = {
+  'phase-not-shipped': 'background roles are not available yet',
+  'deferred-provider': 'planned for a later phase',
+  'approved-exception': 'this provider is unavailable for this role',
+  'unsupported-on-host': 'the background runtime is unavailable on this host',
+  'not-installed': 'the provider CLI is not installed',
+  disconnected: 'the provider is disconnected',
+  'signed-out': 'the provider is signed out',
+  'stale-credentials': 'the provider credentials have expired',
+};
 
-/**
- * A provider session (Antigravity) runs only as a chat or agent runtime; the backend refuses it for every
- * SDK-internal query (`providerSessionNativeRuntimeRequiredMessage`), so no background role can use it.
- */
-export const BACKGROUND_UNSUPPORTED_PROVIDER_IDS = PROVIDER_SESSION_PROVIDER_IDS;
+const DISCLOSURE_COPY: Readonly<Record<BackgroundDisclosureKey, string>> = {
+  'tools-off-reads-workspace':
+    'In tools-off runs, the CLI can read workspace files with its built-in tools. Ptah refuses every edit, command and mode change it asks for.',
+  'vendor-retains-history':
+    'This CLI keeps its own local history of the prompt. Ptah cannot remove it.',
+  'not-verified': 'Not verified on a real install.',
+  'native-automatic-mode':
+    'Runs unattended in the provider’s automatic mode with no permission gating. Steps with tools can read and write workspace files.',
+  'checked-on-open': 'Sign-in is checked when the job starts.',
+};
+
+const AVAILABILITY_UNCHECKED: BackgroundRoleAdmissionDecision = {
+  selectable: false,
+  saveable: false,
+  dispatchable: false,
+  disclosures: [],
+};
+
+const SAVE_WITHOUT_ELIGIBILITY: BackgroundRoleAdmissionDecision = {
+  ...AVAILABILITY_UNCHECKED,
+  selectable: true,
+  saveable: true,
+};
+
+export function decideConsumerAdmission(
+  role: ProviderConsumerId,
+  providerId: string,
+  eligibility: BackgroundEligibilityResult | null,
+  isSavedPin = false,
+): BackgroundRoleAdmissionDecision {
+  const matrixId = toBackgroundMatrixProviderId(providerId);
+  if (!eligibility) {
+    return !providerId || providerRuntimeFor(matrixId) === 'claude-sdk'
+      ? SAVE_WITHOUT_ELIGIBILITY
+      : AVAILABILITY_UNCHECKED;
+  }
+  const facts = Object.hasOwn(eligibility.facts, matrixId)
+    ? eligibility.facts[matrixId]
+    : undefined;
+  const normalizedFacts = facts ?? {
+    connection: 'disconnected',
+    auth: 'signed-out',
+    stale: false,
+  };
+  const entries = eligibility.roleCells[role].map((cell) => [
+    cell,
+    Object.hasOwn(eligibility.cells[cell], matrixId)
+      ? eligibility.cells[cell][matrixId]
+      : undefined,
+  ] as const);
+  if (role === 'setup') {
+    return decideRoleAdmission(
+      role,
+      matrixId,
+      Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.cell])),
+      normalizedFacts,
+      Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.host])),
+      isSavedPin,
+    );
+  }
+  const entry = entries[0]?.[1];
+  return decideBackgroundAdmission({
+    role,
+    providerId: matrixId,
+    cell: entry?.cell,
+    host: entry?.host,
+    facts: normalizedFacts,
+    isSavedPin,
+  });
+}
+
+function retiredProviderMessage(
+  role: ProviderConsumerId,
+  provider: string,
+  eligibility: BackgroundEligibilityResult | null,
+): string | null {
+  const successor = retiredProviderSuccessor(provider);
+  if (!successor) return null;
+  const retired = `${provider} is a retired provider ID.`;
+  return decideConsumerAdmission(role, successor.id, eligibility).selectable
+    ? `${retired} Choose ${successor.name} or another provider.`
+    : `${retired} Choose another provider.`;
+}
+
+function admissionReason(
+  role: ProviderConsumerId,
+  provider: string,
+  eligibility: BackgroundEligibilityResult | null,
+  decision: BackgroundRoleAdmissionDecision,
+): string {
+  if (!eligibility) return 'could not check availability';
+  return retiredProviderMessage(role, provider, eligibility) ??
+    (decision.reasonKey ? ADMISSION_REASONS[decision.reasonKey] : 'the provider is unavailable');
+}
+
+export function backgroundSaveRejectionMessage(rejection: BackgroundSaveRejection): string {
+  const reason = rejection.cause
+    ? ADMISSION_REASONS[rejection.cause]
+    : rejection.code === 'AUTH_REQUIRED'
+      ? 'the provider needs to be signed in'
+      : rejection.code === 'MODEL_NOT_AVAILABLE'
+        ? 'the provider or model is unavailable'
+        : 'the provider or model was refused';
+  const step = rejection.blockingCell === 'setup-tools'
+    ? ' for Setup steps with tools'
+    : rejection.blockingCell === 'setup-tools-off' ? ' for Setup tools-off steps' : '';
+  return `Could not save${step}: ${reason}.`;
+}
 
 /** One background-consumer row descriptor for view rendering. */
 export interface BackgroundConsumerRow {
@@ -129,6 +240,13 @@ export interface BackgroundConsumerRow {
   readonly retryKey: 'setup' | 'memory' | 'enhancement';
   /** Provider ids this role cannot run on: listed disabled in its picker and blocked by `providerReadiness`. */
   readonly unsupportedProviders: readonly string[];
+  readonly excludedProviderReasons: Readonly<Record<string, string>>;
+  readonly providerNotices: Readonly<Record<string, readonly string[]>>;
+  readonly omittedProviders: readonly string[];
+  readonly effectiveNotices: readonly string[];
+  readonly inheritedId: string;
+  readonly inheritedProvider: ReturnType<typeof inheritedConsumerProvider>;
+  readonly readiness: ProviderReadiness | null;
 }
 
 export const ENHANCEMENT_HELPER_COPY =
@@ -138,7 +256,6 @@ export const ENHANCEMENT_HELPER_COPY =
 export interface ConsumerRouteInfo {
   readonly driverProviderId?: string | null;
   readonly resolvedAuthModality?: string | null;
-  readonly providers?: readonly ProviderRouteStatus[];
 }
 
 const AUTH_MODALITY_LABELS: Readonly<Record<string, string>> = {
@@ -169,18 +286,6 @@ export function setupInheritedProvider(
   state: SetupPairState | undefined,
   route: ConsumerRouteInfo | null,
 ): { readonly id: string; readonly name: string } | null {
-  if (
-    state?.kind === 'invalid' &&
-    state.source === 'workspace' &&
-    (state.cause === 'provider-unsupported' || state.cause === 'provider-unknown')
-  ) {
-    // The workspace's own active provider cannot run Setup, or no longer
-    // exists (#1544). Loading its models, or letting Save silently pin it,
-    // is the same dead end the issue banner already names a way out of —
-    // there is nothing usable to inherit, and the main route is the same
-    // unsupported provider, so it is not a fallback either.
-    return null;
-  }
   const id =
     state?.kind === 'unset'
       ? state.effective.provider
@@ -213,7 +318,6 @@ export interface ConsumerRowSpec {
   readonly modelKey: string;
   readonly section: ProvidersSettingsSection<unknown>;
   readonly retryKey: BackgroundConsumerRow['retryKey'];
-  readonly unsupportedProviders: readonly string[];
 }
 
 export function formatResolvedSummary(
@@ -228,10 +332,13 @@ export function formatResolvedSummary(
   return `${formatProviderDisplayName(provider)} · ${modelStr}`;
 }
 
-export function makeRow(
+function makeRow(
   spec: ConsumerRowSpec,
   route: ConsumerRouteInfo | null,
   scopeOf: ScopeLookup,
+  eligibility: BackgroundEligibilityResult | null,
+  providerIds: readonly string[],
+  workspaceProvider = inheritedConsumerProvider(route),
 ): BackgroundConsumerRow {
   const { id, name, provider, model, tier } = spec;
   // Provenance not known renders as Mixed sources (Decision 6); never a guessed 'global' source badge.
@@ -241,22 +348,49 @@ export function makeRow(
     modelScope = modelSource?.scope ?? 'mixed';
   const providerOverride = providerSource?.hasOverride === true,
     modelOverride = modelSource?.hasOverride === true;
-  const activeProvider = inheritedConsumerProvider(route);
-  const status = route?.providers?.find((entry) => entry.id === provider)?.status;
-  // The curator rides the active route on auth failure.
-  const fallbackProvider =
-    id === 'memory-curator' &&
-    provider &&
-    activeProvider &&
-    provider !== activeProvider.id &&
-    !spec.unsupportedProviders.includes(provider) &&
-    !spec.unsupportedProviders.includes(activeProvider.id) &&
-    (status === 'needs-key' || status === 'unauthenticated')
+  const inherited = eligibility?.inherited[id];
+  const activeProvider = inherited &&
+    toBackgroundMatrixProviderId(inherited.providerId) !== toBackgroundMatrixProviderId(workspaceProvider?.id ?? '')
+    ? { id: inherited.providerId, name: formatProviderDisplayName(inherited.providerId) }
+    : workspaceProvider;
+  const inheritedId = activeProvider?.id ?? '';
+  const inheritedDecision = decideConsumerAdmission(id, inheritedId, eligibility);
+  const readiness = providerReadiness(id, provider, eligibility, !!provider, inheritedId);
+  const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId &&
+    readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
       : null;
+  const inheritedModel = model || inherited?.model ||
+    (inherited?.modelSource === 'runtime-default' ? 'Runtime default' : `Default (${tier} tier)`);
+  const inheritedSummary = `Follows main agent → ${activeProvider?.name ?? 'Active provider'} → ${inheritedModel}`;
   const resolvedSummary = fallbackProvider
-    ? `${formatResolvedSummary(route, '', model, tier)} (saved ${formatProviderDisplayName(provider)} unavailable)`
-    : formatResolvedSummary(route, provider, model, tier);
+    ? `${inheritedSummary} (saved ${formatProviderDisplayName(provider)} unavailable)`
+    : provider ? formatResolvedSummary(route, provider, model, tier) : inheritedSummary;
+
+  const unsupportedProviders: string[] = [];
+  const omittedProviders: string[] = [];
+  const reasons: [string, string][] = [];
+  const notices = new Map<string, readonly string[]>();
+  for (const candidate of new Set([...providerIds, provider, inheritedId].filter(Boolean))) {
+    const decision = decideConsumerAdmission(id, candidate, eligibility, candidate === provider);
+    if (decision.cause === 'stale-credentials' && candidate !== provider) {
+      omittedProviders.push(candidate);
+    }
+    if (!decision.selectable) {
+      unsupportedProviders.push(candidate);
+      reasons.push([candidate, admissionReason(id, candidate, eligibility, decision)]);
+    } else {
+      const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
+      const toolsOffCell = id === 'setup' &&
+        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell;
+      if (toolsOffCell && toolsOffCell.status === 'supported' &&
+          decision.disclosures.includes('native-automatic-mode')) {
+        copy.push('Setup’s tools-off steps run with no tools.');
+      }
+      if (decision.reasonKey) copy.unshift(ADMISSION_REASONS[decision.reasonKey]);
+      if (copy.length) notices.set(candidate, copy);
+    }
+  }
   return {
     id,
     name,
@@ -284,7 +418,16 @@ export function makeRow(
     sectionStatus: spec.section.status,
     loaded: spec.section.data !== null,
     retryKey: spec.retryKey,
-    unsupportedProviders: spec.unsupportedProviders,
+    unsupportedProviders,
+    omittedProviders,
+    excludedProviderReasons: Object.fromEntries(reasons),
+    providerNotices: Object.fromEntries(notices),
+    effectiveNotices: notices.get(provider || inheritedId) ?? [],
+    inheritedId,
+    inheritedProvider: inheritedDecision.dispatchable || (!eligibility && inheritedDecision.selectable)
+      ? activeProvider
+      : null,
+    readiness,
   };
 }
 
@@ -307,8 +450,11 @@ export function buildConsumerRows(
   sources: ConsumerSources,
   route: ConsumerRouteInfo | null,
   scopeOf: ScopeLookup,
+  availability: ProvidersBackgroundEligibilitySection,
+  providerIds: readonly string[] = Object.keys(availability.data?.facts ?? {}),
 ): readonly BackgroundConsumerRow[] {
   const { setup, memory, enhancement } = sources;
+  const eligibility = availability.data;
   const committed = setup.data?.committed;
   const state = setup.data?.state;
   const followsWorkspace =
@@ -321,10 +467,16 @@ export function buildConsumerRows(
       : state?.kind === 'set'
         ? state.pair
         : state;
-  const providerName = pair?.provider
-    ? formatProviderDisplayName(pair.provider)
+  const inheritedSetup = eligibility?.inherited.setup;
+  const effectivePair = followsWorkspace && inheritedSetup
+    ? { provider: inheritedSetup.providerId, model: inheritedSetup.model }
+    : pair;
+  const providerName = effectivePair?.provider
+    ? formatProviderDisplayName(effectivePair.provider)
     : '(no provider)';
-  const summary = `${followsWorkspace ? 'Workspace model: ' : ''}${providerName} / ${pair?.model || '(no model chosen)'}`;
+  const modelName = effectivePair?.model ||
+    (followsWorkspace && inheritedSetup?.modelSource === 'runtime-default' ? 'Runtime default' : '(no model chosen)');
+  const summary = `${followsWorkspace ? 'Workspace model: ' : ''}${providerName} / ${modelName}`;
   const setupRow: BackgroundConsumerRow = {
     ...makeRow(
       {
@@ -340,10 +492,12 @@ export function buildConsumerRows(
         modelKey: 'setup.model',
         section: setup,
         retryKey: 'setup',
-        unsupportedProviders: CURATOR_UNSUPPORTED_PROVIDER_IDS,
       },
       route,
       () => ({ scope: 'global', hasOverride: false }),
+      eligibility,
+      providerIds,
+      setupInheritedProvider(state, route),
     ),
     resolvedSummary: summary,
     cellLabel: summary,
@@ -363,10 +517,11 @@ export function buildConsumerRows(
       modelKey: 'memory.curatorModel',
       section: memory,
       retryKey: 'memory',
-      unsupportedProviders: CURATOR_UNSUPPORTED_PROVIDER_IDS,
     },
     route,
     scopeOf,
+    eligibility,
+    providerIds,
   );
   const enhancementRow = makeRow(
     {
@@ -381,15 +536,19 @@ export function buildConsumerRows(
       modelKey: 'skills.enhancement.model',
       section: enhancement,
       retryKey: 'enhancement',
-      unsupportedProviders: BACKGROUND_UNSUPPORTED_PROVIDER_IDS,
     },
     route,
     scopeOf,
+    eligibility,
+    providerIds,
   );
   return [setupRow, memoryRow, enhancementRow];
 }
 
-export function setupModelIssue(state: SetupPairState | undefined): {
+export function setupModelIssue(
+  state: SetupPairState | undefined,
+  eligibility: BackgroundEligibilityResult | null,
+): {
   readonly message: string;
   readonly action: 'provider' | 'model' | 'sign-in' | 'retry';
   readonly provider: string | null;
@@ -400,9 +559,13 @@ export function setupModelIssue(state: SetupPairState | undefined): {
   const name = provider ? formatProviderDisplayName(provider) : '';
   const subject = source === 'setup' ? 'Setup' : 'The workspace model';
   const canUseWorkspace = source === 'setup';
+  const decision = provider && decideConsumerAdmission('setup', provider, eligibility);
+  const reasonKey = decision ? decision.reasonKey : undefined;
   if (cause === 'not-signed-in') {
     return {
-      message: `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
+      message: reasonKey === 'stale-credentials'
+        ? `${name} is not ready: ${ADMISSION_REASONS[reasonKey]}.`
+        : `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
       action: 'sign-in',
       provider,
       canUseWorkspace,
@@ -427,15 +590,28 @@ export function setupModelIssue(state: SetupPairState | undefined): {
       canUseWorkspace,
     };
   }
-  // #1544: name the way out, so a Codex main connection does not read as a dead end.
-  const problem =
-    cause === 'provider-missing'
-      ? 'has no provider selected'
-      : cause === 'provider-unknown'
-        ? unknownSetupProviderDetail(provider, name)
-        : `uses ${name}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
+  if (cause === 'cooling-down') {
+    return {
+      message: `${subject} is temporarily unavailable. Retry in ${Math.ceil(state.retryAfterMs / 1000)} s.`,
+      action: 'retry',
+      provider,
+      canUseWorkspace,
+    };
+  }
+  const retired = cause === 'provider-unknown' && retiredProviderMessage('setup', provider ?? '', eligibility);
+  const problem = cause === 'provider-missing'
+    ? 'has no provider selected'
+    : cause === 'provider-unknown'
+      ? `uses ${name}, a provider that is no longer offered`
+      : `is not ready: ${cause === 'runtime-unavailable'
+        ? ADMISSION_REASONS[reasonKey ?? 'unsupported-on-host']
+        : cause === 'role-exception'
+          ? ADMISSION_REASONS['approved-exception']
+          : cause === 'provider-unsupported'
+            ? (reasonKey ? ADMISSION_REASONS[reasonKey] : 'the provider cannot run Setup')
+            : ADMISSION_REASONS[cause]}`;
   return {
-    message: `${subject} ${problem}.`,
+    message: retired || `${subject} ${problem}.`,
     action: 'provider',
     provider,
     canUseWorkspace,
@@ -453,87 +629,41 @@ export function consumerPatch(
   return { enhancement: { provider, model: toBackendEnhancementModel(model) } };
 }
 
-/** Whether a chosen provider can be saved for a role; `blocking: false` is an advisory note only. */
+/** A draft or stored provider that needs attention. */
 export interface ProviderReadiness {
   readonly message: string;
   readonly setupProviderId: string | null;
   readonly providerDisplayName: string;
-  readonly blocking: boolean;
+  readonly cause?: BackgroundAdmissionCause;
 }
 
-/** Route statuses of the provider connections (`ProvidersSettingsStateService.route().data.providers`). */
-export interface ProviderRouteStatus {
-  readonly id: string;
-  readonly status: string;
-}
-
-/**
- * The readiness of a draft provider. `''` follows the main agent and is blocked only while no main provider is
- * active. A provider in `unsupportedProviders` (the role cannot run on it) is always blocked, with no setup action:
- * setting it up would not help. Fixed sentences only: never host text.
- */
 export function providerReadiness(
+  role: ProviderConsumerId,
   provider: string,
-  providers: readonly ProviderRouteStatus[],
-  hasActiveProvider: boolean,
-  unsupportedProviders: readonly string[] = [],
-  roleName = 'This role',
+  eligibility: BackgroundEligibilityResult | null,
+  isSavedPin = false,
+  inheritedProvider = '',
 ): ProviderReadiness | null {
-  if (!provider) {
-    return hasActiveProvider
-      ? null
-      : {
-          message: 'Choose a provider to start the main agent.',
-          setupProviderId: '',
-          providerDisplayName: 'main provider',
-          blocking: true,
-        };
-  }
-  const name = formatProviderDisplayName(provider);
-  // A retired id (#1586) has no connection to set up: name its replacement and offer no setup action.
-  const successor = retiredProviderSuccessor(provider);
-  if (successor) {
+  // A blank assignment can be saved without facts. Resolve its target when the host has supplied them.
+  const target = provider || (eligibility ? inheritedProvider : '');
+  if (!target && eligibility) {
     return {
-      message: successor.providerSession
-        ? `${provider} is a retired provider id. ${roleName} cannot run on its replacement, ${successor.name}. Choose another provider.`
-        : `${provider} is a retired provider id. Choose ${successor.name} or another provider.`,
-      setupProviderId: null,
-      providerDisplayName: name,
-      blocking: true,
+      message: 'Choose a provider to start the main agent.',
+      setupProviderId: '',
+      providerDisplayName: 'main provider',
     };
   }
-  if (unsupportedProviders.includes(provider)) {
-    return {
-      message: `${roleName} cannot run on ${name}. Choose another provider.`,
-      setupProviderId: null,
-      providerDisplayName: name,
-      blocking: true,
-    };
-  }
-  const status =
-    providers.find((entry) => entry.id === provider)?.status ??
-    'not-configured';
-  if (status === 'connected' || status === 'reachable' || status === 'authentication-deferred') return null;
-  // Local servers are `skipped` and some sign-ins `unknown`: the host cannot check them. Not a failure.
-  if (status === 'skipped' || status === 'unknown') {
-    return {
-      message: `Ptah cannot check ${name} before use. If requests fail, check that it is running and reachable.`,
-      setupProviderId: null,
-      providerDisplayName: name,
-      blocking: false,
-    };
-  }
-  const MESSAGES: Readonly<Record<string, string>> = {
-    'needs-key': `Add an API key to connect ${name}.`,
-    unauthenticated:
-      'Your credential is missing or expired; authenticate again.',
-    unreachable: `Could not reach ${name}; check the connection and retry.`,
-    'not-installed': `Install ${name} to use this connection.`,
-  };
+
+  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin);
+  if (decision.saveable) return null;
+  const name = formatProviderDisplayName(target);
+  const retired = eligibility && retiredProviderMessage(role, target, eligibility);
+  const reason = admissionReason(role, target, eligibility, decision);
   return {
-    message: MESSAGES[status] ?? `Set up ${name} when you are ready.`,
-    setupProviderId: provider,
+    message: retired || `${name} is not ready: ${reason}.`,
+    setupProviderId: decision.cause === 'not-installed' || decision.cause === 'disconnected' ||
+      decision.cause === 'signed-out' || decision.cause === 'stale-credentials' ? target : null,
     providerDisplayName: name,
-    blocking: true,
+    cause: decision.cause,
   };
 }

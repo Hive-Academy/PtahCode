@@ -157,6 +157,7 @@ export interface BootRefs extends ThothRuntimeRefs {
   /** SDK teardown must settle before the usage sink is drained. */
   sdkAdapter: {
     dispose: () => Promise<void>;
+    recordHostShutdown: () => void;
     getLiveSessionUsageIds?: () => string[];
   } | null;
   /**

@@ -10,7 +10,11 @@ import {
 } from './codex-app-server-process';
 import { CodexProtocolError } from './codex-protocol-validator';
 import { CodexMcpConfigError } from './codex-mcp-config';
-import { CodexRuntime, CodexPreTurnConfigRejectedError } from './codex-runtime';
+import {
+  CodexRuntime,
+  CodexPreTurnConfigRejectedError,
+  CodexRuntimeClosedError,
+} from './codex-runtime';
 import { CodexActiveSkillCatalog } from './codex-active-skill-catalog';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
@@ -379,6 +383,145 @@ describe('CodexRuntime', () => {
       expect(child.stdout.listenerCount('data')).toBe(0);
       expect(child.stdin.listenerCount('finish')).toBe(0);
     }
+  });
+
+  it('drains a pending executable lookup and fences late opens during shutdown', async () => {
+    const selected = await options.selectionSnapshot.selectForOpen();
+    let finishLookup!: (selection: typeof selected) => void;
+    jest.mocked(options.selectionSnapshot.selectForOpen).mockReturnValueOnce(
+      new Promise((resolve) => { finishLookup = resolve; }),
+    );
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const settled = jest.fn();
+    const closing = runtime.close().then(settled);
+
+    await expect(runtime.open(profile, undefined, undefined, selected))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    expect(settled).not.toHaveBeenCalled();
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+
+    finishLookup(selected);
+    await Promise.all([opening, closing]);
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('closes the registered child when shutdown interrupts initialization', async () => {
+    jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+      const child = new FakeChild('opening-thread');
+      child.holdMethod = 'initialize';
+      children.push(child);
+      return child;
+    });
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    const child = await waitForSpawnedChild();
+    expect(child.frames).toContainEqual(expect.objectContaining({ method: 'initialize' }));
+
+    await Promise.all([runtime.close(), opening]);
+    expect(child.exitCode).toBe(0);
+    expect(children).toHaveLength(1);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('fences a caller-aborted open after executable selection', async () => {
+    const selected = await options.selectionSnapshot.selectForOpen();
+    const controller = new AbortController();
+    jest.mocked(options.selectionSnapshot.selectForOpen).mockImplementationOnce(async () => {
+      controller.abort();
+      return selected;
+    });
+
+    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+    await expect(runtime.open(profile)).resolves.toBeDefined();
+  });
+
+  it('closes the context when the caller cancels in the open completion microtask', async () => {
+    const controller = new AbortController();
+    const onContextOpened = jest.fn().mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort());
+    });
+    runtime = new CodexRuntime({ ...options, usage: { onContextOpened } });
+
+    await expect(runtime.open(profile, undefined, undefined, undefined, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(CodexRuntimeClosedError);
+
+    expect(children).toHaveLength(1);
+    expect(children[0].exitCode).toBe(0);
+    await expect(runtime.open(profile)).resolves.toBeDefined();
+  });
+
+  it.each(['failed', 'aborted'] as const)(
+    'reports the observed exit at acquisition for a %s open even after the close deadline',
+    async (outcome) => {
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'] });
+      try {
+        jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+          const child = new FakeChild('opening-thread');
+          Object.defineProperty(child, 'pid', { value: undefined });
+          jest.spyOn(child.stdin, 'end').mockReturnValue(child.stdin);
+          jest.spyOn(child, 'kill').mockReturnValue(true);
+          if (outcome === 'failed') child.failMethod = 'initialize';
+          else child.holdMethod = 'initialize';
+          children.push(child);
+          return child;
+        });
+        const onProcessAcquired = jest.fn<void, [Promise<void>]>();
+        runtime = new CodexRuntime({ ...options, onProcessAcquired });
+        const controller = new AbortController();
+        const opening = expect(runtime.open(profile, undefined, undefined, undefined, {
+          signal: controller.signal,
+        })).rejects.toThrow(
+          outcome === 'failed' ? 'Codex context could not be opened' : CodexRuntimeClosedError,
+        );
+        const child = await waitForSpawnedChild();
+        expect(onProcessAcquired).toHaveBeenCalledTimes(1);
+        const receipt = onProcessAcquired.mock.calls[0][0];
+        const observedExit = jest.fn();
+        void receipt.then(observedExit);
+        if (outcome === 'aborted') controller.abort();
+        await jest.advanceTimersByTimeAsync(1000);
+        await opening;
+        await runtime.close();
+        expect(observedExit).not.toHaveBeenCalled();
+
+        child.emit('close', 0, null);
+        await receipt;
+        expect(observedExit).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('drains executable fallback without spawning the bundle after shutdown', async () => {
+    const { selected: installed } = await options.selectionSnapshot.selectForOpen();
+    const bundled = { ...installed, source: 'bundled' as const };
+    let fallbackStarted!: () => void;
+    const started = new Promise<void>((resolve) => { fallbackStarted = resolve; });
+    let finishFallback!: (selection: typeof bundled) => void;
+    jest.mocked(options.selectionSnapshot.activateFallback).mockImplementationOnce(() => {
+      fallbackStarted();
+      return new Promise((resolve) => { finishFallback = resolve; });
+    });
+    jest.mocked(options.spawner.spawnProcess).mockImplementation(() => {
+      const child = new FakeChild('installed-thread');
+      child.failMethod = 'model/list';
+      child.failCode = -32601;
+      children.push(child);
+      return child;
+    });
+    const opening = expect(runtime.open(profile)).rejects.toBeInstanceOf(CodexRuntimeClosedError);
+    await started;
+    const settled = jest.fn();
+    const closing = runtime.close().then(settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+
+    finishFallback(bundled);
+    await Promise.all([opening, closing]);
+    expect(options.selectionSnapshot.activateFallback).toHaveBeenCalledWith(installed, 'model/list');
+    expect(children).toHaveLength(1);
   });
 
   it('sends a native skill input only for an enabled skill advertised for the thread cwd', async () => {
@@ -1515,7 +1658,7 @@ describe('CodexRuntime', () => {
     const context = await runtime.open(profile);
     const [started, steered] = await Promise.all([
       context.startTurn({ text: 'first' }),
-      context.steer({ text: 'follow-up' }),
+      context.steer({ text: 'follow-up', clientUserMessageId: 'follow-up-1' }),
     ]);
     expect(steered).toEqual(started);
     expect(
@@ -1526,6 +1669,7 @@ describe('CodexRuntime', () => {
       threadId: 'thread-1',
       expectedTurnId: 'turn-1',
       input: [{ type: 'text', text: 'follow-up' }],
+      clientUserMessageId: 'follow-up-1',
     });
     await expect(context.startTurn({ text: 'overlap' })).rejects.toThrow(
       'already active',

@@ -21,8 +21,6 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import {
-  getAnthropicProvider,
-  unknownSetupProviderDetail,
   type SetupPairState,
   type WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
@@ -30,6 +28,7 @@ import { PtahAlertComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   normalizeSetupWorkspacePath,
   isTerminalSetupRunStatus,
+  safeFailureCopy,
   SetupRunStore,
   WizardRpcService,
 } from '@ptah-extension/setup-wizard';
@@ -49,7 +48,7 @@ import {
 import { AnalysisStepStore } from './analysis-step.store';
 
 type SetupRecoveryAction =
-  'choose-provider' | 'choose-model' | 'sign-in' | 'retry';
+    'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
 
 export interface SetupBlockView {
   readonly message: string;
@@ -96,67 +95,54 @@ function snapshotDraft(
   };
 }
 
-function formatProviderDisplayName(id: string): string {
-  const meta = getAnthropicProvider(id);
-  if (meta?.name) return meta.name;
-  return id.toLowerCase() === 'openai' ? 'OpenAI' : id;
-}
-
 function buildSetupBlock(
   state: SetupPairState,
   hasPriorResult: boolean,
 ): SetupBlockView | null {
   if (state.kind === 'set' || state.kind === 'unset') return null;
-  const providerName = state.provider
-    ? formatProviderDisplayName(state.provider)
-    : 'the selected provider';
-  const subject = state.source === 'setup' ? 'Setup' : 'The workspace model';
   const suffix = hasPriorResult
     ? ' Your previous results remain visible below.'
     : '';
   const base = {
+    message: `${safeFailureCopy(state)}${suffix}`,
     provider: state.provider,
     source: state.source,
     hasPriorResult,
   };
-  if (state.kind === 'unavailable') {
+  if (state.cause === 'not-installed' || state.cause === 'runtime-unavailable') {
     return {
       ...base,
-      message: `${subject} could not reach ${providerName}.${suffix}`,
+      actionLabel: 'Open provider settings',
+      action: 'open-provider',
+    };
+  }
+  if (
+    state.kind === 'unavailable' &&
+    state.cause !== 'deferred-provider' &&
+    state.cause !== 'role-exception'
+  ) {
+    return {
+      ...base,
       actionLabel: 'Retry',
       action: 'retry',
     };
   }
   if (state.cause === 'not-signed-in') {
-    const scope = state.source === 'setup' ? 'Setup' : 'the workspace model';
     return {
       ...base,
-      message: `${providerName} is not signed in for ${scope}.${suffix}`,
       actionLabel: 'Sign in',
       action: 'sign-in',
     };
   }
   if (state.cause === 'model-missing' || state.cause === 'model-stale') {
-    const detail =
-      state.cause === 'model-missing'
-        ? `has no model selected for ${providerName}`
-        : `uses ${state.model ?? 'a removed model'}, which ${providerName} no longer offers`;
     return {
       ...base,
-      message: `${subject} ${detail}.${suffix}`,
       actionLabel: 'Choose a model',
       action: 'choose-model',
     };
   }
-  const detail =
-    state.cause === 'provider-missing'
-      ? 'has no provider selected'
-      : state.cause === 'provider-unknown'
-        ? unknownSetupProviderDetail(state.provider, providerName)
-        : `uses ${providerName}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     ...base,
-    message: `${subject} ${detail}.${suffix}`,
     actionLabel: 'Choose a provider',
     action: 'choose-provider',
   };
@@ -976,7 +962,7 @@ export class AnalyzeSkillsPage implements OnInit {
     this.appState.requestSettingsTab({
       tab: 'providers',
       section: 'setup',
-      ...(block.action === 'sign-in' && block.provider
+      ...((block.action === 'sign-in' || block.action === 'open-provider') && block.provider
         ? { providerId: block.provider }
         : {}),
     });
