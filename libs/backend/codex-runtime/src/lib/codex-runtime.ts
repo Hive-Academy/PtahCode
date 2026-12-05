@@ -85,6 +85,7 @@ type RuntimeOptions = CodexRuntimeOptions & {
   readonly usage?: CodexRuntimeUsageNotifications | null;
   /** When set, each opened context gets exactly one child-budget observer. */
   readonly childBudget?: CodexChildBudgetPort | null;
+  readonly activeSkillCatalog?: import('./codex-active-skill-catalog').CodexActiveSkillCatalog;
 };
 
 const limitsUpdatedEnvelope = z.object({
@@ -200,6 +201,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private closed = false;
 
   constructor(private readonly options: RuntimeOptions) {}
+
 
   async readHistory(
     profile: CodexExecutionProfile,
@@ -338,6 +340,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
       () => {
         if (this.contexts.get(profile.contextId) === context)
           this.contexts.delete(profile.contextId);
+        this.options.activeSkillCatalog?.unregister(context);
         observer?.dispose();
         this.observers.delete(profile.contextId);
         this.stopChildBudget(profile.contextId, context);
@@ -359,6 +362,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
       observer?.activate();
       this.contextSelections.set(context, executable === openedSelection.selected
         ? openedSelection : { selected: executable });
+      this.options.activeSkillCatalog?.register(context, profile.cwd);
       this.attachChildBudget(profile.contextId, context);
       return context;
     } catch (error) {

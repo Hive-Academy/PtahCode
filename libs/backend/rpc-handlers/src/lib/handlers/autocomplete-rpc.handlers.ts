@@ -11,8 +11,10 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import {
   AutocompleteAgentsParams,
   AutocompleteCommandsParams,
+  providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+import { CODEX_RUNTIME_TOKENS, type CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
 import {
   parseAutocompleteAgentsParams,
   parseAutocompleteCommandsParams,
@@ -55,6 +57,8 @@ export class AutocompleteRpcHandlers {
     private readonly commandDiscovery: CommandDiscoveryService,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
+    @inject(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, { isOptional: true })
+    private readonly codexCatalog?: Pick<CodexActiveSkillCatalog, 'list'>,
   ) {}
 
   /**
@@ -136,12 +140,37 @@ export class AutocompleteRpcHandlers {
           );
         }
         try {
-          const { query, maxResults, workspaceRoot } = parsed;
+          const { query, maxResults, workspaceRoot, providerId } = parsed;
           this.logger.debug('RPC: autocomplete:commands called', {
             query,
             maxResults,
             workspaceRoot,
           });
+          const runtime = providerId === 'ptah-cli'
+            ? 'ptah-cli'
+            : providerRuntimeFor(providerId ?? 'anthropic');
+          if (runtime === 'codex-app-server') {
+            const names =
+              workspaceRoot && this.codexCatalog
+                ? await this.codexCatalog.list(workspaceRoot)
+                : [];
+            const lowerQuery = query?.toLowerCase() ?? '';
+            const matches = names.filter((name) =>
+              name.toLowerCase().includes(lowerQuery),
+            );
+            return {
+              success: true,
+              commands: matches.slice(0, maxResults ?? 20).map((name) => ({
+                name,
+                description: 'Codex skill',
+                scope: 'project',
+                source: 'skill',
+              })),
+            };
+          }
+          if (runtime !== 'claude-sdk') {
+            return { success: true, commands: [] };
+          }
           const result = await this.commandDiscovery.searchCommands({
             query: query || '',
             maxResults,

@@ -11,6 +11,8 @@ import {
 import { ClaudeRpcService } from './claude-rpc.service';
 import { VSCodeService } from './vscode.service';
 import { pickerWorkspaceScope } from './picker-workspace-scope.util';
+import { AuthStateService } from './auth-state.service';
+import { PtahCliStateService } from './ptah-cli-state.service';
 
 export interface CommandSuggestion {
   readonly name: string;
@@ -26,6 +28,8 @@ export interface CommandSuggestion {
 export class CommandDiscoveryFacade {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  private readonly authState = inject(AuthStateService);
+  private readonly ptahCliState = inject(PtahCliStateService);
   private readonly _isLoading = signal(false);
   private readonly _commands = signal<CommandSuggestion[]>([]);
   private readonly _isCached = signal(false);
@@ -50,12 +54,25 @@ export class CommandDiscoveryFacade {
    * Mirrors `AgentDiscoveryFacade._generation`; keep the two in step.
    */
   private _generation = 0;
+  private cachedProviderId: string | null = null;
+
+  private activeCatalogProviderId(): string {
+    return this.ptahCliState.selectedAgentId()
+      ? 'ptah-cli'
+      : this.authState.activeProviderId();
+  }
 
   /**
    * Fetch all commands from backend
    */
   async fetchCommands(): Promise<void> {
-    if (this._isCached()) {
+    const providerId = this.activeCatalogProviderId();
+    if (this.cachedProviderId !== providerId) {
+      this.clearCache();
+      this.cachedProviderId = providerId;
+    }
+    // Codex's app server owns a live skill catalog that can change mid-session.
+    if (this._isCached() && providerId !== 'openai-codex') {
       return;
     }
     if (this._isLoading()) {
@@ -69,6 +86,7 @@ export class CommandDiscoveryFacade {
       const result = await this.rpc.call('autocomplete:commands', {
         query: '',
         maxResults: 100,
+        providerId,
         // Same workspace-scoping convention as the `@` file picker
         // (TASK_2026_200). Read at call time; blank root omits the field.
         ...pickerWorkspaceScope(this.vscodeService.config().workspaceRoot),
@@ -78,6 +96,10 @@ export class CommandDiscoveryFacade {
       // rather than repopulating the cache that clearCache() just emptied.
       // Everything from here to the writes below is synchronous.
       if (generation !== this._generation) {
+        return;
+      }
+      if (providerId !== this.activeCatalogProviderId()) {
+        this.clearCache();
         return;
       }
 
@@ -99,6 +121,10 @@ export class CommandDiscoveryFacade {
         this._commands.set([]);
       }
     } catch (error: unknown) {
+      if (generation === this._generation && providerId !== this.activeCatalogProviderId()) {
+        this.clearCache();
+        return;
+      }
       const message =
         error instanceof Error ? error.message : 'Failed to fetch commands';
       console.error(

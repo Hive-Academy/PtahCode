@@ -96,7 +96,7 @@ interface Harness {
   sentry: MockSentryService;
 }
 
-function makeHarness(): Harness {
+function makeHarness(codexRuntime?: { list: jest.Mock }): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const agentDiscovery = createMockAgentDiscovery();
@@ -109,6 +109,7 @@ function makeHarness(): Harness {
     agentDiscovery,
     commandDiscovery,
     sentry as unknown as SentryService,
+    codexRuntime,
   );
 
   return {
@@ -246,6 +247,38 @@ describe('AutocompleteRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('autocomplete:commands', () => {
+    it('returns only enabled native Codex skills from the active workspace context', async () => {
+      const codexRuntime = { list: jest.fn().mockResolvedValue(['find-skills', 'other']) };
+      const h = makeHarness(codexRuntime);
+      h.handlers.register();
+      const result = await call<{ commands: Array<{ name: string }> }>(h, 'autocomplete:commands', {
+        providerId: 'openai-codex', workspaceRoot: '/work', query: 'find',
+      });
+      expect(result.commands.map((command) => command.name)).toEqual(['find-skills']);
+      expect(codexRuntime.list).toHaveBeenCalledWith('/work');
+      expect(h.commandDiscovery.searchCommands).not.toHaveBeenCalled();
+    });
+
+    it('does not borrow Claude commands for an unsupported provider', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<{ commands: unknown[] }>(h, 'autocomplete:commands', {
+        providerId: 'ptah-cli', workspaceRoot: '/work',
+      });
+      expect(result.commands).toEqual([]);
+      expect(h.commandDiscovery.searchCommands).not.toHaveBeenCalled();
+    });
+
+    it('uses Claude discovery for an Anthropic-compatible provider', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      await call(h, 'autocomplete:commands', {
+        providerId: 'openrouter', workspaceRoot: '/work',
+      });
+      expect(h.commandDiscovery.searchCommands).toHaveBeenCalledWith({
+        query: '', maxResults: undefined, workspaceRoot: '/work',
+      });
+    });
     it('forwards a populated query and maxResults to CommandDiscoveryService', async () => {
       const h = makeHarness();
       const commands = [{ name: '/help', description: 'show help' }];

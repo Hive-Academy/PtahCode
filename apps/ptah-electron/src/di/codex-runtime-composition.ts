@@ -57,6 +57,7 @@ import {
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   CODEX_RUNTIME_TOKENS,
+  CodexActiveSkillCatalog,
   CodexAccountUsageClient,
   CodexSessionHistoryError,
   registerCodexRuntime,
@@ -247,6 +248,14 @@ export function createElectronCodexScopeFactory(
       const workspace = input.parent.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
       registerCodexRuntime(container, {
         ...input.ports,
+        activeSkillCatalog: input.parent.isRegistered(
+          CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+          true,
+        )
+          ? input.parent.resolve<CodexActiveSkillCatalog>(
+              CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+            )
+          : undefined,
         usage: input.ports.usage
           ? { ...input.ports.usage, ...input.usageNotifications }
           : null,
