@@ -193,6 +193,26 @@ describe('McpCallerTokenRegistry', () => {
     });
   });
 
+  it('returns the issue subject for each ephemeral credential without exposing its token', () => {
+    const registry = new McpCallerTokenRegistry({ logger: logger() });
+    const binding = {
+      kind: 'session' as const,
+      sessionId: 'tab-a',
+      workspaceRoot: '/ws',
+      capability: 'privileged' as const,
+    };
+    const oldToken = registry.issue(binding, 'codex-chat:old', 60_000);
+    const newToken = registry.issue(binding, 'codex-chat:new', 60_000);
+    const input = { sessionId: 'tab-a', workspaceRoot: '/ws' };
+    const oldAuth = registry.authorize({ ...input, token: oldToken });
+    const newAuth = registry.authorize({ ...input, token: newToken });
+
+    expect(oldAuth).toMatchObject({ ok: true, credentialSubject: 'codex-chat:old' });
+    expect(newAuth).toMatchObject({ ok: true, credentialSubject: 'codex-chat:new' });
+    expect(JSON.stringify(oldAuth)).not.toContain(oldToken);
+    expect(JSON.stringify(newAuth)).not.toContain(newToken);
+  });
+
   it('rejects an expired lane token and a revoked subject', () => {
     const registry = new McpCallerTokenRegistry({
       logger: logger(),

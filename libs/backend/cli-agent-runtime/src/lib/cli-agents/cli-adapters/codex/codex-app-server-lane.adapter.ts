@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import {
   buildCodexExecutionProfile,
   codexQuotaExhausted,
@@ -1104,7 +1105,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const resolveRawSkill = async (
       message: string,
       retryMissing = false,
-    ): Promise<NonNullable<CodexTurnInput['skill']>> => {
+    ): Promise<CodexTurnInput['skill']> => {
+      // A leading absolute path such as /tmp has the same token shape as a
+      // slash skill. Give a real skill precedence, then send a path as text.
+      const leadingToken = leadingLaneCommand(message);
+      const existingAbsolutePath = leadingToken !== undefined &&
+        existsSync(`/${leadingToken}`);
       const deadline = retryMissing
         ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
         : undefined;
@@ -1137,12 +1143,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           skill = await lookup();
           lastLookupError = undefined;
         } catch (error) {
+          if (existingAbsolutePath) return undefined;
           if (!retryMissing) throw error;
           lastLookupError = error instanceof LaneTurnInputRefusal
             ? error
             : new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, { cause: error });
         }
-        if (skill || deadline === undefined) break;
+        if (skill || existingAbsolutePath || deadline === undefined) break;
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         await new Promise<void>((resolve) =>
@@ -1150,6 +1157,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         );
       } while (deadline !== undefined && Date.now() < deadline);
       if (lastLookupError) throw lastLookupError;
+      if (existingAbsolutePath) return skill;
       if (!skill)
         throw new LaneTurnInputRefusal(
           'This Codex skill is no longer available or enabled.',

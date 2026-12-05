@@ -359,7 +359,7 @@ export function createCodexChatHostPorts(
       }
       const secrets = new Map(user.secrets);
       let releasePtahCredential: (() => void) | undefined;
-      let attachmentSince = 0;
+      let ptahCredentialSubject: string | undefined;
       if (ptahSessionUrl) {
         for (const reference of secrets.keys()) {
           if (reference.startsWith('mcp.ptah.')) secrets.delete(reference);
@@ -367,11 +367,11 @@ export function createCodexChatHostPorts(
       }
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
         try {
-          attachmentSince = Date.now();
           const credentials = deps.mcpCredentials;
           if (!credentials || !routingId)
             throw new Error('Codex chat credential port is unavailable');
           const credentialSubject = `codex-chat:${randomUUID()}`;
+          ptahCredentialSubject = credentialSubject;
           let released = false;
           releasePtahCredential = () => {
             if (released) return;
@@ -435,6 +435,7 @@ export function createCodexChatHostPorts(
             );
           }
           releasePtahCredential = undefined;
+          ptahCredentialSubject = undefined;
           mcpServers.delete('ptah');
           deps.logger.warn(
             'Ptah MCP credential is unavailable for Codex chat.',
@@ -562,12 +563,13 @@ export function createCodexChatHostPorts(
           deps.billingAuth,
           deps.logger,
         );
+        const catalogSubject = ptahCredentialSubject;
         const awaitPtahCatalog =
           consumer === 'chat' &&
           ptahSessionUrl &&
           mcpServers.get('ptah')?.authReference ===
             CODEX_CHAT_PTAH_AUTH_REFERENCE &&
-          deps.catalogProbe
+          deps.catalogProbe && catalogSubject
             ? async (signal: AbortSignal): Promise<boolean> => {
                 const evidence = await deps.catalogProbe?.waitForSessionCatalog(
                   {
@@ -575,12 +577,13 @@ export function createCodexChatHostPorts(
                     sessionId: routingId as string,
                     workspaceRoot: cwd,
                     toolProfile: 'coding',
+                    credentialSubject: catalogSubject,
                   },
                   CODEX_CHAT_CATALOG_TIMEOUT_MS,
                   signal,
-                  attachmentSince,
                 );
-                return evidence?.catalogServedAt !== undefined;
+                return evidence?.credentialSubject === catalogSubject &&
+                  evidence?.catalogRequestedAt !== undefined;
               }
             : undefined;
         return secrets.size > 0

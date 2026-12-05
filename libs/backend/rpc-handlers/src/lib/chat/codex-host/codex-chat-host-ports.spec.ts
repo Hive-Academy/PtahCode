@@ -578,7 +578,9 @@ describe('Codex chat host ports', () => {
         sessionId: chatTab,
         workspaceRoot: workspace,
         toolProfile: 'coding',
+        credentialSubject: h.mcpCredentials.issue.mock.calls[0]?.[1],
         catalogServedAt: Date.now(),
+        catalogRequestedAt: 1,
         lastObservedAt: Date.now(),
       }),
     );
@@ -594,11 +596,32 @@ describe('Codex chat host ports', () => {
         sessionId: chatTab,
         workspaceRoot: prepared.profile.cwd,
         toolProfile: 'coding',
+        credentialSubject: expect.stringMatching(/^codex-chat:[0-9a-f-]{36}$/),
       },
       15_000,
       abort.signal,
-      expect.any(Number),
     );
+    waitForSessionCatalog.mockResolvedValueOnce({
+      port: 51820,
+      sessionId: chatTab,
+      workspaceRoot: workspace,
+      toolProfile: 'coding',
+      credentialSubject: 'codex-chat:previous-opening',
+      catalogRequestedAt: Date.now(),
+      catalogServedAt: Date.now(),
+      lastObservedAt: Date.now(),
+    });
+    expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(false);
+    waitForSessionCatalog.mockResolvedValueOnce({
+      port: 51820,
+      sessionId: chatTab,
+      workspaceRoot: workspace,
+      toolProfile: 'coding',
+      credentialSubject: h.mcpCredentials.issue.mock.calls[0]?.[1],
+      catalogServedAt: Date.now(),
+      lastObservedAt: Date.now(),
+    });
+    expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(false);
     waitForSessionCatalog.mockResolvedValueOnce(undefined);
     expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(false);
   });

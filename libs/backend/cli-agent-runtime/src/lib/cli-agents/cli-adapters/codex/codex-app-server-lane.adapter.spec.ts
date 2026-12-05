@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -478,6 +479,33 @@ describe('CodexAppServerLaneAdapter', () => {
     const handle = await h.adapter.runSdk(options({ task: 'summarize' }));
     expect(h.context.resolveSkillCommand).not.toHaveBeenCalled();
     expect(h.context.inputs).toHaveLength(1);
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  (existsSync('/tmp') ? it : it.skip)('sends an existing leading path as first-turn text after one skill lookup', async () => {
+    const h = harness();
+    const task = '/tmp contains the generated files. Summarize them.';
+    const handle = await h.adapter.runSdk(options({ task }));
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.inputs[0].text).toContain(task);
+    expect(h.context.inputs[0].skill).toBeUndefined();
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  (existsSync('/tmp') ? it : it.skip)('prefers a real slash skill over an existing absolute path', async () => {
+    const skill = {
+      type: 'skill', name: 'tmp', path: '/skills/tmp/SKILL.md',
+    } as const;
+    const h = harness((context, attempt) => {
+      if (attempt === 1) context.resolveSkillCommand.mockResolvedValueOnce(skill);
+    });
+    const handle = await h.adapter.runSdk(options({ task: '/tmp summarize' }));
+    expect(h.context.inputs[0]).toMatchObject({ skill });
     await terminal(h.context);
     await expect(handle.done).resolves.toBe(0);
     handle.abort.abort();
@@ -2484,6 +2512,19 @@ describe('CodexAppServerLaneAdapter lane turn input (B7)', () => {
       skill,
       text: expect.stringContaining('summarize'),
     });
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  (existsSync('/tmp') ? it : it.skip)('keeps an existing leading path as text on continuation', async () => {
+    const h = harness();
+    const handle = await started(h);
+    await terminal(h.context);
+    await handle.done;
+    const next = await handle.continue?.('/tmp contains generated files. Summarize them.');
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
+    expect(h.context.inputs.at(-1)?.skill).toBeUndefined();
     await terminal(h.context, 'turn-2');
     await expect(next?.done).resolves.toBe(0);
     handle.abort.abort();

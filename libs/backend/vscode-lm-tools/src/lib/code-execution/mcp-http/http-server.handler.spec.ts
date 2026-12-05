@@ -1460,11 +1460,19 @@ describe('HTTP caller authentication', () => {
     expect((await post('tools/list')).status).toBe(200);
     expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
 
-    onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: {
-      tools: [{ name: 'ptah_grep' }],
-    } });
+    onMCPRequest.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { jsonrpc: '2.0', id: 9, result: {
+        tools: [{ name: 'ptah_grep' }],
+      } };
+    });
     expect((await post('tools/list')).status).toBe(200);
-    expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeDefined();
+    const catalogEvidence = mcpAttachmentObserver.getSessionEvidence(key);
+    expect(catalogEvidence?.catalogRequestedAt).toBeDefined();
+    expect(catalogEvidence?.catalogServedAt).toBeGreaterThan(catalogEvidence?.catalogRequestedAt ?? 0);
+    expect(mcpAttachmentObserver.getSessionEvidence({
+      ...key, credentialSubject: 'tab-a',
+    })?.catalogRequestedAt).toBe(catalogEvidence?.catalogRequestedAt);
 
     onMCPRequest.mockResolvedValueOnce({ jsonrpc: '2.0', id: 9, result: {
       content: [{ type: 'text', text: 'private output' }],

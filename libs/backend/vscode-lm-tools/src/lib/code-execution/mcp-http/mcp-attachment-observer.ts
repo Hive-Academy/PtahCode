@@ -15,6 +15,8 @@ export interface McpSessionEvidenceKey {
   readonly sessionId: string;
   readonly workspaceRoot: string | undefined;
   readonly toolProfile: 'coding' | 'apps';
+  /** Optional credential issue identity; present for per-opening catalog waits. */
+  readonly credentialSubject?: string;
 }
 
 export interface McpSessionEvidence {
@@ -22,9 +24,12 @@ export interface McpSessionEvidence {
   readonly sessionId: string;
   readonly workspaceRoot: string;
   readonly toolProfile: 'coding' | 'apps';
+  readonly credentialSubject?: string;
   readonly initializedAt?: number;
   /** The authenticated HTTP handler served a catalog containing ptah_grep. */
   readonly catalogServedAt?: number;
+  /** The catalog request entered the HTTP handler before asynchronous tool listing. */
+  readonly catalogRequestedAt?: number;
   readonly lastToolCall?: Readonly<{
     time: number;
     outcome: 'success' | 'error' | 'denied';
@@ -35,7 +40,7 @@ export interface McpSessionEvidence {
 
 export type McpSessionEvidenceEvent =
   | { readonly kind: 'initialize'; readonly time: number }
-  | { readonly kind: 'catalog-served'; readonly time: number }
+  | { readonly kind: 'catalog-served'; readonly time: number; readonly requestedAt: number }
   | {
       readonly kind: 'tool-call';
       readonly time: number;
@@ -72,6 +77,7 @@ class McpAttachmentObserver implements IMcpAttachmentProbe {
       key.sessionId,
       normalizeWorkspaceRoot(key.workspaceRoot),
       key.toolProfile,
+      key.credentialSubject ?? null,
     ]);
   }
 
@@ -104,15 +110,19 @@ class McpAttachmentObserver implements IMcpAttachmentProbe {
       sessionId: key.sessionId,
       workspaceRoot: normalizeWorkspaceRoot(key.workspaceRoot),
       toolProfile: key.toolProfile,
+      ...(key.credentialSubject === undefined ? {} : { credentialSubject: key.credentialSubject }),
       ...(existing?.initializedAt === undefined ? {} : { initializedAt: existing.initializedAt }),
       ...(existing?.catalogServedAt === undefined ? {} : { catalogServedAt: existing.catalogServedAt }),
+      ...(existing?.catalogRequestedAt === undefined ? {} : { catalogRequestedAt: existing.catalogRequestedAt }),
       ...(existing?.lastToolCall === undefined ? {} : { lastToolCall: existing.lastToolCall }),
       lastObservedAt: event.time,
     };
     const updated: McpSessionEvidence = event.kind === 'initialize'
       ? { ...evidence, initializedAt: event.time }
       : event.kind === 'catalog-served'
-        ? { ...evidence, catalogServedAt: event.time }
+        ? event.requestedAt >= (existing?.catalogRequestedAt ?? -Infinity)
+          ? { ...evidence, catalogServedAt: event.time, catalogRequestedAt: event.requestedAt }
+          : evidence
         : { ...evidence, lastToolCall: { time: event.time, outcome: event.outcome, category: event.category } };
     this.sessionEvidence.delete(storedKey);
     this.sessionEvidence.set(storedKey, updated);
@@ -129,8 +139,10 @@ class McpAttachmentObserver implements IMcpAttachmentProbe {
     signal?: AbortSignal,
     notBefore = 0,
   ): Promise<McpSessionEvidence | undefined> {
+    // A credential subject identifies one opening without a wall-clock cutoff.
+    const minimumRequestedAt = key.credentialSubject === undefined ? notBefore : 0;
     const existing = this.getSessionEvidence(key);
-    if (existing?.catalogServedAt !== undefined && existing.catalogServedAt >= notBefore)
+    if (existing?.catalogRequestedAt !== undefined && existing.catalogRequestedAt >= minimumRequestedAt)
       return Promise.resolve(existing);
     if (signal?.aborted) return Promise.resolve(undefined);
     const storedKey = this.sessionKey(key);
@@ -145,7 +157,7 @@ class McpAttachmentObserver implements IMcpAttachmentProbe {
         resolve(evidence);
       };
       const onEvidence = (evidence?: McpSessionEvidence): void => {
-        if (evidence?.catalogServedAt !== undefined && evidence.catalogServedAt < notBefore)
+        if (evidence?.catalogRequestedAt === undefined || evidence.catalogRequestedAt < minimumRequestedAt)
           return;
         finish(evidence);
       };

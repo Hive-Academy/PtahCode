@@ -155,12 +155,12 @@ describe('authenticated main-chat session evidence', () => {
     mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time: Date.now() });
     mcpAttachmentObserver.recordSessionEvidence(
       { ...key, sessionId: 'other-tab' },
-      { kind: 'catalog-served', time: Date.now() },
+      { kind: 'catalog-served', time: Date.now(), requestedAt: Date.now() },
     );
     await Promise.resolve();
     expect(settled).toBe(false);
     const time = Date.now();
-    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time });
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time, requestedAt: time });
     expect((await waiting)?.catalogServedAt).toBe(time);
     expect((await mcpAttachmentObserver.waitForSessionCatalog(key, 1000))?.catalogServedAt)
       .toBe(time);
@@ -179,15 +179,47 @@ describe('authenticated main-chat session evidence', () => {
 
   it('does not reuse a catalog from an older attachment to the same tab', async () => {
     const oldTime = Date.now() - 100;
-    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: oldTime });
+    mcpAttachmentObserver.recordSessionEvidence(key, {
+      kind: 'catalog-served', time: oldTime, requestedAt: oldTime,
+    });
     let settled = false;
     const waiting = mcpAttachmentObserver.waitForSessionCatalog(key, 1000, undefined, oldTime + 1)
       .then((evidence) => { settled = true; return evidence; });
     await Promise.resolve();
     expect(settled).toBe(false);
     const newTime = Date.now();
-    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: newTime });
-    expect((await waiting)?.catalogServedAt).toBe(newTime);
+    mcpAttachmentObserver.recordSessionEvidence(key, {
+      kind: 'catalog-served', time: newTime, requestedAt: oldTime,
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    mcpAttachmentObserver.recordSessionEvidence(key, {
+      kind: 'catalog-served', time: newTime + 1, requestedAt: newTime,
+    });
+    expect((await waiting)?.catalogServedAt).toBe(newTime + 1);
+    expect((await mcpAttachmentObserver.waitForSessionCatalog(key, 1000, undefined, oldTime + 1))?.catalogRequestedAt)
+      .toBe(newTime);
+  });
+
+  it('isolates two openings of the same tab even when request timestamps are equal', async () => {
+    const time = Date.now();
+    const oldOpening = { ...key, credentialSubject: 'codex-chat:old' };
+    const newOpening = { ...key, credentialSubject: 'codex-chat:new' };
+    let settled = false;
+    const waiting = mcpAttachmentObserver.waitForSessionCatalog(newOpening, 1000, undefined, time + 100)
+      .then((evidence) => { settled = true; return evidence; });
+
+    mcpAttachmentObserver.recordSessionEvidence(oldOpening, {
+      kind: 'catalog-served', time, requestedAt: time,
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(mcpAttachmentObserver.getSessionEvidence(newOpening)).toBeUndefined();
+
+    mcpAttachmentObserver.recordSessionEvidence(newOpening, {
+      kind: 'catalog-served', time, requestedAt: time,
+    });
+    expect((await waiting)?.credentialSubject).toBe('codex-chat:new');
   });
 
   it('keeps handshake, catalog served, and tool-call outcomes separate', () => {
@@ -198,13 +230,16 @@ describe('authenticated main-chat session evidence', () => {
       workspaceRoot: '/projects/ptah',
     });
     expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
-    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: time + 1 });
+    mcpAttachmentObserver.recordSessionEvidence(key, {
+      kind: 'catalog-served', time: time + 1, requestedAt: time,
+    });
     mcpAttachmentObserver.recordSessionEvidence(key, {
       kind: 'tool-call', time: time + 2, outcome: 'denied', category: 'ptah',
     });
     expect(mcpAttachmentObserver.getSessionEvidence(key)).toMatchObject({
       initializedAt: time,
       catalogServedAt: time + 1,
+      catalogRequestedAt: time,
       lastToolCall: { time: time + 2, outcome: 'denied' },
     });
   });

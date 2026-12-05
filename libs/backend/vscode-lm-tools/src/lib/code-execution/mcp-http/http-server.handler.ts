@@ -8,7 +8,7 @@
 
 import * as http from 'http';
 import { z } from 'zod';
-import { mcpAttachmentObserver } from './mcp-attachment-observer';
+import { mcpAttachmentObserver, type McpSessionEvidenceEvent } from './mcp-attachment-observer';
 import { writeHttpMcpResponse } from './http-response-writer';
 import { HttpConnectionOwners } from './http-connection-owners';
 import type { McpNotificationHub } from './mcp-notification-hub';
@@ -624,6 +624,7 @@ async function handleHttpRequest(
           time: Date.now(),
         });
 
+      const requestStartedAt = Date.now();
       const mcpResponse = await onMCPRequest(mcpRequest);
       if (
         mcpRequest._callerAgentId &&
@@ -686,15 +687,25 @@ async function handleHttpRequest(
           workspaceRoot: normalizeWorkspaceRoot(binding.workspaceRoot),
           toolProfile: binding.toolProfile ?? 'coding',
         } as const;
+        const recordEvidence = (event: McpSessionEvidenceEvent): void => {
+          mcpAttachmentObserver.recordSessionEvidence(key, event);
+          if (accepted.credentialSubject !== undefined) {
+            mcpAttachmentObserver.recordSessionEvidence(
+              { ...key, credentialSubject: accepted.credentialSubject }, event,
+            );
+          }
+        };
         const time = Date.now();
         if (mcpRequest.method === 'initialize' && !mcpResponse.error) {
-          mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time });
+          recordEvidence({ kind: 'initialize', time });
         } else if (
           mcpRequest.method === 'tools/list' && !mcpResponse.error &&
           catalog?.success &&
           catalog.data.tools.some(({ name }) => name === 'ptah_grep')
         ) {
-          mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time });
+          recordEvidence({
+            kind: 'catalog-served', time, requestedAt: requestStartedAt,
+          });
         } else if (mcpRequest.method === 'tools/call') {
           const toolName = mcpRequest.params?.['name'];
           const category = typeof toolName !== 'string'
@@ -707,7 +718,7 @@ async function handleHttpRequest(
             : mcpResponse.error || toolErrorResultSchema.safeParse(mcpResponse.result).success
               ? 'error'
               : 'success';
-          mcpAttachmentObserver.recordSessionEvidence(key, {
+          recordEvidence({
             kind: 'tool-call', time, outcome, category,
           });
         }
