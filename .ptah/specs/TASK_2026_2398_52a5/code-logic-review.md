@@ -49,7 +49,7 @@ None found.
 
 ## Moderate and minor issues
 
-None found in the re-reviewed logic. `ptah_get_diagnostics` for the changed files returned unavailable after its 45-second window, including the newest Codex and UI files; this report does not claim a diagnostics pass. The parent reported focused writer tests 7/7 and RPC lint/typecheck 2/2 before these newest changes; their scoped checks remain the verification source.
+None found in the re-reviewed logic. The final merge audit found no blocking lifecycle regression. `ptah_get_diagnostics` was unavailable for the merged Codex runtime and Electron DI files because its TypeScript check exceeded its 1024 MB limit; this report does not claim a diagnostics pass. The parent reported the post-merge Codex runtime test target, affected lint/typecheck, and final merged Dev Codex main/native lane 2/2 passing; those checks are the verification source.
 
 ## Data flow
 
@@ -62,6 +62,7 @@ None found in the re-reviewed logic. `ptah_get_diagnostics` for the changed file
 7. Codex's scoped credential and authenticated catalog evidence release the first turn only after `ptah_grep` was served (`codex-chat-host-ports.ts:528-545`; `http-server.handler.ts:675-697`; `codex-chat-adapter.ts:449-464`) — OK; rebuilt Dev Luna probe passed.
 8. ACP main-chat requires the requested Ptah attachment before process open (`provider-session-start-options.ts:153-184`; `provider-session-pool.ts:367-383`) — OK for attachment, without a universal pre-prompt catalog claim.
 9. A fresh Codex CLI slash command forces `skills/list` with the official `forceReload` parameter and a per-request timeout, retries empty results for at most five seconds, and refuses before `runTurn` if absent (`codex-app-server-lane.adapter.ts:1104-1147,1175-1189`; `codex-context.ts:1001-1029`) — OK in tested failure and success paths.
+10. The merged runtime tracks pending opens before executable selection, fences late opens on abort/shutdown, observes a spawned child's actual exit, registers the native skill catalog only after context open, and unregisters it on close (`codex-runtime.ts:313-341,394-455,553-569`; `codex-runtime-composition.ts:248-274`) — OK. Tests cover delayed selection, initialization abort, late exit receipt, and catalog lifetime (`codex-runtime.spec.ts:388-560`).
 
 ## Requirements fulfilment
 
@@ -90,6 +91,7 @@ Implicit requirements addressed by these fixes: preserve source details when pro
 | Ptah catalog timeout | YES | Codex open rejects before turn | No live timeout injection in this review |
 | Codex lane skill absent after five seconds | YES | Typed refusal before turn | Missing-skill branch tested, while live probe covered successful invocation |
 | Late response to timed-out skill request | YES | Detached negative-ID reply ignored | None |
+| Shutdown while Codex selection or initialization is pending | YES | Pending-open abort and drain; child close | No merge-specific failure found |
 
 ## Verdict
 

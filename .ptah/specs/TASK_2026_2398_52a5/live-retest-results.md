@@ -1,6 +1,6 @@
 # Ptah Dev provider-parity evidence
 
-The live app used the integration worktree's Dev main process and renderer against the preserved `codex-live-fixture` workspace. Calls were paid and models were selected in the composer. The original smoke build and fixture worktrees remain separate.
+The live app used the integration worktree's Dev main process and renderer against the preserved `codex-live-fixture` workspace. Calls were paid and main-chat models were selected in the composer. Claude and Grok passed on the integration build before the final main merge; Codex main and the native Codex lane passed again after merging `origin/main` at `32f4d4c798` and rebuilding Electron Dev. The original smoke build and fixture worktrees remain separate.
 
 | Probe | Result | Evidence and limit |
 | --- | --- | --- |
@@ -17,4 +17,4 @@ The live app used the integration worktree's Dev main process and renderer again
 | Antigravity main | Blocked at agy sign-in, no MCP verdict | The final Dev probe returned `blocked-auth` before a model could be selected or any tool called. An earlier attempt found no `gemini-4-hydrogen-low` catalog entry after a bounded wait. Both are pre-tool blockers, not confirmed MCP failures. |
 | Kimi | Not retested | Earlier blank main-chat and no-evidence lane remain separate from confirmed MCP failures. |
 
-The rebuilt Codex `gpt-6-luna` main-chat first-turn catalog probe also passed, calling `ptah_grep` and the installed connector after the authenticated catalog gate. The opt-in Playwright probes write sanitized booleans, tool names and selected composer labels under ignored `.ptah/tmp/provider-parity-live/`; they do not retain credentials or full responses. Antigravity sign-in and the incomplete Claude/Kimi lane evidence remain outside a confirmed MCP verdict.
+The final merged Dev smoke passed 2/2: a fresh Codex CLI slash skill wrote the exact proof artifact, and Codex main with composer-selected `gpt-6-luna` called `ptah_grep`, `ptah_read_symbol`, and the installed connector after the authenticated catalog gate. The opt-in Playwright probes write sanitized booleans, tool names and selected composer labels under ignored `.ptah/tmp/provider-parity-live/`; they do not retain credentials or full responses. After the main merge, 14 backend/Electron lint/typecheck tasks, 8 renderer lint/typecheck tasks, Angular template typecheck, and the Codex runtime test target passed. A four-project backend related-test command was stopped after six minutes without a result; earlier focused backend suites passed before the merge. Antigravity sign-in and the incomplete Claude/Kimi lane evidence remain outside a confirmed MCP verdict.
