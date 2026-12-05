@@ -38,9 +38,8 @@ function isAuthoredUserClone(source: string, sourceDir: string, skillId: string)
     return sidecar?.kind === 'skill' && sidecar.slug === skillId &&
       sidecar.pluginId === pluginId && !sidecar.diverged &&
       readFileSync(join(sourceDir, 'SKILL.md')).equals(readFileSync(join(cloneDir, 'SKILL.md')));
-  } catch {
-    // An unreadable clone or ownership record cannot prove this source won.
-    return false;
+  } catch (error) {
+    throw new Error('Cannot verify authored skill clone ownership', { cause: error });
   }
 }
 

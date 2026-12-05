@@ -146,6 +146,13 @@ describe('assertCreatedSkillProjection', () => {
       .toThrow(/different skill/);
   });
 
+  it('reports an unreadable clone ownership record as a projection failure', () => {
+    const source = userClone();
+    writeFileSync(join(root, 'home', '.ptah', 'user', 'skills', skillId, ORIGIN_SIDECAR_FILENAME), '{');
+    expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
+      .toThrow(/Cannot verify authored skill clone ownership/);
+  });
+
   it('rejects a stale user-layer clone with different instructions', () => {
     const source = userClone(`ptah-harness-${skillId}`, '# Older proof');
     expect(() => assertCreatedSkillProjection(health(), root, skillId, source))
