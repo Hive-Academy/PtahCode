@@ -101,6 +101,7 @@ describe('PermissionHandlerService', () => {
   let emitTabClosed: (
     tabId: string,
     kind?: 'close' | 'forceClose' | 'reset',
+    sessionId?: string | null,
   ) => void;
 
   beforeEach(() => {
@@ -134,11 +135,18 @@ describe('PermissionHandlerService', () => {
       ),
       tabs: computed(() => tabSignals.tabs()),
       onTabClosed: (
-        listener: (event: { tabId: string; kind: 'close' | 'forceClose' | 'reset' }) => void,
+        listener: (event: {
+          tabId: string;
+          sessionId: string | null;
+          kind: 'close' | 'forceClose' | 'reset';
+        }) => void,
       ) => {
-        emitTabClosed = (tabId, kind = 'close') => listener({ tabId, kind });
+        emitTabClosed = (tabId, kind = 'close', sessionId = null) =>
+          listener({ tabId, sessionId, kind });
         return () => { emitTabClosed = () => undefined; };
       },
+      findTabsBySessionId: (sessionId: string) =>
+        tabSignals.tabs().filter((t) => t.claudeSessionId === sessionId),
       findTabByIdAcrossWorkspaces: (id: string) => {
         const tab = [...tabSignals.tabs(), ...tabSignals.backgroundTabs()].find((t) => t.id === id);
         return tab ? { tab, workspacePath: '/ws' } : null;
@@ -729,16 +737,56 @@ describe('PermissionHandlerService', () => {
       expect(service.targetTabsFor(request.id)).toEqual(['tab-2']);
     });
 
-    it('does not post a backend close when a normal close drops the prompt', () => {
+    it('closes the prompt on the backend when a plain close drops its only target', () => {
       const request = makePermissionRequest({ id: 'closed', tabId: 'tab-1' });
       service.handlePermissionRequest(request);
       service.attachPromptTargets(request.id, ['tab-1']);
 
-      emitTabClosed('tab-1', 'close');
+      emitTabClosed('tab-1', 'close', 'sess-1');
 
       expect(service.permissionRequests()).toEqual([]);
-      expect(vscodePostMessage).not.toHaveBeenCalled();
+      expect(vscodePostMessage).toHaveBeenCalledTimes(1);
+      expect(vscodePostMessage).toHaveBeenCalledWith({
+        type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+        payload: { id: 'closed', kind: 'unroutable' },
+      });
     });
+
+    it('closes the prompt on the backend when a reset drops its only target', () => {
+      // `resetTab` clears the tab's session id before it emits the event.
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: null }]);
+      const request = makePermissionRequest({ id: 'reset', tabId: 'tab-1' });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      emitTabClosed('tab-1', 'reset', 'sess-1');
+
+      expect(service.permissionRequests()).toEqual([]);
+      expect(service.targetTabsFor(request.id)).toEqual([]);
+      expect(vscodePostMessage).toHaveBeenCalledWith({
+        type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+        payload: { id: 'reset', kind: 'unroutable' },
+      });
+    });
+
+    it.each(['close', 'reset'] as const)(
+      'retargets the prompt to another tab showing the session on %s',
+      (kind) => {
+        tabSignals.tabs.set([
+          { id: 'tab-1', claudeSessionId: kind === 'reset' ? null : 'sess-1' },
+          { id: 'tab-2', claudeSessionId: 'sess-1' },
+        ]);
+        const request = makePermissionRequest({ id: 'same-session', tabId: 'tab-1' });
+        service.handlePermissionRequest(request);
+        service.attachPromptTargets(request.id, ['tab-1']);
+
+        emitTabClosed('tab-1', kind, 'sess-1');
+
+        expect(service.permissionRequests()).toEqual([request]);
+        expect(service.targetTabsFor(request.id)).toEqual(['tab-2']);
+        expect(vscodePostMessage).not.toHaveBeenCalled();
+      },
+    );
 
     it('closes the prompt on the backend when a force-close drops its only target', () => {
       const request = makePermissionRequest({ id: 'transferred', tabId: 'tab-1' });

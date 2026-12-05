@@ -23,6 +23,7 @@ import {
   ExecutionNode,
   MESSAGE_TYPES,
   UNKNOWN_AGENT_TOOL_CALL_ID,
+  type SessionId,
 } from '@ptah-extension/shared';
 import {
   type AskUserQuestionRequest,
@@ -138,35 +139,48 @@ export class PermissionHandlerService {
    * Constructor - sets up cleanup effect for expired requests
    */
   constructor() {
-    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId, kind }) => {
+    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId, sessionId }) => {
       const stalePromptIds = new Set<string>();
       let targetsChanged = false;
       for (const request of this._permissionRequests()) {
         const targets = this._promptTargetTabs.get(request.id);
+        let lostLastTarget = false;
         if (targets?.includes(tabId)) {
           const remaining = targets.filter((id) => id !== tabId);
           if (remaining.length === 0) {
-            stalePromptIds.add(request.id);
+            lostLastTarget = true;
           } else {
             this._promptTargetTabs.set(request.id, remaining);
             targetsChanged = true;
           }
         } else if (!targets?.length && (request.tabId === tabId || request.sessionId === tabId)) {
+          lostLastTarget = true;
+        }
+        if (!lostLastTarget) continue;
+        // Webview-routed approvals have no deadline (`timeoutAt: 0`), so a
+        // prompt that loses its last tab must stay answerable or be closed.
+        // Another open tab that still shows the session keeps it answerable
+        // (a `close` then leaves the session alive, and a `reset` never ends
+        // it).
+        const survivor = this.otherTabShowingSession(request.sessionId ?? sessionId, tabId);
+        if (survivor) {
+          this._promptTargetTabs.set(request.id, [survivor]);
+          targetsChanged = true;
+        } else {
           stalePromptIds.add(request.id);
         }
       }
       if (stalePromptIds.size > 0) {
-        // `forceClose` (pop-out transfer, failed Command Center restore)
-        // deliberately keeps the session's stream running. Pending approvals
-        // live only in this webview, so no other panel can answer them. Close
-        // each one explicitly so the backend stops waiting.
-        if (kind === 'forceClose') {
-          for (const id of stalePromptIds) {
-            this.vscodeService.postMessage({
-              type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
-              payload: { id, kind: 'unroutable' },
-            });
-          }
+        // No surface can answer these approvals any more. `reset` and
+        // `forceClose` keep the session running, and a `close` that orphans
+        // the session relies on `chat:abort` from another listener. Close each
+        // prompt explicitly so the backend stops waiting in every case; the
+        // host ignores a close for a request that has already settled.
+        for (const id of stalePromptIds) {
+          this.vscodeService.postMessage({
+            type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+            payload: { id, kind: 'unroutable' },
+          });
         }
         this._permissionRequests.update((requests) =>
           requests.filter((request) => !stalePromptIds.has(request.id)),
@@ -223,6 +237,17 @@ export class PermissionHandlerService {
   private _lastToolIdsMsgCount = -1;
   private _lastToolIdsKeyFingerprint = '';
   private _cachedToolIds = new Set<string>();
+
+  /** An open tab, other than `closedTabId`, that still shows `sessionId`. */
+  private otherTabShowingSession(
+    sessionId: string | null | undefined,
+    closedTabId: string,
+  ): string | undefined {
+    if (!sessionId || sessionId === closedTabId) return undefined;
+    return this.tabManager
+      .findTabsBySessionId(sessionId as SessionId)
+      .find((tab) => tab.id !== closedTabId)?.id;
+  }
 
   /**
    * Check if a request should be visible in the UI.
