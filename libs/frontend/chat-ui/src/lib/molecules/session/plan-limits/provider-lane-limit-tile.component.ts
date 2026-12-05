@@ -1,4 +1,4 @@
-import { DecimalPipe, formatNumber } from '@angular/common';
+import { DecimalPipe, NgTemplateOutlet, formatNumber } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { PlanLimitCardComponent, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective } from '@ptah-extension/ui';
 import { Clock, Info, OctagonAlert, TriangleAlert, LucideAngularModule } from 'lucide-angular';
@@ -19,12 +19,16 @@ const SOURCES = {
 @Component({
   selector: 'ptah-provider-lane-limit-tile',
   standalone: true,
-  imports: [DecimalPipe, LucideAngularModule, PlanLimitCardComponent, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
+  imports: [DecimalPipe, NgTemplateOutlet, LucideAngularModule, PlanLimitCardComponent, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let p = provider();
     @if (p.card; as card) {
-      <ptah-plan-limit-card class="block min-w-0" [vm]="card" density="dense" [attr.data-provider-id]="p.id" />
+      <div class="grid min-w-0 gap-1">
+        <ptah-plan-limit-card class="block min-w-0" [vm]="card" density="dense" [attr.data-provider-id]="p.id" />
+        <!-- Credits, individual allowance and local usage are not windows; keep them below the card. -->
+        <ng-container [ngTemplateOutlet]="extraTiles" [ngTemplateOutletContext]="{ $implicit: cardExtraTiles() }" />
+      </div>
     } @else {
     <div class="provider-card grid min-w-0 gap-1" role="group" [attr.aria-label]="p.label + ' plan limits'" [attr.data-provider-id]="p.id">
       <div class="flex min-w-0 items-center gap-1.5 text-xs">
@@ -100,7 +104,11 @@ const SOURCES = {
           </div>
         }
       }
-      @for (tile of otherTiles(); track tile.id) {
+      <ng-container [ngTemplateOutlet]="extraTiles" [ngTemplateOutletContext]="{ $implicit: otherTiles() }" />
+    </div>
+    }
+    <ng-template #extraTiles let-tiles>
+      @for (tile of tiles; track tile.id) {
         <div class="text-[11px] text-base-content-muted" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
           <div class="flex flex-wrap items-baseline justify-between gap-x-2">
             <span>{{ tile.label }}</span>
@@ -115,8 +123,7 @@ const SOURCES = {
           }
         </div>
       }
-    </div>
-    }
+    </ng-template>
   `,
   styles: `
     .provider-card {
@@ -156,6 +163,13 @@ export class ProviderLaneLimitTileComponent {
   protected readonly sourceChips = computed(() => [...new Set(this.provider().windows.flatMap(tile => tile.sourceChips))]);
   protected readonly otherTiles = computed(() => this.provider().windows.filter(tile =>
     tile.kind !== 'window' && !tile.unavailableReason));
+  /**
+   * The dense card already shows windows, limit-hit evidence, cooldown and
+   * status as its notice. Only allowance (credits, individual allowance) and
+   * local-usage tiles have no place in it, so they stay below the card.
+   */
+  protected readonly cardExtraTiles = computed(() => this.otherTiles().filter(tile =>
+    tile.kind === 'local-usage' || tile.id.startsWith('plan-allowance:')));
   private readonly windows = computed(() => this.provider().windows.filter(tile => tile.kind === 'window'));
   protected readonly stackWindowLabels = computed(() =>
     this.windows().some(tile => !tile.window?.group && tile.label.length > SHORT_LABEL_LENGTH),

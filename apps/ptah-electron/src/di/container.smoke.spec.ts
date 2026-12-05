@@ -449,10 +449,14 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
     },
   );
 
-  c.register<Pick<OpenRouterPricingService, 'getPricing'>>(
-    OpenRouterPricingService,
-    { useValue: { getPricing: jest.fn() } },
-  );
+  const fakePricing: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'> = {
+    getPricing: jest.fn(),
+    ensureHydrated: jest.fn(async () => false),
+  };
+  c.register(OpenRouterPricingService, { useValue: fakePricing });
+  // Production registers this singleton in registerAuthProvidersServices;
+  // usage analytics prices through it.
+  c.register(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PRICING, { useValue: fakePricing });
   c.register<Pick<SessionStatsReaderService, 'scanDatedUsage'>>(
     SessionStatsReaderService,
     { useValue: { scanDatedUsage: jest.fn() } },
