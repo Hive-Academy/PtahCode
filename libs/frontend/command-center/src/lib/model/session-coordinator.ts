@@ -279,7 +279,8 @@ export class CommandCenterSessionCoordinator {
    * Confirmed Work stop: abort the selected session's turn. Capture, output
    * and the send lock are left as they are; only a confirmed abort shows Stopped.
    */
-  public async stop(): Promise<void> {
+  /** True only when the abort succeeded and the stopped session is still the one shown. */
+  public async stop(): Promise<boolean> {
     const tabId = this.store.markedTabId();
     const workspace = this.store.workspace();
     const sessionId =
@@ -288,7 +289,7 @@ export class CommandCenterSessionCoordinator {
       this.store.sessionId();
     if (!sessionId) {
       this.store.setSessionStatus('stopped');
-      return;
+      return true;
     }
     const bindingIsCurrent = () =>
       this.store.markedTabId() === tabId &&
@@ -298,13 +299,17 @@ export class CommandCenterSessionCoordinator {
         sessionId: SessionId.from(sessionId),
         source: 'command-center',
       });
-      if (!bindingIsCurrent()) return;
-      if (result.success) this.store.setSessionStatus('stopped');
-      else this.fail('Could not stop the session.');
+      if (!bindingIsCurrent()) return false;
+      if (result.success) {
+        this.store.setSessionStatus('stopped');
+        return true;
+      }
+      this.fail('Could not stop the session.');
     } catch {
       // degradation-audit: reported — abort failure is shown through the safe fail message
       if (bindingIsCurrent()) this.fail('Could not stop the session.');
     }
+    return false;
   }
 
   /**

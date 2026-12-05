@@ -210,6 +210,13 @@ describe('CommandMicControlsComponent', () => {
       expect(spies.start).toHaveBeenCalledTimes(2);
     });
 
+    it('locks the mode menu for a paused hands-free draft (CodeRabbit 4813752567)', () => {
+      const fixture = render({ mode: 'hands-free', state: 'hands-free-paused', hasDraft: true });
+      expect(fixture.componentInstance.modeLocked()).toBe(true);
+      set(fixture, 'hasDraft', false);
+      expect(fixture.componentInstance.modeLocked()).toBe(false);
+    });
+
     it('offers Send now and Cancel before Pause listening once speech is in the draft', () => {
       const fixture = render({ mode: 'hands-free', state: 'hands-free-listening', hasDraft: true });
       const spies = spyOutputs(fixture);

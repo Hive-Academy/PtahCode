@@ -191,7 +191,8 @@ export class CommandMicControlsComponent {
   });
   public readonly micOpen = computed(() => MIC_OPEN_STATES.has(this.state()));
   public readonly modeLocked = computed(() =>
-    MODE_LOCKED_STATES.has(this.state()) || (this.state() === 'hands-free-listening' && this.hasDraft()));
+    MODE_LOCKED_STATES.has(this.state()) ||
+    (this.hasDraft() && (this.state() === 'hands-free-listening' || this.state() === 'hands-free-paused')));
   protected readonly menuVisible = computed(() => this.menuOpen() && !this.modeLocked());
   protected readonly modeLabel = computed(() => COMMAND_MIC_MODE_OPTIONS.find(option => option.mode === this.mode())?.label ?? 'Tap to narrate');
 

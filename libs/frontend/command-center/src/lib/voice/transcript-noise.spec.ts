@@ -73,7 +73,31 @@ describe('splitNarrationEndPhrase', () => {
     'resend it',
     "Please don't send it",
     'Fix the bug',
+    // CodeRabbit 4813752640: a quoted mention is not a cue.
+    'The button says "send it".',
+    'The label reads “send it”.',
+    // CodeRabbit 4813752644: a negation earlier in the same clause still negates.
+    'Save the draft but do not automatically send it.',
+    "We shouldn't ever send it",
   ])('does not treat an embedded or negated phrase "%s" as a cue', (input) => {
     expect(splitNarrationEndPhrase(input)).toEqual({ text: input, done: false });
+  });
+
+  it('still treats a terminal phrase after a closed negated clause as a cue', () => {
+    expect(splitNarrationEndPhrase('Do not touch the tests, send it.')).toEqual({
+      text: 'Do not touch the tests',
+      done: true,
+    });
+  });
+});
+
+describe('filterTranscriptNoise numbers (CodeRabbit 4813752636)', () => {
+  it.each([
+    ['-5', '-5'],
+    ['.5', '.5'],
+    ['um, -5 degrees', '-5 degrees'],
+    ['- , set it to five', 'set it to five'],
+  ])('keeps a sign or decimal point on a number in "%s"', (input, expected) => {
+    expect(filterTranscriptNoise(input)).toBe(expected);
   });
 });

@@ -23,7 +23,8 @@ const FILLER = /^(?:u+m+|u+h+m*|e+r+m*|h+m+|m{2,}|mhm)$/iu;
 
 const ATTACHABLE_PUNCTUATION = /^[,.;:!?…]+$/u;
 const TERMINAL_PUNCTUATION = /[.!?…]/u;
-const LEADING_SEPARATORS = /^[\s,;:.\-–—]+/u;
+/** Leftover separators; a sign or decimal point attached to a number (`-5`, `.5`) stays. */
+const LEADING_SEPARATORS = /^(?:[\s,;:–—]|[.-](?!\p{N}))+/u;
 const TRAILING_SEPARATORS = /[\s,;:\-–—]+$/u;
 const MEANINGFUL = /[\p{L}\p{N}]/u;
 const WORD_CORE = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/su;
@@ -80,10 +81,13 @@ export function filterTranscriptNoise(text: string): string {
 
 /**
  * Terminal end phrase ("that's all", "send it"), case-insensitive, trailing punctuation
- * ignored. It must be the last words of the clip and not a whole word glued to the one before.
+ * ignored. It must be the last words of the clip, not a whole word glued to the one before,
+ * and not opened by a quote (`says "send it".` only mentions the phrase).
  */
-const END_PHRASE = /(?<![\p{L}\p{N}_'’])(?:that['’]?s\s+all|send\s+it)[\s\p{P}]*$/iu;
-const NEGATED = /(?:^|[^\p{L}])(?:don['’]?t|do\s+not|never|not)\s*$/iu;
+const END_PHRASE = /(?<![\p{L}\p{N}_'’"“‘«])(?:that['’]?s\s+all|send\s+it)[\s\p{P}]*$/iu;
+/** A negation in the same clause, up to three words before the phrase ("do not automatically"). */
+const NEGATED =
+  /(?:^|[^\p{L}])(?:\p{L}*n['’]t|dont|do\s+not|never|not|cannot)(?:\s+[\p{L}'’]+){0,3}\s*$/iu;
 
 /**
  * Detects a terminal end phrase in an already filtered clip and strips it. Mid-sentence

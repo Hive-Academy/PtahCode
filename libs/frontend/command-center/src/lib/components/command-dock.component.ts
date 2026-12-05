@@ -107,7 +107,7 @@ export const commandDockStyles = `
         [state]="voiceOutputState()" [outputLevel]="outputLevel()"
         (togglePause)="togglePause.emit()" (skip)="skip.emit()" (toggleMute)="toggleMute.emit()" />
       <ptah-command-session-controls
-        [turnAbortable]="turnAbortable()" [runningAgents]="runningAgents()"
+        [turnAbortable]="turnAbortable()" [runningAgents]="runningAgents()" [sessionKey]="sessionKey()"
         (requestStatus)="requestStatus.emit()" (newSession)="newSession.emit()" (stopWork)="stopWork.emit()" />
       <div class="dock-status flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-base-content-muted">
         @if (sendErrorCopy(); as copy) {
@@ -142,6 +142,8 @@ export class CommandDockComponent {
   /** Work is running: a send goes out as a follow-up and Stop work is enabled. */
   public readonly turnAbortable = input(false);
   public readonly runningAgents = input(0);
+  /** The shown Command Center session, so Stop work confirms for that session only. */
+  public readonly sessionKey = input<string | null>(null);
   public readonly provider = input.required<CommandProviderReadiness>();
   public readonly voiceError = input<CommandVoiceError | null>(null);
   public readonly inputLevel = input(0);

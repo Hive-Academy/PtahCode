@@ -766,6 +766,145 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
+  describe('CodeRabbit review fixes', () => {
+    const waiting = <T>(work: Promise<T>) =>
+      Promise.race([
+        work,
+        new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
+      ]);
+
+    it('cancels a pending push-to-talk start on an early release (4813752552)', async () => {
+      const h = createHarness('ptt');
+      const ready = deferred<boolean>();
+      h.loop['providersReady'] = () => ready.promise;
+      const started = h.loop.startPtt();
+      await h.loop.releasePtt();
+      ready.resolve(true);
+      expect(await started).toBe(false);
+      expect(h.store.micState()).toBe('idle');
+      expect(h.loop['capture']).toBeNull();
+      expect(h.loop['pttPressedAt']).toBeNull();
+    });
+
+    it('drops queued turns with the awaited one on Stop (4813752607)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1);
+      h.loop.armTypedTurn(2);
+      h.loop.abandonAllTurns();
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      expect(h.loop['awaitingTurnToken']).toBeNull();
+      h.loop.armTypedTurn(3);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+      expect(h.onVoiceSend.mock.calls[1][1]).toBe(3);
+    });
+
+    it('keeps capturing hands-free speech while a send is admitted (4813752609)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', 'Run the tests');
+      expect(h.store.micState()).toBe('sending');
+      h.frame('start');
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      expect(h.store.draft().text).toBe('Run the tests');
+      send.resolve('sent');
+      await flush();
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
+        'Run the tests',
+        'then lint the lib',
+      ]);
+    });
+
+    it('does not wait for a cancelled draft transcription when sending (4813752612)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('old'));
+      h.loop.cancelDraft();
+      h.loop.editDraft('Typed request');
+      expect(await waiting(h.loop.finishDraft())).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Typed request', 'text');
+      await h.transcribe('old', 'late');
+      expect(h.store.draft().text).toBe('');
+    });
+
+    it('Done waits for a clip VAD already ended before releasing the mic (4813752618)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.frame('start');
+      h.frame('end');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.loop['capture']).not.toBeNull();
+      h.loop['onCaptureClip'](clip('a'), h.loop['captureEpoch']);
+      await h.transcribe('a', 'Final words');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Final words', 'voice');
+    });
+
+    it('never auto-sends a hands-free follow-up around a failed clip (4813752624)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', null);
+      await flush();
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.micState()).toBe('hands-free-listening');
+      h.frame('start');
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      await h.transcribe('b', 'Second part');
+      await flush();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.draft().text).toBe('Second part');
+    });
+
+    it('stops on a newly failed clip even when one already failed (4813752624)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('kept'));
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('kept', 'Keep this');
+      await h.transcribe('a', null);
+      void h.loop['onClip'](clip('b'));
+      const finished = h.loop.finishDraft();
+      await h.transcribe('b', null);
+      expect(await finished).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(
+        h.store.draft().segments.filter((s) => s.kind === 'clip' && s.state === 'failed'),
+      ).toHaveLength(2);
+    });
+
+    it('a stale send does not reset the next session mic state (4813752632)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('From session A');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      await h.loop.exit();
+      expect(await h.loop.start()).toBe(true);
+      expect(h.store.micState()).toBe('narrating');
+      send.resolve('sent');
+      await finished;
+      await flush();
+      expect(h.store.micState()).toBe('narrating');
+      expect(h.loop['capture']).not.toBeNull();
+    });
+  });
+
   describe('turns and exit', () => {
     it('queues a second armed turn behind the first boundary', async () => {
       const h = createHarness('hands-free');

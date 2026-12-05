@@ -7,8 +7,8 @@ import {
   computed,
   inject,
   input,
+  linkedSignal,
   output,
-  signal,
   viewChild,
 } from '@angular/core';
 import { LucideAngularModule, Plus, Square } from 'lucide-angular';
@@ -71,13 +71,15 @@ export class CommandSessionControlsComponent {
   public readonly turnAbortable = input(false);
   /** Running agents besides Ptah, for the confirmation detail. */
   public readonly runningAgents = input(0);
+  /** The shown session; a change closes an open confirmation so it never retargets. */
+  public readonly sessionKey = input<string | null>(null);
 
   public readonly requestStatus = output<void>();
   public readonly newSession = output<void>();
   /** Emitted once per confirmed stop; never on Keep running or Escape. */
   public readonly stopWork = output<void>();
 
-  public readonly confirming = signal(false);
+  public readonly confirming = linkedSignal({ source: this.sessionKey, computation: () => false });
   public readonly detail = computed(() => {
     const count = Math.max(0, Math.floor(this.runningAgents()));
     if (count === 0) return 'Ptah stops. Your draft stays.';

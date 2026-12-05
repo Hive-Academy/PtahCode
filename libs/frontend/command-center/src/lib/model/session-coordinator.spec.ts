@@ -320,7 +320,7 @@ describe('CommandCenterSessionCoordinator', () => {
     coordinator.startVoice();
     store.updateLevels(0.4, 0.6);
     store.setSessionStatus('running');
-    await coordinator.stop();
+    expect(await coordinator.stop()).toBe(true);
     expect(rpc.call).toHaveBeenCalledWith('chat:abort', {
       sessionId: sdkId,
       source: 'command-center',
@@ -337,7 +337,8 @@ describe('CommandCenterSessionCoordinator', () => {
     store.setSession(rootId, sdkId, '/repo');
     store.setSessionStatus('running');
     arrange();
-    await coordinator.stop();
+    // CodeRabbit 4813752557: a failed abort reports false so no success toast follows.
+    expect(await coordinator.stop()).toBe(false);
     expect(store.sessionStatus()).toBe('error');
     expect(store.toast()).toEqual({
       message: 'Could not stop the session.',
@@ -357,7 +358,7 @@ describe('CommandCenterSessionCoordinator', () => {
     store.setSession(otherId, 'new-session', '/repo');
     store.setSessionStatus('idle');
     resolveAbort({ success: false });
-    await pending;
+    expect(await pending).toBe(false);
     expect(store.sessionStatus()).toBe('idle');
     expect(store.toast()).toBeNull();
   });

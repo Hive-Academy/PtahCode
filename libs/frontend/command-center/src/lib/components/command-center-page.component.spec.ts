@@ -164,7 +164,7 @@ describe('CommandCenterPageComponent', () => {
     answerOrdinaryQuestion: jest.fn(),
     answerPermission: jest.fn(),
     startVoice: jest.fn(),
-    stopWork: jest.fn(async () => undefined),
+    stopWork: jest.fn(async () => true),
     selectedSessionId: signal<string | null>(null),
     liveDurationMs: signal<number | null>(null),
     shownInput: signal<{ kind: 'question' | 'approval' } | null>(null),
@@ -631,6 +631,20 @@ describe('CommandCenterPageComponent', () => {
     await fixture.whenStable();
     expect(controller.stopWork).toHaveBeenCalledTimes(1);
     expect(store.toast()).toEqual({ message: 'Work stopped.', tone: 'info' });
+    fixture.destroy();
+  });
+
+  it('keeps the failure toast when Stop work did not abort (CodeRabbit 4813752557)', async () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    store.setToast({ message: 'Could not stop the session.', tone: 'error' });
+    controller.stopWork.mockResolvedValueOnce(false);
+    dock.stopWork.emit();
+    await fixture.whenStable();
+    expect(controller.stopWork).toHaveBeenCalledTimes(1);
+    expect(store.toast()).toEqual({ message: 'Could not stop the session.', tone: 'error' });
     fixture.destroy();
   });
 

@@ -102,13 +102,16 @@ export class CommandVoiceLoop {
   private captureEpoch = 0;
   private starting: Promise<boolean> | null = null;
   private utteranceOpen = false;
+  /** VAD ended an utterance whose clip the worklet has not returned yet. */
+  private clipPending = false;
   private speechDetected = false;
   private pttPressedAt: number | null = null;
   private captureEndedAt: number | null = null;
   private finalClipWaiter: (() => void) | null = null;
   private completion: Promise<SubmitDraftResult | null> | null = null;
   private readonly retainedClips = new Map<string, PcmClip>();
-  private readonly inFlight = new Set<Promise<void>>();
+  /** Outstanding transcriptions, keyed to the draft generation they belong to. */
+  private readonly inFlight = new Map<Promise<void>, number>();
   private readonly submitWindow = new SubmitWindow();
   private cancelled: CancelledDraft | null = null;
   private outputMuted = false;
@@ -423,6 +426,13 @@ export class CommandVoiceLoop {
     this.finishTurn();
   }
 
+  /** Stop work: the awaited turn and every queued one end without narration. */
+  public abandonAllTurns(): void {
+    this.queuedTurns.length = 0;
+    if (this.awaitingTurnToken !== null)
+      this.abandonTurn(this.awaitingTurnToken, 'aborted');
+  }
+
   private finishTurn(): void {
     this.awaitingBoundary = false;
     this.currentReplyOrigin = null;
@@ -545,6 +555,7 @@ export class CommandVoiceLoop {
     const capture = this.capture;
     this.capture = null;
     this.utteranceOpen = false;
+    this.clipPending = false;
     this.speechDetected = false;
     this.vad.reset();
     if (!capture) return Promise.resolve();
@@ -562,7 +573,12 @@ export class CommandVoiceLoop {
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
     this.store.updateLevels(Math.min(1, rms * 5), playing ? 1 : 0);
-    if (this.store.micState() === 'sending') return;
+    // Hands-free keeps listening while a send is admitted; its clips park for the next draft.
+    if (
+      this.store.micState() === 'sending' &&
+      this.store.micMode() !== 'hands-free'
+    )
+      return;
     const transition = this.vad.processFrame(samples, timeMs, playing);
     const tap = this.store.micMode() === 'tap';
     if (transition === 'start') {
@@ -579,6 +595,7 @@ export class CommandVoiceLoop {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
       this.captureEndedAt = this.now();
+      this.clipPending = true;
       capture.endUtterance();
       if (tap) this.store.setMicState('narration-paused');
       this.updateCaptureHold();
@@ -593,6 +610,7 @@ export class CommandVoiceLoop {
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
+    if (epoch === this.captureEpoch) this.clipPending = false;
     if (clip && epoch === this.captureEpoch) {
       void this.onClip(clip);
       if (
@@ -600,7 +618,7 @@ export class CommandVoiceLoop {
         this.store.micMode() === 'hands-free' &&
         this.store.micState() === 'hands-free-listening'
       )
-        void this.finishDraft();
+        void this.startFinish(true);
     }
     waiter?.();
   }
@@ -612,11 +630,11 @@ export class CommandVoiceLoop {
     this.retainedClips.set(slotKey(slot), clip);
     this.publishDraft();
     this.updateCaptureHold();
-    await this.track(this.transcribe(slot, clip));
+    await this.track(this.transcribe(slot, clip), slot.generation);
   }
 
-  private async track(work: Promise<void>): Promise<void> {
-    this.inFlight.add(work);
+  private async track(work: Promise<void>, generation: number): Promise<void> {
+    this.inFlight.set(work, generation);
     try {
       await work;
     } finally {
@@ -664,22 +682,38 @@ export class CommandVoiceLoop {
     if (done) void this.finishDraft();
   }
 
-  private async settleInFlight(): Promise<void> {
-    while (this.inFlight.size > 0) await Promise.all([...this.inFlight]);
+  /** Waits for the transcriptions of one draft generation; a cancelled draft's are not awaited. */
+  private async settleInFlight(generation: number): Promise<void> {
+    for (;;) {
+      const pending = [...this.inFlight]
+        .filter(([, owner]) => owner === generation)
+        .map(([work]) => work);
+      if (pending.length === 0) return;
+      await Promise.all(pending);
+    }
   }
 
-  /** Ends an open utterance and waits (bounded) for its final clip. */
+  private failedSlots(): Set<string> {
+    const keys = new Set<string>();
+    for (const segment of this.draft.snapshot().segments)
+      if (segment.kind === 'clip' && segment.state === 'failed')
+        keys.add(slotKey(segment.id));
+    return keys;
+  }
+
+  /** Ends an open utterance, or one VAD already ended, and waits (bounded) for its final clip. */
   private async closeUtterance(): Promise<void> {
     const capture = this.capture;
-    if (!this.utteranceOpen || !capture) return;
+    const ending = this.utteranceOpen;
+    if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
-    this.captureEndedAt = this.now();
+    if (ending) this.captureEndedAt = this.now();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arrived = new Promise<void>((resolve) => {
       this.finalClipWaiter = resolve;
       timer = setTimeout(resolve, FINAL_CLIP_TIMEOUT_MS);
     });
-    capture.endUtterance();
+    if (ending) capture.endUtterance();
     await arrived;
     if (timer !== null) clearTimeout(timer);
     this.finalClipWaiter = null;
@@ -706,7 +740,10 @@ export class CommandVoiceLoop {
     return this.startFinish(false);
   }
 
-  /** `auto`: a hands-free follow-up of parked clips; an empty draft then ends silently. */
+  /**
+   * `auto`: a hands-free send at a pause or of parked clips. An empty draft then ends
+   * silently, and a draft with any failed clip waits for the user's Retry or Remove.
+   */
   private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
     let result: SubmitDraftResult | null = null;
     this.completion ??= this.runFinish(auto)
@@ -744,14 +781,17 @@ export class CommandVoiceLoop {
     const mode = this.store.micMode();
     const from = this.store.micState();
     const generation = this.draft.snapshot().generation;
-    const hadFailedClip = this.draft.snapshot().failedClip;
+    const failedBefore = this.failedSlots();
     this.store.setSendError(null);
     this.settleMic('sending');
     await this.closeUtterance();
-    await this.settleInFlight();
+    await this.settleInFlight(generation);
     if (this.draft.snapshot().generation !== generation) return null;
-    if (!hadFailedClip && this.draft.snapshot().failedClip) {
+    const failedNow = this.failedSlots();
+    const newlyFailed = [...failedNow].some((key) => !failedBefore.has(key));
+    if (newlyFailed || (auto && failedNow.size > 0)) {
       // A clip failed STT: nothing is sent; tap returns to narration, PTT releases.
+      // Only a manual send goes out around a failure the user had already seen.
       if (mode === 'tap' && this.capture) {
         this.settleMic(from === 'narrating' ? 'narration-paused' : from);
       } else {
@@ -772,19 +812,25 @@ export class CommandVoiceLoop {
     this.pendingSendOrigin =
       snapshot.source === 'voice' ? this.captureEndedAt : null;
     let result: SubmitDraftResult;
+    let threw = false;
     this.submitWindow.open();
     try {
       result = await this.options.submitDraft(text, snapshot.source);
     } catch {
       // degradation-audit: reported — the draft is kept and the failure is shown with retry
       result = 'failed';
+      threw = true;
+    }
+    this.pendingSendOrigin = null;
+    // An exit or cancel retired this draft mid-send; the next draft owns the mic state.
+    if (this.draft.snapshot().generation !== snapshot.generation) return result;
+    if (threw) {
       this.store.setSendError('failed');
       this.store.setToast({
         message: 'Sending failed. Your draft is kept.',
         tone: 'error',
       });
     }
-    this.pendingSendOrigin = null;
     if (result === 'sent' || result === 'answered') {
       this.draft.clearAccepted(snapshot);
       this.publishDraft();
@@ -850,7 +896,7 @@ export class CommandVoiceLoop {
     if (!clip || !this.draft.retryClip(id)) return;
     this.store.setVoiceError(null);
     this.publishDraft();
-    await this.track(this.transcribe(id, clip));
+    await this.track(this.transcribe(id, clip), id.generation);
   }
 
   public removeClip(id: ClipSlotId): void {
@@ -869,7 +915,12 @@ export class CommandVoiceLoop {
   }
 
   public async releasePtt(): Promise<void> {
-    if (this.store.micState() !== 'ptt-held') return;
+    if (this.store.micState() !== 'ptt-held') {
+      // A release before the mic opens cancels that pending start.
+      if (this.pttPressedAt !== null && this.starting) this.captureEpoch++;
+      this.pttPressedAt = null;
+      return;
+    }
     const pressedAt = this.pttPressedAt;
     this.pttPressedAt = null;
     const short =

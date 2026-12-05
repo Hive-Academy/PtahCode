@@ -139,4 +139,17 @@ describe('CommandSessionControlsComponent (Work)', () => {
     expect(el().querySelector('ptah-inline-confirm')).toBeNull();
     expect(stop).not.toHaveBeenCalled();
   });
+
+  it('closes an open confirmation when the shown session changes (CodeRabbit 4813752601)', async () => {
+    fixture.componentRef.setInput('sessionKey', 'tab-a');
+    await render(true);
+    await openConfirm();
+    expect(el().querySelector('ptah-inline-confirm')).not.toBeNull();
+    fixture.componentRef.setInput('sessionKey', 'tab-b');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el().querySelector('ptah-inline-confirm')).toBeNull();
+    fixture.componentInstance.onConfirm();
+    expect(stop).not.toHaveBeenCalled();
+  });
 });

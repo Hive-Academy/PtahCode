@@ -422,13 +422,13 @@ export class CommandCenterPageController {
    * The only path to `coordinator.stop()` (chat:abort): a confirmed Stop work.
    * Mic, output and draft controls never abort running work.
    */
-  public async stopWork(): Promise<void> {
+  public async stopWork(): Promise<boolean> {
     this.stoppedTabId = this.store.markedTabId();
-    const active = this.armedTurns[0];
-    if (active) this.voice.abandonTurn(active.token, 'aborted');
+    // Queued turns are dropped with the awaited one, so none stays awaited untracked.
+    this.voice.abandonAllTurns();
     this.clearArmedTurns();
     this.voice.interruptSpeech();
-    await this.coordinator.stop();
+    return this.coordinator.stop();
   }
   /**
    * Routes one finished draft (design-spec §1.5): blank → empty; a pending

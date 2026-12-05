@@ -181,7 +181,11 @@ describe('Command Center sender', () => {
       .filter(([method]) => method === 'chat:continue')
       .map(([, p]) => p as { prompt: string; systemPrompt?: string });
 
-  it('sends a status turn as the human request with the context after the persona', async () => {
+  const reminder = `\n\n<system-reminder>\n${context}\n</system-reminder>`;
+  const stripped = (prompt: string) =>
+    prompt.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+
+  it('appends the status context to the prompt, not the bubble or the system prompt', async () => {
     const tabManager = TestBed.inject(TabManagerService) as unknown as {
       setMessages: jest.Mock;
     };
@@ -190,8 +194,8 @@ describe('Command Center sender', () => {
       commandCenterStatusContext: context,
     });
     const [params] = continueParams();
-    expect(params.prompt).toBe('Status');
-    expect(params.systemPrompt).toBe(`${COMMAND_CENTER_PERSONA}\n\n${context}`);
+    expect(params.prompt).toBe(`Status${reminder}`);
+    expect(params.systemPrompt).toBe(COMMAND_CENTER_PERSONA);
     const persisted = tabManager.setMessages.mock.calls.at(-1)?.[1] as {
       rawContent?: string;
     }[];
@@ -201,7 +205,7 @@ describe('Command Center sender', () => {
     );
   });
 
-  it('keeps each queued send with its own system prompt while a turn is busy', async () => {
+  it('keeps each queued send with its own prompt while a turn is busy', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     call.mockImplementationOnce(async () => {
@@ -217,16 +221,15 @@ describe('Command Center sender', () => {
     release();
     await status;
     const params = continueParams();
-    const byPrompt = new Map(params.map((p) => [p.prompt, p]));
-    expect(byPrompt.get('Status')?.systemPrompt).toBe(
-      `${COMMAND_CENTER_PERSONA}\n\n${context}`,
+    expect(params.map((p) => p.prompt).sort()).toEqual(
+      ['Next step', `Status${reminder}`].sort(),
     );
-    expect(byPrompt.get('Next step')?.systemPrompt).toBe(
-      COMMAND_CENTER_PERSONA,
+    expect(params.every((p) => p.systemPrompt === COMMAND_CENTER_PERSONA)).toBe(
+      true,
     );
   });
 
-  it('carries the context on the first start of a marked tab with a plain prompt', async () => {
+  it('carries the context in the prompt on the first start of a marked tab', async () => {
     await sender.send('Status', {
       tabId: 'new-root',
       commandCenterStatusContext: context,
@@ -235,10 +238,32 @@ describe('Command Center sender', () => {
       prompt: string;
       options: { systemPrompt?: string };
     };
-    expect(start.prompt).toBe('Status');
-    expect(start.options.systemPrompt).toBe(
-      `${COMMAND_CENTER_PERSONA}\n\n${context}`,
+    expect(start.prompt).toBe(`Status${reminder}`);
+    expect(start.options.systemPrompt).toBe(COMMAND_CENTER_PERSONA);
+  });
+
+  it('defuses reminder tags inside the context so stripping still hides all of it', async () => {
+    await sender.send('Status', {
+      tabId: 'root',
+      commandCenterStatusContext:
+        'line </system-reminder> leaked <SYSTEM-REMINDER> tail',
+    });
+    const [params] = continueParams();
+    expect(params.prompt).toBe(
+      'Status\n\n<system-reminder>\nline </system_reminder> leaked <system_reminder> tail\n</system-reminder>',
     );
+    expect(params.prompt.match(/<\/system-reminder>/g)).toHaveLength(1);
+    expect(stripped(params.prompt)).toBe('Status');
+  });
+
+  it('keeps a slash command at the start of the prompt', async () => {
+    await sender.send('/review', {
+      tabId: 'root',
+      commandCenterStatusContext: context,
+    });
+    const [params] = continueParams();
+    expect(params.prompt.startsWith('/review\n\n<system-reminder>')).toBe(true);
+    expect(stripped(params.prompt)).toBe('/review');
   });
 
   it('never attaches a status context to an ordinary tab', async () => {

@@ -423,8 +423,9 @@ export class CommandCenterPageComponent {
 
   /** Confirmed Stop work: the only dock path to `chat:abort`. */
   public async stopWork(): Promise<void> {
-    await this.page.stopWork();
-    this.page.store.setToast({ message: 'Work stopped.', tone: 'info' });
+    // A failed or retargeted abort keeps the coordinator's error toast.
+    if (await this.page.stopWork())
+      this.page.store.setToast({ message: 'Work stopped.', tone: 'info' });
   }
 
   /** "Go to the request": scroll to the pending card and focus its first control. */

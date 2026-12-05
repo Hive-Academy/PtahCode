@@ -748,6 +748,17 @@ describe('CommandCenterPageController', () => {
     },
   );
 
+  it('drops queued voice turns on Stop work so none stays awaited (CodeRabbit 4813752607)', async () => {
+    page.voice['active'] = true;
+    page.voice.armTypedTurn(1);
+    page.voice.armTypedTurn(2);
+    expect(page['armedTurns']).toHaveLength(1);
+    await page.stopWork();
+    expect(page['armedTurns']).toHaveLength(0);
+    expect(page.voice['awaitingTurnToken']).toBeNull();
+    expect(page.voice['queuedTurns']).toHaveLength(0);
+  });
+
   it('provides timestamp ages in explicit status context', () => {
     page.store.setSession('tab', 'session', '/workspace');
     page.store.setProjection(

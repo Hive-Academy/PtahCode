@@ -639,8 +639,10 @@ export class MessageSenderService {
    *
    * @param content - Message content
    * @param options - Optional send options (files, images, effort).
-   *   `commandCenterStatusContext` rides on this send's `systemPrompt` after
-   *   the Command Center persona; it never enters the prompt or the bubble.
+   *   `commandCenterStatusContext` rides at the end of this send's prompt in a
+   *   `<system-reminder>` block on a Command Center tab; the bubble keeps the
+   *   bare text. A live session ignores a per-send `systemPrompt`, so the
+   *   prompt is the one channel that reaches every turn.
    */
   async send(
     content: string,
@@ -788,15 +790,18 @@ export class MessageSenderService {
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = this.commandCenterSystemPrompt(
-        activeTab,
-        options?.commandCenterStatusContext,
-      );
+      const systemPrompt = activeTab
+        ? commandCenterPersonaFor(activeTab)
+        : undefined;
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const result = await this.claudeRpcService.call(
         'chat:start',
         {
-          prompt: backendPrompt,
+          prompt: this.withCommandCenterStatus(
+            backendPrompt,
+            activeTab,
+            options?.commandCenterStatusContext,
+          ),
           tabId: activeTabId, // Frontend correlation ID
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
@@ -973,17 +978,23 @@ export class MessageSenderService {
   }
 
   /**
-   * The per-send system prompt of a Command Center tab: the persona, then the
-   * status context of this send when one is given. Any other tab gets none,
-   * so a status context never reaches an ordinary chat.
+   * The backend prompt of a send, with this send's Command Center status
+   * context appended in a `<system-reminder>` block. The block goes last so a
+   * leading `/` still reads as a slash command, and the bubble strips it.
+   * Any literal reminder tag inside the context is defused so it cannot end
+   * the block early. Any other tab, or no context, gets the prompt unchanged.
    */
-  private commandCenterSystemPrompt(
+  private withCommandCenterStatus(
+    prompt: string,
     tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
     statusContext: string | undefined,
-  ): string | undefined {
-    const persona = tab ? commandCenterPersonaFor(tab) : undefined;
-    if (!persona) return undefined;
-    return statusContext ? `${persona}\n\n${statusContext}` : persona;
+  ): string {
+    if (!tab || !commandCenterPersonaFor(tab)) return prompt;
+    const context = statusContext
+      ?.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>')
+      .trim();
+    if (!context) return prompt;
+    return `${prompt}\n\n<system-reminder>\n${context}\n</system-reminder>`;
   }
 
   sendBudgetAdvisory(
@@ -1152,14 +1163,17 @@ export class MessageSenderService {
       sentPromptId = userMessage.id;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = this.commandCenterSystemPrompt(
-        activeTab,
-        options?.commandCenterStatusContext,
-      );
+      const systemPrompt = activeTab
+        ? commandCenterPersonaFor(activeTab)
+        : undefined;
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
-          prompt: content,
+          prompt: this.withCommandCenterStatus(
+            content,
+            activeTab,
+            options?.commandCenterStatusContext,
+          ),
           sessionId,
           tabId: activeTabId, // For event routing
           clientMessageId: userMessage.id,
