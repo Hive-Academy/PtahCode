@@ -67,14 +67,19 @@ describe('HarnessFsService mirror root', () => {
 
 describe('HarnessFsService skill serialization', () => {
   let temporaryHome: string;
+  const originalSettingsDir = process.env['PTAH_SETTINGS_DIR'];
 
   beforeEach(async () => {
     temporaryHome = await mkdtemp(path.join(os.tmpdir(), 'harness-fs-test-'));
     jest.mocked(os.homedir).mockReturnValue(temporaryHome);
+    delete process.env['PTAH_SETTINGS_DIR'];
   });
 
   afterEach(async () => {
     jest.mocked(os.homedir).mockReset();
+    if (originalSettingsDir === undefined)
+      delete process.env['PTAH_SETTINGS_DIR'];
+    else process.env['PTAH_SETTINGS_DIR'] = originalSettingsDir;
     await rm(temporaryHome, { recursive: true, force: true });
   });
 
@@ -84,6 +89,47 @@ describe('HarnessFsService skill serialization', () => {
     const disk = await readFile(response.skillPath, 'utf8');
     return { disk, response };
   }
+
+  it('writes to the normal Ptah plugin root when no home override is set', async () => {
+    const { response } = await writeAndRead({
+      name: 'Normal Skill',
+      description: 'normal root',
+      content: '# Normal',
+    });
+
+    expect(response.skillPath).toBe(
+      path.join(
+        temporaryHome,
+        '.ptah',
+        'plugins',
+        'ptah-harness-normal-skill',
+        'skills',
+        'normal-skill',
+        'SKILL.md',
+      ),
+    );
+  });
+
+  it('writes to the isolated Ptah Dev plugin root used by discovery', async () => {
+    const devRoot = path.join(temporaryHome, '.ptah-dev');
+    process.env['PTAH_SETTINGS_DIR'] = devRoot;
+    const { response } = await writeAndRead({
+      name: 'Dev Skill',
+      description: 'isolated root',
+      content: '# Dev',
+    });
+
+    expect(response.skillPath).toBe(
+      path.join(
+        devRoot,
+        'plugins',
+        'ptah-harness-dev-skill',
+        'skills',
+        'dev-skill',
+        'SKILL.md',
+      ),
+    );
+  });
 
   it('keeps byte-identical legacy output without allowed_tools', async () => {
     const body = '---\nname: existing-caller\n---\n# Verbatim body';

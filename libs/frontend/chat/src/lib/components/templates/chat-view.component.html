@@ -255,6 +255,18 @@
         </div>
       }
 
+      @if (!readOnly) {
+        @for (permissionReq of resolvedUnmatchedPermissions(); track permissionReq.id) {
+          <div class="px-2 py-1" animate.enter="banner-enter" animate.leave="banner-leave">
+            <ptah-permission-request-card
+              [attr.data-request-id]="permissionReq.id"
+              [request]="permissionReq"
+              (responded)="chatStore.handlePermissionResponse($event, resolvedTabId() ?? undefined)"
+            />
+          </div>
+        }
+      }
+
       </div>
       <!-- Input Area (in normal flow at the bottom). -->
       @if (!readOnly) {

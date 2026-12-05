@@ -159,8 +159,9 @@ describe('provider-session open requests', () => {
     expect(request.ptahMcp).toBeUndefined();
     const open = await request.build({ mcpToken: token });
     expect(open.instructions).toBe(
-      ['Be Ptah.', providerSessionPtahMcpHint()].join('\n\n'),
+       ['Be Ptah.', providerSessionPtahMcpHint(undefined, undefined, 'apps')].join('\n\n'),
     );
+    expect(open.instructions).toContain('Prefer its ptah_* tools listed for this session over native tools');
     // Ptah first and authoritative; the apps profile scopes its URL.
     expect(open.mcp).toEqual([
       {
@@ -192,6 +193,8 @@ describe('provider-session open requests', () => {
     // Named as the agent exposes the tools (agy: `mcp_<server>_<tool>`).
     const hint = providerSessionPtahMcpHint('mcp_ptah_lane_');
     expect(hint).toContain('`mcp_ptah_lane_ptah_workspace_analyze`');
+    expect(hint).toContain('ptah_grep');
+    expect(hint).toContain('call it first');
     expect((await request.build({ mcpToken: token })).instructions).toBe(
       ['Be Ptah.', hint].join('\n\n'),
     );
@@ -234,7 +237,7 @@ describe('provider-session open requests', () => {
       providerSessionPtahMcpHint('mcp_ptah_lane_', 'ptah_lane'),
     );
     expect(open.instructions).toContain(
-      "Ptah's server for this session is `ptah_lane`",
+      "\n\nPtah's server for this session is `ptah_lane`",
     );
     expect(open.instructions).not.toContain('do not call its tools');
     expect(open.instructions).not.toContain('shared registration');

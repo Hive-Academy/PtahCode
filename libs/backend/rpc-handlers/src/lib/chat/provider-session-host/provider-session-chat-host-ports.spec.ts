@@ -210,11 +210,11 @@ describe('provider-session chat host ports', () => {
   it('prepares a new session from the resolved credential-free seed', async () => {
     const h = harness();
     await expect(
-      h.ports.prepare({ projectPath: workspace, model: 'grok-4' }),
+      h.ports.prepare({ projectPath: workspace, model: 'grok-4', mcpServerRunning: true }),
     ).resolves.toEqual({
       seed: seed(),
       open: {
-        ptahMcp: false,
+        ptahMcp: true,
         userMcp: [],
         instructions: PROVIDER_SESSION_PTAH_IDENTITY,
       },
@@ -232,14 +232,14 @@ describe('provider-session chat host ports', () => {
     const stored = storedSession();
     const h = harness(stored);
     await expect(
-      h.ports.prepare({ projectPath: workspace }, id),
+      h.ports.prepare({ projectPath: workspace, mcpServerRunning: true }, id),
     ).resolves.toEqual({
       seed: seed(),
       resume: { nativeSessionId: 'native-1' },
       // Built for a restored session too; the runtime decides per profile
       // whether the agent is sent them again.
       open: {
-        ptahMcp: false,
+        ptahMcp: true,
         userMcp: [],
         instructions: PROVIDER_SESSION_PTAH_IDENTITY,
       },
@@ -255,7 +255,7 @@ describe('provider-session chat host ports', () => {
     const readSavedPermissionLevel = jest.fn(() => 'ask' as const);
     const h = harness(storedSession(), { readSavedPermissionLevel });
     await expect(
-      h.ports.prepare({ projectPath: workspace }, id),
+      h.ports.prepare({ projectPath: workspace, mcpServerRunning: true }, id),
     ).resolves.toMatchObject({
       permission: 'ask',
     });
@@ -263,7 +263,7 @@ describe('provider-session chat host ports', () => {
 
     readSavedPermissionLevel.mockClear();
     const explicit = await h.ports.prepare(
-      { projectPath: workspace, permissionLevel: 'yolo' },
+      { projectPath: workspace, permissionLevel: 'yolo', mcpServerRunning: true },
       id,
     );
     expect(explicit).not.toHaveProperty('permission');
@@ -329,6 +329,31 @@ describe('provider-session chat host ports', () => {
     ).toBeLessThan(h.pool.acquire.mock.invocationCallOrder[0]);
     expect(h.pool.acquire).toHaveBeenCalledWith(id, h.poolRequest, signal);
     expect(h.ports.tabId(id)).toBe('tab-1');
+  });
+
+  it('requires Ptah attachment when main chat policy requested it', async () => {
+    const h = harness();
+    await expect(h.ports.acquire({
+      sessionId: id,
+      tabId: 'tab-1',
+      seed: seed(),
+      approvals: h.approvals,
+      open: { ptahMcp: true, userMcp: [] },
+    }, new AbortController().signal)).resolves.toBe(h.live);
+    expect(h.openRequests.request).toHaveBeenCalledWith(
+      expect.objectContaining({ requirePtahMcp: true }),
+    );
+  });
+
+  it('does not require Ptah attachment when policy opted out', async () => {
+    const h = harness();
+    await expect(h.ports.acquire({
+      sessionId: id, seed: seed(), approvals: h.approvals,
+      open: { ptahMcp: false, userMcp: [] },
+    }, new AbortController().signal)).resolves.toBe(h.live);
+    expect(h.openRequests.request).toHaveBeenCalledWith(
+      expect.not.objectContaining({ requirePtahMcp: true }),
+    );
   });
 
   it('leaves no tab or sink behind when the first acquire fails (M-2)', async () => {

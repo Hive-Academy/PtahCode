@@ -32,6 +32,7 @@ import type {
   ProviderSessionPoolOpenContext,
   ProviderSessionPoolRequest,
 } from './provider-session-pool';
+import { PTAH_NATIVE_TOOL_POLICY } from '../ptah-native-tool-policy';
 
 export interface ProviderSessionOpenRequestDeps {
   /** Each profile id is also the CLI type its binary is detected under. */
@@ -68,16 +69,19 @@ export interface ProviderSessionOpenRequestDeps {
 export function providerSessionPtahMcpHint(
   toolPrefix?: string,
   serverName?: string,
+  toolProfile: 'coding' | 'apps' = 'coding',
 ): string {
   const names = toolPrefix
     ? `its tools (named \`${toolPrefix}<tool>\`, for example \`${toolPrefix}ptah_workspace_analyze\`)`
     : 'its ptah_* tools';
-  const hint = `Ptah's MCP server is attached. Prefer ${names} for workspace analysis, file and symbol search, diagnostics and memory over shell equivalents, as its server instructions describe.`;
+  const hint = toolProfile === 'coding'
+    ? `Ptah's MCP server is attached. Its available tools appear as ${names}.\n\n${PTAH_NATIVE_TOOL_POLICY}`
+    : `Ptah's MCP server is attached. Prefer ${names} listed for this session over native tools for supported operations.`;
   // Ptah keeps no persistent `ptah` entry in agy's shared config any more
   // (TASK_2026_2297), so the session's attachment is the only Ptah server
   // the agent lists. The hint names it so the model finds its tools.
   if (!serverName || serverName === 'ptah') return hint;
-  return `${hint} Ptah's server for this session is \`${serverName}\`.`;
+  return `${hint}\n\nPtah's server for this session is \`${serverName}\`.`;
 }
 
 export interface ProviderSessionOpenInput {
@@ -89,6 +93,8 @@ export interface ProviderSessionOpenInput {
   readonly nativeSessionId?: string;
   readonly model?: string;
   readonly permission?: PermissionLevel;
+  /** Main-chat send requires a live Ptah attachment; history reads do not. */
+  readonly requirePtahMcp?: boolean;
   /**
    * The chat session's open options. Absent (a history read): the options
    * the chat last acquired this session with while it still owns it, so the
@@ -229,6 +235,7 @@ export function createProviderSessionOpenRequests(
         ? providerSessionPtahMcpHint(
             deps.ptahMcpToolPrefix?.(input.profile),
             deps.ptahMcpServerName?.(input.profile),
+            input.open?.mcpToolProfile === 'apps' ? 'apps' : 'coding',
           )
         : '',
     ].filter((part) => part.length > 0);
@@ -258,6 +265,7 @@ export function createProviderSessionOpenRequests(
           ? { nativeSessionId: input.nativeSessionId }
           : {}),
         ...(input.open?.ptahMcp === false ? { ptahMcp: false } : {}),
+        ...(input.requirePtahMcp ? { requirePtahMcp: true } : {}),
         ...(input.open?.mcpToolProfile === 'apps'
           ? { toolProfile: 'apps' as const }
           : {}),

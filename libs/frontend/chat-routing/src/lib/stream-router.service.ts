@@ -402,8 +402,11 @@ export class StreamRouter {
    * downstream surfaces (canvas grid tiles, pop-out panels) can read
    * them without redoing the resolution.
    *
+   * A prompt with a direct tabId can arrive before its conversation binding.
+   * Route it to that existing tab so the first-turn approval remains visible.
+   *
    * Returns an empty array when:
-   *   - prompt has no sessionId, or
+   *   - prompt has neither a live tabId nor a sessionId, or
    *   - sessionId is unknown to the registry (router didn't see the
    *     binding event yet — fall back to global visibility), or
    *   - no tab is bound to the conversation.
@@ -428,9 +431,11 @@ export class StreamRouter {
    */
   routePermissionPrompt(prompt: PermissionRequest): readonly TabId[] {
     let tabs: readonly TabId[] = [];
+    let directTabId: TabId | undefined;
     if (prompt.tabId) {
       const tabId = TabId.safeParse(prompt.tabId);
       if (tabId) {
+        directTabId = tabId;
         const convId = this.binding.conversationFor(tabId);
         if (convId) {
           tabs = this.binding.tabsFor(convId);
@@ -444,6 +449,14 @@ export class StreamRouter {
         this.permissionHandler.attachPromptTargets(prompt.id, [claimed]);
         return tabs;
       }
+    }
+
+    if (
+      tabs.length === 0 &&
+      directTabId &&
+      this.tabManager.findTabByIdAcrossWorkspaces(directTabId)
+    ) {
+      tabs = [directTabId];
     }
 
     if (tabs.length === 0 && prompt.sessionId) {

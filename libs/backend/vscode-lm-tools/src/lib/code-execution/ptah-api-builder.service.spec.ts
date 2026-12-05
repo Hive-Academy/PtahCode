@@ -379,6 +379,49 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
     );
   });
 
+  it('refreshes the user layer before reconciling a created skill', async () => {
+    const order: string[] = [];
+    const refresh = jest.fn(async () => {
+      order.push('refresh');
+      return 'refreshed' as const;
+    });
+    const reconcile = jest.fn(async () => {
+      order.push('reconcile');
+      // Stops the projection assertion before it reads the filesystem.
+      return { sources: 'policy-unknown' };
+    });
+    const refresherToken = Symbol.for('HarnessSyncUserLayerRefresher');
+    const container = {
+      isRegistered: jest.fn((token: symbol) => token === refresherToken),
+      resolve: jest.fn((token: symbol) => {
+        if (token !== refresherToken) throw new Error('unexpected token');
+        return { refresh };
+      }),
+    };
+    const builder = buildTestBuilder(
+      makeRawWorkspaceProvider(),
+      makeSessionManager(),
+    );
+    Object.assign(builder, {
+      pluginLoader: {},
+      container,
+      harnessReconciler: { reconcile },
+    });
+    builder.build();
+    const deps = (
+      namespaceBuilders.buildHarnessNamespace as jest.Mock
+    ).mock.calls.at(-1)?.[0];
+    await expect(
+      deps.reconcileCreatedSkill(PLATFORM_ROOT, 'my-skill', '/plugins/my-skill'),
+    ).rejects.toThrow('readable capability policy');
+    expect(order).toEqual(['refresh', 'reconcile']);
+    expect(refresh).toHaveBeenCalledWith(PLATFORM_ROOT);
+    expect(reconcile).toHaveBeenCalledWith(PLATFORM_ROOT, {
+      mode: 'full',
+      reason: 'harness:create-skill',
+    });
+  });
+
   it('resolves a native Codex caller to its live session id', async () => {
     const sessionManager = makeSessionManager();
     sessionManager.find.mockReturnValue(undefined);

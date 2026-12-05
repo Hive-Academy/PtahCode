@@ -160,6 +160,27 @@ describe('provider-session start options', () => {
       expect((await h.options.resolve(start(), ctx)).ptahMcp).toBe(false);
     });
 
+    it('refuses a main chat when policy enables Ptah but its server is down', async () => {
+      const h = harness();
+      await expect(h.options.resolve(
+        start({ mcpServerRunning: false }),
+        { workspacePath: workspace, requirePtahMcp: true },
+      )).rejects.toMatchObject({ code: 'unavailable', operation: 'mcp-attachment' });
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ code: 'provider-session-ptah-mcp-unavailable' }),
+      );
+    });
+
+    it('allows a main chat whose capability policy disabled Ptah', async () => {
+      const h = harness();
+      h.resolve.mockResolvedValueOnce(mockPolicy({ ptahEnabled: false }));
+      await expect(h.options.resolve(
+        start({ mcpServerRunning: false }),
+        { workspacePath: workspace, requirePtahMcp: true },
+      )).resolves.toMatchObject({ ptahMcp: false });
+    });
+
     it('maps user servers, drops policy-denied ones and never takes ptah from the user', async () => {
       const h = harness();
       h.resolve.mockResolvedValueOnce(mockPolicy({ deniedMcpServers: ['off'] }));

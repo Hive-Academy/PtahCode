@@ -8,6 +8,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { mcpAttachmentObserver } from '@ptah-extension/vscode-lm-tools';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IMcpCallerCredentials,
@@ -59,6 +60,7 @@ import {
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   CODEX_RUNTIME_TOKENS,
+  CodexActiveSkillCatalog,
   CodexAccountProbe,
   CodexAccountUsageClient,
   CodexSessionHistoryError,
@@ -241,7 +243,7 @@ export interface ElectronCodexScopeInput extends ElectronCodexRoutingInput {
  */
 export function createElectronCodexScopeFactory(
   input: ElectronCodexScopeInput,
-  _consumer: 'chat' | 'lane' = 'chat',
+  consumer: 'chat' | 'lane' = 'chat',
 ) {
   return (sink: ApprovalSink): CodexChatScope => {
     // Reject before allocating a child: registration disallows inherited runtimes.
@@ -253,6 +255,16 @@ export function createElectronCodexScopeFactory(
       const workspace = input.parent.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
       registerCodexRuntime(container, {
         ...input.ports,
+        // The catalog feeds the main-chat slash picker; lane contexts use
+        // other settings and close on their own schedule, so keep them out.
+        activeSkillCatalog: consumer === 'chat' && input.parent.isRegistered(
+          CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+          true,
+        )
+          ? input.parent.resolve<CodexActiveSkillCatalog>(
+              CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
+            )
+          : undefined,
         usage: input.ports.usage
           ? { ...input.ports.usage, ...input.usageNotifications }
           : null,
@@ -833,6 +845,18 @@ function createElectronCodexAdapterPorts(
   const { tabId, preparedTabs } = context.state;
   const { deps, broadcaster } = host;
   const { createScope } = scope;
+  const credentialReleases = new Map<string, () => void>();
+  const releaseCredential = (release: (() => void) | undefined): void => {
+    if (!release) return;
+    try {
+      release();
+    } catch (error) {
+      logger.error(
+        'Codex Ptah MCP credential cleanup failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  };
   const ports = createCodexChatHostPorts({
     ...deps,
     billingAuth: {
@@ -852,6 +876,7 @@ function createElectronCodexAdapterPorts(
     createScope,
     broadcaster,
     tabId,
+    catalogProbe: mcpAttachmentObserver,
     mcpCredentials: container.isRegistered(
       PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
       true,
@@ -938,20 +963,22 @@ function createElectronCodexAdapterPorts(
       return prepared;
     },
     sessions: {
-      opened: (id, prepared) => sessions.opened(id, prepared),
-      closed: (id) => {
-        const routingId = tabId(id);
+      opened: (id, prepared) => {
+        if (prepared.releasePtahCredential)
+          credentialReleases.set(id, prepared.releasePtahCredential);
         try {
-          const credentials = container.isRegistered(
-            PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
-            true,
-          )
-            ? container.resolve<IMcpCallerCredentials>(
-                PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
-              )
-            : undefined;
-          credentials?.revokeSubject(id);
-          if (routingId !== id) credentials?.revokeSubject(routingId);
+          sessions.opened(id, prepared);
+        } catch (error) {
+          credentialReleases.delete(id);
+          releaseCredential(prepared.releasePtahCredential);
+          throw error;
+        }
+      },
+      closed: (id) => {
+        const release = credentialReleases.get(id);
+        credentialReleases.delete(id);
+        try {
+          releaseCredential(release);
         } finally {
           sessions.closed(id);
         }

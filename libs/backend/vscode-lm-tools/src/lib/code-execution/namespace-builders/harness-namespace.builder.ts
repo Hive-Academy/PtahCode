@@ -12,7 +12,7 @@
 
 import * as path from 'path';
 import { existsSync } from 'fs';
-import { mkdir, writeFile } from 'fs/promises';
+import { mkdir, readFile, writeFile } from 'fs/promises';
 import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import {
@@ -448,6 +448,8 @@ export interface HarnessNamespaceDependencies {
    * workspace layer.
    */
   getPolicyWorkspaceRoot: () => string | undefined;
+  /** Project the newly written source into native skill directories. */
+  reconcileCreatedSkill?: (workspaceRoot: string, skillId: string, sourceDir: string) => Promise<void>;
   getCallerSdkSessionId: () => string | undefined;
   getProposingTurnStartedAt: (
     sessionId: string,
@@ -565,6 +567,7 @@ export function buildHarnessNamespace(
     mcpInstaller,
     getWorkspaceRoot,
     getPolicyWorkspaceRoot,
+    reconcileCreatedSkill,
     getCallerSdkSessionId,
     getProposingTurnStartedAt,
     saveProposal,
@@ -786,9 +789,8 @@ export function buildHarnessNamespace(
       // The policy root, not getWorkspaceRoot(): that one falls back to the
       // home folder, which would make "no folder open" look like a workspace
       // and write a "workspace" skill into ~/.ptah/plugins.
-      const workspacePluginsDirPath = workspacePluginsDir(
-        getPolicyWorkspaceRoot(),
-      );
+      const policyWorkspaceRoot = getPolicyWorkspaceRoot();
+      const workspacePluginsDirPath = workspacePluginsDir(policyWorkspaceRoot);
 
       if (resolvedScope === 'workspace' && workspacePluginsDirPath === null) {
         throw new Error(
@@ -805,11 +807,6 @@ export function buildHarnessNamespace(
       const pluginDir = path.join(targetPluginsDir, pluginId);
       const skillDir = path.join(pluginDir, 'skills', sanitizedName);
       const skillMdPath = path.join(skillDir, 'SKILL.md');
-      if (existsSync(skillMdPath)) {
-        throw new Error(
-          `Skill "${name}" already exists at ${skillMdPath}. Use a different name or delete the existing skill first.`,
-        );
-      }
 
       // A slug taken in the OTHER scope is refused rather than shadowed. Both
       // roots produce the same plugin id, and the loader resolves that clash
@@ -838,7 +835,6 @@ export function buildHarnessNamespace(
         }
       }
 
-      await mkdir(skillDir, { recursive: true });
       const escapedName = name.replace(/"/g, '\\"');
       const escapedDesc = description
         .replace(/"/g, '\\"')
@@ -860,7 +856,40 @@ export function buildHarnessNamespace(
         '',
       ].join('\n');
 
-      await writeFile(skillMdPath, skillContent, 'utf-8');
+      const assertIdenticalSource = async (): Promise<void> => {
+        if (await readFile(skillMdPath, 'utf8') !== skillContent) {
+          throw new Error(
+            `Skill "${name}" already exists at ${skillMdPath}. Use a different name or delete the existing skill first.`,
+          );
+        }
+      };
+      if (existsSync(skillMdPath)) {
+        await assertIdenticalSource();
+      } else {
+        await mkdir(skillDir, { recursive: true });
+        try {
+          await writeFile(skillMdPath, skillContent, { encoding: 'utf8', flag: 'wx' });
+        } catch (error: unknown) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+            throw error;
+          }
+          // A concurrent identical create may continue; different content stays untouched.
+          await assertIdenticalSource();
+        }
+      }
+
+      // The Marketplace installer reconciles after writing its source. Do the
+      // same here: a health refresh is read-only and cannot publish this skill.
+      if (policyWorkspaceRoot && reconcileCreatedSkill) {
+        try {
+          await reconcileCreatedSkill(policyWorkspaceRoot, sanitizedName, skillDir);
+        } catch (error: unknown) {
+          throw new Error(
+            `Skill source was created at ${skillMdPath}, but native skill projection failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+      }
 
       logger.info(
         `[Harness] Created ${resolvedScope}-scoped skill "${name}" at ${skillMdPath}`,

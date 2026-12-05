@@ -175,6 +175,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
             queueRestoreContent: signal(null),
             queuedContent: signal(null),
             unmatchedPermissions: signal([]),
+            unmatchedPermissionsForTab: jest.fn(() => []),
             questionRequests: signal([]),
             resumableSubagents: signal([]),
           },

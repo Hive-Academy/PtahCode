@@ -25,7 +25,7 @@ export type TrackedSession = Session & {
 
 interface SessionControlsDependencies {
   readonly sessions: Map<SessionId, TrackedSession>;
-  readonly opening: Map<string, { cancelled: boolean }>;
+  readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
     'sessions' | 'callbacks' | 'publish' | 'logger'
@@ -78,7 +78,10 @@ export class CodexChatSessionControls {
   }
   endSession(id: SessionId): void {
     const opening = this.deps.opening.get(id);
-    if (opening) opening.cancelled = true;
+    if (opening) {
+      opening.cancelled = true;
+      opening.abortController.abort();
+    }
     const session = this.deps.sessions.get(id);
     if (session)
       void this.deps.close(session).catch((error) => {
@@ -91,7 +94,10 @@ export class CodexChatSessionControls {
   /** Explicit teardown for commands that must finish closing before returning. */
   async closeSession(id: SessionId): Promise<void> {
     const opening = this.deps.opening.get(id);
-    if (opening) opening.cancelled = true;
+    if (opening) {
+      opening.cancelled = true;
+      opening.abortController.abort();
+    }
     const session = this.deps.sessions.get(id);
     if (session) await this.deps.close(session);
   }
@@ -147,6 +153,7 @@ export class CodexChatSessionControls {
     const opening = this.deps.opening.get(id);
     if (opening) {
       opening.cancelled = true;
+      opening.abortController.abort();
       return;
     }
     const session = this.deps.sessions.get(id);

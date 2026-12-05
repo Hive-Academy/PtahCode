@@ -218,6 +218,75 @@ function setup(
 }
 
 describe('CodexChatAdapter', () => {
+  it('releases a prepared credential when profile identity validation fails', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    h.ports.profile = jest.fn(async () => ({
+      profile: { ...profile, consumer: 'gateway' as const },
+      releasePtahCredential,
+    }));
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'identity-mismatch',
+    });
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.lifecycle.opened).not.toHaveBeenCalled();
+  });
+
+  it('holds the first native turn until the host confirms the Ptah catalog', async () => {
+    const h = setup();
+    const catalog = deferred<boolean>();
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      awaitPtahCatalog: (_signal: AbortSignal) => catalog.promise,
+    }));
+    const opening = h.adapter.startChatSession({ tabId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    catalog.resolve(true);
+    const stream = await opening;
+    for await (const event of stream) void event;
+    expect(h.context.startTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails visibly without starting a turn when the Ptah catalog is unavailable', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      awaitPtahCatalog: async (_signal: AbortSignal) => false,
+      releasePtahCredential,
+    }));
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'ptah-mcp-unavailable',
+    });
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+    expect(h.lifecycle.closed).not.toHaveBeenCalled();
+  });
+
+  it('aborts a pending catalog wait when its opening tab closes', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    let observedSignal: AbortSignal | undefined;
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      releasePtahCredential,
+      awaitPtahCatalog: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
+        observedSignal = signal;
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    }));
+    const opening = h.adapter.startChatSession({ tabId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(observedSignal).toBeDefined();
+    h.adapter.endSession(tabId);
+    await expect(opening).rejects.toMatchObject({ code: 'cancelled' });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+  });
+
   it('isolates a throwing follow-up listener from other listeners and queue settlement', async () => {
     const h = setup();
     const release = deferred<void>();

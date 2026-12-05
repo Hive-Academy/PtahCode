@@ -16,13 +16,14 @@
  * to permission requests but expects answers instead of approve/deny.
  */
 
-import { Injectable, signal, computed, inject, effect } from '@angular/core';
+import { Injectable, signal, computed, inject, effect, DestroyRef } from '@angular/core';
 import {
   PermissionRequest,
   PermissionResponse,
   ExecutionNode,
   MESSAGE_TYPES,
   UNKNOWN_AGENT_TOOL_CALL_ID,
+  type SessionId,
 } from '@ptah-extension/shared';
 import {
   type AskUserQuestionRequest,
@@ -54,11 +55,9 @@ export class PermissionHandlerService {
    * cleared when the prompt is removed (decision arrives, auto-resolve,
    * or session cleanup).
    *
-   * Today the UI renders prompts globally (per-session filter intentionally
-   * returns true), so per-tab visibility is not yet enforced through this
-   * map. The data lives here for the cancel-on-decision broadcast and so
-   * downstream surfaces (canvas grid, multi-pop-out) can begin reading it
-   * without another routing pass.
+   * Active-tab and per-pane permission projections use these verified targets
+   * to show a fallback card only where the prompt can be answered. The map
+   * also drives the cancel-on-decision broadcast to other bound tabs.
    */
   private readonly _promptTargetTabs = new Map<string, readonly string[]>();
   /** Surface-only routing is identified at attachment, before a tab can close. */
@@ -140,6 +139,61 @@ export class PermissionHandlerService {
    * Constructor - sets up cleanup effect for expired requests
    */
   constructor() {
+    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId, sessionId }) => {
+      const stalePromptIds = new Set<string>();
+      let targetsChanged = false;
+      for (const request of this._permissionRequests()) {
+        const targets = this._promptTargetTabs.get(request.id);
+        let lostLastTarget = false;
+        if (targets?.includes(tabId)) {
+          const remaining = targets.filter((id) => id !== tabId);
+          if (remaining.length === 0) {
+            lostLastTarget = true;
+          } else {
+            this._promptTargetTabs.set(request.id, remaining);
+            targetsChanged = true;
+          }
+        } else if (!targets?.length && (request.tabId === tabId || request.sessionId === tabId)) {
+          lostLastTarget = true;
+        }
+        if (!lostLastTarget) continue;
+        // Webview-routed approvals have no deadline (`timeoutAt: 0`), so a
+        // prompt that loses its last tab must stay answerable or be closed.
+        // Another open tab that still shows the session keeps it answerable
+        // (a `close` then leaves the session alive, and a `reset` never ends
+        // it).
+        const survivor = this.otherTabShowingSession(request.sessionId ?? sessionId, tabId);
+        if (survivor) {
+          this._promptTargetTabs.set(request.id, [survivor]);
+          targetsChanged = true;
+        } else {
+          stalePromptIds.add(request.id);
+        }
+      }
+      if (stalePromptIds.size > 0) {
+        // No surface can answer these approvals any more. `reset` and
+        // `forceClose` keep the session running, and a `close` that orphans
+        // the session relies on `chat:abort` from another listener. Close each
+        // prompt explicitly so the backend stops waiting in every case; the
+        // host ignores a close for a request that has already settled.
+        for (const id of stalePromptIds) {
+          this.vscodeService.postMessage({
+            type: MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
+            payload: { id, kind: 'unroutable' },
+          });
+        }
+        this._permissionRequests.update((requests) =>
+          requests.filter((request) => !stalePromptIds.has(request.id)),
+        );
+        for (const id of stalePromptIds) {
+          this._promptTargetTabs.delete(id);
+          this._surfaceOnlyPrompts.delete(id);
+        }
+        targetsChanged = true;
+      }
+      if (targetsChanged) this.bumpRoutingTargetRevision();
+    });
+    inject(DestroyRef).onDestroy(stopTabCleanup);
     effect(() => {
       const requests = this._questionRequests();
       if (requests.length === 0) return;
@@ -183,6 +237,20 @@ export class PermissionHandlerService {
   private _lastToolIdsMsgCount = -1;
   private _lastToolIdsKeyFingerprint = '';
   private _cachedToolIds = new Set<string>();
+
+  /** An open tab, other than `closedTabId`, that still shows `sessionId`. */
+  private otherTabShowingSession(
+    sessionId: string | null | undefined,
+    closedTabId: string,
+  ): string | undefined {
+    if (!sessionId || sessionId === closedTabId) return undefined;
+    // Active-workspace tabs first, then a tab that still shows the session
+    // in a background workspace.
+    return [
+      ...this.tabManager.findTabsBySessionId(sessionId as SessionId),
+      ...this.tabManager.findBackgroundTabsBySessionId(sessionId),
+    ].find((tab) => tab.id !== closedTabId)?.id;
+  }
 
   /**
    * Check if a request should be visible in the UI.
@@ -310,6 +378,38 @@ export class PermissionHandlerService {
     });
   });
 
+  /** Fallback approvals for a specific live chat pane, including inactive canvas tiles. */
+  unmatchedPermissionsForTab(tabId: string): PermissionRequest[] {
+    const requests = this._permissionRequests();
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    this._routingTargetRevision();
+    if (!tab || requests.length === 0) return [];
+
+    const targetRequests = requests.filter((request) =>
+      !this._surfaceOnlyPrompts.has(request.id) &&
+      this._promptTargetTabs.get(request.id)?.includes(tabId),
+    );
+    if (targetRequests.length === 0) return [];
+
+    // Inline tool cards use the active-session lookup. An inactive pane with
+    // the matching tool still needs its own fallback approval card.
+    const canShowInline = this.tabManager.activeTabId() === tabId;
+    if (!canShowInline || !targetRequests.some((request) => request.toolUseId)) {
+      return targetRequests;
+    }
+
+    const toolIds = new Set<string>();
+    for (const message of tab.messages ?? []) {
+      if (message.streamingState) this.extractToolIds(message.streamingState, toolIds);
+    }
+    for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
+      toolIds.add(toolId);
+    }
+    return targetRequests.filter((request) =>
+      !request.toolUseId || !toolIds.has(request.toolUseId),
+    );
+  }
+
   /**
    * Handle incoming permission request from backend
    *
@@ -371,10 +471,7 @@ export class PermissionHandlerService {
   attachPromptTargets(promptId: string, tabIds: readonly string[]): void {
     if (!tabIds || tabIds.length === 0) return;
     this._promptTargetTabs.set(promptId, [...tabIds]);
-    const liveTabIds = new Set<string>(
-      this.tabManager.tabs().map((tab) => tab.id),
-    );
-    if (tabIds.every((id) => !liveTabIds.has(id))) {
+    if (tabIds.every((id) => !this.tabManager.findTabByIdAcrossWorkspaces(id))) {
       this._surfaceOnlyPrompts.add(promptId);
     } else {
       this._surfaceOnlyPrompts.delete(promptId);
@@ -390,6 +487,24 @@ export class PermissionHandlerService {
    */
   targetTabsFor(promptId: string): readonly string[] {
     return this._promptTargetTabs.get(promptId) ?? [];
+  }
+
+  /** A pending approval or question must keep its owning tab open. */
+  hasPendingPromptForTab(tabId: string, sessionId?: string): boolean {
+    const belongsToTab = (
+      request: { id: string; tabId?: string; sessionId?: string },
+      targets: ReadonlyMap<string, readonly string[]>,
+    ): boolean => {
+      const resolved = targets.get(request.id);
+      if (resolved?.length) return resolved.includes(tabId);
+      return request.tabId === tabId ||
+        (sessionId !== undefined && request.sessionId === sessionId);
+    };
+    return this._permissionRequests().some((request) =>
+      belongsToTab(request, this._promptTargetTabs),
+    ) || this._questionRequests().some((request) =>
+      belongsToTab(request, this._questionTargetTabs),
+    );
   }
 
   /**
@@ -498,9 +613,20 @@ export class PermissionHandlerService {
     decidingTabId?: string,
   ): string {
     if (request?.sessionId) return request.sessionId;
+    // A prompt retargeted after its tab closed keeps the closed tab's id:
+    // key it by the surviving target's session instead.
+    const survivor = this._promptTargetTabs.get(promptId)?.[0];
+    if (
+      request?.tabId &&
+      survivor &&
+      !this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)
+    ) {
+      const survivorTab = this.tabManager.findTabByIdAcrossWorkspaces(survivor)?.tab;
+      if (survivorTab) return survivorTab.claudeSessionId ?? survivor;
+    }
     const tabId =
       request?.tabId ??
-      this._promptTargetTabs.get(promptId)?.[0] ??
+      survivor ??
       decidingTabId ??
       this.tabManager.activeTabId() ??
       '';

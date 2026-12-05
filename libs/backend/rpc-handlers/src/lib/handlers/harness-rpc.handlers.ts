@@ -29,14 +29,19 @@
  */
 
 import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { injectable, inject, DependencyContainer } from 'tsyringe';
+import { z } from 'zod';
 import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import {
   HARNESS_SYNC_TOKENS,
   resolveHarnessWorkspaceRoot,
+  transformSkillMarkdown,
   type HarnessPropagationService,
+  type HarnessPropagationReport,
   type SkillSyncGate,
 } from '@ptah-extension/harness-sync';
 import {
@@ -104,6 +109,23 @@ import type {
   ToolchainProbeResult,
 } from '@ptah-extension/shared';
 import { resolveStackProfileForPlatform } from '@ptah-extension/shared';
+
+const SkillProjectionManifestSchema = z.object({
+  entries: z.record(z.string(), z.object({ source: z.string() })),
+});
+
+class AuthoredSkillProjectionError extends Error {
+  constructor(
+    readonly skillId: string,
+    readonly skillPath: string,
+    reason: string,
+  ) {
+    super(
+      `Skill source was created at ${skillPath}, but native projection failed: ${reason}`,
+    );
+    this.name = 'AuthoredSkillProjectionError';
+  }
+}
 
 import { HARNESS_TOKENS } from '../harness/tokens';
 import {
@@ -347,6 +369,102 @@ export class HarnessRpcHandlers {
     }
   }
 
+  /** A source write is not a successful create until a native host can load it. */
+  private assertCreatedSkillProjection(
+    report: HarnessPropagationReport,
+    skillId: string,
+    skillPath: string,
+  ): void {
+    if (report.userLayer !== 'refreshed') {
+      throw new Error(`user-layer refresh ${report.userLayer}`);
+    }
+    const health = report.health;
+    if (health === null) throw new Error('harness reconciliation did not run');
+    if (health.sources !== 'ok') {
+      throw new Error(`harness sources are ${health.sources}`);
+    }
+    const collision = health.collisions.find(
+      (entry) => entry.shadowedPluginId === `ptah-harness-${skillId}`,
+    );
+    if (collision) {
+      throw new Error(`authored skill lost a ${collision.reason} collision`);
+    }
+
+    const targets = health.targets.filter(
+      (target) =>
+        target.detected &&
+        target.facets.skills === 'supported' &&
+        (target.target === 'claude' ||
+          target.target === 'codex' ||
+          target.target === 'antigravity'),
+    );
+    if (targets.length === 0) {
+      throw new Error('no supported native skill target was detected');
+    }
+    const sourceContent = readFileSync(skillPath, 'utf-8');
+    for (const target of targets) {
+      const skillsRoot = target.target === 'claude' ? '.claude' : '.agents';
+      const relPath = `${skillsRoot}/skills/${skillId}`;
+      const manifestRelPath = `.ptah/harness/${target.target}.manifest.json`;
+      // Only failures that touch this skill count: a failed retirement of an
+      // unrelated path or a legacy migration does not undo this projection.
+      if (
+        target.missing.includes(relPath) ||
+        target.foreign.includes(relPath) ||
+        target.keptLocalEdit.includes(relPath) ||
+        target.writeFailed.some(
+          (failure) =>
+            failure.relPath === '(target)' ||
+            failure.relPath === relPath ||
+            failure.relPath === manifestRelPath,
+        )
+      ) {
+        throw new Error(`${target.target} did not reconcile ${relPath}`);
+      }
+      const projectedPath = join(health.workspaceRoot, relPath, 'SKILL.md');
+      // Rival hosts normalize skill frontmatter (notably a quoted `name`).
+      // Compare with their canonical output so the authored body and native
+      // invocation name must still match without requiring identical YAML bytes.
+      const expectedContent =
+        target.target === 'claude'
+          ? sourceContent
+          : transformSkillMarkdown(sourceContent, {
+              isSkillManifest: true,
+              folderName: skillId,
+            });
+      if (
+        !existsSync(projectedPath) ||
+        readFileSync(projectedPath, 'utf-8') !== expectedContent
+      ) {
+        throw new Error(
+          `${target.target} did not receive the authored skill at ${relPath}`,
+        );
+      }
+      const manifestPath = join(
+        health.workspaceRoot,
+        '.ptah',
+        'harness',
+        `${target.target}.manifest.json`,
+      );
+      const manifest = SkillProjectionManifestSchema.safeParse(
+        JSON.parse(readFileSync(manifestPath, 'utf-8')),
+      );
+      const manifestSource = manifest.success
+        ? manifest.data.entries[relPath]?.source
+        : undefined;
+      if (
+        !manifestSource ||
+        !existsSync(join(manifestSource, 'SKILL.md')) ||
+        readFileSync(join(manifestSource, 'SKILL.md'), 'utf-8') !==
+          sourceContent
+      ) {
+        throw new Error(
+          `${target.target} has no current user-layer projection for ${relPath}`,
+        );
+      }
+    }
+  }
+
   /** Register all harness RPC methods. */
   register(): void {
     this.registerInitialize();
@@ -477,7 +595,25 @@ export class HarnessRpcHandlers {
         // `ptah_harness_create_skill` mid-session — did not exist for any tool
         // until the next activation. Awaited, not fire-and-forget: the caller's
         // very next act is usually to invoke the skill.
-        await this.reconcileHarness('harness:create-skill');
+        try {
+          const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+          if (!workspaceRoot) throw new Error('no workspace is open');
+          const report = await this.harnessPropagation.propagateWithReport(
+            workspaceRoot,
+            'harness:create-skill',
+          );
+          this.assertCreatedSkillProjection(
+            report,
+            result.skillId,
+            result.skillPath,
+          );
+        } catch (error: unknown) {
+          throw new AuthoredSkillProjectionError(
+            result.skillId,
+            result.skillPath,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
         return result;
       },
     );

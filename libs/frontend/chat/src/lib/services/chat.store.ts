@@ -123,6 +123,14 @@ export class ChatStore {
   readonly isStopping = this.conversation.isStopping;
   readonly permissionRequests = this.permissionHandler.permissionRequests;
   readonly unmatchedPermissions = this.permissionHandler.unmatchedPermissions;
+
+  unmatchedPermissionsForTab(tabId: string): PermissionRequest[] {
+    return this.permissionHandler.unmatchedPermissionsForTab(tabId);
+  }
+
+  permissionTargetTabsFor(promptId: string): readonly string[] {
+    return this.permissionHandler.targetTabsFor(promptId);
+  }
   readonly questionRequests = this.permissionHandler.questionRequests;
   readonly resumableSubagents = this.sessionLoader.resumableSubagents;
 
@@ -467,8 +475,8 @@ export class ChatStore {
     this.permissionHandler.cleanupSession(sessionId);
   }
 
-  handlePermissionResponse(response: PermissionResponse): void {
-    this.permissionHandler.handlePermissionResponse(response);
+  handlePermissionResponse(response: PermissionResponse, tabId?: string): void {
+    this.permissionHandler.handlePermissionResponse(response, tabId);
   }
 
   /** AskUserQuestion request from backend. */

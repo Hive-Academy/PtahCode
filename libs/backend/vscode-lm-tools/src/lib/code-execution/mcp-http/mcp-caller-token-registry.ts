@@ -231,13 +231,14 @@ export class McpCallerTokenRegistry {
     }
 
     const digest = digestToken(input.token);
-    const binding = this.lookup(digest);
-    if (binding === undefined) {
+    const matched = this.lookup(digest);
+    if (matched === undefined) {
       return {
         ok: false,
         failure: authRequiredFailure(MCP_CREDENTIAL_INVALID_MESSAGE),
       };
     }
+    const { binding } = matched;
     if (!bindingMatchesUrl(binding, input)) {
       return { ok: false, failure: callerForbiddenFailure() };
     }
@@ -246,22 +247,25 @@ export class McpCallerTokenRegistry {
     const externalOwner = binding.kind === 'workspace' || binding.kind === 'home' || binding.kind === 'internal-query'
       ? { transport: 'http' as const, principal: derivePrincipal(digest.toString('hex')), exclusive: binding.kind === 'internal-query' }
       : undefined;
-    return { ok: true, legacy: false, binding, externalOwner };
+    return {
+      ok: true, legacy: false, binding, externalOwner,
+      ...(matched.subject === undefined ? {} : { credentialSubject: matched.subject }),
+    };
   }
 
-  private lookup(digest: Buffer): McpCallerBinding | undefined {
+  private lookup(digest: Buffer): { binding: McpCallerBinding; subject?: string } | undefined {
     const now = this.now();
     let compared = false;
     for (const record of this.laneRecords) {
       compared = true;
       if (!digestsEqual(digest, record.tokenHash)) continue;
       if (record.expiresAt <= now) return undefined;
-      return record.binding;
+      return { binding: record.binding, subject: record.subject };
     }
     for (const record of this.persistent) {
       compared = true;
       if (!digestsEqual(digest, record.tokenHash)) continue;
-      return bindingFromPersistent(record);
+      return { binding: bindingFromPersistent(record) };
     }
     if (!compared) {
       digestsEqual(digest, DUMMY_HASH);

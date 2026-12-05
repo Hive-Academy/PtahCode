@@ -11,8 +11,11 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import {
   AutocompleteAgentsParams,
   AutocompleteCommandsParams,
+  providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { CODEX_RUNTIME_TOKENS, type CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
 import {
   parseAutocompleteAgentsParams,
   parseAutocompleteCommandsParams,
@@ -55,6 +58,10 @@ export class AutocompleteRpcHandlers {
     private readonly commandDiscovery: CommandDiscoveryService,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
+    @inject(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, { isOptional: true })
+    private readonly codexCatalog?: Pick<CodexActiveSkillCatalog, 'list'>,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceRoot'>,
   ) {}
 
   /**
@@ -136,12 +143,38 @@ export class AutocompleteRpcHandlers {
           );
         }
         try {
-          const { query, maxResults, workspaceRoot } = parsed;
+          const { query, maxResults, workspaceRoot, providerId } = parsed;
           this.logger.debug('RPC: autocomplete:commands called', {
             query,
             maxResults,
             workspaceRoot,
           });
+          const runtime = providerId === 'ptah-cli'
+            ? 'ptah-cli'
+            : providerRuntimeFor(providerId ?? 'anthropic');
+          if (runtime === 'codex-app-server') {
+            const codexWorkspaceRoot = workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
+            const names =
+              codexWorkspaceRoot && this.codexCatalog
+                ? await this.codexCatalog.list(codexWorkspaceRoot)
+                : [];
+            const lowerQuery = query?.toLowerCase() ?? '';
+            const matches = names.filter((name) =>
+              name.toLowerCase().includes(lowerQuery),
+            );
+            return {
+              success: true,
+              commands: matches.slice(0, maxResults ?? 20).map((name) => ({
+                name,
+                description: 'Codex skill',
+                scope: 'project',
+                source: 'skill',
+              })),
+            };
+          }
+          if (runtime !== 'claude-sdk') {
+            return { success: true, commands: [] };
+          }
           const result = await this.commandDiscovery.searchCommands({
             query: query || '',
             maxResults,

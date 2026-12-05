@@ -121,6 +121,7 @@ describe('buildTaskPrompt', () => {
     expect(PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
     expect(PTAH_LANE_POLICY).toContain('Use only tools your list shows');
     expect(PTAH_LANE_POLICY).toContain('search your tool list for "ptah_"');
+    expect(PTAH_LANE_POLICY).toContain('retry discovery after connection before using native tools');
     expect(PTAH_LANE_POLICY).toContain('ui-ux-designer');
     expect(PTAH_LANE_POLICY).toContain('angular-frontend-patterns');
     expect(PTAH_LANE_POLICY).not.toContain('impeccable');

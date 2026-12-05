@@ -65,6 +65,8 @@ export interface TrackedAgent {
   /** CLI label was filled only to satisfy the record shape. */
   provisionalCli?: boolean;
   admissionTimer?: NodeJS.Timeout;
+  /** Aborted by a stop that lands while `runSdk` has not returned its handle. */
+  startupAbort?: AbortController;
   /** Child process for CLI-based agents, null for SDK-based agents */
   process: ChildProcess | null;
   sdkHandle?: SdkHandle;

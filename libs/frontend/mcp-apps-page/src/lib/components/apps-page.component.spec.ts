@@ -199,6 +199,8 @@ describe('AppsPageComponent', () => {
       activeTabId: signal(null),
       activeTabMessages: signal([]),
       activeTabStreamingState: signal(null),
+      onTabClosed: jest.fn(() => () => undefined),
+      findTabByIdAcrossWorkspaces: jest.fn(() => null),
     };
     TestBed.configureTestingModule({
       imports: [AppsPageComponent],

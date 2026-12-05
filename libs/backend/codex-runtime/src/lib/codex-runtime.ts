@@ -85,6 +85,7 @@ type RuntimeOptions = CodexRuntimeOptions & {
   readonly usage?: CodexRuntimeUsageNotifications | null;
   /** When set, each opened context gets exactly one child-budget observer. */
   readonly childBudget?: CodexChildBudgetPort | null;
+  readonly activeSkillCatalog?: import('./codex-active-skill-catalog').CodexActiveSkillCatalog;
   /** Called synchronously after each context process spawns, before initialization. */
   readonly onProcessAcquired?: (exited: Promise<void>) => void;
 };
@@ -215,6 +216,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private closed = false;
 
   constructor(private readonly options: RuntimeOptions) {}
+
 
   async readHistory(
     profile: CodexExecutionProfile,
@@ -418,6 +420,7 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         () => {
           if (this.contexts.get(profile.contextId) === context)
             this.contexts.delete(profile.contextId);
+          this.options.activeSkillCatalog?.unregister(context);
           observer?.dispose();
           this.observers.delete(profile.contextId);
           this.stopChildBudget(profile.contextId, context);
@@ -444,6 +447,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         observer?.activate();
         this.contextSelections.set(context, executable === openedSelection.selected
           ? openedSelection : { selected: executable });
+        // Only desktop chat feeds the slash picker; gateway and lane contexts
+        // can share a chat-default scope, so gate on the opened profile.
+        if (profile.consumer === 'chat')
+          this.options.activeSkillCatalog?.register(context, profile.cwd);
         this.attachChildBudget(profile.contextId, context);
         return context;
       } catch (error) {

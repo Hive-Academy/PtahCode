@@ -94,6 +94,8 @@ export interface AutocompleteCommandsParams extends PickerWorkspaceScopedParams 
   query?: string;
   /** Maximum number of results */
   maxResults?: number;
+  /** Main chat provider whose native command catalog is requested. */
+  providerId?: string;
 }
 
 /** Agent info returned by autocomplete:agents */

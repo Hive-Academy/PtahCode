@@ -46,6 +46,12 @@ const usage = {
   reasoningOutputTokens: 0,
   totalTokens: 3,
 };
+it('accepts the official forced skill catalog reload parameter', () => {
+  expect(validateCodexParams('skills/list', {
+    cwds: ['/work'],
+    forceReload: true,
+  })).toEqual({ cwds: ['/work'], forceReload: true });
+});
 it('preserves optional child attribution on token usage notifications', () => {
   const params = validateCodexParams('thread/tokenUsage/updated', {
     threadId: 'child', turnId: 'turn', parentThreadId: 'parent',

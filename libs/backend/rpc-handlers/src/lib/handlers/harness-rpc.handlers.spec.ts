@@ -10,7 +10,7 @@
  */
 
 import 'reflect-metadata';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
 /**
  * `probeStackToolchain` lives behind the `workspace-intelligence` barrel, and
@@ -59,7 +59,7 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { DependencyContainer } from 'tsyringe';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { HarnessRpcHandlers } from './harness-rpc.handlers';
 import { HarnessProposalStore } from '../harness/config/harness-proposal-store.service';
@@ -142,7 +142,9 @@ interface Suite {
       | 'saveWorkspacePluginConfig'
     >
   >;
-  harnessPropagation: jest.Mocked<Pick<HarnessPropagationService, 'propagate'>>;
+  harnessPropagation: jest.Mocked<
+    Pick<HarnessPropagationService, 'propagate' | 'propagateWithReport'>
+  >;
   platformCommands: MockPlatformCommands;
   container: MockContainer;
   workspaceContext: Mocked<HarnessWorkspaceContextService>;
@@ -197,6 +199,10 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
   } as unknown as Suite['pluginLoader'];
   const harnessPropagation = {
     propagate: jest.fn().mockResolvedValue(cleanHealth()),
+    propagateWithReport: jest.fn().mockResolvedValue({
+      health: cleanHealth(),
+      userLayer: 'refreshed',
+    }),
   } as unknown as Suite['harnessPropagation'];
   const workspaceProvider = createMockWorkspaceProvider({ folders });
   const platformCommands = createMockPlatformCommands();
@@ -433,6 +439,108 @@ function buildSuite(folders: string[] = ['/ws']): Suite {
   };
 }
 
+function projectedSkillSuite(): { suite: Suite; cleanup: () => void } {
+  const workspaceRoot = mkdtempSync(join(tmpdir(), 'ptah-authored-skill-'));
+  const skillId = 'demo-skill';
+  const content = '---\nname: demo-skill\n---\nbody\n';
+  const skillPath = join(workspaceRoot, 'source', skillId, 'SKILL.md');
+  const cloneDir = join(workspaceRoot, 'user', 'skills', skillId);
+  const relPath = `.claude/skills/${skillId}`;
+  const projectedPath = join(workspaceRoot, relPath, 'SKILL.md');
+  const manifestPath = join(
+    workspaceRoot,
+    '.ptah',
+    'harness',
+    'claude.manifest.json',
+  );
+  for (const file of [skillPath, join(cloneDir, 'SKILL.md'), projectedPath]) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ entries: { [relPath]: { source: cloneDir } } }),
+  );
+
+  const suite = buildSuite([workspaceRoot]);
+  suite.fsService.createSkillPlugin.mockResolvedValue({ skillId, skillPath });
+  const health: HarnessHealth = {
+    ...cleanHealth(),
+    workspaceRoot,
+    targets: [
+      {
+        target: 'claude',
+        detected: true,
+        facets: {
+          skills: 'supported',
+          commands: 'supported',
+          agents: 'supported',
+          mcp: 'supported',
+        },
+        expected: 1,
+        found: 1,
+        missing: [],
+        foreign: [],
+        writeFailed: [],
+        keptLocalEdit: [],
+        removed: [],
+        durationMs: 1,
+      },
+    ],
+  };
+  suite.harnessPropagation.propagateWithReport.mockResolvedValue({
+    health,
+    userLayer: 'refreshed',
+  });
+  return {
+    suite,
+    cleanup: () => rmSync(workspaceRoot, { recursive: true, force: true }),
+  };
+}
+
+async function addCodexProjection(
+  suite: Suite,
+  projectedBody = 'body',
+  projectedName = 'demo-skill',
+): Promise<void> {
+  const report = await suite.harnessPropagation.propagateWithReport(
+    'fixture',
+    'fixture',
+  );
+  const health = report.health;
+  if (health === null) throw new Error('Fixture health is absent');
+  const claude = health.targets[0];
+  if (!claude) throw new Error('Fixture Claude target is absent');
+  const workspaceRoot = health.workspaceRoot;
+  const skillId = 'demo-skill';
+  const sourceContent = '---\nname: "demo-skill"\n---\nbody\n';
+  const codexContent = `---\nname: ${projectedName}\n---\n${projectedBody}\n`;
+  const cloneDir = join(workspaceRoot, 'user', 'skills', skillId);
+  for (const file of [
+    join(workspaceRoot, 'source', skillId, 'SKILL.md'),
+    join(cloneDir, 'SKILL.md'),
+    join(workspaceRoot, '.claude', 'skills', skillId, 'SKILL.md'),
+  ]) {
+    writeFileSync(file, sourceContent);
+  }
+  const relPath = `.agents/skills/${skillId}`;
+  const codexPath = join(workspaceRoot, relPath, 'SKILL.md');
+  mkdirSync(dirname(codexPath), { recursive: true });
+  writeFileSync(codexPath, codexContent);
+  writeFileSync(
+    join(workspaceRoot, '.ptah', 'harness', 'codex.manifest.json'),
+    JSON.stringify({ entries: { [relPath]: { source: cloneDir } } }),
+  );
+  suite.harnessPropagation.propagateWithReport.mockResolvedValue({
+    health: {
+      ...health,
+      targets: [...health.targets, { ...claude, target: 'codex' }],
+    },
+    userLayer: 'refreshed',
+  });
+}
+
 function getHandler(
   rpc: MockRpcHandler,
   method: string,
@@ -575,16 +683,6 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           }),
       },
       {
-        method: 'harness:create-skill',
-        params: { name: 'Demo Skill', description: 'demo', content: 'body' },
-        assert: (s) =>
-          expect(s.fsService.createSkillPlugin).toHaveBeenCalledWith({
-            name: 'Demo Skill',
-            description: 'demo',
-            content: 'body',
-          }),
-      },
-      {
         method: 'harness:discover-mcp',
         params: {},
         assert: (s) =>
@@ -610,44 +708,298 @@ describe('HarnessRpcHandlers (thin facade)', () => {
     // until the next host activation — which for `ptah tui` or the gateway
     // could be never.
     it('harness:create-skill propagates the new skill to every target', async () => {
-      const suite = buildSuite();
-      suite.handlers.register();
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        suite.handlers.register();
+        const params = {
+          name: 'Demo Skill',
+          description: 'demo',
+          content: 'body',
+        };
+        await expect(
+          getHandler(suite.rpc, 'harness:create-skill')(params),
+        ).resolves.toMatchObject({
+          skillId: 'demo-skill',
+        });
+        expect(suite.fsService.createSkillPlugin).toHaveBeenCalledWith(params);
+        expect(
+          suite.harnessPropagation.propagateWithReport,
+        ).toHaveBeenCalledWith(expect.any(String), 'harness:create-skill');
+      } finally {
+        cleanup();
+      }
+    });
 
-      await getHandler(
-        suite.rpc,
-        'harness:create-skill',
-      )({
-        name: 'Demo Skill',
-        description: 'demo',
-        content: 'body',
-      });
+    it('harness:create-skill accepts Codex normalized name with the authored body intact', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        await addCodexProjection(suite);
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).resolves.toMatchObject({ skillId: 'demo-skill' });
+      } finally {
+        cleanup();
+      }
+    });
 
-      expect(suite.harnessPropagation.propagate).toHaveBeenCalledWith(
-        '/ws',
-        'harness:create-skill',
-      );
+    it('harness:create-skill rejects a Codex copy with a stale body', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        await addCodexProjection(suite, 'stale body');
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(/native projection failed: codex did not receive/);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('harness:create-skill rejects a Codex copy with the wrong native name', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        await addCodexProjection(suite, 'body', 'another-skill');
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(/native projection failed: codex did not receive/);
+      } finally {
+        cleanup();
+      }
     });
 
     it('harness:create-skill writes the skill BEFORE it propagates', async () => {
       // The reconciler copies OUT of the user layer, so a SKILL.md that landed
       // after the pass would be invisible to it.
-      const suite = buildSuite();
-      suite.handlers.register();
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        suite.handlers.register();
+        await getHandler(
+          suite.rpc,
+          'harness:create-skill',
+        )({
+          name: 'Demo Skill',
+          description: 'demo',
+          content: 'body',
+        });
+        expect(
+          suite.fsService.createSkillPlugin.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+          suite.harnessPropagation.propagateWithReport.mock
+            .invocationCallOrder[0],
+        );
+      } finally {
+        cleanup();
+      }
+    });
 
-      await getHandler(
-        suite.rpc,
-        'harness:create-skill',
-      )({
-        name: 'Demo Skill',
-        description: 'demo',
-        content: 'body',
-      });
+    it('harness:create-skill reports a source-only result when the user layer refresh fails', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+          health: cleanHealth(),
+          userLayer: 'failed',
+        });
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(
+          /Skill source was created .* native projection failed: user-layer refresh failed/,
+        );
+      } finally {
+        cleanup();
+      }
+    });
 
-      expect(
-        suite.fsService.createSkillPlugin.mock.invocationCallOrder[0],
-      ).toBeLessThan(
-        suite.harnessPropagation.propagate.mock.invocationCallOrder[0],
-      );
+    it('harness:create-skill reports a source-only result when a target write fails', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        const report = await suite.harnessPropagation.propagateWithReport(
+          'unused',
+          'unused',
+        );
+        const health = report.health;
+        if (health === null) throw new Error('Fixture health is absent');
+        suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+          health: {
+            ...health,
+            targets: health.targets.map((target) => ({
+              ...target,
+              writeFailed: [
+                { relPath: '.claude/skills/demo-skill', reason: 'EACCES' },
+              ],
+            })),
+          },
+          userLayer: 'refreshed',
+        });
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(
+          /Skill source was created .* native projection failed: claude did not reconcile/,
+        );
+      } finally {
+        cleanup();
+      }
+    });
+
+    it.each([
+      ['an unrelated retirement', '.claude/skills/retired-skill', false],
+      ['a legacy migration', '.claude/legacy-agents.md', false],
+      ['the ownership manifest', '.ptah/harness/claude.manifest.json', true],
+      ['the whole target', '(target)', true],
+    ])(
+      'harness:create-skill scopes a write failure on %s to the authored skill',
+      async (_label, relPath, rejects) => {
+        const { suite, cleanup } = projectedSkillSuite();
+        try {
+          const report = await suite.harnessPropagation.propagateWithReport(
+            'unused',
+            'unused',
+          );
+          const health = report.health;
+          if (health === null) throw new Error('Fixture health is absent');
+          suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+            health: {
+              ...health,
+              targets: health.targets.map((target) => ({
+                ...target,
+                writeFailed: [{ relPath, reason: 'EACCES' }],
+              })),
+            },
+            userLayer: 'refreshed',
+          });
+          suite.handlers.register();
+          const call = getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          });
+          if (rejects) {
+            await expect(call).rejects.toThrow(
+              /native projection failed: claude did not reconcile/,
+            );
+          } else {
+            await expect(call).resolves.toBeDefined();
+          }
+        } finally {
+          cleanup();
+        }
+      },
+    );
+
+    it('harness:create-skill rejects a retained local edit of the native copy', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        const report = await suite.harnessPropagation.propagateWithReport(
+          'unused',
+          'unused',
+        );
+        const health = report.health;
+        if (health === null) throw new Error('Fixture health is absent');
+        suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+          health: {
+            ...health,
+            targets: health.targets.map((target) => ({
+              ...target,
+              keptLocalEdit: ['.claude/skills/demo-skill'],
+            })),
+          },
+          userLayer: 'refreshed',
+        });
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(/claude did not reconcile/);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('harness:create-skill rejects a clean report that omitted the authored skill', async () => {
+      const { suite, cleanup } = projectedSkillSuite();
+      try {
+        const report = await suite.harnessPropagation.propagateWithReport(
+          'unused',
+          'unused',
+        );
+        const health = report.health;
+        if (health === null) throw new Error('Fixture health is absent');
+        rmSync(join(health.workspaceRoot, '.claude', 'skills', 'demo-skill'), {
+          recursive: true,
+          force: true,
+        });
+        suite.harnessPropagation.propagateWithReport.mockResolvedValueOnce({
+          health: {
+            ...health,
+            targets: health.targets.map((target) => ({
+              ...target,
+              expected: 0,
+              found: 0,
+            })),
+          },
+          userLayer: 'refreshed',
+        });
+        suite.handlers.register();
+        await expect(
+          getHandler(
+            suite.rpc,
+            'harness:create-skill',
+          )({
+            name: 'Demo Skill',
+            description: 'demo',
+            content: 'body',
+          }),
+        ).rejects.toThrow(/native projection failed/);
+      } finally {
+        cleanup();
+      }
     });
 
     it('harness:initialize fans out to workspaceContext + configStore', async () => {
@@ -829,25 +1181,28 @@ describe('HarnessRpcHandlers (thin facade)', () => {
           undefined as never,
         ),
     },
-  ])('$method returns a failed RPC envelope for a missing AI response', async ({ method, params, stub }) => {
-    const suite = buildSuite();
-    stub(suite);
-    suite.handlers.register();
+  ])(
+    '$method returns a failed RPC envelope for a missing AI response',
+    async ({ method, params, stub }) => {
+      const suite = buildSuite();
+      stub(suite);
+      suite.handlers.register();
 
-    const response = await suite.rpc.handleMessage({
-      method,
-      params,
-      correlationId: `missing-${method}`,
-    });
+      const response = await suite.rpc.handleMessage({
+        method,
+        params,
+        correlationId: `missing-${method}`,
+      });
 
-    expect(response).toMatchObject({
-      success: false,
-      error: 'The AI request did not complete successfully',
-    });
-    expect(suite.logger.debug).not.toHaveBeenCalledWith(
-      `RPC: ${method} success`,
-    );
-  });
+      expect(response).toMatchObject({
+        success: false,
+        error: 'The AI request did not complete successfully',
+      });
+      expect(suite.logger.debug).not.toHaveBeenCalledWith(
+        `RPC: ${method} success`,
+      );
+    },
+  );
 
   describe('harness:start-new-project', () => {
     const VALID_INTAKE = {
