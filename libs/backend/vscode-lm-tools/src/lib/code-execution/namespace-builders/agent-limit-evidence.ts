@@ -138,6 +138,7 @@ async function readOutcomes(
   try {
     reader = sources.getOutcomeReader?.();
   } catch (error: unknown) {
+    // degradation-audit: optional-capability - outcome evidence is optional; the verdict falls back to quota data.
     sources.logger.debug?.('[agent.limits] outcome reader unavailable', {
       errorName: errorName(error),
     });
