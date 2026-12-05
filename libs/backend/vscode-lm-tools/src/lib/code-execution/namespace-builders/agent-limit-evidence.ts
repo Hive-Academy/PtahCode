@@ -48,12 +48,14 @@ export interface LaneEvidenceSources {
 }
 
 type StopWithReason = LaneStopSignal & { readonly stopReason: LaneStopReason };
-type Engine = LaneLimitEvidenceInput['engine'];
 
 const READ_TIMED_OUT = Symbol('lane-evidence-read-timed-out');
 
 /** The engine state and basis before evidence, as the spawn gate sees it. */
-function engineOf(limit: AgentLimitWithEvidence, now: number): Engine {
+export function engineOf(
+  limit: AgentLimitWithEvidence,
+  now: number,
+): LaneLimitEvidenceInput['engine'] {
   const block = laneBlock(limit, now);
   if (block) {
     const basis =

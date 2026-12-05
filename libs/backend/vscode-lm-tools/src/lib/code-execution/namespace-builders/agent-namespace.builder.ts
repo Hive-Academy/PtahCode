@@ -36,6 +36,7 @@ import {
   mcpAckCallerAgentId,
   mcpControlActor,
 } from './agent-message-control-actor';
+import { runLaneUsage } from '../mcp-core/tools/lane-usage.handler';
 import { attachLaneEvidence } from './agent-limit-evidence';
 import {
   getCallerAgentId,
@@ -891,7 +892,7 @@ export function buildAgentNamespace(
       }
     };
 
-  return {
+  const namespace: AgentNamespace = {
     resolveCallerParentId,
     hasConfiguredSpawnLane: async (ptahCliId, signal) => {
       const registry = getPtahCliRegistry?.();
@@ -1215,5 +1216,10 @@ export function buildAgentNamespace(
 
     waitForAgents: async (agentIds, mode, timeoutMs, signal) =>
       agentProcessManager.waitForAgents(agentIds, mode, timeoutMs, signal),
+
+    // The `ptah_lane_usage` report as an object (TASK_2026_2405, U12): the
+    // same parse, match, lookup and render as the MCP tool.
+    usage: (args) => runLaneUsage(args, namespace),
   };
+  return namespace;
 }

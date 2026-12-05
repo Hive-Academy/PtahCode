@@ -1,0 +1,567 @@
+/**
+ * `ptah_lane_usage` report (TASK_2026_2405, Component 5): a pure renderer from
+ * `ptah.agent.limits` results with local evidence to one compact JSON report.
+ *
+ * Wording is shared with `ptah_agent_list` (U6): `statusLines` is
+ * `formatLimitStatusLines`, an unknown lane's `why` is `unknownCause`, and an
+ * evidence-blocked lane's `why` starts with the list's `blockedColumn` text.
+ * Unknown window fields pass through untouched (R1). Owner keys are never
+ * emitted, only labels.
+ */
+import {
+  formatToolSourceText,
+  groupAlternatives,
+  usedPercent,
+  windowObservedAt,
+  type ClassifiedWindow,
+  type LaneLimitBasis,
+  type LaneLimitState,
+  type LaneLimitVerdict,
+  type LanePoolState,
+} from '@ptah-extension/shared';
+import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
+import type { LaneLocalEvidence } from '../../agent-limit-evidence.types';
+import { engineOf } from '../../namespace-builders/agent-limit-evidence';
+import {
+  blockedColumn,
+  effectiveLaneState,
+  formatLimitColumn,
+  formatLimitStatusLines,
+  laneBlock,
+  rowName,
+  unknownCause,
+  type AgentLimit,
+} from '../agent-limit.formatter';
+import { LANE_USAGE_RESULT_BUDGET } from '../tool-result-budget';
+
+const MAX_OWNER_EVIDENCE = 3;
+const MAX_FAILURE_MODELS = 3;
+
+export interface LaneUsageRenderOptions {
+  /** When the request started; a reading at or after it is `refreshed`. */
+  readonly startedAt: number;
+  readonly now: number;
+  readonly refresh: boolean;
+  readonly windowHours: number;
+  readonly unmatched: readonly string[];
+}
+
+export interface LaneUsageWindow {
+  readonly label: string;
+  /** Percent used, rounded; `null` when unknown. */
+  readonly used: number | null;
+  readonly resetsAt: string | null;
+  readonly state: string;
+  readonly provenance: string;
+  readonly ageSec: number;
+}
+
+export interface LaneUsagePool {
+  readonly key: string;
+  readonly label: string;
+  readonly verdict: LaneLimitState;
+  readonly basis: LaneLimitBasis;
+  readonly why: string;
+  readonly windows: readonly LaneUsageWindow[];
+}
+
+export interface LaneUsageLocal {
+  readonly usageLimitFailures: {
+    readonly count: number;
+    readonly lastAt?: string;
+    readonly models?: readonly string[];
+  };
+  readonly lastStop?: {
+    readonly stopReason: string;
+    readonly stopResetAt?: string;
+    readonly at: string;
+  };
+  readonly lastSuccessAt?: string;
+  readonly spend?: {
+    readonly tokens: number;
+    readonly costUsd: number;
+    readonly since: string;
+    readonly source: 'local-cli' | 'provider-api' | 'lane-outcomes';
+  };
+}
+
+export interface LaneUsageLane {
+  readonly lane: string;
+  readonly name: string;
+  readonly verdict: LaneLimitState;
+  readonly basis: LaneLimitBasis;
+  readonly why: string;
+  readonly statusLines: readonly string[];
+  readonly windows?: readonly LaneUsageWindow[];
+  readonly pools?: readonly LaneUsagePool[];
+  readonly source?: {
+    readonly label: string;
+    readonly readAt?: string;
+    readonly ageSec?: number;
+    readonly stale: boolean;
+    readonly staleSince?: string;
+  };
+  readonly read: {
+    readonly lookup: string;
+    readonly status?: string;
+    readonly statusReason?: string;
+    readonly unavailableReason?: string;
+    readonly cache: 'refreshed' | 'cached' | 'none';
+  };
+  readonly owner?: {
+    readonly label?: string;
+    readonly evidence?: readonly {
+      readonly source: string;
+      readonly observedAt: string;
+      readonly resetsAt?: string;
+      readonly modelScope?: string;
+    }[];
+    readonly cooldownUntil?: string;
+  };
+  readonly local?: LaneUsageLocal;
+  readonly localEvidence?: 'unavailable';
+  readonly suggestedAction: string;
+}
+
+export interface LaneUsageReport {
+  readonly generatedAt: string;
+  readonly refreshed: boolean;
+  readonly windowHours: number;
+  readonly lanes: readonly LaneUsageLane[];
+  readonly alternatives: {
+    readonly confirmedRoom: readonly string[];
+    readonly nearLimit: readonly string[];
+    readonly unknown: readonly string[];
+    readonly atLimit: readonly string[];
+  };
+  readonly unmatched?: readonly string[];
+  readonly truncated?: true;
+}
+
+type Evidence = Exclude<LaneLocalEvidence, { unavailable: true }>;
+
+function iso(ms: number | undefined): string | undefined {
+  return ms !== undefined && Number.isFinite(ms)
+    ? new Date(ms).toISOString()
+    : undefined;
+}
+
+function ageSec(at: number, now: number): number {
+  return Math.max(0, Math.floor((now - at) / 1_000));
+}
+
+/** Drops `undefined` and `null` keys so the JSON carries no empty fields. */
+function compact<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, entry]) => entry !== undefined && entry !== null,
+    ),
+  ) as T;
+}
+
+function evidenceOf(limit: AgentLimit): Evidence | undefined {
+  const evidence = limit.localEvidence;
+  return evidence && !('unavailable' in evidence) ? evidence : undefined;
+}
+
+function windowEntry(entry: ClassifiedWindow, now: number): LaneUsageWindow {
+  const { window, state } = entry;
+  const used = usedPercent(window.used);
+  return {
+    label: window.label,
+    used: used === undefined ? null : Math.round(used),
+    resetsAt: iso(window.resetsAt) ?? null,
+    state,
+    provenance: formatToolSourceText(window),
+    ageSec: ageSec(windowObservedAt(window), now),
+  };
+}
+
+/** The verdict and its basis: the shared evidence verdict when attached. */
+function verdictOf(
+  limit: AgentLimit,
+  evidenceVerdict: LaneLimitVerdict | undefined,
+  now: number,
+): { verdict: LaneLimitState; basis: LaneLimitBasis } {
+  if (evidenceVerdict) {
+    return { verdict: evidenceVerdict.verdict, basis: evidenceVerdict.basis };
+  }
+  const engine = engineOf(limit, now);
+  return { verdict: effectiveLaneState(limit, now), basis: engine.basis };
+}
+
+/**
+ * The one-line reason (U6). A blocked lane starts with the list's blocked
+ * text; an estimated reset adds the estimate. An unknown lane is
+ * `unknownCause`, plus a note when local evidence has expired.
+ */
+function whyOf(
+  limit: AgentLimit,
+  verdict: LaneLimitState,
+  evidenceVerdict: LaneLimitVerdict | undefined,
+  now: number,
+): string {
+  const block = laneBlock(limit, now);
+  if (block) {
+    const estimate =
+      evidenceVerdict?.resetEstimated && evidenceVerdict.resetsAt !== undefined
+        ? `; retry estimated after ${iso(evidenceVerdict.resetsAt)} (estimated)`
+        : '';
+    return blockedColumn(block) + estimate;
+  }
+  if (verdict === 'unknown') {
+    const cause = unknownCause(limit);
+    switch (evidenceVerdict?.expired) {
+      case 'success-since':
+        return `${cause}; usage-limit failure cleared by a success since`;
+      case 'reset-passed':
+        return `${cause}; usage-limit failure cleared, its reset passed`;
+      default:
+        return cause;
+    }
+  }
+  return formatLimitColumn(limit, now);
+}
+
+function poolEntries(
+  limit: AgentLimit,
+  evidence: Evidence | undefined,
+  now: number,
+): LaneUsagePool[] | undefined {
+  const pools = limit.state.poolAlternatives;
+  if (!pools || pools.length === 0) return undefined;
+  return pools.map((pool) => {
+    const scoped: AgentLimit = { ...limit, state: pool };
+    const poolVerdict = evidence?.pools?.[pool.poolKey];
+    const { verdict, basis } = verdictOf(scoped, poolVerdict, now);
+    return {
+      key: pool.poolKey,
+      label: pool.label,
+      verdict,
+      basis,
+      why: whyOf(scoped, verdict, poolVerdict, now),
+      windows: pool.windows.map((entry) => windowEntry(entry, now)),
+    };
+  });
+}
+
+function sourceEntry(
+  limit: AgentLimit,
+  now: number,
+): LaneUsageLane['source'] {
+  const snapshot = limit.snapshot;
+  if (!snapshot) return undefined;
+  const readAt = snapshot.readAt ?? snapshot.fetchedAt;
+  return compact({
+    label: snapshot.source ?? snapshot.status,
+    readAt: iso(readAt),
+    ageSec: readAt === undefined ? undefined : ageSec(readAt, now),
+    stale: snapshot.status === 'stale' || snapshot.staleSince !== undefined,
+    staleSince: iso(snapshot.staleSince),
+  });
+}
+
+function readEntry(
+  limit: AgentLimit,
+  startedAt: number,
+): LaneUsageLane['read'] {
+  const snapshot = limit.snapshot;
+  const readAt = snapshot?.readAt ?? snapshot?.fetchedAt;
+  const cache =
+    readAt === undefined ? 'none' : readAt >= startedAt ? 'refreshed' : 'cached';
+  return compact({
+    lookup: limit.lookup,
+    status: snapshot?.status,
+    statusReason: snapshot?.statusReason,
+    unavailableReason: snapshot?.unavailableReason,
+    cache,
+  });
+}
+
+function ownerEntry(
+  limit: AgentLimit,
+  now: number,
+): LaneUsageLane['owner'] {
+  const snapshot = limit.snapshot;
+  const evidence = (snapshot?.ownerEvidence ?? [])
+    .slice()
+    .sort((a, b) => b.observedAt - a.observedAt)
+    .slice(0, MAX_OWNER_EVIDENCE)
+    .map((entry) =>
+      compact({
+        source: entry.source,
+        observedAt: iso(entry.observedAt) ?? '',
+        resetsAt: iso(entry.resetsAt),
+        modelScope: entry.modelScope,
+      }),
+    );
+  const cooldown = snapshot?.cooldown;
+  const owner = compact({
+    label: limit.owner?.label ?? snapshot?.owner.label,
+    evidence: evidence.length > 0 ? evidence : undefined,
+    cooldownUntil:
+      cooldown && cooldown.until > now ? iso(cooldown.until) : undefined,
+  });
+  return Object.keys(owner).length > 0 ? owner : undefined;
+}
+
+function spendEntry(
+  limit: AgentLimit,
+  evidence: Evidence,
+  since: number,
+): LaneUsageLocal['spend'] {
+  const localUsage = limit.snapshot?.localUsage;
+  if (localUsage) {
+    return {
+      tokens: localUsage.tokens,
+      costUsd: localUsage.estimatedCostUsd,
+      since: iso(since) ?? '',
+      source: localUsage.source,
+    };
+  }
+  const rows = evidence.recentOutcomes.filter((row) => row.endedAt >= since);
+  if (rows.length === 0) return undefined;
+  let tokens = 0;
+  let costUsd = 0;
+  for (const row of rows) {
+    tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
+    costUsd += row.costUsd ?? 0;
+  }
+  return {
+    tokens,
+    costUsd: Math.round(costUsd * 10_000) / 10_000,
+    since: iso(since) ?? '',
+    source: 'lane-outcomes',
+  };
+}
+
+function localEntry(
+  limit: AgentLimit,
+  evidence: Evidence,
+  since: number,
+): LaneUsageLocal {
+  const lane = evidence.lane;
+  const models = [
+    ...new Set(
+      evidence.recentOutcomes
+        .filter((row) => row.failureClass === 'usage-limit' && row.model)
+        .map((row) => row.model as string),
+    ),
+  ].slice(0, MAX_FAILURE_MODELS);
+  const stop = evidence.lastStop;
+  return compact({
+    usageLimitFailures: compact({
+      count: lane.usageLimitFailures,
+      lastAt: iso(lane.lastUsageLimitAt),
+      models: models.length > 0 ? models : undefined,
+    }),
+    lastStop: stop
+      ? compact({
+          stopReason: stop.stopReason,
+          stopResetAt: iso(stop.stopResetAt),
+          at: iso(stop.at) ?? '',
+        })
+      : undefined,
+    lastSuccessAt: iso(lane.lastSuccessAt),
+    spend: spendEntry(limit, evidence, since),
+  });
+}
+
+interface AlternativeEntry {
+  readonly limit: AgentLimit;
+  readonly pool?: LanePoolState;
+  readonly state: LaneLimitState;
+}
+
+function alternativeName(entry: AlternativeEntry): string {
+  const name = rowName(entry.limit);
+  return entry.pool ? `${name} · ${entry.pool.label}` : name;
+}
+
+/** U3: the same grouping and order as `formatAlternatives`. */
+function groupedAlternatives(
+  limits: readonly AgentLimit[],
+  now: number,
+): ReturnType<typeof groupAlternatives<AlternativeEntry>> {
+  return groupAlternatives(
+    limits.flatMap<AlternativeEntry>((limit) => {
+      const pools = limit.state.poolAlternatives;
+      return (
+        pools?.map((pool) => {
+          const scoped = { ...limit, state: pool };
+          return { limit: scoped, pool, state: effectiveLaneState(scoped, now) };
+        }) ?? [{ limit, state: effectiveLaneState(limit, now) }]
+      );
+    }),
+  );
+}
+
+function suggestedAction(
+  limit: AgentLimit,
+  verdict: LaneLimitState,
+  evidenceVerdict: LaneLimitVerdict | undefined,
+  confirmedRoom: readonly string[],
+  now: number,
+): string {
+  switch (verdict) {
+    case 'confirmed-room':
+      return 'spawn-ok';
+    case 'near-limit':
+      return 'spawn-with-care';
+    case 'at-limit': {
+      const own = rowName(limit);
+      const alternative = confirmedRoom.find(
+        (name) => name !== own && !name.startsWith(`${own} · `),
+      );
+      if (alternative !== undefined) return `use-alternative:${alternative}`;
+      const resetsAt = evidenceVerdict?.resetsAt ?? laneBlock(limit, now)?.resetsAt;
+      return `wait-until:${iso(resetsAt) ?? 'unknown'}`;
+    }
+    default:
+      return limit.lookup === 'timeout' || limit.lookup === 'failed'
+        ? 'retry-lookup'
+        : 'treat-as-risky';
+  }
+}
+
+function laneEntry(
+  limit: AgentLimit,
+  options: LaneUsageRenderOptions,
+  confirmedRoom: readonly string[],
+): LaneUsageLane {
+  const { now } = options;
+  const evidence = evidenceOf(limit);
+  const { verdict, basis } = verdictOf(limit, evidence?.lane, now);
+  const pools = poolEntries(limit, evidence, now);
+  const since = now - options.windowHours * 3_600_000;
+  return compact({
+    lane: limit.row.ptahCliId ?? limit.row.cli,
+    name: rowName(limit),
+    verdict,
+    basis,
+    why: whyOf(limit, verdict, evidence?.lane, now),
+    statusLines: formatLimitStatusLines(limit, now),
+    windows: pools
+      ? undefined
+      : limit.state.windows.map((entry) => windowEntry(entry, now)),
+    pools,
+    source: sourceEntry(limit, now),
+    read: readEntry(limit, options.startedAt),
+    owner: ownerEntry(limit, now),
+    local: evidence ? localEntry(limit, evidence, since) : undefined,
+    localEvidence:
+      limit.localEvidence && 'unavailable' in limit.localEvidence
+        ? ('unavailable' as const)
+        : undefined,
+    suggestedAction: suggestedAction(
+      limit,
+      verdict,
+      evidence?.lane,
+      confirmedRoom,
+      now,
+    ),
+  });
+}
+
+/** Whether the budget step returns the text whole (chars, then tokens). */
+export function fitsLaneUsageBudget(text: string): boolean {
+  const { chars, tokens } = LANE_USAGE_RESULT_BUDGET;
+  return text.length <= chars && countTokensPiecewise(text, tokens) <= tokens;
+}
+
+function withoutKey<K extends keyof LaneUsageLane>(
+  lane: LaneUsageLane,
+  key: K,
+): LaneUsageLane {
+  const { [key]: _dropped, ...rest } = lane;
+  return rest as LaneUsageLane;
+}
+
+function isPressed(lane: LaneUsageLane): boolean {
+  return lane.verdict === 'at-limit' || lane.verdict === 'near-limit';
+}
+
+/**
+ * U10: shrink the report until it fits. Spend goes first, then owner
+ * evidence, then the windows of lanes that are neither at nor near their
+ * limit. A roster still over budget keeps only the verdict fields of those
+ * lanes (`lane`, `name`, `verdict`, `basis`, `why`, `read`,
+ * `suggestedAction`). Never an error, never a cut JSON.
+ */
+function fitReport(report: LaneUsageReport): LaneUsageReport {
+  if (fitsLaneUsageBudget(JSON.stringify(report))) return report;
+  const steps: ((lane: LaneUsageLane) => LaneUsageLane)[] = [
+    (lane) =>
+      lane.local?.spend
+        ? { ...lane, local: compact({ ...lane.local, spend: undefined }) }
+        : lane,
+    (lane) => {
+      if (!lane.owner?.evidence) return lane;
+      const owner = compact({ ...lane.owner, evidence: undefined });
+      return Object.keys(owner).length > 0
+        ? { ...lane, owner }
+        : withoutKey(lane, 'owner');
+    },
+    (lane) => {
+      if (isPressed(lane)) return lane;
+      const trimmed = withoutKey(lane, 'windows');
+      return trimmed.pools
+        ? {
+            ...trimmed,
+            pools: trimmed.pools.map((pool) => ({ ...pool, windows: [] })),
+          }
+        : trimmed;
+    },
+    (lane) =>
+      isPressed(lane)
+        ? lane
+        : compact({
+            lane: lane.lane,
+            name: lane.name,
+            verdict: lane.verdict,
+            basis: lane.basis,
+            why: lane.why,
+            statusLines: [],
+            read: lane.read,
+            localEvidence: lane.localEvidence,
+            suggestedAction: lane.suggestedAction,
+          }),
+  ];
+  let current: LaneUsageReport = { ...report, truncated: true };
+  for (const step of steps) {
+    current = { ...current, lanes: current.lanes.map(step) };
+    if (fitsLaneUsageBudget(JSON.stringify(current))) return current;
+  }
+  return current;
+}
+
+/** Builds the report object (budget-fitted) for the given lanes. */
+export function buildLaneUsageReport(
+  limits: readonly AgentLimit[],
+  options: LaneUsageRenderOptions,
+): LaneUsageReport {
+  const { now } = options;
+  const groups = groupedAlternatives(limits, now);
+  const alternatives = {
+    confirmedRoom: groups.confirmedRoom.map(alternativeName),
+    nearLimit: groups.nearLimit.map(alternativeName),
+    unknown: groups.unknown.map(alternativeName),
+    atLimit: groups.atLimit.map(alternativeName),
+  };
+  const report: LaneUsageReport = compact({
+    generatedAt: iso(now) ?? '',
+    refreshed: options.refresh,
+    windowHours: options.windowHours,
+    lanes: limits.map((limit) =>
+      laneEntry(limit, options, alternatives.confirmedRoom),
+    ),
+    alternatives,
+    unmatched: options.unmatched.length > 0 ? options.unmatched : undefined,
+  });
+  return fitReport(report);
+}
+
+/** The tool text: one compact JSON report. */
+export function renderLaneUsageReport(report: LaneUsageReport): string {
+  return JSON.stringify(report);
+}

@@ -100,6 +100,8 @@ const AGENT_CONTROL_TOOLS: ReadonlySet<string> = new Set([
   'ptah_session_handoff',
   'ptah_route_decide',
   'ptah_outcome_report',
+  // Lane usage (TASK_2026_2405): refresh may run a paid provider probe.
+  'ptah_lane_usage',
   'ptah_run_check',
   'ptah_run_check_wait',
   // Cron write tools: privileged callers only, and the permission handler

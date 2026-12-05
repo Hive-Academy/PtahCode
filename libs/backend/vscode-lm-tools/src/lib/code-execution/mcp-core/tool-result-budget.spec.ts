@@ -135,6 +135,7 @@ describe('budget tables', () => {
       'ptah_browser_content',
       'ptah_grep',
       'ptah_inspect',
+      'ptah_lane_usage',
       'ptah_read_symbol',
       'ptah_route_decide',
       'ptah_session_read',
@@ -169,6 +170,11 @@ describe('budget tables', () => {
     expect(getToolResultBudget('ptah_route_decide')).toEqual({
       chars: 64_000,
       tokens: 25_600,
+    });
+    // TASK_2026_2405 U10: the lane usage report fits itself to this budget.
+    expect(getToolResultBudget('ptah_lane_usage')).toEqual({
+      chars: 24_000,
+      tokens: 9_600,
     });
   });
 
@@ -206,6 +212,7 @@ describe('budget tables', () => {
       ptah_session_handoff: 'preformatted',
       ptah_route_decide: 'preformatted',
       ptah_outcome_report: 'preformatted',
+      ptah_lane_usage: 'preformatted',
       ptah_task_list: 'preformatted',
     });
   });

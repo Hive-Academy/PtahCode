@@ -969,10 +969,13 @@ describe('ptah_agent_list when the limit lookup throws', () => {
     );
   }
 
-  it('opts in only the list path to the CLI fallback', async () => {
+  it('opts in only the list path to the CLI fallback and local evidence (TASK_2026_2405, U7)', async () => {
     const limits = jest.fn(async () => [CODEX_COOLDOWN, GLM_TIMED_OUT]);
     await listOverHttp(listHarness(limits));
-    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], { allowCliFallback: true });
+    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+    });
   });
 
   async function listOverStdio(ptahAPI: PtahAPI) {
@@ -985,6 +988,14 @@ describe('ptah_agent_list when the limit lookup throws', () => {
       ),
     );
   }
+
+  it('stdio agent_list asks for local evidence but not the CLI fallback (T6, U7)', async () => {
+    const limits = jest.fn(async () => [CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    await listOverStdio(listHarness(limits));
+    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      includeLocalEvidence: true,
+    });
+  });
 
   const throwing: ReadonlyArray<[string, AgentNamespace['limits']]> = [
     [

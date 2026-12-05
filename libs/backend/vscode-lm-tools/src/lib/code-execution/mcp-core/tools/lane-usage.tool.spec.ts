@@ -1,0 +1,442 @@
+import {
+  applicableLimits,
+  classifyLaneState,
+  FRESHNESS_MS,
+  NEAR_LIMIT_PERCENT,
+  type CliDetectionResult,
+  type LaneLookupFailure,
+  type LaneOutcomeSummary,
+  type PlanLimitOwnerSnapshot,
+  type PlanLimitWindow,
+} from '@ptah-extension/shared';
+import { attachLaneEvidence } from '../../namespace-builders/agent-limit-evidence';
+import type { AgentLimitsOptions } from '../../agent-limit-evidence.types';
+import {
+  blockedColumn,
+  formatAlternatives,
+  formatLimitStatusLines,
+  laneBlock,
+  targetRowKey,
+  unknownCause,
+  type AgentLimit,
+} from '../agent-limit.formatter';
+import { formatAgentList } from '../mcp-response-formatter';
+import { LANE_USAGE_RESULT_BUDGET } from '../tool-result-budget';
+import {
+  handleLaneUsageToolCall,
+  runLaneUsage,
+  type LaneUsageAgent,
+} from './lane-usage.handler';
+import type { LaneUsageLane, LaneUsageReport } from './lane-usage.report';
+import { buildLaneUsageTool, LANE_USAGE_TOOL_NAME } from './lane-usage.tool';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const NOW = Date.UTC(2026, 9, 3, 12, 0);
+const clock = (): number => NOW;
+
+function snapshot(
+  overrides: Partial<PlanLimitOwnerSnapshot> = {},
+): PlanLimitOwnerSnapshot {
+  return {
+    owner: {
+      key: 'provider#account:secret-fingerprint',
+      providerId: 'provider',
+      identityKind: 'account',
+      label: 'Account',
+    },
+    status: 'available',
+    windowSetEstablished: true,
+    windows: [],
+    ownerEvidence: [],
+    ...overrides,
+  };
+}
+
+function window(percent: number): PlanLimitWindow {
+  return {
+    key: 'five_hour',
+    kind: 'five_hour',
+    label: '5-hour session',
+    used: { kind: 'percent', percent },
+    usedSource: 'provider-api',
+    resetsAt: NOW + 3 * HOUR,
+    resetSource: 'provider-api',
+    lastResetAt: NOW - 2 * HOUR,
+    observedAt: NOW - 20_000,
+  };
+}
+
+function row(cli: CliDetectionResult['cli'], id?: string): CliDetectionResult {
+  return id
+    ? {
+        cli: 'ptah-cli',
+        installed: true,
+        messagingMode: 'queue',
+        ptahCliId: id,
+        ptahCliName: `Agent ${id}`,
+      }
+    : { cli, installed: true, messagingMode: 'steer' };
+}
+
+function lane(
+  laneRow: CliDetectionResult,
+  owner: PlanLimitOwnerSnapshot | undefined,
+  lookupFailure?: LaneLookupFailure,
+): AgentLimit {
+  const state = classifyLaneState(owner && applicableLimits(owner, null), {
+    now: NOW,
+    nearLimitPercent: NEAR_LIMIT_PERCENT,
+    freshnessMs: FRESHNESS_MS,
+    lookupFailure,
+  });
+  const lookup =
+    lookupFailure === 'timed-out'
+      ? 'timeout'
+      : lookupFailure === 'failed'
+        ? 'failed'
+        : owner
+          ? 'ok'
+          : 'no-owner';
+  return owner
+    ? { row: laneRow, lookup, owner: owner.owner, snapshot: owner, state }
+    : { row: laneRow, lookup, state };
+}
+
+function outcome(
+  laneId: string,
+  fields: Partial<LaneOutcomeSummary> = {},
+): LaneOutcomeSummary {
+  return {
+    runId: `${laneId}-run`,
+    laneId,
+    model: 'model-a',
+    verdict: 'failed',
+    failureClass: 'usage-limit',
+    endedAt: NOW - 10 * MIN,
+    inputTokens: 100,
+    outputTokens: 50,
+    costUsd: 0.25,
+    ...fields,
+  } as LaneOutcomeSummary;
+}
+
+const grok = lane(
+  row('grok'),
+  snapshot({ status: 'no-usage-source', windowSetEstablished: false }),
+);
+const cursor = lane(row('cursor'), undefined);
+const codexRoom = lane(
+  row('codex'),
+  snapshot({ windows: [window(20)], source: 'provider-api', readAt: NOW - 20_000 }),
+);
+const codexNear = lane(
+  row('codex'),
+  snapshot({ windows: [window(92)], source: 'provider-api', readAt: NOW - 20_000 }),
+);
+const kimiTimeout = lane(row('kimi'), undefined, 'timed-out');
+const ptahFailed = lane(row('ptah-cli', 'glm-1'), undefined, 'failed');
+
+/**
+ * A fake `agent` whose `limits` uses the real evidence attachment with a
+ * fake outcome reader.
+ */
+function agentFor(
+  lanes: readonly AgentLimit[],
+  outcomes: Record<string, readonly LaneOutcomeSummary[]> = {},
+  reader: 'ok' | 'missing' = 'ok',
+): LaneUsageAgent & { limits: jest.Mock } {
+  const limits = jest.fn(
+    async (rows: readonly CliDetectionResult[], options?: AgentLimitsOptions) => {
+      const keys = new Set(rows.map(targetRowKey));
+      const picked = lanes.filter((entry) => keys.has(targetRowKey(entry.row)));
+      if (!options?.includeLocalEvidence) return picked;
+      return attachLaneEvidence(
+        picked,
+        {
+          getOutcomeReader: () =>
+            reader === 'missing'
+              ? undefined
+              : { recentOutcomes: async (laneId: string) => outcomes[laneId] ?? [] },
+          listAgentRecords: () => [],
+          logger: {},
+        },
+        { now: NOW, windowMs: options.recentWindowMs },
+      );
+    },
+  );
+  return { list: async () => lanes.map((entry) => entry.row), limits };
+}
+
+function laneOf(report: LaneUsageReport, id: string): LaneUsageLane {
+  const found = report.lanes.find((entry) => entry.lane === id);
+  if (!found) throw new Error(`lane ${id} missing`);
+  return found;
+}
+
+function hasEmptyKey(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (Array.isArray(value)) return value.some(hasEmptyKey);
+  if (typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some(
+      (entry) => entry === undefined || (entry !== null && hasEmptyKey(entry)),
+    );
+  }
+  return false;
+}
+
+describe('ptah_lane_usage (TASK_2026_2405)', () => {
+  describe('U1 arguments', () => {
+    it.each([
+      [{ recentWindowHours: 0 }, 'recentWindowHours'],
+      [{ extra: true }, 'extra'],
+      [{ lanes: [] }, 'lanes'],
+    ])('rejects %j naming the issue', async (args, field) => {
+      const reply = await handleLaneUsageToolCall(args, agentFor([grok]), clock);
+      expect(reply.isError).toBe(true);
+      expect(reply.text).toContain(`invalid ${LANE_USAGE_TOOL_NAME} arguments`);
+      expect(reply.text).toContain(field);
+    });
+
+    it('matches cli id, ptahCliId and agent name case-insensitively; lists unmatched', async () => {
+      const agent = agentFor([grok, codexRoom, ptahFailed]);
+      const report = await runLaneUsage(
+        { lanes: ['GROK', 'agent glm-1', 'nope'] },
+        agent,
+        clock,
+      );
+      expect(report.lanes.map((entry) => entry.lane)).toEqual(['grok', 'glm-1']);
+      expect(report.unmatched).toEqual(['nope']);
+    });
+
+    it('reports every lane when lanes is omitted and defaults the options', async () => {
+      const agent = agentFor([grok, codexRoom]);
+      const report = await runLaneUsage({}, agent, clock);
+      expect(report.lanes).toHaveLength(2);
+      expect(report.windowHours).toBe(24);
+      expect(report.refreshed).toBe(false);
+      expect(agent.limits).toHaveBeenCalledWith(expect.any(Array), {
+        refresh: false,
+        allowCliFallback: true,
+        includeLocalEvidence: true,
+        recentWindowMs: 24 * HOUR,
+      });
+    });
+
+    it('is a tool error only when the agent namespace or lookup is missing', async () => {
+      expect((await handleLaneUsageToolCall({}, undefined, clock)).isError).toBe(true);
+      const noLookup = await handleLaneUsageToolCall(
+        {},
+        { list: async () => [] },
+        clock,
+      );
+      expect(noLookup).toEqual({
+        isError: true,
+        text: `${LANE_USAGE_TOOL_NAME} failed: lane limit lookup unavailable on this host`,
+      });
+    });
+  });
+
+  describe('U5/U6 grok with a recent usage-limit failure', () => {
+    const outcomes = { grok: [outcome('grok')] };
+
+    it('is at-limit on recent-failure and uses the confirmed-room alternative', async () => {
+      const report = await runLaneUsage({}, agentFor([grok, codexRoom], outcomes), clock);
+      const entry = laneOf(report, 'grok');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('recent-failure');
+      expect(entry.suggestedAction).toBe('use-alternative:codex');
+      expect(entry.why).toContain('[error-derived]');
+      expect(entry.local?.usageLimitFailures).toEqual({
+        count: 1,
+        lastAt: new Date(NOW - 10 * MIN).toISOString(),
+        models: ['model-a'],
+      });
+      expect(entry.local?.spend).toEqual({
+        tokens: 150,
+        costUsd: 0.25,
+        since: new Date(NOW - 24 * HOUR).toISOString(),
+        source: 'lane-outcomes',
+      });
+    });
+
+    it('waits for the estimated retry when no lane has room', async () => {
+      const report = await runLaneUsage({}, agentFor([grok], outcomes), clock);
+      const entry = laneOf(report, 'grok');
+      const retry = new Date(NOW + 5 * MIN).toISOString();
+      expect(entry.suggestedAction).toBe(`wait-until:${retry}`);
+      expect(entry.why).toContain(`retry estimated after ${retry} (estimated)`);
+    });
+
+    it('uses the exact list wording: statusLines, blocked why, alternatives (U3, U6, U7)', async () => {
+      const agent = agentFor([grok, codexRoom], outcomes);
+      const report = await runLaneUsage({}, agent, clock);
+      const evidenced = (await agent.limits([grok.row, codexRoom.row], {
+        includeLocalEvidence: true,
+      })) as AgentLimit[];
+      const grokLimit = evidenced[0];
+      const block = laneBlock(grokLimit, NOW);
+      if (!block) throw new Error('grok should be blocked');
+      expect(block.kind).toBe('recent-failure');
+      const entry = laneOf(report, 'grok');
+      expect(entry.statusLines).toEqual(formatLimitStatusLines(grokLimit, NOW));
+      expect(entry.why.startsWith(blockedColumn(block))).toBe(true);
+      // The list cell carries the same blocked text.
+      expect(formatAgentList([grok.row], undefined, [grokLimit])).toContain(
+        'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source',
+      );
+      expect(report.alternatives).toEqual({
+        confirmedRoom: ['codex'],
+        nearLimit: [],
+        unknown: [],
+        atLimit: ['grok'],
+      });
+      const text = formatAlternatives(evidenced, { now: NOW });
+      expect(text).toContain('**Confirmed room:**\n- codex');
+      expect(text).toContain('**At limit:**\n- grok');
+    });
+
+    it('a success since clears it: unknown, why says so', async () => {
+      const report = await runLaneUsage(
+        {},
+        agentFor([grok], {
+          grok: [outcome('grok'), outcome('grok', { verdict: 'delivered', failureClass: null, endedAt: NOW - 2 * MIN } as Partial<LaneOutcomeSummary>)],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'grok');
+      expect(entry.verdict).toBe('unknown');
+      expect(entry.why).toBe(`${unknownCause(grok)}; usage-limit failure cleared by a success since`);
+      expect(entry.suggestedAction).toBe('treat-as-risky');
+    });
+  });
+
+  describe('other lanes', () => {
+    it('cursor with no owner but a usage-limit outcome is at-limit', async () => {
+      const report = await runLaneUsage({}, agentFor([cursor], { cursor: [outcome('cursor')] }), clock);
+      expect(laneOf(report, 'cursor').verdict).toBe('at-limit');
+    });
+
+    it('cursor with no owner and no evidence is unknown and risky', async () => {
+      const report = await runLaneUsage({}, agentFor([cursor]), clock);
+      const entry = laneOf(report, 'cursor');
+      expect(entry.verdict).toBe('unknown');
+      expect(entry.why).toBe('limits not tracked');
+      expect(entry.suggestedAction).toBe('treat-as-risky');
+      expect(entry.read).toEqual({ lookup: 'no-owner', cache: 'none' });
+    });
+
+    it('codex near limit: spawn-with-care, source age and cached read (U8)', async () => {
+      const report = await runLaneUsage({}, agentFor([codexNear]), clock);
+      const entry = laneOf(report, 'codex');
+      expect(entry.verdict).toBe('near-limit');
+      expect(entry.suggestedAction).toBe('spawn-with-care');
+      expect(entry.source).toEqual({
+        label: 'provider-api',
+        readAt: new Date(NOW - 20_000).toISOString(),
+        ageSec: 20,
+        stale: false,
+      });
+      expect(entry.read.cache).toBe('cached');
+      expect(entry.windows).toEqual([
+        {
+          label: '5-hour session',
+          used: 92,
+          resetsAt: new Date(NOW + 3 * HOUR).toISOString(),
+          state: 'near-limit',
+          provenance: 'provider-api',
+          ageSec: 20,
+        },
+      ]);
+      expect(JSON.stringify(report)).not.toContain('secret-fingerprint');
+    });
+
+    it('refresh: a reading at or after the request start is refreshed (U8)', async () => {
+      const fresh = lane(
+        row('codex'),
+        snapshot({ windows: [window(20)], source: 'provider-api', readAt: NOW }),
+      );
+      const agent = agentFor([fresh]);
+      const report = await runLaneUsage({ refresh: true }, agent, clock);
+      expect(report.refreshed).toBe(true);
+      expect(laneOf(report, 'codex').read.cache).toBe('refreshed');
+      expect(agent.limits).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ refresh: true, allowCliFallback: true }),
+      );
+    });
+
+    it('lookup timeout and failure: unknown, retry-lookup, read.lookup set (U11)', async () => {
+      const report = await runLaneUsage({}, agentFor([kimiTimeout, ptahFailed]), clock);
+      expect(laneOf(report, 'kimi')).toMatchObject({
+        verdict: 'unknown',
+        suggestedAction: 'retry-lookup',
+        read: { lookup: 'timeout' },
+      });
+      expect(laneOf(report, 'glm-1')).toMatchObject({
+        verdict: 'unknown',
+        suggestedAction: 'retry-lookup',
+        read: { lookup: 'failed' },
+      });
+    });
+
+    it('a missing outcome reader marks evidence unavailable and keeps the engine verdict (U11)', async () => {
+      const report = await runLaneUsage({}, agentFor([grok], {}, 'missing'), clock);
+      const entry = laneOf(report, 'grok');
+      expect(entry.localEvidence).toBe('unavailable');
+      expect(entry.verdict).toBe('unknown');
+      expect(entry.local).toBeUndefined();
+    });
+  });
+
+  it('U2: emits no undefined or null keys outside window fields', async () => {
+    const report = await runLaneUsage(
+      {},
+      agentFor([grok, cursor, codexNear, kimiTimeout], { grok: [outcome('grok')] }),
+      clock,
+    );
+    for (const entry of report.lanes) {
+      const { windows: _windows, pools: _pools, ...rest } = entry;
+      expect(hasEmptyKey(rest)).toBe(false);
+      expect(Object.keys(entry)).toEqual(
+        expect.arrayContaining(['lane', 'name', 'verdict', 'basis', 'why', 'statusLines', 'read', 'suggestedAction']),
+      );
+    }
+  });
+
+  it('U10: 60 lanes stay under the budget with truncated:true', async () => {
+    const lanes = Array.from({ length: 60 }, (_, index) =>
+      lane(
+        row('ptah-cli', `agent-${index}`),
+        snapshot({
+          windows: [window(20), { ...window(30), key: 'weekly', kind: 'weekly', label: 'Weekly' }],
+          source: 'provider-api',
+          readAt: NOW - 20_000,
+          ownerEvidence: [
+            { observedAt: NOW - HOUR, source: 'error-derived', resetsAt: NOW - 30 * MIN },
+          ],
+        }),
+      ),
+    );
+    const outcomes = Object.fromEntries(
+      lanes.map((entry) => [entry.row.ptahCliId as string, [outcome(entry.row.ptahCliId as string, { verdict: 'delivered', failureClass: null } as Partial<LaneOutcomeSummary>)]]),
+    );
+    const reply = await handleLaneUsageToolCall({}, agentFor(lanes, outcomes), clock);
+    expect(reply.isError).toBe(false);
+    expect(reply.text.length).toBeLessThanOrEqual(LANE_USAGE_RESULT_BUDGET.chars);
+    const report = JSON.parse(reply.text) as LaneUsageReport;
+    expect(report.truncated).toBe(true);
+    expect(report.lanes).toHaveLength(60);
+  });
+
+  it('U12: tool definition is read-only, open-world and strict', () => {
+    const tool = buildLaneUsageTool();
+    expect(tool.name).toBe('ptah_lane_usage');
+    expect(tool.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
+    expect(tool.description.length).toBeLessThan(400);
+    expect(tool.inputSchema.additionalProperties).toBe(false);
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(
+      ['includeLocalEvidence', 'lanes', 'recentWindowHours', 'refresh'],
+    );
+  });
+});

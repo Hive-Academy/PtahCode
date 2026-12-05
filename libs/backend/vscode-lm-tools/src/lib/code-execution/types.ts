@@ -18,6 +18,7 @@ import type {
   AgentLimitsOptions,
   AgentLimitWithEvidence,
 } from './agent-limit-evidence.types';
+import type { LaneUsageReport } from './mcp-core/tools/lane-usage.report';
 import type {
   AgentReportDelivery,
   AgentReportInput,
@@ -377,6 +378,12 @@ export interface AgentNamespace {
     rows: readonly CliDetectionResult[],
     options?: AgentLimitsOptions,
   ) => Promise<readonly AgentLimitWithEvidence[] | undefined>;
+
+  /**
+   * `ptah_lane_usage` as an object (TASK_2026_2405, U12): the same report the
+   * MCP tool renders. `args` is parsed strictly; invalid args throw.
+   */
+  usage?: (args?: unknown) => Promise<LaneUsageReport>;
 
   /**
    * Get status of a specific agent or all agents
