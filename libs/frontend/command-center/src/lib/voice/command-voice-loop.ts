@@ -480,6 +480,7 @@ export class CommandVoiceLoop {
     }
     if (epoch !== this.captureEpoch) {
       // A stream obtained after release or exit is closed at once.
+      // degradation-audit: optional-capability - the stream is discarded either way
       await capture.stop().catch(() => undefined);
       return false;
     }
@@ -549,7 +550,7 @@ export class CommandVoiceLoop {
     if (!capture) return Promise.resolve();
     this.coordinator.stopVoiceLocally();
     this.store.resetLevels();
-    // degradation-audit: suppressed — a device that fails to stop is already released from the loop
+    // degradation-audit: optional-capability - a device that fails to stop is already released from the loop
     return capture.stop().catch(() => undefined);
   }
 

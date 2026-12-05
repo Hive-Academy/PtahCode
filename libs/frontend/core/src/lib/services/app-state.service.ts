@@ -1248,6 +1248,8 @@ export class AppStateManager implements MessageHandler {
       localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, mode);
       return true;
     } catch {
+      // degradation-audit: optional-capability - persisting the mode is optional; it
+      // still applies for this session and the caller gets false.
       return false;
     }
   }
