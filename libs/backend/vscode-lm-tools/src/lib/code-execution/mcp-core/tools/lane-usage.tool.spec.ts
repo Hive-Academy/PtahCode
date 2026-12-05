@@ -580,6 +580,33 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
         'unknown',
         'at-limit',
       ]);
+      // The failure model list names the resolved model, not the placeholder.
+      expect(laneOf(report, 'antigravity').local?.usageLimitFailures?.models).toEqual([
+        'gemini-2.5-pro',
+      ]);
+    });
+
+    it('PR review: an at-limit pooled lane falls back to its own pool with room', async () => {
+      const limit = antigravity(20, undefined);
+      expect(limit.state.poolAlternatives?.map((pool) => pool.state)).toEqual([
+        'confirmed-room',
+        'unknown',
+      ]);
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [outcome('antigravity', { model: 'gemini-2.5-pro' })],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.verdict).toBe('at-limit');
+      expect(report.alternatives.confirmedRoom).toEqual([
+        expect.stringMatching(/^antigravity · Claude/),
+      ]);
+      expect(entry.suggestedAction).toBe(
+        `use-alternative:${report.alternatives.confirmedRoom[0]}`,
+      );
     });
 
     it('F6: without evidence the lane verdict is the worst pool verdict', async () => {
@@ -797,6 +824,27 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       );
       expect(laneOf(report, 'codex').disabled).toBe(true);
       expect(report.alternatives.confirmedRoom).toContain('codex');
+    });
+
+    it('a disabled or missing lane is never told to spawn', async () => {
+      const disabledRoom: AgentLimit = {
+        ...codexRoom,
+        row: { ...codexRoom.row, disabled: true },
+      };
+      const missingNear: AgentLimit = {
+        ...codexNear,
+        row: { cli: 'copilot', installed: false, messagingMode: 'steer' },
+      };
+      const report = await runLaneUsage(
+        { includeLocalEvidence: false },
+        agentFor([disabledRoom, missingNear]),
+        clock,
+      );
+      expect(laneOf(report, 'codex').suggestedAction).toBe('lane-disabled');
+      expect(laneOf(report, 'copilot')).toMatchObject({
+        installed: false,
+        suggestedAction: 'lane-not-installed',
+      });
     });
 
     it('a lanes filter says alternatives were not evaluated instead of wait', async () => {

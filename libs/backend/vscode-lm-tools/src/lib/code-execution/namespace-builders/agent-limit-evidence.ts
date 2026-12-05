@@ -289,7 +289,9 @@ function laneTotals(
   let tokens = 0;
   let costUsd = 0;
   for (const row of inWindow) {
-    if (row.failureClass === 'usage-limit' && row.model) models.add(row.model);
+    // The same model pool attribution uses, not the `lane-default` placeholder.
+    const model = poolModel(row);
+    if (row.failureClass === 'usage-limit' && model) models.add(model);
     tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
     costUsd += row.costUsd ?? 0;
   }

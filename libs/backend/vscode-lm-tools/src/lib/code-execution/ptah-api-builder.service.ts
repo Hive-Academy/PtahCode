@@ -43,6 +43,7 @@ import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
+  isPathWithinRoots,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type {
@@ -1481,12 +1482,25 @@ export class PtahAPIBuilder {
       LANE_OUTCOME_TOKENS.READER,
     );
     const workspaceRoot = this.resolveSessionWorkspaceRoot();
+    // A caller-declared root is caller input: read outcomes under it only
+    // when it lies inside an open folder, so a stale or `/` root cannot
+    // widen or redirect the read (PR #1680 review). The rejection marks the
+    // evidence unavailable.
+    const declared = getCallerWorkspaceRoot();
+    const refused =
+      declared !== undefined &&
+      declared !== '' &&
+      !isPathWithinRoots(declared, this.workspaceProvider.getWorkspaceFolders());
     return {
       recentOutcomes: (laneId, window) =>
-        reader.laneEvidenceOutcomes(laneId, {
-          sinceMs: window.sinceMs,
-          ...(workspaceRoot !== undefined && { workspaceRoot }),
-        }),
+        refused
+          ? Promise.reject(
+              new Error('caller workspace is not an open folder'),
+            )
+          : reader.laneEvidenceOutcomes(laneId, {
+              sinceMs: window.sinceMs,
+              ...(workspaceRoot !== undefined && { workspaceRoot }),
+            }),
     };
   }
 

@@ -35,7 +35,7 @@ Tools to start, watch, message, and stop CLI agent lanes: `ptah_agent_list`, `pt
 - the plan windows, with their source and age;
 - the owner's limit evidence;
 - recent usage-limit failures, the last stop and recent spend;
-- a suggested action, such as `spawn-ok`, `use-alternative:<lane>` or `wait-until:<time>`.
+- a suggested action, such as `spawn-ok`, `use-alternative:<lane>` or `wait-until:<time>`. A disabled or missing lane gets `lane-disabled` or `lane-not-installed`.
 
 A lane with no usage source counts as at its limit after a recent usage-limit failure. The verdict is then marked `error-derived`. Arguments: `lanes` (cli ids, Ptah CLI ids or agent names; omit for all), `refresh` (default `false`), `includeLocalEvidence` (default `true`) and `recentWindowHours` (1 to 72, default 24). `refresh: true` re-reads every usage source and can run a provider CLI probe; the usage readers keep their own pacing and billing guards. Only privileged callers can use the tool. In `execute_code`, `ptah.agent.usage(args)` returns the same report as an object.
 

@@ -479,6 +479,10 @@ function suggestedAction(
   now: number,
   filtered: boolean,
 ): string {
+  // ptah_agent_spawn refuses a disabled or missing lane whatever its quota
+  // (PR #1680 review).
+  if (limit.row.disabled) return 'lane-disabled';
+  if (!limit.row.installed) return 'lane-not-installed';
   switch (verdict) {
     case 'confirmed-room':
       return 'spawn-ok';
@@ -486,9 +490,13 @@ function suggestedAction(
       return 'spawn-with-care';
     case 'at-limit': {
       const own = rowName(limit);
-      const alternative = confirmedRoom.find(
-        (name) => name !== own && !name.startsWith(`${own} · `),
-      );
+      const ownPoolPrefix = `${own} · `;
+      // Another lane first, then a pool of this lane that still has room:
+      // the at-limit pool is never in `confirmedRoom` (PR #1680 review).
+      const alternative =
+        confirmedRoom.find(
+          (name) => name !== own && !name.startsWith(ownPoolPrefix),
+        ) ?? confirmedRoom.find((name) => name.startsWith(ownPoolPrefix));
       if (alternative !== undefined) return `use-alternative:${alternative}`;
       // Lanes outside the request were never looked up, so "wait" would
       // hide one that has room (PR #1680 review).
@@ -702,6 +710,8 @@ function verdictCore(lane: LaneUsageLane): LaneUsageLane {
   return compact({
     lane: lane.lane,
     name: lane.name,
+    disabled: lane.disabled,
+    installed: lane.installed,
     verdict: lane.verdict,
     basis: lane.basis,
     why: lane.why,
