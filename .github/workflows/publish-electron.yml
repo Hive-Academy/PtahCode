@@ -1145,20 +1145,38 @@ jobs:
           # the same status verification loop used after a normal poll
           # instead of trusting the poll call's own completion.
           $pollReserveSeconds = 12 * 60
+          # Start-Job routes a native command's stderr into the job's own
+          # error stream; Receive-Job then re-emits each line as a
+          # non-terminating error that this wrapper's $ErrorActionPreference
+          # = 'Stop' promotes into a terminating one, aborting the step on a
+          # routine CLI message (msstore CLI v0.4.4 writes e.g. "found a
+          # pending submission" to stderr) even though the commit already
+          # succeeded. Redirect 2>&1 inside the job and split the stderr
+          # records out of the captured output before returning, instead of
+          # letting them reach the job's error stream, and keep the native
+          # exit code. Only a count is surfaced below, never the stderr text
+          # itself, in case the CLI ever writes something sensitive there.
           $pollJob = Start-Job -ScriptBlock {
             param($ProductId)
-            & msstore submission poll $ProductId | Out-Null
-            $LASTEXITCODE
+            $ErrorActionPreference = 'Continue'
+            $rawOutput = & msstore submission poll $ProductId 2>&1
+            $stdErrCount = @($rawOutput | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count
+            [PSCustomObject]@{ ExitCode = $LASTEXITCODE; StdErrLineCount = $stdErrCount }
           } -ArgumentList $env:MSSTORE_PRODUCT_ID
-          $pollFinished = Wait-Job -Job $pollJob -Timeout $pollReserveSeconds
-          if ($pollFinished) {
-            $pollExitCode = Receive-Job -Job $pollJob
-            Remove-Job -Job $pollJob -Force
-            if ($pollExitCode -ne 0) { throw "msstore submission poll reported a failed commit" }
-          } else {
-            Stop-Job -Job $pollJob
-            Remove-Job -Job $pollJob -Force
-            Write-Host "::warning::msstore submission poll did not return within $($pollReserveSeconds / 60) minutes; checking the submission's own status directly instead of trusting the poll call."
+          try {
+            $pollFinished = Wait-Job -Job $pollJob -Timeout $pollReserveSeconds
+            if ($pollFinished) {
+              $pollResult = Receive-Job -Job $pollJob -ErrorAction SilentlyContinue
+              if ($pollResult.StdErrLineCount -gt 0) {
+                Write-Host "msstore submission poll wrote $($pollResult.StdErrLineCount) line(s) to stderr (not logged; the CLI writes routine status messages there)."
+              }
+              if ($pollResult.ExitCode -ne 0) { throw "msstore submission poll reported a failed commit" }
+            } else {
+              Write-Host "::warning::msstore submission poll did not return within $($pollReserveSeconds / 60) minutes; checking the submission's own status directly instead of trusting the poll call."
+            }
+          } finally {
+            Stop-Job -Job $pollJob -ErrorAction SilentlyContinue
+            Remove-Job -Job $pollJob -Force -ErrorAction SilentlyContinue
           }
           # poll's own exit code is not enough even when it does return:
           # HandleLastSubmissionStatusAsync (same file) only returns non-zero
@@ -1191,21 +1209,35 @@ jobs:
             }
             Start-Sleep -Seconds ([Math]::Min(10, $remainingSeconds))
             $remainingSeconds = [Math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)
+            # Same Start-Job/Receive-Job stderr-to-terminating-error risk as
+            # the poll job above: split the stderr records out inside the
+            # job so a routine CLI message cannot abort this step, and keep
+            # stdout clean for the JSON parse below. Only a stderr line
+            # count is surfaced, never the stderr text itself.
             $getJob = Start-Job -ScriptBlock {
               param($ProductId)
-              [PSCustomObject]@{ Output = (msstore submission get $ProductId | Out-String); ExitCode = $LASTEXITCODE }
+              $ErrorActionPreference = 'Continue'
+              $rawOutput = & msstore submission get $ProductId 2>&1
+              $stdOutLines = @($rawOutput | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+              $stdErrCount = @($rawOutput | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count
+              [PSCustomObject]@{ Output = ($stdOutLines | Out-String); ExitCode = $LASTEXITCODE; StdErrLineCount = $stdErrCount }
             } -ArgumentList $env:MSSTORE_PRODUCT_ID
-            $getFinished = Wait-Job -Job $getJob -Timeout $remainingSeconds
-            if (-not $getFinished) {
-              Stop-Job -Job $getJob
-              Remove-Job -Job $getJob -Force
-              $finalLookupExitCode = -1; $finalStatus = $null; $finalId = $null; $idMatches = $false; $stillPending = $false
-              break
+            try {
+              $getFinished = Wait-Job -Job $getJob -Timeout $remainingSeconds
+              if (-not $getFinished) {
+                $finalLookupExitCode = -1; $finalStatus = $null; $finalId = $null; $idMatches = $false; $stillPending = $false
+                break
+              }
+              $getResult = Receive-Job -Job $getJob -ErrorAction SilentlyContinue
+              if ($getResult.StdErrLineCount -gt 0) {
+                Write-Host "msstore submission get wrote $($getResult.StdErrLineCount) line(s) to stderr (not logged; the CLI writes routine status messages there)."
+              }
+              $finalOut = $getResult.Output
+              $finalLookupExitCode = $getResult.ExitCode
+            } finally {
+              Stop-Job -Job $getJob -ErrorAction SilentlyContinue
+              Remove-Job -Job $getJob -Force -ErrorAction SilentlyContinue
             }
-            $getResult = Receive-Job -Job $getJob
-            Remove-Job -Job $getJob -Force
-            $finalOut = $getResult.Output
-            $finalLookupExitCode = $getResult.ExitCode
             $finalStatus = $null
             $finalId = $null
             if ($finalLookupExitCode -eq 0) {
