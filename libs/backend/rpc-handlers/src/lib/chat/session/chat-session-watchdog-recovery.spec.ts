@@ -478,3 +478,140 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     expect(r.state.launches).toBe(1);
   });
 });
+
+describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancellation)', () => {
+  const CONTINUATION = {
+    sessionId: INPUT.sessionId,
+    tabId: INPUT.tabId,
+    prompt: '[Ptah automatic continuation] Continue the task.',
+    endedAt: INPUT.endedAt,
+  } as const;
+  type Recoverable = Service & {
+    recoverCancelledContinuation: ChatSessionService['recoverCancelledContinuation'];
+  };
+
+  it('resumes the ended session once and delivers the continuation as an automatic message', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+    expect(r.state.launches).toBe(1);
+    expect(r.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(r.sendMessageToSession).toHaveBeenCalledWith(INPUT.sessionId, CONTINUATION.prompt, {
+      origin: { kind: 'peer', from: 'ptah', name: 'Ptah automatic continuation' },
+      admission: 'require-idle',
+    });
+  });
+
+  it('stands down after a stop of the tab at or after the stream exit', async () => {
+    const r = receiver();
+    r.state.stopAt.set(INPUT.tabId, INPUT.endedAt);
+    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
+    expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+    expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('leaves the session to a user continue that is already open', async () => {
+    const r = receiver();
+    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'already-active',
+    });
+    intent.end();
+    expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('allows at most three recoveries per session per hour', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    for (let i = 0; i < 3; i++) {
+      r.state.live = false;
+      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+    }
+    r.state.live = false;
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'limit',
+    });
+    expect(r.sendMessageToSession).toHaveBeenCalledTimes(3);
+    await expect(self.recoverCancelledContinuation({ ...CONTINUATION, sessionId: 'other' }))
+      .resolves.toEqual({ recovered: true });
+  });
+
+  it('does not spend the hourly budget on attempts a user continue vetoed', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    for (let i = 0; i < 4; i++) {
+      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+        recovered: false,
+        reason: 'already-active',
+      });
+    }
+    intent.end();
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+  });
+
+  describe('session-end subscription', () => {
+    function subscribed() {
+      let onEnd: ((payload: Record<string, unknown>) => unknown) | undefined;
+      const r = receiver({
+        sessionEndEvents: { register: (callback: typeof onEnd) => { onEnd = callback; } },
+        pendingLineage: new Map(),
+        subagentRegistry: { isResumeStateHydrated: () => false },
+        ensureResumeStateHydrated: async () => false,
+      });
+      (r.self as unknown as { subscribeToSessionEnd(): void }).subscribeToSessionEnd();
+      if (!onEnd) throw new Error('Expected a session-end subscriber');
+      return { ...r, end: onEnd };
+    }
+    const afterTeardown = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(settle);
+
+    it('redelivers a pending continuation after a stream-exit end', async () => {
+      const r = subscribed();
+      r.end({
+        sessionId: INPUT.sessionId,
+        workspaceRoot: '/work/tree',
+        cause: 'stream-exit',
+        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
+      });
+      expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+      await afterTeardown();
+      expect(r.state.launches).toBe(1);
+      expect(r.sendMessageToSession).toHaveBeenCalledWith(
+        INPUT.sessionId, CONTINUATION.prompt, expect.objectContaining({ admission: 'require-idle' }),
+      );
+    });
+
+    it('does not redeliver after a stop that landed between the yield and the stream exit report', async () => {
+      const r = subscribed();
+      r.state.stopAt.set(INPUT.sessionId, INPUT.endedAt + 10);
+      r.end({
+        sessionId: INPUT.sessionId,
+        workspaceRoot: '/work/tree',
+        cause: 'stream-exit',
+        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
+      });
+      await afterTeardown();
+      expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+      expect(r.sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a stream-exit end without a pending continuation', { cause: 'stream-exit' }],
+      ['a user stop', {
+        cause: 'user-stop',
+        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
+      }],
+    ])('does nothing for %s', async (_name, fields) => {
+      const r = subscribed();
+      r.end({ sessionId: INPUT.sessionId, workspaceRoot: '/work/tree', ...fields });
+      await afterTeardown();
+      expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+      expect(r.sendMessageToSession).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -514,6 +514,19 @@ export class SessionControl {
     }
 
     this.logger.info(`[SessionLifecycle] Session ended: ${sessionId}`);
+    // The CLI exited on its own after Ptah yielded an automatic continuation
+    // and before it answered: hand the continuation to the host to redeliver.
+    const undelivered = cause === 'stream-exit'
+      ? recordAbortSafely(this.logger, () =>
+          this.registry.falseCancellation.takeUndeliveredContinuation(rec))
+      : undefined;
+    if (undelivered) {
+      this.logger.info('[SessionLifecycle] Stream exited before the automatic continuation was answered', {
+        sessionId: registrySessionId,
+        tabId: rec.tabId,
+        yieldedAgoMs: Date.now() - undelivered.yieldedAt,
+      });
+    }
     if (workspaceRoot) {
       this.sessionEndRegistry.notifyAll({
         sessionId: registrySessionId,
@@ -526,6 +539,15 @@ export class SessionControl {
           ? {
               zeroOutwardEvents:
                 activityWatchdog.zeroOutwardEvents && (rec.resultCount ?? 0) === 0,
+            }
+          : {}),
+        ...(undelivered
+          ? {
+              pendingContinuation: {
+                tabId: rec.tabId,
+                text: undelivered.text,
+                yieldedAt: undelivered.yieldedAt,
+              },
             }
           : {}),
       });

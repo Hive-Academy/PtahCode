@@ -380,6 +380,16 @@ type WatchdogRecoveryResult =
       readonly detail?: string;
     };
 
+/** Result of {@link ChatSessionService.recoverCancelledContinuation}. */
+type ContinuationRecoveryResult =
+  | WatchdogRecoveryResult
+  | { readonly recovered: false; readonly reason: 'limit' };
+
+/** Resumes for an undelivered automatic continuation, per session per hour. */
+const CONTINUATION_RECOVERY_LIMIT = 3;
+const CONTINUATION_RECOVERY_WINDOW_MS = 60 * 60 * 1000;
+const CONTINUATION_SENDER = 'Ptah automatic continuation';
+
 const PARENT_RUNTIME_MISMATCH = 'Parent delivery requires a Claude SDK session';
 
 /** A watchdog recovery in progress; a user activation of its session marks it. */
@@ -414,6 +424,13 @@ export class ChatSessionService {
 
   private get recoveryWatches(): Map<string, Set<RecoveryWatch>> {
     return (this.recoveryWatchMap ??= new Map());
+  }
+
+  /** Continuation recovery start times by session id (see `recoverCancelledContinuation`). */
+  private continuationRecoveryMap?: Map<string, number[]>;
+
+  private get continuationRecoveries(): Map<string, number[]> {
+    return (this.continuationRecoveryMap ??= new Map());
   }
 
   /** Open user `chat:continue` / `chat:resume` calls by session or tab id. */
@@ -806,8 +823,16 @@ export class ChatSessionService {
 
   /** Persist resume continuity whenever any SDK lifecycle path ends a session. */
   private subscribeToSessionEnd(): void {
-    this.sessionEndEvents.register(({ sessionId, workspaceRoot }) => {
+    this.sessionEndEvents.register(({ sessionId, workspaceRoot, cause, pendingContinuation }) => {
       this.pendingLineage.delete(sessionId);
+      if (cause === 'stream-exit' && pendingContinuation) {
+        this.scheduleContinuationRecovery(
+          sessionId,
+          pendingContinuation.tabId,
+          pendingContinuation.text,
+          pendingContinuation.yieldedAt,
+        );
+      }
       // `notifyAll` does not await subscribers, and shutdown flushes the
       // metadata write queue right after it. So in the normal case (the
       // registry already holds the session's durable state: a new session,
@@ -3214,6 +3239,91 @@ export class ChatSessionService {
     );
   }
 
+  /**
+   * The Claude Code process exited on its own after Ptah yielded an automatic
+   * continuation for a tool cancellation the user did not make, and before
+   * the CLI answered it (phantom "doesn't want to take this action"). Resume
+   * the session in its tab and deliver that continuation once.
+   *
+   * Same safety rules as {@link recoverAfterWatchdogStop}: a stop at or after
+   * `endedAt` (the yield of the continuation), a user activation, or a busy
+   * session cancels it. Vetoed attempts do not count toward the cap. At most
+   * {@link CONTINUATION_RECOVERY_LIMIT} per session per hour, so a CLI that
+   * keeps exiting cannot loop.
+   */
+  async recoverCancelledContinuation(input: {
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly prompt: string;
+    readonly endedAt: number;
+  }): Promise<ContinuationRecoveryResult> {
+    const stoppedSinceEnd = (): boolean =>
+      [input.sessionId, input.tabId].some(
+        (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
+      );
+    if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
+    const keys = [...new Set([input.sessionId, input.tabId])];
+    if (this.hasUserIntent(keys)) {
+      return { recovered: false, reason: 'already-active' };
+    }
+    const now = Date.now();
+    const cutoff = now - CONTINUATION_RECOVERY_WINDOW_MS;
+    for (const [id, times] of this.continuationRecoveries) {
+      if (!times.some((at) => at > cutoff)) this.continuationRecoveries.delete(id);
+    }
+    const recent = (this.continuationRecoveries.get(input.sessionId) ?? [])
+      .filter((at) => at > cutoff);
+    if (recent.length >= CONTINUATION_RECOVERY_LIMIT) {
+      return { recovered: false, reason: 'limit' };
+    }
+    recent.push(now);
+    this.continuationRecoveries.set(input.sessionId, recent);
+    return this.withRecoveryWatch(keys, (watch) =>
+      this.withActivationGate(keys, 'recovery', () =>
+        this.runWatchdogRecovery(
+          { ...input, senderName: CONTINUATION_SENDER },
+          stoppedSinceEnd,
+          watch,
+          'cancelled-continuation',
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Run {@link recoverCancelledContinuation} after the stream teardown that
+   * reported it has finished, and log the outcome.
+   */
+  private scheduleContinuationRecovery(
+    sessionId: string,
+    tabId: string,
+    prompt: string,
+    yieldedAt: number,
+  ): void {
+    // A stop at or after the yield, even one that landed before the stream
+    // exit was reported, owns the session: no redelivery.
+    const endedAt = yieldedAt;
+    setTimeout(() => {
+      this.recoverCancelledContinuation({ sessionId, tabId, prompt, endedAt }).then(
+        (result) => {
+          this.logger.info('[RPC] Automatic continuation recovery after stream exit', {
+            sessionId,
+            tabId,
+            ...result,
+          });
+        },
+        (error: unknown) => {
+          // degradation-audit: reported - the session stays ended, as it did
+          // before this recovery existed; the user can continue it by hand.
+          this.logger.warn(
+            '[RPC] Automatic continuation recovery after stream exit failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        },
+      );
+    }, 0);
+  }
+
   private async withRecoveryWatch<T>(
     keys: readonly string[],
     run: (watch: RecoveryWatch) => Promise<T>,
@@ -3245,6 +3355,7 @@ export class ChatSessionService {
     },
     stoppedSinceEnd: () => boolean,
     watch: RecoveryWatch,
+    kind: 'watchdog' | 'cancelled-continuation' = 'watchdog',
   ): Promise<WatchdogRecoveryResult> {
     const sessionId = input.sessionId as SessionId;
     const userOwned = (): boolean =>
@@ -3305,10 +3416,12 @@ export class ChatSessionService {
         detail: error instanceof Error ? error.message : String(error),
       };
     }
-    this.logger.info('[RPC] Session resumed after a no-activity watchdog stop', {
-      sessionId,
-      tabId: input.tabId,
-    });
+    this.logger.info(
+      kind === 'watchdog'
+        ? '[RPC] Session resumed after a no-activity watchdog stop'
+        : '[RPC] Session resumed to deliver an automatic continuation',
+      { sessionId, tabId: input.tabId },
+    );
     return { recovered: true };
   }
 

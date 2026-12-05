@@ -310,4 +310,126 @@ describe('FalseCancellationGuard', () => {
     guard.observe(query, cancellation);
     expect(guard.observe(query, result)?.admit()).toBe(true);
   });
+
+  describe('undelivered continuation', () => {
+    const assistant = {
+      type: 'assistant',
+      session_id: sessionId,
+      parent_tool_use_id: null,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Continuing.' }] },
+    } as unknown as SDKMessage;
+
+    function yieldContinuation() {
+      const env = setup();
+      const query = queryIdentity();
+      env.guard.observe(query, cancellation);
+      const admission = env.guard.observe(query, result);
+      expect(admission?.admit()).toBe(true);
+      env.guard.recordHostTurn(query, 'auto-continuation');
+      env.setTime(500);
+      admission?.yielded();
+      return { ...env, query, admission };
+    }
+
+    it('hands a yielded but unanswered continuation over exactly once', () => {
+      const { guard, query, admission } = yieldContinuation();
+      expect(guard.takeUndeliveredContinuation(query)).toEqual({
+        text: admission?.text, yieldedAt: 500,
+      });
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+
+    it('survives the stream-exit teardown record of the same query', () => {
+      const { guard, query } = yieldContinuation();
+      guard.recordAbort(query, sessionId, 'control.end-record', 'stream-exit');
+      expect(guard.takeUndeliveredContinuation(query)).toBeDefined();
+    });
+
+    it.each([
+      ['model output', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.observe(q, assistant)],
+      ['a terminal result', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.observe(q, result)],
+      ['human input', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.recordHumanInput(q)],
+      ['a user stop', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) =>
+        g.recordAbort(q, sessionId, 'control.interrupt-current-turn', 'user-stop')],
+      ['host shutdown', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) =>
+        g.recordAbort(q, sessionId, 'host.shutdown', 'host-shutdown')],
+    ])('is answered or withdrawn by %s', (_name, event) => {
+      const { guard, query } = yieldContinuation();
+      event(guard, query);
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+
+    it('is not recorded before the continuation is yielded', () => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      guard.observe(query, cancellation);
+      expect(guard.observe(query, result)?.admit()).toBe(true);
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+  });
+
+  describe('cancellation evidence', () => {
+    it('logs the trigger, callback reach, timing and sanitized CLI stderr for an ambiguous cancellation', () => {
+      const { guard, logger, setTime } = setup();
+      const query = queryIdentity();
+      guard.observe(query, { type: 'system', subtype: 'task_notification', session_id: sessionId } as SDKMessage);
+      setTime(1_000);
+      guard.trackPermission(query, 'toolu_seen', 'req', 'pre-tool-use')('allow', 'pre-tool-use');
+      guard.recordCliStderr(
+        query,
+        '[DEBUG] request Authorization: Bearer abc.def\n\n[ERROR] key sk-ant-api03-secret failed\n' +
+          'env ANTHROPIC_AUTH_TOKEN=opaque123 X_API_KEY="k-9" url ?key=AIzaSyA0000000000000000000000000\n' +
+          'jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl done',
+      );
+      guard.observe(query, cancellation);
+      setTime(4_000);
+      guard.observe(query, result);
+
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', expect.objectContaining({
+        toolUseIds: ['toolu_seen'], callback: 'pre-tool-use', elapsedMs: 0,
+      }));
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        classification: 'ambiguous',
+        trigger: 'task-notification',
+        callbacks: [{ toolUseId, reachedCallback: false }],
+        msSinceLastCallback: 3_000,
+        cliStderrTail: [
+          '[DEBUG] request Authorization: [redacted]',
+          '[ERROR] key [redacted] failed',
+          'env ANTHROPIC_AUTH_TOKEN=[redacted] X_API_KEY="[redacted]" url ?key=[redacted]',
+          'jwt [redacted] done',
+        ],
+      }));
+    });
+
+    it('reports a call that reached canUseTool but was never answered', () => {
+      const { guard, logger, setTime } = setup();
+      const query = queryIdentity();
+      guard.trackPermission(query, toolUseId);
+      setTime(2_500);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        classification: 'ambiguous',
+        callbacks: [{
+          toolUseId, reachedCallback: true, callback: 'can-use-tool', receivedAgoMs: 2_500, replied: false,
+        }],
+      }));
+    });
+
+    it('keeps only the last twenty stderr lines, each bounded', () => {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      for (let i = 0; i < 25; i++) guard.recordCliStderr(query, `line ${i}`);
+      guard.recordCliStderr(query, 'x'.repeat(1_000));
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      const classified = logger.info.mock.calls.find(
+        ([event]) => event === '[SessionLifecycle] Cancellation result classified',
+      )?.[1] as { cliStderrTail: string[] };
+      expect(classified.cliStderrTail).toHaveLength(20);
+      expect(classified.cliStderrTail[0]).toBe('line 6');
+      expect(classified.cliStderrTail.at(-1)).toHaveLength(401);
+    });
+  });
 });

@@ -194,6 +194,49 @@ describe('SessionControl provider end ownership', () => {
     expect(registry.takeStopContext(resumed)).toBeUndefined();
   });
 
+  describe('an automatic continuation the CLI never answered', () => {
+    function yieldContinuation(registry: ReturnType<typeof makeHarness>['registry']) {
+      const record = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-phantom');
+      const guard = registry.falseCancellation;
+      guard.observe(record, {
+        type: 'user',
+        session_id: 'sdk-phantom',
+        message: { role: 'user', content: [{
+          type: 'tool_result', tool_use_id: 'toolu_x', is_error: true,
+          content: "The user doesn't want to take this action right now. STOP.",
+        }] },
+      } as never);
+      const admission = guard.observe(record, {
+        type: 'result', subtype: 'success', session_id: 'sdk-phantom',
+      } as never);
+      expect(admission?.admit()).toBe(true);
+      admission?.yielded();
+      return { record, text: admission?.text };
+    }
+
+    it('reports it with a stream-exit end so the host can redeliver it', async () => {
+      const { control, registry, notifyAll } = makeHarness();
+      const { text } = yieldContinuation(registry);
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
+        cause: 'stream-exit',
+        pendingContinuation: { tabId: KEY, text, yieldedAt: expect.any(Number) },
+      }));
+    });
+
+    it.each(['user-stop', 'tab-close', 'no-activity-timeout'] as const)(
+      'does not report it for a %s end',
+      async (cause) => {
+        const { control, registry, notifyAll } = makeHarness();
+        yieldContinuation(registry);
+        await control.endSession(KEY_ID, cause);
+        expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+          pendingContinuation: expect.anything(),
+        }));
+      },
+    );
+  });
+
   it('quiets the watchdog as soon as a bulk teardown begins', async () => {
     jest.useFakeTimers();
     try {

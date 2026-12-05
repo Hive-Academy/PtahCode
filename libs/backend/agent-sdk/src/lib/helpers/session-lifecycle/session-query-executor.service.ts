@@ -136,6 +136,7 @@ import {
   GATEWAY_APPROVAL_TIMEOUT_MESSAGE,
 } from '../../permission/gateway-approval-gate';
 import { recordAbortSafely, type PermissionDisposition } from './false-cancellation-guard';
+import { resolveCliDebugFile } from './cli-debug-file';
 
 const HOST_PERMISSION_ORIGINS: readonly PermissionDecisionOrigin[] = [
   'host-timeout',
@@ -1910,7 +1911,9 @@ export class SessionQueryExecutor {
             ...matcher,
             hooks: matcher.hooks.map((hook) => async (input, toolUseId, options) => {
               if (input.hook_event_name !== 'PreToolUse') return hook(input, toolUseId, options);
-              const answer = cancellationGuard.trackPermission(rec, input.tool_use_id ?? toolUseId ?? '');
+              const answer = cancellationGuard.trackPermission(
+                rec, input.tool_use_id ?? toolUseId ?? '', undefined, 'pre-tool-use',
+              );
               let output;
               try {
                 output = await hook(input, toolUseId, options);
@@ -1937,6 +1940,24 @@ export class SessionQueryExecutor {
             }),
           })),
         };
+      }
+      // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
+      // to take this action"). A named account's stderr is never kept: it can
+      // carry account details.
+      if (!named) {
+        const stderr = sdkOptions.stderr;
+        sdkOptions.stderr = (data: string) => {
+          cancellationGuard.recordCliStderr(rec, data);
+          stderr?.(data);
+        };
+        const debugFile = resolveCliDebugFile(process.env, rec.tabId, Date.now());
+        if (debugFile) {
+          sdkOptions.debugFile = debugFile;
+          this.logger.info('[SessionLifecycle] Claude Code debug log enabled', {
+            tabId: rec.tabId,
+            debugFile,
+          });
+        }
       }
       const isResume = !!resumeSessionId;
       // Never a raw string. A string prompt is what sets the SDK's
