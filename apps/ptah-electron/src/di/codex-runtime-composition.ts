@@ -243,7 +243,7 @@ export interface ElectronCodexScopeInput extends ElectronCodexRoutingInput {
  */
 export function createElectronCodexScopeFactory(
   input: ElectronCodexScopeInput,
-  _consumer: 'chat' | 'lane' = 'chat',
+  consumer: 'chat' | 'lane' = 'chat',
 ) {
   return (sink: ApprovalSink): CodexChatScope => {
     // Reject before allocating a child: registration disallows inherited runtimes.
@@ -255,7 +255,9 @@ export function createElectronCodexScopeFactory(
       const workspace = input.parent.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
       registerCodexRuntime(container, {
         ...input.ports,
-        activeSkillCatalog: input.parent.isRegistered(
+        // The catalog feeds the main-chat slash picker; lane contexts use
+        // other settings and close on their own schedule, so keep them out.
+        activeSkillCatalog: consumer === 'chat' && input.parent.isRegistered(
           CODEX_RUNTIME_TOKENS.ActiveSkillCatalog,
           true,
         )

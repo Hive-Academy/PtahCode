@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { container } from 'tsyringe';
 import {
   CODEX_RUNTIME_TOKENS,
+  CodexActiveSkillCatalog,
   CodexSelectionSnapshot,
 } from '@ptah-extension/codex-runtime';
 import { CHAT_TOKENS } from '@ptah-extension/rpc-handlers';
@@ -161,6 +162,61 @@ describe('Electron Codex runtime composition', () => {
           scope.container.resolve(CODEX_RUNTIME_TOKENS.ExecutableSource),
         ).toEqual(selection.selected);
         expect(ports.spawner.spawnProcess).not.toHaveBeenCalled();
+      } finally {
+        await scope.dispose();
+        await parent.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ['chat', true],
+    ['lane', false],
+  ] as const)(
+    'registers %s contexts in the main-chat skill catalog: %s',
+    async (consumer, registered) => {
+      const parent = container.createChildContainer();
+      parent.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+        useValue: { getConfiguration: jest.fn((_section: string, _key: string, fallback: unknown) => fallback) },
+      });
+      const catalog = new CodexActiveSkillCatalog();
+      parent.register(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, { useValue: catalog });
+      const scope = createElectronCodexScopeFactory(
+        {
+          parent,
+          platform: { platform: 'linux', arch: 'arm64' },
+          isPackaged: true,
+          env: {},
+          ports: {
+            selectionSnapshot: snapshot('0.166.0'),
+            spawner: {
+              spawnProcess: jest.fn(() => {
+                throw new Error('Unexpected spawn');
+              }),
+            },
+            store: {
+              persist: jest.fn(async () => undefined),
+              markInactive: jest.fn(async () => undefined),
+              read: jest.fn(async () => undefined),
+            },
+            clock: {
+              now: () => 0,
+              setTimeout: () => ({ dispose: () => undefined }),
+            },
+            logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+            usage: null,
+          },
+        },
+        consumer,
+      )({ request: async () => 'decline' });
+      try {
+        // The runtime registers each opened context in this catalog.
+        const runtime = scope.container.resolve(CODEX_RUNTIME_TOKENS.Runtime) as unknown as {
+          readonly options: { readonly activeSkillCatalog?: CodexActiveSkillCatalog };
+        };
+        expect(runtime.options.activeSkillCatalog).toBe(
+          registered ? catalog : undefined,
+        );
       } finally {
         await scope.dispose();
         await parent.dispose();

@@ -177,6 +177,28 @@ describe('authenticated main-chat session evidence', () => {
     expect(await closed).toBeUndefined();
   });
 
+  it.each(['clearPort', 'clear'] as const)(
+    'settles session catalog waiters immediately on %s, not at the timeout',
+    async (teardown) => {
+      jest.useFakeTimers();
+      try {
+        let settled = false;
+        const waiting = mcpAttachmentObserver
+          .waitForSessionCatalog({ ...key, credentialSubject: 'codex-chat:a' }, 15_000)
+          .then((evidence) => { settled = true; return evidence; });
+        if (teardown === 'clearPort') mcpAttachmentObserver.clearPort(key.port);
+        else mcpAttachmentObserver.clear();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(settled).toBe(true);
+        expect(await waiting).toBeUndefined();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
   it('does not reuse a catalog from an older attachment to the same tab', async () => {
     const oldTime = Date.now() - 100;
     mcpAttachmentObserver.recordSessionEvidence(key, {

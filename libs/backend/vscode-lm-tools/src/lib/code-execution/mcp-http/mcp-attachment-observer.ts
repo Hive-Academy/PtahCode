@@ -157,7 +157,13 @@ class McpAttachmentObserver implements IMcpAttachmentProbe {
         resolve(evidence);
       };
       const onEvidence = (evidence?: McpSessionEvidence): void => {
-        if (evidence?.catalogRequestedAt === undefined || evidence.catalogRequestedAt < minimumRequestedAt)
+        // `clear`/`clearPort` call listeners without evidence on server
+        // teardown: settle now instead of waiting for the timeout.
+        if (evidence === undefined) {
+          finish();
+          return;
+        }
+        if (evidence.catalogRequestedAt === undefined || evidence.catalogRequestedAt < minimumRequestedAt)
           return;
         finish(evidence);
       };
