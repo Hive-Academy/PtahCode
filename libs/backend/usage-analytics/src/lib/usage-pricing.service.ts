@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { OpenRouterPricingService } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, type OpenRouterPricingService } from '@ptah-extension/auth-providers';
 import { isRuntimeModelPrice, subscriptionUsagePrice, subscriptionUsageProvider, calculateMessageCost, findModelPricing, hasUnknownCacheCreationTtl, isKimiCodeSubscriptionAlias, modelPricingLookupKeys, normalizePricingModelId, pricesCacheTokens, stripPricingEffortSuffix } from '@ptah-extension/shared';
 import type { CostSource, ModelPricing, SessionCostBasis } from '@ptah-extension/shared';
 import type { UsageContribution } from './usage-source.types';
@@ -9,7 +9,9 @@ const CATALOG_LOOKUP_BUDGET_MS = 500;
 
 @injectable()
 export class UsagePricingService {
-  constructor(@inject(OpenRouterPricingService) private readonly openRouter: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'>) {}
+  // The host singleton: startup warmup and live session pricing resolve this
+  // token, so Analytics joins the same catalog and in-flight lookup.
+  constructor(@inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PRICING) private readonly openRouter: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'>) {}
 
   async price(contribution: UsageContribution, catalogBudget = new AbortController()): Promise<{ costUsd: number | null; cacheSavingsUsd: number | null; costSource: CostSource; costBasis?: SessionCostBasis; priceSource: 'openrouter' | 'bundled' | 'unavailable' }> {
     if (subscriptionUsageProvider(contribution.providerId)) {

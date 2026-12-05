@@ -200,7 +200,10 @@ ALTER TABLE sessions ADD COLUMN ledger_workspace_key TEXT;
 CREATE INDEX idx_sessions_ledger_workspace_key ON sessions (ledger_workspace_key, session_id);
 `;
 
-// Recover the billing basis for earlier priced provider rows.
+// Recover the billing basis for earlier priced provider rows, only where the
+// row itself proves it. Codex checkpoints priced both API-key and
+// subscription sessions as 'model-priced', and their billing mode lived only
+// in session metadata, never in this table, so those rows become 'unknown'.
 const S0011_USAGE_COST_BASIS = `
 ALTER TABLE session_usage_turns ADD COLUMN cost_basis TEXT
   CHECK (cost_basis IN ('reported', 'estimated', 'covered-by-subscription', 'unknown'));
@@ -208,6 +211,7 @@ UPDATE session_usage_turns SET cost_basis = CASE
   WHEN cost_authority = 'provider-reported' THEN 'reported'
   WHEN cost_authority = 'model-priced'
     AND provider_id IN ('antigravity', 'antigravity-cli', 'grok', 'kimi-cli', 'kimi') THEN 'covered-by-subscription'
+  WHEN cost_authority = 'model-priced' AND producer = 'codex-checkpoint' THEN 'unknown'
   WHEN cost_authority = 'model-priced' THEN 'estimated'
   ELSE 'unknown'
 END WHERE known_cost_micro_usd IS NOT NULL;

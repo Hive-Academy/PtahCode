@@ -827,7 +827,9 @@ describe('SessionStatsRepository', () => {
         occurredAtMs: legacyAt, coverageStartMs: legacyAt, coverageEndMs: legacyAt,
         costAuthority: 'unpriced', knownCostMicroUsd: null });
       const legacy = await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', legacyAt, 0, 172_800_000);
-      expect(legacy).toEqual({ rowId: expect.any(Number), revision: contribution.revision, occurredAtMs: legacyAt, priced: false });
+      // The row's own token buckets come back, so a caller can prove coverage.
+      expect(legacy).toEqual({ rowId: expect.any(Number), revision: contribution.revision, occurredAtMs: legacyAt, priced: false,
+        inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: null });
       // Grok's own reported cost prices that row as provider-reported, even
       // with an unknown cache-write bucket, in every ledger view.
       const reported = [{ rowId: legacy?.rowId ?? -1, revision: contribution.revision, costMicroUsd: 39169,
@@ -1166,7 +1168,7 @@ describe('provider-session usage', () => {
     ...overrides,
   });
 
-  it('backfills subscription, reported, and model-estimated cost bases from version 10', () => {
+  it('backfills subscription, reported, and model-estimated cost bases from version 10, leaving legacy Codex checkpoints unknown', () => {
     const store = openTestStore(':memory:', 10);
     try {
       const insert = store.raw.prepare(`INSERT INTO session_usage_turns
@@ -1177,6 +1179,10 @@ describe('provider-session usage', () => {
       insert.run('cli-lane', 'ambiguous', 'antigravity', 200, 'model-priced');
       insert.run('sdk', 'claude', 'anthropic', 400, 'model-priced');
       insert.run('cli-lane', 'codex', 'openai-codex', 500, 'model-priced');
+      // Pre-S0011 Codex checkpoints wrote the same row for a ChatGPT
+      // subscription session and an API-key session; nothing here tells them apart.
+      insert.run('codex-checkpoint', 'codex-checkpoint-api-key', 'openai-codex', 600, 'model-priced');
+      insert.run('codex-checkpoint', 'codex-checkpoint-subscription', 'openai-codex', 700, 'model-priced');
       insert.run('provider-session', 'grok', 'grok', 0, 'provider-reported');
       insert.run('provider-session', 'missing', 'kimi-cli', null, 'unpriced');
       const sql = SESSION_STORE_MIGRATIONS.find(({ version }) => version === 11)?.sql;
@@ -1188,6 +1194,8 @@ describe('provider-session usage', () => {
           { event_key: 'ambiguous', cost_basis: 'covered-by-subscription' },
           { event_key: 'claude', cost_basis: 'estimated' },
           { event_key: 'codex', cost_basis: 'estimated' },
+          { event_key: 'codex-checkpoint-api-key', cost_basis: 'unknown' },
+          { event_key: 'codex-checkpoint-subscription', cost_basis: 'unknown' },
           { event_key: 'grok', cost_basis: 'reported' },
           { event_key: 'missing', cost_basis: null },
         ]);

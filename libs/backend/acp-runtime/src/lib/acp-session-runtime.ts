@@ -534,9 +534,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   /** Set while {@link withHandshakeTimeout} runs; re-arms its timer for a phase. */
   let enterHandshakePhase: ((phase: AcpHandshakePhase) => void) | undefined;
   let promptInFlight = false;
-  let captureKimiUsage = false;
-  let kimiUsageUpdate: ProviderUsage | undefined;
-  let kimiCostUsd: number | undefined;
   let promptSequence = 0;
   let currentTurnId: string | undefined;
   let eventSequence = 0;
@@ -782,6 +779,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         const usage = readAcpUsageFields(_meta?.usage, profile.vendor);
         // ACP identifies the session only. A notification may arrive during
         // a later prompt, so the active turn ID cannot identify its owner.
+        // It is therefore session evidence (context fill, running cost) and
+        // never billed to a turn: a delayed update from one prompt would
+        // otherwise bill the next. Kimi turns bill from the prompt response
+        // or from the native wire records appended for that prompt.
         const evidence = {
           ...usage,
           contextTokens: usage.contextTokens ?? used,
@@ -791,13 +792,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             : {}),
         };
         emit({ type: 'sessionUsage', usage: evidence });
-        if (captureKimiUsage) {
-          if (cost?.currency === 'USD') kimiCostUsd = cost.amount;
-          // Keep the latest complete snapshot. Context fill alone cannot
-          // establish billable input or output tokens.
-          const snapshot = acpPromptUsageSchema.safeParse(evidence);
-          if (snapshot.success) kimiUsageUpdate = snapshot.data;
-        }
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -1941,7 +1935,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
       pendingInstructions = undefined;
-      captureKimiUsage = isKimi;
       const response: unknown = await call('session/prompt', () =>
         conn.prompt({
           sessionId: id,
@@ -1952,7 +1945,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       );
       // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
-      captureKimiUsage = false;
       if (target === gen) turnUsage = reportedUsage(response);
       if (dropStale(target, 'session/prompt reply')) return 1;
       // A reply that raced the watchdog stays failed: its error is already out.
@@ -1975,13 +1967,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       exitCode = signal.aborted || turnCancelledByPtah ? 1 : mapped.exitCode;
       if (exitCode === 0 && isKimi) {
-        let usageSource: 'response' | 'notification' | 'wire' | 'none' = 'response';
+        let usageSource: 'response' | 'wire' | 'none' = 'response';
         let missReason: string | undefined;
-        if (!turnUsage && kimiUsageUpdate) {
-          usageSource = 'notification';
-          const model = kimiUsageUpdate.model ?? selectedModel;
-          turnUsage = model ? { ...kimiUsageUpdate, model } : kimiUsageUpdate;
-        }
         if (!turnUsage && !kimiCursor) {
           usageSource = 'none';
           missReason = 'no-wire-cursor';
@@ -2003,9 +1990,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             exitCode = 1;
           }
         }
-        if (turnUsage && turnUsage.costUsd === undefined && kimiCostUsd !== undefined) {
-          turnUsage = { ...turnUsage, costUsd: kimiCostUsd };
-        }
         logger?.debug('[AcpSessionHandle] Kimi turn usage source', {
           ...logContext,
           turnId,
@@ -2022,9 +2006,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       return await reportFailure(error);
     } finally {
       clearTimeout(watchdog);
-      captureKimiUsage = false;
-      kimiUsageUpdate = undefined;
-      kimiCostUsd = undefined;
       if (target === gen) {
         if (exitCode === 0) {
           emit({ type: 'usage', provider: name, turnId, usage: turnUsage });

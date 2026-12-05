@@ -6,6 +6,7 @@ import {
   ModelStateService,
   PlanLimitsStore,
 } from '@ptah-extension/core';
+import { TabManagerService } from '@ptah-extension/chat-state';
 import type { PlanLimitOwnerSnapshot, PlanLimitsSnapshot } from '@ptah-extension/shared';
 import { windowFixture } from '../provider-account-card/provider-account-test.fixtures';
 import { PlanLimitsPanelComponent } from './plan-limits-panel.component';
@@ -49,6 +50,7 @@ describe('PlanLimitsPanelComponent', () => {
   let appState: { setCurrentView: jest.Mock; openSettingsTab: jest.Mock };
   let fixture: ComponentFixture<PlanLimitsPanelComponent>;
   let currentModel: WritableSignal<string>;
+  let activeTab: WritableSignal<{ overrideModel?: string; sessionModel?: string } | null>;
 
   function render(snapshot: PlanLimitsSnapshot | null, model = ''): HTMLElement {
     store = {
@@ -60,6 +62,7 @@ describe('PlanLimitsPanelComponent', () => {
     };
     providerId = signal('anthropic');
     currentModel = signal(model);
+    activeTab = signal(null);
     appState = { setCurrentView: jest.fn(), openSettingsTab: jest.fn() };
     TestBed.configureTestingModule({
       imports: [PlanLimitsPanelComponent],
@@ -68,6 +71,7 @@ describe('PlanLimitsPanelComponent', () => {
         { provide: AuthStateService, useValue: { activeProviderId: providerId } },
         { provide: AppStateManager, useValue: appState },
         { provide: ModelStateService, useValue: { currentModel } },
+        { provide: TabManagerService, useValue: { activeTab } },
       ],
     });
     fixture = TestBed.createComponent(PlanLimitsPanelComponent);
@@ -383,6 +387,45 @@ describe('PlanLimitsPanelComponent', () => {
       const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
       expect(card?.querySelector('[data-badge="in-use"]')).toBeNull();
       expect(textOf(card)).toContain('Claude and GPT at limit');
+    });
+
+    // Review fix: the chat picker stores a per-tab override and leaves the
+    // global model unchanged, so the tab's model decides the pool in use.
+    it('follows the active tab override between the two pools', () => {
+      const el = render(snapshotOf(agyOwner()), 'gemini-2.5-pro');
+      providerId.set('antigravity');
+      fixture.detectChanges();
+      const card = () => cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      const inUsePool = () =>
+        textOf(card()?.querySelector('[data-badge="in-use"]')?.closest('ptah-plan-limit-pool'));
+      // The headline follows the in-use pool: Gemini is fine, Claude/GPT is at limit.
+      const headline = () =>
+        card()?.querySelector('[data-testid="plan-limit-header-badges"] [data-badge="at-limit"]');
+      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(inUsePool()).toContain('Gemini Models');
+      expect(headline()).toBeNull();
+
+      activeTab.set({ overrideModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(inUsePool()).toContain('Claude and GPT models');
+      expect(headline()).not.toBeNull();
+
+      activeTab.set({ overrideModel: 'gemini-2.5-pro', sessionModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      expect(inUsePool()).toContain('Gemini Models');
+      expect(headline()).toBeNull();
+    });
+
+    it('uses the session model of the active tab without an override', () => {
+      const el = render(snapshotOf(agyOwner()), 'gemini-2.5-pro');
+      providerId.set('antigravity');
+      activeTab.set({ sessionModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      const inUse = card?.querySelector('[data-badge="in-use"]');
+      expect(card?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(textOf(inUse?.closest('ptah-plan-limit-pool'))).toContain('Claude and GPT models');
     });
   });
 

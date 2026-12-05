@@ -264,9 +264,14 @@ describe('createAcpSession', () => {
     h.abort.abort();
   });
 
-  it('uses the latest complete Kimi usage update only when the prompt reply has no usage', async () => {
+  it('does not bill a Kimi turn from a delayed usage update of the previous prompt', async () => {
     const selectedModel = 'kimi-code/kimi-for-coding';
-    const update = { sessionUpdate: 'usage_update', used: 500, size: 1000 };
+    // Turn A's complete snapshot and USD cost, as Kimi sends it after the fact.
+    const delayedFromA = {
+      sessionUpdate: 'usage_update', used: 500, size: 1000,
+      cost: { currency: 'USD', amount: 0.25 },
+      _meta: { usage: { inputTokens: 13, outputTokens: 3, cacheReadTokens: 11 } },
+    };
     const h = start(
       {
         configOptions: [{
@@ -278,19 +283,14 @@ describe('createAcpSession', () => {
         let turn = 0;
         agent.handle('session/prompt', async (_params, fake) => {
           turn++;
-          if (turn <= 2) {
-            for (const inputTokens of [4, 7]) {
-              await fake.sessionUpdate(SESSION_ID, {
-                ...update,
-                _meta: { usage: { inputTokens, outputTokens: 2, cacheReadTokens: 11 } },
-              });
-            }
-          }
-          await fake.sessionUpdate(SESSION_ID, update);
+          // Turns B and C both receive turn A's update while they run.
+          if (turn >= 2) await fake.sessionUpdate(SESSION_ID, delayedFromA);
           return {
-            result: turn === 2
+            result: turn === 1
               ? { stopReason: 'end_turn', _meta: { usage: { inputTokens: 13, outputTokens: 3 } } }
-              : { stopReason: 'end_turn' },
+              : turn === 3
+                ? { stopReason: 'end_turn', _meta: { usage: { inputTokens: 7, outputTokens: 2 } } }
+                : { stopReason: 'end_turn' },
           };
         });
       },
@@ -298,23 +298,23 @@ describe('createAcpSession', () => {
       { model: 'requested-model-alias' },
     );
     await h.session.start();
-    await expect(h.session.prompt('update only')).resolves.toBe(0);
-    await expect(h.session.prompt('reply with usage')).resolves.toBe(0);
-    await expect(h.session.prompt('context only')).resolves.toBe(0);
+    await expect(h.session.prompt('turn A')).resolves.toBe(0);
+    await expect(h.session.prompt('turn B, no usage of its own')).resolves.toBe(0);
+    await expect(h.session.prompt('turn C, reply with usage')).resolves.toBe(0);
 
     const usage = h.events.filter((event) => event.type === 'usage').map((event) => event.usage);
     expect(usage).toEqual([
-      {
-        inputTokens: 7, outputTokens: 2, cacheReadTokens: 11,
-        contextTokens: 500, contextWindow: 1000, model: selectedModel,
-      },
       { inputTokens: 13, outputTokens: 3, model: selectedModel },
+      // Neither A's tokens nor A's USD are billed to B or C.
       undefined,
+      { inputTokens: 7, outputTokens: 2, model: selectedModel },
     ]);
+    // The update stays session evidence (context fill and running cost).
+    expect(h.events.filter((event) => event.type === 'sessionUsage')).toHaveLength(2);
     expect(h.events.filter((event) => event.type === 'terminal').map((event) => event.usage)).toEqual(usage);
   });
 
-  it('uses only the completed native Kimi turn and preserves the ACP USD cost', async () => {
+  it('uses only the completed native Kimi turn and never bills the session-scoped ACP USD cost', async () => {
     const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-wire-'));
     const cwd = join(home, 'worktree');
     const hash = createHash('sha256').update(cwd.split(sep).join('/')).digest('hex').slice(0, 12);
@@ -387,7 +387,7 @@ describe('createAcpSession', () => {
       }
       const usage = h.events.filter((event) => event.type === 'usage').map((event) => event.usage);
       expect(usage).toEqual([
-        { model, inputTokens: 76, cacheReadTokens: 33988, cacheWriteTokens: 3, outputTokens: 50, costUsd: 0.125 },
+        { model, inputTokens: 76, cacheReadTokens: 33988, cacheWriteTokens: 3, outputTokens: 50 },
         undefined,
         { model, inputTokens: 13, outputTokens: 3, costUsd: 0.25 },
         undefined,

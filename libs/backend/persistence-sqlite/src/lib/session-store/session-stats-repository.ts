@@ -101,6 +101,11 @@ export interface WorkspaceGrokTurnMatch {
   readonly revision: number;
   readonly occurredAtMs: number;
   readonly priced: boolean;
+  /** The row's own token buckets, so a caller can prove disk prompts cover all of it. */
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
 }
 
 export const ANALYTICS_VALUATION_LIMIT = 20_000;
@@ -917,7 +922,9 @@ export class SessionStatsRepository {
     const db = await this.store.ready();
     const nativeId = text.parse(sessionId);
     const row: unknown = db.prepare(`SELECT t.rowid AS rowId, t.revision AS revision,
-        t.occurred_at_ms AS occurredAtMs, t.known_cost_micro_usd IS NOT NULL AS priced
+        t.occurred_at_ms AS occurredAtMs, t.known_cost_micro_usd IS NOT NULL AS priced,
+        t.input_tokens AS inputTokens, t.output_tokens AS outputTokens,
+        t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens
       FROM session_usage_turns t
       LEFT JOIN sessions s ON s.session_id = t.session_id
       WHERE ${canonicalProviderSql('t')} = 'grok' AND ${billableAnalyticsUsageSql('t')}
@@ -932,7 +939,9 @@ export class SessionStatsRepository {
       LIMIT 1`).get(nativeId, nativeId, workspaceKeyInput.parse(workspaceKey), from, until, timestamp, timestamp);
     if (row === undefined) return undefined;
     const match = z.object({ rowId: safeInteger, revision: safeInteger, occurredAtMs: safeInteger,
-      priced: z.union([z.literal(0), z.literal(1)]) }).parse(row);
+      priced: z.union([z.literal(0), z.literal(1)]),
+      inputTokens: safeInteger.nullable(), outputTokens: safeInteger.nullable(),
+      cacheReadTokens: safeInteger.nullable(), cacheWriteTokens: safeInteger.nullable() }).parse(row);
     return { ...match, priced: match.priced === 1 };
   }
 

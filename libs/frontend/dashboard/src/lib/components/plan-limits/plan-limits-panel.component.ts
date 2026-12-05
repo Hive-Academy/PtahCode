@@ -13,6 +13,7 @@ import {
   ModelStateService,
   PlanLimitsStore,
 } from '@ptah-extension/core';
+import { TabManagerService, resolveTabModel } from '@ptah-extension/chat-state';
 import { modelPoolKeyForModel, type LocalTimeOptions } from '@ptah-extension/shared';
 import {
   PlanLimitCardComponent,
@@ -207,8 +208,16 @@ export class PlanLimitsPanelComponent {
   private readonly planLimits = inject(PlanLimitsStore);
   private readonly auth = inject(AuthStateService);
   private readonly appState = inject(AppStateManager);
-  /** The chat's selected model; its pool is the selected card's pool in use. */
   private readonly modelState = inject(ModelStateService);
+  private readonly tabManager = inject(TabManagerService);
+  /**
+   * The model the active chat tab's next turn uses, by the send path's rule
+   * (`resolveTabModel`): tab override, then the session's model, then the
+   * global selection. Its pool is the selected card's pool in use.
+   */
+  private readonly chatModel = computed(
+    () => resolveTabModel(this.tabManager.activeTab(), this.modelState.currentModel()).model,
+  );
   private readonly timeOptions: LocalTimeOptions = {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     zoneNameLocale: inject(LOCALE_ID),
@@ -231,7 +240,7 @@ export class PlanLimitsPanelComponent {
   protected readonly cards = computed(() => {
     const now = this.planLimits.now();
     const { selected, other, withoutReadings } = this.groups();
-    const model = this.modelState.currentModel();
+    const model = this.chatModel();
     // A known model resolves to its pool ("In use", headline scoped to it);
     // an unknown model leaves the scoped (pool-named) headline.
     const build = (owner: Parameters<typeof buildProviderLimitCard>[0], isSelected: boolean) =>

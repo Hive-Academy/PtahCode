@@ -729,7 +729,10 @@ describe('UsageAnalyticsService ledger valuation', () => {
   it('gives a complete reported Grok cost precedence over the API-rate estimate in every view', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
     jest.mocked(GrokSource.prototype.read).mockRestore();
-    writeGrokPrompts('grok-reported', [{ at: timestampMs, costUsdTicks: 391_692_000 }]);
+    // Both completions of the row are on disk, so their tokens cover it.
+    writeGrokPrompts('grok-reported', [
+      { at: timestampMs, costUsdTicks: 191_690_000 }, { at: timestampMs + 10, costUsdTicks: 200_000_000 },
+    ]);
     await recordGrokTurn('grok-reported');
     await recordGrokTurn('grok-estimated');
     const price = jest.fn(async () => ({
@@ -751,6 +754,27 @@ describe('UsageAnalyticsService ledger valuation', () => {
       expect.objectContaining({ sessionId: 'grok-reported', costUsd: 0.039169, unpriced: false }),
       expect.objectContaining({ sessionId: 'grok-estimated', costUsd: 9, unpriced: false }),
     ]));
+  });
+
+  it('keeps the estimate when a reported Grok prompt covers only one of the ledger row\'s two completions', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    // The row holds two completions (200 in / 2 out); only one is on disk.
+    writeGrokPrompts('grok-partial-disk', [{ at: timestampMs, costUsdTicks: 391_692_000 }]);
+    await recordGrokTurn('grok-partial-disk');
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'grok-partial-disk', tokens: 202, costUsd: 9, unpriced: false }),
+    ]);
   });
 
   it('does not present a partially reported Grok ledger row as a complete reported cost', async () => {

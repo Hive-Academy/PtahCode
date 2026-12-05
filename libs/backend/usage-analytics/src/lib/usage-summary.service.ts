@@ -461,7 +461,8 @@ export class UsageAnalyticsService {
 
   /**
    * A Grok turn ledgered without a price takes Grok's own reported cost for
-   * the disk prompts it covers, when every one of them reports a cost. The
+   * the disk prompts it covers, when every one of them reports a cost and
+   * their summed tokens equal the row's (so no completion is missing). The
    * cost is attached to the ledger row as an analytics override, so the
    * session keeps a single row whose tokens come from the ledger only; the
    * disk prompts are skipped later as covered. A row with any unpriced disk
@@ -479,7 +480,7 @@ export class UsageAnalyticsService {
     if (!read || !this.statsRepository || signal?.aborted) return;
     const outcome = await read;
     if (!outcome.ok || !outcome.result) return;
-    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number; complete: boolean }>();
+    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number; complete: boolean; tokens: GrokDiskTokens }>();
     const seen = new Set<string>();
     for (const contribution of outcome.result.contributions) {
       if (signal?.aborted) return;
@@ -497,19 +498,43 @@ export class UsageAnalyticsService {
       if (!match || match.priced) continue;
       const cost = contribution.reportedCostUsd;
       const microUsd = cost === undefined || !Number.isFinite(cost) || cost < 0 ? undefined : Math.round(cost * 1_000_000);
-      const prior = costs.get(match.rowId) ?? { match, microUsd: 0, complete: true };
+      const prior = costs.get(match.rowId) ?? { match, microUsd: 0, complete: true, tokens: { uncached: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+      const tokens = {
+        uncached: prior.tokens.uncached + contribution.inputUncachedTokens,
+        output: prior.tokens.output + contribution.outputTokens,
+        cacheRead: prior.tokens.cacheRead + contribution.cacheReadTokens,
+        cacheWrite: prior.tokens.cacheWrite + contribution.cacheWriteTokens,
+      };
       costs.set(match.rowId, microUsd === undefined || !prior.complete
-        ? { ...prior, complete: false }
-        : { ...prior, microUsd: prior.microUsd + microUsd });
+        ? { ...prior, tokens, complete: false }
+        : { ...prior, tokens, microUsd: prior.microUsd + microUsd });
     }
-    for (const { match, microUsd, complete } of costs.values()) {
-      if (!complete || !Number.isSafeInteger(microUsd)) continue;
+    for (const { match, microUsd, complete, tokens } of costs.values()) {
+      if (!complete || !Number.isSafeInteger(microUsd) || !coversGrokTurn(match, tokens)) continue;
       addOverride({
         rowId: match.rowId, revision: match.revision, costMicroUsd: microUsd,
         costBasis: 'reported', costAuthority: 'provider-reported',
       }, match.occurredAtMs);
     }
   }
+}
+
+interface GrokDiskTokens { uncached: number; output: number; cacheRead: number; cacheWrite: number }
+
+/**
+ * Whether the disk prompts matched to a Grok ledger row account for all of
+ * that row's usage. Timestamps alone only show the prompts fall inside the
+ * row's coverage window, not that no other completion contributed to it, so
+ * a reported-cost override needs the token buckets to agree. The row's input
+ * is accepted as either the uncached input (current ACP producer) or the gross
+ * input Grok reports (older rows).
+ */
+function coversGrokTurn(match: WorkspaceGrokTurnMatch, disk: GrokDiskTokens): boolean {
+  if (match.inputTokens === null || match.outputTokens === null) return false;
+  const cacheRead = match.cacheReadTokens ?? 0;
+  const cacheWrite = match.cacheWriteTokens ?? 0;
+  if (match.outputTokens !== disk.output || cacheRead !== disk.cacheRead || cacheWrite !== disk.cacheWrite) return false;
+  return match.inputTokens === disk.uncached || match.inputTokens === disk.uncached + disk.cacheRead + disk.cacheWrite;
 }
 
 /**
