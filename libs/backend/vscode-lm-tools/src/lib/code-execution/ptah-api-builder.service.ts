@@ -161,6 +161,7 @@ import { adaptOutcomeLogger } from './mcp-core/tools/outcome-report.handler';
 import {
   LANE_OUTCOME_PIPELINE,
   LANE_OUTCOME_TOKENS,
+  type LaneOutcomeReader,
   type LaneOutcomeStore,
   type OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
@@ -887,6 +888,7 @@ export class PtahAPIBuilder {
           getLaneLimits: this.laneLimitLookup?.lookup.bind(
             this.laneLimitLookup,
           ),
+          getLaneOutcomeReader: () => this.resolveLaneOutcomeReader(),
           getDisabledClis: () => {
             return (
               this.workspaceProvider.getConfiguration<string[]>(
@@ -1458,6 +1460,21 @@ export class PtahAPIBuilder {
     const container = this.container;
     if (!container?.isRegistered(token, true)) return undefined;
     return container.resolve<ISessionHandoff>(token);
+  }
+
+  /**
+   * The lane outcome reader for `ptah.agent.limits` evidence
+   * (TASK_2026_2405), resolved on the call like the outcome-report
+   * collaborators below; `undefined` when lane-outcomes is not registered.
+   */
+  private resolveLaneOutcomeReader():
+    | Pick<LaneOutcomeReader, 'recentOutcomes'>
+    | undefined {
+    const container = this.container;
+    if (!container?.isRegistered(LANE_OUTCOME_TOKENS.READER, true)) {
+      return undefined;
+    }
+    return container.resolve<LaneOutcomeReader>(LANE_OUTCOME_TOKENS.READER);
   }
 
   /**

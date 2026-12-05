@@ -36,6 +36,7 @@ import {
   mcpAckCallerAgentId,
   mcpControlActor,
 } from './agent-message-control-actor';
+import { attachLaneEvidence } from './agent-limit-evidence';
 import {
   getCallerAgentId,
   getCallerBinding,
@@ -52,6 +53,7 @@ import {
   type AgentReportDelivery,
   type AgentReportInput,
   type CliDetectionService,
+  type LaneLimitLookupOptions,
   type LaneLimitLookupService,
   type SdkHandle,
   type SpawnAdmission,
@@ -62,6 +64,7 @@ import type {
   AgentMessageSender,
   AgentRoleDefinition,
   CliAdapterManifest,
+  LaneOutcomeReader,
   EffectiveLanePolicy,
   CliDetectionResult,
   ProviderAccountSelection,
@@ -296,9 +299,19 @@ export interface AgentNamespaceDependencies {
   listAgentRoles?: (workspaceRoot: string) => Promise<string[]>;
   /** Optional plan-limit enrichment supplied by cli-agent-runtime. */
   getLaneLimits?: Pick<LaneLimitLookupService, 'lookup'>['lookup'];
+  /**
+   * Lazy outcome reader for `limits(..., { includeLocalEvidence })`
+   * (TASK_2026_2405). Resolved per call; `undefined` when no outcome store
+   * is registered, which marks the evidence unavailable.
+   */
+  getLaneOutcomeReader?: () =>
+    | Pick<LaneOutcomeReader, 'recentOutcomes'>
+    | undefined;
   /** Receives the one-line WARN for a spawn field this layer drops or a lane ignores. */
   logger: {
     warn(message: string, metadata?: Record<string, unknown>): void;
+    /** Evidence-read failures (error name only). */
+    debug?(message: string, metadata?: Record<string, unknown>): void;
   };
 }
 
@@ -461,11 +474,37 @@ export function buildAgentNamespace(
     resolveAgentRole,
     listAgentRoles,
     getLaneLimits,
+    getLaneOutcomeReader,
     logger,
   } = deps;
 
   const resolveCallerParentId = (rawCallerId: string) =>
     resolveSessionId?.(rawCallerId) ?? rawCallerId;
+
+  /** The wired lookup; a throw gives one explicit `unknown` per row. */
+  const lookupLaneLimits = async (
+    lookup: NonNullable<typeof getLaneLimits>,
+    rows: readonly CliDetectionResult[],
+    options: LaneLimitLookupOptions | undefined,
+  ) => {
+    try {
+      return await lookup(rows, options);
+    } catch {
+      // Limit lookup is enrichment only. Preserve each lane's ownership
+      // boundary and make a failed lookup explicitly unknown.
+      const now = Date.now();
+      return rows.map((row) => ({
+        row,
+        lookup: 'failed' as const,
+        state: classifyLaneState(undefined, {
+          now,
+          nearLimitPercent: NEAR_LIMIT_PERCENT,
+          freshnessMs: FRESHNESS_MS,
+          lookupFailure: 'failed' as const,
+        }),
+      }));
+    }
+  };
 
   const executeNamespaceSpawn = async (
     request: UntypedSpawnRequest,
@@ -1100,23 +1139,31 @@ export function buildAgentNamespace(
 
     limits: async (rows, options) => {
       if (!getLaneLimits) return undefined;
-      try {
-        return await getLaneLimits(rows, options);
-      } catch {
-        // Limit lookup is enrichment only. Preserve each lane's ownership
-        // boundary and make a failed lookup explicitly unknown.
-        const now = Date.now();
-        return rows.map((row) => ({
-          row,
-          lookup: 'failed' as const,
-          state: classifyLaneState(undefined, {
-            now,
-            nearLimitPercent: NEAR_LIMIT_PERCENT,
-            freshnessMs: FRESHNESS_MS,
-            lookupFailure: 'failed' as const,
-          }),
-        }));
-      }
+      // The evidence keys are this namespace's own; the lookup never sees
+      // them, so a call without them reaches it exactly as before.
+      const {
+        includeLocalEvidence,
+        recentWindowMs,
+        ...lookupOptions
+      } = options ?? {};
+      const results = await lookupLaneLimits(
+        getLaneLimits,
+        rows,
+        options === undefined ? undefined : lookupOptions,
+      );
+      if (!includeLocalEvidence) return results;
+      return attachLaneEvidence(
+        results,
+        {
+          getOutcomeReader: getLaneOutcomeReader,
+          listAgentRecords: () => {
+            const records = agentProcessManager.getStatus();
+            return Array.isArray(records) ? records : [records];
+          },
+          logger,
+        },
+        { now: Date.now(), windowMs: recentWindowMs },
+      );
     },
 
     listRoles: async () => {

@@ -20,6 +20,7 @@ import {
   type ClassifiedWindow,
   type CliDetectionResult,
   type LaneLimitState,
+  type LaneLimitVerdict,
   type LanePoolState,
   type LaneStateReason,
   type OwnerLimitEvidence,
@@ -29,9 +30,13 @@ import {
   type PlanWindowState,
   type UsageSourceLabel,
 } from '@ptah-extension/shared';
-import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
+import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 
-export type AgentLimit = LaneLimitResult<CliDetectionResult>;
+/**
+ * A lane's limit lookup, with the local evidence `ptah.agent.limits` attaches
+ * when a caller opts in. The spawn gate never opts in, so it never sees one.
+ */
+export type AgentLimit = AgentLimitWithEvidence;
 export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'>;
 
 /** Stable lane key: two Ptah CLI agents differ by `ptahCliId`. */
@@ -155,10 +160,17 @@ function activeCooldown(
  * at-limit hits; `cooldown` is an active retry delay; `full-window` is a fresh
  * reading of 100 % or more, which the engine files as near limit because it
  * carries no exhaustion evidence. `resetsAt` is absent when any hit has no
- * known reset.
+ * known reset. `recent-failure` is the shared evidence verdict (a recent
+ * usage-limit failure on a lane the engine could not measure); it only exists
+ * when the caller attached local evidence, and an estimated reset is dropped.
  */
 export interface LaneBlock {
-  readonly kind: 'window' | 'owner' | 'cooldown' | 'full-window';
+  readonly kind:
+    | 'window'
+    | 'owner'
+    | 'cooldown'
+    | 'full-window'
+    | 'recent-failure';
   readonly resetsAt?: number;
   readonly detail: string;
 }
@@ -210,13 +222,44 @@ function fullWindow(
 }
 
 /**
+ * The evidence verdict for this lane or, when `limit.state` is one pool's
+ * state, for that pool. `undefined` with no evidence attached.
+ */
+function evidenceVerdict(limit: AgentLimit): LaneLimitVerdict | undefined {
+  const evidence = limit.localEvidence;
+  if (!evidence || 'unavailable' in evidence) return undefined;
+  return 'poolKey' in limit.state
+    ? evidence.pools?.[(limit.state as LanePoolState).poolKey]
+    : evidence.lane;
+}
+
+/** A block from a recent usage-limit failure (the shared evidence verdict). */
+function recentFailureBlock(limit: AgentLimit): LaneBlock | undefined {
+  const verdict = evidenceVerdict(limit);
+  if (verdict?.verdict !== 'at-limit' || verdict.basis !== 'recent-failure') {
+    return undefined;
+  }
+  return {
+    kind: 'recent-failure',
+    resetsAt: verdict.resetEstimated ? undefined : verdict.resetsAt,
+    detail: 'recent usage-limit failure',
+  };
+}
+
+/**
  * Whether the lane is at its limit for a spawn, and why. Pure: a lane with no
- * snapshot only blocks on the engine's own at-limit state.
+ * snapshot only blocks on the engine's own at-limit state or on attached
+ * recent-failure evidence.
  */
 export function laneBlock(
   limit: AgentLimit,
   now: number,
 ): LaneBlock | undefined {
+  // Evidence first: cursor, pi and owner-less lanes have no snapshot. The
+  // shared verdict only says recent-failure on an engine-unknown lane, so it
+  // never hides an engine at-limit, cooldown or full-window block.
+  const recent = recentFailureBlock(limit);
+  if (recent) return recent;
   if (!limit.snapshot) return undefined;
   if (limit.state.state === 'at-limit') return atLimitBlock(limit);
   const cooldown = activeCooldown(limit, now);
@@ -305,7 +348,8 @@ export function unknownCause(limit: AgentLimit): string {
   return first ? reasonText(first) : 'limits not tracked';
 }
 
-function blockedColumn(block: LaneBlock): string {
+/** The `AT LIMIT (...)` text of a lane block, as the list's column prints it. */
+export function blockedColumn(block: LaneBlock): string {
   if (block.kind === 'cooldown') {
     return `AT LIMIT (cooldown, retry after ${block.resetsAt === undefined ? 'an unknown time' : formatToolUtc(block.resetsAt)})`;
   }
@@ -313,7 +357,8 @@ function blockedColumn(block: LaneBlock): string {
     block.resetsAt === undefined
       ? 'reset unknown'
       : 'resets ' + formatToolUtc(block.resetsAt);
-  return `AT LIMIT (${block.detail}, ${reset})`;
+  const tag = block.kind === 'recent-failure' ? ' [error-derived]' : '';
+  return `AT LIMIT (${block.detail}, ${reset})${tag}`;
 }
 
 /** The list's `Limit state` cell and the spawn's `**Limit state:**` value. */
@@ -377,7 +422,13 @@ function formatLimitColumnBase(limit: AgentLimit, now: number): string {
       .join('; ')})`;
   }
   const block = laneBlock(limit, now);
-  if (block) return blockedColumn(block);
+  if (block) {
+    const noSource =
+      block.kind === 'recent-failure' && hasNoUsageSource(limit)
+        ? ' · no usage source'
+        : '';
+    return blockedColumn(block) + noSource;
+  }
   if (state === 'near-limit') {
     const near = windows.find((entry) => entry.state === 'near-limit');
     return near
@@ -462,6 +513,11 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
       ...allowanceRows,
     ];
   }
+  const block = laneBlock(limit, now);
+  const recent = block?.kind === 'recent-failure' ? block : undefined;
+  // F1: a recent usage-limit failure is its own row, never an `unknown` State.
+  const recentRow = (window: string, used: string): string[] =>
+    [name, window, used, 'AT LIMIT (recent usage-limit failure)', resetPhrase(recent?.resetsAt, now), 'error-derived'];
   if (windows.length > 0) {
     return [
       ...windows.map(({ window, state }) => [
@@ -474,11 +530,16 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
         formatToolResetText(window, now),
         formatToolSourceText(window),
       ]),
+      // Measured windows keep their own states; the evidence adds one row.
+      ...(recent ? [recentRow('(recent failure)', '-')] : []),
       ...allowanceRows,
     ];
   }
   const evidence = ownerLimitEvidence(limit);
   const noSource = hasNoUsageSource(limit);
+  if (recent) {
+    return [recentRow('(none)', noSource ? 'no usage source' : 'unknown'), ...allowanceRows];
+  }
   if (evidence || noSource) {
     return [
       [
@@ -580,14 +641,21 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
   const { windows } = limit.state;
   const parts: string[] = [];
   const evidence = ownerLimitEvidence(limit);
+  const block = laneBlock(limit, now);
+  const recent = block?.kind === 'recent-failure' ? block : undefined;
   if (evidence) {
     parts.push(
       `at limit, window unknown, ${resetPhrase(evidence.resetsAt, now)} [${evidence.source}]`,
     );
+  } else if (recent) {
+    const noSource = hasNoUsageSource(limit) ? ' · no usage source' : '';
+    parts.push(
+      `at limit, recent usage-limit failure, ${resetPhrase(recent.resetsAt, now)} [error-derived]${noSource}`,
+    );
   }
   if (windows.length > 0) {
     parts.push(windows.map((entry) => windowLine(entry, now)).join('; '));
-  } else if (!evidence) {
+  } else if (!evidence && !recent) {
     parts.push(noWindowsDetail(limit));
   } else if (hasNoUsageSource(limit)) {
     parts[0] += ' · no usage source';

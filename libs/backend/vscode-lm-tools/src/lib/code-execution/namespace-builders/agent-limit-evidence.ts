@@ -1,0 +1,274 @@
+/**
+ * Local limit evidence for `ptah.agent.limits` (TASK_2026_2405, Component 3).
+ *
+ * When a caller opts in, each lane gets the shared verdict
+ * (`deriveLaneLimitVerdict`) computed from the engine state plus the lane's
+ * recent outcome rows and its recorded stops. A pooled lane gets one verdict
+ * per pool and a lane verdict that is the worst of them (F3). The spawn gate
+ * never opts in, so its behaviour is unchanged.
+ *
+ * Never throws: a missing, failing or slow outcome reader gives
+ * `{ unavailable: true }`, and a failing status read gives no stops.
+ */
+import {
+  deriveLaneLimitVerdict,
+  modelPoolKeyForModel,
+  worstLaneLimitVerdict,
+  type AgentProcessInfo,
+  type LaneLimitEvidenceInput,
+  type LaneLimitVerdict,
+  type LaneOutcomeReader,
+  type LaneOutcomeSummary,
+  type LaneStopReason,
+  type LaneStopSignal,
+} from '@ptah-extension/shared';
+import { laneBlock } from '../mcp-core/agent-limit.formatter';
+import type {
+  AgentLimitWithEvidence,
+  LaneLocalEvidence,
+  LaneLocalOutcome,
+} from '../agent-limit-evidence.types';
+
+/** Upper bound for one lane's outcome read (A2: the reader targets 200 ms). */
+export const LANE_EVIDENCE_READ_TIMEOUT_MS = 2_000;
+/** How far back evidence counts when the caller sets no window. */
+export const DEFAULT_LANE_EVIDENCE_WINDOW_MS = 24 * 60 * 60 * 1_000;
+const MAX_RECENT_OUTCOMES = 20;
+
+export interface LaneEvidenceSources {
+  /** Resolved at call time; `undefined` when no outcome store is registered. */
+  readonly getOutcomeReader?: () =>
+    | Pick<LaneOutcomeReader, 'recentOutcomes'>
+    | undefined;
+  /** Every agent record this process still holds (live and finished). */
+  readonly listAgentRecords: () => readonly AgentProcessInfo[];
+  readonly logger: {
+    debug?(message: string, metadata?: Record<string, unknown>): void;
+  };
+}
+
+type StopWithReason = LaneStopSignal & { readonly stopReason: LaneStopReason };
+type Engine = LaneLimitEvidenceInput['engine'];
+
+const READ_TIMED_OUT = Symbol('lane-evidence-read-timed-out');
+
+/** The engine state and basis before evidence, as the spawn gate sees it. */
+function engineOf(limit: AgentLimitWithEvidence, now: number): Engine {
+  const block = laneBlock(limit, now);
+  if (block) {
+    const basis =
+      block.kind === 'owner'
+        ? 'owner-evidence'
+        : block.kind === 'cooldown'
+          ? 'cooldown'
+          : 'windows';
+    return {
+      state: 'at-limit',
+      basis,
+      ...(block.resetsAt !== undefined && { resetsAt: block.resetsAt }),
+    };
+  }
+  const state = limit.state.state;
+  return { state, basis: state === 'unknown' ? 'none' : 'windows' };
+}
+
+function compactOutcome(outcome: LaneOutcomeSummary): LaneLocalOutcome {
+  return {
+    runId: outcome.runId,
+    laneId: outcome.laneId,
+    model: outcome.model,
+    verdict: outcome.verdict,
+    failureClass: outcome.failureClass,
+    endedAt: outcome.endedAt,
+    inputTokens: outcome.inputTokens,
+    outputTokens: outcome.outputTokens,
+    costUsd: outcome.costUsd,
+  };
+}
+
+function recordTime(info: AgentProcessInfo): number {
+  return Date.parse(info.completedAt ?? info.lastActivityAt ?? info.startedAt);
+}
+
+/** The stops recorded for one lane, newest first. */
+function laneStops(
+  records: readonly AgentProcessInfo[],
+  row: AgentLimitWithEvidence['row'],
+): StopWithReason[] {
+  const stops: StopWithReason[] = [];
+  for (const info of records) {
+    const sameLane = row.ptahCliId
+      ? info.ptahCliId === row.ptahCliId
+      : info.cli === row.cli && !info.ptahCliId;
+    if (!sameLane || info.stopReason === undefined) continue;
+    const at = recordTime(info);
+    if (!Number.isFinite(at)) continue;
+    const model = info.observedModel ?? info.model;
+    stops.push({
+      stopReason: info.stopReason,
+      at,
+      ...(info.stopResetAt !== undefined && { stopResetAt: info.stopResetAt }),
+      ...(model !== undefined && { model }),
+    });
+  }
+  return stops.sort((a, b) => b.at - a.at);
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+/**
+ * One lane's outcome rows, bounded by {@link LANE_EVIDENCE_READ_TIMEOUT_MS}.
+ * `undefined` when the reader is missing, rejects or is too slow.
+ */
+async function readOutcomes(
+  sources: LaneEvidenceSources,
+  laneId: string,
+  sinceMs: number,
+): Promise<readonly LaneOutcomeSummary[] | undefined> {
+  let reader: Pick<LaneOutcomeReader, 'recentOutcomes'> | undefined;
+  try {
+    reader = sources.getOutcomeReader?.();
+  } catch (error: unknown) {
+    sources.logger.debug?.('[agent.limits] outcome reader unavailable', {
+      errorName: errorName(error),
+    });
+    return undefined;
+  }
+  if (!reader) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof READ_TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(READ_TIMED_OUT), LANE_EVIDENCE_READ_TIMEOUT_MS);
+  });
+  try {
+    const result = await Promise.race([
+      reader.recentOutcomes(laneId, { sinceMs }),
+      timeout,
+    ]);
+    if (result === READ_TIMED_OUT) {
+      sources.logger.debug?.('[agent.limits] outcome read timed out', {
+        laneId,
+      });
+      return undefined;
+    }
+    return result;
+  } catch (error: unknown) {
+    // Evidence is enrichment only: a failed read leaves the engine verdict.
+    sources.logger.debug?.('[agent.limits] outcome read failed', {
+      laneId,
+      errorName: errorName(error),
+    });
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Whether a model belongs to a pool; a model with no pool counts for every pool. */
+function inPool(
+  providerId: string,
+  poolKey: string,
+  model: string | null | undefined,
+): boolean {
+  const key = modelPoolKeyForModel(providerId, model);
+  return key === undefined || key === poolKey;
+}
+
+function laneEvidence(
+  limit: AgentLimitWithEvidence,
+  outcomes: readonly LaneOutcomeSummary[],
+  stops: readonly StopWithReason[],
+  now: number,
+  windowMs: number,
+): LaneLocalEvidence {
+  const recentOutcomes = outcomes
+    .slice()
+    .sort((a, b) => b.endedAt - a.endedAt)
+    .slice(0, MAX_RECENT_OUTCOMES)
+    .map(compactOutcome);
+  const lastStop = stops[0];
+  const pools = limit.state.poolAlternatives;
+  let lane: LaneLimitVerdict;
+  let poolVerdicts: Record<string, LaneLimitVerdict> | undefined;
+  if (pools && pools.length > 0) {
+    const providerId =
+      limit.owner?.providerId ??
+      limit.snapshot?.owner.providerId ??
+      limit.row.cli;
+    poolVerdicts = {};
+    for (const pool of pools) {
+      poolVerdicts[pool.poolKey] = deriveLaneLimitVerdict({
+        engine: engineOf({ ...limit, state: pool }, now),
+        outcomes: recentOutcomes.filter((o) =>
+          inPool(providerId, pool.poolKey, o.model),
+        ),
+        stops: stops.filter((s) => inPool(providerId, pool.poolKey, s.model)),
+        now,
+        windowMs,
+      });
+    }
+    // F3: the lane verdict is the worst pool verdict, in pool order, so the
+    // lane and its pools never disagree.
+    const verdicts = poolVerdicts;
+    lane = worstLaneLimitVerdict(pools.map((pool) => verdicts[pool.poolKey]));
+  } else {
+    lane = deriveLaneLimitVerdict({
+      engine: engineOf(limit, now),
+      outcomes: recentOutcomes,
+      stops,
+      now,
+      windowMs,
+    });
+  }
+  return {
+    lane,
+    ...(poolVerdicts && { pools: poolVerdicts }),
+    recentOutcomes,
+    ...(lastStop && { lastStop }),
+  };
+}
+
+/**
+ * Attach local evidence to every lane, reading each lane in parallel. The
+ * input results are not mutated.
+ */
+export async function attachLaneEvidence(
+  limits: readonly AgentLimitWithEvidence[],
+  sources: LaneEvidenceSources,
+  options: { readonly now: number; readonly windowMs?: number },
+): Promise<AgentLimitWithEvidence[]> {
+  const { now } = options;
+  const windowMs =
+    options.windowMs !== undefined &&
+    Number.isFinite(options.windowMs) &&
+    options.windowMs > 0
+      ? options.windowMs
+      : DEFAULT_LANE_EVIDENCE_WINDOW_MS;
+  let records: readonly AgentProcessInfo[] = [];
+  try {
+    records = sources.listAgentRecords();
+  } catch (error: unknown) {
+    // Stops are optional evidence; the outcome rows still give a verdict.
+    sources.logger.debug?.('[agent.limits] agent records unavailable', {
+      errorName: errorName(error),
+    });
+  }
+  return Promise.all(
+    limits.map(async (limit) => {
+      const laneId = limit.row.ptahCliId ?? limit.row.cli;
+      const outcomes = await readOutcomes(sources, laneId, now - windowMs);
+      const localEvidence: LaneLocalEvidence =
+        outcomes === undefined
+          ? { unavailable: true }
+          : laneEvidence(
+              limit,
+              outcomes,
+              laneStops(records, limit.row),
+              now,
+              windowMs,
+            );
+      return { ...limit, localEvidence };
+    }),
+  );
+}

@@ -10,8 +10,11 @@ import {
   type PlanLimitWindow,
   type UsageSourceLabel,
 } from '@ptah-extension/shared';
+import type { LaneLimitVerdict } from '@ptah-extension/shared';
 import {
+  blockedColumn,
   findAgentLimit,
+  laneBlock,
   formatAlternatives,
   formatLimitColumn,
   formatPlanLimitRows,
@@ -997,4 +1000,184 @@ it('shows both model pools with independent resets and groups each pool by its o
   const alternatives = formatAlternatives([limit], { now: NOW });
   expect(alternatives).toMatch(/\*\*Confirmed room:\*\*\n- antigravity · Gemini: .*38%.*13:00/);
   expect(alternatives).toMatch(/\*\*At limit:\*\*\n- antigravity · Claude and GPT: .*100%.*16:40/);
+});
+
+describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
+  /** The shared verdict for a 10-minute-old usage-limit failure, no source. */
+  const RECENT: LaneLimitVerdict = {
+    verdict: 'at-limit',
+    basis: 'recent-failure',
+    provenance: 'error-derived',
+    resetsAt: NOW + 5 * MIN,
+    resetEstimated: true,
+    usageLimitFailures: 1,
+    lastUsageLimitAt: NOW - 10 * MIN,
+  };
+  const withEvidence = (
+    limit: AgentLimit,
+    laneVerdict: LaneLimitVerdict,
+    pools?: Record<string, LaneLimitVerdict>,
+  ): AgentLimit => ({
+    ...limit,
+    localEvidence: {
+      lane: laneVerdict,
+      ...(pools && { pools }),
+      recentOutcomes: [],
+    },
+  });
+
+  const grok = withEvidence(
+    lane(
+      cliRow('grok'),
+      snapshot({ status: 'no-usage-source', windowSetEstablished: false }),
+    ),
+    RECENT,
+  );
+  const cursor = withEvidence(
+    { ...lane(cliRow('cursor'), undefined), lookup: 'no-owner' },
+    RECENT,
+  );
+
+  it('grok: the list column, the At limit line and the Plan limits row', () => {
+    const column =
+      'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source';
+    expect(formatLimitColumn(grok, NOW)).toBe(column);
+    expect(formatAgentList([grok.row], undefined, [grok])).toContain(
+      `| ${column} |`,
+    );
+
+    const alternatives = formatAlternatives([grok, roomLane], { now: NOW });
+    expect(alternatives).toContain(
+      '**At limit:**\n- grok: at limit, recent usage-limit failure, reset unknown [error-derived] · no usage source',
+    );
+    expect(alternatives).not.toContain('no limit recorded');
+
+    expect(formatPlanLimitRows([grok], NOW)).toEqual([
+      [
+        'grok',
+        '(none)',
+        'no usage source',
+        'AT LIMIT (recent usage-limit failure)',
+        'reset unknown',
+        'error-derived',
+      ],
+    ]);
+    expect(formatPlanLimitsSection([grok], NOW)).toContain(
+      '| grok | (none) | no usage source | AT LIMIT (recent usage-limit failure) | reset unknown | error-derived |',
+    );
+  });
+
+  it('cursor with no snapshot: blocked, with the exact line and row', () => {
+    expect(laneBlock(cursor, NOW)).toEqual({
+      kind: 'recent-failure',
+      resetsAt: undefined,
+      detail: 'recent usage-limit failure',
+    });
+    expect(formatLimitColumn(cursor, NOW)).toBe(
+      'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived]',
+    );
+    const list = formatAgentList([cursor.row], undefined, [cursor]);
+    expect(list).toContain(
+      '- cursor: at limit, recent usage-limit failure, reset unknown [error-derived]',
+    );
+    expect(list).toContain(
+      '| cursor | (none) | unknown | AT LIMIT (recent usage-limit failure) | reset unknown | error-derived |',
+    );
+    expect(list).not.toContain('no limit recorded');
+    expect(formatPlanLimitRows([cursor], NOW)[0][3]).not.toBe('unknown');
+  });
+
+  it('prints a known reset and pins the blocked text the tool reuses (U6)', () => {
+    const exact = withEvidence(cursor, {
+      ...RECENT,
+      resetsAt: NOW + 2 * HOUR,
+      resetEstimated: false,
+    });
+    const block = laneBlock(exact, NOW);
+    expect(block?.resetsAt).toBe(NOW + 2 * HOUR);
+    expect(blockedColumn(block!)).toBe(
+      'AT LIMIT (recent usage-limit failure, resets 2026-10-03 14:00 UTC) [error-derived]',
+    );
+    expect(formatLimitColumn(exact, NOW)).toBe(blockedColumn(block!));
+  });
+
+  it('leaves the lane untouched when the evidence is not a recent failure or is unavailable', () => {
+    const plain = lane(
+      cliRow('grok'),
+      snapshot({ status: 'no-usage-source', windowSetEstablished: false }),
+    );
+    const unknownVerdict = withEvidence(plain, {
+      verdict: 'unknown',
+      basis: 'none',
+      usageLimitFailures: 1,
+      expired: 'success-since',
+    });
+    const unavailable: AgentLimit = {
+      ...plain,
+      localEvidence: { unavailable: true },
+    };
+    for (const limit of [unknownVerdict, unavailable]) {
+      expect(laneBlock(limit, NOW)).toBeUndefined();
+      expect(formatLimitColumn(limit, NOW)).toBe(formatLimitColumn(plain, NOW));
+      expect(formatAlternatives([limit], { now: NOW })).toBe(
+        formatAlternatives([plain], { now: NOW }),
+      );
+      expect(formatPlanLimitRows([limit], NOW)).toEqual(
+        formatPlanLimitRows([plain], NOW),
+      );
+    }
+  });
+
+  it('antigravity: only the pool with the recent failure is blocked', () => {
+    const pooled = lane(
+      cliRow('antigravity'),
+      snapshot({
+        owner: { ...snapshot().owner, providerId: 'antigravity' },
+        windows: [
+          { ...FIVE_HOUR_ROOM, group: 'Claude and GPT models' },
+          { ...WEEKLY_USAGE_UNKNOWN, group: 'Gemini Models' },
+        ],
+      }),
+    );
+    const pools = pooled.state.poolAlternatives ?? [];
+    expect(pools.map((pool) => [pool.poolKey, pool.state])).toEqual([
+      ['antigravity/claude-gpt', 'confirmed-room'],
+      ['antigravity/gemini', 'unknown'],
+    ]);
+    const limit = withEvidence(pooled, RECENT, {
+      'antigravity/claude-gpt': {
+        verdict: 'confirmed-room',
+        basis: 'windows',
+        usageLimitFailures: 0,
+      },
+      'antigravity/gemini': RECENT,
+    });
+
+    const column = formatLimitColumn(limit, NOW);
+    expect(column).toContain('Claude and GPT: confirmed room');
+    expect(column).toContain(
+      'Gemini: AT LIMIT (recent usage-limit failure, reset unknown) [error-derived]',
+    );
+
+    const alternatives = formatAlternatives([limit], { now: NOW });
+    expect(alternatives).toMatch(
+      /\*\*Confirmed room:\*\*\n- antigravity · Claude and GPT: 5-hour session 38%/,
+    );
+    expect(alternatives).toContain(
+      '**At limit:**\n- antigravity · Gemini: at limit, recent usage-limit failure, reset unknown [error-derived]. Weekly used unknown, reset unknown',
+    );
+
+    const rows = formatPlanLimitRows([limit], NOW);
+    expect(rows.map((row) => row.slice(0, 4))).toEqual([
+      ['antigravity · Claude and GPT', '5-hour session', '38%', 'ok'],
+      ['antigravity · Gemini', 'Weekly', 'unknown', 'unknown'],
+      [
+        'antigravity · Gemini',
+        '(recent failure)',
+        '-',
+        'AT LIMIT (recent usage-limit failure)',
+      ],
+    ]);
+    expect(rows[2].slice(4)).toEqual(['reset unknown', 'error-derived']);
+  });
 });

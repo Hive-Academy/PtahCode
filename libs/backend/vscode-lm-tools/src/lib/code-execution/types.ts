@@ -15,10 +15,12 @@ import type {
   PhaseKind,
 } from '@ptah-extension/shared';
 import type {
+  AgentLimitsOptions,
+  AgentLimitWithEvidence,
+} from './agent-limit-evidence.types';
+import type {
   AgentReportDelivery,
   AgentReportInput,
-  LaneLimitLookupOptions,
-  LaneLimitResult,
   AgentWaitMode,
   AgentWaitResult,
   SpawnAdmission,
@@ -56,6 +58,12 @@ import type {
   WebSearchFailureReason,
   WebSearchProviderType,
 } from './services/web-search-provider.interface';
+export type {
+  AgentLimitsOptions,
+  AgentLimitWithEvidence,
+  LaneLocalEvidence,
+  LaneLocalOutcome,
+} from './agent-limit-evidence.types';
 
 /**
  * Complete Ptah API surface exposed to executed TypeScript code
@@ -367,8 +375,8 @@ export interface AgentNamespace {
    */
   limits?: (
     rows: readonly CliDetectionResult[],
-    options?: LaneLimitLookupOptions,
-  ) => Promise<readonly LaneLimitResult<CliDetectionResult>[] | undefined>;
+    options?: AgentLimitsOptions,
+  ) => Promise<readonly AgentLimitWithEvidence[] | undefined>;
 
   /**
    * Get status of a specific agent or all agents
