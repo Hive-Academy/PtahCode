@@ -58,7 +58,7 @@ function workItem(id: string, ...parts: (string | undefined)[]): WorkItem {
 type WorkSources = {
   lifecycle?: Pick<SessionLifecycleManager, 'find'>;
   turns?: Pick<SessionTurnStateRegistry, 'get'>;
-  subagents?: Pick<SubagentRegistryService, 'getRunningBySession' | 'getBackgroundAgents'>;
+  subagents?: Pick<SubagentRegistryService, 'recheckBackground' | 'getRunningBySession' | 'getBackgroundAgents'>;
   stream?: Pick<ChatStreamBroadcaster, 'isStreaming'>;
   lanes?: Pick<AgentProcessManager, 'listTrackedAgents'>;
   runtime?: LiveChatSessionResolver;
@@ -88,6 +88,7 @@ export function readHandoffWorkStatus(
     const descriptions = new Map(turn?.backgroundTasks.map((task) => [task.id, task.description]));
     if (sources.subagents) {
       const registry = sources.subagents;
+      for (const id of owners) registry.recheckBackground(id);
       add('subagent', owners.flatMap((id) => [
         ...registry.getRunningBySession(id),
         ...registry.getBackgroundAgents(id),

@@ -220,6 +220,7 @@ function makeHarness(
     } as never,
     {
       getRunningBySession: jest.fn().mockReturnValue([]),
+      recheckBackground: jest.fn(),
       getBackgroundAgents: jest.fn().mockReturnValue([]),
       restoreResumableBySession: jest.fn().mockReturnValue(0),
       hydrateResumeState: jest.fn().mockReturnValue(0),
@@ -412,6 +413,12 @@ describe('chat:continue /session-handoff', () => {
     const result = await h.service.continueSession(params('/session-handoff'));
 
     expect(executeSlashCommand).toHaveBeenCalledTimes(1);
+    if (lateWork) {
+      expect(result.errorCode).toBe('HANDOFF_WORK_RUNNING');
+    } else {
+      expect(result).not.toHaveProperty('errorCode');
+      expect(result.error).toContain('press Stop');
+    }
     expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
     expect(result.error).toContain(detail);
     expect(result.error).toContain('Nothing was closed.');

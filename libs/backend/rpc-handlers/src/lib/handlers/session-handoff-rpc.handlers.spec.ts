@@ -51,7 +51,7 @@ interface Fakes {
   metadataStore: { get: jest.Mock };
   lifecycle: { find: jest.Mock };
   turns: { get: jest.Mock };
-  subagents: { getRunningBySession: jest.Mock; getBackgroundAgents: jest.Mock };
+  subagents: { recheckBackground: jest.Mock; getRunningBySession: jest.Mock; getBackgroundAgents: jest.Mock };
   stream: { isStreaming: jest.Mock };
   lanes: { listTrackedAgents: jest.Mock };
   runtime: { resolve: jest.Mock };
@@ -77,6 +77,7 @@ function makeFakes(): Fakes {
     turns: { get: jest.fn() },
     subagents: {
       getRunningBySession: jest.fn().mockReturnValue([]),
+      recheckBackground: jest.fn(),
       getBackgroundAgents: jest.fn().mockReturnValue([]),
     },
     stream: { isStreaming: jest.fn().mockReturnValue(true) },
@@ -452,6 +453,16 @@ describe('session:handoffWorkStatus', () => {
     const { record, callWorkStatus } = harness();
     record.turnInFlight = true;
     expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
+  });
+
+  it('rechecks both owners before reading background records', async () => {
+    const { fakes, callWorkStatus } = harness();
+    const stale = new Set([SESSION_A, tabId] as string[]);
+    fakes.subagents.recheckBackground.mockImplementation(id => stale.delete(id));
+    fakes.subagents.getBackgroundAgents.mockImplementation(id =>
+      stale.has(id) ? [{ toolCallId: 'stale', agentType: 'Explore' }] : []);
+    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    expect(stale.size).toBe(0);
   });
 
   it.each(['getRunningBySession', 'getBackgroundAgents'] as const)(

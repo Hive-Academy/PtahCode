@@ -105,7 +105,17 @@ describe('SubagentRegistryService.reconcileBackground', () => {
     expect(service.reconcileBackground(parentSessionId, new Set())).toEqual([]);
     expect(service.get('tool')?.status).toBe('background');
     jest.setSystemTime(backgroundStartedAt + 15_001);
-    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual(['tool']);
+    service.pruneSession(parentSessionId);
+    expect(service.recheckBackground(parentSessionId)).toEqual(['tool']);
+  });
+
+  it('forgets the previous SDK level when the parent is removed', () => {
+    service.reconcileBackground(parentSessionId, new Set());
+    service.removeBySessionId(parentSessionId);
+    service.markPendingBackground('tool');
+    service.register(registration);
+    expect(service.recheckBackground(parentSessionId, registeredAt + 16_000)).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
   });
 
   it('preserves the registration grace period when setTaskId clones the record', () => {

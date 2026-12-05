@@ -74,6 +74,7 @@ type RegisteredSubagentRecord = SubagentRecord & { [registeredAt]?: number };
  */
 @injectable()
 export class SubagentRegistryService {
+  private readonly backgroundLevels = new Map<string, ReadonlySet<string>>();
   private readonly store: SubagentStateStore;
   private readonly historyRegistrar: SubagentHistoryRegistrar;
 
@@ -934,8 +935,15 @@ export class SubagentRegistryService {
     liveAgentIds: ReadonlySet<string>,
     now = this.store.now(),
   ): string[] {
+    if (!parentSessionId.trim()) return [];
+    this.backgroundLevels.set(parentSessionId, new Set(liveAgentIds));
+    return this.recheckBackground(parentSessionId, now);
+  }
+
+  recheckBackground(parentSessionId: string, now = this.store.now()): string[] {
+    const liveAgentIds = this.backgroundLevels.get(parentSessionId);
+    if (!liveAgentIds) return [];
     const changed: string[] = [];
-    if (!parentSessionId.trim()) return changed;
     for (const [toolCallId, record] of this.store.entries()) {
       if (record.parentSessionId !== parentSessionId || record.status !== 'background') {
         continue;
@@ -1134,15 +1142,16 @@ export class SubagentRegistryService {
     }
 
     const toRemove: string[] = [];
+    let retainsBackground = false;
     for (const [toolCallId, record] of this.store.entries()) {
-      if (
-        record.parentSessionId === parentSessionId &&
-        !record.isBackground &&
-        record.status !== 'background'
-      ) {
+      if (record.parentSessionId !== parentSessionId) continue;
+      if (record.isBackground || record.status === 'background') {
+        retainsBackground = true;
+      } else {
         toRemove.push(toolCallId);
       }
     }
+    if (!retainsBackground) this.backgroundLevels.delete(parentSessionId);
 
     for (const toolCallId of toRemove) {
       this.store.delete(toolCallId);
@@ -1177,6 +1186,7 @@ export class SubagentRegistryService {
       return;
     }
 
+    this.backgroundLevels.delete(parentSessionId);
     const toRemove: string[] = [];
 
     for (const [toolCallId, record] of this.store.entries()) {
@@ -1213,6 +1223,7 @@ export class SubagentRegistryService {
    * Clear all records (for testing/cleanup).
    */
   clear(): void {
+    this.backgroundLevels.clear();
     this.store.clear();
     this.logger.debug('[SubagentRegistryService.clear] Registry cleared', {
       clearedToolCallIdsAlsoCleared: true,

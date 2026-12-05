@@ -256,7 +256,7 @@ export class FollowUpQueueService {
 
   private readonly workSince = new Map<string, { signature: string; since: number }>();
 
-  private advisoryWaitText(key: string, status: WorkStatus): string {
+  private advisoryWaitText(key: string, status: WorkStatus, action: 'Withdraw the command' | 'Cancel the handoff'): string {
     const groups = status.work?.filter(group => group.kind !== 'wakeup') ?? [];
     if (status.state !== 'unknown' && (status.state !== 'busy' || !groups.length)) {
       this.workSince.delete(key);
@@ -284,7 +284,7 @@ export class FollowUpQueueService {
       return `${ids.length} ${noun}${ids.length === 1 ? '' : 's'}${labels.length ? ` (${labels.join(', ')})` : ''}`;
     }).join(' · ');
     return escalated
-      ? `No change for 10 min — still waiting for ${description}. Stop that work, or Cancel the handoff.`
+      ? `No change for 10 min — still waiting for ${description}. Stop that work, or ${action}.`
       : `Waiting for ${description}`;
   }
 
@@ -368,7 +368,7 @@ export class FollowUpQueueService {
       this.workSince.delete(`advisory:${sessionId}`);
       return true;
     }
-    this.setAdvisoryWait(sessionId, this.advisoryWaitText(`advisory:${sessionId}`, status));
+    this.setAdvisoryWait(sessionId, this.advisoryWaitText(`advisory:${sessionId}`, status, 'Cancel the handoff'));
     return false;
   }
 
@@ -735,7 +735,7 @@ export class FollowUpQueueService {
       void this.sendCommand(entry, sessionId);
       return;
     }
-    this.noteFor(entry, this.advisoryWaitText(`handoff:${clientMessageId}`, status));
+    this.noteFor(entry, this.advisoryWaitText(`handoff:${clientMessageId}`, status, 'Withdraw the command'));
     this.heldHandoffTabs.add(tabId);
     this.scheduleAdvisoryCheck(this.advisoryDelay);
   }

@@ -2186,7 +2186,13 @@ export class ChatSessionService {
             ? {
                 ...params,
                 pluginConfigAncestorRoots: slashLineage.roots,
-                ...(readHandoffBlocker ? { readHandoffBlocker: () => readHandoffBlocker()?.text } : {}),
+                ...(readHandoffBlocker ? {
+                  readHandoffBlocker: () => {
+                    const blocker = readHandoffBlocker();
+                    if (blocker?.busy) throw new RpcUserError(blocker.text, 'HANDOFF_WORK_RUNNING');
+                    return blocker?.text;
+                  },
+                } : {}),
               }
             : params,
         );
@@ -2429,6 +2435,7 @@ export class ChatSessionService {
         );
         return {
           success: false,
+          ...(error.errorCode === 'HANDOFF_WORK_RUNNING' && { sessionId: params.sessionId }),
           error: error.message,
           errorCode: error.errorCode,
         };

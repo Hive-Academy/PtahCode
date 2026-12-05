@@ -296,6 +296,17 @@ describe('FollowUpQueueService', () => {
       expect(rpcCall).toHaveBeenCalled();
     });
 
+    it('offers Withdraw after ten minutes of unchanged work for a held command', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { state: 'busy', work: [
+        { kind: 'background-task', ids: ['test'] },
+      ] } });
+      const ref = service.enqueue('tab-1', '/session-handoff');
+      if (!ref) throw new Error('Expected a held handoff command');
+      await jest.advanceTimersByTimeAsync(630_000);
+      expect(store.get(ref.clientMessageId)?.note).toContain('Stop that work, or Withdraw the command.');
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it('shows Stop guidance after ten minutes of unreadable held handoff status', async () => {
       rpcCall.mockResolvedValue({ success: true, data: { state: 'unknown' } });
       const ref = service.enqueue('tab-1', '/session-handoff')!;
