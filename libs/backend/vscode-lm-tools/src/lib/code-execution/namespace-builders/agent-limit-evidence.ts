@@ -27,6 +27,7 @@ import type {
   AgentLimitWithEvidence,
   LaneLocalEvidence,
   LaneLocalOutcome,
+  LaneLocalTotals,
 } from '../agent-limit-evidence.types';
 
 /** Upper bound for one lane's outcome read (A2: the reader targets 200 ms). */
@@ -51,12 +52,16 @@ type StopWithReason = LaneStopSignal & { readonly stopReason: LaneStopReason };
 
 const READ_TIMED_OUT = Symbol('lane-evidence-read-timed-out');
 
-/** The engine state and basis before evidence, as the spawn gate sees it. */
+/**
+ * The engine state and basis before evidence, as the spawn gate sees it.
+ * Attached local evidence is ignored, so an evidenced lane gives the same
+ * answer as the bare lookup result (code review F8).
+ */
 export function engineOf(
   limit: AgentLimitWithEvidence,
   now: number,
 ): LaneLimitEvidenceInput['engine'] {
-  const block = laneBlock(limit, now);
+  const block = laneBlock({ ...limit, localEvidence: undefined }, now);
   if (block) {
     const basis =
       block.kind === 'owner'
@@ -139,29 +144,38 @@ async function readOutcomes(
     return undefined;
   }
   if (!reader) return undefined;
+  const source = reader;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<typeof READ_TIMED_OUT>((resolve) => {
     timer = setTimeout(() => resolve(READ_TIMED_OUT), LANE_EVIDENCE_READ_TIMEOUT_MS);
+    // A pending evidence read never keeps the process alive.
+    timer.unref?.();
   });
+  // The read settles to a value either way, so a rejection that lands after
+  // the timeout is still handled here, never left to the process.
+  const read = Promise.resolve()
+    .then(() => source.recentOutcomes(laneId, { sinceMs }))
+    .then(
+      (rows) => ({ rows }),
+      (error: unknown) => ({ error }),
+    );
   try {
-    const result = await Promise.race([
-      reader.recentOutcomes(laneId, { sinceMs }),
-      timeout,
-    ]);
+    const result = await Promise.race([read, timeout]);
     if (result === READ_TIMED_OUT) {
       sources.logger.debug?.('[agent.limits] outcome read timed out', {
         laneId,
       });
       return undefined;
     }
-    return result;
-  } catch (error: unknown) {
-    // Evidence is enrichment only: a failed read leaves the engine verdict.
-    sources.logger.debug?.('[agent.limits] outcome read failed', {
-      laneId,
-      errorName: errorName(error),
-    });
-    return undefined;
+    if ('error' in result) {
+      // Evidence is enrichment only: a failed read leaves the engine verdict.
+      sources.logger.debug?.('[agent.limits] outcome read failed', {
+        laneId,
+        errorName: errorName(result.error),
+      });
+      return undefined;
+    }
+    return result.rows;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -184,9 +198,10 @@ function laneEvidence(
   now: number,
   windowMs: number,
 ): LaneLocalEvidence {
-  const recentOutcomes = outcomes
-    .slice()
-    .sort((a, b) => b.endedAt - a.endedAt)
+  // Verdicts and totals read every row in the window; only the returned
+  // `recentOutcomes` list is capped (code review F2).
+  const sorted = outcomes.slice().sort((a, b) => b.endedAt - a.endedAt);
+  const recentOutcomes = sorted
     .slice(0, MAX_RECENT_OUTCOMES)
     .map(compactOutcome);
   const lastStop = stops[0];
@@ -202,7 +217,7 @@ function laneEvidence(
     for (const pool of pools) {
       poolVerdicts[pool.poolKey] = deriveLaneLimitVerdict({
         engine: engineOf({ ...limit, state: pool }, now),
-        outcomes: recentOutcomes.filter((o) =>
+        outcomes: sorted.filter((o) =>
           inPool(providerId, pool.poolKey, o.model),
         ),
         stops: stops.filter((s) => inPool(providerId, pool.poolKey, s.model)),
@@ -217,7 +232,7 @@ function laneEvidence(
   } else {
     lane = deriveLaneLimitVerdict({
       engine: engineOf(limit, now),
-      outcomes: recentOutcomes,
+      outcomes: sorted,
       stops,
       now,
       windowMs,
@@ -227,7 +242,55 @@ function laneEvidence(
     lane,
     ...(poolVerdicts && { pools: poolVerdicts }),
     recentOutcomes,
+    totals: laneTotals(limit, sorted, stops, now, windowMs),
     ...(lastStop && { lastStop }),
+  };
+}
+
+/**
+ * Lane-wide counts over every row and stop (code review F3): for a pooled
+ * lane they span all pools, so they agree with the failure models and spend.
+ * The counts come from the shared verdict over the whole lane, so a failure
+ * with both an outcome row and a stop counts once.
+ */
+function laneTotals(
+  limit: AgentLimitWithEvidence,
+  sorted: readonly LaneOutcomeSummary[],
+  stops: readonly StopWithReason[],
+  now: number,
+  windowMs: number,
+): LaneLocalTotals {
+  const counts = deriveLaneLimitVerdict({
+    engine: engineOf(limit, now),
+    outcomes: sorted,
+    stops,
+    now,
+    windowMs,
+  });
+  const since = now - windowMs;
+  const inWindow = sorted.filter(
+    (row) => Number.isFinite(row.endedAt) && row.endedAt >= since,
+  );
+  const models = new Set<string>();
+  let tokens = 0;
+  let costUsd = 0;
+  for (const row of inWindow) {
+    if (row.failureClass === 'usage-limit' && row.model) models.add(row.model);
+    tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
+    costUsd += row.costUsd ?? 0;
+  }
+  return {
+    usageLimitFailures: counts.usageLimitFailures,
+    ...(counts.lastUsageLimitAt !== undefined && {
+      lastUsageLimitAt: counts.lastUsageLimitAt,
+    }),
+    ...(counts.lastSuccessAt !== undefined && {
+      lastSuccessAt: counts.lastSuccessAt,
+    }),
+    usageLimitModels: [...models],
+    outcomes: inWindow.length,
+    tokens,
+    costUsd,
   };
 }
 

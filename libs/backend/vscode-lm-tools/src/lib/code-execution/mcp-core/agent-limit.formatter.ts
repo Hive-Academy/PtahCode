@@ -366,7 +366,8 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
     parts.push(windows.map((entry) => windowLine(entry, now)).join('; '));
   } else if (!evidence && !recent) {
     parts.push(noWindowsDetail(limit));
-  } else if (hasNoUsageSource(limit)) {
+  } else if (evidence && hasNoUsageSource(limit)) {
+    // A recent-failure part already carries this suffix (code review F1).
     parts[0] += ' · no usage source';
   }
   const cooldown = activeCooldown(limit, now);

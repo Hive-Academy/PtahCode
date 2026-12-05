@@ -64,6 +64,7 @@ export type {
   AgentLimitWithEvidence,
   LaneLocalEvidence,
   LaneLocalOutcome,
+  LaneLocalTotals,
 } from './agent-limit-evidence.types';
 
 /**

@@ -11,7 +11,8 @@ export const LANE_USAGE_TOOL_NAME = 'ptah_lane_usage';
 export const LaneUsageArgsSchema = z
   .object({
     lanes: z
-      .array(z.string().trim().min(1).max(128))
+      // The length bound runs before the trim, so padding cannot exceed it.
+      .array(z.string().max(128).trim().min(1))
       .min(1)
       .max(32)
       .optional()

@@ -429,6 +429,213 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
     expect(report.lanes).toHaveLength(60);
   });
 
+  it('code review F5: an all-pressed roster stays under the budget; leftover lanes are counted', async () => {
+    const pressed = (count: number): AgentLimit[] =>
+      Array.from({ length: count }, (_, index) =>
+        lane(
+          row('ptah-cli', `pressed-agent-with-a-long-id-${index}`),
+          snapshot({
+            windows: [
+              window(100),
+              { ...window(95), key: 'weekly', kind: 'weekly', label: 'Weekly' },
+            ],
+            source: 'provider-api',
+            readAt: NOW - 20_000,
+            ownerEvidence: [
+              { observedAt: NOW - HOUR, source: 'error-derived', resetsAt: NOW + 30 * MIN },
+            ],
+          }),
+        ),
+      );
+
+    const sixty = pressed(60);
+    expect(sixty.every((entry) => entry.state.state !== 'confirmed-room')).toBe(true);
+    const reply = await handleLaneUsageToolCall({}, agentFor(sixty), clock);
+    expect(reply.isError).toBe(false);
+    expect(reply.text.length).toBeLessThanOrEqual(LANE_USAGE_RESULT_BUDGET.chars);
+    const report = JSON.parse(reply.text) as LaneUsageReport;
+    expect(report.truncated).toBe(true);
+    expect(report.lanes.length + (report.omittedLanes ?? 0)).toBe(60);
+    expect(report.lanes.every((entry) => entry.verdict === 'at-limit')).toBe(true);
+
+    const huge = pressed(400);
+    const hugeReply = await handleLaneUsageToolCall({}, agentFor(huge), clock);
+    expect(hugeReply.text.length).toBeLessThanOrEqual(LANE_USAGE_RESULT_BUDGET.chars);
+    const hugeReport = JSON.parse(hugeReply.text) as LaneUsageReport;
+    expect(hugeReport.omittedLanes).toBeGreaterThan(0);
+    expect(hugeReport.lanes.length + (hugeReport.omittedLanes ?? 0)).toBe(400);
+    // The kept lanes are the leading ones, in roster order.
+    expect(hugeReport.lanes[0].lane).toBe('pressed-agent-with-a-long-id-0');
+  });
+
+  describe('pooled lane (antigravity) at tool level (code review F3, F6, F9)', () => {
+    function poolWindow(group: string, percent: number | undefined): PlanLimitWindow {
+      if (percent !== undefined) {
+        return {
+          ...window(percent),
+          group,
+          // A full reading with no exhaustion evidence: the engine files it as near limit.
+          ...(percent >= 100 && {
+            usedSource: 'stream-event' as const,
+            resetsAt: undefined,
+            resetSource: undefined,
+          }),
+          observedAt: NOW - MIN,
+        };
+      }
+      return {
+        key: 'five_hour',
+        kind: 'five_hour',
+        label: '5-hour session',
+        group,
+        observedAt: NOW - MIN,
+      } as PlanLimitWindow;
+    }
+    function antigravity(claude: number | undefined, gemini: number | undefined): AgentLimit {
+      const base = snapshot();
+      return lane(
+        row('antigravity'),
+        snapshot({
+          owner: { ...base.owner, key: 'antigravity#account:ab12', providerId: 'antigravity' },
+          windows: [
+            poolWindow('Claude and GPT models', claude),
+            poolWindow('Gemini Models', gemini),
+          ],
+        }),
+      );
+    }
+
+    it('F3: local counts are lane-wide, agreeing with the failure models', async () => {
+      const limit = antigravity(92, undefined);
+      expect(limit.state.poolAlternatives?.map((pool) => pool.state)).toEqual([
+        'near-limit',
+        'unknown',
+      ]);
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [
+            outcome('antigravity', { runId: 'g1', model: 'gemini-2.5-pro', endedAt: NOW - 30 * MIN }),
+            outcome('antigravity', { runId: 'g2', model: 'gemini-2.5-pro', endedAt: NOW - 20 * MIN }),
+            outcome('antigravity', {
+              runId: 'g3',
+              model: 'gemini-2.5-pro',
+              verdict: 'delivered',
+              failureClass: null,
+              endedAt: NOW - 5 * MIN,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.verdict).toBe('near-limit');
+      expect(entry.pools?.map((pool) => pool.verdict)).toEqual(['near-limit', 'unknown']);
+      expect(entry.local?.usageLimitFailures).toEqual({
+        count: 2,
+        lastAt: new Date(NOW - 20 * MIN).toISOString(),
+        models: ['gemini-2.5-pro'],
+      });
+      expect(entry.local?.lastSuccessAt).toBe(new Date(NOW - 5 * MIN).toISOString());
+      expect(entry.local?.spend).toMatchObject({ tokens: 450, costUsd: 0.75 });
+    });
+
+    it('F3: a recent-failure pool outranks a near-limit pool', async () => {
+      const limit = antigravity(92, undefined);
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [outcome('antigravity', { model: 'gemini-2.5-pro' })],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('recent-failure');
+      expect(entry.pools?.map((pool) => pool.verdict)).toEqual(['near-limit', 'at-limit']);
+      expect(entry.local?.usageLimitFailures.count).toBe(1);
+    });
+
+    it('F6: without evidence the lane verdict is the worst pool verdict', async () => {
+      const limit = antigravity(92, 100);
+      // Both pools tie at near-limit, so the engine's lane windows are the
+      // first pool's; only Gemini's full window blocks a spawn.
+      expect(limit.state.poolAlternatives?.map((pool) => pool.state)).toEqual([
+        'near-limit',
+        'near-limit',
+      ]);
+      expect(limit.state.windows.map((entry) => entry.window.group)).toEqual([
+        'Claude and GPT models',
+      ]);
+      const report = await runLaneUsage({ includeLocalEvidence: false }, agentFor([limit]), clock);
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.pools?.map((pool) => pool.verdict)).toEqual(['near-limit', 'at-limit']);
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('windows');
+      // The full Gemini window carries no reset.
+      expect(entry.suggestedAction).toBe('wait-until:unknown');
+      expect(report.alternatives.atLimit).toContain('antigravity · Gemini');
+    });
+  });
+
+  it('code review F7: a source usage figure keeps its own range, never the evidence window', async () => {
+    const withUsage = (localUsage: PlanLimitOwnerSnapshot['localUsage']): AgentLimit =>
+      lane(row('codex'), snapshot({ windows: [window(20)], localUsage }));
+    const report = await runLaneUsage(
+      { recentWindowHours: 1 },
+      agentFor([
+        withUsage({
+          kind: 'local-usage',
+          label: 'Local usage',
+          tokens: 5_000_000,
+          estimatedCostUsd: 42,
+          observedAt: NOW - 2 * MIN,
+          source: 'local-cli',
+          range: '30d',
+        }),
+      ]),
+      clock,
+    );
+    expect(laneOf(report, 'codex').local?.spend).toEqual({
+      tokens: 5_000_000,
+      costUsd: 42,
+      range: '30d',
+      observedAt: new Date(NOW - 2 * MIN).toISOString(),
+      source: 'local-cli',
+    });
+
+    const metered = await runLaneUsage(
+      {},
+      agentFor([
+        withUsage({
+          kind: 'local-usage',
+          label: 'Cloud usage',
+          tokens: 0,
+          estimatedCostUsd: 0,
+          observedAt: NOW - MIN,
+          source: 'provider-api',
+          requests: 321,
+        }),
+      ]),
+      clock,
+    );
+    expect(laneOf(metered, 'codex').local?.spend).toMatchObject({
+      requests: 321,
+      source: 'provider-api',
+    });
+    expect(laneOf(metered, 'codex').local?.spend).not.toHaveProperty('since');
+  });
+
+  it('code review F10: a padded lane name over 128 characters is rejected', async () => {
+    const reply = await handleLaneUsageToolCall(
+      { lanes: [' '.repeat(10_000) + 'codex'] },
+      agentFor([codexRoom]),
+      clock,
+    );
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain('lanes');
+  });
+
   it('U12: tool definition is read-only, open-world and strict', () => {
     const tool = buildLaneUsageTool();
     expect(tool.name).toBe('ptah_lane_usage');

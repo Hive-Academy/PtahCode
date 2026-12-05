@@ -28,6 +28,7 @@ import {
 } from '@ptah-extension/shared';
 import { formatLimitColumn } from '../mcp-core/agent-limit.formatter';
 import type { AgentLimitWithEvidence, LaneLocalEvidence } from '../types';
+import { engineOf } from './agent-limit-evidence';
 import {
   buildAgentNamespace,
   type AgentNamespaceDependencies,
@@ -530,5 +531,176 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
     expect(evidence.lane.verdict).toBe('at-limit');
     expect(evidence.lane.basis).toBe('recent-failure');
+  });
+
+  /** `count` newer non-usage-limit rows, all after `NOW - 2 * HOUR`. */
+  function newerRows(
+    laneId: string,
+    count: number,
+    fields: Partial<LaneOutcomeSummary>,
+  ): LaneOutcomeSummary[] {
+    return Array.from({ length: count }, (_, index) =>
+      outcome(laneId, {
+        runId: `${laneId}-newer-${index}`,
+        endedAt: NOW - HOUR + index * MIN,
+        ...fields,
+      }),
+    );
+  }
+
+  it('code review F2: a usage-limit row older than the newest 20 still decides the verdict', async () => {
+    const rows = [
+      outcome('grok', { endedAt: NOW - 3 * HOUR }),
+      ...newerRows('grok', 20, {
+        failureClass: 'timeout',
+      } as Partial<LaneOutcomeSummary>),
+    ];
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [grokLimit],
+        reader: { recentOutcomes: jest.fn(async () => rows) },
+      }),
+    );
+
+    const limits = await agent.limits?.([GROK_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.recentOutcomes).toHaveLength(20);
+    expect(evidence.lane).toMatchObject({
+      verdict: 'at-limit',
+      basis: 'recent-failure',
+      usageLimitFailures: 1,
+    });
+    expect(evidence.totals).toMatchObject({
+      usageLimitFailures: 1,
+      lastUsageLimitAt: NOW - 3 * HOUR,
+      outcomes: 21,
+      tokens: 21 * 15,
+    });
+  });
+
+  it('code review F2: a pooled lane splits every row, not only the newest 20', async () => {
+    const rows = [
+      outcome('antigravity', {
+        model: 'gemini-2.5-pro',
+        endedAt: NOW - 2 * HOUR,
+      }),
+      ...newerRows('antigravity', 20, {
+        model: 'claude-sonnet-4-5',
+        verdict: 'delivered',
+        failureClass: null,
+      } as Partial<LaneOutcomeSummary>),
+    ];
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [antigravity(undefined)],
+        reader: { recentOutcomes: jest.fn(async () => rows) },
+      }),
+    );
+
+    const limits = await agent.limits?.([ANTIGRAVITY_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.pools?.['antigravity/gemini']?.verdict).toBe('at-limit');
+    expect(evidence.pools?.['antigravity/claude-gpt']?.verdict).toBe('unknown');
+    expect(evidence.lane.verdict).toBe('at-limit');
+  });
+
+  it('code review F3: totals span every pool, not only the worst one', async () => {
+    const rows = [
+      outcome('antigravity', {
+        runId: 'g1',
+        model: 'gemini-2.5-pro',
+        endedAt: NOW - 30 * MIN,
+      }),
+      outcome('antigravity', {
+        runId: 'g2',
+        model: 'gemini-2.5-pro',
+        endedAt: NOW - 20 * MIN,
+      }),
+      outcome('antigravity', {
+        runId: 'g3',
+        model: 'gemini-2.5-pro',
+        verdict: 'delivered',
+        failureClass: null,
+        endedAt: NOW - 5 * MIN,
+      } as Partial<LaneOutcomeSummary>),
+    ];
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [antigravity(92)],
+        reader: { recentOutcomes: jest.fn(async () => rows) },
+      }),
+    );
+
+    const limits = await agent.limits?.([ANTIGRAVITY_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    // The lane verdict is the near-limit claude-gpt pool, which saw no failure.
+    expect(evidence.lane).toMatchObject({
+      verdict: 'near-limit',
+      usageLimitFailures: 0,
+    });
+    expect(evidence.totals).toEqual({
+      usageLimitFailures: 2,
+      lastUsageLimitAt: NOW - 20 * MIN,
+      lastSuccessAt: NOW - 5 * MIN,
+      usageLimitModels: ['gemini-2.5-pro'],
+      outcomes: 3,
+      tokens: 45,
+      costUsd: 0,
+    });
+  });
+
+  it('code review F4: a reader that rejects after the timeout leaves no unhandled rejection', async () => {
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const agent = buildAgentNamespace(
+        evidenceDeps({
+          limits: [grokLimit],
+          reader: {
+            recentOutcomes: jest.fn(
+              () =>
+                new Promise((_resolve, reject) => {
+                  setTimeout(() => reject(new Error('late store error')), 2_500);
+                }),
+            ),
+          },
+        }),
+      );
+
+      const pending = agent.limits?.([GROK_ROW], { includeLocalEvidence: true });
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect((await pending)?.[0].localEvidence).toEqual({ unavailable: true });
+      await jest.advanceTimersByTimeAsync(1_000);
+      await new Promise<void>((resolve) =>
+        jest.requireActual<typeof import('timers')>('timers').setImmediate(resolve),
+      );
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('code review F8: engineOf ignores attached evidence', async () => {
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [grokLimit],
+        reader: { recentOutcomes: jest.fn(async () => [outcome('grok', {})]) },
+      }),
+    );
+    const limits = await agent.limits?.([GROK_ROW], {
+      includeLocalEvidence: true,
+    });
+    expect(present(limits?.[0].localEvidence).lane.verdict).toBe('at-limit');
+    expect(engineOf(limits![0], NOW)).toEqual(engineOf(grokLimit, NOW));
+    expect(engineOf(limits![0], NOW)).toEqual({ state: 'unknown', basis: 'none' });
   });
 });

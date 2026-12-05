@@ -13,6 +13,7 @@ import {
   groupAlternatives,
   usedPercent,
   windowObservedAt,
+  worstLaneLimitVerdict,
   type ClassifiedWindow,
   type LaneLimitBasis,
   type LaneLimitState,
@@ -80,7 +81,14 @@ export interface LaneUsageLocal {
   readonly spend?: {
     readonly tokens: number;
     readonly costUsd: number;
-    readonly since: string;
+    /** Request count, for a source that meters requests. */
+    readonly requests?: number;
+    /** Start of the evidence window; lane-outcomes spend only. */
+    readonly since?: string;
+    /** The usage source's own aggregation range, when it gives one. */
+    readonly range?: string;
+    /** When the usage source was read; local-cli and provider-api only. */
+    readonly observedAt?: string;
     readonly source: 'local-cli' | 'provider-api' | 'lane-outcomes';
   };
 }
@@ -136,6 +144,8 @@ export interface LaneUsageReport {
   };
   readonly unmatched?: readonly string[];
   readonly truncated?: true;
+  /** Trailing lanes left out so the report fits; their names stay in `alternatives`. */
+  readonly omittedLanes?: number;
 }
 
 type Evidence = Exclude<LaneLocalEvidence, { unavailable: true }>;
@@ -312,20 +322,30 @@ function spendEntry(
 ): LaneUsageLocal['spend'] {
   const localUsage = limit.snapshot?.localUsage;
   if (localUsage) {
-    return {
+    // The source's own figure covers its own range, not the evidence
+    // window, so it carries `range` and `observedAt`, never `since` (F7).
+    return compact({
       tokens: localUsage.tokens,
       costUsd: localUsage.estimatedCostUsd,
-      since: iso(since) ?? '',
+      requests: localUsage.requests,
+      range: localUsage.range,
+      observedAt: iso(localUsage.observedAt),
       source: localUsage.source,
-    };
+    });
   }
-  const rows = evidence.recentOutcomes.filter((row) => row.endedAt >= since);
-  if (rows.length === 0) return undefined;
   let tokens = 0;
   let costUsd = 0;
-  for (const row of rows) {
-    tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
-    costUsd += row.costUsd ?? 0;
+  if (evidence.totals) {
+    if (evidence.totals.outcomes === 0) return undefined;
+    tokens = evidence.totals.tokens;
+    costUsd = evidence.totals.costUsd;
+  } else {
+    const rows = evidence.recentOutcomes.filter((row) => row.endedAt >= since);
+    if (rows.length === 0) return undefined;
+    for (const row of rows) {
+      tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
+      costUsd += row.costUsd ?? 0;
+    }
   }
   return {
     tokens,
@@ -340,14 +360,18 @@ function localEntry(
   evidence: Evidence,
   since: number,
 ): LaneUsageLocal {
-  const lane = evidence.lane;
-  const models = [
-    ...new Set(
-      evidence.recentOutcomes
-        .filter((row) => row.failureClass === 'usage-limit' && row.model)
-        .map((row) => row.model as string),
-    ),
-  ].slice(0, MAX_FAILURE_MODELS);
+  // Lane-wide totals when attached: a pooled lane's verdict is only its
+  // worst pool's, so its counts would disagree with the models (F3).
+  const lane = evidence.totals ?? evidence.lane;
+  const models = (
+    evidence.totals?.usageLimitModels ?? [
+      ...new Set(
+        evidence.recentOutcomes
+          .filter((row) => row.failureClass === 'usage-limit' && row.model)
+          .map((row) => row.model as string),
+      ),
+    ]
+  ).slice(0, MAX_FAILURE_MODELS);
   const stop = evidence.lastStop;
   return compact({
     usageLimitFailures: compact({
@@ -424,6 +448,23 @@ function suggestedAction(
   }
 }
 
+/** The index of the worst pool, in pool order on a tie (as `worstLaneLimitVerdict`). */
+function worstPoolIndex(pools: readonly LaneUsagePool[]): number {
+  const worst = worstLaneLimitVerdict(
+    pools.map((pool) => ({
+      verdict: pool.verdict,
+      basis: pool.basis,
+      usageLimitFailures: 0,
+    })),
+  );
+  return Math.max(
+    0,
+    pools.findIndex(
+      (pool) => pool.verdict === worst.verdict && pool.basis === worst.basis,
+    ),
+  );
+}
+
 function laneEntry(
   limit: AgentLimit,
   options: LaneUsageRenderOptions,
@@ -431,8 +472,18 @@ function laneEntry(
 ): LaneUsageLane {
   const { now } = options;
   const evidence = evidenceOf(limit);
-  const { verdict, basis } = verdictOf(limit, evidence?.lane, now);
   const pools = poolEntries(limit, evidence, now);
+  const worstPool = pools && !evidence ? worstPoolIndex(pools) : undefined;
+  // F6: with no evidence verdict a pooled lane rolls up its pool verdicts;
+  // the engine's lane windows are only one pool's.
+  const { verdict, basis } =
+    pools && worstPool !== undefined
+      ? { verdict: pools[worstPool].verdict, basis: pools[worstPool].basis }
+      : verdictOf(limit, evidence?.lane, now);
+  const poolLimit =
+    worstPool !== undefined && limit.state.poolAlternatives
+      ? { ...limit, state: limit.state.poolAlternatives[worstPool] }
+      : limit;
   const since = now - options.windowHours * 3_600_000;
   return compact({
     lane: limit.row.ptahCliId ?? limit.row.cli,
@@ -454,7 +505,7 @@ function laneEntry(
         ? ('unavailable' as const)
         : undefined,
     suggestedAction: suggestedAction(
-      limit,
+      poolLimit,
       verdict,
       evidence?.lane,
       confirmedRoom,
@@ -486,7 +537,9 @@ function isPressed(lane: LaneUsageLane): boolean {
  * evidence, then the windows of lanes that are neither at nor near their
  * limit. A roster still over budget keeps only the verdict fields of those
  * lanes (`lane`, `name`, `verdict`, `basis`, `why`, `read`,
- * `suggestedAction`). Never an error, never a cut JSON.
+ * `suggestedAction`), then the pressed lanes too; a roster still over budget
+ * leaves out trailing lanes and records `omittedLanes`. Never an error,
+ * never a cut JSON.
  */
 function fitReport(report: LaneUsageReport): LaneUsageReport {
   if (fitsLaneUsageBudget(JSON.stringify(report))) return report;
@@ -512,27 +565,42 @@ function fitReport(report: LaneUsageReport): LaneUsageReport {
           }
         : trimmed;
     },
-    (lane) =>
-      isPressed(lane)
-        ? lane
-        : compact({
-            lane: lane.lane,
-            name: lane.name,
-            verdict: lane.verdict,
-            basis: lane.basis,
-            why: lane.why,
-            statusLines: [],
-            read: lane.read,
-            localEvidence: lane.localEvidence,
-            suggestedAction: lane.suggestedAction,
-          }),
+    (lane) => (isPressed(lane) ? lane : verdictCore(lane)),
+    // F5: a roster of pressed lanes alone can still be over budget.
+    verdictCore,
   ];
   let current: LaneUsageReport = { ...report, truncated: true };
   for (const step of steps) {
     current = { ...current, lanes: current.lanes.map(step) };
     if (fitsLaneUsageBudget(JSON.stringify(current))) return current;
   }
-  return current;
+  // Last resort: leave out trailing lanes, and say how many.
+  const lanes = [...current.lanes];
+  while (lanes.length > 0) {
+    lanes.pop();
+    const fitted: LaneUsageReport = {
+      ...current,
+      lanes: [...lanes],
+      omittedLanes: report.lanes.length - lanes.length,
+    };
+    if (fitsLaneUsageBudget(JSON.stringify(fitted))) return fitted;
+  }
+  return { ...current, lanes: [], omittedLanes: report.lanes.length };
+}
+
+/** A lane reduced to its verdict fields. */
+function verdictCore(lane: LaneUsageLane): LaneUsageLane {
+  return compact({
+    lane: lane.lane,
+    name: lane.name,
+    verdict: lane.verdict,
+    basis: lane.basis,
+    why: lane.why,
+    statusLines: [],
+    read: lane.read,
+    localEvidence: lane.localEvidence,
+    suggestedAction: lane.suggestedAction,
+  });
 }
 
 /** Builds the report object (budget-fitted) for the given lanes. */

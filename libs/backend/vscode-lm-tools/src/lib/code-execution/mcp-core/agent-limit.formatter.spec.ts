@@ -1047,9 +1047,11 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
     );
 
     const alternatives = formatAlternatives([grok, roomLane], { now: NOW });
-    expect(alternatives).toContain(
-      '**At limit:**\n- grok: at limit, recent usage-limit failure, reset unknown [error-derived] · no usage source',
+    // The whole line, so a repeated suffix fails (code review F1).
+    expect(alternatives).toMatch(
+      /^- grok: at limit, recent usage-limit failure, reset unknown \[error-derived\] · no usage source$/m,
     );
+    expect(alternatives).toContain('**At limit:**\n- grok: ');
     expect(alternatives).not.toContain('no limit recorded');
 
     expect(formatPlanLimitRows([grok], NOW)).toEqual([
