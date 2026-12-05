@@ -998,11 +998,14 @@ class RuntimeContext implements CodexContext {
     return this.state === 'closed';
   }
 
-  async resolveSkillCommand(command: string): Promise<CodexTurnInput['skill']> {
+  async resolveSkillCommand(
+    command: string,
+    options?: { readonly forceReload?: boolean; readonly timeoutMs?: number },
+  ): Promise<CodexTurnInput['skill']> {
     const token = command.trimStart().split(/\s/, 1)[0];
     if (!token?.startsWith('/') || token.length < 2) return undefined;
     const name = token.slice(1).toLowerCase();
-    const entry = (await this.skillCommands()).find(({ names }) =>
+    const entry = (await this.skillCommands(this.profile.cwd, options?.timeoutMs, options?.forceReload)).find(({ names }) =>
       names.some((alias) => alias.toLowerCase() === name),
     );
     return entry?.skill;
@@ -1012,11 +1015,12 @@ class RuntimeContext implements CodexContext {
     return [...new Set((await this.skillCommands(cwd, timeoutMs)).flatMap(({ names }) => names))];
   }
 
-  private async skillCommands(cwd = this.profile.cwd, timeoutMs?: number): Promise<{ names: string[]; skill: NonNullable<CodexTurnInput['skill']> }[]> {
+  private async skillCommands(cwd = this.profile.cwd, timeoutMs?: number, forceReload = false): Promise<{ names: string[]; skill: NonNullable<CodexTurnInput['skill']> }[]> {
     this.assertOpen();
     try {
       const { data } = await this.process.request('skills/list', {
         cwds: [cwd],
+        ...(forceReload ? { forceReload: true } : {}),
       }, timeoutMs);
       return data.flatMap(({ skills }) => skills).filter(({ enabled }) => enabled).map(({ name, path, pluginId }) => {
         const names = [name];

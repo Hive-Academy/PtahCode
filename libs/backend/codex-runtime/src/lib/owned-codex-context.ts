@@ -10,7 +10,8 @@ export function ownCodexContext(
     get identity() { return context.identity; },
     get turnPermissionLevel() { return context.turnPermissionLevel; },
     listModels: () => context.listModels(),
-    resolveSkillCommand: async (command) => context.resolveSkillCommand?.(command),
+    resolveSkillCommand: async (command, options) =>
+      context.resolveSkillCommand?.(command, options),
     listSkillCommands: async (cwd, timeoutMs) => (await context.listSkillCommands?.(cwd, timeoutMs)) ?? [],
     events: (signal) => context.events(signal),
     startTurn: (input) => context.startTurn(input),

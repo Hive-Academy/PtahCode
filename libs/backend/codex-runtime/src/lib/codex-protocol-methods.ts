@@ -238,7 +238,10 @@ export const codexRequestSchemas = {
     result: modelListResult,
   },
   'skills/list': {
-    params: z.strictObject({ cwds: z.array(string) }),
+    params: z.strictObject({
+      cwds: z.array(string),
+      forceReload: z.boolean().optional(),
+    }),
     result: z.object({
       data: z.array(z.object({
         skills: z.array(z.object({

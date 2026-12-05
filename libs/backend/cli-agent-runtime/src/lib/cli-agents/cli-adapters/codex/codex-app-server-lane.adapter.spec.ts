@@ -376,6 +376,91 @@ async function terminal(
 }
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('refuses an unavailable skill after the bounded first-turn catalog window', async () => {
+    const h = harness();
+    const startedAt = Date.now();
+    await expect(h.adapter.runSdk(options({ task: '/session-handoff summarize' }))).rejects.toMatchObject({
+      name: 'LaneTurnInputRefusal',
+      message: 'This Codex skill is no longer available or enabled.',
+    });
+    expect(Date.now() - startedAt).toBeLessThan(6_000);
+    expect(h.context.resolveSkillCommand.mock.calls.length).toBeGreaterThan(2);
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledWith(
+      '/session-handoff summarize',
+      { forceReload: true, timeoutMs: 1_500 },
+    );
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+  }, 10_000);
+
+  it('refuses a failed first-turn skill lookup with a typed error', async () => {
+    const h = harness((context, attempt) => {
+      if (attempt === 1)
+        context.resolveSkillCommand.mockRejectedValueOnce(new Error('catalog unavailable'));
+    });
+    await expect(h.adapter.runSdk(options({ task: '/session-handoff' }))).rejects.toMatchObject({
+      name: 'LaneTurnInputRefusal',
+      message: 'Codex skills are unavailable.',
+    });
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a resolved first-turn slash skill as native input', async () => {
+    const skill = {
+      type: 'skill',
+      name: 'session-handoff',
+      path: '/skills/session-handoff/SKILL.md',
+    } as const;
+    const h = harness((context, attempt) => {
+      if (attempt === 1)
+        context.resolveSkillCommand.mockResolvedValueOnce(skill);
+    });
+    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledWith(
+      '/session-handoff summarize',
+      { forceReload: true, timeoutMs: 1_500 },
+    );
+    expect(h.context.inputs[0]).toMatchObject({ skill });
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  it('retries an initially empty first-turn skill catalog before starting the turn', async () => {
+    const skill = {
+      type: 'skill',
+      name: 'session-handoff',
+      path: '/skills/session-handoff/SKILL.md',
+    } as const;
+    const h = harness((context, attempt) => {
+      if (attempt === 1)
+        context.resolveSkillCommand
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(skill);
+    });
+    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(4);
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.inputs[0]).toMatchObject({ skill });
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  it('starts a plain first turn without a skill lookup', async () => {
+    const h = harness();
+    const handle = await h.adapter.runSdk(options({ task: 'summarize' }));
+    expect(h.context.resolveSkillCommand).not.toHaveBeenCalled();
+    expect(h.context.inputs).toHaveLength(1);
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
   it('waits for the Ptah catalog before starting its first turn', async () => {
     const h = harness();
     let releaseCatalog!: () => void;
@@ -2371,6 +2456,7 @@ describe('CodexAppServerLaneAdapter lane turn input (B7)', () => {
     const next = await handle.continue?.('/session-handoff summarize');
     expect(h.context.resolveSkillCommand).toHaveBeenLastCalledWith(
       '/session-handoff summarize',
+      { forceReload: true },
     );
     expect(h.context.inputs.at(-1)).toMatchObject({
       skill,

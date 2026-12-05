@@ -186,6 +186,9 @@ export class CodexLaneWriterCloseError extends Error {
 }
 
 const CODEX_SKILLS_UNAVAILABLE = 'Codex skills are unavailable.';
+const CODEX_FIRST_TURN_SKILL_READINESS_MS = 5_000;
+const CODEX_FIRST_TURN_SKILL_LOOKUP_TIMEOUT_MS = 1_500;
+const CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS = 250;
 
 const CODEX_LANE_COMMANDS: LaneTurnOptionsCatalog['commands'] = [
   {
@@ -1100,15 +1103,43 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       leadingLaneCommand(message)?.toLowerCase() === 'compact';
     const resolveRawSkill = async (
       message: string,
+      retryMissing = false,
     ): Promise<NonNullable<CodexTurnInput['skill']>> => {
+      const deadline = retryMissing
+        ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
+        : undefined;
+      const lookup = async (): Promise<CodexTurnInput['skill']> => {
+        try {
+          return await opened.resolveSkillCommand?.(message, {
+            forceReload: true,
+            ...(deadline !== undefined
+              ? {
+                  timeoutMs: Math.max(
+                    1,
+                    Math.min(
+                      CODEX_FIRST_TURN_SKILL_LOOKUP_TIMEOUT_MS,
+                      deadline - Date.now(),
+                    ),
+                  ),
+                }
+              : {}),
+          });
+        } catch (error) {
+          throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
+            cause: error,
+          });
+        }
+      };
       let skill: CodexTurnInput['skill'];
-      try {
-        skill = await opened.resolveSkillCommand?.(message);
-      } catch (error) {
-        throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
-          cause: error,
-        });
-      }
+      do {
+        skill = await lookup();
+        if (skill || deadline === undefined) break;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.min(CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS, remaining)),
+        );
+      } while (deadline !== undefined && Date.now() < deadline);
       if (!skill)
         throw new LaneTurnInputRefusal(
           'This Codex skill is no longer available or enabled.',
@@ -1144,11 +1175,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const resumeCompact = resume && isCompactCommand(options.task);
     let initialSkill: CodexTurnInput['skill'];
     try {
-      // Path-prefixed task text can start immediately without skill discovery.
+      // An explicit slash command must resolve to a native skill before the turn starts.
       if (!resumeCompact && leadingLaneCommand(options.task)) {
-        initialSkill = resume
-          ? await resolveRawSkill(options.task)
-          : await opened.resolveSkillCommand?.(options.task);
+        initialSkill = await resolveRawSkill(options.task, !resume);
       }
     } catch (error) {
       await close();

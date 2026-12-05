@@ -12,6 +12,41 @@ import { CodexChildBudgetTap } from './codex-child-budget-tap';
 import { settleCodexChildBudgetEvent } from './codex-child-budget-observer';
 import { DEFAULT_AGENT_BUDGET_SETTINGS } from '@ptah-extension/shared';
 
+describe('skill command discovery', () => {
+  it('forces a disk rescan for explicit skill resolution without changing ordinary catalog reads', async () => {
+    const request = jest.fn(async () => ({
+      data: [{ skills: [{
+        name: 'session-handoff',
+        path: '/work/.agents/skills/session-handoff/SKILL.md',
+        enabled: true,
+        pluginId: null,
+      }] }],
+    }));
+    const context = Object.assign(Object.create(RuntimeContext.prototype), {
+      state: 'idle',
+      profile: { cwd: '/work' },
+      process: { request },
+    }) as RuntimeContext;
+
+    await expect(context.resolveSkillCommand('/session-handoff', {
+      forceReload: true,
+      timeoutMs: 3_000,
+    })).resolves.toEqual({
+      type: 'skill',
+      name: 'session-handoff',
+      path: '/work/.agents/skills/session-handoff/SKILL.md',
+    });
+    expect(request).toHaveBeenNthCalledWith(1, 'skills/list', {
+      cwds: ['/work'], forceReload: true,
+    }, 3_000);
+
+    await expect(context.listSkillCommands('/work')).resolves.toEqual(['session-handoff']);
+    expect(request).toHaveBeenNthCalledWith(2, 'skills/list', {
+      cwds: ['/work'],
+    }, undefined);
+  });
+});
+
 describe('native child event admission', () => {
   it('does not seed an unreported child model from the observed root model', () => {
     const translator = new CodexEventTranslator('context', 1);
