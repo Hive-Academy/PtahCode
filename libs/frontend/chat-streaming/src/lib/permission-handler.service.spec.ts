@@ -22,6 +22,7 @@ import {
   parsePermissionRequest,
   type PermissionRequest,
   type AskUserQuestionRequest,
+  type ExecutionNode,
 } from '@ptah-extension/shared';
 import { NotificationService, VSCodeService } from '@ptah-extension/core';
 import { PermissionHandlerService } from './permission-handler.service';
@@ -33,7 +34,12 @@ interface TabManagerSignalsMock {
   activeTabMessages: ReturnType<typeof signal<unknown[]>>;
   activeTabStreamingState: ReturnType<typeof signal<StreamingState | null>>;
   tabs: ReturnType<
-    typeof signal<{ id: string; claudeSessionId?: string | null }[]>
+    typeof signal<{
+      id: string;
+      claudeSessionId?: string | null;
+      messages?: { streamingState?: ExecutionNode }[];
+      streamingState?: StreamingState;
+    }[]>
   >;
 }
 
@@ -84,17 +90,24 @@ describe('PermissionHandlerService', () => {
   let tabSignals: TabManagerSignalsMock;
   let vscodePostMessage: jest.Mock;
   let consoleWarn: jest.SpyInstance;
+  let emitTabClosed: (tabId: string) => void;
 
   beforeEach(() => {
     tabSignals = {
       activeTabId: signal<string | null>('tab-1'),
       activeTabMessages: signal<unknown[]>([]),
       activeTabStreamingState: signal<StreamingState | null>(null),
-      tabs: signal<{ id: string; claudeSessionId?: string | null }[]>([
+      tabs: signal<{
+        id: string;
+        claudeSessionId?: string | null;
+        messages?: { streamingState?: ExecutionNode }[];
+        streamingState?: StreamingState;
+      }[]>([
         { id: 'tab-1' },
       ]),
     };
     vscodePostMessage = jest.fn();
+    emitTabClosed = () => undefined;
 
     const tabManagerMock = {
       activeTabId: computed(() => tabSignals.activeTabId()),
@@ -103,6 +116,10 @@ describe('PermissionHandlerService', () => {
         tabSignals.activeTabStreamingState(),
       ),
       tabs: computed(() => tabSignals.tabs()),
+      onTabClosed: (listener: (event: { tabId: string }) => void) => {
+        emitTabClosed = (tabId) => listener({ tabId });
+        return () => { emitTabClosed = () => undefined; };
+      },
       findTabByIdAcrossWorkspaces: (id: string) => {
         const tab = tabSignals.tabs().find((t) => t.id === id);
         return tab ? { tab, workspacePath: '/ws' } : null;
@@ -554,6 +571,37 @@ describe('PermissionHandlerService', () => {
       expect(service.unmatchedPermissions()).toEqual([req]);
     });
 
+    it('projects an inactive pane from its own tool tree and verified targets', () => {
+      const paneState = emptyStreamingState();
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'sess-active' },
+        { id: 'tab-2', claudeSessionId: 'sess-2', messages: [], streamingState: paneState },
+      ]);
+      const request = makePermissionRequest({
+        id: 'pane-approval',
+        tabId: 'tab-2',
+        sessionId: 'sess-2',
+        toolUseId: 'pane-tool',
+      });
+      service.handlePermissionRequest(request);
+      expect(service.unmatchedPermissions()).toEqual([]);
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
+
+      service.attachPromptTargets(request.id, ['tab-2']);
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([request]);
+      expect(service.unmatchedPermissionsForTab('tab-1')).toEqual([]);
+
+      const withInlineTool = emptyStreamingState();
+      withInlineTool.toolCallMap.set('pane-tool', []);
+      tabSignals.tabs.update((tabs) => tabs.map((tab) =>
+        tab.id === 'tab-2' ? { ...tab, streamingState: withInlineTool } : tab,
+      ));
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
+
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-active' }]);
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
+    });
+
     it('keeps the permission queued when the only target tab closes during pop-out', () => {
       tabSignals.tabs.set([{ id: 'tab-1' }, { id: 'tab-source' }]);
       const req = makePermissionRequest({ toolUseId: 'tool-popout' });
@@ -586,6 +634,35 @@ describe('PermissionHandlerService', () => {
       service.attachPromptTargets(req.id, ['surface-harness-1']);
 
       expect(service.unmatchedPermissions()).toEqual([]);
+    });
+  });
+
+  describe('tab reset and close cleanup', () => {
+    it('synchronously removes a tab-only pending approval on reset', () => {
+      const request = makePermissionRequest({
+        id: 'tab-only',
+        tabId: 'tab-1',
+        sessionId: undefined,
+        toolUseId: undefined,
+      });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      emitTabClosed('tab-1');
+
+      expect(service.permissionRequests()).toEqual([]);
+      expect(service.targetTabsFor(request.id)).toEqual([]);
+    });
+
+    it('retains a shared prompt on its surviving target tab', () => {
+      const request = makePermissionRequest({ id: 'shared', tabId: 'tab-1' });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1', 'tab-2']);
+
+      emitTabClosed('tab-1');
+
+      expect(service.permissionRequests()).toEqual([request]);
+      expect(service.targetTabsFor(request.id)).toEqual(['tab-2']);
     });
   });
 

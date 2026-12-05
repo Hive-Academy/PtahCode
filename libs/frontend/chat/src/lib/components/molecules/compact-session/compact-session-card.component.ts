@@ -917,6 +917,9 @@ export class CompactSessionCardComponent {
           this.tabId(),
       );
     }
+    if (kind === 'permission' && 'tabId' in request && request.tabId) {
+      return this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)?.tab.id === this.tabId();
+    }
     if (!request.sessionId) return false;
     return (
       this.tabManager.findTabBySessionIdAcrossWorkspaces(request.sessionId)?.tab

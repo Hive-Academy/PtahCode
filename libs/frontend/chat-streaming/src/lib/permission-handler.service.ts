@@ -16,7 +16,7 @@
  * to permission requests but expects answers instead of approve/deny.
  */
 
-import { Injectable, signal, computed, inject, effect } from '@angular/core';
+import { Injectable, signal, computed, inject, effect, DestroyRef } from '@angular/core';
 import {
   PermissionRequest,
   PermissionResponse,
@@ -54,11 +54,9 @@ export class PermissionHandlerService {
    * cleared when the prompt is removed (decision arrives, auto-resolve,
    * or session cleanup).
    *
-   * Today the UI renders prompts globally (per-session filter intentionally
-   * returns true), so per-tab visibility is not yet enforced through this
-   * map. The data lives here for the cancel-on-decision broadcast and so
-   * downstream surfaces (canvas grid, multi-pop-out) can begin reading it
-   * without another routing pass.
+   * Active-tab and per-pane permission projections use these verified targets
+   * to show a fallback card only where the prompt can be answered. The map
+   * also drives the cancel-on-decision broadcast to other bound tabs.
    */
   private readonly _promptTargetTabs = new Map<string, readonly string[]>();
   /** Surface-only routing is identified at attachment, before a tab can close. */
@@ -140,6 +138,36 @@ export class PermissionHandlerService {
    * Constructor - sets up cleanup effect for expired requests
    */
   constructor() {
+    const stopTabCleanup = this.tabManager.onTabClosed(({ tabId }) => {
+      const stalePromptIds = new Set<string>();
+      let targetsChanged = false;
+      for (const request of this._permissionRequests()) {
+        const targets = this._promptTargetTabs.get(request.id);
+        if (targets?.includes(tabId)) {
+          const remaining = targets.filter((id) => id !== tabId);
+          if (remaining.length === 0) {
+            stalePromptIds.add(request.id);
+          } else {
+            this._promptTargetTabs.set(request.id, remaining);
+            targetsChanged = true;
+          }
+        } else if (!targets?.length && (request.tabId === tabId || request.sessionId === tabId)) {
+          stalePromptIds.add(request.id);
+        }
+      }
+      if (stalePromptIds.size > 0) {
+        this._permissionRequests.update((requests) =>
+          requests.filter((request) => !stalePromptIds.has(request.id)),
+        );
+        for (const id of stalePromptIds) {
+          this._promptTargetTabs.delete(id);
+          this._surfaceOnlyPrompts.delete(id);
+        }
+        targetsChanged = true;
+      }
+      if (targetsChanged) this.bumpRoutingTargetRevision();
+    });
+    inject(DestroyRef).onDestroy(stopTabCleanup);
     effect(() => {
       const requests = this._questionRequests();
       if (requests.length === 0) return;
@@ -309,6 +337,31 @@ export class PermissionHandlerService {
       return !toolIdsInTree.has(req.toolUseId);
     });
   });
+
+  /** Fallback approvals for a specific live chat pane, including inactive canvas tiles. */
+  unmatchedPermissionsForTab(tabId: string): PermissionRequest[] {
+    const requests = this._permissionRequests();
+    const tab = this.tabManager.tabs().find((candidate) => candidate.id === tabId);
+    this._routingTargetRevision();
+    if (!tab || requests.length === 0) return [];
+
+    const targetRequests = requests.filter((request) =>
+      !this._surfaceOnlyPrompts.has(request.id) &&
+      this._promptTargetTabs.get(request.id)?.includes(tabId),
+    );
+    if (targetRequests.length === 0) return [];
+
+    const toolIds = new Set<string>();
+    for (const message of tab.messages ?? []) {
+      if (message.streamingState) this.extractToolIds(message.streamingState, toolIds);
+    }
+    for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
+      toolIds.add(toolId);
+    }
+    return targetRequests.filter((request) =>
+      !request.toolUseId || !toolIds.has(request.toolUseId),
+    );
+  }
 
   /**
    * Handle incoming permission request from backend

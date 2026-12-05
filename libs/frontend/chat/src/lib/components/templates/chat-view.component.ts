@@ -31,6 +31,7 @@ import { BackgroundTaskTilesContainerComponent } from '../molecules/background-t
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
 import {
   QuestionCardComponent,
+  PermissionRequestCardComponent,
   CompactionNotificationComponent,
   CompactionMarkerComponent,
   SidebarTabComponent,
@@ -208,6 +209,7 @@ const VIEW_PANEL_KEY = '';
     BackgroundTaskTilesContainerComponent,
     ChatSessionLayoutComponent,
     QuestionCardComponent,
+    PermissionRequestCardComponent,
     ResumeNotificationBannerComponent,
     AuthRequiredBannerComponent,
     CodexSignInBlockComponent,
@@ -1472,6 +1474,13 @@ export class ChatViewComponent implements OnDestroy {
         sessionId,
       ),
     );
+  });
+
+  /** Standalone gateway approvals have no tool call to host an inline card. */
+  readonly resolvedUnmatchedPermissions = computed(() => {
+    const tabId = this.resolvedTabId();
+    if (!tabId) return [];
+    return this.chatStore.unmatchedPermissionsForTab(tabId);
   });
 
   constructor() {
