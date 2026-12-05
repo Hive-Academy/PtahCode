@@ -30,6 +30,7 @@ import {
   modelPoolKeyForModel,
   modelPoolKeys,
   normalizeModelPoolWindow,
+  RECENT_FAILURE_RETRY_MS,
   usedPercent,
   resolveClockTimeReset,
   resolveRelativeReset,
@@ -103,7 +104,6 @@ const CLAUDE_FAMILY_REGEX = /\b(opus|sonnet|haiku)\b/i;
 const WEEKLY_MODEL_PREFIX = 'weekly_model:';
 const FIVE_HOUR_MINUTES = 300;
 const WEEKLY_MINUTES = 10_080;
-const ERROR_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 
 /** Which wording matched. Carried for the caller's debug log only. */
 export type LaneLimitPattern =
@@ -295,7 +295,7 @@ export function laneLimitEvidence(
           ...(reading.resetSource !== undefined && { resetSource: reading.resetSource }),
         }
       : usesPools
-        ? { resetsAt: observedAt + ERROR_LIMIT_COOLDOWN_MS, resetSource: 'estimated' as const }
+        ? { resetsAt: observedAt + RECENT_FAILURE_RETRY_MS, resetSource: 'estimated' as const }
         : undefined);
   const scope = modelScope === undefined ? {} : { modelScope };
   const exhaustion: OwnerLimitEvidence = {
