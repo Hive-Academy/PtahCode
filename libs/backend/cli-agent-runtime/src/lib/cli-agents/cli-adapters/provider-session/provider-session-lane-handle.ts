@@ -100,6 +100,25 @@ import { laneStderrLine } from './lane-stderr-redaction';
 /** Upper bound of the guidance Grok's first prompt carries, in bytes. */
 const GROK_GUIDANCE_MAX_BYTES = 16_384;
 
+/** The file-identity fields of an `lstat`/`fstat` result. */
+export interface FileIdentity {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Whether two stat results describe the same file. Device and inode decide.
+ * Some Windows file systems report inode 0; when both inodes are 0 the inode
+ * says nothing, so size and modification time must also match.
+ */
+export function isSameFile(a: FileIdentity, b: FileIdentity): boolean {
+  if (a.dev !== b.dev || a.ino !== b.ino) return false;
+  if (a.ino === 0) return a.size === b.size && a.mtimeMs === b.mtimeMs;
+  return true;
+}
+
 /**
  * Reads at most `maxBytes` of a regular AGENTS.md. A symlink or a non-regular
  * entry (FIFO, device, directory) is skipped: its target may sit outside the
@@ -121,8 +140,16 @@ function readBoundedGuidanceFile(
   }
   const fd = openSync(path, 'r');
   try {
-    // The entry may have been swapped between lstat and open.
-    if (!fstatSync(fd).isFile()) return undefined;
+    // The entry may have been swapped between lstat and open (e.g. for a
+    // symlink, which openSync follows), so the opened file must be the one
+    // that passed the lstat check.
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || !isSameFile(entry, opened)) {
+      logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that changed while opened', {
+        path,
+      });
+      return undefined;
+    }
     const buffer = Buffer.alloc(maxBytes);
     let length = 0;
     while (length < maxBytes) {

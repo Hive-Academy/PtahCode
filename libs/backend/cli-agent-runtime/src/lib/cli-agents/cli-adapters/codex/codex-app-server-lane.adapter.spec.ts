@@ -484,14 +484,34 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.abort.abort();
   });
 
-  (existsSync('/tmp') ? it : it.skip)('sends an existing leading path as first-turn text after one skill lookup', async () => {
+  (existsSync('/tmp') ? it : it.skip)('sends an existing leading path as first-turn text after the skill readiness window', async () => {
     const h = harness();
     const task = '/tmp contains the generated files. Summarize them.';
     const handle = await h.adapter.runSdk(options({ task }));
-    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
+    expect(h.context.resolveSkillCommand.mock.calls.length).toBeGreaterThan(1);
     expect(h.context.inputs).toHaveLength(1);
     expect(h.context.inputs[0].text).toContain(task);
     expect(h.context.inputs[0].skill).toBeUndefined();
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
+  }, 10_000);
+
+  (existsSync('/tmp') ? it : it.skip)('retries a first-turn skill miss that matches an existing path', async () => {
+    const skill = {
+      type: 'skill', name: 'tmp', path: '/skills/tmp/SKILL.md',
+    } as const;
+    const h = harness((context, attempt) => {
+      if (attempt === 1)
+        context.resolveSkillCommand
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error('catalog request timed out'))
+          .mockResolvedValueOnce(skill);
+    });
+    const handle = await h.adapter.runSdk(options({ task: '/tmp summarize' }));
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(3);
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.inputs[0]).toMatchObject({ skill });
     await terminal(h.context);
     await expect(handle.done).resolves.toBe(0);
     handle.abort.abort();
@@ -505,6 +525,7 @@ describe('CodexAppServerLaneAdapter', () => {
       if (attempt === 1) context.resolveSkillCommand.mockResolvedValueOnce(skill);
     });
     const handle = await h.adapter.runSdk(options({ task: '/tmp summarize' }));
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(1);
     expect(h.context.inputs[0]).toMatchObject({ skill });
     await terminal(h.context);
     await expect(handle.done).resolves.toBe(0);
@@ -535,6 +556,56 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(h.context.inputs).toHaveLength(1);
     await terminal(h.context);
     expect(await handle.done).toBe(0);
+  });
+
+  it('closes the lane and releases its writer when the Ptah catalog probe rejects', async () => {
+    const h = harness();
+    const failure = new Error('probe failed');
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      waitForCatalog: jest.fn(async () => { throw failure; }),
+    };
+    await expect(
+      h.adapter.runSdk(options({ attachmentProbe: probe })),
+    ).rejects.toBe(failure);
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.writers.has('thread-1')).toBe(false);
+  });
+
+  it('starts no turn when the manager stops the lane during the Ptah catalog wait', async () => {
+    const h = harness();
+    const startup = new AbortController();
+    let finishWait!: () => void;
+    let reachedCatalogWait!: () => void;
+    const waiting = new Promise<void>((resolve) => { reachedCatalogWait = resolve; });
+    let waitSignal: AbortSignal | undefined;
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      // Resolves like a timeout, whether or not the signal was honored.
+      waitForCatalog: jest.fn(
+        (_agentId: string, _port: number, _timeoutMs: number, signal?: AbortSignal) => {
+          waitSignal = signal;
+          reachedCatalogWait();
+          return new Promise<undefined>((resolve) => {
+            finishWait = () => resolve(undefined);
+          });
+        },
+      ),
+    };
+    const started = h.adapter.runSdk(
+      options({ attachmentProbe: probe, startupSignal: startup.signal }),
+    );
+    await waiting;
+    startup.abort();
+    expect(waitSignal?.aborted).toBe(true);
+    finishWait();
+    await expect(started).rejects.toThrow('Codex lane aborted before its first turn');
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.writers.has('thread-1')).toBe(false);
   });
 
   it('warns and continues when the Ptah catalog does not become ready', async () => {

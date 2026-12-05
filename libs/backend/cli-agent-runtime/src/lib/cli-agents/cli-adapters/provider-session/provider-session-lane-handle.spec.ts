@@ -45,6 +45,7 @@ import {
   acpLaneManifestSections,
   acpProfileEfforts,
   createProviderSessionLaneHandle,
+  isSameFile,
 } from './provider-session-lane-handle';
 import { laneTurnInputContractViolations } from '../../testing/lane-turn-input-contract';
 
@@ -2261,6 +2262,26 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
     expect(card('inputTokens')).toBe(69024);
     expect(card('outputTokens')).toBe(473);
     expect(steps[3]?.turnTotal).toMatchObject({ inputTokens: 69024, outputTokens: 473 });
+  });
+});
+
+describe('isSameFile (guidance lstat/open swap check)', () => {
+  const file = { dev: 1, ino: 42, size: 10, mtimeMs: 1000 };
+
+  it('accepts the same device and inode', () => {
+    expect(isSameFile(file, { ...file, size: 11, mtimeMs: 2000 })).toBe(true);
+  });
+
+  it('rejects a file swapped in after lstat (different inode or device)', () => {
+    expect(isSameFile(file, { ...file, ino: 43 })).toBe(false);
+    expect(isSameFile(file, { ...file, dev: 2 })).toBe(false);
+  });
+
+  it('falls back to size and mtime when the file system reports inode 0', () => {
+    const noIno = { dev: 1, ino: 0, size: 10, mtimeMs: 1000 };
+    expect(isSameFile(noIno, { ...noIno })).toBe(true);
+    expect(isSameFile(noIno, { ...noIno, size: 99 })).toBe(false);
+    expect(isSameFile(noIno, { ...noIno, mtimeMs: 2000 })).toBe(false);
   });
 });
 

@@ -147,6 +147,7 @@ import { LANE_PLAN_MODE_INSTRUCTION } from './lane-reporting-contract';
 const PLAN_SUFFIX = `\n\n${LANE_PLAN_MODE_INSTRUCTION}`;
 import type {
   CliAdapter,
+  CliCommandOptions,
   SdkHandle,
 } from './cli-adapters/cli-adapter.interface';
 import { LaneTurnInputRefusal, LaneTurnSettingRefusal } from './cli-adapters/cli-adapter.interface';
@@ -1240,13 +1241,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       let resolveHandle!: (handle: SdkHandle) => void;
       let reachedSdk!: () => void;
       const sdkStarted = new Promise<void>((resolve) => { reachedSdk = resolve; });
-      sdkAdapter.runSdk.mockImplementationOnce(() => {
+      let startupSignal: AbortSignal | undefined;
+      sdkAdapter.runSdk.mockImplementationOnce((options: CliCommandOptions) => {
+        startupSignal = options.startupSignal;
         reachedSdk();
         return new Promise<SdkHandle>((resolve) => { resolveHandle = resolve; });
       });
       const execution = manager.executeSpawn(ticket, request);
       await sdkStarted;
+      expect(startupSignal?.aborted).toBe(false);
       await manager.stop(ticket.agentId);
+      // The adapter can cancel its startup waits before it returns a handle.
+      expect(startupSignal?.aborted).toBe(true);
       sdkControls.resolve(0);
       resolveHandle(sdkControls.handle);
       await expect(execution).rejects.toThrow('stopped');

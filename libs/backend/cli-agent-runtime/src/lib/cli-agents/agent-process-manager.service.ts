@@ -1525,12 +1525,14 @@ export class AgentProcessManager {
     let sdkHandle: SdkHandle;
     let issuedMcpToken: string | undefined;
     const laneMcpCapability = laneMcpTokenCapability(cli);
+    const startupAbort = new AbortController();
     try {
       if (ticket) {
         const admitted = this.agents.get(agentId);
         if (!admitted || admitted.info.status !== 'starting') {
           throw new Error(`Spawn stopped before launch: ${agentId}`);
         }
+        admitted.startupAbort = startupAbort;
         // An acknowledged spawn can write an outcome even if runSdk throws.
         admitted.info = {
           ...admitted.info,
@@ -1600,6 +1602,7 @@ export class AgentProcessManager {
             ? () => this.mcpCredentials?.revokeSubject(agentId)
             : undefined,
         attachmentProbe: this.attachmentProbe,
+        startupSignal: startupAbort.signal,
         resumeSessionId: request.resumeSessionId,
         projectGuidance: request.projectGuidance,
         reasoningEffort: laneEffort.effort,
@@ -3696,6 +3699,7 @@ export class AgentProcessManager {
     const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {
       clearTimeout(tracked.admissionTimer);
+      tracked.startupAbort?.abort();
       this.mcpCredentials?.revokeSubject(agentId);
       this.outputBuffer.discard(agentId);
       const completedAt = new Date().toISOString();
