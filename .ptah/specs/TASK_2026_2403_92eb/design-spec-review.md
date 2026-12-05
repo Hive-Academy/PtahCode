@@ -29,4 +29,4 @@ Verdict: APPROVED
 
 ## Missing lane skills
 
-- `angular-frontend-patterns` was unavailable in the host skills list and `ptah_harness_search_skills` (`ui-ux-designer` was loaded from `C:\Users\abdal\.ptah\plugins\ptah-core\skills\ui-ux-designer\SKILL.md`).
+- `angular-frontend-patterns` was unavailable in the host skills list and `ptah_harness_search_skills` (`ui-ux-designer` was loaded from `C:\Users\<user>\.ptah\plugins\ptah-core\skills\ui-ux-designer\SKILL.md`).
