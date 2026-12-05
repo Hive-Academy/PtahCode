@@ -447,7 +447,10 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         observer?.activate();
         this.contextSelections.set(context, executable === openedSelection.selected
           ? openedSelection : { selected: executable });
-        this.options.activeSkillCatalog?.register(context, profile.cwd);
+        // Only desktop chat feeds the slash picker; gateway and lane contexts
+        // can share a chat-default scope, so gate on the opened profile.
+        if (profile.consumer === 'chat')
+          this.options.activeSkillCatalog?.register(context, profile.cwd);
         this.attachChildBudget(profile.contextId, context);
         return context;
       } catch (error) {

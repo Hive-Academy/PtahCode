@@ -559,6 +559,21 @@ describe('CodexRuntime', () => {
     await expect(catalog.list(profile.cwd)).resolves.toEqual([]);
   });
 
+  it.each([
+    ['gateway', { ...profile, consumer: 'gateway' as const }],
+    ['lane', laneProfile],
+  ] as const)(
+    'keeps %s contexts out of the main-chat skill catalog',
+    async (_consumer, opened) => {
+      const catalog = new CodexActiveSkillCatalog();
+      const register = jest.spyOn(catalog, 'register');
+      runtime = new CodexRuntime({ ...options, activeSkillCatalog: catalog });
+      const context = await runtime.open(opened);
+      expect(register).not.toHaveBeenCalled();
+      await context.close();
+    },
+  );
+
   it('switches to the bundled executable once for a missing required catalog method', async () => {
     const installed = { path: realpathSync(process.execPath), version: '0.165.0',
       source: 'installed' as const, reason: 'Using installed Codex 0.165.0.' };

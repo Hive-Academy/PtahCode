@@ -448,14 +448,26 @@ export class ChatSlashCommandRouterService {
           if (!this.runtimeControls) {
             throw new Error('Native session runtime controls are unavailable.');
           }
+          // Compaction runs no model turn, so a down Ptah MCP server must not
+          // block it. That reopen omits Ptah and is closed again afterwards:
+          // the next model turn then reopens through the profile, which
+          // enforces the Ptah requirement.
+          const toolless =
+            !this.sdkAdapter.isSessionActive(sessionId) &&
+            config.mcpServerRunning === false;
           if (!this.sdkAdapter.isSessionActive(sessionId)) {
             // Reopen a closed thread without starting an assistant turn.
             await this.sdkAdapter.resumeSession(sessionId, {
               ...config,
               prompt: '',
+              ...(toolless ? { mcpServerRunning: undefined } : {}),
             });
           }
-          await this.runtimeControls.compact(sessionId);
+          try {
+            await this.runtimeControls.compact(sessionId);
+          } finally {
+            if (toolless) await this.nativeAdapter?.closeSession(sessionId);
+          }
           return { success: true, sessionId, settled: true };
         }
         const knownSessionChild =
