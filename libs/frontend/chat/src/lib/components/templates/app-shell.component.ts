@@ -41,7 +41,7 @@ import {
   PtahIconButtonDirective,
   PtahInputDirective,
 } from '@ptah-extension/ui';
-import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
+import { AgentMonitorStore, PermissionHandlerService } from '@ptah-extension/chat-streaming';
 import { KeyboardShortcutsService } from '../../services/keyboard-shortcuts.service';
 import {
   ConfirmationDialogService,
@@ -153,6 +153,7 @@ export class AppShellComponent {
   readonly bootStatus = inject(BootStatusService);
   readonly agentMonitorStore = inject(AgentMonitorStore);
   readonly tabManager = inject(TabManagerService);
+  private readonly permissionHandler = inject(PermissionHandlerService);
   private readonly appState = inject(AppStateManager);
   private readonly vscodeService = inject(VSCodeService);
   private readonly rpcService = inject(ClaudeRpcService);
@@ -390,8 +391,15 @@ export class AppShellComponent {
     if (this._isOpeningPanel) return;
 
     const activeTab = this.tabManager.activeTab();
-    if (activeTab?.status === 'streaming' || activeTab?.status === 'resuming') {
-      console.warn('[AppShell] Cannot pop out during streaming/resuming');
+    if (activeTab && (
+      activeTab.status === 'streaming' ||
+      activeTab.status === 'resuming' ||
+      this.permissionHandler.hasPendingPromptForTab(
+        activeTab.id,
+        activeTab.claudeSessionId ?? undefined,
+      )
+    )) {
+      console.warn('[AppShell] Cannot pop out during an active turn or prompt');
       return;
     }
 
@@ -409,8 +417,17 @@ export class AppShellComponent {
           },
         ],
       });
-      if (activeTab && sessionId) {
-        this.tabManager.forceCloseTab(activeTab.id);
+      const currentTab = activeTab
+        ? this.tabManager.findTabByIdAcrossWorkspaces(activeTab.id)?.tab
+        : undefined;
+      if (
+        currentTab && sessionId &&
+        currentTab.claudeSessionId === sessionId &&
+        currentTab.status !== 'streaming' &&
+        currentTab.status !== 'resuming' &&
+        !this.permissionHandler.hasPendingPromptForTab(currentTab.id, sessionId)
+      ) {
+        this.tabManager.forceCloseTab(currentTab.id);
       }
     } catch (error) {
       console.error('[AppShell] Failed to open editor panel:', error);

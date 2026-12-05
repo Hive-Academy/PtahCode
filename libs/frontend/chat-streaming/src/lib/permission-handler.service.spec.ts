@@ -41,6 +41,14 @@ interface TabManagerSignalsMock {
       streamingState?: StreamingState;
     }[]>
   >;
+  backgroundTabs: ReturnType<
+    typeof signal<{
+      id: string;
+      claudeSessionId?: string | null;
+      messages?: { streamingState?: ExecutionNode }[];
+      streamingState?: StreamingState;
+    }[]>
+  >;
 }
 
 function makePermissionRequest(
@@ -105,6 +113,12 @@ describe('PermissionHandlerService', () => {
       }[]>([
         { id: 'tab-1' },
       ]),
+      backgroundTabs: signal<{
+        id: string;
+        claudeSessionId?: string | null;
+        messages?: { streamingState?: ExecutionNode }[];
+        streamingState?: StreamingState;
+      }[]>([]),
     };
     vscodePostMessage = jest.fn();
     emitTabClosed = () => undefined;
@@ -121,7 +135,7 @@ describe('PermissionHandlerService', () => {
         return () => { emitTabClosed = () => undefined; };
       },
       findTabByIdAcrossWorkspaces: (id: string) => {
-        const tab = tabSignals.tabs().find((t) => t.id === id);
+        const tab = [...tabSignals.tabs(), ...tabSignals.backgroundTabs()].find((t) => t.id === id);
         return tab ? { tab, workspacePath: '/ws' } : null;
       },
     } as unknown as TabManagerService;
@@ -596,10 +610,32 @@ describe('PermissionHandlerService', () => {
       tabSignals.tabs.update((tabs) => tabs.map((tab) =>
         tab.id === 'tab-2' ? { ...tab, streamingState: withInlineTool } : tab,
       ));
+      expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([request]);
+      expect(service.getPermissionForTool('pane-tool')).toBeNull();
+
+      tabSignals.activeTabId.set('tab-2');
       expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
+      expect(service.getPermissionForTool('pane-tool')).toEqual(request);
 
       tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-active' }]);
       expect(service.unmatchedPermissionsForTab('tab-2')).toEqual([]);
+    });
+
+    it('keeps a tab in another workspace eligible for fallback approval', () => {
+      tabSignals.backgroundTabs.set([{ id: 'tab-background', claudeSessionId: 'sess-background' }]);
+      const request = makePermissionRequest({
+        id: 'background-approval',
+        tabId: 'tab-background',
+        sessionId: 'sess-background',
+        toolUseId: undefined,
+      });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-background']);
+
+      expect(service.hasSurfaceTargets(request.id)).toBe(false);
+      tabSignals.tabs.set([{ id: 'tab-background', claudeSessionId: 'sess-background' }]);
+      tabSignals.activeTabId.set('tab-background');
+      expect(service.unmatchedPermissions()).toEqual([request]);
     });
 
     it('keeps the permission queued when the only target tab closes during pop-out', () => {
@@ -781,6 +817,23 @@ describe('PermissionHandlerService', () => {
 
   describe('TASK_2026_106 Phase 6a — fan-out target tracking', () => {
     describe('attachPromptTargets', () => {
+      it('keeps a tab open for a pending approval before and after routing', () => {
+        const request = makePermissionRequest({ id: 'pending-popout', tabId: 'tab-1', sessionId: 'sess-1' });
+        service.handlePermissionRequest(request);
+        expect(service.hasPendingPromptForTab('tab-1', 'sess-1')).toBe(true);
+
+        service.attachPromptTargets(request.id, ['tab-2']);
+        expect(service.hasPendingPromptForTab('tab-1', 'sess-1')).toBe(false);
+        expect(service.hasPendingPromptForTab('tab-2')).toBe(true);
+      });
+
+      it('keeps a tab open for a pending question', () => {
+        const request = makeQuestionRequest({ id: 'pending-question', tabId: 'tab-1', sessionId: 'sess-1' });
+        service.handleQuestionRequest(request);
+        service.attachQuestionTargets(request.id, ['tab-1']);
+        expect(service.hasPendingPromptForTab('tab-1', 'sess-1')).toBe(true);
+      });
+
       it('records the resolved target tabs for a prompt', () => {
         service.handlePermissionRequest(makePermissionRequest({ id: 'p-1' }));
         service.attachPromptTargets('p-1', ['tab-1', 'tab-2', 'tab-3']);

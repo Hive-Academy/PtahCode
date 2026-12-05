@@ -548,9 +548,9 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
     const bridge = new RpcBridge(launched.app);
     await refreshExistingSkill(bridge);
     const query = 'parity-fixture-proof';
-    const namesFor = async (providerId: string) => {
+    const namesFor = async (providerId: string, includeWorkspaceRoot = true) => {
       const result = commandsSchema.parse(await rpc(bridge, 'autocomplete:commands', {
-        query, workspaceRoot: fixture, providerId,
+        query, ...(includeWorkspaceRoot && { workspaceRoot: fixture }), providerId,
       }));
       expect(result.success).toBe(true);
       return result.commands.map((command) => command.name);
@@ -576,14 +576,16 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
     await pane.getByTestId('chat-send-btn').click();
     await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
     const codexAfterOpen = await namesFor('openai-codex');
+    const codexAfterOpenWithoutRoot = await namesFor('openai-codex', false);
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
     fs.writeFileSync(path.join(path.dirname(evidenceFile), 'command-picker.json'), JSON.stringify({
       sourceExists: fs.existsSync(path.join(fixture, '.ptah/plugins/ptah-harness-parity-fixture-proof', skillRelativePath)),
       projectionExists: ['.claude', '.agents'].map((dir) => fs.existsSync(path.join(fixture, dir, skillRelativePath))),
-      catalogs: { ...catalogs, codexAfterOpen },
+      catalogs: { ...catalogs, codexAfterOpen, codexAfterOpenWithoutRoot },
     }, null, 2));
     expect(catalogs.codexBeforeOpen).toEqual([]);
     expect(codexAfterOpen.some((name) => name.includes(query))).toBe(true);
+    expect(codexAfterOpenWithoutRoot).toEqual(codexAfterOpen);
     expect(catalogs.claude.some((name) => name.includes(query))).toBe(true);
     expect(catalogs.antigravity.some((name) => name.includes(query))).toBe(false);
   } finally {
@@ -595,8 +597,8 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
 test('@live Ptah Dev authored skill reaches native Codex and active command catalog', async () => {
   test.skip(process.env['PTAH_E2E_AUTHOR_SKILL'] !== '1', 'opt-in authored-skill paid probe');
   test.setTimeout(600_000);
-  const skillName = 'parity-authored-live-20261205';
-  const proof = 'silk-harbor-431';
+  const skillName = 'parity-authored-review-20261205';
+  const proof = 'silver-meadow-617';
   const source = path.join(fixture, '.ptah/plugins', `ptah-harness-${skillName}`, 'skills', skillName, 'SKILL.md');
   const projections = ['.claude', '.agents'].map((dir) => path.join(fixture, dir, 'skills', skillName, 'SKILL.md'));
   let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;

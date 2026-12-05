@@ -341,7 +341,7 @@ export class PermissionHandlerService {
   /** Fallback approvals for a specific live chat pane, including inactive canvas tiles. */
   unmatchedPermissionsForTab(tabId: string): PermissionRequest[] {
     const requests = this._permissionRequests();
-    const tab = this.tabManager.tabs().find((candidate) => candidate.id === tabId);
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     this._routingTargetRevision();
     if (!tab || requests.length === 0) return [];
 
@@ -358,8 +358,11 @@ export class PermissionHandlerService {
     for (const toolId of tab.streamingState?.toolCallMap?.keys() ?? []) {
       toolIds.add(toolId);
     }
+    // Inline tool cards use the active-session lookup. An inactive pane with
+    // the matching tool still needs its own fallback approval card.
+    const canShowInline = this.tabManager.activeTabId() === tabId;
     return targetRequests.filter((request) =>
-      !request.toolUseId || !toolIds.has(request.toolUseId),
+      !canShowInline || !request.toolUseId || !toolIds.has(request.toolUseId),
     );
   }
 
@@ -424,10 +427,7 @@ export class PermissionHandlerService {
   attachPromptTargets(promptId: string, tabIds: readonly string[]): void {
     if (!tabIds || tabIds.length === 0) return;
     this._promptTargetTabs.set(promptId, [...tabIds]);
-    const liveTabIds = new Set<string>(
-      this.tabManager.tabs().map((tab) => tab.id),
-    );
-    if (tabIds.every((id) => !liveTabIds.has(id))) {
+    if (tabIds.every((id) => !this.tabManager.findTabByIdAcrossWorkspaces(id))) {
       this._surfaceOnlyPrompts.add(promptId);
     } else {
       this._surfaceOnlyPrompts.delete(promptId);
@@ -443,6 +443,24 @@ export class PermissionHandlerService {
    */
   targetTabsFor(promptId: string): readonly string[] {
     return this._promptTargetTabs.get(promptId) ?? [];
+  }
+
+  /** A pending approval or question must keep its owning tab open. */
+  hasPendingPromptForTab(tabId: string, sessionId?: string): boolean {
+    const belongsToTab = (
+      request: { id: string; tabId?: string; sessionId?: string },
+      targets: ReadonlyMap<string, readonly string[]>,
+    ): boolean => {
+      const resolved = targets.get(request.id);
+      if (resolved?.length) return resolved.includes(tabId);
+      return request.tabId === tabId ||
+        (sessionId !== undefined && request.sessionId === sessionId);
+    };
+    return this._permissionRequests().some((request) =>
+      belongsToTab(request, this._promptTargetTabs),
+    ) || this._questionRequests().some((request) =>
+      belongsToTab(request, this._questionTargetTabs),
+    );
   }
 
   /**
