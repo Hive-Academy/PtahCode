@@ -212,6 +212,8 @@ describe('AppsPageComponent — conversation controls', () => {
           useValue: {
             activeWorkspacePath$: activePath,
             removedWorkspace$: signal(null),
+            onTabClosed: jest.fn(() => () => undefined),
+            findTabByIdAcrossWorkspaces: jest.fn(() => null),
           },
         },
         {

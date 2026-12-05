@@ -1618,6 +1618,10 @@ describe('ChatViewComponent — standalone permission routing', () => {
       ...tabs,
       { ...tabs[0], id: 'tab-2', claudeSessionId: 'sess-2' },
     ]);
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) => {
+      const tab = h.tabsSig().find((candidate) => candidate.id === tabId);
+      return tab ? { tab, workspacePath: null } : null;
+    });
     const permissions = TestBed.inject(PermissionHandlerService);
     jest.spyOn(h.chatStoreStub, 'unmatchedPermissionsForTab').mockImplementation(
       (tabId) => permissions.unmatchedPermissionsForTab(tabId),

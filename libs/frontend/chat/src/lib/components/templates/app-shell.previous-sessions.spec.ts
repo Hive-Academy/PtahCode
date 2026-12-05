@@ -155,6 +155,7 @@ describe('AppShellComponent — previous sessions (TASK_2026_679)', () => {
           provide: TabManagerService,
           useValue: {
             activeTab: signal(null),
+            onTabClosed: jest.fn(() => () => undefined),
             findTabBySessionId: () => null,
             workflowForSession: () => null,
           },

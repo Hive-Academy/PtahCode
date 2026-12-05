@@ -432,6 +432,7 @@ function mountRail(
           queueRestoreContent: signal(null),
           queuedContent: signal<string | null>(null),
           unmatchedPermissions: signal([]),
+          unmatchedPermissionsForTab: jest.fn(() => []),
           questionRequests: signal([]),
           resumableSubagents: signal([]).asReadonly(),
         },
