@@ -40,7 +40,8 @@ correction in agent-lanes §6; any code you change is independently reviewed bef
    call it once with `{stage:'pre-flight', request}`. Use non-null `taskType.value` and
    `depth.value`; for null values, use the rules above. An explicit user choice wins.
    Record the choice and any user override in `decisions.md`, along with each answer's
-   `source`, `confidence`, `fallbackCause` and `modelProposal`, plus `overallConfidence`,
+   `source`, `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its
+   threshold, plus `usage`. If the tool is not listed, use the rules above.
    `reasons` and `usage`. If the tool is not listed, use the rules above.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
@@ -170,11 +171,11 @@ Templates, skip conditions and rejection handling: [checkpoints.md](references/c
   the skills the host lists whose descriptions match the batch's stack and layer (each loaded when
   the host lists it; a role never stops work because an optional skill is absent). Stack-cue table:
   [agent-catalog.md § Skill routing](references/agent-catalog.md#skill-routing).
-- For subagent Agent/Task calls, pass the chosen roster `tier` as per-call `model` alias and
+- For subagent Agent/Task calls, pass the card's `do.args.model` (a `haiku|sonnet|opus` alias) as per-call `model` and
   `effort` where the host and model support it. In supported Claude Code versions, model
   precedence is call -> agent frontmatter -> `CLAUDE_CODE_SUBAGENT_MODEL` -> parent;
   `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_EFFORT_LEVEL` can override.
-  When no chosen roster row exists, keep the agent frontmatter `model:` default. Record requested vs observed model when observable.
+  When no chosen card exists, keep the agent frontmatter `model:` default. Record requested vs observed model when observable.
 - **Batch guidance** is advisory and spawns nothing. The orchestrator follows the
   [acceptance step](references/phase-mode-compatibility.md#acceptance-step) and records state in `batches.md` or `decisions.md`.
 - **CLI lanes**: Gate 0.1 decides whether they are used. Who may spawn them and how phases,

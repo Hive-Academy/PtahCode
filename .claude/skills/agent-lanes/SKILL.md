@@ -55,30 +55,22 @@ That sample is one machine's output at one moment — yours will differ.
 | `effort`              | One of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; overrides the CLI effort setting.                                                                                                           |
 
 A user-pinned spawn args line (lane, model) is passed through unchanged. Before a lane spawn,
-the orchestrator may call `ptah_route_decide` as described at orchestration Gate 0.1. Pass
-`taskKind` and `routingSource` from its chosen row on `ptah_agent_spawn`; omit them when
-no routed row exists. If `ptah_route_decide` is not listed, skip it silently. `ptah_agent_spawn`
-accepts only documented parameters; advanced controls are listed below.
-Consume the rest of the chosen row too: the one-sentence `explanation`, `candidates[]`
-(every candidate `chosen`, `ranked` or `excluded` with a named rule, `user-rule:<id>`
-for a routing rule), the top-level `excluded` list, and `fallbackCause`
-(`deadline`, `model-cold`, `model-busy`, `question-cap` and others). A `fallbackCause`
-on a chosen row says why deterministic ranking, not the model, decided. Record
-`explanation` and `reason` with the decision.
-When the result exceeds the tool budget, compaction first keeps the chosen candidate and
-best available alternative per row. It can then drop the alternative and the chosen trace
-entry before shortening or dropping explanations. If needed, or if the route deadline
-expires during compaction, the result falls back to the legacy roster without explanations,
-candidate traces, or omission counts.
+the orchestrator may call `ptah_route_decide` as described at orchestration Gate 0.1. It returns
+a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase
+`task`. Do not hand-assemble cli, model, modelTier, effort, taskKind or route; the card holds them
+(`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool`
+`Agent` or `ptah_session_start` is not a lane spawn; use that tool. If `ptah_route_decide` is not
+listed, skip it silently. `ptah_agent_spawn` accepts only documented parameters; advanced
+controls are listed below.
+On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
+(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
+`routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
+returns a `pinned-at-limit` warning: tell the user or take a fallback; do not retry blindly.
+Request `detail:'trace'` only to audit or dispute a pick.
 When a `Routing:` system reminder is present, reuse its taskType, depth and executor
 suggestions; do not repeat host pre-flight routing. Gate 0.1 still applies.
 
-For system CLI rows other than `claude`, `model` is `lane-default` unless the decision
-chose an exact ID from that CLI's live model list (`source: model`). Deterministic ranking
-uses `lane-default` or the configured model. Pass a concrete row `model` as spawn `model`;
-omit it for `lane-default`.
-For ptah-cli and `cli: "claude"` rows, pass `tier` as `modelTier`, not row `model`.
-Pass row `effort` as spawn `effort` when present; it overrides the per-CLI effort setting.
+A concrete card `do.args.model` is a spawn `model`; a card without one uses the lane default.
 A user-pinned lane/model wins. Never invent a model id. System CLI resolution is request
 `model` -> `agentOrchestration.<cli>Model` setting -> native CLI default.
 
