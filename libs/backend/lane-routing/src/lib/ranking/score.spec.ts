@@ -114,7 +114,7 @@ function valueCell(
 }
 
 describe('additive score', () => {
-  it('ties room and no-usage-source with equal score inputs and rejects at-limit', () => {
+  it('gives every unknown cause the same limit part, between room and near-limit (R16)', () => {
     const room = lane('codex');
     const unknown = { ...room, limitState: 'unknown' } as const;
     const noSource: LaneCandidate = {
@@ -123,9 +123,13 @@ describe('additive score', () => {
     };
     const cell = codexMatrix({}).resolve('codex', LANE_DEFAULT_MODEL, 'implement');
     const scoredRoom = scoreResolvedCell(room, cell, 1);
-    expect(scoreResolvedCell(noSource, cell, 1)).toEqual(scoredRoom);
+    const scoredUnknown = scoreResolvedCell(unknown, cell, 1);
+    expect(scoreResolvedCell(noSource, cell, 1)).toEqual(scoredUnknown);
     expect(scoredRoom.parts.limit).toBe(0);
-    expect(scoreResolvedCell(unknown, cell, 1).parts.limit).toBe(-5);
+    expect(scoredUnknown.parts.limit).toBe(-5);
+    expect(scoreResolvedCell({ ...unknown, limitEvidence: {
+      lookup: 'ok', state: 'unknown', status: 'stale', readAt: null,
+    } }, cell, 1).parts.limit).toBe(-5);
     expect(scoreResolvedCell({
       ...unknown,
       limitEvidence: { lookup: 'timeout', state: 'unknown', status: null, readAt: null },
@@ -145,9 +149,11 @@ describe('additive score', () => {
         profileModel: FAMILY_PROFILE_MODEL,
       });
       expect(result.parts).toMatchObject({
-        prior: 70, priorSource: 'seed', learned: 15 + exploration, exploration, sampleCount,
+        prior: 70, priorSource: 'seed', learned: 15, exploration, sampleCount,
       });
       expect(result.total).toBe(85 + exploration);
+      const { prior, learned, preference, limit } = result.parts;
+      expect(prior + learned + (result.parts.exploration ?? 0) + preference + limit).toBe(result.total);
       expect(result.score).toBe(90);
     },
   );
@@ -396,7 +402,7 @@ describe('score', () => {
     expect(result.provenance).toBe('lane-default');
     expect(result.score).toBe(NEUTRAL_SCORE);
     expect(result.total).toBe(NEUTRAL_SCORE + 5);
-    expect(result.parts).toMatchObject({ priorSource: 'neutral', learned: 5, sampleCount: 0 });
+    expect(result.parts).toMatchObject({ priorSource: 'neutral', learned: 0, exploration: 5, sampleCount: 0 });
     expect(result.noProfile).toBe(true);
     expect(result.cell).toEqual({ kind: 'unknown' });
   });

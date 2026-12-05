@@ -146,6 +146,8 @@ export interface CapabilityMatrixSnapshot {
   readonly reasons: readonly string[];
   readonly outcomeFigures: OutcomeFigureLookup;
   readonly evidence?: ChoiceEvidence;
+  /** True when any seed value cell is older than the staleness age (R10.3 `seed-stale`). */
+  readonly seedStale?: boolean;
   resolve(
     family: string,
     model: string,
@@ -295,6 +297,7 @@ export class CapabilityMatrixStore {
       resolvePair: (family, model, taskKind, effort) =>
         resolveIndexed(layers, family, model, taskKind, nowMs, effort),
       ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
+      seedStale: hasStaleSeedCell(seed.matrix, nowMs),
     };
     await this.writeViewIfChanged(layers, nowMs);
     return snapshot;
@@ -501,6 +504,14 @@ function flattenSummaries(
     for (const summary of batch) summaries.push(summary);
   }
   return summaries;
+}
+
+function hasStaleSeedCell(matrix: CapabilityMatrix, nowMs: number): boolean {
+  return matrix.profiles.some((profile) =>
+    Object.values(profile.cells).some(
+      (cell) => cell.kind === 'value' && isStale(cell.asOf, nowMs),
+    ),
+  );
 }
 
 function indexMatrix(matrix: CapabilityMatrix): ProfileIndex {

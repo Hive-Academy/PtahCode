@@ -491,7 +491,7 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
     total: 55, parts: { limit: 0 }, limitEvidence: { state: 'confirmed-room' },
   });
   expect(research.find(({ candidate }) => candidate === 'grok')).toMatchObject({
-    total: 55, parts: { limit: 0 }, limitEvidence: { status: 'no-usage-source' },
+    total: 50, parts: { limit: -5 }, limitEvidence: { status: 'no-usage-source' },
   });
   expect(research.find(({ candidate }) => candidate === 'opencode')).toMatchObject({
     total: 50, cause: 'option-cap',

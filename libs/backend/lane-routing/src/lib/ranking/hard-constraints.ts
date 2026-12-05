@@ -10,8 +10,9 @@
  * a hard constraint.
  *
  * Reviewer-family compares review and document-review executors with the
- * known authors from earlier roster phases. Pass `deferReviewerFamily` before
- * those executors are known.
+ * known authors from earlier roster phases, both mapped through
+ * `reviewFamilyOf` so same-vendor executors count as one family (Req 7.7).
+ * Pass `deferReviewerFamily` before those executors are known.
  *
  * A reviewer-family pin conflict falls back to eligible independent reviewers.
  * Any other pin failure makes the phase `pin-unavailable`. A pin matches a
@@ -25,6 +26,7 @@ import {
 } from '../contracts/route-decide-result.schema';
 import { EXCLUDED_LIMIT_STATE } from '../routing-constants';
 import type { RoutingCandidate } from './candidate.types';
+import { reviewFamilyOf } from './review-family';
 
 export type PhaseKind = (typeof PHASE_KINDS)[number];
 
@@ -131,7 +133,7 @@ function forbiddenReviewerFamilies(
   if (deferReviewerFamily || !includesKind(REVIEW_PHASE_KINDS, phase.kind)) {
     return null;
   }
-  return new Set(knownExecutors.map((executor) => executor.family));
+  return new Set(knownExecutors.map((executor) => reviewFamilyOf(executor.family)));
 }
 
 function exclusionRule(
@@ -157,7 +159,7 @@ function exclusionRule(
     const available = capabilitiesFromTools(names);
     if (required.some((capability) => !available.has(capability))) return 'missing-capability';
   }
-  if (forbiddenFamilies?.has(candidate.family) === true) {
+  if (forbiddenFamilies?.has(reviewFamilyOf(candidate.family)) === true) {
     return 'reviewer-family';
   }
   return null;

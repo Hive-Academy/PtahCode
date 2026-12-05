@@ -993,16 +993,59 @@ describe('requirement 13.4', () => {
     ).toThrow('chosen score must equal the matrix cell score');
   });
 
-  it('refuses a score outside the routing scale', () => {
-    expect(() => compileChosenReason(chosen({ score: 101 }))).toThrow(
-      'score must be an integer',
-    );
-    expect(() => compileChosenReason(chosen({ score: -1 }))).toThrow(
-      'score must be an integer',
-    );
+  it('accepts any integer score, as the result schema does (R15.1, AD11)', () => {
+    expect(compileChosenReason(chosen({ score: 112 }))).toContain('score 112');
+    expect(compileChosenReason(chosen({ score: -5 }))).toContain('score -5');
     expect(() => compileChosenReason(chosen({ score: 50.5 }))).toThrow(
       'score must be an integer',
     );
+    expect(() => compileChosenReason(chosen({ score: Number.NaN }))).toThrow(
+      'score must be an integer',
+    );
+  });
+
+  it('names the skill-table fallback with the decoded proposal and its threshold (R18.2)', () => {
+    const reasons = compilePreflightReasons({
+      answers: [
+        {
+          name: 'taskType',
+          source: 'skill-table',
+          reportedConfidence: null,
+          fallbackCause: 'low-confidence',
+          modelProposalOption: 'o1',
+          proposal: { value: 'FEATURE', confidence: 0.2, threshold: 0.5 },
+        },
+        {
+          name: 'depth',
+          source: 'skill-table',
+          reportedConfidence: null,
+          fallbackCause: 'timeout',
+        },
+      ],
+      missingInputs: [],
+    });
+    expect(reasons).toEqual([
+      'taskType source skill-table; confidence not applicable; fallback cause low-confidence',
+      'taskType fell back to skill table: low-confidence, proposal FEATURE at 0.2 below 0.5',
+      'depth source skill-table; confidence not applicable; fallback cause timeout',
+    ]);
+    expect(reasons.join('\n')).not.toMatch(/\bo1\b/);
+  });
+
+  it('adds no fallback line for a model answer even when a proposal is passed', () => {
+    const reasons = compilePreflightReasons({
+      answers: [
+        {
+          name: 'depth',
+          source: 'model',
+          reportedConfidence: 0.9,
+          fallbackCause: null,
+          proposal: { value: 'Full', confidence: 0.9, threshold: 0.5 },
+        },
+      ],
+      missingInputs: [],
+    });
+    expect(reasons).toEqual(['depth source model; model probability 0.9; fallback cause none']);
   });
 
   it('refuses a local cell without a sample count', () => {

@@ -13,6 +13,7 @@ import {
   type ModelRequestOutcome,
 } from './model-refine';
 import type { PreflightAnswerFacts } from '../reasons/compile-reasons';
+import { CONFIDENCE_THRESHOLD } from '../routing-constants';
 import type { OpenedCaller } from './phase-plan';
 
 export interface UsageTally {
@@ -20,6 +21,20 @@ export interface UsageTally {
   input: number | null;
   output: number | null;
   successes: number;
+  /**
+   * True when a request sent in this call reported no usable output count
+   * (R19). Absent reads as false; it is never set when `requests === 0`.
+   */
+  unreported?: boolean;
+}
+
+/**
+ * Opaque decision-model labels are `o1`, `o2`, ...; decoded values are
+ * `TASK_TYPES` / `DEPTHS` members or `<executorId>/<model>`, so a reader of a
+ * persisted row can tell the two apart (R18.3).
+ */
+export function isProposalLabel(value: string): boolean {
+  return /^o[1-9]\d*$/.test(value);
 }
 
 const PREFLIGHT_QUESTIONS = [
@@ -83,7 +98,7 @@ export function readPreflight(
 }
 
 export function emptyTally(): UsageTally {
-  return { requests: 0, input: 0, output: 0, successes: 0 };
+  return { requests: 0, input: 0, output: 0, successes: 0, unreported: false };
 }
 
 export function noteUsage(
@@ -92,6 +107,7 @@ export function noteUsage(
 ): void {
   if (outcome === null || !outcome.sent) return;
   tally.requests += 1;
+  if (outcome.usageUnreported === true) tally.unreported = true;
   if (!outcome.succeeded) return;
   tally.successes += 1;
   if (
@@ -147,10 +163,19 @@ function preflightAnswer<T extends string>(
   const value = accepted ? labeledValue(question.values, choice) : null;
   const source = accepted && value !== null ? 'model' : 'skill-table';
   const cause = source === 'model' ? null : sharedCause;
-  const proposal =
+  const label =
     validation !== undefined && validation.cause === 'low-confidence'
       ? validation.proposal
       : null;
+  const proposal =
+    label === null
+      ? null
+      : {
+          option: label.option,
+          value: labeledValue(question.values, label.option),
+          confidence: label.confidence,
+          threshold: CONFIDENCE_THRESHOLD,
+        };
   const confidence =
     source === 'model' && validation !== undefined
       ? validation.confidence
@@ -168,6 +193,15 @@ function preflightAnswer<T extends string>(
       source,
       reportedConfidence: confidence,
       fallbackCause: cause,
+      ...(proposal === null || source !== 'skill-table'
+        ? {}
+        : {
+            proposal: {
+              value: proposal.value,
+              confidence: proposal.confidence,
+              threshold: proposal.threshold,
+            },
+          }),
     },
   };
 }

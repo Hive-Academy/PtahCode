@@ -239,17 +239,37 @@ export async function callSystemOne(
     };
   }
   const usage = result.result.usage;
+  const answers = answersFromSystemOne(result.result, questions);
+  const outputTokens = reportedOutputTokens(
+    usage?.output_tokens,
+    [...answers.values()].some((answer) => answer.choice !== null),
+  );
   return {
     sent: true,
     succeeded: true,
     requestCause: null,
     notFoundDetail: null,
-    answers: answersFromSystemOne(result.result, questions),
+    answers,
     offered,
     inputTokens: tokenCount(usage?.input_tokens),
-    outputTokens: tokenCount(usage?.output_tokens),
+    outputTokens,
+    ...(outputTokens === null ? { usageUnreported: true } : {}),
     outcomeFigures: 0,
   };
+}
+
+/**
+ * R19: absent usage, or a reported 0 behind a parsed answer, is not a real
+ * count. The System One path copies `usage.output_tokens` verbatim, which is
+ * where an observed `0` comes from.
+ */
+function reportedOutputTokens(
+  value: number | undefined,
+  answerParsed: boolean,
+): number | null {
+  const count = tokenCount(value);
+  if (count === 0 && answerParsed) return null;
+  return count;
 }
 
 function logInputTokens(
@@ -366,6 +386,8 @@ export async function callStructured(
       offered,
       inputTokens: null,
       outputTokens: null,
+      // The structured completer returns no usage (R19).
+      usageUnreported: true,
       outcomeFigures: 0,
     };
   }
@@ -378,6 +400,7 @@ export async function callStructured(
     offered,
     inputTokens: null,
     outputTokens: null,
+    usageUnreported: true,
     outcomeFigures: 0,
   };
 }

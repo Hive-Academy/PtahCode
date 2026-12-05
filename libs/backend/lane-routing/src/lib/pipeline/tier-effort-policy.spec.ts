@@ -1,6 +1,10 @@
 import type { RoutingRule } from '@ptah-extension/shared';
 import { PHASE_KINDS, PHASE_SHAPES } from '../contracts/route-decide-args.schema';
-import { applyRoutingRule, policyForPhase } from './tier-effort-policy';
+import {
+  applyRoutingRule,
+  EFFORT_FLOOR_PHASE_KINDS,
+  policyForPhase,
+} from './tier-effort-policy';
 
 describe('policyForPhase', () => {
   it.each(['plan', 'architecture', 'batch'] as const)(
@@ -185,6 +189,16 @@ describe('policyForPhase', () => {
         }
       }
     }
+  });
+
+  it('EFFORT_FLOOR_PHASE_KINDS lists exactly the kinds of rules R1 and R2 (R14.1)', () => {
+    const ruleKinds = PHASE_KINDS.filter((kind) =>
+      [undefined, 1000, 12000].some((weight) => {
+        const { ruleId } = policyForPhase(kind, undefined, weight);
+        return ruleId === 'R1' || ruleId === 'R2';
+      }),
+    );
+    expect([...EFFORT_FLOOR_PHASE_KINDS].sort()).toEqual([...ruleKinds].sort());
   });
 });
 

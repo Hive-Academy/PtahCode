@@ -16,7 +16,10 @@ import {
   type LaneLimitState,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
-import type { RouteLimitEvidence } from '../route-candidate-source.port';
+import type {
+  RouteLimitEvidence,
+  RouteLimitWindow,
+} from '../route-candidate-source.port';
 
 export interface LaneCandidate {
   readonly kind: 'lane';
@@ -31,6 +34,8 @@ export interface LaneCandidate {
   readonly limitState: LaneLimitState;
   readonly limitEvidence?: LimitEvidence;
   readonly modelLimits?: RouteLimitEvidence['modelLimits'];
+  /** Usage window from the limit evidence; absent when the source reports none (R9.2). */
+  readonly limitWindow?: RouteLimitWindow;
   /** Copied from the row. `0` means unranked and is preserved. */
   readonly preferredRank?: number;
 }
@@ -136,6 +141,7 @@ export function toLaneCandidate(
     limitState: limitEvidence?.state ?? limitStateForCandidate(id, limits),
     ...(limitEvidence === undefined ? {} : { limitEvidence }),
     ...(entry?.modelLimits === undefined ? {} : { modelLimits: entry.modelLimits }),
+    ...(entry?.window === undefined ? {} : { limitWindow: entry.window }),
     ...(typeof row.preferredRank === 'number'
       ? { preferredRank: row.preferredRank }
       : {}),

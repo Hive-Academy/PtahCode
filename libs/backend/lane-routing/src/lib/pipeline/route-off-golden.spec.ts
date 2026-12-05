@@ -1,8 +1,9 @@
 /**
  * Off-mode golden (TASK_2026_2328_5bd6, batch B1).
  *
- * Pins gate results with performance routing off. H1 gives unknown lanes
- * with no usage source a zero quota adjustment. H3 lifts the system CLI
+ * Pins gate results with performance routing off. Unknown lanes with no
+ * usage source take the same limit part as any unknown lane (TASK_2026_2404_442d
+ * R16), and exploration is counted only in `parts.exploration` (R15.3). H3 lifts the system CLI
  * promotion veto in the legacy scorer. The focused score spec pins Codex
  * promotion and this fixture retains Codex without a usable model profile.
  * This spec reads the golden fixture without rewriting it.
@@ -413,7 +414,7 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
       });
       expect(candidateRow(result, 'codex')).toMatchObject({
         total: 50,
-        parts: { learned: 5, exploration: 5, sampleCount: 0 },
+        parts: { learned: 0, exploration: 5, sampleCount: 0 },
       });
     },
   },
@@ -495,7 +496,7 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
       });
       expect(candidateRow(result, 'subagent:implement')).toMatchObject({
         total: 58,
-        parts: { learned: 13, exploration: 5, sampleCount: 2 },
+        parts: { learned: 8, exploration: 5, sampleCount: 2 },
       });
       expect(candidateRow(result, 'grok')).toMatchObject({
         total: 57,

@@ -8,6 +8,11 @@ export interface ChoiceInput {
   readonly effortFixed: boolean;
   /** The caller allows exploration for this phase and rule match. */
   readonly exploreTurn: boolean;
+  /**
+   * Lowest effort the returned pair may have (Requirement 14). A lower-effort
+   * pair is allowed only with `EFFORT_FLOOR_SAMPLES` runs of its own.
+   */
+  readonly effortFloor?: ModelEffort;
 }
 
 export type EvidenceSource = 'pair' | 'model' | 'family' | 'prior';

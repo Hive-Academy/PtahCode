@@ -96,6 +96,11 @@ export interface GatheredCall {
   readonly detailReasons: readonly string[];
   /** Wall-clock timestamp captured for this gather, used for evidence age. */
   readonly nowMs?: number;
+  /**
+   * The `seed-catalog-unmatched:` host text for this call (R10.3 `seed-unmatched`).
+   * The same line also stays in `matrix.reasons` for the trace.
+   */
+  readonly seedUnmatched?: string;
   /** Phases with resolved machine capabilities when `phases` was provided. */
   readonly resolvedPhases?: GatePhases;
   /** Candidate tool lists by phase when `phases` was provided. */
@@ -317,6 +322,7 @@ export async function gatherRouteCall(input: {
     missing,
     detailReasons,
     nowMs: input.nowMs,
+    ...(catalogReason === undefined ? {} : { seedUnmatched: catalogReason }),
     ...(resolvedPhases === undefined ? {} : { resolvedPhases }),
     ...(toolResult === undefined ? {} : { toolNamesByPhase: toolResult.byPhase }),
   };

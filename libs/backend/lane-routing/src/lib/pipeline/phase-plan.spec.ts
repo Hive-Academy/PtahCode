@@ -1085,7 +1085,8 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     expect(designSubagent?.scored.total).toBe(100);
     expect(designSubagent?.scored.parts).toMatchObject({
       prior: 50,
-      learned: 5,
+      learned: 0,
+      exploration: 5,
       preference: 12,
       limit: -5,
       override: 38,
@@ -1096,6 +1097,7 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       designParts
         ? designParts.prior +
             designParts.learned +
+            (designParts.exploration ?? 0) +
             designParts.preference +
             designParts.limit +
             (designParts.override ?? 0)

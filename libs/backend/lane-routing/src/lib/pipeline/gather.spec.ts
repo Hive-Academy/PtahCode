@@ -13,7 +13,7 @@ import { parseSeedDocument } from '../matrix/seed-document';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
 import { emptyRotationState } from '../ranking/rotation.store';
 import { constrainPhase } from '../ranking/hard-constraints';
-import type { RouteCandidateSource } from '../route-candidate-source.port';
+import type { RouteCandidateSource, RouteLimitEvidence } from '../route-candidate-source.port';
 import { NEUTRAL_SCORE } from '../routing-constants';
 import {
   candidatesForPhase,
@@ -221,6 +221,8 @@ describe('gatherRouteCall', () => {
     const gathered = await promise;
     expect(gathered.matrix.reasons.filter(reason => reason.startsWith('seed-catalog-unmatched:')))
       .toEqual(['seed-catalog-unmatched: openai/fast-codex']);
+    // R10.3: the same host text is a structured input for the seed-unmatched warning.
+    expect(gathered.seedUnmatched).toBe('seed-catalog-unmatched: openai/fast-codex');
   });
 
   it.each(['outcomes pending', 'outcomes ready'] as const)('reports matrix cutoff with %s', async (condition) => {
@@ -410,6 +412,37 @@ describe('gatherRouteCall', () => {
     });
     expect(gathered.missing).not.toContain('limits');
     expect(gathered.nowMs).toBe(1_700_000_060_000);
+    expect(gathered.seedUnmatched).toBeUndefined();
+  });
+
+  it('carries the reported usage window onto the lane and never invents one (R9.2)', async () => {
+    const window = { name: 'weekly', usedPct: 91, resetsAt: 1_700_100_000_000 };
+    const evidenceMap = new Map<string, RouteLimitEvidence>([
+      ['codex', { state: 'near-limit', lookup: 'ok', status: 'available', readAt: 1_700_000_000_000, window }],
+      ['grok', { state: 'confirmed-room', lookup: 'ok', status: 'available', readAt: 1_700_000_000_000 }],
+    ]);
+    const gathered = await gatherRouteCall({
+      source: {
+        rows: async () => [lane('codex'), lane('grok')],
+        limits: async () => null,
+        limitEvidence: async () => evidenceMap,
+        roles: async () => [],
+      },
+      listing: { list: async () => [{ id: 'gpt-5', provenance: 'reported' }] },
+      matrix: neutralMatrix(),
+      rotation: okRotation(),
+      logger: testLogger(),
+      nowMs: 1_700_000_060_000,
+      listingBudgetMs: 100,
+    });
+    const [codex, grok] = gathered.lanes;
+    expect(codex.limitWindow).toEqual(window);
+    // The strict result-schema evidence keeps its four fields; the window is separate.
+    expect(codex.limitEvidence).toEqual({
+      state: 'near-limit', lookup: 'ok', status: 'available', readAt: 1_700_000_000_000,
+    });
+    expect(grok.limitWindow).toBeUndefined();
+    expect('limitWindow' in grok).toBe(false);
   });
 
   it('records per-lane model listing statuses (ok, timeout, error, empty, unregistered) without global line', async () => {

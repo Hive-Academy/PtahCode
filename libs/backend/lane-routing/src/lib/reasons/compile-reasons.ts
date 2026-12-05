@@ -28,8 +28,6 @@ import {
   EXPLANATION_PREFERENCE_DIAGNOSTICS_CAP,
   EXPLORATION_MIN_SAMPLES,
   EXPLORATION_PERIOD,
-  SCORE_MAX,
-  SCORE_MIN,
 } from '../routing-constants';
 import { formatConfidence } from './confidence';
 
@@ -161,6 +159,15 @@ export interface PreflightAnswerFacts {
   readonly fallbackCause: FallbackCause | null;
   readonly discardedModelText?: string;
   readonly modelProposalOption?: string;
+  /**
+   * Decoded proposal that missed the threshold (R18.2). Set only on a
+   * skill-table answer. `value` is a `TASK_TYPES` / `DEPTHS` member, never a label.
+   */
+  readonly proposal?: {
+    readonly value: string | null;
+    readonly confidence: number | null;
+    readonly threshold: number;
+  };
 }
 
 export interface AggregateDiagnostic {
@@ -247,11 +254,13 @@ function assertClause(label: string, value: string): void {
   }
 }
 
+/**
+ * The chosen-row score is the additive total, which preference or override
+ * points can lift above `SCORE_MAX` (R15.1, AD11), so only integrality is checked.
+ */
 function assertScore(score: number): void {
-  if (!Number.isInteger(score) || score < SCORE_MIN || score > SCORE_MAX) {
-    throw new Error(
-      `score must be an integer from ${SCORE_MIN} to ${SCORE_MAX}`,
-    );
+  if (!Number.isInteger(score)) {
+    throw new Error('score must be an integer');
   }
 }
 
@@ -699,11 +708,28 @@ export function compilePreflightReasons(input: {
         fallbackClause(answer.fallbackCause),
       ]),
     );
+    const fallback = skillTableFallbackReason(answer);
+    if (fallback !== null) reasons.push(fallback);
   }
   for (const missing of uniqueMissing(input.missingInputs)) {
     reasons.push(MISSING_INPUT_REASON[missing]);
   }
   return reasons;
+}
+
+/**
+ * R18.2: "taskType fell back to skill table: <cause>, proposal <value> at
+ * <confidence> below <threshold>". Built from the enum value and numbers only.
+ */
+function skillTableFallbackReason(answer: PreflightAnswerFacts): string | null {
+  const proposal = answer.proposal;
+  if (answer.source !== 'skill-table' || proposal === undefined) return null;
+  const value = proposal.value ?? 'undecoded';
+  assertToken('proposal value', value);
+  const confidence = proposal.confidence === null
+    ? NO_CONFIDENCE_REPORTED
+    : formatConfidence(proposal.confidence);
+  return `${answer.name} fell back to skill table: ${answer.fallbackCause ?? 'none'}, proposal ${value} at ${confidence} below ${formatConfidence(proposal.threshold)}`;
 }
 
 function excludedKey(fact: ExcludedCandidateFact): string {

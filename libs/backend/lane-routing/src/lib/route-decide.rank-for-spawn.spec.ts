@@ -229,7 +229,7 @@ describe('rankForSpawn', () => {
     })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('at-limit') });
   });
 
-  it('excludes a same-owner no-meter pool mark and scores a clean no-meter lane with zero limit adjustment', async () => {
+  it('excludes a same-owner no-meter pool mark and scores a clean no-meter lane with the unknown limit adjustment (R16)', async () => {
     const { service, source } = modelFixture(['claude-sonnet-4-6']);
     const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
     const result = await service.rankForSpawn({ task: 'Implement routing' }, {
@@ -243,7 +243,7 @@ describe('rankForSpawn', () => {
     expect(store.mock.calls[0][1][0]).toMatchObject({
       candidates: expect.arrayContaining([
         expect.objectContaining({ candidate: 'antigravity', disposition: 'excluded', rule: 'at-limit' }),
-        expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: 0 }) }),
+        expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: -5 }) }),
       ]),
     });
   });

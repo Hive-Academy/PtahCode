@@ -100,6 +100,11 @@ export interface ModelRequestOutcome<
   readonly prunedLanes?: ReadonlyMap<string, ReadonlyMap<string, PrunedCause>>;
   readonly inputTokens: number | null;
   readonly outputTokens: number | null;
+  /**
+   * True when a sent request succeeded but the provider reported no usage, or
+   * reported 0 output tokens for a parsed answer (R19). `outputTokens` is null then.
+   */
+  readonly usageUnreported?: boolean;
   readonly outcomeFigures: number;
 }
 
