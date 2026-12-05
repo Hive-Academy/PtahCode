@@ -121,6 +121,8 @@ export interface CodexChatAdapterPorts {
     readonly secrets?: CodexMcpSecrets;
     /** Electron main chat waits for its authenticated Ptah catalog before turn/start. */
     readonly awaitPtahCatalog?: (signal: AbortSignal) => Promise<boolean>;
+    /** Releases only this open's Ptah credential, including failed pre-stage opens. */
+    readonly releasePtahCredential?: () => void;
   }>;
   createScope(sink: ApprovalSink): CodexChatScope;
   /** Host-owned resolution for a session scope; absent hosts resolve the runtime token. */
@@ -409,6 +411,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let session: TrackedSession | undefined;
     let stagedId: SessionId | undefined;
     let lease: CodexChatDriverLease | undefined;
+    let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
     let admissionRejected = false;
     try {
       const consumer = config.consumer ?? 'chat';
@@ -425,7 +428,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
           : config;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
-      const prepared = preserveTurnSettings
+      prepared = preserveTurnSettings
         ? {
             ...resolved,
             profile: { ...resolved.profile, model: undefined, effort: undefined },
@@ -587,6 +590,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
           this.failure(cleanupError, 'lifecycle cleanup');
         }
       }
+      try {
+        prepared?.releasePtahCredential?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'credential cleanup');
+      }
       sink?.dispose();
       try {
         await this.cleanupOpen(context, scope);
@@ -609,8 +617,14 @@ export class CodexChatAdapter implements NativeChatAdapter {
       prepared.profile.consumer !== (config.consumer ?? 'chat') ||
       !!resumeId !== !!prepared.resume ||
       (resumeId && prepared.resume?.threadId !== resumeId)
-    )
+    ) {
+      try {
+        prepared.releasePtahCredential?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'credential cleanup');
+      }
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
+    }
     return prepared;
   }
 

@@ -1131,8 +1131,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         }
       };
       let skill: CodexTurnInput['skill'];
+      let lastLookupError: LaneTurnInputRefusal | undefined;
       do {
-        skill = await lookup();
+        try {
+          skill = await lookup();
+          lastLookupError = undefined;
+        } catch (error) {
+          if (!retryMissing) throw error;
+          lastLookupError = error instanceof LaneTurnInputRefusal
+            ? error
+            : new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, { cause: error });
+        }
         if (skill || deadline === undefined) break;
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
@@ -1140,6 +1149,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           setTimeout(resolve, Math.min(CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS, remaining)),
         );
       } while (deadline !== undefined && Date.now() < deadline);
+      if (lastLookupError) throw lastLookupError;
       if (!skill)
         throw new LaneTurnInputRefusal(
           'This Codex skill is no longer available or enabled.',

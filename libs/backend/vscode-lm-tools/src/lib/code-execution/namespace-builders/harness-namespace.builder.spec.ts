@@ -1452,12 +1452,34 @@ describe('buildHarnessNamespace — createSkill', () => {
   });
 
   it('throws and skips write when the skill already exists', async () => {
-    existsSync.mockReturnValue(true);
+    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
+    existsSync.mockImplementation((candidate: string) => candidate === skillPath);
+    fsp.readFile.mockResolvedValue('# Different instructions');
     const { deps } = makeDeps();
     await expect(
       buildHarnessNamespace(deps).createSkill('my-skill', 'd', 'c'),
     ).rejects.toThrow(/already exists/);
     expect(fsp.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('retries projection for an identical source left by a failed reconcile', async () => {
+    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
+    let writtenBody = '';
+    existsSync.mockImplementation((candidate: string) => candidate === skillPath && writtenBody.length > 0);
+    fsp.writeFile.mockImplementation(async (_candidate: string, body: string) => {
+      writtenBody = body;
+    });
+    fsp.readFile.mockImplementation(async () => writtenBody);
+    const reconcileCreatedSkill = jest.fn()
+      .mockRejectedValueOnce(new Error('temporary copy failure'))
+      .mockResolvedValueOnce(undefined);
+    const { deps } = makeDeps({ reconcileCreatedSkill });
+    const create = () => buildHarnessNamespace(deps).createSkill('my-skill', 'd', '# Body');
+
+    await expect(create()).rejects.toThrow(/native skill projection failed/);
+    await expect(create()).resolves.toMatchObject({ skillId: 'my-skill' });
+    expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+    expect(reconcileCreatedSkill).toHaveBeenCalledTimes(2);
   });
 
   // -----------------------------------------------------------------------

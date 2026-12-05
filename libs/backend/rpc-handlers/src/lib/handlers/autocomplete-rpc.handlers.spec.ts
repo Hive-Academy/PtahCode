@@ -96,7 +96,10 @@ interface Harness {
   sentry: MockSentryService;
 }
 
-function makeHarness(codexRuntime?: { list: jest.Mock }): Harness {
+function makeHarness(
+  codexRuntime?: { list: jest.Mock },
+  workspaceProvider?: { getWorkspaceRoot: jest.Mock },
+): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
   const agentDiscovery = createMockAgentDiscovery();
@@ -110,6 +113,7 @@ function makeHarness(codexRuntime?: { list: jest.Mock }): Harness {
     commandDiscovery,
     sentry as unknown as SentryService,
     codexRuntime,
+    workspaceProvider,
   );
 
   return {
@@ -249,14 +253,29 @@ describe('AutocompleteRpcHandlers', () => {
   describe('autocomplete:commands', () => {
     it('returns only enabled native Codex skills from the active workspace context', async () => {
       const codexRuntime = { list: jest.fn().mockResolvedValue(['find-skills', 'other']) };
-      const h = makeHarness(codexRuntime);
+      const workspaceProvider = { getWorkspaceRoot: jest.fn().mockReturnValue('/active') };
+      const h = makeHarness(codexRuntime, workspaceProvider);
       h.handlers.register();
       const result = await call<{ commands: Array<{ name: string }> }>(h, 'autocomplete:commands', {
         providerId: 'openai-codex', workspaceRoot: '/work', query: 'find',
       });
       expect(result.commands.map((command) => command.name)).toEqual(['find-skills']);
       expect(codexRuntime.list).toHaveBeenCalledWith('/work');
+      expect(workspaceProvider.getWorkspaceRoot).not.toHaveBeenCalled();
       expect(h.commandDiscovery.searchCommands).not.toHaveBeenCalled();
+    });
+
+    it('uses the active workspace for Codex when the request omits its root', async () => {
+      const codexRuntime = { list: jest.fn().mockResolvedValue(['find-skills']) };
+      const workspaceProvider = { getWorkspaceRoot: jest.fn().mockReturnValue('/active') };
+      const h = makeHarness(codexRuntime, workspaceProvider);
+      h.handlers.register();
+      const result = await call<{ commands: Array<{ name: string }> }>(h, 'autocomplete:commands', {
+        providerId: 'openai-codex', query: 'find',
+      });
+      expect(result.commands.map((command) => command.name)).toEqual(['find-skills']);
+      expect(workspaceProvider.getWorkspaceRoot).toHaveBeenCalledTimes(1);
+      expect(codexRuntime.list).toHaveBeenCalledWith('/active');
     });
 
     it('does not borrow Claude commands for an unsupported provider', async () => {

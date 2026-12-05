@@ -168,7 +168,7 @@ async function listGatewayTools(
   gateway: IMcpGateway,
   scope: McpGatewayScope,
   request: MCPRequest,
-): Promise<McpGatewayTool[]> {
+): Promise<{ tools: McpGatewayTool[]; names: ReadonlyMap<string, string> }> {
   const listed = await gateway.listTools(scope, request._abortSignal);
   const host = hostToolNames();
   const tools = listed
@@ -185,8 +185,8 @@ async function listGatewayTools(
     }))
     .filter(({ tool }) => !host.has(tool.name))
     .sort((a, b) => (a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0));
-  rememberGatewayNames(gateway, scope, request._callerCli, tools);
-  return tools.map(({ tool }) => tool);
+  const names = rememberGatewayNames(gateway, scope, request._callerCli, tools);
+  return { tools: tools.map(({ tool }) => tool), names };
 }
 
 function rememberGatewayNames(
@@ -194,7 +194,7 @@ function rememberGatewayNames(
   scope: McpGatewayScope,
   callerCli: string | undefined,
   tools: readonly { readonly tool: McpGatewayTool; readonly originalName: string }[],
-): void {
+): ReadonlyMap<string, string> {
   let byScope = gatewayNamesByScope.get(gateway);
   if (byScope === undefined) {
     byScope = new Map();
@@ -202,11 +202,13 @@ function rememberGatewayNames(
   }
   const key = gatewayScopeKey(scope, callerCli);
   byScope.delete(key);
-  byScope.set(key, new Map(tools.map(({ tool, originalName }) => [tool.name, originalName])));
+  const names = new Map(tools.map(({ tool, originalName }) => [tool.name, originalName]));
+  byScope.set(key, names);
   if (byScope.size > MAX_GATEWAY_SCOPES) {
     const oldest = byScope.keys().next().value;
     if (oldest !== undefined) byScope.delete(oldest);
   }
+  return names;
 }
 
 /**
@@ -222,7 +224,7 @@ export async function listGatewayToolsForList(
   const scope = gatewayScopeOf(request, context);
   if (scope === undefined) return [];
   try {
-    return await listGatewayTools(gateway, scope, request);
+    return (await listGatewayTools(gateway, scope, request)).tools;
   } catch (error) {
     // degradation-audit: reported - logged at warn; one failing hub must not
     // take the host tool list down, so the caller gets Ptah's tools only.
@@ -317,8 +319,7 @@ export async function routeGatewayCall(
   let originalName = gatewayNamesByScope.get(gateway)?.get(key)?.get(name);
   if (originalName === undefined && relist) {
     try {
-      await listGatewayTools(gateway, scope, request);
-      originalName = gatewayNamesByScope.get(gateway)?.get(key)?.get(name);
+      originalName = (await listGatewayTools(gateway, scope, request)).names.get(name);
     } catch (error) {
       // degradation-audit: reported - logged at warn; the re-list is best
       // effort and the caller gets an explicit "unknown tool" answer.

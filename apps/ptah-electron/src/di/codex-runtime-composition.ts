@@ -843,6 +843,18 @@ function createElectronCodexAdapterPorts(
   const { tabId, preparedTabs } = context.state;
   const { deps, broadcaster } = host;
   const { createScope } = scope;
+  const credentialReleases = new Map<string, () => void>();
+  const releaseCredential = (release: (() => void) | undefined): void => {
+    if (!release) return;
+    try {
+      release();
+    } catch (error) {
+      logger.error(
+        'Codex Ptah MCP credential cleanup failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  };
   const ports = createCodexChatHostPorts({
     ...deps,
     billingAuth: {
@@ -949,20 +961,22 @@ function createElectronCodexAdapterPorts(
       return prepared;
     },
     sessions: {
-      opened: (id, prepared) => sessions.opened(id, prepared),
-      closed: (id) => {
-        const routingId = tabId(id);
+      opened: (id, prepared) => {
+        if (prepared.releasePtahCredential)
+          credentialReleases.set(id, prepared.releasePtahCredential);
         try {
-          const credentials = container.isRegistered(
-            PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
-            true,
-          )
-            ? container.resolve<IMcpCallerCredentials>(
-                PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
-              )
-            : undefined;
-          credentials?.revokeSubject(id);
-          if (routingId !== id) credentials?.revokeSubject(routingId);
+          sessions.opened(id, prepared);
+        } catch (error) {
+          credentialReleases.delete(id);
+          releaseCredential(prepared.releasePtahCredential);
+          throw error;
+        }
+      },
+      closed: (id) => {
+        const release = credentialReleases.get(id);
+        credentialReleases.delete(id);
+        try {
+          releaseCredential(release);
         } finally {
           sessions.closed(id);
         }

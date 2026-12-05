@@ -3,7 +3,11 @@ import { realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { CodexHomeAuthService } from '@ptah-extension/auth-providers';
-import { CodexChatAdapterError, PTAH_MCP_PORT, PTAH_UI_HINT_CODEX } from '@ptah-extension/agent-sdk';
+import {
+  CodexChatAdapterError,
+  PTAH_MCP_PORT,
+  PTAH_UI_HINT_CODEX,
+} from '@ptah-extension/agent-sdk';
 import type {
   CodexChatAdapterPorts,
   HostAttentionCoordinator,
@@ -20,7 +24,10 @@ import {
 } from '@ptah-extension/codex-runtime';
 import type { IMcpCallerCredentials } from '@ptah-extension/platform-core';
 import { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from '@ptah-extension/platform-core';
-import type { McpSessionEvidence, McpSessionEvidenceKey } from '@ptah-extension/vscode-lm-tools';
+import type {
+  McpSessionEvidence,
+  McpSessionEvidenceKey,
+} from '@ptah-extension/vscode-lm-tools';
 import {
   type McpHttpServerOverride,
   codexSandboxModeSchema,
@@ -351,6 +358,7 @@ export function createCodexChatHostPorts(
         mcpServers.set(server.name, server);
       }
       const secrets = new Map(user.secrets);
+      let releasePtahCredential: (() => void) | undefined;
       let attachmentSince = 0;
       if (ptahSessionUrl) {
         for (const reference of secrets.keys()) {
@@ -360,8 +368,16 @@ export function createCodexChatHostPorts(
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
         try {
           attachmentSince = Date.now();
-          if (!deps.mcpCredentials || !routingId)
+          const credentials = deps.mcpCredentials;
+          if (!credentials || !routingId)
             throw new Error('Codex chat credential port is unavailable');
+          const credentialSubject = `codex-chat:${randomUUID()}`;
+          let released = false;
+          releasePtahCredential = () => {
+            if (released) return;
+            credentials.revokeSubject(credentialSubject);
+            released = true;
+          };
           const tab = TabId.safeParse(input.tabId ?? '');
           const session = SessionId.safeParse(sessionId);
           const codexGatewayPrompt =
@@ -371,14 +387,17 @@ export function createCodexChatHostPorts(
           if (!codexGatewayPrompt) {
             deps.logger.warn(
               'Workspace MCP connectors withheld from Codex chat because no approval route is available.',
-              { code: 'codex-gateway-approval-unavailable', sessionId: routingId },
+              {
+                code: 'codex-gateway-approval-unavailable',
+                sessionId: routingId,
+              },
             );
           }
           const token = z
             .string()
             .regex(/^[A-Za-z0-9_-]{43}$/)
             .parse(
-              deps.mcpCredentials.issue(
+              credentials.issue(
                 {
                   kind: 'session',
                   sessionId: routingId,
@@ -391,7 +410,7 @@ export function createCodexChatHostPorts(
                     },
                   }),
                 },
-                routingId,
+                credentialSubject,
                 INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
               ),
             );
@@ -405,6 +424,17 @@ export function createCodexChatHostPorts(
           });
           secrets.set(CODEX_CHAT_PTAH_AUTH_REFERENCE, token);
         } catch {
+          try {
+            releasePtahCredential?.();
+          } catch (cleanupError) {
+            deps.logger.error(
+              '[CodexChatHostPorts] Ptah MCP credential cleanup failed.',
+              cleanupError instanceof Error
+                ? cleanupError
+                : new Error(String(cleanupError)),
+            );
+          }
+          releasePtahCredential = undefined;
           mcpServers.delete('ptah');
           deps.logger.warn(
             'Ptah MCP credential is unavailable for Codex chat.',
@@ -423,131 +453,165 @@ export function createCodexChatHostPorts(
           path: new URL(ptahSessionUrl).pathname,
         });
       }
-      const entries: CodexExecutionProfileInput['paths']['entries'] = {};
-      const paths = [
-        cwd,
-        seed.home,
-        ...('files' in config ? (config.files ?? []) : []),
-      ];
-      for (const path of paths) {
-        const absolute = resolve(cwd, path);
-        try {
-          const [info, canonical] = await Promise.all([
-            stat(absolute),
-            realpath(absolute),
-          ]);
-          entries[absolute] = {
-            kind: info.isDirectory() ? 'directory' : 'file',
-            realpath: canonical,
-          };
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            !('code' in error) ||
-            error.code !== 'ENOENT'
-          )
-            throw error;
-          entries[absolute] = { kind: 'missing' };
-        }
-      }
-      const profileInput: CodexExecutionProfileInput = {
-        paths: {
-          platform: process.platform === 'win32' ? 'win32' : 'posix',
-          baseDirectory: cwd,
-          entries,
-        },
-        session: {
-          contextId: resume?.contextId ?? randomUUID(),
-          consumer,
-          normalizedHome: seed.home,
-          providerId: seed.providerId,
-          workspaceId: workspacePath,
+      try {
+        const entries: CodexExecutionProfileInput['paths']['entries'] = {};
+        const paths = [
           cwd,
-          model: seed.model,
-          effort: config.effort,
-          permissionLevel:
-            config.permissionLevel ??
-            deps.readSavedPermissionLevel(workspacePath),
-          systemPrompt: config.systemPrompt,
-          enhancedPrompt: config.enhancedPromptsContent,
-          outputStyle: config.outputStyleBody,
-          attachments: [
-            ...('files' in config ? (config.files ?? []) : []).map((path) => ({
-              type: 'file' as const,
-              path,
-            })),
-            ...('images' in config ? (config.images ?? []) : []).map(
-              (image) => ({ type: 'image' as const, ...image }),
-            ),
-          ],
-          ...(mcpServers.size > 0
-            ? { mcpServers: [...mcpServers.values()] }
-            : {}),
-        },
-      };
-      let developerPrompt = profileInput.session.developerPrompt;
-      if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
-        developerPrompt = [developerPrompt, PTAH_NATIVE_TOOL_POLICY]
-          .filter((part) => part !== undefined)
-          .join('\n\n');
-      }
-      if (
-        config.ptahUiFence === true &&
-        (config.mcpToolProfile ?? 'coding') === 'coding'
-      ) {
-        developerPrompt = [developerPrompt, PTAH_UI_HINT_CODEX]
-          .filter((part) => part !== undefined)
-          .join('\n\n');
-      }
-      const profile = buildCodexExecutionProfile({
-        ...profileInput,
-        session: {
-          ...profileInput.session,
-          developerPrompt,
-          codexSandboxMode: codexSandboxModeSchema.parse(
-            deps.workspaceProvider.getConfiguration(
-              'ptah',
-              'agentOrchestration.codexSandboxMode',
-              DEFAULT_CODEX_SANDBOX_MODE,
-            ),
-          ),
-        },
-      });
-      if (
-        resume &&
-        (resume.normalizedHome !== profile.normalizedHome ||
-          normalizeCodexWorkspaceKey(resume.workspaceId, process.platform) !==
-            normalizeCodexWorkspaceKey(profile.workspaceId, process.platform) ||
-          resume.providerId !== profile.providerId)
-      )
-        throw new Error('Native resume identity mismatch');
-      const billingMode = await resolveBillingMode(
-        profile.normalizedHome,
-        deps.billingAuth,
-        deps.logger,
-      );
-      const awaitPtahCatalog = consumer === 'chat' &&
-        ptahSessionUrl &&
-        mcpServers.get('ptah')?.authReference === CODEX_CHAT_PTAH_AUTH_REFERENCE &&
-        deps.catalogProbe
-        ? async (signal: AbortSignal): Promise<boolean> => {
-            const evidence = await deps.catalogProbe?.waitForSessionCatalog(
-              {
-                port: Number(new URL(ptahSessionUrl).port),
-                sessionId: routingId as string,
-                workspaceRoot: cwd,
-                toolProfile: 'coding',
-              },
-              CODEX_CHAT_CATALOG_TIMEOUT_MS,
-              signal,
-              attachmentSince,
-            );
-            return evidence?.catalogServedAt !== undefined;
+          seed.home,
+          ...('files' in config ? (config.files ?? []) : []),
+        ];
+        for (const path of paths) {
+          const absolute = resolve(cwd, path);
+          try {
+            const [info, canonical] = await Promise.all([
+              stat(absolute),
+              realpath(absolute),
+            ]);
+            entries[absolute] = {
+              kind: info.isDirectory() ? 'directory' : 'file',
+              realpath: canonical,
+            };
+          } catch (error) {
+            if (
+              !(error instanceof Error) ||
+              !('code' in error) ||
+              error.code !== 'ENOENT'
+            )
+              throw error;
+            entries[absolute] = { kind: 'missing' };
           }
-        : undefined;
-      return secrets.size > 0
-        ? { profile, resume, secrets, billingMode, ...(awaitPtahCatalog && { awaitPtahCatalog }) }
-        : { profile, resume, billingMode, ...(awaitPtahCatalog && { awaitPtahCatalog }) };
+        }
+        const profileInput: CodexExecutionProfileInput = {
+          paths: {
+            platform: process.platform === 'win32' ? 'win32' : 'posix',
+            baseDirectory: cwd,
+            entries,
+          },
+          session: {
+            contextId: resume?.contextId ?? randomUUID(),
+            consumer,
+            normalizedHome: seed.home,
+            providerId: seed.providerId,
+            workspaceId: workspacePath,
+            cwd,
+            model: seed.model,
+            effort: config.effort,
+            permissionLevel:
+              config.permissionLevel ??
+              deps.readSavedPermissionLevel(workspacePath),
+            systemPrompt: config.systemPrompt,
+            enhancedPrompt: config.enhancedPromptsContent,
+            outputStyle: config.outputStyleBody,
+            attachments: [
+              ...('files' in config ? (config.files ?? []) : []).map(
+                (path) => ({
+                  type: 'file' as const,
+                  path,
+                }),
+              ),
+              ...('images' in config ? (config.images ?? []) : []).map(
+                (image) => ({ type: 'image' as const, ...image }),
+              ),
+            ],
+            ...(mcpServers.size > 0
+              ? { mcpServers: [...mcpServers.values()] }
+              : {}),
+          },
+        };
+        let developerPrompt = profileInput.session.developerPrompt;
+        if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
+          developerPrompt = [developerPrompt, PTAH_NATIVE_TOOL_POLICY]
+            .filter((part) => part !== undefined)
+            .join('\n\n');
+        }
+        if (
+          config.ptahUiFence === true &&
+          (config.mcpToolProfile ?? 'coding') === 'coding'
+        ) {
+          developerPrompt = [developerPrompt, PTAH_UI_HINT_CODEX]
+            .filter((part) => part !== undefined)
+            .join('\n\n');
+        }
+        const profile = buildCodexExecutionProfile({
+          ...profileInput,
+          session: {
+            ...profileInput.session,
+            developerPrompt,
+            codexSandboxMode: codexSandboxModeSchema.parse(
+              deps.workspaceProvider.getConfiguration(
+                'ptah',
+                'agentOrchestration.codexSandboxMode',
+                DEFAULT_CODEX_SANDBOX_MODE,
+              ),
+            ),
+          },
+        });
+        if (
+          resume &&
+          (resume.normalizedHome !== profile.normalizedHome ||
+            normalizeCodexWorkspaceKey(resume.workspaceId, process.platform) !==
+              normalizeCodexWorkspaceKey(
+                profile.workspaceId,
+                process.platform,
+              ) ||
+            resume.providerId !== profile.providerId)
+        )
+          throw new Error('Native resume identity mismatch');
+        const billingMode = await resolveBillingMode(
+          profile.normalizedHome,
+          deps.billingAuth,
+          deps.logger,
+        );
+        const awaitPtahCatalog =
+          consumer === 'chat' &&
+          ptahSessionUrl &&
+          mcpServers.get('ptah')?.authReference ===
+            CODEX_CHAT_PTAH_AUTH_REFERENCE &&
+          deps.catalogProbe
+            ? async (signal: AbortSignal): Promise<boolean> => {
+                const evidence = await deps.catalogProbe?.waitForSessionCatalog(
+                  {
+                    port: Number(new URL(ptahSessionUrl).port),
+                    sessionId: routingId as string,
+                    workspaceRoot: cwd,
+                    toolProfile: 'coding',
+                  },
+                  CODEX_CHAT_CATALOG_TIMEOUT_MS,
+                  signal,
+                  attachmentSince,
+                );
+                return evidence?.catalogServedAt !== undefined;
+              }
+            : undefined;
+        return secrets.size > 0
+          ? {
+              profile,
+              resume,
+              secrets,
+              billingMode,
+              ...(awaitPtahCatalog && { awaitPtahCatalog }),
+              ...(releasePtahCredential && { releasePtahCredential }),
+            }
+          : {
+              profile,
+              resume,
+              billingMode,
+              ...(awaitPtahCatalog && { awaitPtahCatalog }),
+              ...(releasePtahCredential && { releasePtahCredential }),
+            };
+      } catch (error) {
+        try {
+          releasePtahCredential?.();
+        } catch (cleanupError) {
+          deps.logger.error(
+            '[CodexChatHostPorts] Ptah MCP credential cleanup failed.',
+            cleanupError instanceof Error
+              ? cleanupError
+              : new Error(String(cleanupError)),
+          );
+        }
+        throw error;
+      }
     },
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,

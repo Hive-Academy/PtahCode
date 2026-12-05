@@ -396,14 +396,36 @@ describe('CodexAppServerLaneAdapter', () => {
   it('refuses a failed first-turn skill lookup with a typed error', async () => {
     const h = harness((context, attempt) => {
       if (attempt === 1)
-        context.resolveSkillCommand.mockRejectedValueOnce(new Error('catalog unavailable'));
+        context.resolveSkillCommand.mockRejectedValue(new Error('catalog unavailable'));
     });
     await expect(h.adapter.runSdk(options({ task: '/session-handoff' }))).rejects.toMatchObject({
       name: 'LaneTurnInputRefusal',
       message: 'Codex skills are unavailable.',
     });
     expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.resolveSkillCommand.mock.calls.length).toBeGreaterThan(1);
     expect(h.context.close).toHaveBeenCalledTimes(1);
+  }, 10_000);
+
+  it('retries a transient first-turn skill lookup failure before starting the turn', async () => {
+    const skill = {
+      type: 'skill',
+      name: 'session-handoff',
+      path: '/skills/session-handoff/SKILL.md',
+    } as const;
+    const h = harness((context, attempt) => {
+      if (attempt === 1)
+        context.resolveSkillCommand
+          .mockRejectedValueOnce(new Error('catalog request timed out'))
+          .mockResolvedValueOnce(skill);
+    });
+    const handle = await h.adapter.runSdk(options({ task: '/session-handoff summarize' }));
+    expect(h.context.resolveSkillCommand).toHaveBeenCalledTimes(2);
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.inputs[0]).toMatchObject({ skill });
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    handle.abort.abort();
   });
 
   it('sends a resolved first-turn slash skill as native input', async () => {

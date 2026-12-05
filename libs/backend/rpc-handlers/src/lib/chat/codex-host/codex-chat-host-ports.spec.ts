@@ -20,6 +20,7 @@ import {
   type CodexApprovalRequest,
   type CodexThreadIdentity,
 } from '@ptah-extension/codex-runtime';
+import type { McpSessionEvidence } from '@ptah-extension/vscode-lm-tools';
 import {
   SessionId,
   MESSAGE_TYPES,
@@ -530,7 +531,7 @@ describe('Codex chat host ports', () => {
           prompt: expect.any(Function),
         },
       },
-      chatTab,
+      expect.stringMatching(/^codex-chat:[0-9a-f-]{36}$/),
       INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
     );
     expect(prepared.secrets).toEqual(
@@ -538,10 +539,48 @@ describe('Codex chat host ports', () => {
     );
     expect(JSON.stringify(prepared.profile)).not.toContain(mcpToken);
   });
+  it('releases only the credential minted for each opening on a shared tab', async () => {
+    const h = harness();
+    const first = await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    const second = await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    const firstSubject = h.mcpCredentials.issue.mock.calls[0]?.[1];
+    const secondSubject = h.mcpCredentials.issue.mock.calls[1]?.[1];
+    expect(firstSubject).toMatch(/^codex-chat:[0-9a-f-]{36}$/);
+    expect(secondSubject).toMatch(/^codex-chat:[0-9a-f-]{36}$/);
+    expect(firstSubject).not.toBe(secondSubject);
+
+    first.releasePtahCredential?.();
+    first.releasePtahCredential?.();
+    expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
+    expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledWith(firstSubject);
+    expect(h.mcpCredentials.revokeSubject).not.toHaveBeenCalledWith(secondSubject);
+    second.releasePtahCredential?.();
+    expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledWith(secondSubject);
+  });
+  it('releases its credential when profile preparation fails after issuance', async () => {
+    const h = harness();
+    h.deps.readSavedPermissionLevel = () => {
+      throw new Error('permission lookup failed');
+    };
+    await expect(h.ports.profile({
+      ...config(), tabId: chatTab, mcpServerRunning: true,
+    })).rejects.toThrow('permission lookup failed');
+    const subject = h.mcpCredentials.issue.mock.calls[0]?.[1];
+    expect(subject).toMatch(/^codex-chat:[0-9a-f-]{36}$/);
+    expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
+    expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledWith(subject);
+  });
   it('waits on the authenticated tab catalog for an attached main chat', async () => {
     const h = harness();
-    const waitForSessionCatalog = jest.fn<Promise<{ catalogServedAt: number } | undefined>, []>(
-      async () => ({ catalogServedAt: Date.now() }),
+    const waitForSessionCatalog = jest.fn<Promise<McpSessionEvidence | undefined>, []>(
+      async () => ({
+        port: 51820,
+        sessionId: chatTab,
+        workspaceRoot: workspace,
+        toolProfile: 'coding',
+        catalogServedAt: Date.now(),
+        lastObservedAt: Date.now(),
+      }),
     );
     h.deps.catalogProbe = { waitForSessionCatalog };
     const prepared = await h.ports.profile({

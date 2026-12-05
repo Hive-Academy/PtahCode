@@ -14,6 +14,7 @@ import {
   providerRuntimeFor,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import { CODEX_RUNTIME_TOKENS, type CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
 import {
   parseAutocompleteAgentsParams,
@@ -59,6 +60,8 @@ export class AutocompleteRpcHandlers {
     private readonly sentryService: SentryService,
     @inject(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, { isOptional: true })
     private readonly codexCatalog?: Pick<CodexActiveSkillCatalog, 'list'>,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceRoot'>,
   ) {}
 
   /**
@@ -150,9 +153,10 @@ export class AutocompleteRpcHandlers {
             ? 'ptah-cli'
             : providerRuntimeFor(providerId ?? 'anthropic');
           if (runtime === 'codex-app-server') {
+            const codexWorkspaceRoot = workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
             const names =
-              workspaceRoot && this.codexCatalog
-                ? await this.codexCatalog.list(workspaceRoot)
+              codexWorkspaceRoot && this.codexCatalog
+                ? await this.codexCatalog.list(codexWorkspaceRoot)
                 : [];
             const lowerQuery = query?.toLowerCase() ?? '';
             const matches = names.filter((name) =>
