@@ -29,6 +29,7 @@ describe('buildRouteDecideTool', () => {
     expect(keys).toEqual(
       [
         'depth',
+        'detail',
         'phases',
         'pins',
         'preferenceSource',
@@ -147,14 +148,13 @@ describe('buildRouteDecideTool', () => {
     expect(JSON.stringify(phases)).toContain('completion');
   });
 
-  it('describes phase inputs and roster outputs', () => {
+  it('describes phase inputs and the Decision Brief outputs', () => {
     const description = buildRouteDecideTool().description;
-    for (const term of ['shape', 'weight', 'tier', 'effort']) {
+    for (const term of ['shape', 'weight', 'Decision Brief', '"do"', '"fallbacks"', 'detail "trace"']) {
       expect(description).toContain(term);
     }
-    expect(description).toContain('"tier" is the model alias to pass');
-    expect(description).toContain('for other CLI rows, pass "model" unless "lane-default"');
-    expect(description).toContain('For ptah-cli and "claude" rows, pass "tier" as "modelTier"');
+    // Spawn args come from the card's do.args, not from tier prose (R2, R20.2).
+    expect(description).not.toContain('modelTier');
     expect(description).toContain('read and write sets, plus 10% framing');
   });
 

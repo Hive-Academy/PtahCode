@@ -920,7 +920,7 @@ export function buildAgentSpawnTool({
         },
         route: {
           type: 'object',
-          description: 'Route identity returned by ptah_route_decide.',
+          description: 'Route identity: copy `do.args.route` from a ptah_route_decide card.',
           properties: {
             routeId: {
               type: 'string',

@@ -3,15 +3,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  DecisionBriefSchema,
   DecisionGuard,
-  GateResultSchema,
+  RouteDecideArgsSchema,
   RouteDecideService,
-  type CandidateTrace,
+  RouteDecideWireSchema,
+  type DecisionBrief,
   type DecisionModelConfig,
-  type GateResult,
   type RouteCandidateSource,
+  type RouteDecideOutput,
   type RouteDecideResult,
 } from '@ptah-extension/lane-routing';
+import { referenceRouteBrief } from '@ptah-extension/lane-routing/testing';
 import type { CliDetectionResult, RoutingRule } from '@ptah-extension/shared';
 import {
   countTokens,
@@ -28,6 +31,7 @@ import {
   buildRouteNamespace,
   type RouteNamespace,
 } from '../namespace-builders/route-namespace.builder';
+import { buildRouteDecideTool } from './route-tools';
 import {
   handleRouteToolCall,
   routeFailureText,
@@ -237,18 +241,13 @@ describe('handleRouteToolCall', () => {
 
   const MAX_CHARS = ROUTE_DECIDE_RESULT_BUDGET.chars;
   const MAX_TOKENS = ROUTE_DECIDE_RESULT_BUDGET.tokens;
-
-  function hundredPhaseResult(reasonRepeats: number): GateResult {
-    return withReasons(() =>
-      'Selected by the routing policy. '.repeat(reasonRepeats),
-    );
-  }
+  const BRIEF = referenceRouteBrief();
 
   const CLIS = ['codex', 'grok', 'gemini', 'copilot', 'ptah-cli'];
 
   /**
-   * A reason as `compile-reasons` writes it: scores, ranks and quota numbers
-   * that differ per phase. Such text is token-dense (about 2.4 chars/token),
+   * Text as `compile-reasons` writes it: scores, ranks and quota numbers
+   * that differ per entry. Such text is token-dense (about 2.4 chars/token),
    * far denser than the 4 chars/token a char-derived budget assumes.
    */
   function scoredReason(phase: number, length: number): string {
@@ -261,44 +260,36 @@ describe('handleRouteToolCall', () => {
     return text.slice(0, length);
   }
 
-  function withReasons(reason: (phase: number) => string): GateResult {
+  /**
+   * A brief whose cards carry nothing rung (b) can cut, padded with
+   * token-dense `decidedBy.asked` entries of `length` characters each.
+   */
+  function denseBrief(length: number): DecisionBrief {
+    const card = BRIEF.phases.find((entry) => entry.status === 'chosen');
+    if (card === undefined) throw new Error('reference brief has no chosen card');
     return {
-      stage: 'gate-0.1',
-      roster: hundredPhases.map((phase, index) => ({
-        phaseId: phase.id,
-        status: 'chosen' as const,
-        executor: {
-          kind: 'lane' as const,
-          id: 'cli-agent',
-          cli: 'codex',
-          family: 'codex',
-        },
-        model: 'model-name',
-        tier: 'sonnet' as const,
-        effort: 'medium' as const,
-        provenance: 'configured' as const,
-        score: 1,
-        source: 'ranking' as const,
-        taskKind: 'implement' as const,
-        confidence: 0.8,
-        fallbackCause: null,
-        modelProposal: null,
-        reason: reason(index),
-      })),
-      overallSource: 'ranking',
-      overallConfidence: 0.8,
-      excluded: [],
-      reasons: [],
-      usage: {
-        requests: 0,
-        inputTokens: null,
-        outputTokens: null,
-        costUsd: null,
+      ...BRIEF,
+      phases: [{ ...card, fallbacks: [], warnings: [] }],
+      decidedBy: {
+        ...BRIEF.decidedBy,
+        asked: Array.from({ length: 200 }, (_, index) => scoredReason(index, length)),
       },
     };
   }
 
-  function callWith(result: RouteDecideResult) {
+  /** The longest padding whose serialized brief stays within `limit` by `measure`. */
+  function longestWithin(measure: (text: string) => number, limit: number): number {
+    let low = 0;
+    let high = 400;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (measure(JSON.stringify(denseBrief(mid))) <= limit) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
+  function callWith(result: RouteDecideOutput) {
     return handleRouteToolCall(
       {
         stage: 'gate-0.1',
@@ -312,34 +303,55 @@ describe('handleRouteToolCall', () => {
     );
   }
 
-  it('returns a schema-maximum 100-phase route result whole', async () => {
-    const result = hundredPhaseResult(8);
-    const measuredChars = JSON.stringify(result).length;
-    expect(measuredChars).toBe(57_775);
-    expect(measuredChars).toBeLessThanOrEqual(MAX_CHARS);
-
-    const reply = await callWith(result);
-    expect(reply.isError).toBe(false);
-    expect(JSON.parse(reply.text)).toEqual(result);
+  it('returns a fitting brief whole', async () => {
+    const reply = await callWith(BRIEF);
+    expect(reply).toEqual({ isError: false, text: JSON.stringify(BRIEF) });
   });
 
-  function withTrace(result: GateResult): GateResult {
-    const candidates: CandidateTrace[] = [
-      { candidate: 'cli-agent', displayName: 'Selected', total: 80, disposition: 'chosen' },
-      { candidate: 'less-strong', displayName: 'Other', total: 70, disposition: 'ranked' },
-      { candidate: 'runner-up', displayName: 'Runner up', total: 75, disposition: 'excluded', rule: 'pruned', cause: 'option-cap' },
-      ...Array.from({ length: 18 }, (_, i): CandidateTrace => ({
-        candidate: `excluded-${i}`, displayName: 'Excluded', total: 90, disposition: 'excluded', rule: 'at-limit',
-      })),
-    ];
-    return {
-      ...result,
-      roster: result.roster.map((row) => ({ ...row, candidates, explanation: 'Score and selection explanation.' })),
+  it('returns pre-flight with decoded proposals and never the option label (R18.1)', async () => {
+    const proposal = { option: 'o3', value: 'BUGFIX', confidence: 0.91, threshold: 0.7 };
+    const result: RouteDecideOutput = {
+      ...RESULT,
+      taskType: { ...RESULT.taskType, modelProposal: proposal },
     };
-  }
+    const reply = await handleRouteToolCall(
+      { stage: 'pre-flight', request: 'fix the parser' },
+      route(jest.fn().mockResolvedValue(result)),
+      logger(),
+    );
+
+    expect(reply.isError).toBe(false);
+    const parsed = RouteDecideWireSchema.parse(JSON.parse(reply.text));
+    if (parsed.stage !== 'pre-flight') throw new Error('pre-flight expected');
+    expect(parsed.taskType.modelProposal).toEqual({ value: 'BUGFIX', confidence: 0.91, threshold: 0.7 });
+    expect(reply.text).not.toContain('"option"');
+  });
+
+  it.each([
+    [{ stage: 'pre-flight', request: 'x', detail: 'brief' }, 'detail'],
+    [{ stage: 'gate-0.1', request: 'x', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }], detail: 'full' }, 'detail'],
+  ])('rejects an invalid detail naming the allowed values and stage (R1.3)', async (args, field) => {
+    const api = route();
+    const reply = await handleRouteToolCall(args, api, logger());
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain(field);
+    expect(reply.text).toMatch(/brief/);
+    expect(reply.text).toMatch(/trace/);
+    expect(api.decide).not.toHaveBeenCalled();
+  });
+
+  it('passes detail trace through to the service', async () => {
+    const api = route(jest.fn().mockResolvedValue(BRIEF));
+    await handleRouteToolCall({
+      stage: 'gate-0.1', request: 'staff it', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }], detail: 'trace',
+    }, api, logger());
+    expect(api.decide.mock.calls[0]?.[0]).toMatchObject({ detail: 'trace' });
+  });
 
   it('forwards the eight-second gate deadline', async () => {
-    const api = route(jest.fn().mockResolvedValue(withReasons(() => 'Selected')));
+    const api = route(jest.fn().mockResolvedValue(BRIEF));
     const started = performance.now();
     await handleRouteToolCall({
       stage: 'gate-0.1', request: 'staff it', taskType: 'FEATURE', depth: 'Full', phases: hundredPhases,
@@ -351,77 +363,7 @@ describe('handleRouteToolCall', () => {
     expect(api.decide.mock.calls[0]?.[1].deadlineAtMs).toBeLessThanOrEqual(performance.now() + 8000);
   });
 
-  it('keeps the chosen candidate and strongest eligible alternative when the shortlist fits', async () => {
-    const result = withTrace(withReasons(() => 'Selected'));
-    expect(JSON.stringify(result).length).toBeGreaterThan(MAX_CHARS);
-
-    const reply = await callWith(result);
-
-    expect(reply.isError).toBe(false);
-    const compacted = GateResultSchema.parse(JSON.parse(reply.text));
-    expect(compacted.roster).toHaveLength(100);
-    for (const row of compacted.roster) {
-      expect(row.candidates?.map((entry) => entry.candidate)).toEqual(['cli-agent', 'runner-up']);
-      expect(row.traceOmitted).toBe(19);
-    }
-    expect(result.roster[0]?.candidates).toHaveLength(21);
-  });
-
-  it('fits a dense 100-phase trace by dropping candidate details without changing legacy fields', async () => {
-    const legacy = withReasons((phase) => scoredReason(phase, 250));
-    const result = withTrace(legacy);
-    const reply = await callWith(result);
-
-    expect(reply.isError).toBe(false);
-    expect(reply.text.length).toBeLessThanOrEqual(MAX_CHARS);
-    expect(countTokens(reply.text)).toBeLessThanOrEqual(MAX_TOKENS);
-    const compacted = GateResultSchema.parse(JSON.parse(reply.text));
-    expect(compacted.roster).toHaveLength(100);
-    expect(compacted.roster.some((row) => (row.traceOmitted ?? 0) > 19)).toBe(true);
-    for (const [index, row] of compacted.roster.entries()) {
-      expect(row).toMatchObject(legacy.roster[index]);
-      expect((row.candidates?.length ?? 0) + (row.traceOmitted ?? 0)).toBe(21);
-    }
-  });
-
-  it('keeps omission counts and shortens explanations after removing candidate details', async () => {
-    const result = withTrace(withReasons(() => 'Selected. '.repeat(16)));
-    const explanation = 'Expanded explanation. '.repeat(40);
-    result.roster = result.roster.map((row) => ({ ...row, explanation }));
-    const reply = await callWith(result);
-
-    expect(reply.isError).toBe(false);
-    const compacted = GateResultSchema.parse(JSON.parse(reply.text));
-    for (const row of compacted.roster) {
-      expect(row.candidates).toBeUndefined();
-      expect(row.traceOmitted).toBe(21);
-      expect(row.explanation).toBe(`${explanation.slice(0, 95)}…`);
-    }
-  });
-
-  it('returns the legacy roster when even the omission counts cannot fit', async () => {
-    const legacy = withReasons(() => 'Selected. '.repeat(29) + 'chosen by routing policy.');
-    const legacyText = JSON.stringify(legacy);
-    expect(legacyText.length).toBeLessThanOrEqual(MAX_CHARS);
-    expect(legacyText.length).toBeGreaterThan(MAX_CHARS - 1000);
-    const reply = await callWith(withTrace(legacy));
-
-    expect(reply).toEqual({ isError: false, text: legacyText });
-  });
-
-  it('returns a tool error, never a cut prefix, for an over-limit route result', async () => {
-    const result = hundredPhaseResult(32);
-    expect(JSON.stringify(result).length).toBeGreaterThan(MAX_CHARS);
-
-    const reply = await callWith(result);
-    expect(reply).toMatchObject({
-      isError: true,
-      text: expect.stringContaining('result exceeds'),
-    });
-    expect(() => JSON.parse(reply.text)).toThrow();
-  });
-
-  describe('token-dense 100-phase results (P6 re-review N-1)', () => {
+  describe('token-dense results (P6 re-review N-1)', () => {
     let spoolRoot: string;
 
     beforeAll(() => {
@@ -432,10 +374,9 @@ describe('handleRouteToolCall', () => {
       fs.rmSync(spoolRoot, { recursive: true, force: true });
     });
 
-    it('returns a varied-reason result whole on success and through the tool budget', async () => {
-      const result = withReasons((phase) => scoredReason(phase, 295));
+    it('returns a token-dense brief whole on success and through the tool budget', async () => {
+      const result = denseBrief(longestWithin(countTokens, MAX_TOKENS));
       const text = JSON.stringify(result);
-      expect(text.length).toBe(61_675);
       expect(text.length).toBeLessThanOrEqual(MAX_CHARS);
       // Over a 4 chars/token budget (16,000 tokens), within the route budget.
       expect(countTokens(text)).toBeGreaterThan(MAX_CHARS / 4);
@@ -459,8 +400,8 @@ describe('handleRouteToolCall', () => {
       expect(JSON.parse(budgeted.text)).toEqual(result);
     });
 
-    it('returns a tool error for a result under the char limit but over the token limit', async () => {
-      const result = withReasons((phase) => scoredReason(phase, 315));
+    it('returns a tool error for a brief under the char limit but over the token limit', async () => {
+      const result = denseBrief(longestWithin((text) => text.length, MAX_CHARS));
       const text = JSON.stringify(result);
       expect(text.length).toBeLessThanOrEqual(MAX_CHARS);
       expect(countTokens(text)).toBeGreaterThan(MAX_TOKENS);
@@ -549,6 +490,7 @@ describe('handleRouteToolCall', () => {
           taskType: 'FEATURE',
           depth: 'Full',
           phases,
+          detail: 'trace',
         },
         route((parsed, context) => service.decide(parsed, source, context)),
         logger(),
@@ -559,13 +501,27 @@ describe('handleRouteToolCall', () => {
       expect(countTokensPiecewise(reply.text, MAX_TOKENS)).toBeLessThanOrEqual(
         MAX_TOKENS,
       );
-      const parsed = GateResultSchema.parse(JSON.parse(reply.text));
-      expect(parsed.roster).toHaveLength(10);
-      expect(parsed.reasons[parsed.reasons.length - 1]).toMatch(
+      const parsed = DecisionBriefSchema.parse(JSON.parse(reply.text));
+      expect(parsed.phases).toHaveLength(10);
+      expect(parsed.reasons?.[parsed.reasons.length - 1]).toMatch(
         /^and \d+ more diagnostic entries omitted$/,
       );
       expect(reply.text).not.toContain(rules[0].set.exclude?.[0] ?? '');
     });
+  });
+
+  it('documents detail once in the flattened input schema and the description (R20.2)', () => {
+    const tool = buildRouteDecideTool();
+    const properties = tool.inputSchema.properties as Record<string, { enum?: unknown }>;
+    expect(properties['detail']?.enum).toEqual(['brief', 'trace']);
+    expect(tool.inputSchema.required).not.toContain('detail');
+    expect(tool.description).toContain('Decision Brief');
+    expect(tool.description).toContain('detail "trace"');
+    expect(tool.description).not.toContain('modelTier');
+    expect(RouteDecideArgsSchema.safeParse({
+      stage: 'gate-0.1', request: 'x', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }], detail: 'trace',
+    }).success).toBe(true);
   });
 
   it('returns the F9 sentence when routing is not registered', async () => {

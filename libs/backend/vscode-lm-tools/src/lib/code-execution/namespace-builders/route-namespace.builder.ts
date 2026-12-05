@@ -14,6 +14,7 @@ import {
   MODEL_POOLS,
   modelPoolKeys,
   NEAR_LIMIT_PERCENT,
+  usedPercent,
   type CliDetectionResult,
   type LaneLimitState,
   type RoutingBypassEvent,
@@ -23,14 +24,14 @@ import {
   type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
-  type RouteDecideResult,
+  type RouteDecideOutput,
   type RouteDecideService,
   type HostRoutingSetting,
   type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
 import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
-import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
+import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
 
@@ -61,7 +62,7 @@ export interface RouteNamespace extends Partial<SpawnRouteReader> {
   decide(
     args: RouteDecideArgs,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
-  ): Promise<RouteDecideResult>;
+  ): Promise<RouteDecideOutput>;
 }
 
 export interface RouteNamespaceDependencies {
@@ -100,6 +101,28 @@ function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
   return row.cli;
 }
 
+/**
+ * The usage window `lanes[].window` reports (R9.2, A6): of the lane's
+ * applicable windows, the one with the highest used percent; a window that
+ * reports only a reset time is used when none reports a percent. Absent when
+ * the usage source reports neither; never estimated.
+ */
+type RouteLimitWindow = NonNullable<RouteLimitEvidence['window']>;
+
+export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWindow | undefined {
+  let best: RouteLimitWindow | undefined;
+  for (const { window } of entry.state.windows) {
+    const percent = usedPercent(window.used);
+    const usedPct = percent === undefined ? null : Math.max(0, percent);
+    const resetsAt = window.resetsAt ?? null;
+    if (usedPct === null && resetsAt === null) continue;
+    const better = best === undefined ||
+      (usedPct !== null && (best.usedPct === null || usedPct > best.usedPct));
+    if (better) best = { name: window.label, usedPct, resetsAt };
+  }
+  return best;
+}
+
 export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
@@ -126,12 +149,14 @@ export function buildRouteCandidateSource(
             })),
           }
         : undefined;
+      const window = laneLimitWindow(entry);
       map.set(limitKey(entry.row), {
         state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
         status: entry.snapshot?.status ?? null,
         readAt: entry.snapshot?.readAt ?? null,
         ...(modelLimits === undefined ? {} : { modelLimits }),
+        ...(window === undefined ? {} : { window }),
       });
     }
     return map;

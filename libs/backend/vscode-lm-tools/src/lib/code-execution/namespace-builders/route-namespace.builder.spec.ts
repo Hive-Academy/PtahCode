@@ -18,6 +18,7 @@ import {
   RoutingUnavailableError,
   buildRouteNamespace,
   buildRouteCandidateSource,
+  laneLimitWindow,
   resolveRouteDecideService,
   type RouteServiceLocator,
 } from './route-namespace.builder';
@@ -366,6 +367,39 @@ describe('buildRouteNamespace', () => {
 
     await expect(limits([grok])).resolves.toBeUndefined();
     await expect(source.limits([grok])).resolves.toEqual(new Map([['grok', 'at-limit']]));
+  });
+
+  it('reports the applicable window with the highest used percent as the lane window (R9.2)', async () => {
+    const codex = cliRow('codex');
+    const fiveHour = {
+      key: 'five_hour', kind: 'five_hour', label: '5-hour',
+      used: { kind: 'percent', percent: 40 }, observedAt: 900, resetsAt: 3000,
+    } as const;
+    const weekly = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly',
+      used: { kind: 'amount', amount: 91, limit: 100, unit: 'credits' }, observedAt: 900, resetsAt: 9000,
+    } as const;
+    const entry: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(codex, 'near-limit'),
+      state: {
+        state: 'near-limit', reasons: [],
+        windows: [{ state: 'ok', window: fiveHour }, { state: 'near-limit', window: weekly }],
+      },
+    };
+    const source = buildRouteCandidateSource(agent({ limits: async () => [entry] }), undefined, undefined, () => 1000);
+
+    expect((await source.limitEvidence?.([codex]))?.get('codex')?.window)
+      .toEqual({ name: 'Weekly', usedPct: 91, resetsAt: 9000 });
+  });
+
+  it('never estimates a window: none without a used percent or a reset time', () => {
+    const bare = { key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 900 } as const;
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [] } })).toBeUndefined();
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: bare }] } }))
+      .toBeUndefined();
+    expect(laneLimitWindow({
+      state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: { ...bare, resetsAt: 5000 } }] },
+    })).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000 });
   });
 
   it('blocks only the Ptah CLI id with an active cooldown', async () => {
