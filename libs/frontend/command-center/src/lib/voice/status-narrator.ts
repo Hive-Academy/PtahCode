@@ -1,11 +1,18 @@
-import type { CommandWorkNode } from '../model/command-center.store';
+import type {
+  CommandWorkNode,
+  CommandWorkState,
+} from '../model/command-center.store';
 import { toSpokenText } from './spoken-text';
 
-interface PendingNarration {
-  readonly key: string;
+/** One spoken status update with the work item and state it describes. */
+export interface StatusNarration {
   readonly workId: string;
-  readonly state: string;
+  readonly state: CommandWorkState;
   readonly text: string;
+}
+
+interface PendingNarration extends StatusNarration {
+  readonly key: string;
 }
 
 /** Pure, owned-work narration buffer. Call drain only after the chat turn settles. */
@@ -62,12 +69,9 @@ export class StatusNarrator {
         this.pending.some((item) => item.key === key)
       )
         continue;
-      this.pending.push({
-        key,
-        workId: node.id,
-        state: node.state,
-        text: toSpokenText(`${node.label} ${action}.`, 'status'),
-      });
+      const text = toSpokenText(`${node.label} ${action}.`, 'status');
+      if (!text) continue;
+      this.pending.push({ key, workId: node.id, state: node.state, text });
     }
     this.previous.clear();
     for (const [id, node] of owned) this.previous.set(id, node);
@@ -89,10 +93,10 @@ export class StatusNarrator {
     }
   }
 
-  public drain(): string[] {
-    const result = this.pending.map((item) => {
-      this.delivered.add(item.key);
-      return item.text;
+  public drain(): StatusNarration[] {
+    const result = this.pending.map(({ key, workId, state, text }) => {
+      this.delivered.add(key);
+      return { workId, state, text };
     });
     this.pending = [];
     return result;

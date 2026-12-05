@@ -59,8 +59,10 @@ import {
 import { SurfaceRouterService } from '../routing/surface-router.service';
 import {
   AppStateManager,
+  COMMAND_CENTER_MIC_MODE_KEY,
   THOTH_FIRST_RUN_DISMISSED_KEY,
   type AppState,
+  type CommandMicMode,
   type CanvasSessionRequest,
   type ViewType,
 } from './app-state.service';
@@ -2289,6 +2291,71 @@ describe('AppStateManager', () => {
         outcome: 'missing',
       });
       jest.useRealTimers();
+    });
+  });
+
+  describe('Command Center mic mode preference', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('defaults to tap on a fresh profile', () => {
+      const service = createService();
+      expect(service.commandCenterMicMode()).toBe('tap');
+    });
+
+    it('falls back to tap when the stored value is invalid', () => {
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, 'walkie-talkie');
+      const service = createService();
+      expect(service.commandCenterMicMode()).toBe('tap');
+    });
+
+    it('falls back to tap when storage cannot be read', () => {
+      const getItem = Storage.prototype.getItem;
+      jest
+        .spyOn(Storage.prototype, 'getItem')
+        .mockImplementation(function (this: Storage, key: string) {
+          if (key === COMMAND_CENTER_MIC_MODE_KEY) {
+            throw new Error('storage disabled');
+          }
+          return getItem.call(this, key);
+        });
+      const service = createService();
+      expect(service.commandCenterMicMode()).toBe('tap');
+    });
+
+    it.each<CommandMicMode>(['tap', 'ptt', 'hands-free'])(
+      'restores a saved %s mode after a restart',
+      (mode) => {
+        const first = createService();
+        expect(first.setCommandCenterMicMode(mode)).toBe(true);
+        expect(localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY)).toBe(mode);
+
+        TestBed.resetTestingModule();
+        const reopened = createService();
+        expect(reopened.commandCenterMicMode()).toBe(mode);
+      },
+    );
+
+    it('reports a storage write failure and keeps the mode for this instance', () => {
+      const service = createService();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota exceeded');
+      });
+
+      expect(service.setCommandCenterMicMode('hands-free')).toBe(false);
+      expect(service.commandCenterMicMode()).toBe('hands-free');
+    });
+
+    it('rejects an invalid mode without changing the current one', () => {
+      const service = createService();
+      service.setCommandCenterMicMode('ptt');
+
+      expect(
+        service.setCommandCenterMicMode('loud' as unknown as CommandMicMode),
+      ).toBe(false);
+      expect(service.commandCenterMicMode()).toBe('ptt');
+      expect(localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY)).toBe('ptt');
     });
   });
 });

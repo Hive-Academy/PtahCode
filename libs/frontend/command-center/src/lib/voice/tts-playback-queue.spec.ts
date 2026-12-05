@@ -1,4 +1,9 @@
-import { TtsPlaybackQueue, type PlaybackHandle } from './tts-playback-queue';
+import {
+  TtsPlaybackQueue,
+  type PlaybackHandle,
+  type SentencePlaybackEvent,
+  type SpeechSentence,
+} from './tts-playback-queue';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -10,118 +15,517 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function flush(): Promise<void> {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+function sentence(
+  id: number,
+  key = 'reply-1',
+  epoch = 0,
+  text = `sentence ${id}`,
+): SpeechSentence {
+  return { id, group: { key, epoch }, text };
+}
+
+interface FakeHandle {
+  url: string;
+  stopped: boolean;
+  end: () => void;
+  error: (error: unknown) => void;
+  play: ReturnType<typeof deferred<void>> | null;
+}
+
 describe('TtsPlaybackQueue', () => {
   const url = URL as typeof URL & {
     createObjectURL: jest.Mock;
     revokeObjectURL: jest.Mock;
   };
-  let ends: Array<() => void>;
-  let played: string[];
-  let stopped: number;
+  let handles: FakeHandle[];
+  let events: Array<[SentencePlaybackEvent['state'], number]>;
+  let urlCount: number;
+  /** When true, play() stays pending until the test settles it. */
+  let deferPlay: boolean;
 
   beforeEach(() => {
-    ends = [];
-    played = [];
-    stopped = 0;
-    url.createObjectURL = jest
-      .fn()
-      .mockImplementation(() => `clip-${ends.length}`);
+    handles = [];
+    events = [];
+    urlCount = 0;
+    deferPlay = false;
+    url.createObjectURL = jest.fn().mockImplementation(() => `clip-${urlCount++}`);
     url.revokeObjectURL = jest.fn();
   });
 
-  const factory = (src: string): PlaybackHandle => ({
-    play: async () => {
-      played.push(src);
-    },
-    stop: () => {
-      stopped++;
-    },
-    onEnded: (callback) => {
-      ends.push(callback);
-    },
-  });
+  const factory = (src: string): PlaybackHandle => {
+    const fake: FakeHandle = {
+      url: src,
+      stopped: false,
+      end: () => undefined,
+      error: () => undefined,
+      play: deferPlay ? deferred<void>() : null,
+    };
+    handles.push(fake);
+    return {
+      play: () => fake.play?.promise ?? Promise.resolve(),
+      stop: () => {
+        fake.stopped = true;
+      },
+      onEnded: (callback, onError) => {
+        fake.end = callback;
+        fake.error = onError;
+      },
+    };
+  };
+
+  const record = (event: SentencePlaybackEvent): void => {
+    events.push([event.state, event.sentence.id]);
+  };
+
+  /** Synthesis that resolves only when the test says so, keyed by sentence id. */
+  function controlledSynth() {
+    const requests = new Map<number, ReturnType<typeof deferred<Blob>>>();
+    const synth = jest.fn((_text: string, s: SpeechSentence) => {
+      const request = deferred<Blob>();
+      requests.set(s.id, request);
+      return request.promise;
+    });
+    const resolve = async (id: number): Promise<void> => {
+      requests.get(id)?.resolve(new Blob([`audio ${id}`]));
+      await flush();
+    };
+    return { synth, requests, resolve };
+  }
+
+  const played = (): string[] => handles.map((handle) => handle.url);
 
   it('limits synthesis to two requests and plays in submission order', async () => {
-    const requests = [deferred<Blob>(), deferred<Blob>(), deferred<Blob>()];
+    const { synth, resolve } = controlledSynth();
+    const queue = new TtsPlaybackQueue(synth, factory);
+    queue.enqueue(sentence(1));
+    queue.enqueue(sentence(2));
+    queue.enqueue(sentence(3));
+    expect(synth).toHaveBeenCalledTimes(2);
+    await resolve(2);
+    expect(played()).toEqual([]);
+    await resolve(1);
+    expect(synth).toHaveBeenCalledTimes(3);
+    expect(synth).toHaveBeenLastCalledWith('sentence 3', sentence(3));
+    expect(played()).toEqual(['clip-0']);
+    handles[0].end();
+    expect(played()).toEqual(['clip-0', 'clip-1']);
+    expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
+    await resolve(3);
+    handles[1].end();
+    expect(played()).toEqual(['clip-0', 'clip-1', 'clip-2']);
+  });
+
+  it('reports getters and sentence events across active audio and drain', async () => {
+    const { synth, resolve } = controlledSynth();
+    const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+    expect(queue.isPlaying).toBe(false);
+    expect(queue.hasPending).toBe(false);
+    queue.enqueue(sentence(1));
+    queue.enqueue(sentence(2));
+    expect(queue.isPlaying).toBe(false);
+    expect(queue.hasPending).toBe(true);
+    await resolve(1);
+    expect(queue.isPlaying).toBe(true);
+    expect(events).toEqual([['playing', 1]]);
+    handles[0].end();
+    expect(queue.isPlaying).toBe(false);
+    expect(queue.hasPending).toBe(true);
+    await resolve(2);
+    handles[1].end();
+    expect(events).toEqual([
+      ['playing', 1],
+      ['ended', 1],
+      ['playing', 2],
+      ['ended', 2],
+    ]);
+    expect(queue.hasPending).toBe(false);
+    expect(queue.isPlaying).toBe(false);
+    expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-1');
+  });
+
+  it('reports hasPending as false inside the final ended event', async () => {
+    const seen: boolean[] = [];
+    const queue: TtsPlaybackQueue = new TtsPlaybackQueue(
+      async () => new Blob(['a']),
+      factory,
+      undefined,
+      (event) => {
+        if (event.state === 'ended') seen.push(queue.hasPending);
+      },
+    );
+    queue.enqueue(sentence(1));
+    await flush();
+    handles[0].end();
+    expect(seen).toEqual([false]);
+  });
+
+  describe('capture hold', () => {
+    it('stops the current sentence, keeps it and restarts it from its start on release', async () => {
+      const { synth, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.enqueue(sentence(1));
+      queue.enqueue(sentence(2));
+      await resolve(1);
+      queue.setCaptureHold(true);
+      expect(handles[0].stopped).toBe(true);
+      expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
+      expect(queue.isPlaying).toBe(false);
+      expect(queue.hasPending).toBe(true);
+      // Synthesis keeps running while held so resume is instant.
+      await resolve(2);
+      expect(handles).toHaveLength(1);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(synth).toHaveBeenCalledTimes(2);
+      expect(played()).toEqual(['clip-0', 'clip-1']);
+      expect(events).toEqual([
+        ['playing', 1],
+        ['held', 1],
+        ['playing', 1],
+      ]);
+      handles[1].end();
+      await flush();
+      expect(events.slice(-2)).toEqual([
+        ['ended', 1],
+        ['playing', 2],
+      ]);
+    });
+
+    it('holds newly ready audio while capturing and plays it on release', async () => {
+      const { synth, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.setCaptureHold(true);
+      queue.enqueue(sentence(1));
+      expect(synth).toHaveBeenCalledTimes(1);
+      await resolve(1);
+      expect(handles).toHaveLength(0);
+      expect(queue.hasPending).toBe(true);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(events).toEqual([['playing', 1]]);
+    });
+
+    it('ignores late play rejection and ended callbacks from the held attempt', async () => {
+      deferPlay = true;
+      const failure = jest.fn();
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        failure,
+        record,
+      );
+      queue.enqueue(sentence(1));
+      queue.enqueue(sentence(2));
+      await flush();
+      queue.setCaptureHold(true);
+      handles[0].play?.reject(new DOMException('Interrupted', 'AbortError'));
+      handles[0].end();
+      handles[0].error(new Error('emptied'));
+      await flush();
+      expect(failure).not.toHaveBeenCalled();
+      expect(events).toEqual([['held', 1]]);
+      expect(queue.hasPending).toBe(true);
+      queue.setCaptureHold(false);
+      handles[1].play?.resolve();
+      await flush();
+      expect(handles[1].url).toBe('clip-1');
+      expect(events).toEqual([
+        ['held', 1],
+        ['playing', 1],
+      ]);
+    });
+  });
+
+  describe('user pause', () => {
+    it('wins over capture release and restarts the sentence only on resume', async () => {
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        undefined,
+        record,
+      );
+      queue.enqueue(sentence(1));
+      await flush();
+      queue.setCaptureHold(true);
+      queue.setPaused(true);
+      expect(queue.isPaused).toBe(true);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(handles).toHaveLength(1);
+      expect(queue.hasPending).toBe(true);
+      queue.setPaused(false);
+      await flush();
+      expect(events).toEqual([
+        ['playing', 1],
+        ['held', 1],
+        ['paused', 1],
+        ['playing', 1],
+      ]);
+      expect(handles).toHaveLength(2);
+    });
+
+    it('resumes into held while capture is still open', async () => {
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        undefined,
+        record,
+      );
+      queue.enqueue(sentence(1));
+      await flush();
+      queue.setPaused(true);
+      expect(handles[0].stopped).toBe(true);
+      queue.setCaptureHold(true);
+      queue.setPaused(false);
+      await flush();
+      expect(handles).toHaveLength(1);
+      expect(events).toEqual([
+        ['playing', 1],
+        ['paused', 1],
+        ['held', 1],
+      ]);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(events.at(-1)).toEqual(['playing', 1]);
+    });
+
+    it('is a no-op with nothing to play and ends once the queue drains', async () => {
+      const queue = new TtsPlaybackQueue(async () => new Blob(['a']), factory);
+      queue.setPaused(true);
+      expect(queue.isPaused).toBe(false);
+      queue.enqueue(sentence(1));
+      await flush();
+      queue.setPaused(true);
+      queue.invalidate({ key: 'reply-1', epoch: 0 });
+      expect(queue.isPaused).toBe(false);
+      expect(queue.hasPending).toBe(false);
+      queue.enqueue(sentence(2, 'reply-2'));
+      await flush();
+      expect(queue.isPlaying).toBe(true);
+    });
+  });
+
+  describe('invalidation', () => {
+    it('drops waiting, in-flight, ready and active sentences of the superseded work state only', async () => {
+      const { synth, requests, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.enqueue(sentence(1, 'work:a', 1)); // active
+      queue.enqueue(sentence(2, 'work:a', 1)); // ready
+      queue.enqueue(sentence(3, 'reply-1', 0)); // unrelated, in flight
+      queue.enqueue(sentence(4, 'work:a', 1)); // in flight
+      queue.enqueue(sentence(5, 'work:a', 1)); // waiting for synthesis
+      await resolve(1);
+      await resolve(2);
+      expect(played()).toEqual(['clip-0']);
+      queue.invalidate({ key: 'work:a', epoch: 1 });
+      expect(handles[0].stopped).toBe(true);
+      expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
+      expect(events).toEqual([
+        ['playing', 1],
+        ['discarded', 1],
+        ['discarded', 2],
+        ['discarded', 4],
+        ['discarded', 5],
+      ]);
+      expect(queue.hasPending).toBe(true);
+      // A late result for a stale sentence is never played.
+      requests.get(4)?.resolve(new Blob(['late']));
+      await resolve(3);
+      expect(played()).toEqual(['clip-0', 'clip-1']);
+      expect(events.at(-1)).toEqual(['playing', 3]);
+      expect(synth.mock.calls.map(([, s]) => s.id)).toEqual([1, 2, 3, 4]);
+    });
+
+    it('refuses a superseded epoch enqueued later and accepts a newer one', async () => {
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        undefined,
+        record,
+      );
+      queue.invalidate({ key: 'work:a', epoch: 2 });
+      queue.enqueue(sentence(1, 'work:a', 2));
+      queue.enqueue(sentence(2, 'work:a', 1));
+      queue.enqueue(sentence(3, 'work:a', 3));
+      await flush();
+      expect(events).toEqual([
+        ['discarded', 1],
+        ['discarded', 2],
+        ['playing', 3],
+      ]);
+    });
+
+    it('never plays held or paused audio that went stale before resume', async () => {
+      const failure = jest.fn();
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        failure,
+        record,
+      );
+      queue.enqueue(sentence(1, 'work:a', 1));
+      queue.enqueue(sentence(2, 'work:b', 1));
+      await flush();
+      queue.setCaptureHold(true);
+      queue.setPaused(true);
+      queue.invalidate({ key: 'work:a', epoch: 1 });
+      queue.invalidate({ key: 'work:b', epoch: 1 });
+      expect(queue.hasPending).toBe(false);
+      expect(queue.isPaused).toBe(false);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(handles).toHaveLength(1);
+      expect(failure).not.toHaveBeenCalled();
+      expect(events).toEqual([
+        ['playing', 1],
+        ['held', 1],
+        ['paused', 1],
+        ['discarded', 1],
+        ['discarded', 2],
+      ]);
+    });
+
+    it('ignores a late synthesis failure for a stale sentence', async () => {
+      const { synth, requests } = controlledSynth();
+      const failure = jest.fn();
+      const queue = new TtsPlaybackQueue(synth, factory, failure, record);
+      queue.enqueue(sentence(1, 'work:a', 1));
+      queue.invalidate({ key: 'work:a', epoch: 1 });
+      requests.get(1)?.reject(new Error('late'));
+      await flush();
+      expect(failure).not.toHaveBeenCalled();
+      expect(events).toEqual([['discarded', 1]]);
+    });
+  });
+
+  describe('skip', () => {
+    it('drops the current group including unresolved sentences and plays the next group', async () => {
+      const { synth, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.enqueue(sentence(1, 'reply-1'));
+      queue.enqueue(sentence(2, 'reply-1'));
+      queue.enqueue(sentence(3, 'reply-1'));
+      queue.enqueue(sentence(4, 'reply-2'));
+      await resolve(1);
+      queue.skipCurrent();
+      expect(handles[0].stopped).toBe(true);
+      expect(events).toEqual([
+        ['playing', 1],
+        ['discarded', 1],
+        ['discarded', 2],
+        ['discarded', 3],
+      ]);
+      await resolve(2);
+      await resolve(4);
+      expect(played()).toEqual(['clip-0', 'clip-1']);
+      expect(events.at(-1)).toEqual(['playing', 4]);
+    });
+
+    it('skips a paused group and ends the pause', async () => {
+      const queue = new TtsPlaybackQueue(
+        async () => new Blob(['a']),
+        factory,
+        undefined,
+        record,
+      );
+      queue.enqueue(sentence(1, 'reply-1'));
+      await flush();
+      queue.setPaused(true);
+      queue.skipCurrent();
+      expect(queue.isPaused).toBe(false);
+      expect(queue.hasPending).toBe(false);
+      queue.enqueue(sentence(2, 'reply-2'));
+      await flush();
+      expect(events.at(-1)).toEqual(['playing', 2]);
+    });
+
+    it('does nothing with nothing queued', () => {
+      const queue = new TtsPlaybackQueue(async () => new Blob(['a']), factory);
+      expect(() => queue.skipCurrent()).not.toThrow();
+      expect(queue.hasPending).toBe(false);
+    });
+  });
+
+  describe('mute', () => {
+    it('drops queued audio and new sentences without touching the capture hold', async () => {
+      const { synth, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.enqueue(sentence(1));
+      queue.enqueue(sentence(2));
+      await resolve(1);
+      queue.setCaptureHold(true);
+      queue.setMuted(true);
+      expect(queue.hasPending).toBe(false);
+      await resolve(2);
+      queue.enqueue(sentence(3));
+      expect(synth).toHaveBeenCalledTimes(2);
+      expect(events).toEqual([
+        ['playing', 1],
+        ['held', 1],
+        ['discarded', 1],
+        ['discarded', 2],
+        ['discarded', 3],
+      ]);
+      queue.setMuted(false);
+      queue.enqueue(sentence(4, 'reply-2'));
+      await resolve(4);
+      // Still capturing: the new sentence waits.
+      expect(handles).toHaveLength(1);
+      queue.setCaptureHold(false);
+      await flush();
+      expect(events.at(-1)).toEqual(['playing', 4]);
+    });
+
+    it('stops active audio and releases its object URL', async () => {
+      const queue = new TtsPlaybackQueue(async () => new Blob(['a']), factory);
+      queue.enqueue(sentence(1));
+      await flush();
+      queue.setMuted(true);
+      expect(handles[0].stopped).toBe(true);
+      expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
+      expect(queue.isPlaying).toBe(false);
+    });
+  });
+
+  it('clear drops everything, ignores late results and forgets invalidations', async () => {
+    const { synth, requests } = controlledSynth();
+    const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+    queue.invalidate({ key: 'work:a', epoch: 5 });
+    queue.enqueue(sentence(1));
+    queue.clear();
+    requests.get(1)?.resolve(new Blob(['late']));
+    await flush();
+    expect(handles).toHaveLength(0);
+    expect(queue.hasPending).toBe(false);
+    queue.enqueue(sentence(2, 'work:a', 1));
+    expect(events).toEqual([['discarded', 1]]);
+    expect(synth).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a synthesis failure with its sentence and continues', async () => {
+    const failure = jest.fn();
     const synth = jest
       .fn()
-      .mockImplementation(
-        (_text: string) => requests[synth.mock.calls.length - 1].promise,
-      );
-    const queue = new TtsPlaybackQueue(synth, factory);
-    queue.enqueue('first');
-    queue.enqueue('second');
-    queue.enqueue('third');
-    expect(synth).toHaveBeenCalledTimes(2);
-    requests[1].resolve(new Blob(['two']));
-    await Promise.resolve();
-    expect(played).toEqual([]);
-    requests[0].resolve(new Blob(['one']));
-    await Promise.resolve();
-    expect(synth).toHaveBeenCalledTimes(3);
-    expect(played).toEqual(['clip-0']);
-    ends[0]();
-    expect(played).toEqual(['clip-0', 'clip-1']);
-    expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
-    requests[2].resolve(new Blob(['three']));
-    await Promise.resolve();
-    ends[1]();
-    expect(played).toEqual(['clip-0', 'clip-1', 'clip-2']);
-  });
-
-  it('reports playback start and only reports end after the final queued clip', async () => {
-    const first = deferred<Blob>();
-    const second = deferred<Blob>();
-    const changes: boolean[] = [];
-    const queue = new TtsPlaybackQueue(
-      jest
-        .fn()
-        .mockReturnValueOnce(first.promise)
-        .mockReturnValueOnce(second.promise),
-      factory,
-      () => undefined,
-      (playing) => changes.push(playing),
+      .mockRejectedValueOnce(new Error('tts down'))
+      .mockResolvedValue(new Blob(['ok']));
+    const queue = new TtsPlaybackQueue(synth, factory, failure, record);
+    queue.enqueue(sentence(1));
+    queue.enqueue(sentence(2));
+    await flush();
+    expect(failure).toHaveBeenCalledWith(
+      'sentence 1',
+      expect.any(Error),
+      sentence(1),
     );
-    queue.enqueue('first');
-    queue.enqueue('second');
-    expect(queue.hasPending).toBe(true);
-    expect(changes).toEqual([]);
-    first.resolve(new Blob(['first']));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(changes).toEqual([true]);
-    ends[0]();
-    expect(queue.hasPending).toBe(true);
-    expect(changes).toEqual([true]);
-    second.resolve(new Blob(['second']));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(changes).toEqual([true]);
-    ends[1]();
-    expect(queue.hasPending).toBe(false);
-    expect(changes).toEqual([true, false]);
+    expect(events).toEqual([
+      ['discarded', 1],
+      ['playing', 2],
+    ]);
   });
-
-  it.each(['bargeIn', 'stopAll', 'mute', 'navigate'] as const)(
-    '%s revokes the current generation',
-    async (method) => {
-      const late = deferred<Blob>();
-      const synth = jest
-        .fn()
-        .mockResolvedValueOnce(new Blob(['one']))
-        .mockImplementationOnce(() => late.promise);
-      const queue = new TtsPlaybackQueue(synth, factory);
-      queue.enqueue('first');
-      queue.enqueue('second');
-      await Promise.resolve();
-      queue[method]();
-      late.resolve(new Blob(['late']));
-      await Promise.resolve();
-      expect(stopped).toBe(1);
-      expect(played).toEqual(['clip-0']);
-      expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
-    },
-  );
 
   it('reports playback failure while leaving source text with the caller', async () => {
     const failure = jest.fn();
@@ -133,62 +537,42 @@ describe('TtsPlaybackQueue', () => {
         onEnded: jest.fn(),
       }),
       failure,
+      record,
     );
-    queue.enqueue('Full response remains visible');
-    await Promise.resolve();
-    await Promise.resolve();
+    queue.enqueue(sentence(1, 'reply-1', 0, 'Full response remains visible'));
+    await flush();
     expect(failure).toHaveBeenCalledWith(
       'Full response remains visible',
       expect.any(Error),
+      expect.objectContaining({ id: 1 }),
     );
     expect(url.revokeObjectURL).toHaveBeenCalled();
-  });
-
-  it('does not report a pending play rejection after stopAll', async () => {
-    const pending = deferred<void>();
-    const failure = jest.fn();
-    const queue = new TtsPlaybackQueue(
-      async () => new Blob(['audio']),
-      () => ({
-        play: () => pending.promise,
-        stop: jest.fn(),
-        onEnded: jest.fn(),
-      }),
-      failure,
-    );
-    queue.enqueue('interrupted');
-    await Promise.resolve();
-    queue.stopAll();
-    pending.reject(new DOMException('Interrupted', 'AbortError'));
-    await Promise.resolve();
-    expect(failure).not.toHaveBeenCalled();
+    expect(events).toEqual([['discarded', 1]]);
+    expect(queue.hasPending).toBe(false);
   });
 
   it('reports an audio error and play rejection only once', async () => {
-    const pending = deferred<void>();
+    deferPlay = true;
     const failure = jest.fn();
-    let emitError: (error: unknown) => void = () => undefined;
     const queue = new TtsPlaybackQueue(
       async () => new Blob(['audio']),
-      () => ({
-        play: () => pending.promise,
-        stop: jest.fn(),
-        onEnded: (_ended, onError) => {
-          emitError = onError;
-        },
-      }),
+      factory,
       failure,
     );
-    queue.enqueue('one clip');
-    await Promise.resolve();
-    emitError(new Error('audio event'));
-    pending.reject(new Error('play rejected'));
-    await Promise.resolve();
+    queue.enqueue(sentence(1, 'reply-1', 0, 'one clip'));
+    await flush();
+    handles[0].error(new Error('audio event'));
+    handles[0].play?.reject(new Error('play rejected'));
+    await flush();
     expect(failure).toHaveBeenCalledTimes(1);
-    expect(failure).toHaveBeenCalledWith('one clip', expect.any(Error));
+    expect(failure).toHaveBeenCalledWith(
+      'one clip',
+      expect.any(Error),
+      expect.objectContaining({ id: 1 }),
+    );
   });
 
-  it('reports a current play rejection and advances to the next clip', async () => {
+  it('reports a current play rejection and advances to the next sentence', async () => {
     const firstPlay = deferred<void>();
     const failure = jest.fn();
     let calls = 0;
@@ -204,13 +588,17 @@ describe('TtsPlaybackQueue', () => {
       }),
       failure,
     );
-    queue.enqueue('first');
-    queue.enqueue('second');
-    await Promise.resolve();
+    queue.enqueue(sentence(1, 'reply-1', 0, 'first'));
+    queue.enqueue(sentence(2, 'reply-1', 0, 'second'));
+    await flush();
     firstPlay.reject(new Error('blocked'));
-    await Promise.resolve();
+    await flush();
     expect(failure).toHaveBeenCalledTimes(1);
-    expect(failure).toHaveBeenCalledWith('first', expect.any(Error));
+    expect(failure).toHaveBeenCalledWith(
+      'first',
+      expect.any(Error),
+      expect.objectContaining({ id: 1 }),
+    );
     expect(calls).toBe(2);
   });
 });

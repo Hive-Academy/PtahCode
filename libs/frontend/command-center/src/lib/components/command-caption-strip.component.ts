@@ -9,6 +9,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { PtahBadgeDirective } from '@ptah-extension/ui';
 import type {
   CommandCaption,
   CommandCaptionExit,
@@ -44,6 +45,7 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
 @Component({
   selector: 'ptah-command-caption-strip',
   standalone: true,
+  imports: [PtahBadgeDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'caption-host' },
   styles: `
@@ -82,6 +84,7 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
     .caption-text.agent { font-size: 16px; line-height: 24px; font-weight: 500; }
     .caption-text.user, .caption-text.status { font-size: 14px; line-height: 20px; -webkit-line-clamp: 1; }
     .eyebrow { font-size: 10px; line-height: 14px; }
+    .held-badge { margin-bottom: 4px; }
     :host-context([data-glass='on']) .caption-strip { border-color: transparent; }
     .caption-strip.reduced,
     .caption-strip.reduced .caption-line { animation: none; transition: none; }
@@ -108,14 +111,24 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
               <p
                 class="eyebrow font-semibold uppercase tracking-widest"
                 [class.text-state-need]="item.role === 'agent'"
-                [class.text-base-content-muted]="item.role === 'user'"
+                [class.text-base-content-muted]="item.role !== 'agent'"
               >
-                {{ item.role === 'agent' ? 'Ptah' : 'You' }}
+                {{ item.role === 'user' ? 'You' : 'Ptah' }}
               </p>
+            }
+            @if (item.role === 'held') {
+              <span
+                ptahBadge
+                appearance="outline"
+                class="held-badge"
+                data-testid="caption-held-badge"
+                >Held</span
+              >
             }
             <p
               class="caption-text"
-              [class.agent]="item.role === 'agent'"
+              [class.agent]="item.role === 'agent' || item.role === 'held'"
+              [class.held]="item.role === 'held'"
               [class.user]="item.role === 'user'"
               [class.status]="item.role === 'status'"
               [class.text-base-content-muted]="item.role !== 'agent'"
@@ -141,6 +154,12 @@ export class CommandCaptionStripComponent {
   public readonly caption = input<CommandCaption | null>(null);
   public readonly exit = input<CommandCaptionExit>('fade');
   public readonly reducedMotion = input(false);
+  /**
+   * True while the microphone captures. A screen reader speaking through the
+   * speakers would be transcribed into the draft, so announcements wait in the
+   * queue and play once the mic closes.
+   */
+  public readonly micOpen = input(false);
 
   protected readonly shown = signal<CommandCaption | null>(null);
   protected readonly leaving = signal(false);
@@ -167,6 +186,17 @@ export class CommandCaptionStripComponent {
     effect(() => {
       const caption = this.caption();
       untracked(() => this.scheduleAnnouncement(caption));
+    });
+    effect(() => {
+      const open = this.micOpen();
+      untracked(() => {
+        if (
+          !open &&
+          this.announceTimer === null &&
+          this.pendingAnnouncements.length > 0
+        )
+          this.scheduleFlush();
+      });
     });
     inject(DestroyRef).onDestroy(() => {
       this.clearLeaveTimer();
@@ -216,12 +246,14 @@ export class CommandCaptionStripComponent {
   }
 
   /**
-   * Status hints and repeats are never announced; partial words never reach the
-   * store. Each finished line waits in order, so short consecutive sentences are
-   * all announced instead of the later one cancelling the earlier.
+   * Status hints, held sentences and repeats are never announced; partial words
+   * never reach the store. A held sentence is announced when it plays as an
+   * agent line. Each finished line waits in order, so short consecutive
+   * sentences are all announced instead of the later one cancelling the earlier.
    */
   private scheduleAnnouncement(caption: CommandCaption | null): void {
-    if (!caption || caption.role === 'status') return;
+    if (!caption || caption.role === 'status' || caption.role === 'held')
+      return;
     if (caption.seq === this.lastQueuedSeq) return;
     this.lastQueuedSeq = caption.seq;
     this.pendingAnnouncements.push(
@@ -234,9 +266,11 @@ export class CommandCaptionStripComponent {
     if (this.announceTimer === null) this.scheduleFlush();
   }
 
+  /** While the mic is open the queue is kept; the micOpen effect restarts it. */
   private scheduleFlush(): void {
     this.announceTimer = setTimeout(() => {
       this.announceTimer = null;
+      if (this.micOpen()) return;
       const next = this.pendingAnnouncements.shift();
       if (next !== undefined) this.announce(next);
       if (this.pendingAnnouncements.length > 0) this.scheduleFlush();

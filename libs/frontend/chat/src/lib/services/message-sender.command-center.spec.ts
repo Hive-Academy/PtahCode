@@ -174,6 +174,83 @@ describe('Command Center sender', () => {
     );
   });
 
+  const context =
+    '<COMMAND_CENTER_STATUS_CONTEXT>\nroot:root | running | 3s\n</COMMAND_CENTER_STATUS_CONTEXT>';
+  const continueParams = () =>
+    call.mock.calls
+      .filter(([method]) => method === 'chat:continue')
+      .map(([, p]) => p as { prompt: string; systemPrompt?: string });
+
+  it('sends a status turn as the human request with the context after the persona', async () => {
+    const tabManager = TestBed.inject(TabManagerService) as unknown as {
+      setMessages: jest.Mock;
+    };
+    await sender.send('Status', {
+      tabId: 'root',
+      commandCenterStatusContext: context,
+    });
+    const [params] = continueParams();
+    expect(params.prompt).toBe('Status');
+    expect(params.systemPrompt).toBe(`${COMMAND_CENTER_PERSONA}\n\n${context}`);
+    const persisted = tabManager.setMessages.mock.calls.at(-1)?.[1] as {
+      rawContent?: string;
+    }[];
+    expect(persisted.at(-1)?.rawContent).toBe('Status');
+    expect(JSON.stringify(persisted)).not.toContain(
+      'COMMAND_CENTER_STATUS_CONTEXT',
+    );
+  });
+
+  it('keeps each queued send with its own system prompt while a turn is busy', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    call.mockImplementationOnce(async () => {
+      await gate;
+      return { success: true, data: { exists: true } };
+    });
+    const status = sender.send('Status', {
+      tabId: 'root',
+      commandCenterStatusContext: context,
+    });
+    const ordinary = sender.send('Next step', { tabId: 'root' });
+    await ordinary;
+    release();
+    await status;
+    const params = continueParams();
+    const byPrompt = new Map(params.map((p) => [p.prompt, p]));
+    expect(byPrompt.get('Status')?.systemPrompt).toBe(
+      `${COMMAND_CENTER_PERSONA}\n\n${context}`,
+    );
+    expect(byPrompt.get('Next step')?.systemPrompt).toBe(
+      COMMAND_CENTER_PERSONA,
+    );
+  });
+
+  it('carries the context on the first start of a marked tab with a plain prompt', async () => {
+    await sender.send('Status', {
+      tabId: 'new-root',
+      commandCenterStatusContext: context,
+    });
+    const start = call.mock.calls.find(([method]) => method === 'chat:start')?.[1] as {
+      prompt: string;
+      options: { systemPrompt?: string };
+    };
+    expect(start.prompt).toBe('Status');
+    expect(start.options.systemPrompt).toBe(
+      `${COMMAND_CENTER_PERSONA}\n\n${context}`,
+    );
+  });
+
+  it('never attaches a status context to an ordinary tab', async () => {
+    await sender.send('Status', {
+      tabId: 'plain',
+      commandCenterStatusContext: context,
+    });
+    const [params] = continueParams();
+    expect(params.prompt).toBe('Status');
+    expect(params).not.toHaveProperty('systemPrompt');
+  });
+
   it('omits the system prompt key on an ordinary tab start', async () => {
     await sender.send('new objective', { tabId: 'new-plain' });
     const start = call.mock.calls.find(([method]) => method === 'chat:start');

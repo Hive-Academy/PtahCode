@@ -638,11 +638,17 @@ export class MessageSenderService {
    * Validates content before sending, then checks if there's an existing session and routes accordingly.
    *
    * @param content - Message content
-   * @param options - Optional send options (files, images, effort)
+   * @param options - Optional send options (files, images, effort).
+   *   `commandCenterStatusContext` rides on this send's `systemPrompt` after
+   *   the Command Center persona; it never enters the prompt or the bubble.
    */
   async send(
     content: string,
-    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      idleOnly?: boolean;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -700,7 +706,10 @@ export class MessageSenderService {
    */
   private async startNewConversation(
     content: string,
-    options?: SendMessageOptions & { ownerToken?: string },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -779,7 +788,10 @@ export class MessageSenderService {
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
+      const systemPrompt = this.commandCenterSystemPrompt(
+        activeTab,
+        options?.commandCenterStatusContext,
+      );
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const result = await this.claudeRpcService.call(
         'chat:start',
@@ -900,7 +912,11 @@ export class MessageSenderService {
   private async continueConversation(
     content: string,
     sessionId: SessionId,
-    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      idleOnly?: boolean;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -956,6 +972,20 @@ export class MessageSenderService {
     });
   }
 
+  /**
+   * The per-send system prompt of a Command Center tab: the persona, then the
+   * status context of this send when one is given. Any other tab gets none,
+   * so a status context never reaches an ordinary chat.
+   */
+  private commandCenterSystemPrompt(
+    tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
+    statusContext: string | undefined,
+  ): string | undefined {
+    const persona = tab ? commandCenterPersonaFor(tab) : undefined;
+    if (!persona) return undefined;
+    return statusContext ? `${persona}\n\n${statusContext}` : persona;
+  }
+
   sendBudgetAdvisory(
     content: string,
     tabId: string,
@@ -983,6 +1013,7 @@ export class MessageSenderService {
           ownerToken?: string;
           idleOnly?: boolean;
           checkBudgetAdvisory?: () => Promise<boolean>;
+          readonly commandCenterStatusContext?: string;
         })
       | undefined,
     abortSignal: AbortSignal | undefined,
@@ -1121,7 +1152,10 @@ export class MessageSenderService {
       sentPromptId = userMessage.id;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
+      const systemPrompt = this.commandCenterSystemPrompt(
+        activeTab,
+        options?.commandCenterStatusContext,
+      );
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {

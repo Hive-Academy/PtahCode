@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Command Center dock: narration controls (TASK_2026_2403_92eb prototype)</title>
+<style>
+/* ---------------------------------------------------------------------------
+   Tokens. Every value below is copied from the project's theme sources:
+   - dark  = daisyUI theme `ptah-glass`   (apps/ptah-extension-webview/tailwind.config.js)
+   - light = daisyUI theme `anubis-light` (same file; warm cream "parchment" base)
+   oklch theme values were converted to sRGB hex for this static file.
+   --mic-ink: the orange ink used for mic text, icons, meter and borders.
+     dark  = warning  #ff9f45 (7.72:1 on base-200)
+     light = state-ink-need #8f5200 (5.21:1 on base-200); light `warning` #f77f00
+             measures 2.20:1 on base-200 and fails as ink, so it is used only as a fill.
+   --------------------------------------------------------------------------- */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --b1: #17191d; --b2: #202329; --b3: #2a2e35;
+  --bc: #f2f2f1; --bcm: #dcdee3;
+  --wa: #ff9f45; --wac: #231000;
+  --need: #ffb066; --err: #ff9696; --er: #ff6b6b; --erc: #2a0505;
+  --run: #93bdff; --done: #5fe0a0; --info: #6aa6ff; --info-c: #04122b;
+  --mic-ink: var(--wa);
+  --focus: var(--bc);
+  --rounded-btn: 9999px; --border-btn: 1px;
+  --stage-a: #1b1e24; --stage-b: #23262e;
+  --hover: rgb(242 242 241 / 0.10);
+  --divider: rgb(255 255 255 / 0.10);
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --b1: #faf7f5; --b2: #efeae6; --b3: #e7e2df;
+  --bc: #291334; --bcm: #745665;
+  --wa: #f77f00; --wac: #411e03;
+  --need: #8f5200; --err: #b4232a; --er: #fe1c55; --erc: #131317;
+  --run: #2a56c6; --done: #13713a; --info: #2a56c6; --info-c: #ffffff;
+  --mic-ink: var(--need);
+  --focus: var(--bc);
+  --rounded-btn: 2rem; --border-btn: 2px;
+  --stage-a: #f3eee9; --stage-b: #e9e1d9;
+  --hover: rgb(41 19 52 / 0.07);
+  --divider: rgb(41 19 52 / 0.14);
+}
+:root {
+  /* libs/frontend/ui/src/lib/tokens/ptah-tokens.css */
+  --ptah-control-h-xs: 1.5rem; --ptah-control-h-sm: 2rem; --ptah-control-h-md: 2.5rem;
+  --ptah-text-body: 0.875rem/1.25rem; --ptah-text-label: 0.75rem; --ptah-text-caption: 0.6875rem;
+  --ptah-duration-fast: 120ms;
+  --glass-radius-inner: 14px; /* styles.css glass block */
+  --dock-radius: 0.75rem;     /* rounded-xl, current dock class */
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--b1); color: var(--bc); font-size: 14px; line-height: 20px; }
+button, textarea { font: inherit; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* --- prototype chrome (not part of the design) --- */
+.proto-bar { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px 16px; background: var(--b2); border-bottom: 1px solid var(--b3); font-size: 12px; }
+.proto-bar fieldset { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; border: 0; padding: 0; margin: 0; }
+.proto-bar legend { float: left; margin-right: 6px; color: var(--bcm); font-weight: 600; }
+.proto-bar button { border: 1px solid var(--b3); background: var(--b1); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.proto-bar button[aria-pressed='true'] { border-color: var(--mic-ink); color: var(--mic-ink); font-weight: 600; }
+.proto-note { padding: 8px 16px 0; color: var(--bcm); font-size: 12px; max-width: 80ch; }
+
+/* --- page frame mimicking command-center-page layout: stage above dock --- */
+.frame-wrap { padding: 16px; }
+.frame { margin: 0 auto; max-width: 1408px; display: grid; gap: 10px; transition: max-width 200ms ease; }
+.frame[data-width='medium'] { max-width: 1000px; }
+.frame[data-width='narrow'] { max-width: 400px; }
+.frame[data-width='dock950'] { max-width: 950px; }
+.frame[data-width='dock800'] { max-width: 800px; }
+.stage { position: relative; height: 260px; border-radius: 16px; background: radial-gradient(120% 140% at 50% 0%, var(--stage-b), var(--stage-a)); border: 1px solid var(--b3); overflow: hidden; }
+.stage .node { position: absolute; display: flex; gap: 6px; align-items: center; padding: 4px 10px; border-radius: 9999px; background: var(--b2); border: 1px solid var(--b3); font-size: 12px; }
+.stage .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--run); }
+.stage .dot.done { background: var(--done); }
+.caption { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(720px, calc(100% - 32px)); display: flex; justify-content: center; }
+.caption-plate { display: flex; gap: 8px; align-items: center; max-width: 100%; padding: 8px 16px; border-radius: 9999px; background: var(--b2); border: 1px solid var(--b3); }
+.caption-plate p { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caption-plate.held p { color: var(--bcm); font-weight: 400; }
+
+/* --- the dock --- */
+/* The dock host is the query container (mirrors :host of command-dock.component.ts).
+   Breakpoints follow the dock's own inline width, never the page width, because the
+   side rail (360/440/540px) shares the row with it. */
+.dock-host { container: command-dock / inline-size; min-width: 0; }
+.dock {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: 'draft draft draft draft' 'mic voice . work' 'status status status status';
+  gap: 8px 16px; align-items: center;
+  padding: 8px; border-radius: var(--dock-radius);
+  background: var(--b2); border: 1px solid var(--b3);
+}
+.area-draft { grid-area: draft; min-width: 0; }
+.area-mic { grid-area: mic; }
+.area-voice { grid-area: voice; }
+.area-work { grid-area: work; }
+.area-status { grid-area: status; }
+.group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.area-voice { padding-left: 16px; border-left: 1px solid var(--divider); }
+/* Stop-work separation: own divider + 16px gap + the free column between. */
+.area-work { padding-left: 16px; border-left: 1px solid var(--divider); justify-content: flex-end; }
+
+@container command-dock (max-width: 1120px) {
+  .dock { grid-template-columns: minmax(0, max-content) minmax(min-content, 1fr); grid-template-areas: 'draft draft' 'mic mic' 'voice work' 'status status'; }
+  .area-voice { padding-left: 0; border-left: 0; }
+}
+@container command-dock (max-width: 720px) {
+  .dock { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'draft' 'mic' 'voice' 'work' 'status'; }
+  .area-work { border-left: 0; padding-left: 0; padding-top: 8px; border-top: 1px solid var(--divider); }
+  .status-line { flex-direction: column; align-items: flex-start; }
+}
+
+/* buttons: ptahButton recipes (ghost / primary tone=warning / ghost tone=danger / danger) */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--ptah-control-h-md); padding: 0 14px; border-radius: var(--rounded-btn); border: var(--border-btn) solid transparent; background: transparent; cursor: pointer; font-size: 13px; font-weight: 500; white-space: nowrap; transition: background-color var(--ptah-duration-fast), color var(--ptah-duration-fast); }
+.btn.sm { height: var(--ptah-control-h-sm); padding: 0 10px; font-size: 12px; }
+.btn svg { width: 16px; height: 16px; flex: none; }
+.btn.ghost:hover:not(:disabled) { background: var(--hover); }
+.btn.primary-warning { background: var(--wa); border-color: var(--wa); color: var(--wac); font-weight: 600; }
+.btn.primary-warning:hover:not(:disabled) { filter: brightness(0.94); }
+.btn.outline-mic { border-color: var(--mic-ink); color: var(--mic-ink); }
+.btn.ghost-danger { color: var(--err); }
+.btn.ghost-danger:hover:not(:disabled) { background: color-mix(in oklch, var(--err) 10%, transparent); }
+.btn.danger { background: var(--er); border-color: var(--er); color: var(--erc); font-weight: 600; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn[aria-pressed='true'].ghost { background: var(--hover); }
+.mic-main { min-width: 7.5rem; }
+.mic-main.held { box-shadow: 0 0 0 3px color-mix(in oklch, var(--wa) 35%, transparent); }
+
+/* mic level meter (existing six-bar meter, voice-hud) */
+.meter { display: flex; align-items: center; gap: 3px; height: 32px; padding: 0 2px; }
+.meter span { width: 4px; height: 8px; border-radius: 9999px; background: var(--mic-ink); opacity: 0.35; }
+.meter span.on { height: 20px; opacity: 1; }
+.meter[data-closed] span { background: var(--bcm); opacity: 0.35; height: 8px; }
+
+/* mode chip + menu */
+.mode { position: relative; }
+.mode-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; width: 300px; padding: 6px; border-radius: 12px; background: var(--b1); border: 1px solid var(--b3); box-shadow: 0 18px 46px -20px rgb(5 8 14 / 0.38), 0 2px 8px rgb(5 8 14 / 0.18); }
+.mode-menu [role='menuitemradio'] { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
+.mode-menu [role='menuitemradio']:hover, .mode-menu [role='menuitemradio']:focus-visible { background: var(--hover); }
+.mode-menu .tick { grid-row: 1 / span 2; color: var(--mic-ink); }
+.mode-menu strong { font-size: 13px; font-weight: 600; }
+.mode-menu small { font-size: 12px; line-height: 16px; color: var(--bcm); }
+
+/* draft composer: the one draft for typed and spoken words */
+.composer { display: grid; gap: 4px; border-radius: var(--glass-radius-inner); border: 1px solid var(--bc); background: var(--b1); padding: 4px 4px 4px 12px; }
+.composer:focus-within { border-color: var(--mic-ink); }
+.composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.composer textarea { flex: 1; min-height: 32px; max-height: 144px; resize: none; border: 0; background: transparent; padding: 6px 0; font-size: 13px; line-height: 20px; outline: none; }
+.composer textarea::placeholder { color: var(--bcm); }
+.composer[data-live] { border-color: var(--mic-ink); box-shadow: inset 3px 0 0 var(--mic-ink); padding-top: 8px; padding-bottom: 8px; }
+.composer[data-live] textarea { min-height: 64px; font-size: 14px; }
+.composer-head, .composer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; line-height: 16px; padding-right: 8px; }
+.composer-foot { color: var(--bcm); }
+.live-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--mic-ink); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mic-ink); animation: live 1.4s ease-in-out infinite; }
+.live-dot.still { animation: none; opacity: 0.55; }
+@keyframes live { 0%, 100% { opacity: 0.45; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1); } }
+.timer { font-variant-numeric: tabular-nums; color: var(--bcm); font-weight: 500; }
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 9999px; font-size: 11px; font-weight: 500; border: 1px solid currentColor; }
+.badge.info { color: var(--run); }
+.badge.need { color: var(--mic-ink); }
+.badge.muted { color: var(--bcm); }
+.pending { display: inline-flex; align-items: center; gap: 6px; color: var(--bcm); font-size: 12px; }
+.pending i { width: 6px; height: 6px; border-radius: 50%; background: var(--bcm); animation: live 1.4s ease-in-out infinite; }
+.pending i:nth-child(2) { animation-delay: 0.2s; } .pending i:nth-child(3) { animation-delay: 0.4s; }
+.clip-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--err); }
+.ml-auto { margin-left: auto; }
+
+/* voice output */
+.group-label { font-size: var(--ptah-text-caption); line-height: 16px; font-weight: 500; color: var(--bcm); }
+.out-state { display: inline-flex; align-items: center; gap: 6px; min-width: 9.5rem; font-size: 12px; font-weight: 500; }
+.wave { display: inline-flex; align-items: center; gap: 2px; height: 16px; }
+.wave span { width: 3px; height: 6px; border-radius: 9999px; background: var(--mic-ink); }
+.wave.on span:nth-child(2), .wave.on span:nth-child(4) { height: 14px; }
+.wave.on span:nth-child(3) { height: 10px; }
+
+/* inline confirm (ptah-inline-confirm, tone=danger) */
+/* ptah-inline-confirm always wraps (inline-confirm.component.ts:31); never force nowrap. */
+.inline-confirm { display: inline-flex; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--glass-radius-inner); border: 1px solid var(--err); background: var(--b1); font-size: 13px; }
+.inline-confirm .msg { color: var(--err); font-weight: 600; }
+.inline-confirm .detail { color: var(--bcm); }
+
+/* status line */
+.status-line { display: flex; justify-content: space-between; gap: 4px 16px; font-size: 11px; line-height: 16px; color: var(--bcm); }
+.status-line .mic-status { color: var(--bc); }
+.recovery.send-error > span { color: var(--err); font-weight: 500; }
+.recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+
+/* toast */
+.toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; z-index: 60; }
+.toast { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--b1); border: 1px solid var(--b3); box-shadow: 0 18px 46px -20px rgb(5 8 14 / 0.38); font-size: 13px; }
+
+/* Container overrides placed after the base rules they adjust. */
+@container command-dock (max-width: 720px) {
+  .out-state { min-width: 0; margin-right: auto; }
+  .mode-menu { left: auto; right: 0; width: min(300px, calc(100cqw - 16px)); }
+  .area-voice .group-label { flex-basis: 100%; }
+  .inline-confirm .detail { flex-basis: 100%; }
+}
+
+:root[data-reduced='true'] *,:root[data-reduced='true'] *::before { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls">
+  <fieldset id="presetBar"><legend>State</legend></fieldset>
+  <fieldset><legend>Theme</legend>
+    <button type="button" data-theme-btn="dark" aria-pressed="true">Dark</button>
+    <button type="button" data-theme-btn="light" aria-pressed="false">Light</button>
+  </fieldset>
+  <fieldset><legend>Width</legend>
+    <button type="button" data-width-btn="wide" aria-pressed="true">Wide</button>
+    <button type="button" data-width-btn="medium" aria-pressed="false">1000px</button>
+    <button type="button" data-width-btn="dock950" aria-pressed="false">Dock 950 (page 1536 + rail)</button>
+    <button type="button" data-width-btn="dock800" aria-pressed="false">Dock 800 (page 1280 + rail)</button>
+    <button type="button" data-width-btn="narrow" aria-pressed="false">400px</button>
+  </fieldset>
+  <fieldset><legend>Motion</legend>
+    <button type="button" id="reducedBtn" aria-pressed="false">Reduced motion</button>
+  </fieldset>
+</div>
+<p class="proto-note">Interactive: Narrate, Done, Cancel, the mode menu, Pause/Resume, Skip, Mute and Stop work all work. Keys: Ctrl/Cmd+Shift+Space toggles narration, Enter sends, Esc cancels, hold Space (focus on the page) in Push to talk. Spoken clips are simulated.</p>
+
+<div class="frame-wrap">
+  <div class="frame" id="frame" data-width="wide">
+    <div class="stage" aria-label="Stage (mock)">
+      <div class="node" style="left:8%;top:22%"><span class="dot"></span>Ptah</div>
+      <div class="node" style="left:38%;top:48%"><span class="dot"></span>Explore: Grok results</div>
+      <div class="node" style="left:62%;top:20%"><span class="dot" id="node2dot"></span>Explore: Kimi results</div>
+      <div class="caption" id="caption"></div>
+    </div>
+    <div class="dock-host"><section class="dock" id="dock" role="group" aria-label="Command dock"></section></div>
+  </div>
+</div>
+<p class="sr-only" id="dockLive" role="status" aria-live="polite" aria-atomic="true"></p>
+<p class="sr-only" id="dockAlert" role="alert"></p>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const ICON = {
+    mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    play: '<path d="M6 3l14 9-14 9V3Z"/>',
+    skip: '<path d="M5 4l10 8-10 8V4Z"/><path d="M19 5v14"/>',
+    vol: '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
+    volx: '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
+    square: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    chev: '<path d="m6 9 6 6 6-6"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  };
+  const svg = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const mod = /Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl';
+
+  const MODES = {
+    tap: { label: 'Tap to narrate', desc: 'Talk freely. Press Done or say “that’s all” to send.' },
+    ptt: { label: 'Push to talk', desc: 'Hold Space or the mic button. Release to send.' },
+    hands: { label: 'Hands-free', desc: 'Always listening. A pause sends.' },
+  };
+  const CLIPS = ['Compare the Grok and Kimi results,', 'and check whether the budget monitor paused anything.', 'Then tell me which one was cheaper.'];
+  const PTAH_LINE = 'Both investigators are running. Grok has read twelve files so far.';
+
+  const base = () => ({ mode: 'tap', mic: 'idle', out: 'speaking', work: true, confirm: false, draft: '', pending: 0, clipError: false, menu: false, micError: null, seconds: 0, outStatus: '', sendError: null, pendingInput: null, failNext: false });
+  const PRESETS = [
+    ['Idle', {}],
+    ['Typed draft', { work: false, out: 'silent', draft: 'Summarise what changed in the voice loop' }],
+    ['Narrating', { mic: 'narrating', out: 'held', draft: CLIPS[0] + ' ' + CLIPS[1], pending: 1, seconds: 14 }],
+    ['Paused in narration', { mic: 'paused', out: 'held', draft: CLIPS[0] + ' ' + CLIPS[1], seconds: 19 }],
+    ['Sending', { mic: 'sending', out: 'held', draft: CLIPS.join(' '), pending: 1, seconds: 23 }],
+    ['Push to talk held', { mode: 'ptt', mic: 'ptt', out: 'held', draft: 'Pause the Kimi investigator', pending: 1, seconds: 3 }],
+    ['Hands-free', { mode: 'hands', mic: 'hf', out: 'speaking' }],
+    ['Voice paused', { out: 'paused' }],
+    ['Voice muted', { out: 'muted' }],
+    ['Stop work confirm', { confirm: true, out: 'speaking' }],
+    ['Clip failed', { mic: 'narrating', out: 'held', draft: CLIPS[0], clipError: true, seconds: 9 }],
+    ['Mic blocked', { mic: 'error', micError: 'denied', out: 'silent', work: false }],
+    ['Send failed', { mic: 'idle', out: 'speaking', draft: CLIPS.join(' '), sendError: 'failed' }],
+    ['Approval pending', { mic: 'idle', out: 'speaking', draft: 'Yes, go ahead and delete the old fixtures', sendError: 'approval', pendingInput: 'approval' }],
+    ['Question pending', { mic: 'narrating', out: 'held', draft: 'Use the staging bucket', pendingInput: 'question', seconds: 4 }],
+    ['Mode menu', { menu: true, out: 'silent', work: false }],
+  ];
+  let S = base();
+  let timers = [];
+
+  const capturing = () => ['narrating', 'paused', 'ptt'].includes(S.mic) || (S.mic === 'hf' && S.draft);
+  const micOpen = () => ['narrating', 'paused', 'ptt', 'hf'].includes(S.mic);
+
+  function micStatus() {
+    if (S.mic === 'error') return '';
+    if (S.mic === 'sending') return S.work ? 'Sending as a follow-up. Running work continues.' : 'Sending…';
+    if (S.mic === 'narrating') return 'Listening. Pauses won’t send.';
+    if (S.mic === 'paused') return 'Paused. Keep talking, or press Done.';
+    if (S.mic === 'ptt') return 'Talking. Release to send, Esc to cancel.';
+    if (S.mic === 'hf') return 'Listening. A pause sends.';
+    if (S.mic === 'hf-paused') return 'Listening paused.';
+    if (S.mode === 'ptt') return 'Hold Space or the mic button to talk.';
+    if (S.mode === 'hands') return 'Press Start listening to begin.';
+    return `Press Narrate or ${mod}+Shift+Space to talk.`;
+  }
+
+  function micGroup() {
+    const meterOn = micOpen() && S.mic !== 'paused';
+    const lvl = meterOn ? 2 + Math.floor(Math.random() * 4) : 0;
+    const bars = [1, 2, 3, 4, 5, 6].map((i) => `<span class="${i <= lvl ? 'on' : ''}"></span>`).join('');
+    const meter = `<div class="meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${lvl * 15}" ${micOpen() ? '' : 'data-closed aria-hidden="true"'}>${bars}</div>`;
+    let main = '';
+    let cancel = '';
+    if (S.mic === 'error') {
+      main = `<button type="button" class="btn primary-warning mic-main" data-k="mic" disabled>${svg('mic')}Narrate</button>`;
+    } else if (S.mode === 'tap') {
+      if (['narrating', 'paused', 'sending'].includes(S.mic)) {
+        main = `<button type="button" class="btn primary-warning mic-main" data-k="mic" data-act="done" ${S.mic === 'sending' ? 'aria-busy="true" disabled' : ''} title="Send your draft (Enter)">${svg('check')}${S.mic === 'sending' ? 'Sending' : 'Done'}</button>`;
+        cancel = `<button type="button" class="btn ghost" data-k="cancel" data-act="cancel" ${S.mic === 'sending' ? 'disabled' : ''} title="Discard this draft (Esc)">${svg('x')}Cancel</button>`;
+      } else {
+        main = `<button type="button" class="btn primary-warning mic-main" data-k="mic" data-act="narrate" title="Start narrating (${mod}+Shift+Space). Pauses won’t send.">${svg('mic')}Narrate</button>`;
+      }
+    } else if (S.mode === 'ptt') {
+      const held = S.mic === 'ptt';
+      main = `<button type="button" class="btn primary-warning mic-main ${held ? 'held' : ''}" data-k="mic" data-act="ptt" aria-pressed="${held}" title="Hold to talk. Release to send.">${svg('mic')}${held ? 'Release to send' : S.mic === 'sending' ? 'Sending' : 'Hold to talk'}</button>`;
+      if (held) cancel = `<button type="button" class="btn ghost" data-k="cancel" data-act="cancel" title="Discard (Esc)">${svg('x')}Cancel</button>`;
+    } else {
+      const on = S.mic === 'hf' || S.mic === 'sending';
+      main = `<button type="button" class="btn ${on ? 'outline-mic' : 'primary-warning'} mic-main" data-k="mic" data-act="hf-toggle" aria-pressed="${on}" title="${on ? 'Stop listening' : 'Start listening'} (${mod}+Shift+Space)">${svg('mic')}${on ? 'Pause listening' : 'Start listening'}</button>`;
+      if (S.mic === 'hf' && S.draft) {
+        main = `<button type="button" class="btn primary-warning" data-k="done" data-act="done" title="Send now (Enter)">${svg('check')}Send now</button>` + main;
+        cancel = `<button type="button" class="btn ghost" data-k="cancel" data-act="cancel" title="Discard (Esc)">${svg('x')}Cancel</button>`;
+      }
+    }
+    const lockMode = capturing() || S.mic === 'sending';
+    const menu = S.menu ? `<div class="mode-menu" role="menu" aria-label="Microphone mode">${Object.entries(MODES).map(([k, m]) => `<button type="button" role="menuitemradio" aria-checked="${S.mode === k}" data-k="mode-${k}" data-mode="${k}"><span class="tick">${S.mode === k ? svg('check') : ''}</span><strong>${m.label}</strong><small>${m.desc}</small></button>`).join('')}</div>` : '';
+    const chip = `<div class="mode"><button type="button" class="btn ghost sm" data-k="modechip" data-act="menu" aria-haspopup="menu" aria-expanded="${S.menu}" aria-label="Microphone mode: ${MODES[S.mode].label}" ${lockMode ? `disabled title="Finish or cancel to change the mode"` : 'title="Change how the microphone listens"'}>${MODES[S.mode].label}${svg('chev')}</button>${menu}</div>`;
+    return `<div class="group area-mic" role="group" aria-label="Microphone">${main}${cancel}${meter}${chip}</div>`;
+  }
+
+  function voiceGroup() {
+    const st = { speaking: 'Speaking', held: 'Held while you talk', paused: 'Paused', muted: 'Muted', silent: 'Quiet' }[S.out];
+    const wave = `<span class="wave ${S.out === 'speaking' ? 'on' : ''}" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span>`;
+    const canPause = ['speaking', 'held', 'paused'].includes(S.out);
+    const pauseLabel = S.out === 'paused' ? 'Resume' : 'Pause';
+    const muted = S.out === 'muted';
+    return `<div class="group area-voice" role="group" aria-label="Ptah voice">
+      <span class="group-label">Ptah voice</span>
+      <span class="out-state">${wave}<span>${S.outStatus || st}</span></span>
+      <button type="button" class="btn ghost sm" data-k="pause" data-act="pause" ${canPause ? '' : 'disabled'} title="${S.out === 'paused' ? 'Resume from where it stopped' : 'Pause Ptah’s voice'} (${mod}+Shift+.)">${svg(S.out === 'paused' ? 'play' : 'pause')}${pauseLabel}</button>
+      <button type="button" class="btn ghost sm" data-k="skip" data-act="skip" ${canPause ? '' : 'disabled'} title="Skip the rest of this reply. The text stays in the conversation. (${mod}+Shift+S)">${svg('skip')}Skip</button>
+      <button type="button" class="btn ghost sm" data-k="mute" data-act="mute" aria-pressed="${muted}" title="${muted ? 'Unmute Ptah’s voice' : 'Mute Ptah’s voice. Replies still appear as text.'} (${mod}+Shift+M)">${svg(muted ? 'volx' : 'vol')}${muted ? 'Unmute' : 'Mute'}</button>
+    </div>`;
+  }
+
+  function workGroup() {
+    if (S.confirm) {
+      return `<div class="group area-work" role="group" aria-label="Work"><span class="inline-confirm" role="group" aria-label="Stop all running work?">
+        <span class="msg">Stop all running work?</span><span class="detail">Ptah and 2 agents stop. Your draft stays.</span>
+        <button type="button" class="btn danger sm" data-k="confirm-stop" data-act="confirm-stop">Stop work</button>
+        <button type="button" class="btn ghost sm" data-k="keep" data-act="keep">Keep running</button></span></div>`;
+    }
+    return `<div class="group area-work" role="group" aria-label="Work">
+      <button type="button" class="btn ghost sm" data-k="status" data-act="status" title="Ask Ptah for a status update">Status</button>
+      <button type="button" class="btn ghost sm" data-k="new" title="Start a new Command Center session">${svg('plus')}Start new</button>
+      <button type="button" class="btn ghost-danger sm" data-k="stop" data-act="stop" ${S.work ? 'title="Stop Ptah and all running agents"' : 'disabled title="Nothing is running"'}>${svg('square')}Stop work</button>
+    </div>`;
+  }
+
+  function draftArea() {
+    const live = capturing() || S.mic === 'sending';
+    const ph = live ? 'Start talking. Your words appear here.' : 'Type or narrate a message for Ptah';
+    let head = '';
+    let foot = '';
+    if (live) {
+      const label = S.mic === 'sending' ? 'Sending' : S.mic === 'paused' ? 'Paused' : S.mic === 'ptt' ? 'Talking' : S.mic === 'hf' ? 'Listening' : 'Narrating';
+      const t = `${Math.floor(S.seconds / 60)}:${String(S.seconds % 60).padStart(2, '0')}`;
+      head = `<div class="composer-head"><span class="live-label"><span class="live-dot ${S.mic === 'paused' || S.mic === 'sending' ? 'still' : ''}"></span>${label}</span><span class="timer" aria-label="Narration time ${t}">${t}</span>${S.pendingInput === 'question' ? '<span class="badge need ml-auto">Answers Ptah’s question</span>' : S.work ? '<span class="badge info ml-auto">Sends as a follow-up</span>' : ''}</div>`;
+      const pend = S.pending ? `<span class="pending"><i></i><i></i><i></i>Transcribing…</span>` : '';
+      const err = S.clipError ? `<span class="clip-error" role="alert">Couldn’t transcribe the last part.<button type="button" class="btn ghost sm" data-k="retry" data-act="retry">Retry</button><button type="button" class="btn ghost sm" data-k="drop" data-act="drop">Remove</button></span>` : '';
+      const hint = S.mode === 'ptt' ? 'Release to send. Esc cancels.' : S.mode === 'hands' ? 'A pause sends. Enter sends now. Esc cancels.' : 'Press Enter or say “that’s all” to send. Shift+Enter adds a line. Esc cancels.';
+      foot = `<div class="composer-foot">${pend}${err}<span class="${pend || err ? 'ml-auto' : ''}">${hint}</span></div>`;
+    }
+    const send = live ? '' : `<button type="button" class="btn ghost sm" data-k="send" data-act="done" aria-label="${S.work ? 'Send as a follow-up' : 'Send message'}" title="${S.work ? 'Send as a follow-up (Enter)' : 'Send (Enter)'}" ${S.draft.trim() ? '' : 'disabled'}>${svg('send')}</button>`;
+    return `<div class="area-draft"><div class="composer" ${live ? 'data-live' : ''}>${head}
+      <div class="composer-row"><label class="sr-only" for="draft">Message draft</label>
+      <textarea id="draft" data-k="draft" rows="1" placeholder="${ph}" ${S.mic === 'sending' ? 'readonly' : ''} aria-describedby="micStatus">${esc(S.draft)}</textarea>${send}</div>${foot}</div></div>`;
+  }
+
+  function statusLine() {
+    let left = `<span class="mic-status" id="micStatus">${micStatus()}</span>`;
+    if (S.sendError) {
+      const msg = S.sendError === 'approval'
+        ? 'Approve or deny the request on the page. Your draft is kept.'
+        : S.sendError === 'question'
+          ? 'Answer the pending question on the page. Your draft is kept.'
+          : 'Couldn’t send your draft. It’s still here.';
+      const btn = S.sendError === 'failed'
+        ? '<button type="button" class="btn ghost sm" data-k="retry-send" data-act="done">Retry send</button>'
+        : '<button type="button" class="btn ghost sm" data-k="goto-request">Go to the request</button>';
+      left = `<span class="recovery send-error" id="micStatus" role="alert"><span>${msg}</span>${btn}</span>`;
+    } else if (S.mic === 'error') {
+      left = `<span class="recovery" id="micStatus" role="alert"><span>Microphone blocked. Allow it in Voice settings, or type instead.</span><button type="button" class="btn ghost sm" data-k="settings">Open Voice settings</button></span>`;
+    }
+    const right = S.work ? 'Session running. 2 agents working.' : 'Session idle.';
+    return `<div class="area-status status-line">${left}<span>${right}</span></div>`;
+  }
+
+  function caption() {
+    const el = document.getElementById('caption');
+    if (S.out === 'speaking') el.innerHTML = `<div class="caption-plate" aria-hidden="true"><p>${PTAH_LINE}</p></div>`;
+    else if (S.out === 'held' || S.out === 'paused') el.innerHTML = `<div class="caption-plate held" aria-hidden="true"><span class="badge muted">${S.out === 'held' ? 'Held' : 'Paused'}</span><p>${PTAH_LINE}</p></div>`;
+    else el.innerHTML = '';
+  }
+
+  function render() {
+    const active = document.activeElement;
+    const key = active && active.dataset ? active.dataset.k : null;
+    const sel = key === 'draft' ? [active.selectionStart, active.selectionEnd] : null;
+    document.getElementById('dock').innerHTML = draftArea() + micGroup() + voiceGroup() + workGroup() + statusLine();
+    caption();
+    const ta = document.getElementById('draft');
+    ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 144) + 'px';
+    if (key) {
+      const next = document.querySelector(`[data-k="${key}"]`) || (key === 'stop' || key === 'confirm-stop' ? document.querySelector('[data-k="keep"]') || document.querySelector('[data-k="stop"]') : null);
+      if (next && !next.disabled) { next.focus(); if (sel) next.setSelectionRange(sel[0], sel[1]); }
+    }
+    if (S.confirm && key === 'stop') document.querySelector('[data-k="keep"]').focus();
+  }
+
+  function announce(text, assertive) {
+    // Polite announcements are suppressed while the mic is open, so a screen reader's
+    // own speech is not captured into the draft. Errors always go out.
+    if (!assertive && micOpen()) return;
+    const el = document.getElementById(assertive ? 'dockAlert' : 'dockLive');
+    el.textContent = el.textContent === text ? text + '​' : text;
+  }
+  function toast(msg, action) {
+    const box = document.getElementById('toasts');
+    const t = document.createElement('div');
+    t.className = 'toast';
+    t.innerHTML = `<span>${msg}</span>${action ? `<button type="button" class="btn ghost sm">${action.label}</button>` : ''}`;
+    if (action) t.querySelector('button').onclick = () => { action.run(); t.remove(); };
+    box.appendChild(t);
+    setTimeout(() => t.remove(), 6000);
+  }
+  function clearTimers() { timers.forEach(clearInterval); timers = []; }
+
+  function startCapture(kind) {
+    clearTimers();
+    S.mic = kind; S.menu = false; S.clipError = false;
+    if (S.out === 'speaking') S.out = 'held';
+    if (!S.seconds) S.seconds = 0;
+    let i = S.draft ? CLIPS.length : 0;
+    timers.push(setInterval(() => { S.seconds++; render(); }, 1000));
+    timers.push(setInterval(() => {
+      if (i >= CLIPS.length) { S.pending = 0; if (S.mic === 'narrating') S.mic = 'paused'; render(); return; }
+      if (S.pending) { S.draft = (S.draft ? S.draft + ' ' : '') + CLIPS[i++]; S.pending = 0; S.mic = S.mic === 'narrating' ? 'paused' : S.mic; }
+      else { S.pending = 1; if (S.mic === 'paused') S.mic = 'narrating'; }
+      render();
+    }, 1500));
+    announce(kind === 'ptt' ? 'Talking.' : 'Narrating. Pauses won’t send.');
+    render();
+  }
+  function done() {
+    if (S.mic === 'sending') return;
+    const text = S.draft.trim();
+    clearTimers();
+    if (!text && !S.pending) { S.mic = S.mode === 'hands' ? 'hf' : 'idle'; S.seconds = 0; render(); announce('Nothing to send yet.'); document.getElementById('micStatus').textContent = 'Nothing to send yet.'; return; }
+    S.sendError = null;
+    // R-P1b-8: the pending-input guard runs before any chat send.
+    if (S.pendingInput === 'approval') {
+      S.mic = S.mode === 'hands' ? 'hf' : 'idle'; S.seconds = 0; S.sendError = 'approval';
+      if (S.out === 'held') S.out = 'speaking';
+      render(); return;
+    }
+    S.mic = 'sending'; render();
+    setTimeout(() => {
+      const backTo = S.mode === 'hands' ? 'hf' : 'idle';
+      if (S.failNext) {
+        // Sending failed: draft kept and editable, Done/Send re-enabled, held speech resumes.
+        S.failNext = false; S.mic = backTo; S.pending = 0; S.seconds = 0; S.sendError = 'failed';
+        if (S.out === 'held') S.out = 'speaking';
+        render(); return;
+      }
+      if (S.pendingInput === 'question') {
+        // Supported ordinary question: answered through the existing answer path, not chat.
+        S.pendingInput = null; S.mic = backTo; S.draft = ''; S.pending = 0; S.seconds = 0;
+        if (S.out === 'held') S.out = 'speaking';
+        render(); announce('Answer sent.'); toast('Answer sent to Ptah’s question.'); return;
+      }
+      S.mic = backTo; S.draft = ''; S.pending = 0; S.seconds = 0;
+      if (S.out === 'held') S.out = 'speaking';
+      render();
+      announce('Sent.');
+      if (S.work) toast('Sent as a follow-up.');
+    }, 1100);
+  }
+  function cancel() {
+    if (!capturing()) return;
+    clearTimers();
+    const saved = { draft: S.draft };
+    S.mic = S.mode === 'hands' ? 'hf' : 'idle'; S.draft = ''; S.pending = 0; S.seconds = 0; S.clipError = false;
+    if (S.out === 'held') S.out = 'speaking';
+    render();
+    announce('Draft discarded. Undo is available.');
+    toast('Draft discarded.', { label: 'Undo', run: () => { S.draft = saved.draft; render(); document.getElementById('draft').focus(); } });
+  }
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act],[data-mode]');
+    if (!b || !document.getElementById('dock').contains(b)) return;
+    if (b.dataset.mode) { S.mode = b.dataset.mode; S.menu = false; S.mic = 'idle'; render(); document.querySelector('[data-k="modechip"]').focus(); return; }
+    const a = b.dataset.act;
+    if (a === 'narrate') startCapture('narrating');
+    else if (a === 'done') done();
+    else if (a === 'cancel') cancel();
+    else if (a === 'menu') { S.menu = !S.menu; render(); if (S.menu) document.querySelector('[role="menuitemradio"][aria-checked="true"]').focus(); }
+    else if (a === 'hf-toggle') { S.mic = S.mic === 'hf' ? 'hf-paused' : 'hf'; render(); }
+    else if (a === 'pause') { S.outStatus = ''; S.out = S.out === 'paused' ? (capturing() ? 'held' : 'speaking') : 'paused'; render(); }
+    else if (a === 'skip') { S.out = 'silent'; S.outStatus = 'Skipped'; render(); setTimeout(() => { S.outStatus = ''; render(); }, 2500); }
+    else if (a === 'mute') { S.outStatus = ''; const m = S.out === 'muted'; S.out = m ? 'silent' : 'muted'; render(); if (!m) toast('Ptah’s voice is muted. Replies still appear as text.'); }
+    else if (a === 'stop') { S.confirm = true; render(); document.querySelector('[data-k="keep"]').focus(); }
+    else if (a === 'keep') { S.confirm = false; render(); document.querySelector('[data-k="stop"]').focus(); }
+    else if (a === 'confirm-stop') { S.confirm = false; S.work = false; S.out = 'silent'; render(); document.querySelector('[data-k="status"]').focus(); announce('Work stopped.'); toast('Work stopped.'); }
+    else if (a === 'retry') { S.clipError = false; S.pending = 1; render(); setTimeout(() => { S.pending = 0; S.draft += ' ' + CLIPS[1]; render(); }, 1200); }
+    else if (a === 'drop') { S.clipError = false; render(); }
+    else if (a === 'status') { toast('Asked Ptah for a status update.'); }
+  });
+  document.addEventListener('input', (e) => { if (e.target.id === 'draft') { S.draft = e.target.value; e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 144) + 'px'; const s = document.querySelector('[data-k="send"]'); if (s) s.disabled = !S.draft.trim(); } });
+
+  // Push to talk with the pointer.
+  document.addEventListener('pointerdown', (e) => { const b = e.target.closest('[data-act="ptt"]'); if (b) { e.preventDefault(); startCapture('ptt'); } });
+  document.addEventListener('pointerup', () => { if (S.mic === 'ptt') done(); });
+
+  // Keyboard map.
+  const isField = (el) => el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
+  const isControl = (el) => el && (isField(el) || el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SELECT' || el.getAttribute('role'));
+  let spaceDown = false;
+  document.addEventListener('keydown', (e) => {
+    const el = document.activeElement;
+    if (e.code === 'Space' && e.shiftKey && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (S.mode === 'tap') capturing() ? done() : startCapture('narrating');
+      else if (S.mode === 'hands') { S.mic = S.mic === 'hf' ? 'hf-paused' : 'hf'; render(); }
+      else if (!e.repeat) startCapture('ptt');
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === '.' || k === '>') { e.preventDefault(); document.querySelector('[data-act="pause"]:not(:disabled)')?.click(); return; }
+      if (k === 's') { e.preventDefault(); document.querySelector('[data-act="skip"]:not(:disabled)')?.click(); return; }
+      if (k === 'm') { e.preventDefault(); document.querySelector('[data-act="mute"]')?.click(); return; }
+    }
+    if (e.key === 'Escape') {
+      if (S.menu) { S.menu = false; render(); document.querySelector('[data-k="modechip"]').focus(); e.preventDefault(); return; }
+      if (S.confirm) { S.confirm = false; render(); document.querySelector('[data-k="stop"]').focus(); e.preventDefault(); return; }
+      if (capturing()) { e.preventDefault(); cancel(); }
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (el && el.id === 'draft') { e.preventDefault(); if (S.draft.trim() || capturing()) done(); return; }
+      if (capturing() && !isControl(el)) { e.preventDefault(); done(); }
+      return;
+    }
+    if (e.code === 'Space' && S.mode === 'ptt' && !isControl(el) && !e.repeat && !spaceDown) {
+      e.preventDefault(); spaceDown = true; startCapture('ptt');
+    }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && spaceDown) { spaceDown = false; if (S.mic === 'ptt') done(); }
+    if (e.code === 'Space' && S.mode === 'ptt' && S.mic === 'ptt' && (e.ctrlKey || e.metaKey || e.shiftKey === false)) { /* chord release handled above */ }
+  });
+  document.addEventListener('keyup', (e) => { if ((e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') && S.mode === 'ptt' && S.mic === 'ptt' && !spaceDown) done(); });
+
+  // Live meter jitter while the mic is open.
+  setInterval(() => {
+    if (!micOpen() || S.mic === 'paused' || document.documentElement.dataset.reduced === 'true') return;
+    document.querySelectorAll('.meter:not([data-closed])').forEach((m) => {
+      const lvl = 1 + Math.floor(Math.random() * 6);
+      m.setAttribute('aria-valuenow', String(lvl * 15));
+      m.querySelectorAll('span').forEach((s, i) => s.classList.toggle('on', i < lvl));
+    });
+  }, 500);
+
+  // Prototype chrome.
+  const bar = document.getElementById('presetBar');
+  PRESETS.forEach(([name, patch], idx) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = name; b.dataset.preset = String(idx); b.setAttribute('aria-pressed', idx === 0 ? 'true' : 'false');
+    b.onclick = () => { clearTimers(); S = { ...base(), ...patch }; bar.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); render(); };
+    bar.appendChild(b);
+  });
+  document.querySelectorAll('[data-theme-btn]').forEach((b) => (b.onclick = () => { document.documentElement.dataset.theme = b.dataset.themeBtn; document.querySelectorAll('[data-theme-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }));
+  document.querySelectorAll('[data-width-btn]').forEach((b) => (b.onclick = () => { document.getElementById('frame').dataset.width = b.dataset.widthBtn; document.querySelectorAll('[data-width-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }));
+  document.getElementById('reducedBtn').onclick = (e) => { const on = document.documentElement.dataset.reduced !== 'true'; document.documentElement.dataset.reduced = String(on); e.currentTarget.setAttribute('aria-pressed', String(on)); };
+
+  // Deep links for screenshots: ?state=2&theme=light&width=narrow
+  const q = new URLSearchParams(location.search);
+  if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+  if (q.get('width')) document.getElementById('frame').dataset.width = q.get('width');
+  if (q.get('reduced')) document.documentElement.dataset.reduced = 'true';
+  window.__proto = { setPreset: (i) => bar.querySelectorAll('button')[i].click(), state: () => S };
+  render();
+  if (q.get('state')) window.__proto.setPreset(Number(q.get('state')));
+})();
+</script>
+</body>
+</html>

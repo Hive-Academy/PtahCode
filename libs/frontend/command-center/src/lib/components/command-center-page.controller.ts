@@ -13,13 +13,17 @@ import {
   type TerminalTurnPulse,
 } from '@ptah-extension/chat-state';
 import { ChatStore } from '@ptah-extension/chat';
+import { durationMsOf } from '@ptah-extension/chat-ui';
 import {
   AppStateManager,
   ClaudeRpcService,
   ThemeService,
   injectWallClock,
 } from '@ptah-extension/core';
-import { CommandCenterStore } from '../model/command-center.store';
+import {
+  CommandCenterStore,
+  type CommandWorkNode,
+} from '../model/command-center.store';
 import { summarizeVoiceProviders } from '../model/voice-provider-summary';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import { buildStatusContext } from '../model/status-context';
@@ -28,7 +32,11 @@ import {
   projectOwnedWork,
   rootWorkState,
 } from '../model/work-projection';
-import { CommandVoiceLoop } from '../voice/command-voice-loop';
+import type { DraftSource } from '../model/narration-draft';
+import {
+  CommandVoiceLoop,
+  type SubmitDraftResult,
+} from '../voice/command-voice-loop';
 import { replyExcerpt } from '../voice/spoken-text';
 import {
   CommandCenterQuestionProvider,
@@ -105,7 +113,6 @@ export class CommandCenterPageController {
   private deliveredPulseSeq = 0;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private stoppedTabId: string | null = null;
-  private voicePreSendSeq: number | null = null;
   private previousMarkedTabId: string | null = null;
   public readonly ordinaryQuestion = this.questions.ordinaryQuestion;
   public readonly ordinaryChoices = this.questions.ordinaryChoices;
@@ -151,12 +158,7 @@ export class CommandCenterPageController {
     this.coordinator,
     this.rpc,
     {
-      answerOrdinaryQuestion: (transcript) => {
-        const request = this.ordinaryQuestion();
-        return request
-          ? this.answerOrdinaryQuestion(request.id, transcript)
-          : false;
-      },
+      submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
         const tabId = this.store.markedTabId() ?? '';
         this.armedTurns.push({
@@ -164,20 +166,60 @@ export class CommandCenterPageController {
           token,
           minPulseSeq:
             minPulseSeq ??
-            this.voicePreSendSeq ??
             Math.max(
               this.deliveredPulseSeq,
               this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0,
             ),
           graceEligible: false,
         });
-        if (minPulseSeq === undefined) this.voicePreSendSeq = null;
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
-      sendTranscript: (transcript) => this.sendCommand(transcript, 'voice'),
     },
   );
+  /** Selected Command Center session: the marked root tab's bound session. */
+  public readonly selectedSessionId = computed(() => {
+    const tabId = this.store.markedTabId();
+    const root = this.tabs.tabs().find((tab) => tab.id === tabId);
+    return root?.claudeSessionId ?? this.store.sessionId() ?? null;
+  });
+  /** Elapsed time of a settled run, captured once per session and anchor. */
+  private readonly settledDurations = signal<
+    ReadonlyMap<string, { anchor: number; elapsedMs: number }>
+  >(new Map());
+  private lastRunningKey: { key: string; anchor: number } | null = null;
+  private readonly durationRun = computed(() => {
+    const tabId = this.store.markedTabId();
+    const root = this.tabs.tabs().find((tab) => tab.id === tabId);
+    const sessionKey = root?.claudeSessionId ?? tabId ?? null;
+    const projection = this.projection();
+    const running =
+      root?.status === 'streaming' || projection.nodes[0]?.state === 'running';
+    const anchor = root
+      ? liveDurationAnchor(root, projection.nodes, untracked(this.now))
+      : null;
+    return {
+      sessionKey,
+      anchor,
+      running,
+      measured: durationMsOf(root?.sessionStats ?? null),
+    };
+  });
+  /**
+   * Renderer-clock Duration for the selected session (R-P1-6c): ticks from the
+   * run anchor while running, settles on the measured total (or the elapsed
+   * time captured once at the terminal transition) and never reuses another
+   * session's anchor.
+   */
+  public readonly liveDurationMs = computed<number | null>(() => {
+    const run = this.durationRun();
+    if (run.running)
+      return run.anchor === null ? null : Math.max(0, this.now() - run.anchor);
+    if (run.measured !== null) return run.measured;
+    return run.sessionKey === null
+      ? null
+      : (this.settledDurations().get(run.sessionKey)?.elapsedMs ?? null);
+  });
 
   public constructor() {
     effect(() =>
@@ -223,6 +265,28 @@ export class CommandCenterPageController {
       this.previousMarkedTabId = tabId;
     });
     trackTurnStatus(this.tabs, this.store, this.turnAbortable);
+    effect(() => {
+      const run = this.durationRun();
+      const previous = this.lastRunningKey;
+      if (run.running && run.sessionKey !== null && run.anchor !== null) {
+        this.lastRunningKey = { key: run.sessionKey, anchor: run.anchor };
+        return;
+      }
+      this.lastRunningKey = null;
+      // Settle once per run, only for the run that just ended in this selection.
+      if (!previous || previous.key !== run.sessionKey || run.running) return;
+      untracked(() => {
+        if (this.settledDurations().get(previous.key)?.anchor === previous.anchor)
+          return;
+        const elapsedMs = Math.max(0, this.now() - previous.anchor);
+        this.settledDurations.update((map) =>
+          new Map(map).set(previous.key, {
+            anchor: previous.anchor,
+            elapsedMs,
+          }),
+        );
+      });
+    });
     effect(() => {
       const tabId = this.store.markedTabId();
       const pulse = tabId
@@ -354,22 +418,69 @@ export class CommandCenterPageController {
       return started;
     });
   }
-  public muteVoice(): Promise<void> {
-    const tabId = this.store.markedTabId();
-    if (tabId) this.voiceSessions.deactivate(tabId);
-    this.clearArmedTurns();
-    return this.voice.mute();
-  }
-  public toggleMuteVoice(): Promise<void | boolean> {
-    return this.store.muted() ? this.startVoice() : this.muteVoice();
-  }
-  public stopVoice(): Promise<void> {
+  /**
+   * The only path to `coordinator.stop()` (chat:abort): a confirmed Stop work.
+   * Mic, output and draft controls never abort running work.
+   */
+  public async stopWork(): Promise<void> {
     this.stoppedTabId = this.store.markedTabId();
-    if (this.stoppedTabId) this.voiceSessions.deactivate(this.stoppedTabId);
     const active = this.armedTurns[0];
     if (active) this.voice.abandonTurn(active.token, 'aborted');
     this.clearArmedTurns();
-    return this.voice.stop();
+    this.voice.interruptSpeech();
+    await this.coordinator.stop();
+  }
+  /**
+   * Routes one finished draft (design-spec §1.5): blank → empty; a pending
+   * supported question is answered once; an unsupported question or an
+   * approval is refused without a chat send; otherwise the draft is sent,
+   * as a follow-up when work is running (never an abort).
+   */
+  public async submitDraft(
+    text: string,
+    source: DraftSource,
+  ): Promise<SubmitDraftResult> {
+    const content = text.trim();
+    if (!content) return 'empty';
+    const pending = this.shownInput();
+    if (pending?.kind === 'question') {
+      if (this.answerOrdinaryQuestion(pending.id, content)) return 'answered';
+      return this.refuseDraft(
+        'question',
+        'Answer the pending question on the page. Your draft is kept.',
+      );
+    }
+    if (pending?.kind === 'approval')
+      return this.refuseDraft(
+        'approval',
+        'Approve or deny the request on the page. Your draft is kept.',
+      );
+    const followUp = this.turnAbortable();
+    let sent: boolean;
+    try {
+      // The coordinator send carries text only; `source` already set the reply origin in the loop.
+      void source;
+      sent = await this.sendCommand(content);
+    } catch {
+      // degradation-audit: reported — the draft is kept and the send error is shown
+      sent = false;
+    }
+    if (!sent) {
+      this.store.setSendError('failed');
+      return 'failed';
+    }
+    this.store.setSendError(null);
+    if (followUp)
+      this.store.setToast({ message: 'Sent as a follow-up.', tone: 'info' });
+    return 'sent';
+  }
+  private refuseDraft(
+    error: 'question' | 'approval',
+    message: string,
+  ): SubmitDraftResult {
+    this.store.setSendError(error);
+    this.store.setToast({ message, tone: 'warning' });
+    return 'refused';
   }
   public interruptSpeech(): void {
     this.voice.interruptSpeech();
@@ -404,20 +515,16 @@ export class CommandCenterPageController {
     });
     return true;
   }
-  public async sendCommand(
-    content: string,
-    source: 'text' | 'voice' = 'text',
-  ): Promise<boolean> {
+  /** Sends through the coordinator and arms the reply turn for every accepted send. */
+  public async sendCommand(content: string): Promise<boolean> {
     if (!this.workspaceBinding.canSend()) return false;
     this.stoppedTabId = null;
     const tabId = this.store.markedTabId();
     const minPulseSeq = tabId
       ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
       : 0;
-    if (source === 'voice') this.voicePreSendSeq = minPulseSeq;
     const sent = await this.coordinator.send(content);
-    if (!sent && source === 'voice') this.voicePreSendSeq = null;
-    if (sent && source === 'text') this.voice.armTypedTurn(minPulseSeq);
+    if (sent) this.voice.armTypedTurn(minPulseSeq);
     return sent;
   }
   public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
@@ -463,4 +570,44 @@ export class CommandCenterPageController {
     if (this.graceTimer) clearTimeout(this.graceTimer);
     this.graceTimer = null;
   }
+}
+
+/** Same rule as work-projection `validStart`: finite, positive, not in the future beyond skew. */
+const START_CLOCK_SKEW_MS = 30_000;
+function validStart(value: number | undefined, now: number): number | null {
+  return value !== undefined &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= now + START_CLOCK_SKEW_MS
+    ? value
+    : null;
+}
+
+/**
+ * Start of the selected session's run on the renderer's wall-clock time base:
+ * the root tab's own start (agent start, else its first replayed message when
+ * history reaches the session start), else the earliest running owned-work
+ * node's start. Null when no valid timestamp exists.
+ */
+export function liveDurationAnchor(
+  root: {
+    readonly agentOrigin?: { readonly startedAt: number };
+    readonly olderHistoryCursor?: string | null;
+    readonly messages?: readonly { readonly timestamp?: number }[];
+  },
+  nodes: readonly Pick<CommandWorkNode, 'kind' | 'state' | 'startedAt'>[],
+  now: number,
+): number | null {
+  const rootStart =
+    validStart(root.agentOrigin?.startedAt, now) ??
+    (typeof root.olderHistoryCursor === 'string'
+      ? null
+      : validStart(root.messages?.[0]?.timestamp, now));
+  if (rootStart !== null) return rootStart;
+  const running = nodes.flatMap((node) => {
+    if (node.kind === 'root' || node.state !== 'running') return [];
+    const start = validStart(node.startedAt, now);
+    return start === null ? [] : [start];
+  });
+  return running.length ? Math.min(...running) : null;
 }

@@ -4,10 +4,37 @@ export interface PlaybackHandle {
   onEnded(callback: () => void, onError: (error: unknown) => void): void;
 }
 
-export type Synthesize = (text: string) => Promise<Blob>;
+/**
+ * A stable unit of speech: one reply, one pending prompt or one work item.
+ * `epoch` advances when the caller supersedes what the group describes.
+ */
+export interface SpeechGroup {
+  readonly key: string;
+  readonly epoch: number;
+}
+
+export interface SpeechSentence {
+  readonly id: number;
+  readonly group: SpeechGroup;
+  readonly text: string;
+}
+
+export type SentencePlaybackEvent = {
+  state: 'playing' | 'held' | 'paused' | 'ended' | 'discarded';
+  sentence: SpeechSentence;
+};
+
+export type Synthesize = (
+  text: string,
+  sentence: SpeechSentence,
+) => Promise<Blob>;
 export type AudioElementFactory = (url: string) => PlaybackHandle;
-export type PlaybackFailure = (text: string, error: unknown) => void;
-export type PlaybackStateChange = (playing: boolean) => void;
+export type PlaybackFailure = (
+  text: string,
+  error: unknown,
+  sentence: SpeechSentence,
+) => void;
+export type SentencePlaybackListener = (event: SentencePlaybackEvent) => void;
 
 export function browserAudioFactory(url: string): PlaybackHandle {
   const audio = new Audio(url);
@@ -25,94 +52,216 @@ export function browserAudioFactory(url: string): PlaybackHandle {
   };
 }
 
-interface Clip {
-  text: string;
-  generation: number;
+const MAX_IN_FLIGHT = 2;
+
+interface Entry {
+  readonly sentence: SpeechSentence;
   blob?: Blob;
-  failed?: boolean;
-  started?: boolean;
+  synthStarted: boolean;
+  removed: boolean;
+  /** Stopped mid-sentence by a hold; it restarts from its start on release. */
+  interrupted: boolean;
 }
 
-/** Submission order is preserved even when synthesis finishes out of order. */
+/** One attempt to play an entry. Callbacks from a replaced attempt are ignored. */
+interface Attempt {
+  readonly entry: Entry;
+  readonly url: string;
+  handle: PlaybackHandle | null;
+}
+
+/**
+ * Plays sentences in submission order, even when synthesis finishes out of
+ * order. Capture hold and user pause stop the current sentence without
+ * dropping it; on release it restarts from its start. Invalidation and skip
+ * drop only the affected group, so unrelated groups stay eligible.
+ */
 export class TtsPlaybackQueue {
-  private generation = 0;
-  private pending: Clip[] = [];
+  private pending: Entry[] = [];
+  private active: Attempt | null = null;
   private inFlight = 0;
-  private current: PlaybackHandle | null = null;
-  private currentUrl: string | null = null;
-  private playing = false;
-  private notifiedPlaying = false;
+  private captureHeld = false;
+  private paused = false;
+  private muted = false;
+  /** Highest invalidated epoch per group key; sentences at or below it are stale. */
+  private readonly staleThrough = new Map<string, number>();
 
   public constructor(
     private readonly synthesize: Synthesize,
     private readonly audioFactory: AudioElementFactory = browserAudioFactory,
     private readonly onFailure: PlaybackFailure = () => undefined,
-    private readonly onPlaybackStateChange: PlaybackStateChange = () =>
-      undefined,
+    private readonly onState: SentencePlaybackListener = () => undefined,
   ) {}
 
+  /** True while a sentence's audio is active (started and not ended, held or paused). */
   public get isPlaying(): boolean {
-    return this.playing;
+    return this.active !== null;
   }
 
+  /** True while audio is active or any eligible sentence is unfinished (held, paused or synthesizing). */
   public get hasPending(): boolean {
-    return this.playing || this.pending.length > 0;
+    return this.active !== null || this.pending.length > 0;
   }
 
-  public enqueue(text: string): void {
-    this.pending.push({ text, generation: this.generation });
+  /** True while the user's pause is in effect. It ends by itself once nothing is left to play. */
+  public get isPaused(): boolean {
+    return this.paused;
+  }
+
+  public enqueue(sentence: SpeechSentence): void {
+    if (this.muted || this.isStale(sentence.group)) {
+      this.onState({ state: 'discarded', sentence });
+      return;
+    }
+    this.pending.push({
+      sentence,
+      synthStarted: false,
+      removed: false,
+      interrupted: false,
+    });
     this.pump();
   }
 
-  public bargeIn(): void {
-    this.stopAll();
+  /** The mic is capturing: stop the current sentence and keep it for a restart. */
+  public setCaptureHold(held: boolean): void {
+    if (held === this.captureHeld) return;
+    this.captureHeld = held;
+    if (held) {
+      if (this.active) this.park(this.paused ? 'paused' : 'held');
+      return;
+    }
+    // A user pause or mute outlasts the capture hold.
+    this.pump();
   }
 
-  public mute(): void {
-    this.stopAll();
+  public setPaused(paused: boolean): void {
+    if (paused === this.paused) return;
+    if (paused && !this.hasPending) return;
+    this.paused = paused;
+    const head = this.pending[0];
+    if (paused) {
+      if (this.active) this.park('paused');
+      else if (head?.interrupted)
+        this.onState({ state: 'paused', sentence: head.sentence });
+      return;
+    }
+    if (this.captureHeld && head?.interrupted)
+      this.onState({ state: 'held', sentence: head.sentence });
+    this.pump();
   }
 
-  public navigate(): void {
-    this.stopAll();
+  /** Muting drops all queued audio and refuses new sentences until unmuted. */
+  public setMuted(muted: boolean): void {
+    if (muted === this.muted) return;
+    this.muted = muted;
+    if (muted) this.discard(() => true);
+    else this.pump();
   }
 
-  public stopAll(): void {
-    this.generation++;
-    this.pending = [];
-    this.current?.stop();
-    this.current = null;
-    this.releaseUrl();
-    this.playing = false;
-    this.notifiedPlaying = false;
-    this.onPlaybackStateChange(false);
+  /**
+   * Drops every sentence of `group.key` at or below `group.epoch`, including
+   * ones still synthesizing, held or paused, and refuses them if enqueued later.
+   */
+  public invalidate(group: SpeechGroup): void {
+    const previous = this.staleThrough.get(group.key);
+    if (previous === undefined || group.epoch > previous)
+      this.staleThrough.set(group.key, group.epoch);
+    this.discard((entry) => this.isStale(entry.sentence.group));
+  }
+
+  /** Drops the rest of the current group. The user's pause ends with it. */
+  public skipCurrent(): void {
+    const group =
+      this.active?.entry.sentence.group ?? this.pending[0]?.sentence.group;
+    if (!group) return;
+    this.paused = false;
+    this.invalidate(group);
+  }
+
+  /** Lifecycle reset: drops everything and forgets invalidations. */
+  public clear(): void {
+    this.staleThrough.clear();
+    this.discard(() => true);
+  }
+
+  private isStale(group: SpeechGroup): boolean {
+    const through = this.staleThrough.get(group.key);
+    return through !== undefined && group.epoch <= through;
+  }
+
+  private get blocked(): boolean {
+    return this.captureHeld || this.paused || this.muted;
+  }
+
+  private discard(matches: (entry: Entry) => boolean): void {
+    const dropped: Entry[] = [];
+    const attempt = this.active;
+    if (attempt && matches(attempt.entry)) {
+      this.active = null;
+      this.stopAttempt(attempt);
+      dropped.push(attempt.entry);
+    }
+    this.pending = this.pending.filter((entry) => {
+      if (!matches(entry)) return true;
+      dropped.push(entry);
+      return false;
+    });
+    for (const entry of dropped) {
+      entry.removed = true;
+      entry.blob = undefined;
+    }
+    this.endPauseWhenIdle();
+    for (const entry of dropped)
+      this.onState({ state: 'discarded', sentence: entry.sentence });
+    this.pump();
+  }
+
+  /** Stops the active sentence and puts it back at the head, blob retained. */
+  private park(state: 'held' | 'paused'): void {
+    const attempt = this.active;
+    if (!attempt) return;
+    this.active = null;
+    this.stopAttempt(attempt);
+    attempt.entry.interrupted = true;
+    this.pending.unshift(attempt.entry);
+    this.onState({ state, sentence: attempt.entry.sentence });
+  }
+
+  private stopAttempt(attempt: Attempt): void {
+    try {
+      attempt.handle?.stop();
+    } finally {
+      URL.revokeObjectURL(attempt.url);
+    }
+  }
+
+  private endPauseWhenIdle(): void {
+    if (!this.hasPending) this.paused = false;
   }
 
   private pump(): void {
-    for (const clip of this.pending) {
-      if (this.inFlight >= 2) break;
-      if (
-        clip.blob ||
-        clip.failed ||
-        clip.generation !== this.generation ||
-        clip.started
-      )
-        continue;
-      clip.started = true;
+    for (const entry of this.pending) {
+      if (this.inFlight >= MAX_IN_FLIGHT) break;
+      if (entry.synthStarted) continue;
+      entry.synthStarted = true;
       this.inFlight++;
-      void this.resolveClip(clip);
+      void this.resolveEntry(entry);
     }
     this.playNext();
   }
 
-  private async resolveClip(clip: Clip): Promise<void> {
+  private async resolveEntry(entry: Entry): Promise<void> {
     try {
-      const blob = await this.synthesize(clip.text);
-      if (clip.generation === this.generation) clip.blob = blob;
+      const blob = await this.synthesize(entry.sentence.text, entry.sentence);
+      if (!entry.removed) entry.blob = blob;
     } catch (error: unknown) {
       // degradation-audit: reported — synthesis failure reaches the caller while full text remains available
-      if (clip.generation === this.generation) {
-        clip.failed = true;
-        this.onFailure(clip.text, error);
+      if (!entry.removed) {
+        entry.removed = true;
+        this.pending = this.pending.filter((other) => other !== entry);
+        this.endPauseWhenIdle();
+        this.onFailure(entry.sentence.text, error, entry.sentence);
+        this.onState({ state: 'discarded', sentence: entry.sentence });
       }
     } finally {
       this.inFlight--;
@@ -121,56 +270,51 @@ export class TtsPlaybackQueue {
   }
 
   private playNext(): void {
-    if (this.playing) return;
-    while (this.pending[0]?.failed) this.pending.shift();
-    const clip = this.pending[0];
-    if (!clip?.blob) {
-      if (!clip) {
-        this.notifiedPlaying = false;
-        this.onPlaybackStateChange(false);
-      }
-      return;
-    }
+    if (this.active || this.blocked) return;
+    const entry = this.pending[0];
+    if (!entry?.blob) return;
     this.pending.shift();
-    const url = URL.createObjectURL(clip.blob);
-    this.currentUrl = url;
-    this.playing = true;
-    let settled = false;
-    const finish = (): void => {
-      if (settled || clip.generation !== this.generation) return;
-      settled = true;
-      this.current = null;
-      this.releaseUrl();
-      this.playing = false;
-      this.pump();
+    entry.interrupted = false;
+    const attempt: Attempt = {
+      entry,
+      url: URL.createObjectURL(entry.blob),
+      handle: null,
     };
-    const fail = (error: unknown): void => {
-      if (settled || clip.generation !== this.generation) return;
-      this.onFailure(clip.text, error);
-      finish();
-    };
+    this.active = attempt;
     try {
-      const handle = this.audioFactory(url);
-      this.current = handle;
-      handle.onEnded(finish, fail);
-      void handle.play().then(() => {
-        if (
-          !settled &&
-          clip.generation === this.generation &&
-          !this.notifiedPlaying
-        ) {
-          this.notifiedPlaying = true;
-          this.onPlaybackStateChange(true);
-        }
-      }, fail);
+      const handle = this.audioFactory(attempt.url);
+      attempt.handle = handle;
+      handle.onEnded(
+        () => this.finish(attempt, 'ended'),
+        (error) => this.fail(attempt, error),
+      );
+      void handle.play().then(
+        () => {
+          if (this.active === attempt)
+            this.onState({ state: 'playing', sentence: entry.sentence });
+        },
+        (error: unknown) => this.fail(attempt, error),
+      );
     } catch (error: unknown) {
       // degradation-audit: reported — audio factory failure is surfaced and the full text remains available
-      fail(error);
+      this.fail(attempt, error);
     }
   }
 
-  private releaseUrl(): void {
-    if (this.currentUrl) URL.revokeObjectURL(this.currentUrl);
-    this.currentUrl = null;
+  private fail(attempt: Attempt, error: unknown): void {
+    if (this.active !== attempt) return;
+    this.onFailure(attempt.entry.sentence.text, error, attempt.entry.sentence);
+    this.finish(attempt, 'discarded');
+  }
+
+  private finish(attempt: Attempt, state: 'ended' | 'discarded'): void {
+    if (this.active !== attempt) return;
+    this.active = null;
+    attempt.entry.removed = true;
+    attempt.entry.blob = undefined;
+    URL.revokeObjectURL(attempt.url);
+    this.endPauseWhenIdle();
+    this.onState({ state, sentence: attempt.entry.sentence });
+    this.pump();
   }
 }

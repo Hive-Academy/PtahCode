@@ -120,6 +120,24 @@ export const THOTH_FIRST_RUN_DISMISSED_KEY = 'ptah-thoth-first-run-dismissed';
 export const LEGACY_HERMES_FIRST_RUN_DISMISSED_KEY =
   'ptah-hermes-first-run-dismissed';
 
+/**
+ * How the Command Center microphone captures speech: tap to narrate, push to
+ * talk, or hands-free voice activity detection.
+ */
+export type CommandMicMode = 'tap' | 'ptt' | 'hands-free';
+
+const COMMAND_MIC_MODES: readonly CommandMicMode[] = ['tap', 'ptt', 'hands-free'];
+
+/** Mode a fresh profile, or one with an unreadable stored value, starts in. */
+export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
+
+/** `localStorage` key that persists the Command Center mic mode per app profile. */
+export const COMMAND_CENTER_MIC_MODE_KEY = 'ptah-command-center-mic-mode';
+
+export function isCommandMicMode(value: unknown): value is CommandMicMode {
+  return COMMAND_MIC_MODES.includes(value as CommandMicMode);
+}
+
 export type SettingsTabId =
   'providers' | 'claude-auth' | 'orchestration' | 'matrix' | 'pro-features' | 'tools';
 
@@ -510,6 +528,14 @@ export class AppStateManager implements MessageHandler {
   private readonly _thothFirstRunDismissed = signal<boolean>(false);
 
   /**
+   * Command Center mic mode, restored from {@link COMMAND_CENTER_MIC_MODE_KEY}.
+   * A missing, invalid or unreadable value falls back to Tap.
+   */
+  private readonly _commandCenterMicMode = signal<CommandMicMode>(
+    DEFAULT_COMMAND_MIC_MODE,
+  );
+
+  /**
    * The workspace whose surface memory the globally settled surface currently
    * belongs to, or `null` when it belongs to nobody.
    *
@@ -725,6 +751,8 @@ export class AppStateManager implements MessageHandler {
   );
   /** Whether the Thoth first-run hint has been dismissed. */
   readonly thothFirstRunDismissed = this._thothFirstRunDismissed.asReadonly();
+  /** The Command Center mic mode for this app profile. */
+  readonly commandCenterMicMode = this._commandCenterMicMode.asReadonly();
   readonly canSwitchViews = computed(() => {
     return !this._isLoading() && this._isConnected();
   });
@@ -790,6 +818,18 @@ export class AppStateManager implements MessageHandler {
       }
     } else if (newValue === 'true') {
       this._thothFirstRunDismissed.set(true);
+    }
+
+    this._commandCenterMicMode.set(this.readCommandCenterMicMode());
+  }
+
+  /** Storage can throw (disabled or sandboxed); a failed read means the default. */
+  private readCommandCenterMicMode(): CommandMicMode {
+    try {
+      const stored = localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY);
+      return isCommandMicMode(stored) ? stored : DEFAULT_COMMAND_MIC_MODE;
+    } catch {
+      return DEFAULT_COMMAND_MIC_MODE;
     }
   }
 
@@ -1193,6 +1233,23 @@ export class AppStateManager implements MessageHandler {
     this._thothFirstRunDismissed.set(true);
 
     localStorage.setItem(THOTH_FIRST_RUN_DISMISSED_KEY, 'true');
+  }
+
+  /**
+   * Apply a Command Center mic mode for this instance and persist it.
+   * Returns `false` when the mode is invalid (nothing changes) or when the
+   * storage write fails; after a failed write the mode still applies until
+   * the app restarts, so the caller only has to report the failure.
+   */
+  setCommandCenterMicMode(mode: CommandMicMode): boolean {
+    if (!isCommandMicMode(mode)) return false;
+    this._commandCenterMicMode.set(mode);
+    try {
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, mode);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   getStateSnapshot(): AppState {

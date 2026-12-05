@@ -1,6 +1,6 @@
 
     <ptah-command-center-header
-      [sessionId]="page.store.sessionId()"
+      [sessionId]="page.selectedSessionId()"
       [sessionStatus]="page.shownSessionStatus()"
       [voiceProviderText]="voiceChipText()"
       [voiceAriaStatus]="voiceChipAriaLabel()"
@@ -39,6 +39,11 @@
             (click)="page.retrySpeech()"
           >
             Retry speech
+          </button>
+        }
+        @if (toast.action === 'undo') {
+          <button type="button" ptahButton (click)="page.voice.undoCancel()">
+            Undo
           </button>
         }
         <button
@@ -139,6 +144,7 @@
                  <ptah-command-session-stats
                    class="stage-stats block"
                   [snapshot]="rootStats()"
+                  [liveDurationMs]="page.liveDurationMs()"
                 />
               </div>
               <p
@@ -157,27 +163,45 @@
             [caption]="stageCaption()"
             [exit]="page.store.captionExit()"
             [reducedMotion]="page.store.reducedMotion()"
+            [micOpen]="micOpen()"
           />
         </div>
         <ptah-command-dock
             class="dock block min-w-0"
-            [sessionStatus]="page.shownSessionStatus()"
-            (newSession)="page.coordinator.newCommandCenter()"
-            (requestStatus)="requestStatus()"
-            (commandSubmit)="submitCommand($event)"
-          
-            [voiceState]="page.store.voiceState()"
+            [micMode]="page.store.micMode()"
+            [micState]="page.store.micState()"
+            [voiceOutputState]="page.store.voiceOutputState()"
+            [draft]="page.store.draft()"
+            [sendError]="page.store.sendError()"
+            [answersQuestion]="answersQuestion()"
+            [turnAbortable]="page.turnAbortable()"
+            [runningAgents]="runningAgents()"
             [provider]="page.store.provider()"
-            [muted]="page.store.muted()"
             [voiceError]="page.store.voiceError()"
             [inputLevel]="page.store.inputLevel()"
             [outputLevel]="page.store.outputLevel()"
-            [turnAbortable]="page.turnAbortable()"
-            (start)="page.startVoice()"
-            (stop)="page.stopVoice()"
-            (toggleMute)="page.toggleMuteVoice()"
-            (interrupt)="page.interruptSpeech()"
+            [sessionStatus]="page.shownSessionStatus()"
+            (draftEdit)="page.voice.editDraft($event)"
+            (submitDraft)="finishDraft()"
+            (retryClip)="page.voice.retryClip($event)"
+            (removeClip)="page.voice.removeClip($event)"
+            (start)="startMic()"
+            (finish)="finishDraft()"
+            (cancelDraft)="cancelDraft()"
+            (pttStart)="startTalk()"
+            (pttEnd)="releaseTalk()"
+            (pttCancel)="cancelDraft()"
+            (pauseListening)="page.voice.pauseListening()"
+            (modeChange)="changeMicMode($event)"
             (openVoiceSettings)="page.openVoiceSettings()"
+            (togglePause)="page.voice.toggleOutputPause()"
+            (skip)="page.voice.interruptSpeech()"
+            (toggleMute)="page.voice.toggleOutputMute()"
+            (requestStatus)="requestStatus()"
+            (newSession)="page.coordinator.newCommandCenter()"
+            (stopWork)="stopWork()"
+            (retrySend)="finishDraft()"
+            (goToRequest)="goToRequest()"
           />
         <aside
           class="rail rounded-xl border border-base-300 bg-base-200 text-base-content"

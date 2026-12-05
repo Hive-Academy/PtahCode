@@ -1,4 +1,5 @@
 import { SentenceChunker, stripMarkdown } from './sentence-chunker';
+import { toSpokenText } from './spoken-text';
 
 describe('SentenceChunker', () => {
   it('flushes sentences incrementally and glues short fragments', () => {
@@ -36,6 +37,40 @@ describe('SentenceChunker', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((chunk) => chunk.length <= 40)).toBe(true);
     expect(chunker.isEmpty).toBe(true);
+  });
+
+  it('keeps reading order for normalized list, table and link text', () => {
+    const chunker = new SentenceChunker();
+    const spoken = toSpokenText(
+      [
+        'Summary of work:',
+        '1. Grok compared the providers',
+        '2. Kimi reviewed [the plan](https://example.com/plan)',
+        '',
+        '| Agent | State |',
+        '|---|---|',
+        '| Explore | completed |',
+      ].join('\n'),
+    );
+    const chunks = [...chunker.push(spoken), ...chunker.flush()];
+    expect(chunks).toEqual([
+      'Summary of work: Grok compared the providers.',
+      'Kimi reviewed the plan.',
+      'Agent: Explore, State: completed.',
+    ]);
+  });
+
+  it('strips list markers, table pipes and link destinations from captions', () => {
+    expect(
+      stripMarkdown(
+        [
+          '- Running: [Grok](https://example.com/g)',
+          '| a | b |',
+          '|---|---|',
+          '| 1 | 2 |',
+        ].join('\n'),
+      ),
+    ).toBe('Running: Grok. a: 1, b: 2.');
   });
 
   it('removes markdown decoration', () => {

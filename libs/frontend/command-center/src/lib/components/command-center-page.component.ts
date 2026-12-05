@@ -14,7 +14,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { ArtifactStore, DisplayDockState, DisplayWindowSync, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
-import { VSCodeService } from '@ptah-extension/core';
+import { AppStateManager, VSCodeService } from '@ptah-extension/core';
 import {
   sessionContextCue,
   SessionStatsSummaryComponent,
@@ -23,13 +23,20 @@ import type { SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
   type CommandCaption,
+  type CommandMicMode,
   type CommandWorkNode,
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import { CommandSceneComponent } from '../scene/command-scene.component';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
-import { CommandDockComponent } from './command-dock.component';
+import {
+  CommandDockComponent,
+  isBackgroundSpace,
+  isMicOpen,
+  resolveDockKeydown,
+  type DockKeyAction,
+} from './command-dock.component';
 import { CommandCenterHeaderComponent } from './command-center-header.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
@@ -68,6 +75,8 @@ const CAPTION_RESERVE_PX = 72;
     class: 'flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto',
     '(focusin)': 'activateDisplaySource()',
     '(pointerdown)': 'activateDisplaySource()',
+    '(keydown)': 'onKeydown($event)',
+    '(keyup)': 'onKeyup($event)',
   },
   imports: [
     CommandSceneComponent,
@@ -334,7 +343,22 @@ export class CommandCenterPageComponent {
   public readonly statsBandHeight = signal(72);
   private bandObserver: ResizeObserver | null = null;
   private observedBand: HTMLElement | null = null;
-  private submitting = false;
+  private readonly appState = inject(AppStateManager, { optional: true });
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Key code that started a keyboard push-to-talk hold; its keyup sends. */
+  private heldTalkKey: string | null = null;
+  /** Delegated agents currently running (the Stop work confirm detail and the status line). */
+  public readonly runningAgents = computed(() => this.stageCounts().running);
+  public readonly hasDraft = computed(() => {
+    const draft = this.page.store.draft();
+    return draft.text.trim() !== '' || draft.pendingClips > 0;
+  });
+  /** The caption strip holds agent sentences while the mic is capturing (design §4). */
+  public readonly micOpen = computed(() => isMicOpen(this.page.store.micState()));
+  /** A supported ordinary question is pending: the draft answers it instead of sending. */
+  public readonly answersQuestion = computed(
+    () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
+  );
   public readonly visibleLabelIds = computed(
     () =>
       this.scene()
@@ -354,20 +378,106 @@ export class CommandCenterPageComponent {
   > | null = null;
   private measuredAnchorId: string | null = null;
 
-  public async submitCommand(text: string): Promise<void> {
-    // The draft stays until the send resolves, so a second Enter must not send it twice.
-    if (this.submitting) return;
-    this.submitting = true;
-    try {
-      if (await this.page.sendCommand(text)) this.dock()?.clearDraft(text);
-    } catch {
-      // degradation-audit: reported — a thrown send gets the fixed-text toast; the draft stays for a retry
-      this.page.store.setToast({
-        message: 'Could not send the Command Center message.',
-        tone: 'error',
-      });
-    } finally {
-      this.submitting = false;
+  /**
+   * Done, Enter, Send, Send now and Retry send all finish the draft through the
+   * voice loop's one completion path (it routes through `submitDraft` and
+   * clears the draft only on an accepted send). Never aborts running work.
+   */
+  public async finishDraft(): Promise<void> {
+    const result = await this.page.voice.finishDraft();
+    if (result === 'failed') {
+      if (this.page.store.toast()?.tone !== 'error')
+        this.page.store.setToast({
+          message: "Couldn't send your draft. It's still here.",
+          tone: 'error',
+        });
+      this.dock()?.focusDraft();
+    } else if (result === 'refused') {
+      this.dock()?.focusDraft();
+    }
+  }
+
+  public startMic(): void {
+    void this.page.startVoice();
+  }
+
+  public cancelDraft(): void {
+    this.heldTalkKey = null;
+    this.page.voice.cancelDraft();
+  }
+
+  public startTalk(): void {
+    void this.page.voice.startPtt();
+  }
+
+  public releaseTalk(): void {
+    this.heldTalkKey = null;
+    void this.page.voice.releasePtt();
+  }
+
+  /** A mode change the loop accepted is remembered for the next session. */
+  public async changeMicMode(mode: CommandMicMode): Promise<void> {
+    if (await this.page.voice.setMicMode(mode))
+      this.appState?.setCommandCenterMicMode(mode);
+  }
+
+  /** Confirmed Stop work: the only dock path to `chat:abort`. */
+  public async stopWork(): Promise<void> {
+    await this.page.stopWork();
+    this.page.store.setToast({ message: 'Work stopped.', tone: 'info' });
+  }
+
+  /** "Go to the request": scroll to the pending card and focus its first control. */
+  public goToRequest(): void {
+    const card = this.pendingCard()?.nativeElement;
+    if (!card) return;
+    card.scrollIntoView?.({ block: 'start' });
+    card
+      .querySelector<HTMLElement>(
+        'textarea, input, select, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )
+      ?.focus();
+  }
+
+  /** Page-host keyboard map (design-spec §3); Stop work has no shortcut. */
+  public onKeydown(event: KeyboardEvent): void {
+    const ctx = {
+      micMode: this.page.store.micMode(),
+      micState: this.page.store.micState(),
+      voiceOutputState: this.page.store.voiceOutputState(),
+      hasDraft: this.hasDraft(),
+      host: this.host.nativeElement,
+    };
+    const action = resolveDockKeydown(event, ctx);
+    if (!action) {
+      // A held Space on the background must not scroll the page while talking.
+      if (isBackgroundSpace(event, ctx)) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    if (action === 'pttStart') this.heldTalkKey = event.code;
+    this.runKeyAction(action);
+  }
+
+  /** Releases a keyboard push-to-talk hold on the keyup of the key that started it. */
+  public onKeyup(event: KeyboardEvent): void {
+    if (this.heldTalkKey === null || event.code !== this.heldTalkKey) return;
+    event.preventDefault();
+    this.releaseTalk();
+  }
+
+  private runKeyAction(action: DockKeyAction): void {
+    const voice = this.page.voice;
+    switch (action) {
+      case 'start': return this.startMic();
+      case 'finish': void this.finishDraft(); return;
+      case 'cancelDraft': return this.cancelDraft();
+      case 'pttStart': return this.startTalk();
+      case 'pttEnd': return this.releaseTalk();
+      case 'pauseListening': void voice.pauseListening(); return;
+      case 'togglePause': return voice.toggleOutputPause();
+      case 'skip': return voice.interruptSpeech();
+      case 'toggleMute': return voice.toggleOutputMute();
     }
   }
 
@@ -396,6 +506,9 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
+    const savedMode = this.appState?.commandCenterMicMode();
+    if (savedMode && savedMode !== this.page.store.micMode())
+      void this.page.voice.setMicMode(savedMode);
     effect((onCleanup) => {
       const toast = this.page.store.toast();
       if (!toast || toast.tone === 'error') return;

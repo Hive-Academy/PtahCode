@@ -21,6 +21,63 @@ describe('CommandCenterHeaderComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Warning');
   });
 
+  it('shows the selected session id once it arrives and never reads new while running', () => {
+    const fixture = TestBed.createComponent(CommandCenterHeaderComponent);
+    const idBadge = (): string =>
+      (fixture.nativeElement.querySelector('[data-testid="header-session-id"]') as HTMLElement).textContent?.trim() ?? '';
+    const statusBadge = (): string =>
+      (fixture.nativeElement.querySelector('[data-testid="header-session-status"]') as HTMLElement).textContent?.trim() ?? '';
+    fixture.detectChanges();
+    expect(idBadge()).toBe('Session new');
+    expect(statusBadge()).toBe('idle');
+
+    fixture.componentRef.setInput('sessionStatus', 'running');
+    fixture.detectChanges();
+    expect(idBadge()).toBe('Session pending');
+    expect(statusBadge()).toBe('running');
+
+    fixture.componentRef.setInput('sessionId', 'abcdef0123456789');
+    fixture.detectChanges();
+    expect(idBadge()).toBe('Session abcdef01');
+
+    fixture.componentRef.setInput('sessionStatus', 'stopped');
+    fixture.detectChanges();
+    expect(statusBadge()).toBe('stopped');
+    expect(idBadge()).toBe('Session abcdef01');
+  });
+
+  it('follows a session switch from a terminal session to a running one', () => {
+    const fixture = TestBed.createComponent(CommandCenterHeaderComponent);
+    fixture.componentRef.setInput('sessionId', 'aaaaaaaa1111');
+    fixture.componentRef.setInput('sessionStatus', 'error');
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="header-session-status"]')?.textContent?.trim()).toBe('error');
+    fixture.componentRef.setInput('sessionId', 'bbbbbbbb2222');
+    fixture.componentRef.setInput('sessionStatus', 'running');
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="header-session-id"]')?.textContent?.trim()).toBe('Session bbbbbbbb');
+    expect(root.querySelector('[data-testid="header-session-status"]')?.textContent?.trim()).toBe('running');
+    expect(root.querySelector('[data-testid="header-session-status"]')?.getAttribute('role')).toBe('status');
+  });
+
+  it('shows provider readiness and keeps the voice settings entry', () => {
+    const fixture = TestBed.createComponent(CommandCenterHeaderComponent);
+    const settings = jest.fn();
+    fixture.componentInstance.voiceSettings.subscribe(settings);
+    fixture.componentRef.setInput('voiceReady', true);
+    fixture.componentRef.setInput('voiceAriaStatus', 'Voice ready. Open voice settings');
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.bg-success')).not.toBeNull();
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    const buttons = Array.from(root.querySelectorAll('button'));
+    const entry = buttons.find((b) => b.textContent?.includes('Voice settings'));
+    expect(root.querySelector('[aria-label="Voice ready. Open voice settings"]')).not.toBeNull();
+    entry?.click();
+    expect(settings).toHaveBeenCalledTimes(1);
+  });
+
   it('offers settings recovery and emits both actions', () => {
     const fixture = TestBed.createComponent(CommandCenterHeaderComponent);
     const settings = jest.fn();

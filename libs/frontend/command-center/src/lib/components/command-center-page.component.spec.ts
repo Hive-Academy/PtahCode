@@ -18,9 +18,9 @@ import { CommandSceneRenderer } from '../scene/command-scene-renderer';
 import { SpriteCache } from '../scene/sprite-cache';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
-import { CommandSessionControlsComponent } from './command-session-controls.component';
 import { CommandCenterStartComponent } from './command-center-start.component';
-import { CommandVoiceHudComponent } from './command-voice-hud.component';
+import { CommandVoiceOutputControlsComponent } from './command-voice-output-controls.component';
+import { CommandDockComponent } from './command-dock.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageComponent } from './command-center-page.component';
 import { CommandCenterPageController } from './command-center-page.controller';
@@ -164,8 +164,25 @@ describe('CommandCenterPageComponent', () => {
     answerOrdinaryQuestion: jest.fn(),
     answerPermission: jest.fn(),
     startVoice: jest.fn(),
-    stopVoice: jest.fn(),
-    toggleMuteVoice: jest.fn(),
+    stopWork: jest.fn(async () => undefined),
+    selectedSessionId: signal<string | null>(null),
+    liveDurationMs: signal<number | null>(null),
+    shownInput: signal<{ kind: 'question' | 'approval' } | null>(null),
+    voice: {
+      finishDraft: jest.fn(async (): Promise<string | null> => 'sent'),
+      cancelDraft: jest.fn(),
+      editDraft: jest.fn(),
+      undoCancel: jest.fn(),
+      retryClip: jest.fn(async () => undefined),
+      removeClip: jest.fn(),
+      startPtt: jest.fn(async () => true),
+      releasePtt: jest.fn(async () => undefined),
+      pauseListening: jest.fn(async () => undefined),
+      setMicMode: jest.fn(async () => true),
+      toggleOutputPause: jest.fn(),
+      interruptSpeech: jest.fn(),
+      toggleOutputMute: jest.fn(),
+    },
     retrySpeech: jest.fn(),
     interruptSpeech: jest.fn(),
     openVoiceSettings: jest.fn(),
@@ -187,6 +204,11 @@ describe('CommandCenterPageComponent', () => {
     now.set(1_000);
     store.setPendingInput(null);
     store.setVoiceError(null);
+    store.setMicMode('tap');
+    store.setMicState('idle');
+    store.setSendError(null);
+    store.setVoiceOutputState('silent');
+    store.setToast(null);
     recordWriteFailure.set(null);
     store.setProjection('root:session', nodes, []);
     store.select(null);
@@ -446,21 +468,20 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
-  it('passes the existing output level signal to the voice HUD', () => {
-    store.setVoiceState('speaking');
+  it('passes the existing output level signal to the Ptah voice controls', () => {
+    store.setVoiceOutputState('speaking');
     store.resetLevels();
     store.updateLevels(0, 0.7);
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
-    const hud = fixture.debugElement.query(
-      By.directive(CommandVoiceHudComponent),
-    ).componentInstance as CommandVoiceHudComponent;
-    expect(hud.outputLevel()).toBe(0.7);
+    const output = fixture.debugElement.query(
+      By.directive(CommandVoiceOutputControlsComponent),
+    ).componentInstance as CommandVoiceOutputControlsComponent;
+    expect(output.outputLevel()).toBe(0.7);
     expect(
-      fixture.nativeElement
-        .querySelector('[role="meter"][aria-label="Speaker"]')
-        ?.getAttribute('aria-valuenow'),
-    ).toBe('70');
+      fixture.nativeElement.querySelector('[data-dock-waveform]'),
+    ).not.toBeNull();
+    store.setVoiceOutputState('silent');
     fixture.destroy();
   });
 
@@ -549,59 +570,133 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
-  it.each([
-    [true, ''],
-    [false, 'Review release'],
-  ])(
-    'keeps the draft only when send resolves %s',
-    async (accepted, expected) => {
-      controller.sendCommand.mockResolvedValueOnce(accepted);
-      const fixture = TestBed.createComponent(CommandCenterPageComponent);
-      fixture.detectChanges();
-      const controls = fixture.debugElement.query(
-        By.directive(CommandSessionControlsComponent),
-      ).componentInstance as CommandSessionControlsComponent;
-      controls.draft.set('Review release');
-      fixture.detectChanges();
-      (
-        fixture.nativeElement.querySelector(
-          'ptah-command-session-controls form',
-        ) as HTMLFormElement
-      ).dispatchEvent(new Event('submit', { cancelable: true }));
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(controller.sendCommand).toHaveBeenCalledWith('Review release');
-      expect(controls.draft()).toBe(expected);
-      fixture.destroy();
-    },
-  );
-
-  it('keeps the draft and shows a toast when the send throws', async () => {
-    controller.sendCommand.mockRejectedValueOnce(new Error('boom'));
+  it('routes every dock send through the shared finish path and focuses the draft after a failed send', async () => {
+    controller.voice.finishDraft.mockResolvedValueOnce('failed');
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
-    const page = fixture.componentInstance;
-    await page.submitCommand('Review release');
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    dock.submitDraft.emit();
+    await fixture.whenStable();
+    expect(controller.voice.finishDraft).toHaveBeenCalledTimes(1);
     expect(store.toast()).toEqual({
-      message: 'Could not send the Command Center message.',
+      message: "Couldn't send your draft. It's still here.",
       tone: 'error',
     });
+    expect(document.activeElement).toBe(
+      fixture.nativeElement.querySelector('ptah-command-draft-composer textarea'),
+    );
+    dock.finish.emit();
+    dock.retrySend.emit();
+    await fixture.whenStable();
+    expect(controller.voice.finishDraft).toHaveBeenCalledTimes(3);
+    expect(controller.sendCommand).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
-  it('does not send the same draft twice while a send is in flight', async () => {
-    let resolveSend: (accepted: boolean) => void = () => undefined;
-    controller.sendCommand.mockReturnValueOnce(
-      new Promise<boolean>((resolve) => (resolveSend = resolve)),
-    );
+  it('wires each Microphone and Ptah voice intent without ever stopping work', async () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
-    const page = fixture.componentInstance;
-    const first = page.submitCommand('Review release');
-    await page.submitCommand('Review release');
-    expect(controller.sendCommand).toHaveBeenCalledTimes(1);
-    resolveSend(true);
-    await first;
+    const dock = fixture.debugElement.query(By.directive(CommandDockComponent))
+      .componentInstance as CommandDockComponent;
+    const clip = { generation: 0, seq: 1 };
+    dock.start.emit();
+    dock.cancelDraft.emit();
+    dock.pttStart.emit();
+    dock.pttEnd.emit();
+    dock.pttCancel.emit();
+    dock.pauseListening.emit();
+    dock.modeChange.emit('hands-free');
+    dock.togglePause.emit();
+    dock.skip.emit();
+    dock.toggleMute.emit();
+    dock.draftEdit.emit('Edited');
+    dock.retryClip.emit(clip);
+    dock.removeClip.emit(clip);
+    await fixture.whenStable();
+    expect(controller.startVoice).toHaveBeenCalledTimes(1);
+    expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(2);
+    expect(controller.voice.startPtt).toHaveBeenCalledTimes(1);
+    expect(controller.voice.releasePtt).toHaveBeenCalledTimes(1);
+    expect(controller.voice.pauseListening).toHaveBeenCalledTimes(1);
+    expect(controller.voice.setMicMode).toHaveBeenCalledWith('hands-free');
+    expect(controller.voice.toggleOutputPause).toHaveBeenCalledTimes(1);
+    expect(controller.voice.interruptSpeech).toHaveBeenCalledTimes(1);
+    expect(controller.voice.toggleOutputMute).toHaveBeenCalledTimes(1);
+    expect(controller.voice.editDraft).toHaveBeenCalledWith('Edited');
+    expect(controller.voice.retryClip).toHaveBeenCalledWith(clip);
+    expect(controller.voice.removeClip).toHaveBeenCalledWith(clip);
+    expect(controller.stopWork).not.toHaveBeenCalled();
+    dock.stopWork.emit();
+    await fixture.whenStable();
+    expect(controller.stopWork).toHaveBeenCalledTimes(1);
+    expect(store.toast()).toEqual({ message: 'Work stopped.', tone: 'info' });
+    fixture.destroy();
+  });
+
+  it('handles the page keyboard map on the host and has no Stop work shortcut', async () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const press = (type: 'keydown' | 'keyup', init: KeyboardEventInit, target: Element = host) => {
+      const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      return event;
+    };
+    const textarea = host.querySelector('ptah-command-draft-composer textarea') as HTMLElement;
+    press('keydown', { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true }, textarea);
+    expect(controller.startVoice).toHaveBeenCalledTimes(1);
+    press('keydown', { key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true }, textarea);
+    expect(controller.voice.toggleOutputMute).toHaveBeenCalledTimes(1);
+    store.setMicState('narrating');
+    press('keydown', { key: 'Escape', code: 'Escape' }, textarea);
+    expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+    store.setMicState('idle');
+    store.setMicMode('ptt');
+    press('keydown', { key: ' ', code: 'Space' }, textarea);
+    expect(controller.voice.startPtt).not.toHaveBeenCalled();
+    const down = press('keydown', { key: ' ', code: 'Space' });
+    expect(down.defaultPrevented).toBe(true);
+    expect(controller.voice.startPtt).toHaveBeenCalledTimes(1);
+    press('keyup', { key: 'Enter', code: 'Enter' });
+    expect(controller.voice.releasePtt).not.toHaveBeenCalled();
+    press('keyup', { key: ' ', code: 'Space' });
+    expect(controller.voice.releasePtt).toHaveBeenCalledTimes(1);
+    for (const code of ['KeyX', 'Backspace', 'Delete', 'KeyQ', 'Period'])
+      press('keydown', { key: code, code, ctrlKey: true, shiftKey: true });
+    expect(controller.stopWork).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('binds the selected session ID, live duration and mic-open caption state', () => {
+    controller.selectedSessionId.set('sdk-session-7');
+    controller.liveDurationMs.set(65_000);
+    store.setMicState('ptt-held');
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const header = fixture.debugElement.query(By.css('ptah-command-center-header'))
+      .componentInstance as { sessionId: () => string | null };
+    const stats = fixture.debugElement.query(By.directive(CommandSessionStatsComponent))
+      .componentInstance as CommandSessionStatsComponent;
+    const caption = fixture.debugElement.query(By.css('ptah-command-caption-strip'))
+      .componentInstance as { micOpen: () => boolean };
+    expect(header.sessionId()).toBe('sdk-session-7');
+    expect(stats.liveDurationMs()).toBe(65_000);
+    expect(caption.micOpen()).toBe(true);
+    controller.selectedSessionId.set(null);
+    controller.liveDurationMs.set(null);
+    fixture.destroy();
+  });
+
+  it('offers Undo on the discarded-draft toast', () => {
+    store.setToast({ message: 'Draft discarded.', tone: 'info', action: 'undo' });
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const undo = [...fixture.nativeElement.querySelectorAll('.page-toast button')]
+      .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Undo') as HTMLButtonElement;
+    undo.click();
+    expect(controller.voice.undoCancel).toHaveBeenCalledTimes(1);
+    store.setToast(null);
     fixture.destroy();
   });
 
@@ -948,7 +1043,9 @@ describe('CommandCenterPageComponent', () => {
         .querySelector('[aria-label="Delegated work list"]')
         ?.getAttribute('tabindex'),
     ).toBe('0');
-    expect(dock.querySelector('ptah-command-voice-hud')).not.toBeNull();
+    expect(dock.querySelector('ptah-command-mic-controls')).not.toBeNull();
+    expect(dock.querySelector('ptah-command-voice-output-controls')).not.toBeNull();
+    expect(dock.querySelector('ptah-command-draft-composer')).not.toBeNull();
     expect(dock.querySelector('ptah-command-session-controls')).not.toBeNull();
     expect(
       fixture.nativeElement.querySelector('[aria-label="Selected work"]')
