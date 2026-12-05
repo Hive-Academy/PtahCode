@@ -108,6 +108,11 @@ import {
 import type { AcpModelEntryShape } from './acp-session-helpers';
 import { buildAcpSpawnEnv } from './acp-spawn-env';
 import {
+  captureKimiWireCursor,
+  KIMI_WIRE_SETTLE_MS,
+  readKimiNativeTurnUsage,
+} from './kimi-native-turn-usage';
+import {
   createAcpSessionUpdateMapper,
   mapStopReason,
 } from './acp-session-update-mapper';
@@ -220,6 +225,11 @@ export interface AcpSessionConfig {
   readonly requireConfirmedMode?: boolean;
   /** Validate requested model IDs against the active session's catalogue. */
   readonly requireAdvertisedModel?: boolean;
+  /**
+   * How long a completed Kimi turn waits for its native wire log to settle
+   * (defaults to {@link KIMI_WIRE_SETTLE_MS}; specs shorten it).
+   */
+  readonly kimiWireSettleMs?: number;
 }
 
 /** What `start()` settled to; on `ok: false` the error event is already out. */
@@ -524,6 +534,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   /** Set while {@link withHandshakeTimeout} runs; re-arms its timer for a phase. */
   let enterHandshakePhase: ((phase: AcpHandshakePhase) => void) | undefined;
   let promptInFlight = false;
+  let captureKimiUsage = false;
+  let kimiUsageUpdate: ProviderUsage | undefined;
+  let kimiCostUsd: number | undefined;
   let promptSequence = 0;
   let currentTurnId: string | undefined;
   let eventSequence = 0;
@@ -766,20 +779,25 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
         const { used, size, cost, _meta } = update.data;
-        const usage = readAcpUsageFields(_meta?.usage);
+        const usage = readAcpUsageFields(_meta?.usage, profile.vendor);
         // ACP identifies the session only. A notification may arrive during
         // a later prompt, so the active turn ID cannot identify its owner.
-        emit({
-          type: 'sessionUsage',
-          usage: {
-            ...usage,
-            contextTokens: usage.contextTokens ?? used,
-            ...(cost ? { cost } : {}),
-            ...(typeof size === 'number' && usage.contextWindow === undefined
-              ? { contextWindow: size }
-              : {}),
-          },
-        });
+        const evidence = {
+          ...usage,
+          contextTokens: usage.contextTokens ?? used,
+          ...(cost ? { cost } : {}),
+          ...(typeof size === 'number' && usage.contextWindow === undefined
+            ? { contextWindow: size }
+            : {}),
+        };
+        emit({ type: 'sessionUsage', usage: evidence });
+        if (captureKimiUsage) {
+          if (cost?.currency === 'USD') kimiCostUsd = cost.amount;
+          // Keep the latest complete snapshot. Context fill alone cannot
+          // establish billable input or output tokens.
+          const snapshot = acpPromptUsageSchema.safeParse(evidence);
+          if (snapshot.success) kimiUsageUpdate = snapshot.data;
+        }
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -1360,6 +1378,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    */
   const sessionModel = (): string | undefined => {
     const configured = acknowledgedModel ?? options.model;
+    if (profile.vendor === 'kimi') {
+      const selected = modelFromConfig(advertisedConfig, 'model');
+      if (selected && selected !== 'default') return selected;
+      if (configured && configured !== 'default') return configured;
+      return reportedModelId && reportedModelId !== 'default' ? reportedModelId : undefined;
+    }
     if (configured) return configured;
     const current = optionFor('model')?.['currentValue'];
     return typeof current === 'string' && current ? current : undefined;
@@ -1778,7 +1802,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const reportedUsage = (response: unknown): ProviderUsage | undefined => {
     if (!isRecord(response)) return undefined;
     const meta = response['_meta'];
-    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined);
+    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined, profile.vendor);
     const standard = readAcpStandardUsage(response['usage']);
     const usage = acpPromptUsageSchema.safeParse({
       ...extension,
@@ -1907,9 +1931,17 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         typeof input === 'string'
           ? [{ type: 'text', text: input }]
           : [...input];
+      const isKimi = profile.vendor === 'kimi';
+      const kimiCursor = isKimi
+        ? await captureKimiWireCursor(id, options.workingDirectory, config.baseEnv, approvals.signal)
+        : undefined;
+      if (isKimi && (timedOut || turnCancelledByPtah || signal.aborted ||
+          dropStale(target, 'Kimi wire cursor'))) return 1;
+      const selectedModel = isKimi ? sessionModel() : undefined;
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
       pendingInstructions = undefined;
+      captureKimiUsage = isKimi;
       const response: unknown = await call('session/prompt', () =>
         conn.prompt({
           sessionId: id,
@@ -1920,6 +1952,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       );
       // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
+      captureKimiUsage = false;
       if (target === gen) turnUsage = reportedUsage(response);
       if (dropStale(target, 'session/prompt reply')) return 1;
       // A reply that raced the watchdog stays failed: its error is already out.
@@ -1941,6 +1974,47 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         emitInfo(mapped.segment.content);
       }
       exitCode = signal.aborted || turnCancelledByPtah ? 1 : mapped.exitCode;
+      if (exitCode === 0 && isKimi) {
+        let usageSource: 'response' | 'notification' | 'wire' | 'none' = 'response';
+        let missReason: string | undefined;
+        if (!turnUsage && kimiUsageUpdate) {
+          usageSource = 'notification';
+          const model = kimiUsageUpdate.model ?? selectedModel;
+          turnUsage = model ? { ...kimiUsageUpdate, model } : kimiUsageUpdate;
+        }
+        if (!turnUsage && !kimiCursor) {
+          usageSource = 'none';
+          missReason = 'no-wire-cursor';
+        }
+        if (!turnUsage && kimiCursor) {
+          const native = await readKimiNativeTurnUsage(
+            kimiCursor,
+            selectedModel,
+            approvals.signal,
+            config.kimiWireSettleMs ?? KIMI_WIRE_SETTLE_MS,
+          );
+          turnUsage = native.usage;
+          usageSource = native.usage ? 'wire' : 'none';
+          missReason = native.reason;
+          if (signal.aborted || turnCancelledByPtah || dropStale(target, 'Kimi wire usage')) {
+            turnUsage = undefined;
+            usageSource = 'none';
+            missReason = 'turn-ended-while-reading';
+            exitCode = 1;
+          }
+        }
+        if (turnUsage && turnUsage.costUsd === undefined && kimiCostUsd !== undefined) {
+          turnUsage = { ...turnUsage, costUsd: kimiCostUsd };
+        }
+        logger?.debug('[AcpSessionHandle] Kimi turn usage source', {
+          ...logContext,
+          turnId,
+          source: usageSource,
+          ...(missReason ? { reason: missReason } : {}),
+          model: turnUsage?.model,
+          wireExistedBeforeTurn: kimiCursor?.file !== undefined,
+        });
+      }
       return exitCode;
     } catch (error: unknown) {
       if (target === gen && error instanceof AcpTurnFailure) turnUsage = error.usage;
@@ -1948,6 +2022,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       return await reportFailure(error);
     } finally {
       clearTimeout(watchdog);
+      captureKimiUsage = false;
+      kimiUsageUpdate = undefined;
+      kimiCostUsd = undefined;
       if (target === gen) {
         if (exitCode === 0) {
           emit({ type: 'usage', provider: name, turnId, usage: turnUsage });

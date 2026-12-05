@@ -5,8 +5,7 @@ import {
   inject,
 } from '@angular/core';
 import { AuthStateService, PlanLimitsStore } from '@ptah-extension/core';
-import { type UsageRangeDays } from '@ptah-extension/shared';
-import { formatElapsed } from '../plan-limits/format-elapsed';
+import { formatElapsed, type UsageRangeDays } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { LucideAngularModule, RefreshCw } from 'lucide-angular';
 import {

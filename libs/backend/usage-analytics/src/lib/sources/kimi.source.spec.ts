@@ -145,6 +145,18 @@ describe('KimiSource', () => {
     expect(result.contributions[0]).toMatchObject({ sessionId: 'session_indexed', workspaceRoot: cwd });
   });
 
+  it('reports an unreadable index and keeps usage from sessions with valid state', async () => {
+    const records = [metadata, prompt(0, 'p1'), usage(at + 1), end(0, at + 10)];
+    await writeSession(records, { id: 'session_valid' });
+    await writeSession(records, { id: 'session_needs_index', stateVersion: null });
+
+    const result = await new KimiSource(home).read(cwd, at, at + 100);
+    expect(result.status).toMatchObject({
+      status: 'partial', scannedFiles: 1, reason: 'Kimi session index was unreadable or incomplete',
+    });
+    expect(result.contributions.map((fact) => fact.sessionId)).toEqual(['session_valid']);
+  });
+
   it('skips unowned calls, mismatched terminal events, and invalid buckets', async () => {
     await writeSession([
       metadata, usage(at + 1), prompt(1, 'owned'),

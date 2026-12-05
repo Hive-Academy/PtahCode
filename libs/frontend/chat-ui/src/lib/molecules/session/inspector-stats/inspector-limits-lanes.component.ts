@@ -36,6 +36,7 @@ export class InspectorLimitsLanesComponent {
       id: 'session-provider', label: vm.sessionProviderLabel ?? 'Session', ownerState: 'single',
       windows: vm.planTiles, message: '', ownerDetails: [],
       accountId: vm.sessionProviderAccountId, source: vm.sessionProviderSource, indicator: vm.indicator,
+      ...(vm.sessionProviderCard && { card: vm.sessionProviderCard }),
     }] : [];
     // A lane on the session's own account reads the same windows: its row
     // would repeat the session row ("Claude · Weekly" twice, M8). Rows are
@@ -44,10 +45,9 @@ export class InspectorLimitsLanesComponent {
     const repeatsSession = (provider: ProviderLaneLimitModel): boolean =>
       session.length > 0 && provider.windows.length > 0
       && provider.windows.every(tile => sessionTileIds.has(tile.id));
-    return [...session, ...vm.providerLimits.filter(provider => !repeatsSession(provider)).map(provider => ({
-      ...provider,
-      label: provider.id === 'provider:codex' ? 'Codex'
-        : provider.label,
-    }))];
+    return [...session, ...vm.providerLimits.filter(provider => !repeatsSession(provider)).map(provider => {
+      const label = provider.id === 'provider:codex' ? 'Codex' : provider.label;
+      return { ...provider, label, ...(provider.card && { card: { ...provider.card, title: label } }) };
+    })];
   });
 }

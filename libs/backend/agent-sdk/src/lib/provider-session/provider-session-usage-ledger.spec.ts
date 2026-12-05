@@ -317,6 +317,12 @@ describe('Antigravity effort-suffixed model pricing', () => {
     expect(priceTurn('gemini-4-hydrogen-low', usage, 'subscription').totalCost).toBeNull();
   });
 
+  it('prices a dated Grok snapshot from its registered base model', () => {
+    registerProviderPricing({ 'grok-test': rate });
+    expect(priceTurn('grok-test-2026-12-05', usage, 'subscription', 'grok'))
+      .toEqual(priceTurn('grok-test', usage, 'subscription', 'grok'));
+  });
+
   it('keeps a model with no published rate unpriced, never $0', () => {
     updatePricingMap({ 'gemini-4-hydrogen': rate });
     for (const model of ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-high']) {

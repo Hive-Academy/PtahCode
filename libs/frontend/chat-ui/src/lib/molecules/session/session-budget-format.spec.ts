@@ -202,18 +202,20 @@ describe('inspectorBudgetDisplay', () => {
     expect(display.detail).not.toContain('17.548');
   });
 
-  it('truncates a cost lower bound in the detail and rounds the limit', () => {
+  it('rounds a cost lower bound to cents in the detail and rounds the limit', () => {
     const display = inspectorBudgetDisplay({
       ...COST_BUDGET, measure: 'cost-lower-bound', used: 17.548, limit: 30.129, lowerBound: true,
     });
-    expect(display.detail).toContain('at least $17.54 of $30.13');
+    expect(display.detail).toContain('at least $17.55 of $30.13');
   });
 
-  it('keeps a sub-cent cost lower bound visible in the detail', () => {
+  it('rounds a sub-cent cost lower bound like the label', () => {
     const display = inspectorBudgetDisplay({
       ...COST_BUDGET, measure: 'cost-lower-bound', used: 0.0042, limit: 30, lowerBound: true,
     });
-    expect(display.detail).toContain('at least $0.004 of $30.00');
+    expect(display.numerator).toBe('<$0.01+');
+    expect(display.detail).toContain('less than $0.01 known, plus cost not counted of $30.00');
+    expect(display.detail).not.toContain('at least less');
   });
 
   it('uses the fallback limit and discloses SDK scope even when cost is the configured unit', () => {
@@ -222,5 +224,27 @@ describe('inspectorBudgetDisplay', () => {
       label: 'Weighted tokens in place of cost', numerator: '6.2M', limitText: '9.0M',
     });
     expect(display.detail).toContain('SDK usage only, CLI lanes are not counted');
+  });
+});
+
+// Review fix: the face and the detail use the same cents result.
+describe('session-budget-format cents consistency', () => {
+  it('rounds $1.005 to $1.01 on the face and in the detail', () => {
+    const display = inspectorBudgetDisplay({ ...COST_BUDGET, used: 1.005, percent: 3.35 });
+    expect(display.numerator).toBe('$1.01');
+    expect(display.detail).toContain('$1.01 of $30.00');
+  });
+
+  it('shows a sub-cent amount as <$0.01 in both forms', () => {
+    const display = inspectorBudgetDisplay({ ...COST_BUDGET, used: 0.003, percent: 0.01 });
+    expect(display.numerator).toBe('<$0.01');
+    expect(display.detail).toContain('less than $0.01 of $30.00');
+  });
+
+  it('never uses four decimals for a sub-cent chip lower bound', () => {
+    expect(costBudgetText({ ...LOWER_BOUND_BUDGET, used: 0.003 })).toBe(
+      '<$0.01+ / $30 (some models have no price)',
+    );
+    expect(budgetTooltip({ ...LOWER_BOUND_BUDGET, used: 0.003 }, FIGURES)).toContain('(<$0.01+ of $30)');
   });
 });

@@ -1,33 +1,52 @@
+/**
+ * Analytics adapter for the plan-limit card (TASK_2026_2402, design-spec §9).
+ *
+ * Maps one plan owner to the shared `PlanLimitCardVm`: identity and account
+ * line, every pool and window from `buildLimitPools` (never capped, keyed by
+ * scope and key), one headline badge, the card source and age, a notice,
+ * the Details list and the action. Owners without plan windows become a
+ * usage-only card or a compact one-line card.
+ */
 import {
   activeWindowExhaustion,
-  isActiveLimitEvidence,
-  classifyWindow,
-  formatLocalAbsolute,
+  buildLimitPools,
+  dominantWindowSource,
+  formatElapsed,
+  formatInstantTitle,
   formatRelative,
+  formatResetAbsolute,
+  formatResetRelative,
+  formatUpdatedAgo,
   FRESHNESS_MS,
+  isActiveLimitEvidence,
+  isDisabledWindow,
+  limitRowId,
+  limitRowLabel,
+  limitsHeadline,
+  modelPoolKeys,
   NEAR_LIMIT_PERCENT,
+  newestObservedAt,
+  normalizeModelPoolWindow,
   ownerKeySuffix,
+  planLimitReasonLabel,
+  sourceBadge,
+  type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
   type PlanLimitWindow,
-  type PlanWindowState,
 } from '@ptah-extension/shared';
-import { formatElapsed } from './format-elapsed';
 import type {
-  PtahBadgeTone,
+  PlanLimitCardVm,
+  PlanLimitUsageCell,
+  PlanLimitUsageOnlyVm,
   PtahDescriptionItem,
-  PtahMeterTone,
 } from '@ptah-extension/ui';
 import { buildPlanTile } from '../provider-account-card/plan-tile-view.model';
 import type {
-  PlanTileView,
   PlanTileActionView,
+  PlanTileView,
 } from '../provider-account-card/plan-tile.types';
-import {
-  selectPrimary,
-  windowFacts,
-  type WindowFacts,
-} from '../provider-account-card/plan-window.model';
+import { windowFacts } from '../provider-account-card/plan-window.model';
 import {
   evidenceNotice,
   isUnreadClaudeOwner,
@@ -35,117 +54,57 @@ import {
   USAGE_SOURCE_LABELS,
 } from '../provider-account-card/plan-owner.model';
 
-/** Most mini rows a card shows; the rest are counted and live in Details. */
-export const MAX_MINI_ROWS = 2;
+/** Card order key after the selected card: most constrained first, usage-only last. */
+export type ProviderLimitCardRank = 0 | 1 | 2 | 3 | 4 | 5;
 
-export type ProviderLimitCardState =
-  | 'available'
-  | 'near-limit'
-  | 'limit-reached'
-  | 'aged'
-  | 'unknown'
-  | 'not-confirmed'
-  | 'estimate-only';
-
-export interface ProviderLimitRingVm {
-  /** Used percent clamped to 0..100 for the arc. */
-  readonly value: number;
-  readonly tone: PtahMeterTone;
-  readonly centerText: string;
-  /** Accessible label: "<Provider> <window> used". */
+export interface ProviderLimitCard {
+  readonly vm: PlanLimitCardVm;
+  readonly rank: ProviderLimitCardRank;
+  /** Sort and accessible label ("Claude account · a6b0"). */
   readonly label: string;
-  readonly fadeArc: boolean;
 }
 
-export interface ProviderLimitMiniRowVm {
-  readonly key: string;
-  readonly label: string;
-  /** `null` when the denominator is unusable; `valueText` still shows. */
-  readonly percent: number | null;
-  readonly valueText: string;
-  readonly tone: PtahMeterTone;
-}
-
-export interface ProviderLimitCardVm {
-  readonly key: string;
-  readonly providerId: string;
-  /** Full display label ("Claude account · a6b0"); accessible names and sorting. */
-  readonly label: string;
-  /** Visible title: the owner label without key suffix or qualifiers. */
-  readonly titleText: string;
-  /** Account sub-line: qualifiers, key suffix and plan; `null` when none exist. */
-  readonly accountLine: string | null;
-  readonly selected: boolean;
-  readonly state: ProviderLimitCardState;
-  readonly statusText: string;
-  /** Badge tone for the status; uncertain states stay neutral. */
-  readonly statusTone: PtahBadgeTone;
-  /** Glyph beside the status text so color never carries it alone. */
-  readonly statusGlyph: string | null;
-  readonly windowLabel: string | null;
-  /** `null` when the primary window has no usable percent. */
-  readonly ring: ProviderLimitRingVm | null;
-  /** Finite amount shown in place of the ring ("1,200 requests used"). */
-  readonly primaryValueText: string | null;
-  /** Short relative reset, only when the window is exhausted. */
-  readonly resetLine: string | null;
-  /** A retry cooldown or status notice that must stay visible. */
-  readonly notice: string | null;
-  readonly miniRows: readonly ProviderLimitMiniRowVm[];
-  readonly hiddenRowCount: number;
-  /** Source and relative observation age when the badge does not already describe it. */
-  readonly sourceLine: string | null;
-  readonly aged: boolean;
-  /**
-   * The owner has no current reading (not available, no source, no read
-   * time): its windows are recorded evidence, shown as last known.
-   */
-  readonly lastKnown: boolean;
-  /** Popover content; the only place absolute local times appear. */
-  readonly details: readonly PtahDescriptionItem[];
-  readonly action: PlanTileActionView | null;
-}
-
-export interface ProviderLimitChipVm {
+/** One-line card for an owner with no reading and no usage. */
+export interface ProviderLimitCompactVm {
   readonly key: string;
   readonly providerId: string;
   readonly label: string;
   readonly reason: string;
+  readonly action: PlanTileActionView | null;
 }
 
-const STATE_TONES: Readonly<Partial<Record<PlanWindowState, PtahMeterTone>>> = {
-  'limit-reached': 'err',
-  'near-limit': 'warn',
-  ok: 'accent',
-};
+export interface ProviderLimitCardContext {
+  readonly selected: boolean;
+  readonly now: number;
+  readonly time: LocalTimeOptions;
+  /** Pool of the selected chat model, when the selected provider has pools. */
+  readonly activePoolKey?: string | null;
+}
 
-const STATUS_TEXT: Readonly<Record<ProviderLimitCardState, string>> = {
-  available: 'Available',
-  'near-limit': 'Near limit',
-  'limit-reached': 'Limit reached',
-  aged: 'Aged',
-  unknown: 'Unknown',
-  'not-confirmed': 'Not confirmed',
-  'estimate-only': 'Estimate only',
-};
-
-const STATUS_BADGES: Readonly<
-  Record<ProviderLimitCardState, { tone: PtahBadgeTone; glyph: string | null }>
-> = {
-  'limit-reached': { tone: 'err', glyph: '⚠' },
-  'near-limit': { tone: 'warn', glyph: '▲' },
-  available: { tone: 'ok', glyph: '✓' },
-  aged: { tone: 'neutral', glyph: null },
-  unknown: { tone: 'neutral', glyph: null },
-  'not-confirmed': { tone: 'neutral', glyph: null },
-  'estimate-only': { tone: 'neutral', glyph: null },
+const RANK_BY_BADGE: Readonly<Partial<Record<LimitBadgeVm['id'], ProviderLimitCardRank>>> = {
+  'at-limit': 0,
+  'near-limit': 1,
+  stale: 3,
 };
 
 /**
- * The card header's two parts from existing owner data: the bare owner
- * label as the title, and qualifiers, key suffix and plan as the account
- * line, so neither repeats the other.
+ * "Gemini Models · Weekly": the pool once, then the row label with the group
+ * prefix the provider already put in it removed (never "Gemini Models ·
+ * Gemini Models · Weekly").
  */
+function windowTerm(window: PlanLimitWindow): string {
+  const group = window.group?.trim();
+  const label = limitRowLabel(window);
+  return group ? `${group} · ${label}` : label;
+}
+
+/** One reset value in the card's own format: "in 2d 19h · Tue 15:28". */
+function resetValue(resetsAt: number, now: number, time: LocalTimeOptions): string {
+  const relative = formatResetRelative(resetsAt, now)?.replace(/^Resets /, '') ?? null;
+  const absolute = formatResetAbsolute(resetsAt, now, time);
+  return [relative, absolute].filter((part): part is string => !!part).join(' · ') || 'Unknown';
+}
+
 function titleParts(owner: PlanLimitOwnerSnapshot): {
   titleText: string;
   accountLine: string | null;
@@ -162,34 +121,6 @@ function titleParts(owner: PlanLimitOwnerSnapshot): {
   };
 }
 
-function cardState(facts: WindowFacts | null): ProviderLimitCardState {
-  if (facts === null) return 'unknown';
-  switch (facts.state) {
-    case 'limit-reached':
-      return 'limit-reached';
-    case 'near-limit':
-      return 'near-limit';
-    case 'ok':
-      return 'available';
-    case 'aged':
-      return 'aged';
-    case 'not-confirmed':
-    case 'estimate-only':
-      return facts.state;
-    default:
-      return 'unknown';
-  }
-}
-
-function clampPercent(percent: number): number {
-  return Math.min(100, Math.max(0, percent));
-}
-
-function usablePercent(facts: WindowFacts): number | null {
-  if (facts.state === 'reset-usage-unknown') return null;
-  return facts.percent === undefined ? null : facts.percent;
-}
-
 function exhaustionReset(
   window: PlanLimitWindow,
   owner: PlanLimitOwnerSnapshot,
@@ -201,67 +132,6 @@ function exhaustionReset(
     freshnessMs: FRESHNESS_MS,
     status: owner.status,
   })?.resetsAt;
-}
-
-function sourceLine(
-  owner: PlanLimitOwnerSnapshot,
-  now: number,
-  aged: boolean,
-): string {
-  if (owner.source === undefined && owner.readAt === undefined)
-    return 'No recent reading';
-  const source =
-    owner.source === undefined
-      ? 'Source unknown'
-      : USAGE_SOURCE_LABELS[owner.source];
-  const age =
-    owner.readAt === undefined
-      ? 'observation time unknown'
-      : `observed ${formatElapsed(owner.readAt, now)}`;
-  const line = `${source.charAt(0).toUpperCase()}${source.slice(1)} · ${age}`;
-  return aged ? `${line} (aged)` : line;
-}
-
-function ringFor(
-  facts: WindowFacts,
-  state: ProviderLimitCardState,
-  label: string,
-  windowLabel: string,
-): ProviderLimitRingVm | null {
-  const percent = usablePercent(facts);
-  if (percent === null) return null;
-  const value = state === 'limit-reached' ? 100 : clampPercent(percent);
-  const estimated =
-    facts.state === 'estimate-only' || facts.estimateNote !== null;
-  return {
-    value,
-    tone: STATE_TONES[facts.state] ?? 'neutral',
-    centerText: `${estimated ? '~' : ''}${Math.round(value)}%`,
-    label: `${label} ${windowLabel} used`,
-    fadeArc: state === 'aged',
-  };
-}
-
-function miniRow(
-  window: PlanLimitWindow,
-  facts: WindowFacts,
-): ProviderLimitMiniRowVm {
-  const percent = usablePercent(facts);
-  const qualifier =
-    facts.state === 'not-confirmed'
-      ? 'Not confirmed: '
-      : facts.state === 'estimate-only'
-        ? 'Estimate only: '
-        : '';
-  return {
-    key: window.key,
-    label: window.label,
-    percent: percent === null ? null : clampPercent(percent),
-    valueText:
-      qualifier +
-      (percent === null ? facts.valueText : `${Math.round(percent)}%`),
-    tone: STATE_TONES[facts.state] ?? 'neutral',
-  };
 }
 
 function detailItems(
@@ -286,19 +156,30 @@ function detailItems(
       value:
         owner.readAt === undefined
           ? 'Unknown'
-          : formatLocalAbsolute(owner.readAt, now, time),
+          : formatInstantTitle(owner.readAt, time) ?? 'Unknown',
     },
   ];
   if (owner.account?.planType) {
     items.push({ key: 'plan', term: 'Plan', value: owner.account.planType });
   }
-  for (const window of owner.windows) {
-    const facts = windowFacts(window, owner, now, time);
-    const prefix = `window:${window.key}`;
-    items.push({ key: prefix, term: window.label, value: facts.valueText });
+  for (const raw of owner.windows) {
+    // Pool scope comes from the group, so two pools never share a key.
+    const window = normalizeModelPoolWindow(owner.owner.providerId, raw);
+    const prefix = `window:${limitRowId(window)}`;
+    // The same disabled classification as the row: no usage, state or reset
+    // facts are derived from a window that does not apply right now.
+    if (isDisabledWindow(raw)) {
+      items.push(
+        { key: prefix, term: windowTerm(window), value: 'Disabled' },
+        { key: `${prefix}:state`, term: `${windowTerm(window)} status`, value: 'disabled: does not apply right now' },
+      );
+      continue;
+    }
+    const facts = windowFacts(raw, owner, now, time);
+    items.push({ key: prefix, term: windowTerm(window), value: facts.valueText });
     items.push({
       key: `${prefix}:state`,
-      term: `${window.label} status`,
+      term: `${windowTerm(window)} status`,
       value: facts.state,
     });
     if (window.modelScope)
@@ -318,19 +199,20 @@ function detailItems(
         term: 'Allowance',
         value: facts.limitLine,
       });
-    for (const [index, resetLine] of facts.resetLines.entries()) {
+    // One reset row in the card's format. A reset that passed after the last
+    // reading keeps its explanation as a note; its "next reset" is the row.
+    if (facts.state === 'reset-usage-unknown' && facts.resetLines.length > 0)
       items.push({
-        key: `${prefix}:reset-info:${index}`,
-        term: 'Reset information',
-        value: resetLine,
+        key: `${prefix}:reset-info:0`,
+        term: 'Note',
+        value: facts.resetLines[0],
       });
-    }
     const reset = exhaustionReset(window, owner, now) ?? window.resetsAt;
     if (reset !== undefined)
       items.push({
         key: `${prefix}:reset`,
         term: 'Resets',
-        value: formatLocalAbsolute(reset, now, time),
+        value: resetValue(reset, now, time),
       });
     for (const [index, note] of [facts.estimateNote, facts.note].entries()) {
       if (note !== null)
@@ -371,8 +253,21 @@ function detailItems(
       term: 'Account notice',
       value: tile.statusNotice,
     });
-  items.push({ key: 'status', term: 'Status', value: owner.status });
+  items.push({ key: 'status', term: 'Account status', value: owner.status });
   return items;
+}
+
+/**
+ * A card with no windows and no other notice must still say why its body is
+ * empty: the typed read failure ("Usage read did not respond in time") or a
+ * neutral "not read yet" line.
+ */
+function emptyCardNotice(owner: PlanLimitOwnerSnapshot): string {
+  return (
+    planLimitReasonLabel(owner.statusReason, owner.owner.providerId) ??
+    planLimitReasonLabel(owner.unavailableReason, owner.owner.providerId) ??
+    'No usage reading yet'
+  );
 }
 
 function cardNotice(
@@ -402,116 +297,165 @@ function cardNotice(
 }
 
 /** Accounting-only owners (no limit windows) show their first amount. */
-function accountingText(
-  accounting: readonly { readonly label: string; readonly valueText: string }[],
-): string | null {
-  const item = accounting[0];
-  return item === undefined ? null : `${item.label}: ${item.valueText}`;
+
+const COMPACT = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+function usd(value: number): string {
+  if (value > 0 && value < 0.005) return '<$0.01';
+  return `$${(Math.round(value * 100) / 100).toFixed(2)}`;
 }
 
-/** True when the owner has at least one window to show on a card. */
+/** Usage-only body (§5.4) from the owner's local accounting, if any. */
+function usageOnly(
+  owner: PlanLimitOwnerSnapshot,
+  title: string,
+): PlanLimitUsageOnlyVm {
+  const reason =
+    owner.status === 'no-usage-source'
+      ? `${title} does not report plan limits.${owner.localUsage ? ' Showing local usage.' : ' Its use appears in the cost and token panels.'}`
+      : (planLimitReasonLabel(owner.statusReason ?? owner.unavailableReason, owner.owner.providerId) ??
+        `${title} reports no plan limits for this account.`);
+  const usage = owner.localUsage;
+  const cells: PlanLimitUsageCell[] = [];
+  if (usage?.requests !== undefined) {
+    cells.push({ key: 'requests', label: 'Requests', value: COMPACT.format(usage.requests), caption: usage.range ?? null, muted: false });
+  } else if (usage) {
+    const cost = Number.isFinite(usage.estimatedCostUsd) ? usd(usage.estimatedCostUsd) : null;
+    cells.push({
+      key: 'cost',
+      label: 'Cost',
+      value: cost ?? 'Cost unavailable',
+      caption: cost === null ? null : 'est. API rates',
+      muted: cost === null,
+    });
+    if (Number.isFinite(usage.tokens))
+      cells.push({ key: 'tokens', label: 'Tokens', value: COMPACT.format(usage.tokens), caption: usage.range ?? null, muted: false });
+  }
+  const summary = ['Usage only', ...cells.map((cell) => cell.value)].join(' · ');
+  return { reason, cells, summary };
+}
+
+function ownerSourceBadge(
+  owner: PlanLimitOwnerSnapshot,
+  windows: readonly PlanLimitWindow[],
+): LimitBadgeVm | null {
+  const source = dominantWindowSource(windows);
+  if (source !== null) return sourceBadge(source);
+  if (owner.localUsage) {
+    return owner.localUsage.source === 'local-cli'
+      ? { id: 'estimated', text: 'Local', tone: 'neutral', icon: 'info', title: "The CLI's own accounting on this machine." }
+      : { id: 'official', text: 'Provider API', tone: 'neutral', icon: 'shield-check', title: "The provider's account usage endpoint." };
+  }
+  return null;
+}
+
+/** True when the owner has at least one plan window to show as bars. */
 export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
   return owner.windows.length > 0;
 }
 
+/** True when a window-less owner still deserves a usage-only card. */
+export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
+  return (
+    owner.windows.length === 0 &&
+    (owner.status === 'no-usage-source' || owner.localUsage !== undefined)
+  );
+}
+
 export function buildProviderLimitCard(
   owner: PlanLimitOwnerSnapshot,
-  selected: boolean,
-  now: number,
-  time: LocalTimeOptions,
-): ProviderLimitCardVm {
+  ctx: ProviderLimitCardContext,
+): ProviderLimitCard {
+  const { now, time, selected } = ctx;
   const tile = buildPlanTile(owner, now, time);
-  const ctx = {
-    now,
-    nearLimitPercent: NEAR_LIMIT_PERCENT,
-    freshnessMs: FRESHNESS_MS,
-    status: owner.status,
-  };
-  const states = new Map<string, PlanWindowState>(
-    owner.windows.map((window) => [window.key, classifyWindow(window, ctx)]),
-  );
-  const primary =
-    selectPrimary(owner.windows, states, now) ?? owner.windows[0] ?? null;
-  const facts =
-    primary === null ? null : windowFacts(primary, owner, now, time);
-  const state = cardState(facts);
-  const resetsAt =
-    primary !== null && state === 'limit-reached'
-      ? (exhaustionReset(primary, owner, now) ?? primary.resetsAt)
-      : undefined;
-  const resetLine =
-    state !== 'limit-reached'
-      ? null
-      : resetsAt !== undefined && Number.isFinite(resetsAt) && resetsAt > now
-        ? `Resets ${formatRelative(resetsAt, now)}`
-        : 'Reset unknown';
-  const secondary = owner.windows.filter((window) => window !== primary);
-  const rows = secondary
-    .slice(0, MAX_MINI_ROWS)
-    .map((window) => miniRow(window, windowFacts(window, owner, now, time)));
-  const ring =
-    primary === null || facts === null
-      ? null
-      : ringFor(facts, state, tile.label, primary.label);
-  const aged = state === 'aged' || owner.status === 'stale';
+  const { titleText, accountLine } = titleParts(owner);
+  const providerId = owner.owner.providerId;
+  const pooled = modelPoolKeys(providerId).length > 0;
+  const windows = owner.windows;
+  const pools =
+    windows.length === 0
+      ? []
+      : buildLimitPools({
+          providerId,
+          windows,
+          status: owner.status,
+          now,
+          time,
+          activePoolKey: selected ? (ctx.activePoolKey ?? null) : null,
+          density: 'comfortable',
+        });
+  const usage = isUsageOnlyOwner(owner) ? usageOnly(owner, titleText) : null;
+  // No current reading (not available, no source, no read time): the windows
+  // are recorded evidence, so the headline says "Last known" and is neutral.
   const lastKnown =
     owner.status !== 'available' &&
     owner.source === undefined &&
     owner.readAt === undefined;
-  const badge = lastKnown ? STATUS_BADGES.unknown : STATUS_BADGES[state];
+  const headline = usage === null ? limitsHeadline(pools) : null;
+  const status: LimitBadgeVm | null =
+    headline !== null && lastKnown
+      ? {
+          ...headline,
+          id: 'stale',
+          tone: 'neutral',
+          text: `Last known: ${headline.text.toLowerCase()}`,
+          title: `No current reading. ${headline.title}`,
+        }
+      : headline;
+  const observedAt = newestObservedAt(windows) ?? owner.readAt ?? owner.localUsage?.observedAt ?? null;
   const unreadClaude = isUnreadClaudeOwner(owner);
-  const statusText =
-    unreadClaude
-      ? 'No recent reading'
-      : lastKnown && state !== 'unknown'
-        ? `Last known: ${STATUS_TEXT[state].toLowerCase()}`
-        : STATUS_TEXT[state];
-  const valueText =
-    ring !== null
-      ? null
-      : facts !== null
-        ? facts.valueText
-        : accountingText(tile.accounting);
-  return {
-    key: tile.key,
-    providerId: tile.providerId,
-    label: tile.label,
-    ...titleParts(owner),
+  const rank: ProviderLimitCardRank =
+    usage !== null
+      ? 5
+      : status !== null
+        ? (RANK_BY_BADGE[status.id] ?? 2)
+        : owner.status === 'stale'
+          ? 3
+          : owner.status === 'available' && windows.length > 0
+            ? 2
+            : 4;
+  const vm: PlanLimitCardVm = {
+    id: tile.key,
+    providerId,
+    title: titleText,
+    accountLine,
+    accountChip: ownerKeySuffix(owner.owner.key) ? `#${ownerKeySuffix(owner.owner.key)}` : null,
     selected,
-    state,
-    statusText,
-    statusTone: badge.tone,
-    statusGlyph: badge.glyph,
-    windowLabel: primary?.label ?? null,
-    ring,
-    primaryValueText:
-      lastKnown && valueText === 'Used: unknown' ? null : valueText,
-    resetLine,
-    notice: cardNotice(owner, tile, now),
-    miniRows: rows,
-    hiddenRowCount: Math.max(0, secondary.length - rows.length),
-    sourceLine: unreadClaude ? null : sourceLine(owner, now, aged),
-    aged,
-    lastKnown,
+    status,
+    sourceBadge: unreadClaude ? null : ownerSourceBadge(owner, windows),
+    pools,
+    usageOnly: usage,
+    notice:
+      usage === null
+        ? (cardNotice(owner, tile, now) ??
+          (pools.length === 0 ? emptyCardNotice(owner) : null))
+        : null,
+    updatedText: unreadClaude ? 'No recent reading' : formatUpdatedAgo(observedAt, now),
+    updatedTitle:
+      observedAt === null
+        ? null
+        : `${owner.source === undefined ? 'Source unknown' : USAGE_SOURCE_LABELS[owner.source]} · ${formatInstantTitle(observedAt, time) ?? ''}`,
     details: detailItems(owner, tile, now, time),
     action: tile.action,
+    wide: pooled && pools.length > 1,
   };
+  return { vm, rank, label: tile.label };
 }
 
-export function buildProviderLimitChip(
+export function buildProviderLimitCompact(
   owner: PlanLimitOwnerSnapshot,
   now: number,
   time: LocalTimeOptions,
-): ProviderLimitChipVm {
+): ProviderLimitCompactVm {
   const tile = buildPlanTile(owner, now, time);
   return {
     key: tile.key,
     providerId: tile.providerId,
     label: tile.label,
-    reason: (
-      tile.statusPill?.text ??
-      tile.statusNotice ??
-      'no usage source'
-    ).toLowerCase(),
+    reason: tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',
+    action: tile.action,
   };
 }

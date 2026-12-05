@@ -89,7 +89,7 @@ describe('SqliteUsageCursorRepository', () => {
       expect(await cursors.loadDiscoveryIndex()).toBe(0);
     } finally { raw.close(); }
   });
-  it('upgrades a populated version-4 ledger once and skips S0005 to S0010 on rerun', async () => {
+  it('upgrades a populated version-4 ledger once and skips S0005 to S0011 on rerun', async () => {
     const { raw, db } = openStore(4);
     try {
       raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
@@ -107,7 +107,7 @@ describe('SqliteUsageCursorRepository', () => {
       logger.debug = jest.fn();
       const runner = new SqliteMigrationRunner(db as SqliteDatabase, logger);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
-        .toEqual([5, 6, 7, 8, 9, 10]);
+        .toEqual([5, 6, 7, 8, 9, 10, 11]);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
         .toEqual([]);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });

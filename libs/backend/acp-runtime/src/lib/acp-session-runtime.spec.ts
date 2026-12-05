@@ -5,6 +5,10 @@
  * (`SdkHandle`, segments, continuation) are pinned in
  * `cli-agent-runtime/.../provider-session-lane-handle.spec.ts`.
  */
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, sep } from 'node:path';
 import type { ProviderSessionEvent } from '@ptah-extension/provider-session-contracts';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
@@ -17,6 +21,7 @@ import {
 import { readAcpFixture, recordedResult } from './__fixtures__/acp-fixture-reader';
 import { copilotSyntheticPromptResult, copilotSyntheticUsageUpdate } from './__fixtures__/copilot-acp.synthetic';
 import { copilotAcpProfile } from './profiles/copilot-acp-profile';
+import { kimiAcpProfile } from './profiles/kimi-acp-profile';
 import { antigravityAcpProfile } from './profiles/antigravity-acp-profile';
 import { grokAcpProfile } from './profiles/grok-acp-profile';
 import type { AcpSpawnOptions } from './acp-process-transport';
@@ -257,6 +262,143 @@ describe('createAcpSession', () => {
     });
     expect(h.session.isTurnRunning()).toBe(false);
     h.abort.abort();
+  });
+
+  it('uses the latest complete Kimi usage update only when the prompt reply has no usage', async () => {
+    const selectedModel = 'kimi-code/kimi-for-coding';
+    const update = { sessionUpdate: 'usage_update', used: 500, size: 1000 };
+    const h = start(
+      {
+        configOptions: [{
+          id: 'model', category: 'model', type: 'select', currentValue: selectedModel,
+          options: [{ value: selectedModel, name: 'Kimi for Coding' }],
+        }],
+      },
+      (agent) => {
+        let turn = 0;
+        agent.handle('session/prompt', async (_params, fake) => {
+          turn++;
+          if (turn <= 2) {
+            for (const inputTokens of [4, 7]) {
+              await fake.sessionUpdate(SESSION_ID, {
+                ...update,
+                _meta: { usage: { inputTokens, outputTokens: 2, cacheReadTokens: 11 } },
+              });
+            }
+          }
+          await fake.sessionUpdate(SESSION_ID, update);
+          return {
+            result: turn === 2
+              ? { stopReason: 'end_turn', _meta: { usage: { inputTokens: 13, outputTokens: 3 } } }
+              : { stopReason: 'end_turn' },
+          };
+        });
+      },
+      kimiAcpProfile,
+      { model: 'requested-model-alias' },
+    );
+    await h.session.start();
+    await expect(h.session.prompt('update only')).resolves.toBe(0);
+    await expect(h.session.prompt('reply with usage')).resolves.toBe(0);
+    await expect(h.session.prompt('context only')).resolves.toBe(0);
+
+    const usage = h.events.filter((event) => event.type === 'usage').map((event) => event.usage);
+    expect(usage).toEqual([
+      {
+        inputTokens: 7, outputTokens: 2, cacheReadTokens: 11,
+        contextTokens: 500, contextWindow: 1000, model: selectedModel,
+      },
+      { inputTokens: 13, outputTokens: 3, model: selectedModel },
+      undefined,
+    ]);
+    expect(h.events.filter((event) => event.type === 'terminal').map((event) => event.usage)).toEqual(usage);
+  });
+
+  it('uses only the completed native Kimi turn and preserves the ACP USD cost', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-wire-'));
+    const cwd = join(home, 'worktree');
+    const hash = createHash('sha256').update(cwd.split(sep).join('/')).digest('hex').slice(0, 12);
+    const sessionId = 'session_41f4bda8-1aaa-405c-9ec1-b13cc9cae522';
+    const model = 'kimi-code/kimi-for-coding';
+    const workspace = join(home, 'sessions', `wd_worktree_${hash}`);
+    const wire = join(workspace, sessionId, 'agents', 'main', 'wire.jsonl');
+    const otherWire = join(workspace, 'session_other', 'agents', 'main', 'wire.jsonl');
+    const jsonl = (rows: object[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    const nativeTurn = (turnId: number, selectedModel = model, completed = true) => {
+      const promptId = `msg_${turnId}`;
+      const records: object[] = [
+        { type: 'turn.prompt', agentId: 'main', turnId, promptId, time: 100 },
+        // Kimi's native per-call usage has no turnId or promptId.
+        { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: 101, model: selectedModel,
+          usage: { inputOther: 74, inputCacheRead: 33978, inputCacheCreation: 0, output: 46 } },
+        { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: 102, model: selectedModel,
+          usage: { inputOther: 2, inputCacheRead: 10, inputCacheCreation: 3, output: 4 } },
+      ];
+      if (completed) records.push(
+        { type: 'turn.ended', agentId: 'main', turnId, time: 103, reason: 'completed' },
+        { type: 'prompt.completed', agentId: 'main', promptId, time: 104, reason: 'completed' },
+      );
+      return records;
+    };
+    try {
+      mkdirSync(dirname(wire), { recursive: true });
+      mkdirSync(dirname(otherWire), { recursive: true });
+      const header = { type: 'metadata', protocol_version: '1.5' };
+      writeFileSync(wire, jsonl([header, ...nativeTurn(0)]));
+      writeFileSync(otherWire, jsonl([header]));
+      const h = start({
+        sessionId,
+        configOptions: [{
+          id: 'model', category: 'model', type: 'select', currentValue: model,
+          options: [{ value: model, name: 'Kimi for Coding' }],
+        }],
+      }, (agent) => {
+        let turn = 0;
+        agent.handle('session/prompt', async (_params, fake) => {
+          turn++;
+          if (turn === 1 || turn === 3) appendFileSync(wire, jsonl(nativeTurn(turn)));
+          if (turn === 2) appendFileSync(otherWire, jsonl(nativeTurn(turn)));
+          if (turn === 4) appendFileSync(wire, jsonl(nativeTurn(turn, 'kimi-code/another-model')));
+          if (turn === 5) appendFileSync(wire, jsonl(nativeTurn(turn, model, false)));
+          if (turn === 6) appendFileSync(wire, jsonl([...nativeTurn(turn), ...nativeTurn(turn + 1)]));
+          if (turn === 7) appendFileSync(wire, jsonl([
+            ...nativeTurn(turn + 1),
+            { type: 'message', content: 'x'.repeat(4 * 1024 * 1024) },
+          ]));
+          if (turn === 1 || turn === 3) await fake.sessionUpdate(sessionId, {
+            sessionUpdate: 'usage_update', used: 34000, size: 100000,
+            cost: { currency: 'USD', amount: 0.125 },
+          });
+          await fake.sessionUpdate(sessionId, { sessionUpdate: 'usage_update', used: 34001, size: 100000 });
+          return {
+            result: turn === 3
+              ? { stopReason: 'end_turn', _meta: { usage: { inputTokens: 13, outputTokens: 3, costUsd: 0.25 } } }
+              : { stopReason: 'end_turn' },
+          };
+        });
+      }, kimiAcpProfile, { workingDirectory: cwd }, undefined, {
+        baseEnv: { KIMI_CODE_HOME: home },
+        kimiWireSettleMs: 50,
+      });
+      await h.session.start();
+      expect(h.resolved).toEqual([sessionId]);
+      for (const prompt of ['wire usage', 'other session', 'ACP reply', 'other model', 'incomplete', 'ambiguous', 'oversized']) {
+        await expect(h.session.prompt(prompt)).resolves.toBe(0);
+      }
+      const usage = h.events.filter((event) => event.type === 'usage').map((event) => event.usage);
+      expect(usage).toEqual([
+        { model, inputTokens: 76, cacheReadTokens: 33988, cacheWriteTokens: 3, outputTokens: 50, costUsd: 0.125 },
+        undefined,
+        { model, inputTokens: 13, outputTokens: 3, costUsd: 0.25 },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(h.events.filter((event) => event.type === 'terminal').map((event) => event.usage)).toEqual(usage);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('reads Copilot ACP PromptResponse.usage and names the advertised model (no drain wait)', async () => {
@@ -829,7 +971,7 @@ describe('per-call usage (Grok `response_completed`)', () => {
   const vendorNotifications = P1.filter(
     (envelope) => envelope.dir === 'in' && envelope.msg?.['method'] === '_x.ai/session_notification',
   ).map((envelope) => envelope.msg?.['params'] as Record<string, unknown>);
-  const grokHooks: AcpVendorProfile = { ...profile, extensions: grokAcpProfile.extensions };
+  const grokHooks: AcpVendorProfile = { ...profile, vendor: 'grok', extensions: grokAcpProfile.extensions };
 
   /** Replays p1's vendor notifications and recorded prompt answer, readdressed to this session. */
   const replayP1 = (extra?: (fake: FakeAcpAgent) => Promise<void>) => (agent: FakeAcpAgent) =>
@@ -856,12 +998,12 @@ describe('per-call usage (Grok `response_completed`)', () => {
     const progress = usageEvents.flatMap((event) =>
       event.type === 'usageProgress' ? [event] : []);
     expect(progress.map((event) => [event.turnId, event.provider, event.usage])).toEqual([
-      [turnId, 'Test Agent', { inputTokens: 18267, outputTokens: 168 }],
-      [turnId, 'Test Agent', { inputTokens: 25092, outputTokens: 227 }],
-      [turnId, 'Test Agent', { inputTokens: 25665, outputTokens: 78 }],
+      [turnId, 'Test Agent', { inputTokens: 16603, cacheReadTokens: 1664, cacheWriteTokens: 0, outputTokens: 168 }],
+      [turnId, 'Test Agent', { inputTokens: 6660, cacheReadTokens: 18432, cacheWriteTokens: 0, outputTokens: 227 }],
+      [turnId, 'Test Agent', { inputTokens: 577, cacheReadTokens: 25088, cacheWriteTokens: 0, outputTokens: 78 }],
     ]);
     const total = usageEvents[3];
-    expect(total?.type === 'usage' && total.usage).toMatchObject({ inputTokens: 69024, outputTokens: 473 });
+    expect(total?.type === 'usage' && total.usage).toMatchObject({ inputTokens: 23840, cacheReadTokens: 45184, cacheWriteTokens: 0, outputTokens: 473, costUsd: 0.07311 });
     h.abort.abort();
   });
 

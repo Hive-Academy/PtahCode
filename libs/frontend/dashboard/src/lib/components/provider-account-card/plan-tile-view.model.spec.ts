@@ -564,4 +564,29 @@ describe('plan-tile-view.model', () => {
       expect(view.evidence[0]?.title).toContain('From error');
     });
   });
+
+  // Review fix: the state map uses the scoped row id, so group-only pooled
+  // windows never share `|weekly`, and a disabled window is never primary.
+  describe('scoped state keys', () => {
+    const agyOwner = (windows: PlanLimitWindow[]) =>
+      owner(windows, {
+        owner: { key: 'antigravity#account:0123456789abcdef', providerId: 'antigravity', identityKind: 'account', label: 'Antigravity' },
+      });
+    const weekly = (group: string, overrides: Partial<PlanLimitWindow> = {}) =>
+      win({ key: 'weekly', kind: 'weekly', label: 'Weekly', group, usedSource: 'provider-api', ...overrides });
+
+    it('keeps the Gemini state when the Claude and GPT weekly reset passed', () => {
+      const view = buildPlanTile(agyOwner([
+        weekly('Gemini Models', { used: { kind: 'percent', percent: 95 } }),
+        weekly('Claude and GPT models', { observedAt: NOW - 3 * 60 * MIN, lastResetAt: NOW - 60 * MIN }),
+      ]), NOW, TIME);
+      expect(view.primaryWindow?.percent).toBe(95);
+    });
+
+    it('never selects a disabled window as the primary meter', () => {
+      const disabled = { ...win({ key: 'five_hour', kind: 'five_hour', label: '5 Hour', used: { kind: 'percent', percent: 99 } }), disabled: true } as PlanLimitWindow;
+      const view = buildPlanTile(owner([disabled, win({ key: 'weekly', kind: 'weekly', label: 'Weekly' })]), NOW, TIME);
+      expect(view.primaryWindow?.label).toBe('Weekly');
+    });
+  });
 });

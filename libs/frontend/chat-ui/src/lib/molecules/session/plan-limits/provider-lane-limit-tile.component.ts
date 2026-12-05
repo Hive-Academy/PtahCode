@@ -1,6 +1,6 @@
 import { DecimalPipe, formatNumber } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective } from '@ptah-extension/ui';
+import { PlanLimitCardComponent, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective } from '@ptah-extension/ui';
 import { Clock, Info, OctagonAlert, TriangleAlert, LucideAngularModule } from 'lucide-angular';
 import { windowMeter } from './plan-limit-tiles';
 import type { PlanLimitTileModel, ProviderLaneLimitModel } from './stats-limit-view-model.types';
@@ -19,10 +19,13 @@ const SOURCES = {
 @Component({
   selector: 'ptah-provider-lane-limit-tile',
   standalone: true,
-  imports: [DecimalPipe, LucideAngularModule, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
+  imports: [DecimalPipe, LucideAngularModule, PlanLimitCardComponent, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let p = provider();
+    @if (p.card; as card) {
+      <ptah-plan-limit-card class="block min-w-0" [vm]="card" density="dense" [attr.data-provider-id]="p.id" />
+    } @else {
     <div class="provider-card grid min-w-0 gap-1" role="group" [attr.aria-label]="p.label + ' plan limits'" [attr.data-provider-id]="p.id">
       <div class="flex min-w-0 items-center gap-1.5 text-xs">
         <span class="min-w-0 truncate font-semibold text-base-content" [attr.title]="p.label">{{ p.label }}</span>
@@ -113,6 +116,7 @@ const SOURCES = {
         </div>
       }
     </div>
+    }
   `,
   styles: `
     .provider-card {

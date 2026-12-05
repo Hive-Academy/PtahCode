@@ -200,6 +200,19 @@ ALTER TABLE sessions ADD COLUMN ledger_workspace_key TEXT;
 CREATE INDEX idx_sessions_ledger_workspace_key ON sessions (ledger_workspace_key, session_id);
 `;
 
+// Recover the billing basis for earlier priced provider rows.
+const S0011_USAGE_COST_BASIS = `
+ALTER TABLE session_usage_turns ADD COLUMN cost_basis TEXT
+  CHECK (cost_basis IN ('reported', 'estimated', 'covered-by-subscription', 'unknown'));
+UPDATE session_usage_turns SET cost_basis = CASE
+  WHEN cost_authority = 'provider-reported' THEN 'reported'
+  WHEN cost_authority = 'model-priced'
+    AND provider_id IN ('antigravity', 'antigravity-cli', 'grok', 'kimi-cli', 'kimi') THEN 'covered-by-subscription'
+  WHEN cost_authority = 'model-priced' THEN 'estimated'
+  ELSE 'unknown'
+END WHERE known_cost_micro_usd IS NOT NULL;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -211,4 +224,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 8, name: 'S0008_usage_backfill_lookup', sql: S0008_USAGE_BACKFILL_LOOKUP },
   { version: 9, name: 'S0009_sessions_ledger_workspace_key', sql: S0009_SESSIONS_LEDGER_WORKSPACE_KEY },
   { version: 10, name: 'S0010_ledger_workspace_key_rewrite', run: (db) => rewriteLedgerWorkspaceKeys(db) },
+  { version: 11, name: 'S0011_usage_cost_basis', sql: S0011_USAGE_COST_BASIS },
 ];

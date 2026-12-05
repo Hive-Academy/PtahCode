@@ -10,77 +10,82 @@ import {
 import {
   AppStateManager,
   AuthStateService,
+  ModelStateService,
   PlanLimitsStore,
 } from '@ptah-extension/core';
-import type { LocalTimeOptions } from '@ptah-extension/shared';
+import { modelPoolKeyForModel, type LocalTimeOptions } from '@ptah-extension/shared';
 import {
+  PlanLimitCardComponent,
+  ProviderMarkComponent,
   PtahBadgeDirective,
+  PtahButtonDirective,
   PtahSectionHeaderComponent,
+  PtahSkeletonComponent,
   PtahStatusBadgeComponent,
   PtahStatePanelComponent,
   PtahSurfaceDirective,
+  type PlanLimitCardAction,
 } from '@ptah-extension/ui';
+import { providerAccent } from '../provider-account-card/provider-accent';
 import { groupProviderAccounts } from '../provider-account-card/provider-account-grouping.model';
-import { ProviderLimitCardComponent } from './provider-limit-card.component';
-import { ProviderLimitChipComponent } from './provider-limit-chip.component';
 import {
   buildProviderLimitCard,
-  buildProviderLimitChip,
-  type ProviderLimitCardState,
+  buildProviderLimitCompact,
+  isUsageOnlyOwner,
+  type ProviderLimitCard,
 } from './provider-limit-card.view-model';
 import { refreshFailedNotice } from './refresh-failed-notice';
 
-/** Card order after the selected provider: most constrained first. */
-const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
-  'limit-reached': 0,
-  'near-limit': 1,
-  available: 2,
-  'not-confirmed': 4,
-  'estimate-only': 4,
-  aged: 3,
-  unknown: 4,
-};
+function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
+  return a.rank - b.rank || a.label.localeCompare(b.label);
+}
 
 /**
- * Plan limits as a compact card grid: the selected chat provider first
- * (accented), then the other providers with readings, then one chip per
- * provider without a reading.
+ * Plan limits as a card grid (design-spec §5.6): the selected chat provider
+ * first, then the other providers most constrained first, usage-only cards
+ * last, then one compact line per provider without a reading. Every pool
+ * and window of a card is shown.
  */
 @Component({
   selector: 'ptah-plan-limits-panel',
   standalone: true,
   imports: [
+    PlanLimitCardComponent,
+    ProviderMarkComponent,
     PtahBadgeDirective,
+    PtahButtonDirective,
     PtahSectionHeaderComponent,
+    PtahSkeletonComponent,
     PtahStatePanelComponent,
     PtahStatusBadgeComponent,
-    ProviderLimitCardComponent,
-    ProviderLimitChipComponent,
     PtahSurfaceDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
-  // Each card gets its own track; a short last row never stretches to fill
-  // the row like a flex-wrap layout does.
   styles: [`
     .plan-limit-card-grid {
+      container-type: inline-size;
       display: grid;
       gap: var(--ptah-gap-field);
-      grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
     }
-    .plan-limit-chip-slot { flex: 1 1 18rem; min-width: 0; }
+    @container (min-width: 44rem) {
+      .plan-limit-card--wide { grid-column: span 2; }
+    }
+    .plan-limit-compact-slot { flex: 1 1 18rem; min-width: 0; }
   `],
   template: `
     <section
       ptahSurface
       class="flex min-w-0 flex-col gap-ptah-group"
       aria-labelledby="plan-limits-heading"
+      [attr.aria-busy]="loading() && cards().length === 0 ? 'true' : null"
       data-testid="dashboard-section-plan-limits"
     >
       <ptah-section-header
         heading="Plan limits"
         headingId="plan-limits-heading"
-        description="Most constrained window per provider"
+        description="Every usage window per provider"
         size="section"
         [level]="2"
       >
@@ -96,13 +101,36 @@ const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
           }
         </div>
       </ptah-section-header>
+      <p class="sr-only" aria-live="polite" data-testid="plan-limits-live">{{ liveText() }}</p>
 
-      @if (cards().length === 0 && chips().length === 0) {
-        <ptah-state-panel
-          [state]="loading() ? 'loading' : loadError() ? 'error' : 'empty'"
-          [title]="loading() ? 'Loading provider usage' : 'Usage unavailable'"
-          [body]="loading() ? null : 'No usage readings returned. Refresh to try again.'"
-        />
+      @if (cards().length === 0 && compacts().length === 0) {
+        @if (loading()) {
+          <p class="sr-only" role="status">Loading plan limits</p>
+          <div class="plan-limit-card-grid" data-testid="plan-limits-loading">
+            @for (slot of skeletonSlots; track slot) {
+              <div class="surface-1 rounded-ptah-surface p-ptah-surface flex flex-col gap-3" aria-hidden="true">
+                <ptah-skeleton shape="block" size="sm" />
+                <ptah-skeleton shape="lines" size="sm" [lines]="3" />
+              </div>
+            }
+          </div>
+        } @else if (loadError()) {
+          <ptah-state-panel
+            state="error"
+            title="Couldn't load plan limits"
+            body="The usage readings did not load."
+            actionLabel="Retry"
+            (action)="retry()"
+          />
+        } @else {
+          <ptah-state-panel
+            state="empty"
+            title="No plan limits yet"
+            body="Connect a provider to see its usage windows."
+            actionLabel="Open Settings"
+            (action)="openSettings()"
+          />
+        }
       } @else {
         @if (refreshNotice(); as notice) {
           <ptah-state-panel
@@ -124,16 +152,20 @@ const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
         }
         @if (cards().length > 0) {
           <div class="plan-limit-card-grid">
-            @for (card of cards(); track card.key) {
-              <ptah-provider-limit-card
-                [card]="card"
-                (openChat)="openChat()"
-                (openSettings)="openSettings($event)"
+            @for (card of cards(); track card.vm.id) {
+              <ptah-plan-limit-card
+                class="h-full"
+                [class.plan-limit-card--wide]="card.vm.wide"
+                [vm]="card.vm"
+                [accent]="accentFor(card.vm.providerId)"
+                data-testid="provider-limit-card"
+                [attr.data-provider]="card.vm.providerId"
+                (action)="runAction($event)"
               />
             }
           </div>
         }
-        @if (chips().length > 0) {
+        @if (compacts().length > 0) {
           <div
             class="flex flex-col gap-ptah-controls border-t border-[var(--surface-border)] pt-ptah-field"
             data-testid="plan-limits-chips"
@@ -144,13 +176,24 @@ const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
             >
               Without usage readings
               <span ptahBadge tone="neutral" size="xs" data-testid="plan-limits-chips-count">
-                {{ chips().length }}
+                {{ compacts().length }}
               </span>
             </h3>
             <ul class="flex flex-wrap gap-ptah-controls" aria-labelledby="plan-limits-chips-heading">
-              @for (chip of chips(); track chip.key) {
-                <li class="plan-limit-chip-slot flex">
-                  <ptah-provider-limit-chip class="flex flex-1 min-w-0" [chip]="chip" />
+              @for (compact of compacts(); track compact.key) {
+                <li class="plan-limit-compact-slot flex">
+                  <div
+                    class="flex min-h-10 min-w-0 flex-1 items-center gap-ptah-controls rounded-ptah-chip border border-[var(--surface-border)] px-3 py-1.5"
+                    data-testid="provider-limit-chip"
+                    [attr.data-provider]="compact.providerId"
+                  >
+                    <ptah-provider-mark [providerId]="compact.providerId" size="sm" aria-hidden="true" />
+                    <span class="shrink-0 text-xs font-semibold">{{ compact.label }}</span>
+                    <span class="min-w-0 flex-1 truncate text-xs text-base-content-muted" [attr.title]="compact.reason">{{ compact.reason }}</span>
+                    @if (compact.action; as act) {
+                      <button type="button" ptahButton variant="ghost" size="xs" (click)="runAction(act)">{{ act.label }}</button>
+                    }
+                  </div>
                 </li>
               }
             </ul>
@@ -164,6 +207,8 @@ export class PlanLimitsPanelComponent {
   private readonly planLimits = inject(PlanLimitsStore);
   private readonly auth = inject(AuthStateService);
   private readonly appState = inject(AppStateManager);
+  /** The chat's selected model; its pool is the selected card's pool in use. */
+  private readonly modelState = inject(ModelStateService);
   private readonly timeOptions: LocalTimeOptions = {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     zoneNameLocale: inject(LOCALE_ID),
@@ -181,31 +226,56 @@ export class PlanLimitsPanelComponent {
     ),
   );
 
+  protected readonly skeletonSlots = [0, 1];
+
   protected readonly cards = computed(() => {
     const now = this.planLimits.now();
-    const { selected, other } = this.groups();
+    const { selected, other, withoutReadings } = this.groups();
+    const model = this.modelState.currentModel();
+    // A known model resolves to its pool ("In use", headline scoped to it);
+    // an unknown model leaves the scoped (pool-named) headline.
+    const build = (owner: Parameters<typeof buildProviderLimitCard>[0], isSelected: boolean) =>
+      buildProviderLimitCard(owner, {
+        selected: isSelected,
+        now,
+        time: this.timeOptions,
+        activePoolKey: isSelected
+          ? (modelPoolKeyForModel(owner.owner.providerId, model) ?? null)
+          : null,
+      });
     return [
-      ...selected.map((record) => buildProviderLimitCard(record.owner, true, now, this.timeOptions)),
-      ...other
-        .map((record) => buildProviderLimitCard(record.owner, false, now, this.timeOptions))
-        .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.label.localeCompare(b.label)),
+      ...selected.map((record) => build(record.owner, true)),
+      ...[
+        ...other.map((record) => build(record.owner, false)),
+        ...withoutReadings
+          .filter((record) => isUsageOnlyOwner(record.owner))
+          .map((record) => build(record.owner, false)),
+      ].sort(byRank),
     ];
   });
 
   protected readonly reachedCount = computed(
-    () => this.cards().filter((card) => card.state === 'limit-reached' && !card.lastKnown).length,
+    () => this.cards().filter((card) => card.vm.status?.id === 'at-limit').length,
   );
   protected readonly nearCount = computed(
-    () => this.cards().filter((card) => card.state === 'near-limit' && !card.lastKnown).length,
+    () => this.cards().filter((card) => card.vm.status?.id === 'near-limit').length,
+  );
+
+  /** Polite announcement of worst-state changes only, not every percent tick. */
+  protected readonly liveText = computed(() =>
+    this.cards()
+      .filter((card) => card.vm.status !== null && card.vm.status.id !== 'stale')
+      .map((card) => `${card.vm.title}: ${card.vm.status?.text.toLowerCase()}`)
+      .join('. '),
   );
 
   protected readonly hasSelectedCard = computed(() => this.groups().selected.length > 0);
 
-  protected readonly chips = computed(() => {
+  protected readonly compacts = computed(() => {
     const now = this.planLimits.now();
-    return this.groups().withoutReadings.map((record) =>
-      buildProviderLimitChip(record.owner, now, this.timeOptions),
-    );
+    return this.groups()
+      .withoutReadings.filter((record) => !isUsageOnlyOwner(record.owner))
+      .map((record) => buildProviderLimitCompact(record.owner, now, this.timeOptions));
   });
 
   protected readonly discoveryIncomplete = computed(
@@ -224,13 +294,26 @@ export class PlanLimitsPanelComponent {
     untracked(() => void this.planLimits.load({ providerId }));
   });
 
+  protected accentFor(providerId: string): string {
+    return providerAccent(providerId);
+  }
+
+  protected runAction(action: PlanLimitCardAction): void {
+    if (action.kind === 'open-session') this.openChat();
+    else this.openSettings(action.providerId);
+  }
+
+  protected retry(): void {
+    void this.planLimits.load({ providerId: this.auth.activeProviderId() });
+  }
+
   /** "Go to chat": chat opens, where a session with the provider reads its usage. */
   openChat(): void {
     this.appState.setCurrentView('chat');
   }
 
   /** "Add key": Settings opens on the Providers tab, focused on this provider. */
-  openSettings(providerId: string): void {
+  openSettings(providerId?: string): void {
     this.appState.openSettingsTab('providers', providerId);
   }
 }

@@ -5,6 +5,7 @@ import type {
   SessionCostUnavailableReason,
   SessionStatsPricingCoverage,
 } from '../types/rpc/rpc-session.types';
+import { canonicalUsageModelId } from '../providers/usage-attribution';
 import { ANTHROPIC_RATE_CARD, findAnthropicRate } from './anthropic-rate-card';
 import { CODEX_RATE_CARD } from './codex-rate-card';
 import { OPENROUTER_RATE_CARD } from './openrouter-rate-card';
@@ -106,6 +107,11 @@ const warnedModelIds = new Set<string>();
 let modelPricingMap: Record<string, ModelPricing> = {
   ...DEFAULT_MODEL_PRICING,
 };
+
+/** True when the effective entry came from runtime catalog hydration. */
+export function isRuntimeModelPrice(key: string): boolean {
+  return Object.hasOwn(modelPricingMap, key) && modelPricingMap[key] !== DEFAULT_MODEL_PRICING[key];
+}
 
 /** Merge new pricing entries into the runtime pricing map. */
 export function updatePricingMap(
@@ -419,6 +425,30 @@ export function findExactModelPricing(
   const baseKey = resolvePricingKey(key.slice(0, -4));
   if (baseKey === null) return null;
   return { modelIdUsed: baseKey, pricing: modelPricingMap[baseKey] };
+}
+
+export function providerSessionPricingFallback(profile: string | undefined, model: string | undefined): string | undefined {
+  return (profile === 'antigravity' || profile === 'antigravity-cli') && model ? stripPricingEffortSuffix(model) : undefined;
+}
+
+/** The registered catalog and bundled rates shared by provider chat and Analytics. */
+export function subscriptionUsagePrice(
+  provider: string, modelId: string, tokens: TokenBreakdown, contextTokens?: number,
+): ExactCostResult {
+  const model = canonicalUsageModelId(provider, modelId);
+  const options: ExactCostOptions = {
+    billingMode: 'subscription', cacheSemantics: 'disjoint', usageObserved: true,
+    contextTokens: contextTokens ?? (tokens.input + (tokens.cacheHit ?? 0) + (tokens.cacheCreation ?? 0)),
+  };
+  const exact = calculateExactMessageCost(model, tokens, options);
+  if (exact.priceProvenance || exact.totalCost !== null) return exact;
+  const base = providerSessionPricingFallback(provider, model) ??
+    model.replace(TRAILING_DATE_SNAPSHOT, '');
+  return base === model ? exact : calculateExactMessageCost(base, tokens, options);
+}
+
+export function subscriptionUsageProvider(provider: string): boolean {
+  return ['grok', 'antigravity', 'antigravity-cli', 'kimi', 'kimi-cli'].includes(provider);
 }
 
 export interface ExactCostOptions {

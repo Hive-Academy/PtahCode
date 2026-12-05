@@ -42,20 +42,6 @@ export function floorDecimal(value: number, decimals: number, scale = 0): string
   return decimals === 0 ? whole : `${whole}.${padded.slice(-decimals)}`;
 }
 
-/**
- * A known positive minimum, truncated to `decimals` and widened (up to 8 decimals)
- * when truncation would hide it as zero. Never rounds above `value`.
- */
-export function floorLowerBound(value: number, decimals: number): { value: number; decimals: number } {
-  let places = decimals;
-  let shown = Number(floorDecimal(value, places));
-  while (value > 0 && shown === 0 && places < 8) {
-    places += 1;
-    shown = Number(floorDecimal(value, places));
-  }
-  return { value: shown, decimals: places };
-}
-
 export function formatUsageTokens(figure: UsageFigure): string {
   const { value } = figure;
   if (value === null) return '—';
@@ -67,12 +53,51 @@ export function formatUsageTokens(figure: UsageFigure): string {
   return `${mark}${floorDecimal(value, 0)}`;
 }
 
+/** Round half up to whole cents, shifting the decimal point in the string form. */
+function roundToCents(value: number): number {
+  const text = String(value);
+  const cents = text.includes('e') ? Math.round(value * 100) : Math.round(Number(`${text}e2`));
+  return cents / 100;
+}
+
+/**
+ * A lower bound whose known part is under half a cent: the known cost is
+ * below one cent and more cost was not counted. One label and one spoken
+ * form, never `≥$0.00` or the contradictory `≥<$0.01`.
+ */
+export const LOWER_BOUND_UNDER_CENT = {
+  text: '<$0.01+',
+  spoken: 'less than $0.01 known, plus cost not counted',
+} as const;
+
+/**
+ * The one cents amount shared by the cost label and its tooltip. A positive value below
+ * half a cent is `<$0.01` (`lessThanCent`); for a lower bound the caller shows
+ * {@link LOWER_BOUND_UNDER_CENT}.
+ */
+export function usdCents(value: number): { text: string; lessThanCent: boolean } {
+  if (value > 0 && value < 0.005) return { text: '$0.01', lessThanCent: true };
+  return { text: `$${formatNumber(roundToCents(value), 'en-US', '1.2-2')}`, lessThanCent: false };
+}
+
+/** A plain USD amount in cents, the same format as `formatUsageCost`. */
+export function formatUsdCents(value: number, lowerBound = false): string {
+  const { text, lessThanCent } = usdCents(value);
+  if (lessThanCent) return lowerBound ? LOWER_BOUND_UNDER_CENT.text : `<${text}`;
+  return lowerBound ? `≥${text}` : text;
+}
+
+function isLowerBound(state: UsageState): boolean {
+  return state === 'lower-bound' || state === 'both';
+}
+
 export function formatUsageCost(figure: UsageFigure): string {
   const { value } = figure;
   if (value === null) return '—';
 
-  const decimals = value >= 10 ? 0 : value > 0 && value < 0.01 ? 3 : 2;
-  return `${visibleMarker(figure)}$${floorDecimal(value, decimals)}`;
+  const { text, lessThanCent } = usdCents(value);
+  if (lessThanCent) return isLowerBound(stateOf(figure)) ? LOWER_BOUND_UNDER_CENT.text : `<${text}`;
+  return `${visibleMarker(figure)}${text}`;
 }
 
 /** Shared text for the usage tooltip and accessible name. */
@@ -80,22 +105,17 @@ export function usageDetailsText(figure: UsageFigure, metric: UsageMetric, scope
   let spoken = `${metric === 'cost' ? 'Cost' : 'Tokens'} unavailable`;
   if (figure.value !== null) {
     const state = stateOf(figure);
-    // A lower bound must never round above the known subtotal, so it truncates.
-    const lowerBound = state === 'lower-bound' || state === 'both';
+    const lowerBound = isLowerBound(state);
     const value = figure.value;
-    const base = metric === 'cost' ? (value > 0 && value < 1 ? 3 : 2) : 0;
-    const { value: shown, decimals } = !lowerBound
-      ? { value, decimals: base }
-      : metric === 'cost'
-        ? floorLowerBound(value, base)
-        : { value: Number(floorDecimal(value, 0)), decimals: 0 };
-    if (metric === 'cost' && !lowerBound && value > 0 && value < 0.0005) {
-      spoken = `${SPOKEN_MARKERS[state]}less than $0.001`;
+    if (metric === 'cost') {
+      // The same cents amount as the visible label (`formatUsageCost`).
+      const { text, lessThanCent } = usdCents(value);
+      spoken = !lessThanCent ? `${SPOKEN_MARKERS[state]}${text}`
+        : lowerBound ? LOWER_BOUND_UNDER_CENT.spoken : `less than ${text}`;
     } else {
-      const reported = metric === 'cost'
-        ? `$${formatNumber(shown, 'en-US', `1.2-${Math.max(2, decimals)}`)}`
-        : `${formatNumber(shown, 'en-US', '1.0-0')} tokens`;
-      spoken = `${SPOKEN_MARKERS[state]}${reported}`;
+      // A token lower bound must never round above the known subtotal, so it truncates.
+      const shown = lowerBound ? Number(floorDecimal(value, 0)) : value;
+      spoken = `${SPOKEN_MARKERS[state]}${formatNumber(shown, 'en-US', '1.0-0')} tokens`;
     }
   }
   return [`${scope}: ${spoken}`, ...figure.causes].join('. ');

@@ -451,6 +451,7 @@ describe('buildStatsLimitViewModel', () => {
         'planTiles',
         'providerLimits',
         'sessionProviderAccountId',
+        'sessionProviderCard',
         'sessionProviderLabel',
         'subtotal',
       ]);

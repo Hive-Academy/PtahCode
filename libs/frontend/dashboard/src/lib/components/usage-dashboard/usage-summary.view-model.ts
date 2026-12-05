@@ -37,6 +37,8 @@ export interface ProviderUsageRow {
 
 /** KPI strip inputs (requirement 4). `null` means unknown, never zero. */
 export interface UsageKpis {
+  readonly includesSubscriptionCost?: boolean;
+  readonly includesApiRateEstimate?: boolean;
   readonly sessionCount: number;
   readonly messageCount: number;
   readonly subagentCount: number;
@@ -87,6 +89,7 @@ export interface ProviderDailySeries {
 
 /** One row of the Model breakdown (requirement 5). */
 export interface ModelBreakdownRow {
+  readonly subscriptionCostUsd?: number;
   readonly providerId: string;
   readonly modelId: string;
   readonly modelDisplayName: string;
@@ -174,6 +177,7 @@ export function buildUsageViewModel(
   const {
     providers, models, dayModels, sourceTokens, dayUnpricedCount,
     totalCost, totalCostKnown, totalUnpricedFactCount, totalUnpricedTokens,
+    includesSubscriptionCost, includesApiRateEstimate,
     totalSavings, savingsKnown, savingsUnknownFactCount, processed,
     cachedInput, uncachedInput, cacheWrites, output,
     outOfWindowFactCount, hasUsage,
@@ -215,6 +219,7 @@ export function buildUsageViewModel(
       shareOfCost: shareOf(finalizeCost(acc), totalCostUsd),
       tokens: acc.tokens,
       unpriced: acc.unpriced,
+      ...(acc.subscriptionCost === null ? {} : { subscriptionCostUsd: acc.subscriptionCost }),
       cacheSavingsUsd: finalizeSavings(acc),
       savingsUnknownFactCount: acc.savingsUnknown,
     }),
@@ -231,6 +236,8 @@ export function buildUsageViewModel(
   const activeDayCount = dayModels.size;
   const observedInput = cachedInput + uncachedInput;
   const kpis: UsageKpis = {
+    includesSubscriptionCost,
+    includesApiRateEstimate,
     sessionCount: summary.sessionCount ?? 0,
     messageCount: summary.messageCount ?? 0,
     subagentCount: summary.subagentCount ?? 0,

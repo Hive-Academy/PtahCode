@@ -1,0 +1,101 @@
+import type { PlanLimitOwnerSnapshot, PlanLimitWindow } from '@ptah-extension/shared';
+import { providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
+
+const MIN = 60_000;
+const NOW = Date.UTC(2026, 11, 5, 15, 0);
+const UTC = { timeZone: 'UTC', zoneNameLocale: 'en-GB' };
+
+function agy(group: string, kind: 'five_hour' | 'weekly', percent: number): PlanLimitWindow {
+  return {
+    key: kind,
+    kind,
+    group,
+    label: kind === 'five_hour' ? '5 Hour' : 'Weekly',
+    used: { kind: 'percent', percent },
+    usedSource: 'provider-unofficial',
+    resetSource: 'provider-unofficial',
+    resetsAt: NOW + 3 * 60 * MIN,
+    observedAt: NOW - 3 * MIN,
+  };
+}
+
+function snapshot(providerId: string, windows: PlanLimitWindow[], status = 'available'): PlanLimitOwnerSnapshot {
+  return {
+    owner: { key: `${providerId}:acct`, providerId, label: providerId },
+    status,
+    windows,
+  } as unknown as PlanLimitOwnerSnapshot;
+}
+
+const ANTIGRAVITY = snapshot('antigravity', [
+  agy('Claude and GPT models', 'weekly', 100),
+  agy('Claude and GPT models', 'five_hour', 0),
+  agy('Gemini Models', 'weekly', 36),
+  agy('Gemini Models', 'five_hour', 3),
+]);
+
+function card(activePoolKey: string | null, snap = ANTIGRAVITY, extra = {}) {
+  return providerLimitCardVm({
+    id: 'provider:antigravity', title: 'Antigravity', snapshot: snap, activePoolKey,
+    now: NOW, time: UTC, accountId: 'c91f', ...extra,
+  });
+}
+
+describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
+  it('shows both Antigravity pools with the lane pool in use and a headline from that pool', () => {
+    const vm = card('antigravity/gemini');
+    expect(vm.pools.map(pool => [pool.key, pool.active])).toEqual([
+      ['antigravity/gemini', true],
+      ['antigravity/claude-gpt', false],
+    ]);
+    expect(vm.pools.every(pool => pool.rows.length === 2)).toBe(true);
+    expect(vm.pools[0].badges.map(badge => badge.id)).toContain('in-use');
+    expect(vm.status).toBeNull();
+    expect(vm.accountChip).toBe('#c91f');
+    expect(vm.updatedText).toBe('Updated 3m ago');
+    expect(vm.usageOnly).toBeNull();
+    expect(JSON.stringify(vm)).not.toContain('?');
+  });
+
+  it('shows both pools with none active for an unknown model, scoping the headline', () => {
+    const vm = card(null);
+    expect(vm.pools).toHaveLength(2);
+    expect(vm.pools.some(pool => pool.active)).toBe(false);
+    expect(vm.status?.text).toBe('Claude and GPT at limit');
+  });
+
+  it('reflects the active pool when that pool is at its limit', () => {
+    expect(card('antigravity/claude-gpt').status?.id).toBe('at-limit');
+  });
+
+  it('renders a Grok owner with no usage source as a usage-only one-liner', () => {
+    const vm = card(null, snapshot('grok', [], 'no-usage-source'), {
+      title: 'Grok', usage: { costValue: '$0.04', tokensValue: '20.9k' },
+    });
+    expect(vm.usageOnly?.summary).toBe('Usage only · $0.04 · 20.9k tok');
+    expect(vm.pools).toEqual([]);
+    expect(vm.status).toBeNull();
+    expect(vm.notice).toBeNull();
+  });
+
+  it('keeps a bare usage-only line when no usage value is known', () => {
+    const vm = card(null, snapshot('grok', [], 'no-usage-source'), {
+      title: 'Grok', usage: { costValue: '', tokensValue: '' },
+    });
+    expect(vm.usageOnly).toMatchObject({ cells: [], summary: 'Usage only' });
+  });
+
+  it('shows "Limits not tracked" for an owner with no windows and no usage', () => {
+    const vm = card(null, snapshot('claude', []));
+    expect(vm.usageOnly).toBeNull();
+    expect(vm.notice).toBe('Limits not tracked');
+  });
+
+  it('resolves a shared lane pool and drops it for unknown or mixed models', () => {
+    expect(sharedActivePoolKey('antigravity', [{ modelScope: 'antigravity/gemini' }])).toBe('antigravity/gemini');
+    expect(sharedActivePoolKey('antigravity', [{ model: null }])).toBeNull();
+    expect(sharedActivePoolKey('antigravity', [
+      { modelScope: 'antigravity/gemini' }, { modelScope: 'antigravity/claude-gpt' },
+    ])).toBeNull();
+  });
+});

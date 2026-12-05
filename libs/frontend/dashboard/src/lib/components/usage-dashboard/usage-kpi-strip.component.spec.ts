@@ -37,6 +37,14 @@ describe('UsageKpiStripComponent', () => {
     expect(total().getAttribute('title')).toBe('Cache savings $0.0012');
   });
 
+  it('explains subscription equivalents in a total that also contains API-rate estimates', () => {
+    render({
+      kpis: kpis({ includesSubscriptionCost: true, includesApiRateEstimate: true }),
+      totalCostUsd: 1,
+    });
+    expect(fixture.nativeElement.textContent).toContain('API-rate equivalents for usage covered by a subscription');
+  });
+
   it('keeps the lower-bound prefix on cost and savings', () => {
     render({
       kpis: kpis({ cacheSavingsUsd: 0.0012, cacheSavingsUnknownFactCount: 1 }),

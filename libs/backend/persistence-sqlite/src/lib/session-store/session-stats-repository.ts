@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { canonicalUsageProviderId, PHASE_KINDS, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID, UNKNOWN_USAGE_PROVIDER_ID, USAGE_PROVIDER_ALIASES } from '@ptah-extension/shared';
+import { subscriptionUsageProvider, canonicalUsageModelId, canonicalUsageProviderId, PHASE_KINDS, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID, UNKNOWN_USAGE_PROVIDER_ID, USAGE_PROVIDER_ALIASES } from '@ptah-extension/shared';
+import type { SessionCostBasis } from '@ptah-extension/shared';
 import type { SessionUsageTotals, UsageExecutorType } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
@@ -65,12 +66,17 @@ const overridesSql = `analytics_overrides AS MATERIALIZED (
   SELECT json_extract(value, '$.rowId') AS row_id,
     json_extract(value, '$.revision') AS revision,
     json_extract(value, '$.modelId') AS model_id,
-    json_extract(value, '$.costMicroUsd') AS cost_micro_usd
+    json_extract(value, '$.costMicroUsd') AS cost_micro_usd,
+    json_extract(value, '$.costBasis') AS cost_basis,
+    json_extract(value, '$.costAuthority') AS cost_authority
   FROM json_each(?)
 )`;
 const joinOverridesSql = 'LEFT JOIN analytics_overrides o ON o.row_id = t.rowid AND o.revision = t.revision';
 const analyticsModelSql = 'COALESCE(o.model_id, t.model_id)';
 const analyticsCostSql = "COALESCE(t.known_cost_micro_usd, CASE WHEN t.cost_authority = 'unpriced' THEN o.cost_micro_usd END)";
+// An override that prices an unpriced row carries its own authority.
+const analyticsAuthoritySql = `CASE WHEN t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
+  AND o.cost_micro_usd IS NOT NULL THEN COALESCE(o.cost_authority, 'model-priced') ELSE t.cost_authority END`;
 // Codex CLI lanes persist gross input. Codex checkpoints and the other ledger
 // producers already store separate input buckets.
 const analyticsInputSql = `CASE WHEN t.producer = 'cli-lane'
@@ -84,6 +90,17 @@ export interface AnalyticsUsageOverride {
   readonly revision: number;
   readonly modelId?: string;
   readonly costMicroUsd?: number;
+  readonly costBasis?: SessionCostBasis;
+  /** A cost the provider itself reported (Grok's disk log), not a model estimate. */
+  readonly costAuthority?: 'provider-reported';
+}
+
+/** The ledger turn that covers a Grok disk prompt, and whether it has a stored price. */
+export interface WorkspaceGrokTurnMatch {
+  readonly rowId: number;
+  readonly revision: number;
+  readonly occurredAtMs: number;
+  readonly priced: boolean;
 }
 
 export const ANALYTICS_VALUATION_LIMIT = 20_000;
@@ -111,6 +128,7 @@ export const sessionUsageContributionSchema = z.object({
   cacheWriteTokens: safeInteger.nullable(),
   knownCostMicroUsd: safeInteger.nullable(),
   costAuthority: z.enum(['provider-reported', 'model-priced', 'unpriced']),
+  costBasis: SessionCostBasisSchema.optional(),
   source: z.enum(['live', 'replay', 'estimated']),
   nativeThreadId: text.nullable().optional(),
   repositoryId: text.nullable().optional(),
@@ -180,6 +198,7 @@ const groupedRowSchema = z.object({
   model_id: z.string(),
   source: z.string(),
   cost_authority: z.string(),
+  cost_basis: SessionCostBasisSchema.optional(),
   input_tokens: safeInteger,
   output_tokens: safeInteger,
   cache_read_tokens: safeInteger,
@@ -238,6 +257,7 @@ const producerModelTotalsSchema = z.object({
   events: safeInteger,
   unpriced_events: safeInteger,
   authorities: z.string().nullable(),
+  bases: z.string().nullable(),
 });
 const producerEventTotalsSchema = z.object({
   events: safeInteger,
@@ -407,7 +427,7 @@ export class SessionStatsRepository {
   ): void {
     if (values.length === 0) return;
     const inputs = values.map((value) =>
-      sessionUsageContributionSchema.parse(value),
+      sessionUsageContributionSchema.parse({ ...value, modelId: canonicalUsageModelId(value.providerId, value.modelId) }),
     );
     const first = inputs[0];
     if (!first || inputs.some((input) => input.sessionId !== first.sessionId || input.producer !== first.producer || input.eventKey !== first.eventKey || input.revision !== first.revision || input.runCostSnapshot !== first.runCostSnapshot)) {
@@ -433,7 +453,7 @@ export class SessionStatsRepository {
       if (first.runCostSnapshot) {
         if (first.producer !== 'sdk-owner') throw new Error('Only SDK owner can reprice a run');
         db.prepare(`UPDATE session_usage_turns SET known_cost_micro_usd = 0,
-          cost_authority = 'model-priced'
+          cost_authority = 'model-priced', cost_basis = 'unknown'
           WHERE session_id = ? AND producer = ? AND run_id = ?`)
           .run(first.sessionId, first.producer, first.runId);
       }
@@ -451,16 +471,20 @@ export class SessionStatsRepository {
       const statement = db.prepare(`INSERT INTO session_usage_turns (
         session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
         provider_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-        known_cost_micro_usd, cost_authority, source, pricing_version, revision,
+        known_cost_micro_usd, cost_authority, cost_basis, source, pricing_version, revision,
         workspace_key, host, native_thread_id, repository_id, worktree_path,
         missing_reason, billable, coverage_start_ms, coverage_end_ms, phase_kind, executor_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id,event_key,model_id) DO UPDATE SET
         occurred_at_ms=excluded.occurred_at_ms, provider_id=excluded.provider_id, input_tokens=excluded.input_tokens,
         output_tokens=excluded.output_tokens, cache_read_tokens=excluded.cache_read_tokens,
         cache_write_tokens=excluded.cache_write_tokens,
         known_cost_micro_usd=COALESCE(excluded.known_cost_micro_usd,session_usage_turns.known_cost_micro_usd),
-        cost_authority=excluded.cost_authority, source=excluded.source,
+        cost_authority=CASE WHEN excluded.known_cost_micro_usd IS NULL AND session_usage_turns.known_cost_micro_usd IS NOT NULL
+           THEN session_usage_turns.cost_authority ELSE excluded.cost_authority END,
+         cost_basis=CASE WHEN excluded.known_cost_micro_usd IS NULL
+           THEN COALESCE(session_usage_turns.cost_basis, excluded.cost_basis) ELSE excluded.cost_basis END,
+         source=excluded.source,
         pricing_version=excluded.pricing_version, revision=excluded.revision,
         workspace_key=excluded.workspace_key, host=excluded.host,
         native_thread_id=excluded.native_thread_id, repository_id=excluded.repository_id,
@@ -488,6 +512,9 @@ export class SessionStatsRepository {
           input.cacheWriteTokens,
           input.knownCostMicroUsd,
           input.costAuthority,
+           input.costBasis ?? (input.knownCostMicroUsd === null ? 'unknown'
+             : input.costAuthority === 'provider-reported' ? 'reported'
+             : input.costAuthority === 'model-priced' ? (subscriptionUsageProvider(input.providerId) ? 'covered-by-subscription' : 'estimated') : 'unknown'),
           input.source,
           input.pricingVersion,
           input.revision,
@@ -596,7 +623,7 @@ export class SessionStatsRepository {
         MIN(t.occurred_at_ms), MAX(t.occurred_at_ms), NULL, 'active',
         COALESCE(SUM(t.input_tokens),0), COALESCE(SUM(t.output_tokens),0), COALESCE(SUM(t.cache_read_tokens),0),
         COALESCE(SUM(t.cache_write_tokens),0), SUM(t.known_cost_micro_usd),
-        MAX(t.known_cost_micro_usd IS NULL OR t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL),
+        MAX(t.known_cost_micro_usd IS NULL OR (t.cost_authority <> 'provider-reported' AND (t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL))),
         CASE WHEN MAX(t.source = 'live') = 1 THEN 'live' ELSE 'estimated' END,
         MAX(t.pricing_version), MAX(t.revision), ?, MAX(t.repository_id), MAX(t.worktree_path), MAX(t.missing_reason)
       FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
@@ -632,7 +659,7 @@ export class SessionStatsRepository {
           cache_read_tokens = COALESCE((SELECT SUM(cache_read_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
           cache_write_tokens = COALESCE((SELECT SUM(cache_write_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
           known_cost_micro_usd = (SELECT SUM(known_cost_micro_usd) FROM session_usage_turns WHERE session_id = ? AND billable = 1),
-          has_unpriced = COALESCE((SELECT MAX(known_cost_micro_usd IS NULL OR input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL)
+          has_unpriced = COALESCE((SELECT MAX(known_cost_micro_usd IS NULL OR (cost_authority <> 'provider-reported' AND (input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL)))
             FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0)
           WHERE session_id = ?`).run(sessionId, sessionId, sessionId, sessionId, sessionId, sessionId, sessionId);
       }
@@ -779,7 +806,8 @@ export class SessionStatsRepository {
       SUM(known_cost_micro_usd) AS known_cost_micro_usd,
       COUNT(DISTINCT event_key) AS events,
       COUNT(DISTINCT CASE WHEN known_cost_micro_usd IS NULL THEN event_key END) AS unpriced_events,
-      GROUP_CONCAT(DISTINCT cost_authority) AS authorities
+      GROUP_CONCAT(DISTINCT cost_authority) AS authorities,
+       GROUP_CONCAT(DISTINCT CASE WHEN known_cost_micro_usd IS NOT NULL THEN cost_basis END) AS bases
       FROM session_usage_turns WHERE session_id = ? AND producer = ?
       GROUP BY model_id ORDER BY model_id`).all(id, owner);
     return {
@@ -799,6 +827,9 @@ export class SessionStatsRepository {
           unpricedEvents: row.unpriced_events,
           costAuthorities: (row.authorities ?? '').split(',').filter((value) => value !== '')
             .map((value) => costAuthoritySchema.parse(value)),
+           ...(row.bases === null ? {} : {
+             costBases: row.bases.split(',').map((value) => SessionCostBasisSchema.parse(value)),
+           }),
         };
       }),
     };
@@ -841,15 +872,17 @@ export class SessionStatsRepository {
     return rows.map((row) => valuationRowSchema.parse(row));
   }
 
-  /** ACP prompts are serialized within a native session. Match the disk turn's
-   * completion to the ledger turn that covered it, using the same summary window. */
+  /** Match the disk usage record to the serialized ACP turn that covered it.
+   * Disk completion and ledger completion must both be in the summary window. */
   async hasWorkspaceKimiTurn(
     workspaceKey: string, sessionId: string, timestampMs: number, fromMs: number, untilMs: number,
+    usageRecordedAtMs?: number,
   ): Promise<boolean> {
     const from = safeInteger.parse(fromMs);
     const until = safeInteger.parse(untilMs);
     const timestamp = safeInteger.parse(timestampMs);
     if (from >= until || timestamp < from || timestamp >= until) return false;
+    const coveredAt = safeInteger.parse(usageRecordedAtMs ?? timestamp);
     const db = await this.store.ready();
     const nativeId = text.parse(sessionId);
     return db.prepare(`SELECT 1 FROM session_usage_turns t
@@ -865,7 +898,42 @@ export class SessionStatsRepository {
         AND COALESCE(t.coverage_end_ms, t.occurred_at_ms) >= ?
         AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
           OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
-      LIMIT 1`).get(workspaceKeyInput.parse(workspaceKey), nativeId, from, until, timestamp, timestamp) !== undefined;
+      LIMIT 1`).get(workspaceKeyInput.parse(workspaceKey), nativeId, from, until, coveredAt, coveredAt) !== undefined;
+  }
+
+  /**
+   * Match a disk prompt completion to a ledger turn covering that instant.
+   * A stored price wins over an unpriced row when several cover it; the
+   * caller can still value an unpriced row through an analytics override
+   * keyed by `rowId` and `revision`.
+   */
+  async findWorkspaceGrokTurn(
+    workspaceKey: string, sessionId: string, timestampMs: number, fromMs: number, untilMs: number,
+  ): Promise<WorkspaceGrokTurnMatch | undefined> {
+    const from = safeInteger.parse(fromMs);
+    const until = safeInteger.parse(untilMs);
+    const timestamp = z.number().parse(timestampMs);
+    if (from >= until || timestamp < from || timestamp >= until) return undefined;
+    const db = await this.store.ready();
+    const nativeId = text.parse(sessionId);
+    const row: unknown = db.prepare(`SELECT t.rowid AS rowId, t.revision AS revision,
+        t.occurred_at_ms AS occurredAtMs, t.known_cost_micro_usd IS NOT NULL AS priced
+      FROM session_usage_turns t
+      LEFT JOIN sessions s ON s.session_id = t.session_id
+      WHERE ${canonicalProviderSql('t')} = 'grok' AND ${billableAnalyticsUsageSql('t')}
+        AND (t.native_thread_id = ? OR t.session_id = ?)
+        AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+        AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+        AND COALESCE(t.coverage_start_ms, t.occurred_at_ms) <= ?
+        AND COALESCE(t.coverage_end_ms, t.occurred_at_ms) >= ?
+        AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
+          OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
+      ORDER BY priced DESC, t.rowid
+      LIMIT 1`).get(nativeId, nativeId, workspaceKeyInput.parse(workspaceKey), from, until, timestamp, timestamp);
+    if (row === undefined) return undefined;
+    const match = z.object({ rowId: safeInteger, revision: safeInteger, occurredAtMs: safeInteger,
+      priced: z.union([z.literal(0), z.literal(1)]) }).parse(row);
+    return { ...match, priced: match.priced === 1 };
   }
 
   /** Match Codex's native thread identity, which differs from the Ptah session id. */
@@ -944,19 +1012,22 @@ export class SessionStatsRepository {
         `WITH ${overridesSql}
        SELECT strftime('%Y-%m-%d', t.occurred_at_ms / 1000, 'unixepoch') AS day,
        ${canonicalProviderSql('t')} AS provider_id, ${analyticsModelSql} AS model_id, t.source,
-       CASE WHEN t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
-         AND o.cost_micro_usd IS NOT NULL THEN 'model-priced' ELSE t.cost_authority END AS cost_authority,
+       ${analyticsAuthoritySql} AS cost_authority,
+        CASE WHEN t.known_cost_micro_usd IS NOT NULL
+          THEN COALESCE(t.cost_basis, 'unknown')
+          WHEN t.cost_authority = 'unpriced' AND o.cost_micro_usd IS NOT NULL
+            THEN COALESCE(o.cost_basis, 'estimated') ELSE 'unknown' END AS cost_basis,
        COALESCE(SUM(${analyticsInputSql}),0) AS input_tokens, COALESCE(SUM(t.output_tokens),0) AS output_tokens,
       COALESCE(SUM(t.cache_read_tokens),0) AS cache_read_tokens,
       COALESCE(SUM(t.cache_write_tokens),0) AS cache_write_tokens,
        SUM(${analyticsCostSql}) AS known_cost_micro_usd,
-       MAX(${analyticsCostSql} IS NULL OR t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL) AS has_unpriced,
+       MAX(${analyticsCostSql} IS NULL OR (${analyticsAuthoritySql} <> 'provider-reported' AND (t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL))) AS has_unpriced,
       COUNT(DISTINCT t.session_id) AS session_count
       FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
        ${joinOverridesSql}
       WHERE ${billableAnalyticsUsageSql('t')} AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
-       GROUP BY 1, 2, 3, 4, 5
-       ORDER BY 1, 2, 3, 4, 5
+       GROUP BY 1, 2, 3, 4, 5, 6
+       ORDER BY 1, 2, 3, 4, 5, 6
       LIMIT 100001`,
       )
       .all(JSON.stringify(overrides), scope, from, until);
@@ -1004,7 +1075,7 @@ export class SessionStatsRepository {
     const rows: unknown[] = db
       .prepare(
         `WITH ${overridesSql}, eligible AS (
-           SELECT t.session_id, t.occurred_at_ms, t.producer, t.event_key,
+           SELECT t.session_id, t.occurred_at_ms, t.producer, t.event_key, ${analyticsAuthoritySql} AS cost_authority,
              ${analyticsInputSql} AS input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens,
              ${canonicalProviderSql('t')} AS provider_id, ${analyticsModelSql} AS model_id,
              ${analyticsCostSql} AS known_cost_micro_usd, COALESCE(s.name, t.session_id) AS name
@@ -1016,7 +1087,7 @@ export class SessionStatsRepository {
             MAX(occurred_at_ms) AS last_active_ms,
             COUNT(DISTINCT producer || ':' || event_key) AS message_count,
             SUM(known_cost_micro_usd) AS known_cost_micro_usd,
-             MAX(known_cost_micro_usd IS NULL OR input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL) AS has_unpriced,
+             MAX(known_cost_micro_usd IS NULL OR (cost_authority <> 'provider-reported' AND (input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL))) AS has_unpriced,
             COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens),0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens

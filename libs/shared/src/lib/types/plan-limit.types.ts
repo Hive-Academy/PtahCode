@@ -97,6 +97,8 @@ export interface PlanLimitWindow {
   /** Stable model pool key or explicit legacy model scope. Absent for unscoped windows. */
   readonly modelScope?: string;
   readonly durationMins?: number;
+  /** The provider reports that this quota window is inactive. */
+  readonly disabled?: boolean;
   readonly used?: PlanLimitUsed;
   readonly usedSource?: PlanLimitSource;
   readonly usedObservedAt?: number;

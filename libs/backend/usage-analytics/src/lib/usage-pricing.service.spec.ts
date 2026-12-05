@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
 import { UsagePricingService } from './usage-pricing.service';
 import type { UsageContribution } from './usage-source.types';
 
@@ -12,6 +13,7 @@ describe('UsagePricingService', () => {
   const router = { getPricing: jest.fn<Promise<null | { inputCostPerToken: number; outputCostPerToken: number; cacheReadCostPerToken?: number; cacheCreationCostPerToken?: number }>, [string]>() };
   const service = new UsagePricingService(router);
 
+  afterEach(resetPricingMapForTesting);
   beforeEach(() => router.getPricing.mockReset());
 
   it('uses provider reported spend before any model estimate', async () => {
@@ -31,12 +33,14 @@ describe('UsagePricingService', () => {
       inputUncachedTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 };
     router.getPricing.mockResolvedValue(null);
     const bundled = await service.price(contribution);
-    expect(router.getPricing).toHaveBeenCalledWith('moonshotai/kimi-k2.7-code');
-    expect(bundled).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
-    expect(bundled.costUsd).toBeCloseTo(4.28, 9);
-    router.getPricing.mockResolvedValue({
-      inputCostPerToken: 0.63e-6, outputCostPerToken: 3.5e-6, cacheReadCostPerToken: 0.15e-6,
+    expect(router.getPricing).not.toHaveBeenCalled();
+    expect(bundled).toMatchObject({
+      costSource: 'model-priced', priceSource: 'bundled', costBasis: 'covered-by-subscription',
     });
+    expect(bundled.costUsd).toBeCloseTo(4.28, 9);
+    registerProviderPricing({ 'moonshotai/kimi-k2.7-code': {
+      inputCostPerToken: 0.63e-6, outputCostPerToken: 3.5e-6, cacheReadCostPerToken: 0.15e-6,
+    } });
     const runtime = await service.price(contribution);
     expect(runtime).toMatchObject({ costSource: 'model-priced', priceSource: 'openrouter' });
     expect(runtime.costUsd).toBeCloseTo(4.28, 9);
@@ -54,11 +58,11 @@ describe('UsagePricingService', () => {
       const deadline = new AbortController();
       const contribution = { ...row, providerId: 'antigravity', modelId, cacheReadTokens: 100 };
       const result = await service.price(contribution, deadline);
-      expect(deadline.signal.aborted).toBe(true);
+      expect(deadline.signal.aborted).toBe(false);
       expect(result).toMatchObject({ priceSource: 'bundled', costSource: 'model-priced' });
       expect(result.costUsd).toBeGreaterThan(0);
       expect(await service.price(contribution, deadline)).toEqual(result);
-      expect(router.getPricing).toHaveBeenCalledTimes(1);
+      expect(router.getPricing).not.toHaveBeenCalled();
     },
   );
   it('marks bundled Claude writes with an unknown TTL split unpriced', async () => {
@@ -91,9 +95,9 @@ describe('UsagePricingService', () => {
     ['kimi-cli', 'kimi-k2.5', 'moonshotai/kimi-k2.5'],
     ['antigravity', 'Opus 5.5 (medium)', 'anthropic/claude-opus-5-5'],
   ])('uses the published catalog key for %s model %s', async (providerId, modelId, key) => {
-    router.getPricing.mockImplementation(async (id) =>
-      id === key ? { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } : null,
-    );
+    const rate = { inputCostPerToken: 0.01, outputCostPerToken: 0.02 };
+    // OpenRouter hydration registers each qualified ID and its native spelling.
+    registerProviderPricing({ [key]: rate, [key.slice(key.indexOf('/') + 1)]: rate });
     expect(await service.price({ ...row, providerId, modelId })).toMatchObject({
       costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter',
     });

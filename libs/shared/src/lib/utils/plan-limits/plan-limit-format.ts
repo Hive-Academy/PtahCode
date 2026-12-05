@@ -61,7 +61,7 @@ export function formatRelative(instant: number, now: number): string {
   return signed < 0 ? `${span} ago` : `in ${span}`;
 }
 
-interface WallClockParts {
+export interface WallClockParts {
   readonly year: string;
   readonly month: string;
   readonly day: string;
@@ -71,7 +71,7 @@ interface WallClockParts {
   readonly minute: string;
 }
 
-function wallClockParts(instant: number, timeZone: string): WallClockParts {
+export function wallClockParts(instant: number, timeZone: string): WallClockParts {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
@@ -99,7 +99,7 @@ function wallClockParts(instant: number, timeZone: string): WallClockParts {
   };
 }
 
-function zoneAbbreviation(
+export function zoneAbbreviation(
   instant: number,
   timeZone: string,
   locale: string | undefined,
@@ -111,7 +111,7 @@ function zoneAbbreviation(
   );
 }
 
-function resolveTimeZone(timeZone: string | undefined): string {
+export function resolveTimeZone(timeZone: string | undefined): string {
   const zone =
     timeZone ?? new Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
   try {

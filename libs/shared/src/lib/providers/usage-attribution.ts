@@ -36,6 +36,11 @@ function vendorFromModel(modelId: string | null | undefined): string | null {
   return modelId && CLAUDE_MODEL.test(modelId.trim()) ? 'anthropic' : null;
 }
 
+/** Grok records the build alias on disk and the public model ID in ACP. */
+export function canonicalUsageModelId(providerId: string | null | undefined, modelId: string): string {
+  return providerId === 'grok' && modelId === 'grok-4.5-build' ? 'grok-4.5' : modelId;
+}
+
 /**
  * The canonical provider id for a usage row. Aliases map to one id. A row
  * with no or an `unknown` provider is attributed to `anthropic` only when its

@@ -81,12 +81,7 @@ const grokCallUsageSchema = z.object({
   }),
 });
 
-/**
- * One model call's usage, in the shape of Grok's turn total: its
- * `inputTokens` include the cached input (the fixtures' Σ matches the turn
- * `_meta.usage.inputTokens`). No cache, context or cost field is set, since
- * the turn total carries none under these names.
- */
+/** Per-call input_tokens is already exclusive of both cache buckets. */
 function readGrokCallUsage(
   method: string,
   params: Record<string, unknown>,
@@ -104,10 +99,9 @@ function readGrokCallUsage(
   }
   const usage = parsed.data.update.usage;
   return {
-    inputTokens:
-      usage.input_tokens +
-      (usage.cache_read_input_tokens ?? 0) +
-      (usage.cache_creation_input_tokens ?? 0),
+    inputTokens: usage.input_tokens,
+    ...(usage.cache_read_input_tokens !== undefined ? { cacheReadTokens: usage.cache_read_input_tokens } : {}),
+    ...(usage.cache_creation_input_tokens !== undefined ? { cacheWriteTokens: usage.cache_creation_input_tokens } : {}),
     outputTokens: usage.output_tokens,
   };
 }

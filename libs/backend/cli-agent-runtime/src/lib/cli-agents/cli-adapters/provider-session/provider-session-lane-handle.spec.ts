@@ -2063,7 +2063,7 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
 
   it('streams the p1 model calls as message increments whose sum is the turn total, with no double count', async () => {
     const h = start({
-      profile: { extensions: grokAcpProfile.extensions },
+      profile: { vendor: 'grok', extensions: grokAcpProfile.extensions },
       script: (agent) =>
         agent.handle('session/prompt', async (params, fake) => {
           for (const notification of vendorNotifications) {
@@ -2092,15 +2092,17 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
     const card = (key: 'inputTokens' | 'outputTokens') =>
       steps.reduce((sum, step) => sum + (step.increment[key] ?? 0), 0);
     expect(steps.slice(0, 3).map((step) => step.turnTotal)).toMatchObject([
-      { inputTokens: 18267, outputTokens: 168 },
-      { inputTokens: 43359, outputTokens: 395 },
-      { inputTokens: 69024, outputTokens: 473 },
+      { inputTokens: 16603, outputTokens: 168 },
+      { inputTokens: 23263, outputTokens: 395 },
+      { inputTokens: 23840, outputTokens: 473 },
     ]);
     // The turn-end total corrects nothing: the per-call sums already equal it.
     expect(steps[3]?.increment).toMatchObject({ inputTokens: 0, outputTokens: 0 });
-    expect(card('inputTokens')).toBe(69024);
+    expect(card('inputTokens')).toBe(23840);
     expect(card('outputTokens')).toBe(473);
-    expect(steps[3]?.turnTotal).toMatchObject({ inputTokens: 69024, outputTokens: 473 });
+    expect(steps[3]?.turnTotal).toMatchObject({
+      inputTokens: 23840, outputTokens: 473, cacheReadTokens: 45184, cacheWriteTokens: 0, costUsd: 0.07311,
+    });
   });
 });
 

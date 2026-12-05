@@ -793,6 +793,55 @@ describe('SessionStatsRepository', () => {
       store.close();
     }
   });
+  it('matches Grok disk turns by either session identity and token-bearing coverage', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const coveredAt = contribution.occurredAtMs - 10;
+      const ledgerTurn = { ...contribution, sessionId: 'cli-session', nativeThreadId: 'native-thread',
+        producer: 'cli-lane' as const, runId: 'lane-id', providerId: 'grok', modelId: 'grok-4.5-build',
+        cacheWriteTokens: null, knownCostMicroUsd: 39169, workspaceKey: '/work/a', host: 'electron',
+        coverageStartMs: coveredAt - 20, coverageEndMs: contribution.occurredAtMs };
+      await repository.recordUsage(ledgerTurn);
+      await repository.recordUsage({ ...ledgerTurn, modelId: 'grok-4.5', revision: contribution.revision + 1,
+        costAuthority: 'unpriced', knownCostMicroUsd: null });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'native-thread', coveredAt, 0, 172_800_000)).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt + 0.5, 0, 172_800_000)).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/b', 'cli-session', coveredAt, 0, 172_800_000)).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'lane-id', coveredAt, 0, 172_800_000)).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt, 0, contribution.occurredAtMs)).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', contribution.occurredAtMs + 1, 0, 172_800_000)).toBeUndefined();
+      expect(await repository.getWorkspaceUsageGroups('/work/a', 0, 172_800_000))
+        .toEqual([expect.objectContaining({ cost_authority: 'provider-reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+      expect(await repository.getSessionModelUsage('cli-session', '/work/a', 0, 172_800_000))
+        .toEqual([expect.objectContaining({ model_id: 'grok-4.5' })]);
+      const tokenlessAt = contribution.occurredAtMs + 100;
+      await repository.recordUsage({ ...ledgerTurn, eventKey: 'tokenless', turnId: 'tokenless',
+        occurredAtMs: tokenlessAt, coverageStartMs: tokenlessAt, coverageEndMs: tokenlessAt,
+        inputTokens: null, outputTokens: null, cacheReadTokens: null });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', tokenlessAt, 0, 172_800_000)).toBeUndefined();
+      // A legacy turn ledgered without a price is reported as unpriced, with
+      // the row identity an analytics valuation override would use.
+      const legacyAt = contribution.occurredAtMs + 200;
+      await repository.recordUsage({ ...ledgerTurn, eventKey: 'legacy', turnId: 'legacy', modelId: 'grok-4.5',
+        occurredAtMs: legacyAt, coverageStartMs: legacyAt, coverageEndMs: legacyAt,
+        costAuthority: 'unpriced', knownCostMicroUsd: null });
+      const legacy = await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', legacyAt, 0, 172_800_000);
+      expect(legacy).toEqual({ rowId: expect.any(Number), revision: contribution.revision, occurredAtMs: legacyAt, priced: false });
+      // Grok's own reported cost prices that row as provider-reported, even
+      // with an unknown cache-write bucket, in every ledger view.
+      const reported = [{ rowId: legacy?.rowId ?? -1, revision: contribution.revision, costMicroUsd: 39169,
+        costBasis: 'reported' as const, costAuthority: 'provider-reported' as const }];
+      const legacyGroups = await repository.getWorkspaceUsageGroups('/work/a', legacyAt, legacyAt + 1, reported);
+      expect(legacyGroups).toEqual([expect.objectContaining({ model_id: 'grok-4.5', cost_authority: 'provider-reported',
+        cost_basis: 'reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+      const sessions = await repository.getWorkspaceTopSessions('/work/a', legacyAt, legacyAt + 1, reported);
+      expect(sessions).toEqual([expect.objectContaining({ session_id: 'cli-session', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('matches a Codex CLI lane by its native session identity', async () => {
     const store = openTestStore();
     try {
@@ -1110,11 +1159,41 @@ describe('provider-session usage', () => {
     occurredAtMs: 1_000 + n * 100, revision: n,
     models: [{ modelId: 'gemini-4-hydrogen-low', inputTokens: 100, outputTokens: 10,
       cacheReadTokens: 50, cacheCreationTokens: 0, knownCostMicroUsd: 300,
-      costAuthority: 'model-priced' }],
+      costAuthority: 'model-priced', costBasis: 'covered-by-subscription' }],
     totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', pricingVersion: 'or-1',
     workspaceKey: 'c:/repo', source: 'live',
     coverageStartMs: 1_000 + n * 100 - 40, coverageEndMs: 1_000 + n * 100,
     ...overrides,
+  });
+
+  it('backfills subscription, reported, and model-estimated cost bases from version 10', () => {
+    const store = openTestStore(':memory:', 10);
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
+         provider_id, known_cost_micro_usd, cost_authority, source, revision)
+        VALUES ('session', ?, 'run', 'turn', 'model', ?, 100, ?, ?, ?, 'live', 1)`);
+      insert.run('provider-session', 'agy', 'antigravity', 300, 'model-priced');
+      insert.run('cli-lane', 'ambiguous', 'antigravity', 200, 'model-priced');
+      insert.run('sdk', 'claude', 'anthropic', 400, 'model-priced');
+      insert.run('cli-lane', 'codex', 'openai-codex', 500, 'model-priced');
+      insert.run('provider-session', 'grok', 'grok', 0, 'provider-reported');
+      insert.run('provider-session', 'missing', 'kimi-cli', null, 'unpriced');
+      const sql = SESSION_STORE_MIGRATIONS.find(({ version }) => version === 11)?.sql;
+      if (!sql) throw new Error('Missing S0011 migration');
+      store.raw.exec(sql);
+      expect(store.raw.prepare('SELECT event_key, cost_basis FROM session_usage_turns ORDER BY event_key').all())
+        .toEqual([
+          { event_key: 'agy', cost_basis: 'covered-by-subscription' },
+          { event_key: 'ambiguous', cost_basis: 'covered-by-subscription' },
+          { event_key: 'claude', cost_basis: 'estimated' },
+          { event_key: 'codex', cost_basis: 'estimated' },
+          { event_key: 'grok', cost_basis: 'reported' },
+          { event_key: 'missing', cost_basis: null },
+        ]);
+    } finally {
+      store.close();
+    }
   });
 
   it('persists provider-session turns and reads their totals back', async () => {
@@ -1140,7 +1219,7 @@ describe('provider-session usage', () => {
         models: [
           { modelId: 'gemini-4-hydrogen-low', inputTokens: 200, outputTokens: 20,
             cacheReadTokens: 100, cacheCreationTokens: 0, knownCostMicroUsd: 600,
-            events: 2, unpricedEvents: 0, costAuthorities: ['model-priced'] },
+            events: 2, unpricedEvents: 0, costAuthorities: ['model-priced'], costBases: ['covered-by-subscription'] },
           { modelId: 'gemini-pro-orchestrator', inputTokens: 7, outputTokens: 3,
             cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: null,
             events: 1, unpricedEvents: 1, costAuthorities: ['unpriced'] },

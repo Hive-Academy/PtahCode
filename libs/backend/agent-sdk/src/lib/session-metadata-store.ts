@@ -312,14 +312,17 @@ function validCheckpoint(sessionId: string, raw: unknown): CodexUsageCheckpoint 
     ? parsed.data : undefined;
 }
 
-function nativeCheckpointCost(checkpoint: CodexUsageCheckpoint): number | null {
-  const price = checkpoint.pricing;
-  const basis = price?.basis ?? (checkpoint.billingMode === 'subscription'
+function nativeCheckpointCostBasis(checkpoint: CodexUsageCheckpoint): 'covered-by-subscription' | 'estimated' | 'unknown' {
+  return checkpoint.pricing?.basis ?? (checkpoint.billingMode === 'subscription'
     ? 'covered-by-subscription' : checkpoint.billingMode === 'api-key'
       ? 'estimated' : 'unknown');
+}
+
+function nativeCheckpointCost(checkpoint: CodexUsageCheckpoint): number | null {
+  const price = checkpoint.pricing;
   return checkpoint.revision > 0 && checkpoint.threads.length > 0 &&
     checkpoint.coverage === 'complete' && price?.complete &&
-    basis !== 'unknown' &&
+    nativeCheckpointCostBasis(checkpoint) !== 'unknown' &&
     price.throughRevision === checkpoint.revision ? price.knownCost : null;
 }
 
@@ -423,6 +426,7 @@ function checkpointTurnContribution(
     // the provider never reports dollars on a native checkpoint.
     totalCostAuthority:
       totalCostMicroUsd === null ? 'unpriced' : 'model-priced',
+    totalCostBasis: totalCostMicroUsd === null ? 'unknown' : nativeCheckpointCostBasis(accepted),
     pricingVersion:
       accepted.pricing?.provenance.at(-1)?.catalogVersion ??
       accepted.catalogVersion ??

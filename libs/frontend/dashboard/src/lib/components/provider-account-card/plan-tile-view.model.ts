@@ -9,7 +9,9 @@ import {
   ownerDisplayLabel,
   LocalTimeOptions,
   PlanLimitOwnerSnapshot,
+  PlanLimitWindow,
   PlanWindowState,
+  scopedLimitRowId,
 } from '@ptah-extension/shared';
 import type { PlanTileView } from './plan-tile.types';
 import { selectPrimary } from './plan-window.model';
@@ -31,10 +33,14 @@ export function buildPlanTile(
   now: number,
   time: LocalTimeOptions,
 ): PlanTileView {
+  // Keyed by the scoped row id: group-only pooled windows (Gemini, Claude
+  // and GPT) are normalised first, so two pools' `weekly` never collide.
+  const keyOf = (window: PlanLimitWindow) =>
+    scopedLimitRowId(owner.owner.providerId, window);
   const states = new Map<string, PlanWindowState>();
   for (const window of owner.windows) {
     states.set(
-      window.key,
+      keyOf(window),
       classifyWindow(window, {
         now,
         nearLimitPercent: NEAR_LIMIT_PERCENT,
@@ -43,7 +49,7 @@ export function buildPlanTile(
       }),
     );
   }
-  const primary = selectPrimary(owner.windows, states, now);
+  const primary = selectPrimary(owner.windows, states, now, keyOf);
   const hasData =
     owner.windows.length > 0 ||
     owner.ownerEvidence.length > 0 ||

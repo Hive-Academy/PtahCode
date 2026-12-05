@@ -7,17 +7,34 @@ function figure(value: number | null, state: UsageState = 'exact') {
 
 describe('session usage formatting', () => {
   it.each([
-    [0.086, 'lower-bound', '≥$0.08'],
-    [0.29, 'exact', '$0.29'],
-    [0.0049, 'exact', '$0.004'],
-    [0.00999, 'both', '≥ ~$0.009'],
-    [9.999, 'estimate', '~$9.99'],
-    [10, 'exact', '$10'],
-    [10.99, 'lower-bound', '≥$10'],
+    [0.0496, 'exact', '$0.05'],
+    [0.148, 'lower-bound', '≥$0.15'],
+    [0.004, 'exact', '<$0.01'],
+    [0.004, 'estimate', '<$0.01'],
     [0, 'exact', '$0.00'],
-    [1e-7, 'lower-bound', '≥$0.000'],
-  ] satisfies [number, UsageState, string][])('floors %s (%s) to %s', (value, state, expected) => {
+    [0.086, 'lower-bound', '≥$0.09'],
+    [0.29, 'exact', '$0.29'],
+    [0.005, 'exact', '$0.01'],
+    [1.005, 'exact', '$1.01'],
+    [0.00999, 'both', '≥ ~$0.01'],
+    [9.999, 'estimate', '~$10.00'],
+    [10, 'exact', '$10.00'],
+    [10.994, 'lower-bound', '≥$10.99'],
+    [1e-7, 'lower-bound', '<$0.01+'],
+    [0.004, 'lower-bound', '<$0.01+'],
+    [0.004, 'both', '<$0.01+'],
+    [0, 'lower-bound', '≥$0.00'],
+  ] satisfies [number, UsageState, string][])('rounds %s (%s) to cents as %s', (value, state, expected) => {
     expect(formatUsageCost(figure(value, state))).toBe(expected);
+  });
+
+  it.each([
+    [0.0496, 'exact'],
+    [0.148, 'lower-bound'],
+    [17.548, 'estimate'],
+  ] satisfies [number, UsageState][])('shows the label amount of %s (%s) in the tooltip', (value, state) => {
+    const amount = formatUsageCost(figure(value, state)).replace(/^[≥~ ]+/, '');
+    expect(usageDetailsText(figure(value, state), 'cost', 'Session')).toContain(amount);
   });
 
   it('floors compact tokens without crossing the next unit and includes the marker', () => {
@@ -35,7 +52,7 @@ describe('session usage formatting', () => {
   it('speaks the full reported value, scope, and causes', () => {
     expect(usageDetailsText({
       ...figure(0.086, 'both'), causes: ['Some SDK usage could not be counted'],
-    }, 'cost', 'Session')).toBe('Session: at least about $0.086. Some SDK usage could not be counted');
+    }, 'cost', 'Session')).toBe('Session: at least about $0.09. Some SDK usage could not be counted');
     expect(usageDetailsText(figure(12_345, 'estimate'), 'tokens', 'Orchestrator'))
       .toBe('Orchestrator: about 12,345 tokens');
     expect(usageDetailsText(figure(0, 'lower-bound'), 'tokens', 'SDK'))
@@ -46,7 +63,8 @@ describe('session usage formatting', () => {
     [0.1, '$0.10'],
     [12.5, '$12.50'],
     [0, '$0.00'],
-    [0.00000003, 'less than $0.001'],
+    [0.00000003, 'less than $0.01'],
+    [0.0496, '$0.05'],
     [17.548, '$17.55'],
     [1234.56789, '$1,234.57'],
   ])('speaks cost %s as the rounded value %s', (value, expected) => {
@@ -54,10 +72,10 @@ describe('session usage formatting', () => {
   });
 
   it.each([
-    [0.00000003, 'at least $0.00000003'],
-    [0.00042, 'at least $0.0004'],
-    [17.548, 'at least $17.54'],
-  ])('keeps a positive cost lower bound %s visible as %s', (value, expected) => {
+    [0.00000003, 'less than $0.01 known, plus cost not counted'],
+    [0.148, 'at least $0.15'],
+    [17.548, 'at least $17.55'],
+  ])('rounds a cost lower bound %s like the label: %s', (value, expected) => {
     expect(usageDetailsText(figure(value, 'lower-bound'), 'cost', 'Session')).toBe(`Session: ${expected}`);
   });
 });

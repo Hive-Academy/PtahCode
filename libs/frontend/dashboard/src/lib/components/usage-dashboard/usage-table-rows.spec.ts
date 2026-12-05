@@ -81,6 +81,16 @@ function session(overrides: Partial<UsageSessionRow>): UsageSessionRow {
 }
 
 describe('buildModelTableRows', () => {
+  it('labels subscription estimates and identifies the covered portion of a mixed cost', () => {
+    const rows = buildModelTableRows([modelRow({ subscriptionCostUsd: 3 }), modelRow({ subscriptionCostUsd: 1 })]);
+    expect(rows[0].subscriptionLabel).toBe('Covered by subscription (API-rate estimate)');
+    expect(rows[1].subscriptionLabel).toContain('$1.00 covered by subscription');
+    // Live fix V4: the visible cell is a one-word badge, the sentence is its tooltip.
+    expect(rows[0].subscriptionBadge).toBe('Subscription');
+    expect(rows[1].subscriptionBadge).toBe('$1.00 subscription');
+    expect(buildModelTableRows([modelRow({})])[0].subscriptionBadge).toBeUndefined();
+  });
+
   it('labels cost, share and tokens and colours the share bar by provider', () => {
     const [row] = buildModelTableRows([modelRow({})]);
     expect(row).toMatchObject({

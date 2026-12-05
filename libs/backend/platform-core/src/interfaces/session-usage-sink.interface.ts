@@ -1,4 +1,4 @@
-import type { PhaseKind } from '@ptah-extension/shared';
+import type { PhaseKind, SessionCostBasis } from '@ptah-extension/shared';
 
 /** Declared in shared so renderer and lane segments use the same scope vocabulary. */
 export type { UsageScope } from '@ptah-extension/shared';
@@ -26,6 +26,7 @@ export interface SessionUsageModelDelta {
   cacheCreation1hTokens?: number | null;
   knownCostMicroUsd: number | null;
   costAuthority: 'provider-reported' | 'model-priced' | 'unpriced';
+  costBasis?: SessionCostBasis;
 }
 
 /** Stable identity and accepted usage from one producer event. */
@@ -55,6 +56,7 @@ export interface SessionUsageContribution {
   models: SessionUsageModelDelta[];
   totalCostMicroUsd: number | null;
   totalCostAuthority: 'provider-reported' | 'model-priced' | 'unpriced';
+  totalCostBasis?: SessionCostBasis;
   pricingVersion: string | null;
   /** Reprice this run from its accepted absolute cost snapshot. */
   runCostSnapshot?: boolean;
@@ -90,6 +92,7 @@ export interface SessionUsageModelTotals {
   unpricedEvents: number;
   /** Distinct cost authorities of this model's events. */
   costAuthorities: Array<'provider-reported' | 'model-priced' | 'unpriced'>;
+  costBases?: SessionCostBasis[];
 }
 
 /** Everything one producer persisted for one session, for a resumed owner. */

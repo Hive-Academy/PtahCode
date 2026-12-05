@@ -217,11 +217,15 @@ function kimiWindows(
   observedAt: number,
 ): PlanLimitWindow[] {
   const windows: PlanLimitWindow[] = [];
+  const monthly = usages['monthTotal'];
   for (const [sourceKey, definition] of WINDOW_DEFINITIONS) {
     const entry = usages[sourceKey];
     if (!entry) continue;
     const percent = Math.round(Math.min(1, Math.max(0, entry.usedRatio)) * 1000) / 10;
-    const resetsAt = entry.resetAt === undefined ? NaN : Date.parse(entry.resetAt);
+    const resetsAt = Date.parse(entry.resetAt ?? '');
+    // Kimi can report the same monthly quota under both keys.
+    if (sourceKey === 'monthCode' && monthly?.usedRatio === entry.usedRatio &&
+      (monthly.resetAt === entry.resetAt || resetsAt === Date.parse(monthly.resetAt ?? ''))) continue;
     windows.push({
       key: definition.key,
       kind: definition.kind,

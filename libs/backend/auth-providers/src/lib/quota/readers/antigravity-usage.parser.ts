@@ -4,7 +4,8 @@
  *
  * - `command.data.groups[].buckets[]`: one group per quota pool ("Gemini
  *   Models", "Claude and GPT models"), each bucket one window
- *   (`window: "5h" | "weekly"`) with `remaining_fraction` and `reset_time`.
+ *   (`window: "5h" | "weekly"`) with `remaining_fraction` and `reset_time`,
+ *   or `disabled: true` when the window is inactive.
  * - `response`: the same data as tab-separated lines
  *   `<group>\t<label>\t<remaining %>\t<ISO-8601 UTC reset>`; read only when
  *   `command` is absent.
@@ -23,13 +24,19 @@ const MAX_FIELD_LENGTH = 96;
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const PERCENT = /^(\d{1,3}(?:\.\d+)?)%$/;
 
-const BucketSchema = z.object({
+const BucketIdentitySchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
   window: z.string().min(1),
-  remaining_fraction: z.number().finite().min(0).max(1),
-  reset_time: z.string().optional(),
 }).passthrough();
+const BucketSchema = z.union([
+  BucketIdentitySchema.extend({ disabled: z.literal(true) }),
+  BucketIdentitySchema.extend({
+    disabled: z.literal(false).optional(),
+    remaining_fraction: z.number().finite().min(0).max(1),
+    reset_time: z.string().optional(),
+  }),
+]);
 const GroupSchema = z.object({
   name: z.string().min(1),
   buckets: z.array(z.unknown()),
@@ -69,21 +76,25 @@ function toWindow(
   identity: { key: `other:${string}`; label: string },
   group: string,
   descriptor: WindowDescriptor,
-  remainingFraction: number,
+  remainingFraction: number | undefined,
   resetsAt: number | undefined,
   observedAt: number,
 ): PlanLimitWindow {
-  return {
+  const window: PlanLimitWindow = {
     key: identity.key,
     kind: descriptor.kind,
     label: identity.label,
     group,
     ...(descriptor.durationMins && { durationMins: descriptor.durationMins }),
-    used: { kind: 'percent', percent: usedPercent(remainingFraction) },
     usedSource: 'provider-unofficial',
-    usedObservedAt: observedAt,
-    ...(resetsAt !== undefined && { resetsAt, resetSource: 'provider-unofficial' as const }),
     observedAt,
+  };
+  if (remainingFraction === undefined) return { ...window, disabled: true };
+  return {
+    ...window,
+    used: { kind: 'percent', percent: usedPercent(remainingFraction) },
+    usedObservedAt: observedAt,
+    ...(resetsAt !== undefined && { resetsAt, resetSource: 'provider-unofficial' }),
   };
 }
 
@@ -125,8 +136,10 @@ export function parseAntigravityUsageGroups(
         bucket.name ?? descriptor.label, collides(group.name));
       if (keys.has(identity.key)) continue;
       keys.add(identity.key);
-      windows.push(toWindow(identity, group.name, descriptor, bucket.remaining_fraction,
-        knownReset(bucket.reset_time, observedAt), observedAt));
+      windows.push(bucket.disabled === true
+        ? toWindow(identity, group.name, descriptor, undefined, undefined, observedAt)
+        : toWindow(identity, group.name, descriptor, bucket.remaining_fraction,
+          knownReset(bucket.reset_time, observedAt), observedAt));
     }
   }
   return windows.length ? windows : undefined;

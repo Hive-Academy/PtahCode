@@ -15,6 +15,7 @@ import type {
   QuotaOwnerRef,
   UsageSourceLabel,
 } from '@ptah-extension/shared';
+import type { PlanLimitCardVm } from '@ptah-extension/ui';
 
 // ------------------------------------------------------------------ input
 
@@ -58,6 +59,11 @@ export interface StatsLimitViewModelInput {
   readonly sessionOwnerKey: string | null;
   /** The session's resolved model scope; `null` when unknown. */
   readonly sessionModelScope: string | null;
+  /**
+   * The session's model id or display name, as the tab carries it; picks the
+   * active pool when the backend resolved no scope. Absent/`null` = unknown.
+   */
+  readonly sessionModel?: string | null;
   readonly owners: readonly PlanLimitOwnerSnapshot[];
   /** Runs of this session only. */
   readonly laneRuns: readonly StatsLimitLaneRun[];
@@ -288,6 +294,8 @@ export interface StatsLimitViewModel {
   readonly sessionProviderLabel?: string;
   readonly sessionProviderAccountId?: string;
   readonly sessionProviderSource?: UsageSourceLabel;
+  /** Dense plan-limit card of the session owner, with the session model's pool active. */
+  readonly sessionProviderCard?: PlanLimitCardVm;
   readonly laneTiles: readonly LaneUsageTileModel[];
   readonly inspectorRuns: readonly InspectorLaneRunDetail[];
   readonly providerLimits: readonly ProviderLaneLimitModel[];
@@ -319,6 +327,8 @@ export interface ProviderLaneLimitModel {
   readonly windows: readonly PlanLimitTileModel[];
   readonly message: string;
   readonly ownerDetails: readonly string[];
+  /** Dense plan-limit card of a single-owner provider (design-spec §5.5). */
+  readonly card?: PlanLimitCardVm;
 }
 
 export const LANES_SUBTOTAL_TILE_ID = 'lanes-subtotal';
