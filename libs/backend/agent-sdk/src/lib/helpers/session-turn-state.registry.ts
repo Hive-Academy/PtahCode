@@ -120,6 +120,11 @@ interface TurnRecord {
   state: SessionTurnState;
   stopSnapshot: TurnStopSnapshot | null;
   failure: TurnFailureSnapshot | null;
+  /** The SDK level takes precedence over Stop for the turn that observed it. */
+  levelSnapshot: {
+    turnId: number;
+    tasks: readonly SdkBackgroundTaskSummary[];
+  } | null;
   /** Dedupe: one 'generating' per turn, however many assistant messages. */
   generatingEmitted: boolean;
   /**
@@ -282,21 +287,29 @@ function mergeRecords(from: TurnRecord, to: TurnRecord): TurnRecord {
         : null;
   const state = generating ?? to.state;
   const revision = Math.max(from.state.revision, to.state.revision);
+  const openTurnId = to.turnOpen
+    ? to.openTurnId
+    : from.turnOpen
+      ? from.openTurnId
+      : Math.max(from.openTurnId, to.openTurnId);
+  const levelSnapshot =
+    to.turnOpen && to.levelSnapshot?.turnId === to.openTurnId
+      ? to.levelSnapshot
+      : from.turnOpen && from.levelSnapshot?.turnId === from.openTurnId
+        ? from.levelSnapshot
+        : null;
   return {
     state: revision === state.revision ? state : { ...state, revision },
     stopSnapshot: to.stopSnapshot ?? from.stopSnapshot,
     failure: to.failure ?? from.failure,
+    levelSnapshot: levelSnapshot && { ...levelSnapshot, turnId: openTurnId },
     generatingEmitted:
       generating !== null || to.generatingEmitted || from.generatingEmitted,
     // The side with an OPEN turn holds the freshest turn id (a turn can be
     // open before the phase flips to `generating`, e.g. a hook fired first);
     // otherwise the larger of the two, so the id never goes backwards.
     turnOpen: to.turnOpen || from.turnOpen,
-    openTurnId: to.turnOpen
-      ? to.openTurnId
-      : from.turnOpen
-        ? from.openTurnId
-        : Math.max(from.openTurnId, to.openTurnId),
+    openTurnId,
     nextTurnSeq: Math.max(from.nextTurnSeq, to.nextTurnSeq),
   };
 }
@@ -316,9 +329,7 @@ export class SessionTurnStateRegistry {
   /**
    * Every record currently `generating`, with the time it entered that phase.
    * A scan, bounded by `TURN_RECORD_MAP_LIMIT`, run only when the foreground
-   * source asks. `since` is the generating commit's own timestamp: nothing
-   * re-commits a `generating` record until it settles (`applySnapshot` refuses
-   * to, and `rekey` carries the state object over), so it is the turn's start.
+   * source asks. Level snapshots preserve the generating turn's start time.
    */
   generatingSessions(): GeneratingSession[] {
     const sessions: GeneratingSession[] = [];
@@ -356,9 +367,11 @@ export class SessionTurnStateRegistry {
       return null;
     }
     record.generatingEmitted = true;
+    // A hook may already have opened this turn before message_start.
+    if (!record.turnOpen) record.levelSnapshot = null;
     const state = this.commit(sessionId, record, {
       phase: 'generating',
-      backgroundTasks: [],
+      backgroundTasks: record.state.backgroundTasks,
       sessionCrons: [],
       terminalReason: null,
     });
@@ -389,7 +402,12 @@ export class SessionTurnStateRegistry {
     const record = this.ensure(sessionId);
     const stop = record.stopSnapshot;
     const failure = record.failure;
-    const backgroundTasks = stop?.backgroundTasks ?? [];
+    const levelSnapshot = record.levelSnapshot;
+    const backgroundTasks =
+      record.turnOpen && levelSnapshot?.turnId === record.openTurnId
+        ? levelSnapshot.tasks
+        : stop?.backgroundTasks ??
+          (record.state.phase === 'generating' ? record.state.backgroundTasks : []);
     const sessionCrons = stop?.sessionCrons ?? [];
 
     const phase: SessionTurnPhase = failure
@@ -428,19 +446,24 @@ export class SessionTurnStateRegistry {
    * `SubagentStop` hook / `task_notification` while NOT generating: replace the
    * background-task list. `awaiting-background` with nothing left drops to
    * `sleeping` (crons pending) or `idle`; `idle` / `sleeping` with tasks
-   * appearing rises to `awaiting-background`. Never touches `generating` and
-   * never resurrects `failed`. Returns `null` when nothing was applied.
+   * appearing rises to `awaiting-background`. SDK level signals also seed new
+   * sessions and replace the list during generation without ending the turn.
    */
   applySnapshot(
     sessionId: string,
     backgroundTasks: readonly SdkBackgroundTaskSummary[],
+    options?: { levelSignal?: boolean },
   ): SessionTurnState | null {
-    const record = this.records.get(sessionId);
-    if (!record || record.state.phase === 'generating') {
+    const record = options?.levelSignal ? this.ensure(sessionId) : this.records.get(sessionId);
+    if (!record || (record.state.phase === 'generating' && !options?.levelSignal)) {
       return null;
     }
     this.storeRecord(sessionId, record);
     const current = record.state;
+    const tasks = [...backgroundTasks];
+    if (options?.levelSignal && record.turnOpen) {
+      record.levelSnapshot = { turnId: record.openTurnId, tasks };
+    }
     let phase = current.phase;
     if (phase === 'awaiting-background' && backgroundTasks.length === 0) {
       phase = current.sessionCrons.length > 0 ? 'sleeping' : 'idle';
@@ -452,7 +475,7 @@ export class SessionTurnStateRegistry {
     }
     return this.commit(sessionId, record, {
       phase,
-      backgroundTasks: [...backgroundTasks],
+      backgroundTasks: tasks,
       sessionCrons: current.sessionCrons,
       terminalReason: current.terminalReason,
       lastAssistantMessage: current.lastAssistantMessage ?? null,
@@ -605,6 +628,7 @@ export class SessionTurnStateRegistry {
       },
       stopSnapshot: null,
       failure: null,
+      levelSnapshot: null,
       generatingEmitted: false,
       turnOpen: false,
       openTurnId: 0,
@@ -679,7 +703,8 @@ export class SessionTurnStateRegistry {
       lastAssistantMessage: null,
       ...draft,
       revision: record.state.revision + 1,
-      timestamp: Date.now(),
+      timestamp: draft.phase === 'generating' && record.state.phase === 'generating'
+        ? record.state.timestamp : Date.now(),
     };
     record.state = next;
     this.noteFloor(sessionId, next.revision);

@@ -771,8 +771,8 @@ export function registerSdkServices(
           SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER,
         ),
         {
-          pushParentMessage: (sessionId, content) =>
-            dispatcher().pushParentMessage(sessionId, content),
+          pushParentMessage: (sessionId, content, origin) =>
+            dispatcher().pushParentMessage(sessionId, content, origin),
           postMainThreadNotice: (sessionId, text, onDropped) =>
             notices.post(sessionId, text, onDropped),
           withdrawMainThreadNotice: (sessionId, text) =>

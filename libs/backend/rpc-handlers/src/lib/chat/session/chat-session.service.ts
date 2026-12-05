@@ -2169,7 +2169,12 @@ export class ChatSessionService {
       }
       const handoffBlocker = readHandoffBlocker?.();
       if (handoffBlocker !== undefined) {
-        return { success: false, sessionId, error: handoffBlocker };
+        return {
+          success: false,
+          sessionId,
+          error: handoffBlocker.text,
+          ...(handoffBlocker.busy && { errorCode: 'HANDOFF_WORK_RUNNING' }),
+        };
       }
       const slashResult =
         await this.slashCommandRouter.routeFollowUpSlashCommand(
@@ -2181,7 +2186,7 @@ export class ChatSessionService {
             ? {
                 ...params,
                 pluginConfigAncestorRoots: slashLineage.roots,
-                ...(readHandoffBlocker ? { readHandoffBlocker } : {}),
+                ...(readHandoffBlocker ? { readHandoffBlocker: () => readHandoffBlocker()?.text } : {}),
               }
             : params,
         );
@@ -3921,7 +3926,7 @@ export class ChatSessionService {
     }
   }
 
-  private readHandoffSlashBlocker(sessionId: SessionId, tabId: string): string | undefined {
+  private readHandoffSlashBlocker(sessionId: SessionId, tabId: string): { text: string; busy: boolean } | undefined {
     const status = readHandoffWorkStatus({ sessionId, tabId }, {
       lifecycle: this.handoffLifecycle,
       turns: this.handoffTurns,
@@ -3932,13 +3937,31 @@ export class ChatSessionService {
       children: this.sessionChildren,
     });
     if (status.state === 'quiet') return;
-    const work = status.work?.map(({ kind, ids }) =>
-      `${kind.replaceAll('-', ' ')} (${ids.length}) — ${ids.join(', ')}`,
-    ).join('; ');
-    if (!work) {
-      return 'The session could not check which work is still running. If nothing is running, press Stop on this session, then run /session-handoff again. Otherwise wait for the work to finish. Nothing was closed.';
+    if (status.state === 'unknown') {
+      return {
+        busy: false,
+        text: 'The session could not check which work is still running. If nothing is running, press Stop on this session, then run /session-handoff again. Otherwise wait for the work to finish. Nothing was closed.',
+      };
     }
-    return `Work is still running: ${work}. Wait for the work to finish or stop it deliberately, then run /session-handoff again. Nothing was closed.`;
+    const names = {
+      turn: ['turn', 'turns'], subagent: ['subagent', 'subagents'],
+      'background-task': ['background task', 'background tasks'], wakeup: ['wake-up', 'wake-ups'],
+      lane: ['lane', 'lanes'], child: ['child session', 'child sessions'],
+      'sdk-work': ['background tool', 'background tools'],
+    };
+    const work = status.work?.map(({ kind, ids, items }) => {
+      const labels = items?.filter(({ id, label }) => {
+        if (kind === 'turn') return true;
+        const prefix = label.endsWith('…') ? label.slice(0, -1) : label;
+        return ![id, `background tool ${id}`].some((fallback) =>
+          label === fallback || (label.endsWith('…') && fallback.startsWith(prefix)));
+      }).map(({ label }) => label);
+      return `${ids.length} ${names[kind][ids.length === 1 ? 0 : 1]}${labels?.length ? ` (${labels.join(', ')})` : ''}`;
+    }).join('; ');
+    return {
+      busy: true,
+      text: `Work is still running: ${work}. Wait for it to finish or stop it, then run /session-handoff again. Nothing was closed.`,
+    };
   }
 
   /** Check the original session account before fork/rewind without resuming it. */

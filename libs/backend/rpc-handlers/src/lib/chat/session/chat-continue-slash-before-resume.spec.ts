@@ -133,6 +133,7 @@ function makeHarness(
     sessionRuntimeRouter?: StreamlessFollowUpAdmission;
     codexStart?: boolean;
     readLiveWork?: () => readonly string[] | undefined;
+    backgroundTasks?: { id: string; description: string }[];
   },
 ): Harness {
   const noop = jest.fn();
@@ -302,7 +303,7 @@ function makeHarness(
     undefined,
     undefined,
     { find: () => handoffRecord } as never,
-    { get: () => ({ phase: 'idle', backgroundTasks: [], sessionCrons: [] }) } as never,
+    { get: () => ({ phase: 'idle', backgroundTasks: session?.backgroundTasks ?? [], sessionCrons: [] }) } as never,
   );
 
   return {
@@ -329,8 +330,17 @@ function params(prompt: string): ChatContinueParams {
 }
 
 describe('chat:continue /session-handoff', () => {
+  it('names running tasks and pluralizes the group without exposing task ids', async () => {
+    const h = makeHarness(LIVE, false, {
+      metadata: {}, readLiveWork: () => [],
+      backgroundTasks: [{ id: 'opaque-a', description: 'Compile' }, { id: 'opaque-b', description: 'Run tests' }],
+    });
+    const result = await h.service.continueSession(params('/session-handoff'));
+    expect(result.error).toBe('Work is still running: 2 background tasks (Compile, Run tests). Wait for it to finish or stop it, then run /session-handoff again. Nothing was closed.');
+  });
+
   it.each([
-    { state: LIVE, work: ['task-a'], detail: 'task-a' },
+    { state: LIVE, work: ['task-a'], detail: 'Work is still running: 1 background tool.' },
     { state: LIVE, work: undefined, detail: 'could not check' },
     { state: DEAD_RECORD, work: [], detail: 'could not check' },
   ])('keeps the query when reading $work (streaming: $state.streaming)', async ({ state, work, detail }) => {
@@ -338,6 +348,12 @@ describe('chat:continue /session-handoff', () => {
     const result = await h.service.continueSession(params(' /session-handoff now'));
     expect(result).toMatchObject({ success: false, sessionId: SESSION_ID });
     expect(result.error).toContain(detail);
+    if (work?.length) {
+      expect(result.errorCode).toBe('HANDOFF_WORK_RUNNING');
+    } else {
+      expect(result).not.toHaveProperty('errorCode');
+      expect(result.error).toContain('press Stop');
+    }
     expect(result.error).toContain('Nothing was closed.');
     expect(h.interruptSession).not.toHaveBeenCalled();
     expect(h.endSession).not.toHaveBeenCalled();
@@ -351,8 +367,8 @@ describe('chat:continue /session-handoff', () => {
   });
 
   it.each([
-    { detachStream: false, lateWork: ['late-task'], detail: 'late-task' },
-    { detachStream: true, lateWork: ['late-task'], detail: 'late-task' },
+    { detachStream: false, lateWork: ['late-task'], detail: '1 background tool.' },
+    { detachStream: true, lateWork: ['late-task'], detail: '1 background tool.' },
     { detachStream: true, lateWork: undefined, detail: 'could not check' },
   ])('refuses late work status $lateWork (stream detached: $detachStream)', async ({
     detachStream,

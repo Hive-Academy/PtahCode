@@ -546,6 +546,52 @@ describe('StopHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_360)', 
     prompt: 'p',
   };
 
+  it.each([
+    { activeTasks: [] },
+    { activeTasks: [TASK, { ...TASK, id: 'explicitly-active', ambient: false }] },
+  ])(
+    'filters ambient Stop tasks from callbacks, turnEnded and settlement ($activeTasks)',
+    async ({ activeTasks }) => {
+      const logger = makeLogger();
+      const registry = new StopCallbackRegistry(logger);
+      const onStop = jest.fn();
+      registry.register(onStop);
+      const events = new SdkAdapterEvents(logger);
+      const onTurnEnded = jest.fn();
+      events.onTurnEnded(onTurnEnded);
+      const turnState = new SessionTurnStateRegistry();
+      turnState.markGenerating('sess-1');
+      const handler = new StopHookHandler(logger, registry, events, turnState);
+      const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+      await fn(
+        {
+          hook_event_name: 'Stop',
+          session_id: 'sess-1',
+          cwd: '/workspace',
+          background_tasks: [
+            ...activeTasks,
+            { ...TASK, id: 'watcher', ambient: true },
+          ],
+        } as unknown as HookInput,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      const hasBackgroundWork = activeTasks.length > 0;
+      expect(onStop).toHaveBeenCalledWith(
+        expect.objectContaining({ hasBackgroundWork }),
+      );
+      expect(onTurnEnded).toHaveBeenCalledWith(
+        expect.objectContaining({ backgroundTasks: activeTasks }),
+      );
+      expect(turnState.settleTurn('sess-1')).toMatchObject({
+        phase: hasBackgroundWork ? 'awaiting-background' : 'idle',
+        backgroundTasks: activeTasks,
+      });
+    },
+  );
+
   it('records the Stop snapshot without changing the phase', async () => {
     const logger = makeLogger();
     const registry = new StopCallbackRegistry(logger);

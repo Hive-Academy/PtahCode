@@ -26,7 +26,14 @@
  * Logs carry ids, attempt counts and the error type, never handoff text.
  */
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
+import type { SDKMessageOrigin } from '../../types/sdk-types/claude-sdk.types';
 import type { HandoffSubject } from './subagent-handoff-message';
+
+const BUDGET_MONITOR_ORIGIN = {
+  kind: 'peer',
+  from: 'ptah-budget-monitor',
+  name: 'Ptah budget monitor',
+} as const satisfies SDKMessageOrigin;
 
 /** `pushParentMessage` calls per user-turn delivery: the first and two retries. */
 export const PARENT_PUSH_ATTEMPTS = 3;
@@ -36,7 +43,11 @@ export const PARENT_PUSH_RETRY_DELAY_MS = 500;
 /** The dispatcher and main-thread notice queue operations delivery uses. */
 export interface HandoffDeliveryPort {
   /** Stream a host-authored user turn to the parent session. */
-  pushParentMessage(sessionId: string, content: string): Promise<void>;
+  pushParentMessage(
+    sessionId: string,
+    content: string,
+    origin?: SDKMessageOrigin,
+  ): Promise<void>;
   /**
    * Queue a notice for the parent's next main-thread tool result
    * (`MainThreadNoticeQueue.post`); `onDropped` runs if the queue drops it
@@ -70,6 +81,11 @@ function errorType(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
+function escapeAttribute(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 export class SubagentHandoffDelivery {
   constructor(
     private readonly logger: Logger,
@@ -88,7 +104,11 @@ export class SubagentHandoffDelivery {
     toolCallId: string,
     handoff: Handoff,
   ): Promise<void> {
-    const outcome = await this.push(sessionId, toolCallId, handoff.text);
+    const { agentId, taskId, agentType, teammateName } = handoff.subject;
+    const id = escapeAttribute(agentId || taskId);
+    const name = escapeAttribute(agentType || teammateName || 'subagent');
+    const envelope = `<agent-report agent-id="${id}" agent="Subagent handoff · ${name}" cli="${BUDGET_MONITOR_ORIGIN.from}">\n${handoff.text}\n</agent-report>`;
+    const outcome = await this.push(sessionId, toolCallId, envelope);
     const liveId = this.liveSessionId(sessionId);
     if (outcome.settled || !liveId) {
       return;
@@ -123,7 +143,7 @@ export class SubagentHandoffDelivery {
         return { settled: true };
       }
       try {
-        await this.port.pushParentMessage(liveId, text);
+        await this.port.pushParentMessage(liveId, text, BUDGET_MONITOR_ORIGIN);
         this.logger.info(
           '[SubagentBudgetMonitor] Handoff sent to the parent as a user turn',
           { sessionId: liveId, toolCallId, attempt },

@@ -63,6 +63,7 @@ interface OverdueWindow {
 }
 
 interface OpenTask {
+  ambient?: boolean;
   runId?: string;
   toolUseId?: string;
   background: boolean;
@@ -214,18 +215,18 @@ export class NoActivityWatchdog {
   }
 
   /** Query-local task IDs and launch tool IDs that must survive a handoff. */
-  readLiveWork(): readonly string[] | undefined {
+  readLiveWork(options?: { includeWakeups?: boolean }): readonly string[] | undefined {
     if (this.stopped || this.terminalError) return undefined;
     const linkedTools = new Set(Array.from(this.tasks.values(), (task) => task.toolUseId));
     return [...new Set([
-      ...this.tasks.keys(),
-      ...this.stopTasks,
+      ...Array.from(this.tasks.keys()).filter((id) => !this.tasks.get(id)?.ambient),
+      ...Array.from(this.stopTasks).filter((id) => !this.tasks.get(id)?.ambient),
       ...this.launchedTasks,
-      ...this.wakeups,
+      ...(options?.includeWakeups === false ? [] : this.wakeups),
       ...Array.from(this.tools)
         .filter(([id, name]) =>
           !linkedTools.has(id) && (BACKGROUND_CAPABLE_TOOLS.has(name) ||
-            WAKEUP_TOOLS.has(name) || name === 'Monitor' || name === 'Workflow'))
+            (options?.includeWakeups !== false && WAKEUP_TOOLS.has(name)) || name === 'Monitor' || name === 'Workflow'))
         .map(([id]) => id),
     ])];
   }
@@ -465,7 +466,7 @@ export class NoActivityWatchdog {
         }
         for (const task of message.tasks) {
           if (!task.run_id && this.finishedTasks.has(task.task_id)) continue;
-          changed = this.openTask(task.task_id, task.run_id, true, undefined, false, task.task_type) || changed;
+          changed = this.openTask(task.task_id, task.run_id, true, undefined, false, task.task_type, task.ambient === true) || changed;
         }
         if (!changed) return;
         break;
@@ -546,6 +547,7 @@ export class NoActivityWatchdog {
     toolUseId?: string,
     progress = false,
     kind?: string,
+    ambient?: boolean,
   ): boolean {
     const current = this.tasks.get(id);
     const latest = this.taskRuns.get(id);
@@ -557,6 +559,7 @@ export class NoActivityWatchdog {
     if (task.runId) this.taskRuns.set(id, task.runId);
     task.background ||= background;
     task.kind = kind ?? task.kind;
+    task.ambient = ambient ?? task.ambient;
     task.toolUseId ??= toolUseId;
     if (task.toolUseId) this.launchedTasks.delete(task.toolUseId);
     if (progress) task.overdue = overdueWindow(BACKGROUND_TASK_QUIET_TIMEOUT_MS);
@@ -665,7 +668,7 @@ export class NoActivityWatchdog {
 export interface ActivityHold {
   hold(): void;
   release(): void;
-  readLiveWork?(): readonly string[] | undefined;
+  readLiveWork?(options?: { includeWakeups?: boolean }): readonly string[] | undefined;
   lifecycleHooks?(): Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   endTurn?(): void;
   beginTurn?(): void;

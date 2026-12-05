@@ -399,7 +399,7 @@ describe('session:handoffWorkStatus', () => {
     const { record, callWorkStatus } = harness();
     record.activityHold.readLiveWork.mockReturnValueOnce(['starting-task']);
     expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'sdk-work', ids: ['starting-task'] }],
+      state: 'busy', work: [{ kind: 'sdk-work', ids: ['starting-task'], items: [{ id: 'starting-task', label: 'background tool starting-task' }] }],
     });
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
   });
@@ -408,10 +408,10 @@ describe('session:handoffWorkStatus', () => {
     const { fakes, callWorkStatus } = harness();
     fakes.lanes.listTrackedAgents.mockReturnValue([
       { parentSessionId: SESSION_B, status },
-      { agentId: 'lane-a', parentSessionId: tabId, status },
+      { agentId: 'lane-a', parentSessionId: tabId, status, displayName: 'Builder', task: 'Compile\nThen test' },
     ]);
     expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'lane', ids: ['lane-a'] }],
+      state: 'busy', work: [{ kind: 'lane', ids: ['lane-a'], items: [{ id: 'lane-a', label: 'Builder: Compile' }] }],
     });
     fakes.lanes.listTrackedAgents.mockReturnValue([
       { parentSessionId: SESSION_B, status },
@@ -427,9 +427,9 @@ describe('session:handoffWorkStatus', () => {
     fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'generating' });
     expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
     fakes.turns.get.mockReturnValue(quietTurn);
-    fakes.children.childrenOf.mockReturnValue([{ childSessionId: 'child-a' }]);
+    fakes.children.childrenOf.mockReturnValue([{ childSessionId: 'child-a', label: 'Release review' }]);
     expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'child', ids: ['child-a'] }],
+      state: 'busy', work: [{ kind: 'child', ids: ['child-a'], items: [{ id: 'child-a', label: 'Release review' }] }],
     });
   });
 
@@ -458,20 +458,25 @@ describe('session:handoffWorkStatus', () => {
     'includes live subagents from %s under either owner', async (method) => {
       const { fakes, callWorkStatus } = harness();
       for (const owner of [SESSION_A, tabId]) {
-        fakes.subagents[method].mockImplementation((id) => id === owner ? [{ toolCallId: 'agent-a' }] : []);
-        expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{ kind: 'subagent', ids: ['agent-a'] }] });
+        fakes.subagents[method].mockImplementation((id) => id === owner ? [{
+          toolCallId: 'agent-a', agentType: 'Explore', teammateName: 'Review',
+        }] : []);
+        expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{
+          kind: 'subagent', ids: ['agent-a'], items: [{ id: 'agent-a', label: 'Explore: Review' }],
+        }] });
       }
     },
   );
 
-  it.each([
-    ['a background shell task', { backgroundTasks: [{ id: 'shell', taskType: 'local_bash' }] }, { kind: 'background-task', ids: ['shell'] }],
-    ['a pending wakeup', { sessionCrons: [{ id: 'wakeup' }] }, { kind: 'wakeup', ids: ['wakeup'] }],
-  ])('defers %s even after the foreground turn has ended', async (_label, work, group) => {
-    const { fakes, callWorkStatus } = harness();
-    fakes.turns.get.mockReturnValue({ ...quietTurn, ...work });
-    expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [group] });
-    fakes.turns.get.mockReturnValue(quietTurn);
+  it('labels a background task once and ignores wake-ups when only crons remain', async () => {
+    const { fakes, record, callWorkStatus } = harness();
+    fakes.turns.get.mockReturnValue({ ...quietTurn, backgroundTasks: [{ id: 'shell', description: 'x'.repeat(61) }] });
+    record.activityHold.readLiveWork.mockReturnValueOnce(['shell']);
+    expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{
+      kind: 'background-task', ids: ['shell'], items: [{ id: 'shell', label: 'x'.repeat(59) + '…' }],
+    }] });
+    fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'sleeping', sessionCrons: [{ id: 'wake' }] });
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    expect(record.activityHold.readLiveWork).toHaveBeenLastCalledWith({ includeWakeups: false });
   });
 });

@@ -1389,6 +1389,7 @@ export interface RpcMethodRegistry
       work?: ReadonlyArray<{
         kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
         ids: readonly string[];
+        items?: ReadonlyArray<{ id: string; label: string }>;
       }>;
     };
   };

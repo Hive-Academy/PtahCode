@@ -34,6 +34,7 @@ import type {
   SessionLifecycleManager,
 } from './session-lifecycle-manager';
 import { recordAbortSafely } from './session-lifecycle/false-cancellation-guard';
+import type { SDKMessageOrigin } from '../types/sdk-types/claude-sdk.types';
 
 /** DI token for SubagentMessageDispatcher */
 export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
@@ -46,6 +47,25 @@ export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
  * push awaits the previous one.
  */
 const sessionPushLocks = new Map<string, Promise<void>>();
+
+type ActiveSession = NonNullable<ReturnType<SessionLifecycleManager['find']>>;
+type PeerOrigin = Extract<SDKMessageOrigin, { kind: 'peer' }>;
+const MAX_PARENT_PEER_ECHOES = 64;
+// A null entry remembers a rendered UUID in case the transport echoes it again.
+type ParentPeerEchoes = Map<string, PeerOrigin | null>;
+const parentPeerEchoes = new WeakMap<ActiveSession, ParentPeerEchoes>();
+
+/** Direct pushes bypass the lifecycle queue. Match their echoes by SDK UUID. */
+export function takeParentPeerEcho(
+  session: ActiveSession | null | undefined,
+  uuid: string | undefined,
+): PeerOrigin | null | undefined {
+  if (!session || !uuid) return undefined;
+  const pending = parentPeerEchoes.get(session);
+  const origin = pending?.get(uuid);
+  if (origin) pending?.set(uuid, null);
+  return origin;
+}
 
 /**
  * Upper bound on a single `streamInput` push toward a running session.
@@ -174,7 +194,7 @@ export class SubagentMessageDispatcher {
       textLength: text.length,
     });
     this.sessionLifecycle.recordSubagentSteering(session);
-    await this.pushUserMessage(sessionId, query, content, 'human');
+    await this.pushUserMessage(sessionId, query, content, { kind: 'human' });
   }
 
   /**
@@ -187,7 +207,11 @@ export class SubagentMessageDispatcher {
    *   not active, `SEND_TIMEOUT` when the session does not read its input in
    *   time, `SESSION_ENDED` when the push fails.
    */
-  async pushParentMessage(sessionId: string, content: string): Promise<void> {
+  async pushParentMessage(
+    sessionId: string,
+    content: string,
+    origin: SDKMessageOrigin = { kind: 'coordinator' },
+  ): Promise<void> {
     const session = this.sessionLifecycle.find(sessionId);
     if (!session?.query) {
       throw new RpcUserError(
@@ -199,7 +223,13 @@ export class SubagentMessageDispatcher {
       sessionId,
       contentLength: content.length,
     });
-    await this.pushUserMessage(sessionId, session.query, content, 'coordinator');
+    await this.pushUserMessage(
+      sessionId,
+      session.query,
+      content,
+      origin,
+      session,
+    );
   }
 
   /** Stream one user turn to `query` inside the session's ordering lock, bounded by the send timeout. */
@@ -207,20 +237,32 @@ export class SubagentMessageDispatcher {
     sessionId: string,
     query: Pick<Query, 'streamInput'>,
     content: string,
-    origin: 'human' | 'coordinator',
+    origin: SDKMessageOrigin,
+    parentSession?: ActiveSession,
   ): Promise<void> {
     await serialisedPush(sessionId, async () => {
+      const uuid = randomUUID();
       const msg: SDKUserMessage = {
         type: 'user',
         message: { role: 'user', content },
         parent_tool_use_id: null,
-        origin: { kind: origin },
-        ...(origin === 'coordinator' ? { priority: 'later' as const } : {}),
+        origin,
+        ...(parentSession ? { priority: 'later' as const } : {}),
         shouldQuery: true,
-        uuid: randomUUID(),
+        uuid,
         session_id: sessionId,
         timestamp: new Date().toISOString(),
       } as SDKUserMessage;
+      let pending: ParentPeerEchoes | undefined;
+      if (parentSession && origin.kind === 'peer') {
+        pending = parentPeerEchoes.get(parentSession) ?? new Map();
+        pending.set(uuid, origin);
+        if (pending.size > MAX_PARENT_PEER_ECHOES) {
+          const oldest = pending.keys().next().value;
+          if (oldest !== undefined) pending.delete(oldest);
+        }
+        parentPeerEchoes.set(parentSession, pending);
+      }
       async function* single(): AsyncGenerator<SDKUserMessage> {
         yield msg;
       }
@@ -240,6 +282,10 @@ export class SubagentMessageDispatcher {
           }),
         ]);
       } catch (error: unknown) {
+        // The transport can still accept a timed-out push and echo its UUID.
+        if (!(error instanceof RpcUserError && error.errorCode === 'SEND_TIMEOUT')) {
+          pending?.delete(uuid);
+        }
         // The timeout above is already a typed RpcUserError — re-wrapping it as
         // SESSION_ENDED would report the wrong cause (the session is alive, it
         // just never read its input).

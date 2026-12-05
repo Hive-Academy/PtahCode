@@ -283,6 +283,95 @@ describe('SessionTurnStateRegistry', () => {
   });
 
   describe('applySnapshot', () => {
+    it.each([true, false])(
+      'prefers the empty level over Stop tasks when Stop arrives first: %s',
+      (stopFirst) => {
+        const recordStop = () =>
+          registry.recordStop(SESSION, {
+            backgroundTasks: [task('stale')],
+            sessionCrons: [cron('c1')],
+            terminalReason: null,
+            lastAssistantMessage: 'Work finished.',
+          });
+        registry.markGenerating(SESSION);
+        if (stopFirst) recordStop();
+        registry.applySnapshot(SESSION, [], { levelSignal: true });
+        expect(registry.markGenerating(SESSION)).toBeNull();
+        if (!stopFirst) recordStop();
+
+        expect(registry.settleTurn(SESSION)).toMatchObject({
+          phase: 'sleeping',
+          backgroundTasks: [],
+          sessionCrons: [cron('c1')],
+          lastAssistantMessage: 'Work finished.',
+        });
+      },
+    );
+
+    it('preserves a level received before generation when Stop is absent', () => {
+      const tasks = [task('live')];
+      registry.applySnapshot(SESSION, tasks, { levelSignal: true });
+      expect(registry.markGenerating(SESSION)?.backgroundTasks).toEqual(tasks);
+      expect(registry.settleTurn(SESSION)).toMatchObject({
+        phase: 'awaiting-background',
+        backgroundTasks: tasks,
+      });
+    });
+
+    it('retains a level from a hook-opened turn across message_start', () => {
+      registry.openTurn(SESSION);
+      registry.applySnapshot(SESSION, [], { levelSignal: true });
+      registry.markGenerating(SESSION);
+      registry.recordStop(SESSION, {
+        backgroundTasks: [task('stale')],
+        sessionCrons: [],
+        terminalReason: null,
+      });
+      expect(registry.settleTurn(SESSION).phase).toBe('idle');
+    });
+
+    it.each([true, false])(
+      'uses Stop in a later turn without a level signal (generation observed: %s)',
+      (generating) => {
+        registry.markGenerating(SESSION);
+        registry.applySnapshot(SESSION, [], { levelSignal: true });
+        registry.settleTurn(SESSION);
+
+        if (generating) registry.markGenerating(SESSION);
+        else registry.openTurn(SESSION);
+        const tasks = [task('new')];
+        registry.recordStop(SESSION, {
+          backgroundTasks: tasks,
+          sessionCrons: [],
+          terminalReason: null,
+        });
+        expect(registry.settleTurn(SESSION).backgroundTasks).toEqual(tasks);
+      },
+    );
+
+    it('keeps the open-turn level when rekeying into a Stop snapshot', () => {
+      registry.markGenerating(TAB);
+      const tasks = [task('live')];
+      registry.applySnapshot(TAB, tasks, { levelSignal: true });
+      registry.openTurn(SESSION);
+      registry.recordStop(SESSION, {
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: null,
+      });
+
+      registry.rekey(TAB, SESSION);
+      expect(registry.settleTurn(SESSION).backgroundTasks).toEqual(tasks);
+    });
+
+    it('replaces the list during generation on each level signal', () => {
+      registry.markGenerating(SESSION);
+      for (const tasks of [[task('a')], [task('b')], []]) {
+        registry.applySnapshot(SESSION, tasks, { levelSignal: true });
+        expect(registry.get(SESSION)).toMatchObject({ phase: 'generating', backgroundTasks: tasks });
+      }
+    });
+
     it('preserves the settled recap when the last background task finishes', () => {
       registry.recordStop(SESSION, {
         backgroundTasks: [task('t1')],
