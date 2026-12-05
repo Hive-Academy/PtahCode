@@ -76,6 +76,7 @@ export {
   type LaneFamilyInput,
 } from './lane-family';
 export {
+  currentLaneLimitVerdict,
   deriveLaneLimitVerdict,
   RECENT_FAILURE_RETRY_MS,
   worstLaneLimitVerdict,

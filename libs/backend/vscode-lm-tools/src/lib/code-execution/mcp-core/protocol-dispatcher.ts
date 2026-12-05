@@ -2970,7 +2970,7 @@ async function handleIndividualTool(
         return outcomeReportResponse(request, args, deps);
 
       case LANE_USAGE_TOOL_NAME:
-        return laneUsageResponse(request, args, ptahAPI, deps);
+        return await laneUsageResponse(request, args, ptahAPI, deps);
 
       case 'ptah_ast_analyze': {
         const { file, workspaceRoot } = args as {

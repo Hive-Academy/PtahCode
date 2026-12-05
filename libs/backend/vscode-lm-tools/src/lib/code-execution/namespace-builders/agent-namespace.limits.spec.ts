@@ -655,6 +655,7 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
       outcomes: 3,
       tokens: 45,
       costUsd: 0,
+      sinceMs: NOW - 24 * HOUR,
     });
   });
 

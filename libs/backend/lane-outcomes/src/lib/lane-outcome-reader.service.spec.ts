@@ -100,4 +100,43 @@ describe('LaneOutcomeReader', () => {
     });
     expect((await store.get(row.runId))?.failureClass).toBeNull();
   });
+
+  describe('laneEvidenceOutcomes (TASK_2026_2405 PR review)', () => {
+    const laneRow = (runId: string, workspaceRoot: string): LaneOutcomeRecord => ({
+      ...row,
+      runId,
+      agentId: runId,
+      executorKind: 'cli',
+      laneId: 'grok',
+      workspaceRoot,
+    });
+    const workspace = (root: string) =>
+      ({ getWorkspaceRoot: () => root }) as unknown as ConstructorParameters<
+        typeof LaneOutcomeReader
+      >[3];
+
+    it('reads the caller workspace, not the active folder', async () => {
+      const store = new InMemoryLaneOutcomeStore();
+      await store.insertIfAbsent(laneRow('run-a', 'C:/work/a'));
+      await store.insertIfAbsent(laneRow('run-b', 'C:/work/b'));
+      const reader = new LaneOutcomeReader(store, logger, undefined, workspace('C:/work/b'));
+      const scoped = await reader.laneEvidenceOutcomes('grok', {
+        sinceMs: 0,
+        workspaceRoot: 'C:/work/a',
+      });
+      expect(scoped.map((r) => r.runId)).toEqual(['run-a']);
+      const active = await reader.laneEvidenceOutcomes('grok', { sinceMs: 0 });
+      expect(active.map((r) => r.runId)).toEqual(['run-b']);
+    });
+
+    it('rejects on a store failure, where recentOutcomes resolves []', async () => {
+      const store = new InMemoryLaneOutcomeStore();
+      jest.spyOn(store, 'listByLane').mockRejectedValue(new Error('db closed'));
+      const reader = new LaneOutcomeReader(store, logger);
+      await expect(reader.recentOutcomes('grok', { sinceMs: 0 })).resolves.toEqual([]);
+      await expect(
+        reader.laneEvidenceOutcomes('grok', { sinceMs: 0 }),
+      ).rejects.toThrow('db closed');
+    });
+  });
 });

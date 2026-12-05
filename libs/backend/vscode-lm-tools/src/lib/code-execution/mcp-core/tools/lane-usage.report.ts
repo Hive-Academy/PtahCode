@@ -9,6 +9,7 @@
  * emitted, only labels.
  */
 import {
+  currentLaneLimitVerdict,
   formatToolSourceText,
   groupAlternatives,
   usedPercent,
@@ -45,6 +46,11 @@ export interface LaneUsageRenderOptions {
   readonly refresh: boolean;
   readonly windowHours: number;
   readonly unmatched: readonly string[];
+  /**
+   * True when the caller named `lanes`: only those lanes were looked up, so
+   * no other lane can be suggested as an alternative.
+   */
+  readonly filtered?: boolean;
 }
 
 export interface LaneUsageWindow {
@@ -67,7 +73,8 @@ export interface LaneUsagePool {
 }
 
 export interface LaneUsageLocal {
-  readonly usageLimitFailures: {
+  /** Absent when outcome evidence is unavailable (only source spend shows). */
+  readonly usageLimitFailures?: {
     readonly count: number;
     readonly lastAt?: string;
     readonly models?: readonly string[];
@@ -96,6 +103,10 @@ export interface LaneUsageLocal {
 export interface LaneUsageLane {
   readonly lane: string;
   readonly name: string;
+  /** Set only when true: `agentOrchestration.disabledClis` lists the lane. */
+  readonly disabled?: true;
+  /** Set only when false: the lane's CLI is not installed. */
+  readonly installed?: false;
   readonly verdict: LaneLimitState;
   readonly basis: LaneLimitBasis;
   readonly why: string;
@@ -143,9 +154,15 @@ export interface LaneUsageReport {
     readonly atLimit: readonly string[];
   };
   readonly unmatched?: readonly string[];
+  /** Set when `lanes` filtered the roster: `alternatives` covers only those lanes. */
+  readonly alternativesScope?: 'requested-lanes';
   readonly truncated?: true;
   /** Trailing lanes left out so the report fits; their names stay in `alternatives`. */
   readonly omittedLanes?: number;
+  /** Names cut from the tail of the `alternatives` lists so the report fits. */
+  readonly omittedAlternatives?: number;
+  /** Entries cut from the tail of `unmatched` so the report fits. */
+  readonly omittedUnmatched?: number;
 }
 
 type Evidence = Exclude<LaneLocalEvidence, { unavailable: true }>;
@@ -169,9 +186,26 @@ function compact<T extends object>(value: T): T {
   ) as T;
 }
 
-function evidenceOf(limit: AgentLimit): Evidence | undefined {
+/**
+ * The attached evidence, its verdicts re-read at `now` so a known reset that
+ * passed during the lookup no longer blocks (as `laneBlock` sees it too).
+ */
+function evidenceOf(limit: AgentLimit, now: number): Evidence | undefined {
   const evidence = limit.localEvidence;
-  return evidence && !('unavailable' in evidence) ? evidence : undefined;
+  if (!evidence || 'unavailable' in evidence) return undefined;
+  const pools = evidence.pools;
+  return {
+    ...evidence,
+    lane: currentLaneLimitVerdict(evidence.lane, now),
+    ...(pools && {
+      pools: Object.fromEntries(
+        Object.entries(pools).map(([key, verdict]) => [
+          key,
+          currentLaneLimitVerdict(verdict, now),
+        ]),
+      ),
+    }),
+  };
 }
 
 function windowEntry(entry: ClassifiedWindow, now: number): LaneUsageWindow {
@@ -315,24 +349,32 @@ function ownerEntry(
   return Object.keys(owner).length > 0 ? owner : undefined;
 }
 
+/** The usage source's own spend; it needs no outcome evidence. */
+function sourceSpend(limit: AgentLimit): LaneUsageLocal['spend'] {
+  const localUsage = limit.snapshot?.localUsage;
+  if (!localUsage) return undefined;
+  // The source's own figure covers its own range, not the evidence
+  // window, so it carries `range` and `observedAt`, never `since` (F7).
+  return compact({
+    tokens: localUsage.tokens,
+    costUsd: localUsage.estimatedCostUsd,
+    requests: localUsage.requests,
+    range: localUsage.range,
+    observedAt: iso(localUsage.observedAt),
+    source: localUsage.source,
+  });
+}
+
 function spendEntry(
   limit: AgentLimit,
   evidence: Evidence,
-  since: number,
+  windowSince: number,
 ): LaneUsageLocal['spend'] {
-  const localUsage = limit.snapshot?.localUsage;
-  if (localUsage) {
-    // The source's own figure covers its own range, not the evidence
-    // window, so it carries `range` and `observedAt`, never `since` (F7).
-    return compact({
-      tokens: localUsage.tokens,
-      costUsd: localUsage.estimatedCostUsd,
-      requests: localUsage.requests,
-      range: localUsage.range,
-      observedAt: iso(localUsage.observedAt),
-      source: localUsage.source,
-    });
-  }
+  const source = sourceSpend(limit);
+  if (source) return source;
+  // The cutoff the totals were computed from, not one sampled after the
+  // outcome reads (PR #1680 review).
+  const since = evidence.totals?.sinceMs ?? windowSince;
   let tokens = 0;
   let costUsd = 0;
   if (evidence.totals) {
@@ -391,6 +433,15 @@ function localEntry(
   });
 }
 
+/**
+ * `local` when outcome evidence is unavailable: the usage source's own spend
+ * still shows; the outcome-derived fields are left out (PR #1680 review).
+ */
+function unavailableLocal(limit: AgentLimit): LaneUsageLocal | undefined {
+  const spend = sourceSpend(limit);
+  return spend ? { spend } : undefined;
+}
+
 interface AlternativeEntry {
   readonly limit: AgentLimit;
   readonly pool?: LanePoolState;
@@ -426,6 +477,7 @@ function suggestedAction(
   evidenceVerdict: LaneLimitVerdict | undefined,
   confirmedRoom: readonly string[],
   now: number,
+  filtered: boolean,
 ): string {
   switch (verdict) {
     case 'confirmed-room':
@@ -438,6 +490,9 @@ function suggestedAction(
         (name) => name !== own && !name.startsWith(`${own} · `),
       );
       if (alternative !== undefined) return `use-alternative:${alternative}`;
+      // Lanes outside the request were never looked up, so "wait" would
+      // hide one that has room (PR #1680 review).
+      if (filtered) return 'check-alternatives';
       const resetsAt = evidenceVerdict?.resetsAt ?? laneBlock(limit, now)?.resetsAt;
       return `wait-until:${iso(resetsAt) ?? 'unknown'}`;
     }
@@ -471,7 +526,7 @@ function laneEntry(
   confirmedRoom: readonly string[],
 ): LaneUsageLane {
   const { now } = options;
-  const evidence = evidenceOf(limit);
+  const evidence = evidenceOf(limit, now);
   const pools = poolEntries(limit, evidence, now);
   const worstPool = pools && !evidence ? worstPoolIndex(pools) : undefined;
   // F6: with no evidence verdict a pooled lane rolls up its pool verdicts;
@@ -485,9 +540,13 @@ function laneEntry(
       ? { ...limit, state: limit.state.poolAlternatives[worstPool] }
       : limit;
   const since = now - options.windowHours * 3_600_000;
+  const unavailable =
+    limit.localEvidence !== undefined && 'unavailable' in limit.localEvidence;
   return compact({
     lane: limit.row.ptahCliId ?? limit.row.cli,
     name: rowName(limit),
+    disabled: limit.row.disabled ? (true as const) : undefined,
+    installed: limit.row.installed ? undefined : (false as const),
     verdict,
     basis,
     why: whyOf(limit, verdict, evidence?.lane, now),
@@ -499,17 +558,19 @@ function laneEntry(
     source: sourceEntry(limit, now),
     read: readEntry(limit, options.startedAt),
     owner: ownerEntry(limit, now),
-    local: evidence ? localEntry(limit, evidence, since) : undefined,
-    localEvidence:
-      limit.localEvidence && 'unavailable' in limit.localEvidence
-        ? ('unavailable' as const)
+    local: evidence
+      ? localEntry(limit, evidence, since)
+      : unavailable
+        ? unavailableLocal(limit)
         : undefined,
+    localEvidence: unavailable ? ('unavailable' as const) : undefined,
     suggestedAction: suggestedAction(
       poolLimit,
       verdict,
       evidence?.lane,
       confirmedRoom,
       now,
+      options.filtered === true,
     ),
   });
 }
@@ -585,7 +646,55 @@ function fitReport(report: LaneUsageReport): LaneUsageReport {
     };
     if (fitsLaneUsageBudget(JSON.stringify(fitted))) return fitted;
   }
-  return { ...current, lanes: [], omittedLanes: report.lanes.length };
+  const empty: LaneUsageReport = {
+    ...current,
+    lanes: [],
+    omittedLanes: report.lanes.length,
+  };
+  if (fitsLaneUsageBudget(JSON.stringify(empty))) return empty;
+  return fitNameLists(empty);
+}
+
+type Alternatives = LaneUsageReport['alternatives'];
+
+/**
+ * Last step (PR #1680 review): a lane-less report whose `alternatives` or
+ * `unmatched` names alone exceed the budget keeps a halving prefix of each
+ * list and counts what it cut. With no names left it always fits.
+ */
+function fitNameLists(report: LaneUsageReport): LaneUsageReport {
+  const names = report.alternatives;
+  const lists = [
+    names.confirmedRoom,
+    names.nearLimit,
+    names.unknown,
+    names.atLimit,
+  ];
+  const unmatched = report.unmatched ?? [];
+  const total = (all: readonly (readonly string[])[]): number =>
+    all.reduce((sum, list) => sum + list.length, 0);
+  let keep = Math.max(unmatched.length, ...lists.map((list) => list.length));
+  for (;;) {
+    keep = Math.floor(keep / 2);
+    const alternatives: Alternatives = {
+      confirmedRoom: names.confirmedRoom.slice(0, keep),
+      nearLimit: names.nearLimit.slice(0, keep),
+      unknown: names.unknown.slice(0, keep),
+      atLimit: names.atLimit.slice(0, keep),
+    };
+    const keptUnmatched = unmatched.slice(0, keep);
+    const fitted: LaneUsageReport = compact({
+      ...report,
+      alternatives,
+      unmatched: keptUnmatched.length > 0 ? keptUnmatched : undefined,
+      omittedAlternatives:
+        total(lists) - total(Object.values(alternatives)) || undefined,
+      omittedUnmatched: unmatched.length - keptUnmatched.length || undefined,
+    });
+    if (keep === 0 || fitsLaneUsageBudget(JSON.stringify(fitted))) {
+      return fitted;
+    }
+  }
 }
 
 /** A lane reduced to its verdict fields. */
@@ -616,15 +725,21 @@ export function buildLaneUsageReport(
     unknown: groups.unknown.map(alternativeName),
     atLimit: groups.atLimit.map(alternativeName),
   };
+  // A suggested alternative must be one ptah_agent_spawn accepts: installed
+  // and not disabled (PR #1680 review). The listed groups stay complete.
+  const spawnableRoom = groups.confirmedRoom
+    .filter((entry) => entry.limit.row.installed && !entry.limit.row.disabled)
+    .map(alternativeName);
   const report: LaneUsageReport = compact({
     generatedAt: iso(now) ?? '',
     refreshed: options.refresh,
     windowHours: options.windowHours,
-    lanes: limits.map((limit) =>
-      laneEntry(limit, options, alternatives.confirmedRoom),
-    ),
+    lanes: limits.map((limit) => laneEntry(limit, options, spawnableRoom)),
     alternatives,
     unmatched: options.unmatched.length > 0 ? options.unmatched : undefined,
+    alternativesScope: options.filtered
+      ? ('requested-lanes' as const)
+      : undefined,
   });
   return fitReport(report);
 }

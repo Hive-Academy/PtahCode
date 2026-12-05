@@ -15,8 +15,11 @@ import type { LaneOutcomeSummary } from '../types/lane-outcome.types';
 import type { LaneLimitState } from './plan-limits';
 
 /**
- * How long a usage-limit failure with no known reset keeps a lane at its
- * limit. Also the estimated reset of an error-derived pool exhaustion.
+ * Retry estimate for a usage-limit failure with no known reset: the verdict's
+ * estimated `resetsAt` (`signal + RECENT_FAILURE_RETRY_MS`, never before
+ * `now`), and the estimated reset of an error-derived pool exhaustion. It
+ * does not end the block: such a failure keeps the lane `at-limit` until a
+ * later success, a passed known reset, or the end of the caller's window.
  */
 export const RECENT_FAILURE_RETRY_MS = 15 * 60 * 1000;
 
@@ -66,7 +69,8 @@ export interface LaneLimitVerdict {
   /**
    * Usage-limit failures in the window. A failed run usually leaves both an
    * outcome row and a stop, so this is the larger of the two counts, not
-   * their sum.
+   * their sum. A stop older than the window that still blocks (its known
+   * reset is ahead) is not counted.
    */
   readonly usageLimitFailures: number;
   /** The newest usage-limit signal in the window. */
@@ -120,6 +124,9 @@ export function deriveLaneLimitVerdict(
           finite(stop.stopResetAt) &&
           stop.stopResetAt > now)),
   );
+  // Counts and `lastUsageLimitAt` describe the window only; an older stop
+  // kept above blocks until its reset but is not a failure in the window.
+  const windowStops = stops.filter((stop) => stop.at >= since);
 
   const lastSuccessAt = newest(
     outcomes
@@ -130,11 +137,20 @@ export function deriveLaneLimitVerdict(
     .filter((outcome) => outcome.failureClass === USAGE_LIMIT)
     .map((outcome) => outcome.endedAt);
   const limitStops = stops.filter((stop) => stop.stopReason === USAGE_LIMIT);
-  const signals = [...outcomeSignals, ...limitStops.map((stop) => stop.at)];
+  const windowLimitStops = windowStops.filter(
+    (stop) => stop.stopReason === USAGE_LIMIT,
+  );
+  const signals = [
+    ...outcomeSignals,
+    ...windowLimitStops.map((stop) => stop.at),
+  ];
   const lastUsageLimitAt = newest(signals);
 
   const counts = {
-    usageLimitFailures: Math.max(outcomeSignals.length, limitStops.length),
+    usageLimitFailures: Math.max(
+      outcomeSignals.length,
+      windowLimitStops.length,
+    ),
     ...(lastUsageLimitAt !== undefined && { lastUsageLimitAt }),
     ...(lastSuccessAt !== undefined && { lastSuccessAt }),
   };
@@ -144,15 +160,17 @@ export function deriveLaneLimitVerdict(
     ...(finite(engine.resetsAt) && { resetsAt: engine.resetsAt }),
     ...counts,
   };
-  if (engine.state !== 'unknown' || lastUsageLimitAt === undefined) {
-    return engineVerdict;
-  }
-
   const futureReset = newest(
     limitStops
       .map((stop) => stop.stopResetAt)
       .filter((resetAt): resetAt is number => finite(resetAt) && resetAt > now),
   );
+  if (
+    engine.state !== 'unknown' ||
+    (lastUsageLimitAt === undefined && futureReset === undefined)
+  ) {
+    return engineVerdict;
+  }
   if (futureReset !== undefined) {
     return {
       verdict: 'at-limit',
@@ -187,10 +205,39 @@ export function deriveLaneLimitVerdict(
   return {
     ...engineVerdict,
     expired:
-      lastSuccessAt !== undefined && lastSuccessAt >= lastUsageLimitAt
+      lastSuccessAt !== undefined &&
+      lastSuccessAt >= (lastUsageLimitAt ?? Number.NEGATIVE_INFINITY)
         ? 'success-since'
         : 'reset-passed',
   };
+}
+
+/**
+ * A stored verdict re-read at the consumer's `now`: a `recent-failure`
+ * verdict whose known (not estimated) reset has passed since it was derived
+ * no longer blocks, so it becomes `unknown` with `expired: 'reset-passed'`
+ * (the same answer {@link deriveLaneLimitVerdict} gives at that time). Any
+ * other verdict is returned unchanged.
+ */
+export function currentLaneLimitVerdict(
+  verdict: LaneLimitVerdict,
+  now: number,
+): LaneLimitVerdict {
+  if (
+    verdict.basis !== 'recent-failure' ||
+    verdict.resetEstimated ||
+    !finite(verdict.resetsAt) ||
+    verdict.resetsAt > now
+  ) {
+    return verdict;
+  }
+  const {
+    provenance: _provenance,
+    resetsAt: _resetsAt,
+    resetEstimated: _resetEstimated,
+    ...rest
+  } = verdict;
+  return { ...rest, verdict: 'unknown', basis: 'none', expired: 'reset-passed' };
 }
 
 /**

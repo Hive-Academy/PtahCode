@@ -6,6 +6,7 @@
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import { ZodError } from 'zod';
 import type { AgentNamespace } from '../../types';
+import { getRequestAbortSignal } from '../mcp-request-context';
 import { LANE_USAGE_TOOL_NAME, LaneUsageArgsSchema } from './lane-usage.tool';
 import {
   buildLaneUsageReport,
@@ -21,6 +22,15 @@ export interface LaneUsageReply {
 }
 
 const LANE_LOOKUP_UNAVAILABLE = 'lane limit lookup unavailable on this host';
+
+/**
+ * The host has no agent namespace or no limit lookup: an expected tool
+ * error, unlike an unexpected failure, which the caller's error boundary
+ * logs and reports.
+ */
+export class LaneUsageUnavailableError extends Error {
+  override readonly name = 'LaneUsageUnavailableError';
+}
 
 /** U1: a `lanes` entry matches a cli id, a ptahCliId or an agent name. */
 function matchRows(
@@ -53,8 +63,11 @@ export async function runLaneUsage(
   clock: () => number = Date.now,
 ): Promise<LaneUsageReport> {
   const args = LaneUsageArgsSchema.parse(input ?? {});
-  if (!agent.limits) throw new Error(LANE_LOOKUP_UNAVAILABLE);
+  if (!agent.limits) throw new LaneUsageUnavailableError(LANE_LOOKUP_UNAVAILABLE);
   const startedAt = clock();
+  // The MCP request's (or execute_code run's) signal: a client that
+  // disconnects stops the pending provider reads (PR #1680 review).
+  const signal = getRequestAbortSignal();
   const { rows, unmatched } = matchRows(await agent.list(), args.lanes);
   const limits =
     rows.length === 0
@@ -64,14 +77,16 @@ export async function runLaneUsage(
           allowCliFallback: true,
           includeLocalEvidence: args.includeLocalEvidence,
           recentWindowMs: args.recentWindowHours * 3_600_000,
+          ...(signal && { signal }),
         });
-  if (!limits) throw new Error(LANE_LOOKUP_UNAVAILABLE);
+  if (!limits) throw new LaneUsageUnavailableError(LANE_LOOKUP_UNAVAILABLE);
   return buildLaneUsageReport(limits, {
     startedAt,
     now: clock(),
     refresh: args.refresh,
     windowHours: args.recentWindowHours,
     unmatched,
+    filtered: args.lanes !== undefined,
   });
 }
 
@@ -101,7 +116,11 @@ function laneUsageErrorText(error: unknown): string {
   return `${LANE_USAGE_TOOL_NAME} failed: ${message}`;
 }
 
-/** The MCP path: a tool error only for invalid args or a missing lookup. */
+/**
+ * The MCP path: a tool error only for invalid args or a missing lookup. Any
+ * other failure is rethrown so the dispatcher's tool boundary logs it and
+ * sends the error notification (PR #1680 review).
+ */
 export async function handleLaneUsageToolCall(
   args: unknown,
   agent: LaneUsageAgent | undefined,
@@ -110,11 +129,17 @@ export async function handleLaneUsageToolCall(
   try {
     if (!agent) {
       LaneUsageArgsSchema.parse(args ?? {});
-      throw new Error('agent namespace unavailable');
+      throw new LaneUsageUnavailableError('agent namespace unavailable');
     }
     const report = await runLaneUsage(args, agent, clock);
     return { isError: false, text: renderLaneUsageReport(report) };
   } catch (error: unknown) {
-    return { isError: true, text: laneUsageErrorText(error) };
+    if (
+      error instanceof ZodError ||
+      error instanceof LaneUsageUnavailableError
+    ) {
+      return { isError: true, text: laneUsageErrorText(error) };
+    }
+    throw error;
   }
 }

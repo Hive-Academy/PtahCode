@@ -37,7 +37,11 @@ export const DEFAULT_LANE_EVIDENCE_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const MAX_RECENT_OUTCOMES = 20;
 
 export interface LaneEvidenceSources {
-  /** Resolved at call time; `undefined` when no outcome store is registered. */
+  /**
+   * Resolved at call time; `undefined` when no outcome store is registered.
+   * Its read may reject: a rejection marks the lane's evidence unavailable,
+   * unlike a resolved empty list (an empty window).
+   */
   readonly getOutcomeReader?: () =>
     | Pick<LaneOutcomeReader, 'recentOutcomes'>
     | undefined;
@@ -192,6 +196,15 @@ function inPool(
   return key === undefined || key === poolKey;
 }
 
+/**
+ * The model an outcome ran on, for pool attribution: the resolved model when
+ * recorded (a CLI-default run stores `model: 'lane-default'`), else the
+ * requested one (PR #1680 review).
+ */
+function poolModel(outcome: LaneOutcomeSummary): string | null | undefined {
+  return outcome.resolvedModel ?? outcome.model;
+}
+
 function laneEvidence(
   limit: AgentLimitWithEvidence,
   outcomes: readonly LaneOutcomeSummary[],
@@ -219,7 +232,7 @@ function laneEvidence(
       poolVerdicts[pool.poolKey] = deriveLaneLimitVerdict({
         engine: engineOf({ ...limit, state: pool }, now),
         outcomes: sorted.filter((o) =>
-          inPool(providerId, pool.poolKey, o.model),
+          inPool(providerId, pool.poolKey, poolModel(o)),
         ),
         stops: stops.filter((s) => inPool(providerId, pool.poolKey, s.model)),
         now,
@@ -292,6 +305,7 @@ function laneTotals(
     outcomes: inWindow.length,
     tokens,
     costUsd,
+    sinceMs: since,
   };
 }
 

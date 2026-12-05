@@ -5,6 +5,7 @@
  * report build on these. No static string names a vendor (R8).
  */
 import {
+  currentLaneLimitVerdict,
   formatToolInstant,
   formatToolUtc,
   formatUsed,
@@ -204,17 +205,27 @@ function fullWindow(
  * The evidence verdict for this lane or, when `limit.state` is one pool's
  * state, for that pool. `undefined` with no evidence attached.
  */
-function evidenceVerdict(limit: AgentLimit): LaneLimitVerdict | undefined {
+function evidenceVerdict(
+  limit: AgentLimit,
+  now: number,
+): LaneLimitVerdict | undefined {
   const evidence = limit.localEvidence;
   if (!evidence || 'unavailable' in evidence) return undefined;
-  return 'poolKey' in limit.state
-    ? evidence.pools?.[(limit.state as LanePoolState).poolKey]
-    : evidence.lane;
+  const verdict =
+    'poolKey' in limit.state
+      ? evidence.pools?.[(limit.state as LanePoolState).poolKey]
+      : evidence.lane;
+  // Re-read at `now`: a known reset may have passed since the evidence was
+  // derived (PR #1680 review).
+  return verdict && currentLaneLimitVerdict(verdict, now);
 }
 
 /** A block from a recent usage-limit failure (the shared evidence verdict). */
-function recentFailureBlock(limit: AgentLimit): LaneBlock | undefined {
-  const verdict = evidenceVerdict(limit);
+function recentFailureBlock(
+  limit: AgentLimit,
+  now: number,
+): LaneBlock | undefined {
+  const verdict = evidenceVerdict(limit, now);
   if (verdict?.verdict !== 'at-limit' || verdict.basis !== 'recent-failure') {
     return undefined;
   }
@@ -237,7 +248,7 @@ export function laneBlock(
   // Evidence first: cursor, pi and owner-less lanes have no snapshot. The
   // shared verdict only says recent-failure on an engine-unknown lane, so it
   // never hides an engine at-limit, cooldown or full-window block.
-  const recent = recentFailureBlock(limit);
+  const recent = recentFailureBlock(limit, now);
   if (recent) return recent;
   if (!limit.snapshot) return undefined;
   if (limit.state.state === 'at-limit') return atLimitBlock(limit);

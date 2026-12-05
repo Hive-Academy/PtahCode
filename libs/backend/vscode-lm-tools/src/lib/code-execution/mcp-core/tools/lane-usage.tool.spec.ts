@@ -4,6 +4,7 @@ import {
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
   type CliDetectionResult,
+  type AgentProcessInfo,
   type LaneLookupFailure,
   type LaneOutcomeSummary,
   type PlanLimitOwnerSnapshot,
@@ -22,6 +23,7 @@ import {
 } from '../agent-limit.formatter';
 import { formatAgentList } from '../mcp-response-formatter';
 import { LANE_USAGE_RESULT_BUDGET } from '../tool-result-budget';
+import { runWithMcpRequestContext } from '../mcp-request-context';
 import {
   handleLaneUsageToolCall,
   runLaneUsage,
@@ -553,7 +555,31 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       expect(entry.verdict).toBe('at-limit');
       expect(entry.basis).toBe('recent-failure');
       expect(entry.pools?.map((pool) => pool.verdict)).toEqual(['near-limit', 'at-limit']);
-      expect(entry.local?.usageLimitFailures.count).toBe(1);
+      expect(entry.local?.usageLimitFailures?.count).toBe(1);
+    });
+
+    it('PR review: a CLI-default run is filed under its resolved model pool only', async () => {
+      const limit = antigravity(undefined, undefined);
+      expect(limit.state.poolAlternatives?.map((pool) => pool.state)).toEqual([
+        'unknown',
+        'unknown',
+      ]);
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [
+            outcome('antigravity', {
+              model: 'lane-default',
+              resolvedModel: 'gemini-2.5-pro',
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      expect(laneOf(report, 'antigravity').pools?.map((pool) => pool.verdict)).toEqual([
+        'unknown',
+        'at-limit',
+      ]);
     });
 
     it('F6: without evidence the lane verdict is the worst pool verdict', async () => {
@@ -645,5 +671,186 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
     expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(
       ['includeLocalEvidence', 'lanes', 'recentWindowHours', 'refresh'],
     );
+  });
+
+  describe('PR #1680 bot review', () => {
+    /** A fake agent whose evidence is derived at `evidenceNow` with the given stop records. */
+    function agentWithRecords(
+      lanes: readonly AgentLimit[],
+      records: readonly Partial<AgentProcessInfo>[],
+      evidenceNow: number,
+    ): LaneUsageAgent {
+      return {
+        list: async () => lanes.map((entry) => entry.row),
+        limits: async (_rows, options) =>
+          attachLaneEvidence(
+            lanes,
+            {
+              getOutcomeReader: () => ({ recentOutcomes: async () => [] }),
+              listAgentRecords: () => records as readonly AgentProcessInfo[],
+              logger: {},
+            },
+            { now: evidenceNow, windowMs: options?.recentWindowMs },
+          ),
+      };
+    }
+
+    it('an unexpected failure is rethrown for the dispatcher boundary, not a reply', async () => {
+      const agent: LaneUsageAgent = {
+        list: async () => {
+          throw new Error('roster read failed');
+        },
+        limits: jest.fn(),
+      };
+      await expect(handleLaneUsageToolCall({}, agent, clock)).rejects.toThrow(
+        'roster read failed',
+      );
+    });
+
+    it('a known reset that passes during the lookup no longer blocks the report', async () => {
+      const stop: Partial<AgentProcessInfo> = {
+        cli: 'grok',
+        status: 'failed',
+        startedAt: new Date(NOW - 5 * MIN).toISOString(),
+        completedAt: new Date(NOW - MIN).toISOString(),
+        stopReason: 'usage-limit',
+        stopResetAt: NOW + 1_000,
+      };
+      const atLookup = await runLaneUsage({}, agentWithRecords([grok], [stop], NOW), clock);
+      expect(laneOf(atLookup, 'grok').verdict).toBe('at-limit');
+      const later = await runLaneUsage(
+        {},
+        agentWithRecords([grok], [stop], NOW),
+        () => NOW + 1_500,
+      );
+      const entry = laneOf(later, 'grok');
+      expect(entry.verdict).toBe('unknown');
+      expect(entry.why).toContain('its reset passed');
+      expect(entry.suggestedAction).toBe('treat-as-risky');
+    });
+
+    it('spend.since is the cutoff the totals used, not one sampled after the reads', async () => {
+      const evidenceNow = NOW - 1_000;
+      const agent: LaneUsageAgent = {
+        list: async () => [grok.row],
+        limits: async (_rows, options) =>
+          attachLaneEvidence(
+            [grok],
+            {
+              getOutcomeReader: () => ({
+                recentOutcomes: async () => [outcome('grok')],
+              }),
+              listAgentRecords: () => [],
+              logger: {},
+            },
+            { now: evidenceNow, windowMs: options?.recentWindowMs },
+          ),
+      };
+      const report = await runLaneUsage({}, agent, clock);
+      expect(laneOf(report, 'grok').local?.spend?.since).toBe(
+        new Date(evidenceNow - 24 * HOUR).toISOString(),
+      );
+    });
+
+    it('unavailable outcome evidence keeps the source spend', async () => {
+      const limit = lane(
+        row('codex'),
+        snapshot({
+          windows: [window(20)],
+          localUsage: {
+            kind: 'local-usage',
+            label: 'Local usage',
+            tokens: 900,
+            estimatedCostUsd: 3,
+            observedAt: NOW - MIN,
+            source: 'local-cli',
+            range: '30d',
+          },
+        }),
+      );
+      const report = await runLaneUsage({}, agentFor([limit], {}, 'missing'), clock);
+      const entry = laneOf(report, 'codex');
+      expect(entry.localEvidence).toBe('unavailable');
+      expect(entry.local).toEqual({
+        spend: {
+          tokens: 900,
+          costUsd: 3,
+          range: '30d',
+          observedAt: new Date(NOW - MIN).toISOString(),
+          source: 'local-cli',
+        },
+      });
+    });
+
+    it('never suggests a disabled lane as the alternative, and marks it', async () => {
+      const disabledRoom: AgentLimit = {
+        ...codexRoom,
+        row: { ...codexRoom.row, disabled: true },
+      };
+      const report = await runLaneUsage(
+        {},
+        agentFor([grok, disabledRoom], { grok: [outcome('grok')] }),
+        clock,
+      );
+      expect(laneOf(report, 'grok').suggestedAction).toBe(
+        `wait-until:${new Date(NOW + 5 * MIN).toISOString()}`,
+      );
+      expect(laneOf(report, 'codex').disabled).toBe(true);
+      expect(report.alternatives.confirmedRoom).toContain('codex');
+    });
+
+    it('a lanes filter says alternatives were not evaluated instead of wait', async () => {
+      const report = await runLaneUsage(
+        { lanes: ['grok'] },
+        agentFor([grok, codexRoom], { grok: [outcome('grok')] }),
+        clock,
+      );
+      expect(laneOf(report, 'grok').suggestedAction).toBe('check-alternatives');
+      expect(report.alternativesScope).toBe('requested-lanes');
+      const whole = await runLaneUsage(
+        {},
+        agentFor([grok, codexRoom], { grok: [outcome('grok')] }),
+        clock,
+      );
+      expect(whole).not.toHaveProperty('alternativesScope');
+    });
+
+    it('passes the MCP request abort signal to the limit lookup', async () => {
+      const controller = new AbortController();
+      const agent = agentFor([grok]);
+      await runWithMcpRequestContext({ signal: controller.signal }, () =>
+        runLaneUsage({}, agent, clock),
+      );
+      expect(agent.limits).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ signal: controller.signal }),
+      );
+    });
+
+    it('the last-resort fit bounds alternatives too, and counts what it cut', async () => {
+      const lanes = Array.from({ length: 400 }, (_, index) =>
+        lane(row('ptah-cli', `${'x'.repeat(120)}-${index}`), undefined),
+      );
+      const report = await runLaneUsage({ includeLocalEvidence: false }, agentFor(lanes), clock);
+      const text = JSON.stringify(report);
+      expect(text.length).toBeLessThanOrEqual(LANE_USAGE_RESULT_BUDGET.chars);
+      expect(report.lanes).toEqual([]);
+      expect(report.omittedLanes).toBe(400);
+      const kept = Object.values(report.alternatives).flat().length;
+      expect(kept).toBeGreaterThan(0);
+      expect(kept + (report.omittedAlternatives ?? 0)).toBe(400);
+    });
+
+    it('the last-resort fit bounds escaped unmatched names', async () => {
+      const lanesArg = Array.from({ length: 32 }, (_, index) =>
+        `\u0001`.repeat(120) + String(index).padStart(2, '0'),
+      );
+      const report = await runLaneUsage({ lanes: lanesArg }, agentFor([grok]), clock);
+      expect(JSON.stringify(report).length).toBeLessThanOrEqual(
+        LANE_USAGE_RESULT_BUDGET.chars,
+      );
+      expect((report.unmatched?.length ?? 0) + (report.omittedUnmatched ?? 0)).toBe(32);
+      expect(report.omittedUnmatched).toBeGreaterThan(0);
+    });
   });
 });

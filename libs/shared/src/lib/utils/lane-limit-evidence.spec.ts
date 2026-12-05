@@ -3,6 +3,7 @@
  * T11, T12): the one place where local evidence changes a lane verdict.
  */
 import {
+  currentLaneLimitVerdict,
   deriveLaneLimitVerdict,
   RECENT_FAILURE_RETRY_MS,
   worstLaneLimitVerdict,
@@ -270,10 +271,24 @@ describe('deriveLaneLimitVerdict', () => {
         basis: 'recent-failure',
         provenance: 'error-derived',
         resetsAt: NOW + 3 * DAY,
-        usageLimitFailures: 1,
-        lastUsageLimitAt: NOW - 25 * HOUR,
+        // PR #1680 review: the stop blocks, but it is not a failure in the window.
+        usageLimitFailures: 0,
       });
       expect(verdict.resetEstimated).toBeUndefined();
+    });
+
+    it('PR review: an in-window failure is counted, the older blocking stop is not', () => {
+      const verdict = derive({
+        outcomes: [usageLimitOutcome(NOW - HOUR)],
+        stops: [usageLimitStop(NOW - 2 * DAY, NOW + 3 * DAY)],
+        windowMs: DAY,
+      });
+      expect(verdict).toMatchObject({
+        verdict: 'at-limit',
+        resetsAt: NOW + 3 * DAY,
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - HOUR,
+      });
     });
 
     it('counter-case: the same old stop with a passed reset is dropped (no expired)', () => {
@@ -287,6 +302,35 @@ describe('deriveLaneLimitVerdict', () => {
         usageLimitFailures: 0,
       });
     });
+  });
+});
+
+describe('currentLaneLimitVerdict (PR #1680 review)', () => {
+  const known = derive({ stops: [usageLimitStop(NOW - MIN, NOW + 1_000)] });
+
+  it('a known reset that has passed since derivation no longer blocks', () => {
+    expect(known.verdict).toBe('at-limit');
+    expect(currentLaneLimitVerdict(known, NOW + 1_500)).toEqual({
+      verdict: 'unknown',
+      basis: 'none',
+      usageLimitFailures: 1,
+      lastUsageLimitAt: NOW - MIN,
+      expired: 'reset-passed',
+    });
+  });
+
+  it('leaves a reset still ahead, an estimated reset and engine verdicts alone', () => {
+    expect(currentLaneLimitVerdict(known, NOW + 500)).toBe(known);
+    const estimated = derive({ outcomes: [usageLimitOutcome(NOW - MIN)] });
+    expect(estimated.resetEstimated).toBe(true);
+    expect(currentLaneLimitVerdict(estimated, NOW + DAY)).toBe(estimated);
+    const engine: LaneLimitVerdict = {
+      verdict: 'at-limit',
+      basis: 'windows',
+      resetsAt: NOW,
+      usageLimitFailures: 0,
+    };
+    expect(currentLaneLimitVerdict(engine, NOW + DAY)).toBe(engine);
   });
 });
 

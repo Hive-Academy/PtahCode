@@ -50,6 +50,11 @@ export interface LaneLocalTotals {
   readonly outcomes: number;
   readonly tokens: number;
   readonly costUsd: number;
+  /**
+   * The window start (Unix ms) these totals were computed from, so a report
+   * emits the cutoff that was actually applied, not one sampled later.
+   */
+  readonly sinceMs?: number;
 }
 
 /**
