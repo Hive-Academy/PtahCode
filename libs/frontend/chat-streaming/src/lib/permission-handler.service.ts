@@ -244,9 +244,12 @@ export class PermissionHandlerService {
     closedTabId: string,
   ): string | undefined {
     if (!sessionId || sessionId === closedTabId) return undefined;
-    return this.tabManager
-      .findTabsBySessionId(sessionId as SessionId)
-      .find((tab) => tab.id !== closedTabId)?.id;
+    // Active-workspace tabs first, then a tab that still shows the session
+    // in a background workspace.
+    return [
+      ...this.tabManager.findTabsBySessionId(sessionId as SessionId),
+      ...this.tabManager.findBackgroundTabsBySessionId(sessionId),
+    ].find((tab) => tab.id !== closedTabId)?.id;
   }
 
   /**
@@ -610,9 +613,20 @@ export class PermissionHandlerService {
     decidingTabId?: string,
   ): string {
     if (request?.sessionId) return request.sessionId;
+    // A prompt retargeted after its tab closed keeps the closed tab's id:
+    // key it by the surviving target's session instead.
+    const survivor = this._promptTargetTabs.get(promptId)?.[0];
+    if (
+      request?.tabId &&
+      survivor &&
+      !this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)
+    ) {
+      const survivorTab = this.tabManager.findTabByIdAcrossWorkspaces(survivor)?.tab;
+      if (survivorTab) return survivorTab.claudeSessionId ?? survivor;
+    }
     const tabId =
       request?.tabId ??
-      this._promptTargetTabs.get(promptId)?.[0] ??
+      survivor ??
       decidingTabId ??
       this.tabManager.activeTabId() ??
       '';

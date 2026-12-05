@@ -147,6 +147,8 @@ describe('PermissionHandlerService', () => {
       },
       findTabsBySessionId: (sessionId: string) =>
         tabSignals.tabs().filter((t) => t.claudeSessionId === sessionId),
+      findBackgroundTabsBySessionId: (sessionId: string) =>
+        tabSignals.backgroundTabs().filter((t) => t.claudeSessionId === sessionId),
       findTabByIdAcrossWorkspaces: (id: string) => {
         const tab = [...tabSignals.tabs(), ...tabSignals.backgroundTabs()].find((t) => t.id === id);
         return tab ? { tab, workspacePath: '/ws' } : null;
@@ -787,6 +789,42 @@ describe('PermissionHandlerService', () => {
         expect(vscodePostMessage).not.toHaveBeenCalled();
       },
     );
+
+    it('retargets the prompt to a tab showing the session in a background workspace', () => {
+      tabSignals.tabs.set([{ id: 'tab-1', claudeSessionId: 'sess-1' }]);
+      tabSignals.backgroundTabs.set([{ id: 'tab-bg', claudeSessionId: 'sess-1' }]);
+      const request = makePermissionRequest({ id: 'bg-session', tabId: 'tab-1' });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+
+      emitTabClosed('tab-1', 'close', 'sess-1');
+
+      expect(service.permissionRequests()).toEqual([request]);
+      expect(service.targetTabsFor(request.id)).toEqual(['tab-bg']);
+      expect(vscodePostMessage).not.toHaveBeenCalled();
+    });
+
+    it('records a deny on a retargeted tab-only prompt under the surviving session', () => {
+      tabSignals.tabs.set([
+        { id: 'tab-1', claudeSessionId: 'sess-1' },
+        { id: 'tab-2', claudeSessionId: 'sess-1' },
+      ]);
+      const request = makePermissionRequest({
+        id: 'retargeted-deny',
+        tabId: 'tab-1',
+        sessionId: undefined,
+      });
+      service.handlePermissionRequest(request);
+      service.attachPromptTargets(request.id, ['tab-1']);
+      emitTabClosed('tab-1', 'close', 'sess-1');
+      // The closed tab is gone from the tab set by the time the survivor answers.
+      tabSignals.tabs.set([{ id: 'tab-2', claudeSessionId: 'sess-1' }]);
+
+      expect(service.handlePermissionResponse({ id: request.id, decision: 'deny' }, 'tab-2')).toBe(true);
+
+      expect(service.consumeHardDenyToolUseIds('sess-1').size).toBe(1);
+      expect(service.consumeHardDenyToolUseIds('tab-1').size).toBe(0);
+    });
 
     it('closes the prompt on the backend when a force-close drops its only target', () => {
       const request = makePermissionRequest({ id: 'transferred', tabId: 'tab-1' });
