@@ -91,7 +91,7 @@ function configure(auth: AuthStub): void {
       { provide: ConfirmationDialogService, useValue: { confirm: jest.fn() } },
       { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
       { provide: AgentMonitorStore, useValue: {} },
-      { provide: TabManagerService, useValue: { activeTab: signal(null) } },
+      { provide: TabManagerService, useValue: { activeTab: signal(null), onTabClosed: jest.fn(() => () => undefined) } },
       { provide: ChatStore, useValue: { sessions: signal([]) } },
       {
         provide: BootStatusService,

@@ -128,6 +128,7 @@ export function createProviderSessionChatHostPorts(
         throw new ProviderSessionChatAdapterError('unavailable', 'prepare');
       const open = await startOptions.resolve(config, {
         workspacePath: execution.seed.workspacePath,
+        requirePtahMcp: true,
       });
       // A process opened earlier (e.g. for a history read) keeps the level it
       // opened at, so a session without a level re-applies the saved one.
@@ -165,6 +166,7 @@ export function createProviderSessionChatHostPorts(
           ...(seed.model ? { model: seed.model } : {}),
           ...(request.permission ? { permission: request.permission } : {}),
           ...(request.open ? { open: request.open } : {}),
+          ...(request.open?.ptahMcp ? { requirePtahMcp: true } : {}),
         });
         // Before the open: the agent may ask for approval while it starts.
         deps.openRequests.attachApprovals(sessionId, request.approvals);

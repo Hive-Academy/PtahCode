@@ -66,7 +66,7 @@ const MAX_GATEWAY_SCOPES = 64;
  */
 const gatewayNamesByScope = new WeakMap<
   IMcpGateway,
-  Map<string, ReadonlySet<string>>
+  Map<string, ReadonlyMap<string, string>>
 >();
 
 let hostToolNameSet: ReadonlySet<string> | undefined;
@@ -123,14 +123,22 @@ function gatewayScopeOf(
   return scope;
 }
 
-function gatewayScopeKey(scope: McpGatewayScope): string {
+function gatewayScopeKey(scope: McpGatewayScope, callerCli?: string): string {
   return JSON.stringify([
     scope.kind,
     scope.capability,
     scope.workspaceRoot ?? null,
     scope.gatewayApproval === true,
     scope.includeConnectors === true,
+    callerCli === 'grok' ? 'grok' : 'other',
   ]);
+}
+
+/** Grok reserves `__` for its server/tool separator and drops a second pair. */
+function grokToolName(name: string): string {
+  // Gateway names are capped below 64 characters, so this expansion stays
+  // well below Grok's 256-character qualified catalog-key limit.
+  return name.replaceAll('_', '_u');
 }
 
 /**
@@ -160,7 +168,7 @@ async function listGatewayTools(
   gateway: IMcpGateway,
   scope: McpGatewayScope,
   request: MCPRequest,
-): Promise<McpGatewayTool[]> {
+): Promise<{ tools: McpGatewayTool[]; names: ReadonlyMap<string, string> }> {
   const listed = await gateway.listTools(scope, request._abortSignal);
   const host = hostToolNames();
   const tools = listed
@@ -169,28 +177,38 @@ async function listGatewayTools(
         !host.has(tool.name) &&
         !isGatewayPhaseDenied(tool.name, request._callerBinding),
     )
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  rememberGatewayNames(gateway, scope, tools);
-  return tools;
+    .map((source) => ({
+      originalName: source.name,
+      tool: request._callerCli === 'grok'
+        ? { ...source, name: grokToolName(source.name) }
+        : source,
+    }))
+    .filter(({ tool }) => !host.has(tool.name))
+    .sort((a, b) => (a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0));
+  const names = rememberGatewayNames(gateway, scope, request._callerCli, tools);
+  return { tools: tools.map(({ tool }) => tool), names };
 }
 
 function rememberGatewayNames(
   gateway: IMcpGateway,
   scope: McpGatewayScope,
-  tools: readonly McpGatewayTool[],
-): void {
+  callerCli: string | undefined,
+  tools: readonly { readonly tool: McpGatewayTool; readonly originalName: string }[],
+): ReadonlyMap<string, string> {
   let byScope = gatewayNamesByScope.get(gateway);
   if (byScope === undefined) {
     byScope = new Map();
     gatewayNamesByScope.set(gateway, byScope);
   }
-  const key = gatewayScopeKey(scope);
+  const key = gatewayScopeKey(scope, callerCli);
   byScope.delete(key);
-  byScope.set(key, new Set(tools.map((tool) => tool.name)));
+  const names = new Map(tools.map(({ tool, originalName }) => [tool.name, originalName]));
+  byScope.set(key, names);
   if (byScope.size > MAX_GATEWAY_SCOPES) {
     const oldest = byScope.keys().next().value;
     if (oldest !== undefined) byScope.delete(oldest);
   }
+  return names;
 }
 
 /**
@@ -206,7 +224,7 @@ export async function listGatewayToolsForList(
   const scope = gatewayScopeOf(request, context);
   if (scope === undefined) return [];
   try {
-    return await listGatewayTools(gateway, scope, request);
+    return (await listGatewayTools(gateway, scope, request)).tools;
   } catch (error) {
     // degradation-audit: reported - logged at warn; one failing hub must not
     // take the host tool list down, so the caller gets Ptah's tools only.
@@ -285,29 +303,23 @@ export async function routeGatewayCall(
   const gateway = context.gateway;
   if (gateway === undefined || hostToolNames().has(name)) return null;
   const scope = gatewayScopeOf(request, context);
+  if (scope === undefined) return null;
+  if (!isToolPermitted(name, context.capability, 'gateway')) return null;
   if (
-    scope === undefined ||
-    !isToolPermitted(name, context.capability, 'gateway')
+    request._callerBinding?.phaseKind !== undefined &&
+    phaseDisallowedTools(request._callerBinding) === undefined
   ) {
-    return null;
-  }
-  if (isGatewayPhaseDenied(name, request._callerBinding)) {
     return {
       jsonrpc: '2.0',
       id: request.id,
-      error: {
-        code: MCP_CALLER_FORBIDDEN_CODE,
-        message: MCP_TOOL_DENIED_MESSAGE,
-      },
+      error: { code: MCP_CALLER_FORBIDDEN_CODE, message: MCP_TOOL_DENIED_MESSAGE },
     };
   }
-  let known =
-    gatewayNamesByScope.get(gateway)?.get(gatewayScopeKey(scope))?.has(name) ===
-    true;
-  if (!known && relist) {
+  const key = gatewayScopeKey(scope, request._callerCli);
+  let originalName = gatewayNamesByScope.get(gateway)?.get(key)?.get(name);
+  if (originalName === undefined && relist) {
     try {
-      const tools = await listGatewayTools(gateway, scope, request);
-      known = tools.some((tool) => tool.name === name);
+      originalName = (await listGatewayTools(gateway, scope, request)).names.get(name);
     } catch (error) {
       // degradation-audit: reported - logged at warn; the re-list is best
       // effort and the caller gets an explicit "unknown tool" answer.
@@ -317,7 +329,18 @@ export async function routeGatewayCall(
       return null;
     }
   }
-  if (!known) return null;
+  if (originalName === undefined) return null;
+  if (!isToolPermitted(originalName, context.capability, 'gateway')) return null;
+  if (isGatewayPhaseDenied(originalName, request._callerBinding)) {
+    return {
+      jsonrpc: '2.0',
+      id: request.id,
+      error: {
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: MCP_TOOL_DENIED_MESSAGE,
+      },
+    };
+  }
   if (
     args !== undefined &&
     (args === null || typeof args !== 'object' || Array.isArray(args))
@@ -337,7 +360,7 @@ export async function routeGatewayCall(
     let outcome: Awaited<ReturnType<typeof approval.prompt>> = 'unavailable';
     try {
       if (typeof approval.prompt === 'function' && !request._abortSignal?.aborted) {
-        outcome = await approval.prompt(name, toolInput, request._abortSignal);
+        outcome = await approval.prompt(originalName, toolInput, request._abortSignal);
       }
     } catch {
       context.warn('[MCP] Gateway approval prompt failed', { tool: name });
@@ -364,7 +387,7 @@ export async function routeGatewayCall(
   try {
     result = await gateway.callTool(
       scope,
-      name,
+      originalName,
       toolInput,
       request._abortSignal,
     );

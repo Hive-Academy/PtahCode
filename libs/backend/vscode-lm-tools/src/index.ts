@@ -14,7 +14,11 @@ export {
   type McpRegistrationFailure,
   type McpSubagentRegistration,
 } from './lib/code-execution/mcp-http/http-mcp-server.service';
-export { mcpAttachmentObserver } from './lib/code-execution/mcp-http/mcp-attachment-observer';
+export {
+  mcpAttachmentObserver,
+  type McpSessionEvidence,
+  type McpSessionEvidenceKey,
+} from './lib/code-execution/mcp-http/mcp-attachment-observer';
 export { TreeSitterCodeOutliner } from './lib/code-execution/mcp-core/code-outliner.adapter';
 export { McpCallerWorkspaceResolver } from './lib/code-execution/mcp-caller-workspace-resolver';
 export { buildRouteCandidateSource } from './lib/code-execution/namespace-builders/route-namespace.builder';

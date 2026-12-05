@@ -5,6 +5,9 @@
  * of the former `acp-session-handle.spec.ts`, assertions unchanged; the
  * runtime-only case (SDK load failure) lives in `acp-session-runtime.spec.ts`.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   CliAdapterManifest,
   CliOutputSegment,
@@ -412,6 +415,68 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  });
+
+  it('waits for the Ptah tool catalog when the probe supports it', async () => {
+    let listTools: (value: McpAttachment) => void = () => {
+      throw new Error('catalog waiter was not installed');
+    };
+    const waitForCatalog = jest.fn(
+      () =>
+        new Promise<McpAttachment | undefined>((resolve) => {
+          listTools = resolve;
+        }),
+    );
+    const waitFor = jest.fn(async () => ({
+      agentId: 'a-1', port: 51820, method: 'initialize' as const, time: Date.now(),
+    }));
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        attachmentProbe: {
+          get: () => undefined,
+          getAttempt: () => undefined,
+          waitFor,
+          waitForCatalog,
+        },
+      },
+    });
+    await settle();
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(0);
+    expect(waitForCatalog).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    expect(waitFor).not.toHaveBeenCalled();
+    listTools({ agentId: 'a-1', port: 51820, method: 'tools/list', time: Date.now() });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  });
+
+  it('reports a missing catalog without calling a connected MCP server disconnected', async () => {
+    const handshake: McpAttachment = {
+      agentId: 'a-1', port: 51820, method: 'initialize', time: Date.now(),
+    };
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        mcpToken: 'fixture-token',
+        attachmentProbe: {
+          get: () => handshake,
+          getAttempt: () => undefined,
+          waitFor: jest.fn(async () => handshake),
+          waitForCatalog: jest.fn(async () => undefined),
+        },
+      },
+    });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(h.infos()).toContain(
+      'Ptah MCP connected, but its tool catalog was not confirmed within 15s; retry Ptah tool discovery and report missing tools.',
+    );
+    expect(h.infos()).not.toContain('Ptah MCP did not connect within 15s; report in your final message.');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
+      expect.objectContaining({ cause: 'catalog-timeout' }),
+    );
   });
 
   it('sends the final-message completion contract when the offered MCP attachment times out', async () => {
@@ -936,6 +1001,28 @@ describe('createProviderSessionLaneHandle — resume', () => {
     sourcePath: '/ws/reviewer.md',
     bytes: 16,
   };
+
+  it('delivers root AGENTS.md to a Grok lane started in a subdirectory', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(join(cwd, 'sub'));
+      mkdirSync(join(cwd, 'sub', 'child'));
+      writeFileSync(join(cwd, 'AGENTS.md'), 'GROK-WORKSPACE-GUIDANCE');
+      writeFileSync(join(cwd, 'sub', 'AGENTS.md'), 'GROK-INTERMEDIATE-GUIDANCE');
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: join(cwd, 'sub', 'child') },
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+      expect(prompt).toContain('GROK-WORKSPACE-GUIDANCE');
+      expect(prompt).toContain('GROK-INTERMEDIATE-GUIDANCE');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   it('omits project guidance and the role only when agy restored the session (round 4)', async () => {
     const h = start({ options: { resumeSessionId: 'old-session', role: ROLE } });

@@ -1469,6 +1469,25 @@ describe(CompactSessionCardComponent.name, () => {
     expect(fixture.nativeElement.textContent).toContain('Needs input');
   });
 
+  it('shows a direct-tab permission before the first session id exists', () => {
+    const value = tab({ claudeSessionId: null });
+    const request = permission({ tabId: value.id, sessionId: undefined });
+    permissions.set([request]);
+
+    const fixture = render(value);
+
+    expect(fixture.nativeElement.textContent).toContain('Needs input');
+    expect(fixture.nativeElement.textContent).toContain(request.description);
+  });
+
+  it('does not show a permission for another direct tab even when the session matches', () => {
+    permissions.set([permission({ tabId: 'other-tab' })]);
+
+    const fixture = render(tab());
+
+    expect(fixture.nativeElement.textContent).not.toContain('Needs input');
+  });
+
   it('omits attached surface-only or stale targets instead of leaking by session id', () => {
     const request = permission();
     permissions.set([request]);

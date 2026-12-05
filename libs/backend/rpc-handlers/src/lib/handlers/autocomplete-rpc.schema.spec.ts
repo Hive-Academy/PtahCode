@@ -28,6 +28,12 @@ import {
 } from './autocomplete-rpc.schema';
 
 describe('autocomplete-rpc.schema', () => {
+  it('accepts a bounded command provider id and rejects malformed ids', () => {
+    expect(parseAutocompleteCommandsParams({ providerId: 'openai-codex' }))
+      .toEqual({ providerId: 'openai-codex' });
+    expect(parseAutocompleteCommandsParams({ providerId: '' })).toBeNull();
+    expect(parseAutocompleteCommandsParams({ providerId: 42 })).toBeNull();
+  });
   describe.each([
     ['parseAutocompleteAgentsParams', parseAutocompleteAgentsParams],
     ['parseAutocompleteCommandsParams', parseAutocompleteCommandsParams],

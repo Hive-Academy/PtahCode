@@ -1112,7 +1112,23 @@ describe('typed Codex RPC failures', () => {
       error: new mockCodexChatAdapterError('unavailable', 'open'),
       code: 'CODEX_UNAVAILABLE',
     },
+    {
+      error: new mockCodexChatAdapterError('ptah-mcp-unavailable', 'open'),
+      code: 'CODEX_UNAVAILABLE',
+    },
   ];
+
+  it('names Ptah tool readiness in the main-chat refusal', async () => {
+    const result = await profileRefusal(
+      new mockCodexChatAdapterError('ptah-mcp-unavailable', 'open'),
+      'start',
+    );
+    expect(result).toMatchObject({
+      success: false,
+      errorCode: 'CODEX_UNAVAILABLE',
+      error: 'Ptah tools did not become ready for Codex chat. Retry this turn.',
+    });
+  });
 
   async function profileRefusal(
     error: Error,

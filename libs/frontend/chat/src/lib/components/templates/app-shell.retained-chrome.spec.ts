@@ -148,6 +148,7 @@ function configure(): void {
         provide: TabManagerService,
         useValue: {
           activeTab: signal(null),
+          onTabClosed: jest.fn(() => () => undefined),
         },
       },
       { provide: ChatStore, useValue: { sessions: signal([]) } },

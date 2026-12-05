@@ -11,8 +11,10 @@ import type { CodexRuntimeOptions } from '../codex-context';
 import type { CodexExecutionProfile } from '../codex-runtime.types';
 import type { CodexChildBudgetPort } from '../codex-child-budget-observer';
 import { CODEX_RUNTIME_TOKENS } from './tokens';
+import type { CodexActiveSkillCatalog } from '../codex-active-skill-catalog';
 
 export interface CodexRuntimeRegistrationPorts extends CodexRuntimeOptions {
+  readonly activeSkillCatalog?: CodexActiveSkillCatalog;
   /** Null explicitly omits account usage support for this host. */
   readonly usage: (CodexRuntimeUsageNotifications & {
     readonly auth: CodexHomeAuthReader;

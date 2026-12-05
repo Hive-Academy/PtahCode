@@ -8,12 +8,12 @@
 
 import * as http from 'http';
 import { z } from 'zod';
-import { mcpAttachmentObserver } from './mcp-attachment-observer';
+import { mcpAttachmentObserver, type McpSessionEvidenceEvent } from './mcp-attachment-observer';
 import { writeHttpMcpResponse } from './http-response-writer';
 import { HttpConnectionOwners } from './http-connection-owners';
 import type { McpNotificationHub } from './mcp-notification-hub';
 import type { ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
-import type { ExternalOwnerKey } from '@ptah-extension/shared';
+import { normalizeWorkspaceRoot, type ExternalOwnerKey } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IStateStorage,
@@ -47,6 +47,14 @@ const jsonRpcEnvelopeSchema = z
     params: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
+
+const repositoryToolCatalogSchema = z.object({
+  tools: z.array(z.object({ name: z.string() }).passthrough()),
+}).passthrough();
+const toolErrorResultSchema = z.object({ isError: z.literal(true) }).passthrough();
+// Conservative search/control probes. Encoded gateway aliases can also begin
+// with `ptah_`, so a prefix alone cannot prove that a built-in tool ran.
+const observedPtahTools = new Set(['ptah_grep', 'ptah_read_symbol', 'ptah_inspect', 'ptah_task_list']);
 
 /**
  * A JSON-RPC response the client sends back to a server request: an id plus
@@ -616,17 +624,37 @@ async function handleHttpRequest(
           time: Date.now(),
         });
 
+      const requestStartedAt = Date.now();
       const mcpResponse = await onMCPRequest(mcpRequest);
       if (
         mcpRequest._callerAgentId &&
         /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
         mcpRequest.method === 'initialize' &&
-        !('error' in mcpResponse) &&
+        !mcpResponse.error &&
         req.socket.localPort
       ) {
         mcpAttachmentObserver.record({
           agentId: mcpRequest._callerAgentId,
           method: mcpRequest.method,
+          port: req.socket.localPort,
+          time: Date.now(),
+        });
+      }
+      const catalog = mcpRequest.method === 'tools/list'
+        ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
+        : undefined;
+      if (
+        mcpRequest._callerAgentId &&
+        /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
+        mcpRequest.method === 'tools/list' &&
+        !mcpResponse.error &&
+        catalog?.success &&
+        catalog.data.tools.some(({ name }) => name === 'ptah_grep') &&
+        req.socket.localPort
+      ) {
+        mcpAttachmentObserver.recordCatalog({
+          agentId: mcpRequest._callerAgentId,
+          method: 'tools/list',
           port: req.socket.localPort,
           time: Date.now(),
         });
@@ -645,6 +673,56 @@ async function handleHttpRequest(
         owner: externalOwner, initialOwner: accepted.externalOwner,
         outbox: completionOutbox, connections: connectionOwners, logger,
       });
+      // Evidence is keyed only by the authenticated token binding. The body
+      // cannot supply an identity and a legacy, untokened caller is excluded.
+      const binding = accepted.binding;
+      if (
+        res.writableEnded && !res.destroyed && !accepted.legacy &&
+        binding.kind === 'session' && binding.sessionId &&
+        req.socket.localPort
+      ) {
+        const key = {
+          port: req.socket.localPort,
+          sessionId: binding.sessionId,
+          workspaceRoot: normalizeWorkspaceRoot(binding.workspaceRoot),
+          toolProfile: binding.toolProfile ?? 'coding',
+        } as const;
+        const recordEvidence = (event: McpSessionEvidenceEvent): void => {
+          mcpAttachmentObserver.recordSessionEvidence(key, event);
+          if (accepted.credentialSubject !== undefined) {
+            mcpAttachmentObserver.recordSessionEvidence(
+              { ...key, credentialSubject: accepted.credentialSubject }, event,
+            );
+          }
+        };
+        const time = Date.now();
+        if (mcpRequest.method === 'initialize' && !mcpResponse.error) {
+          recordEvidence({ kind: 'initialize', time });
+        } else if (
+          mcpRequest.method === 'tools/list' && !mcpResponse.error &&
+          catalog?.success &&
+          catalog.data.tools.some(({ name }) => name === 'ptah_grep')
+        ) {
+          recordEvidence({
+            kind: 'catalog-served', time, requestedAt: requestStartedAt,
+          });
+        } else if (mcpRequest.method === 'tools/call') {
+          const toolName = mcpRequest.params?.['name'];
+          const category = typeof toolName !== 'string'
+            ? 'other'
+            : observedPtahTools.has(toolName)
+              ? 'ptah'
+              : toolName.includes('__') ? 'gateway' : 'other';
+          const outcome = isToolDenial(mcpResponse)
+            ? 'denied'
+            : mcpResponse.error || toolErrorResultSchema.safeParse(mcpResponse.result).success
+              ? 'error'
+              : 'success';
+          recordEvidence({
+            kind: 'tool-call', time, outcome, category,
+          });
+        }
+      }
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown error';

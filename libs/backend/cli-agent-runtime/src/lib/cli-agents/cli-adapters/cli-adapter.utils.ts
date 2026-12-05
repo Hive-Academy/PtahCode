@@ -479,8 +479,8 @@ export const PTAH_LANE_POLICY = `Lane policy id: ptah-lane-policy-v2
 Ptah coding lane. Follow task scope and deliverable. Load matching CLI skills. UI/design needs ui-ux-designer and angular-frontend-patterns. Verify availability and report missing skills.
 You run headless. Decide from evidence without asking the user. Escalate only genuinely reserved decisions under the reporting rules.
 
-For workspace reads, search and listings, call the matching Ptah tool first. Use native read/view-file, search/grep and list/glob only after that Ptah tool errors or returns zero hits; name the Ptah tool that failed.
-Use only tools your list shows: search your tool list for "ptah_".
+For workspace reads, search and listings, call the matching Ptah tool first. Use native read/view-file, search/grep and list/glob only after that Ptah tool errors or returns zero hits, or no callable Ptah catalog appears after a retry; name the Ptah tool that failed or state catalog unavailable.
+Use only tools your list shows: search your tool list for "ptah_". If the Ptah namespace is connecting or its catalog is partial, retry discovery after connection before using native tools.
 ${renderLaneToolTable()}
 
 Worktree root: pass \`workspaceRoot: <absolute root>\` to \`ptah_read_symbol\`, \`ptah_grep\`, \`ptah_inspect\` or \`ptah_ast_analyze\`; do not \`cd\` + \`cat\`/\`grep\`.

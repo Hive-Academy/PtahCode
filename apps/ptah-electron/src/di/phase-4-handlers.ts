@@ -25,6 +25,7 @@ import {
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { CODEX_RUNTIME_TOKENS, CodexActiveSkillCatalog } from '@ptah-extension/codex-runtime';
 import { LANE_ROUTING_TOKENS, SkillRankingCallerService } from '@ptah-extension/lane-routing';
 import {
   TOKENS,
@@ -111,6 +112,7 @@ export function registerPhase4Handlers(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  container.registerSingleton(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, CodexActiveSkillCatalog);
   // The lane-routing library registers the caller token during phase 2.
   container.register(SkillRankingCallerService, {
     useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,

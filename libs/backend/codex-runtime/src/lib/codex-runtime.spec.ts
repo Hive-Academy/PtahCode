@@ -15,6 +15,7 @@ import {
   CodexPreTurnConfigRejectedError,
   CodexRuntimeClosedError,
 } from './codex-runtime';
+import { CodexActiveSkillCatalog } from './codex-active-skill-catalog';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
   codexProfileFingerprint,
@@ -547,6 +548,15 @@ describe('CodexRuntime', () => {
         ],
       }),
     }));
+  });
+
+  it('registers the enabled skill catalog only while its chat context is open', async () => {
+    const catalog = new CodexActiveSkillCatalog();
+    runtime = new CodexRuntime({ ...options, activeSkillCatalog: catalog });
+    const context = await runtime.open(profile);
+    await expect(catalog.list(profile.cwd)).resolves.toContain('orchestration');
+    await context.close();
+    await expect(catalog.list(profile.cwd)).resolves.toEqual([]);
   });
 
   it('switches to the bundled executable once for a missing required catalog method', async () => {

@@ -146,6 +146,10 @@ function makeTabManagerMock(
   const activeTabIdSignal = signal<string | null>(null);
   return {
     tabs: tabsSignal.asReadonly(),
+    findTabByIdAcrossWorkspaces: (id: string) => {
+      const tab = tabsSignal().find((candidate) => candidate.id === id);
+      return tab ? { tab, workspacePath: '/workspace' } : null;
+    },
     closedTab: closedTabSignal.asReadonly(),
     onTabClosed: (listener: (event: ClosedTabEvent) => void) => {
       listeners.add(listener);
@@ -612,6 +616,32 @@ describe('StreamRouter (authoritative — Phase 3)', () => {
         id: 'perm-no-session',
         sessionId: undefined,
       });
+      expect(router.routePermissionPrompt(prompt)).toEqual([]);
+      expect(permissionHandler.attachPromptTargets).not.toHaveBeenCalled();
+    });
+
+    it('routes a first-turn prompt to its live tab before the conversation is bound', () => {
+      const tabId = newTabId();
+      tabManager._setTabs([{ id: tabId, claudeSessionId: null }]);
+      const prompt = makePermissionRequest({
+        id: 'perm-first-turn',
+        tabId,
+        sessionId: undefined,
+      });
+
+      expect(router.routePermissionPrompt(prompt)).toEqual([tabId]);
+      expect(permissionHandler.attachPromptTargets).toHaveBeenCalledWith(
+        'perm-first-turn', [tabId],
+      );
+    });
+
+    it('does not route a direct tab id after that tab closes', () => {
+      const prompt = makePermissionRequest({
+        id: 'perm-closed-tab',
+        tabId: newTabId(),
+        sessionId: undefined,
+      });
+
       expect(router.routePermissionPrompt(prompt)).toEqual([]);
       expect(permissionHandler.attachPromptTargets).not.toHaveBeenCalled();
     });

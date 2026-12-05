@@ -23,6 +23,7 @@ import {
 const workspaceRoot = process.cwd();
 const endpoint = 'https://parity-fixture.invalid/mcp';
 const queryDocsName = 'context7__query_docs';
+const grokQueryDocsName = 'context7_u_uquery_udocs';
 const oversizedName = 'context7__oversized';
 const result = { content: [{ type: 'text' as const, text: 'pong' }] };
 
@@ -195,8 +196,11 @@ describe('authenticated CLI lane MCP gateway parity', () => {
     const request = caller('privileged');
     const plain = await list(request);
     const tagged = await list(request, 'antigravity');
+    const grok = await list(request, 'grok');
 
     expect(names(tagged)).toEqual(names(plain));
+    expect(names(grok)).toContain(grokQueryDocsName);
+    expect(names(grok)).not.toContain(queryDocsName);
     expect(names(plain)).toEqual(expect.arrayContaining([
       'ptah_workspace_analyze',
       queryDocsName,
@@ -211,12 +215,13 @@ describe('authenticated CLI lane MCP gateway parity', () => {
       .filter(({ bytes }) => bytes > ANTIGRAVITY_TOOL_DECLARATION_BUDGET)).toEqual([]);
 
     const args = { message: 'fixture request' };
-    for (const cli of [undefined, 'antigravity']) {
-      const reply = await request(cli, 'tools/call', { name: queryDocsName, arguments: args });
+    for (const cli of [undefined, 'antigravity', 'grok']) {
+      const reply = await request(cli, 'tools/call', { name: cli === 'grok' ? grokQueryDocsName : queryDocsName, arguments: args });
       expect(reply.result).toEqual(result);
     }
-    expect(upstream.callTool).toHaveBeenCalledTimes(2);
+    expect(upstream.callTool).toHaveBeenCalledTimes(3);
     expect(upstream.callTool.mock.calls.map(([name, input]) => [name, input])).toEqual([
+      ['query-docs', args],
       ['query-docs', args],
       ['query-docs', args],
     ]);

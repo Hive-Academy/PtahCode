@@ -5,6 +5,7 @@
  * (getCommandIcon scope mapping).
  */
 
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   type LucideIconData,
@@ -18,6 +19,8 @@ import {
 import { CommandDiscoveryFacade } from './command-discovery.facade';
 import { ClaudeRpcService, RpcResult } from './claude-rpc.service';
 import { VSCodeService, type WebviewConfig } from './vscode.service';
+import { AuthStateService } from './auth-state.service';
+import { PtahCliStateService } from './ptah-cli-state.service';
 
 function rpcSuccess<T>(data: T): RpcResult<T> {
   return new RpcResult<T>(true, data, undefined, undefined);
@@ -39,10 +42,14 @@ describe('CommandDiscoveryFacade', () => {
   let facade: CommandDiscoveryFacade;
   let mockRpc: ReturnType<typeof buildMockRpc>;
   let workspaceRoot: string;
+  let providerId: ReturnType<typeof signal<string>>;
+  let ptahCliId: ReturnType<typeof signal<string | null>>;
 
   beforeEach(() => {
     mockRpc = buildMockRpc();
     workspaceRoot = 'D:\\ws\\alpha';
+    providerId = signal('anthropic');
+    ptahCliId = signal<string | null>(null);
     const mockVsCode = {
       config: () => ({ workspaceRoot }) as WebviewConfig,
     } as unknown as VSCodeService;
@@ -51,6 +58,8 @@ describe('CommandDiscoveryFacade', () => {
         CommandDiscoveryFacade,
         { provide: ClaudeRpcService, useValue: mockRpc },
         { provide: VSCodeService, useValue: mockVsCode },
+        { provide: AuthStateService, useValue: { activeProviderId: providerId } },
+        { provide: PtahCliStateService, useValue: { selectedAgentId: ptahCliId } },
       ],
     });
     facade = TestBed.inject(CommandDiscoveryFacade);
@@ -67,6 +76,71 @@ describe('CommandDiscoveryFacade', () => {
     expect(facade.commands()).toEqual([]);
     expect(facade.isCached()).toBe(false);
     expect(facade.error()).toBeNull();
+  });
+
+  it('refetches for the active provider and drops the prior catalog', async () => {
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [
+      { name: 'claude-only', description: 'Claude', scope: 'builtin' },
+    ] }));
+    await facade.fetchCommands();
+    providerId.set('openai-codex');
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [
+      { name: 'codex-skill', description: 'Codex', scope: 'project' },
+    ] }));
+    await facade.fetchCommands();
+    expect(facade.commands().map((command) => command.name)).toEqual(['codex-skill']);
+    expect(mockRpc.call).toHaveBeenLastCalledWith('autocomplete:commands',
+      expect.objectContaining({ providerId: 'openai-codex' }));
+    ptahCliId.set('selected-agent');
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [] }));
+    await facade.fetchCommands();
+    expect(facade.commands()).toEqual([]);
+    expect(mockRpc.call).toHaveBeenLastCalledWith('autocomplete:commands',
+      expect.objectContaining({ providerId: 'ptah-cli' }));
+  });
+
+  it('drops a prior provider response after a switch', async () => {
+    let finish!: (value: RpcResult<{ commands: unknown[] }>) => void;
+    mockRpc.call.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const first = facade.fetchCommands();
+    providerId.set('openai-codex');
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [
+      { name: 'codex-skill', description: 'Codex', scope: 'project' },
+    ] }));
+    await facade.fetchCommands();
+    finish(rpcSuccess({ commands: [
+      { name: 'claude-only', description: 'Claude', scope: 'builtin' },
+    ] }));
+    await first;
+    expect(facade.commands().map((command) => command.name)).toEqual(['codex-skill']);
+  });
+
+  it('drops a response when the provider changes before another fetch starts', async () => {
+    let finish!: (value: RpcResult<{ commands: unknown[] }>) => void;
+    mockRpc.call.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const pending = facade.fetchCommands();
+    providerId.set('openai-codex');
+    finish(rpcSuccess({ commands: [
+      { name: 'claude-only', description: 'Claude', scope: 'builtin' },
+    ] }));
+    await pending;
+    expect(facade.commands()).toEqual([]);
+    expect(facade.isLoading()).toBe(false);
+    expect(facade.isCached()).toBe(false);
+  });
+
+  it('refreshes the live Codex catalog on each picker open', async () => {
+    providerId.set('openai-codex');
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [
+      { name: 'first', description: 'Codex', scope: 'project' },
+    ] }));
+    await facade.fetchCommands();
+    mockRpc.call.mockResolvedValueOnce(rpcSuccess({ commands: [
+      { name: 'second', description: 'Codex', scope: 'project' },
+    ] }));
+    await facade.fetchCommands();
+    expect(facade.commands().map((command) => command.name)).toEqual(['second']);
+    expect(mockRpc.call).toHaveBeenCalledTimes(2);
   });
 
   // ── Workspace-switch invalidation (TASK_2026_200) ─────────────────────────
@@ -207,6 +281,7 @@ describe('CommandDiscoveryFacade', () => {
       expect(mockRpc.call).toHaveBeenCalledWith('autocomplete:commands', {
         query: '',
         maxResults: 100,
+        providerId: 'anthropic',
         workspaceRoot: 'D:\\ws\\alpha',
       });
     });
@@ -219,7 +294,7 @@ describe('CommandDiscoveryFacade', () => {
 
       const params = mockRpc.call.mock.calls[0][1] as Record<string, unknown>;
       expect('workspaceRoot' in params).toBe(false);
-      expect(params).toEqual({ query: '', maxResults: 100 });
+      expect(params).toEqual({ query: '', maxResults: 100, providerId: 'anthropic' });
     });
   });
 

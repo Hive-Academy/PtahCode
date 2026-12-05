@@ -3,8 +3,9 @@
  *
  * Owns the harness wizard's local filesystem surface:
  *   - `createSkillPlugin` writes a custom skill plugin to
- *     `~/.ptah/plugins/ptah-harness-{slug}/skills/{slug}/SKILL.md` (frontmatter
- *     escaping + tool-name sanitisation included).
+ *     `<Ptah home>/plugins/ptah-harness-{slug}/skills/{slug}/SKILL.md`
+ *     (frontmatter escaping + tool-name sanitisation included). Ptah Dev uses
+ *     its isolated home directory.
  *   - `discoverMcpServers` reads `.vscode/mcp.json` and `.mcp.json` from the
  *     workspace root, prefixing the always-on built-in `ptah-mcp` server. ENOENT
  *     is silent; other read errors are logged via the injected `Logger`.
@@ -17,17 +18,17 @@
  * `resolveCurrentPluginPaths()` is the single source of truth for every junction
  * call site instead of an ad-hoc merge at one of them.
  *
- * Behaviour is byte-identical to the pre-extraction implementation — the only
- * change is WHERE the code lives.
+ * The writer uses the same Ptah home resolver as plugin discovery, including
+ * the isolated Dev root.
  */
 
 import * as fs from 'fs/promises';
-import * as os from 'os';
 import * as path from 'path';
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
+  resolvePtahHomeDir,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type { UserLayerMirrorService } from '@ptah-extension/agent-generation';
@@ -52,8 +53,8 @@ export class HarnessFsService {
     @inject(HARNESS_TOKENS.WORKSPACE_CONTEXT)
     private readonly workspaceContext: HarnessWorkspaceContextService,
     /**
-     * Mirror the plugin we just wrote into `~/.ptah/user/skills/<slug>` the
-     * moment it exists.
+     * Mirror the plugin we just wrote into the active Ptah home's
+     * `user/skills/<slug>` directory as soon as it exists.
      *
      * Without this, a harness-authored skill reached the workspace only through
      * the junction overlay: no user-layer clone, therefore no sidecar, no
@@ -69,7 +70,7 @@ export class HarnessFsService {
   ) {}
 
   /**
-   * Create a custom skill plugin under `~/.ptah/plugins/ptah-harness-{slug}/`.
+   * Create a custom skill plugin under the active Ptah home directory.
    *
    * The skill name is normalised to a kebab-case slug. YAML frontmatter values
    * are escaped to prevent malformed output for names/descriptions containing
@@ -94,8 +95,7 @@ export class HarnessFsService {
     }
 
     const pluginDir = path.join(
-      os.homedir(),
-      '.ptah',
+      resolvePtahHomeDir(),
       'plugins',
       `ptah-harness-${sanitizedName}`,
     );
