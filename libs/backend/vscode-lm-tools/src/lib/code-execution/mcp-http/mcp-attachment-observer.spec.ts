@@ -137,3 +137,103 @@ describe('MCP attachment attempt attribution', () => {
     );
   });
 });
+
+describe('authenticated main-chat session evidence', () => {
+  afterEach(() => mcpAttachmentObserver.clear());
+
+  const key = {
+    port: 4888,
+    sessionId: 'tab-a',
+    workspaceRoot: '/Projects/Ptah/',
+    toolProfile: 'coding' as const,
+  };
+
+  it('waits for a served catalog for the exact authenticated session', async () => {
+    let settled = false;
+    const waiting = mcpAttachmentObserver.waitForSessionCatalog(key, 1000)
+      .then((evidence) => { settled = true; return evidence; });
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time: Date.now() });
+    mcpAttachmentObserver.recordSessionEvidence(
+      { ...key, sessionId: 'other-tab' },
+      { kind: 'catalog-served', time: Date.now() },
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    const time = Date.now();
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time });
+    expect((await waiting)?.catalogServedAt).toBe(time);
+    expect((await mcpAttachmentObserver.waitForSessionCatalog(key, 1000))?.catalogServedAt)
+      .toBe(time);
+  });
+
+  it('releases session catalog waiters on abort, timeout and port close', async () => {
+    const abort = new AbortController();
+    const aborted = mcpAttachmentObserver.waitForSessionCatalog(key, 1000, abort.signal);
+    abort.abort();
+    expect(await aborted).toBeUndefined();
+    expect(await mcpAttachmentObserver.waitForSessionCatalog(key, 1)).toBeUndefined();
+    const closed = mcpAttachmentObserver.waitForSessionCatalog(key, 1000);
+    mcpAttachmentObserver.clearPort(key.port);
+    expect(await closed).toBeUndefined();
+  });
+
+  it('does not reuse a catalog from an older attachment to the same tab', async () => {
+    const oldTime = Date.now() - 100;
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: oldTime });
+    let settled = false;
+    const waiting = mcpAttachmentObserver.waitForSessionCatalog(key, 1000, undefined, oldTime + 1)
+      .then((evidence) => { settled = true; return evidence; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    const newTime = Date.now();
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: newTime });
+    expect((await waiting)?.catalogServedAt).toBe(newTime);
+  });
+
+  it('keeps handshake, catalog served, and tool-call outcomes separate', () => {
+    const time = Date.now();
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time });
+    expect(mcpAttachmentObserver.getSessionEvidence(key)).toMatchObject({
+      initializedAt: time,
+      workspaceRoot: '/projects/ptah',
+    });
+    expect(mcpAttachmentObserver.getSessionEvidence(key)?.catalogServedAt).toBeUndefined();
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'catalog-served', time: time + 1 });
+    mcpAttachmentObserver.recordSessionEvidence(key, {
+      kind: 'tool-call', time: time + 2, outcome: 'denied', category: 'ptah',
+    });
+    expect(mcpAttachmentObserver.getSessionEvidence(key)).toMatchObject({
+      initializedAt: time,
+      catalogServedAt: time + 1,
+      lastToolCall: { time: time + 2, outcome: 'denied' },
+    });
+  });
+
+  it('isolates port, session, workspace, and profile and clears a closed port', () => {
+    const time = Date.now();
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time });
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, port: 4889 })).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, sessionId: 'tab-b' })).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, workspaceRoot: '/projects/other' })).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, toolProfile: 'apps' })).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, workspaceRoot: '/projects/ptah' })?.initializedAt).toBe(time);
+    mcpAttachmentObserver.recordSessionEvidence({ ...key, port: 4889 }, { kind: 'initialize', time });
+    mcpAttachmentObserver.clearPort(4888);
+    expect(mcpAttachmentObserver.getSessionEvidence(key)).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, port: 4889 })).toBeDefined();
+  });
+
+  it('expires evidence and caps independent sessions at 512', () => {
+    mcpAttachmentObserver.recordSessionEvidence(key, { kind: 'initialize', time: 0 });
+    expect(mcpAttachmentObserver.getSessionEvidence(key)).toBeUndefined();
+    const time = Date.now();
+    for (let index = 0; index < 513; index++) {
+      mcpAttachmentObserver.recordSessionEvidence(
+        { ...key, sessionId: `tab-${index}` },
+        { kind: 'initialize', time },
+      );
+    }
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, sessionId: 'tab-0' })).toBeUndefined();
+    expect(mcpAttachmentObserver.getSessionEvidence({ ...key, sessionId: 'tab-512' })).toBeDefined();
+  });
+});

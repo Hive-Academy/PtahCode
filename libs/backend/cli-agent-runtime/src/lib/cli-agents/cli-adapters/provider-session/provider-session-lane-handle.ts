@@ -115,7 +115,7 @@ function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined
       const content = readFileSync(join(directory, 'AGENTS.md'), 'utf8').trim();
       if (content) guidance.push(content);
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
       logger?.warn('[AcpSessionHandle] Could not read Grok workspace guidance', {
         directory,
         error: error instanceof Error ? error.message : String(error),
@@ -334,7 +334,7 @@ export function createProviderSessionLaneHandle(
     profile,
     options: {
       ...options,
-    mcp: buildLaneMcpAttachments(options, profile.vendor === 'grok' ? 'grok' : undefined),
+      mcp: buildLaneMcpAttachments(options, profile.vendor === 'grok' ? 'grok' : undefined),
       attachMethod: 'resume',
       attachFailure: 'new-session',
       promptTimeoutMs: LANE_ACP_PROMPT_TIMEOUT_MS,

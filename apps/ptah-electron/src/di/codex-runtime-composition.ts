@@ -8,6 +8,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { mcpAttachmentObserver } from '@ptah-extension/vscode-lm-tools';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IMcpCallerCredentials,
@@ -855,6 +856,7 @@ function createElectronCodexAdapterPorts(
     createScope,
     broadcaster,
     tabId,
+    catalogProbe: mcpAttachmentObserver,
     mcpCredentials: container.isRegistered(
       PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
       true,

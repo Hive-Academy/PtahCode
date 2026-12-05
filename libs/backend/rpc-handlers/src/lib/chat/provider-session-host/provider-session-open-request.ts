@@ -93,6 +93,8 @@ export interface ProviderSessionOpenInput {
   readonly nativeSessionId?: string;
   readonly model?: string;
   readonly permission?: PermissionLevel;
+  /** Main-chat send requires a live Ptah attachment; history reads do not. */
+  readonly requirePtahMcp?: boolean;
   /**
    * The chat session's open options. Absent (a history read): the options
    * the chat last acquired this session with while it still owns it, so the
@@ -263,6 +265,7 @@ export function createProviderSessionOpenRequests(
           ? { nativeSessionId: input.nativeSessionId }
           : {}),
         ...(input.open?.ptahMcp === false ? { ptahMcp: false } : {}),
+        ...(input.requirePtahMcp ? { requirePtahMcp: true } : {}),
         ...(input.open?.mcpToolProfile === 'apps'
           ? { toolProfile: 'apps' as const }
           : {}),

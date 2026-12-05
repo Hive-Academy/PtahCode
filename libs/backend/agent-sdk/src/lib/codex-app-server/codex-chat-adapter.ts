@@ -119,6 +119,8 @@ export interface CodexChatAdapterPorts {
     readonly resume?: CodexThreadIdentity;
     /** Resolved MCP secrets for this open only; never stored, logged or persisted. */
     readonly secrets?: CodexMcpSecrets;
+    /** Electron main chat waits for its authenticated Ptah catalog before turn/start. */
+    readonly awaitPtahCatalog?: (signal: AbortSignal) => Promise<boolean>;
   }>;
   createScope(sink: ApprovalSink): CodexChatScope;
   /** Host-owned resolution for a session scope; absent hosts resolve the runtime token. */
@@ -191,7 +193,7 @@ export interface CodexChatDriverGate {
 /** Thin native consumer. No SDK, proxy, transcript storage, or protocol parsing. */
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
-  private readonly opening = new Map<string, { cancelled: boolean }>();
+  private readonly opening = new Map<string, { cancelled: boolean; abortController: AbortController }>();
   private disposed = false;
   private generation = 0;
   private resolved?: Parameters<
@@ -319,6 +321,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
   async reset(): Promise<void> {
     this.disposed = true;
     const generation = ++this.generation;
+    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
     await Promise.all(
       [...this.sessions.values()].map((session) => this.close(session)),
     );
@@ -327,6 +330,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
   dispose(): void {
     this.generation++;
     this.disposed = true;
+    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
     for (const session of this.sessions.values()) this.endSession(session.id);
   }
 
@@ -395,7 +399,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('unavailable', 'open');
     if (this.opening.has(key) || (resumeId && this.opening.has(resumeId)))
       throw new CodexChatAdapterError('busy', 'open');
-    const opening = { cancelled: false };
+    const opening = { cancelled: false, abortController: new AbortController() };
     this.opening.set(key, opening);
     if (resumeId) this.opening.set(resumeId, opening);
     const generation = this.generation;
@@ -451,6 +455,13 @@ export class CodexChatAdapter implements NativeChatAdapter {
       const id = SessionId.from(context.identity.threadId);
       if (resumeId && id !== resumeId)
         throw new CodexChatAdapterError('identity-mismatch', 'identity');
+      this.checkOpening(opening, generation);
+      if (prepared.awaitPtahCatalog) {
+        const catalogReady = await prepared.awaitPtahCatalog(opening.abortController.signal);
+        this.checkOpening(opening, generation);
+        if (!catalogReady)
+          throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
+      }
       const text = config.prompt ?? '';
       const command = !resumeId && consumer === 'chat'
         ? /^\/([a-z][\w:@.-]*)(?=\s|$)/i.exec(text.trimStart())?.[1]

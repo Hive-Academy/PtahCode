@@ -7,6 +7,7 @@ export class CodexChatAdapterError extends Error {
       | 'unsupported'
       | 'unsupported-command'
       | 'unavailable'
+      | 'ptah-mcp-unavailable'
       | 'busy'
       | 'runtime-failed'
       | 'resume-profile-changed'

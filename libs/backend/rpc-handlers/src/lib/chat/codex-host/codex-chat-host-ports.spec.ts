@@ -44,6 +44,10 @@ jest.mock('@ptah-extension/agent-sdk', () => {
     typeof import('../../../../../agent-sdk/src/lib/system-abort-permission-message')
   >('../../../../../agent-sdk/src/lib/system-abort-permission-message');
   return {
+    CodexChatAdapterError: jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error')
+    >('../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error')
+      .CodexChatAdapterError,
     presentCodexApproval: jest.requireActual<
       typeof import('../../../../../agent-sdk/src/lib/codex-app-server/codex-tool-presentation')
     >(
@@ -453,6 +457,7 @@ describe('Codex chat host ports', () => {
       const h = harness();
       const input = {
         ...config(),
+        ...(mcpServerRunning ? {} : { consumer: 'gateway' as const }),
         mcpServerRunning,
         workflowsDisabled: false,
         includePartialMessages: true,
@@ -467,6 +472,7 @@ describe('Codex chat host ports', () => {
         expect(profile.model).toBe('gpt-5');
         expect(prepare.mock.calls[0][0]).toEqual({
           ...config(),
+          ...(mcpServerRunning ? {} : { consumer: 'gateway' }),
           mcpServerRunning,
           mcpServersOverride: {},
         });
@@ -532,16 +538,47 @@ describe('Codex chat host ports', () => {
     );
     expect(JSON.stringify(prepared.profile)).not.toContain(mcpToken);
   });
+  it('waits on the authenticated tab catalog for an attached main chat', async () => {
+    const h = harness();
+    const waitForSessionCatalog = jest.fn<Promise<{ catalogServedAt: number } | undefined>, []>(
+      async () => ({ catalogServedAt: Date.now() }),
+    );
+    h.deps.catalogProbe = { waitForSessionCatalog };
+    const prepared = await h.ports.profile({
+      ...config(), tabId: chatTab, mcpServerRunning: true,
+    });
+    const abort = new AbortController();
+    expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(true);
+    expect(waitForSessionCatalog).toHaveBeenCalledWith(
+      {
+        port: 51820,
+        sessionId: chatTab,
+        workspaceRoot: prepared.profile.cwd,
+        toolProfile: 'coding',
+      },
+      15_000,
+      abort.signal,
+      expect.any(Number),
+    );
+    waitForSessionCatalog.mockResolvedValueOnce(undefined);
+    expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(false);
+  });
   it.each([false, undefined] as const)(
-    'attaches no Ptah server when MCP running is %s',
+    'attaches no Ptah server for a secondary consumer when MCP running is %s',
     async (mcpServerRunning) => {
       const { profile } = await harness().ports.profile({
         ...config(),
+        consumer: 'gateway',
         mcpServerRunning,
       });
       expect(profile.mcpServers).toEqual([]);
     },
   );
+  it('refuses a normal main chat when the local Ptah MCP server is down', async () => {
+    await expect(harness().ports.profile({
+      ...config(), mcpServerRunning: false,
+    })).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
+  });
   async function resumable(h: ReturnType<typeof harness>) {
     const { profile } = await h.ports.profile(config());
     h.readResumeIdentity.mockResolvedValue({
@@ -968,6 +1005,7 @@ describe('Codex chat host ports', () => {
     it('retains a user Ptah server when the host has no session URL', async () => {
       const { profile } = await harness().ports.profile({
         ...config(),
+        consumer: 'gateway',
         mcpServerRunning: false,
         mcpServersOverride: {
           ptah: { type: 'http', url: 'https://proxy.example.invalid/ptah' },
@@ -984,17 +1022,19 @@ describe('Codex chat host ports', () => {
       expect(profile.developerPrompt ?? '').not.toContain('Ptah workspace tools:');
     });
 
-    it('omits the Ptah tool policy when the host credential cannot be issued', async () => {
+    it('fails main chat when the host Ptah credential cannot be issued', async () => {
       const h = harness();
       h.mcpCredentials.issue.mockImplementation(() => {
         throw new Error('credential unavailable');
       });
-      const { profile } = await h.ports.profile({
+      await expect(h.ports.profile({
         ...config(),
         mcpServerRunning: true,
-      });
-      expect(profile.mcpServers).toEqual([]);
-      expect(profile.developerPrompt ?? '').not.toContain('Ptah workspace tools:');
+      })).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'Ptah MCP credential is unavailable for Codex chat.',
+        { code: 'codex-ptah-mcp-credential-unavailable' },
+      );
     });
 
     it('keeps every secret value out of logs, profile, fingerprint, identity, metadata and notices', async () => {

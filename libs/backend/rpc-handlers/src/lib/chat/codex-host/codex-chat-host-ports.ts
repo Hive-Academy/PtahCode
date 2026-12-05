@@ -3,7 +3,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { CodexHomeAuthService } from '@ptah-extension/auth-providers';
-import { PTAH_MCP_PORT, PTAH_UI_HINT_CODEX } from '@ptah-extension/agent-sdk';
+import { CodexChatAdapterError, PTAH_MCP_PORT, PTAH_UI_HINT_CODEX } from '@ptah-extension/agent-sdk';
 import type {
   CodexChatAdapterPorts,
   HostAttentionCoordinator,
@@ -20,6 +20,7 @@ import {
 } from '@ptah-extension/codex-runtime';
 import type { IMcpCallerCredentials } from '@ptah-extension/platform-core';
 import { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from '@ptah-extension/platform-core';
+import type { McpSessionEvidence, McpSessionEvidenceKey } from '@ptah-extension/vscode-lm-tools';
 import {
   type McpHttpServerOverride,
   codexSandboxModeSchema,
@@ -58,6 +59,15 @@ export interface CodexChatHostPortsDeps
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
+  /** Authenticated session evidence from the Ptah MCP HTTP server. */
+  catalogProbe?: {
+    waitForSessionCatalog(
+      key: McpSessionEvidenceKey,
+      timeoutMs: number,
+      signal?: AbortSignal,
+      notBefore?: number,
+    ): Promise<McpSessionEvidence | undefined>;
+  };
   /** Releases the host notice the webview attention observer raised for a request. */
   hostAttention?: Pick<HostAttentionCoordinator, 'resolve'>;
   /**
@@ -78,6 +88,7 @@ export interface CodexChatHostPorts extends Omit<
 }
 
 export const CODEX_CHAT_PTAH_AUTH_REFERENCE = 'mcp.ptah.authorization';
+const CODEX_CHAT_CATALOG_TIMEOUT_MS = 15_000;
 
 /** Ptah MCP is running but the chat has neither a tab id nor a session id to route by. */
 export class CodexChatRoutingError extends Error {
@@ -250,6 +261,11 @@ export function createCodexChatHostPorts(
         stripped,
       } = classifyCodexChatOptions(withoutRuntimeConsumer(input));
       const attachPtahMcp = input.mcpServerRunning === true;
+      // A normal chat must not quietly continue tool-less when the local MCP
+      // server was unavailable at admission. Secondary gateway consumers may
+      // intentionally run without it.
+      if (consumer === 'chat' && input.mcpServerRunning === false)
+        throw new CodexChatAdapterError('ptah-mcp-unavailable', 'profile');
       if (stripped.includes('thinking')) {
         deps.logger.info(
           'Thinking is not applied to Codex chat; Codex uses native effort.',
@@ -335,6 +351,7 @@ export function createCodexChatHostPorts(
         mcpServers.set(server.name, server);
       }
       const secrets = new Map(user.secrets);
+      let attachmentSince = 0;
       if (ptahSessionUrl) {
         for (const reference of secrets.keys()) {
           if (reference.startsWith('mcp.ptah.')) secrets.delete(reference);
@@ -342,6 +359,7 @@ export function createCodexChatHostPorts(
       }
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
         try {
+          attachmentSince = Date.now();
           if (!deps.mcpCredentials || !routingId)
             throw new Error('Codex chat credential port is unavailable');
           const tab = TabId.safeParse(input.tabId ?? '');
@@ -389,8 +407,11 @@ export function createCodexChatHostPorts(
         } catch {
           mcpServers.delete('ptah');
           deps.logger.warn(
-            'Ptah MCP credential is unavailable; Codex chat starts without Ptah tools.',
+            'Ptah MCP credential is unavailable for Codex chat.',
+            { code: 'codex-ptah-mcp-credential-unavailable' },
           );
+          if (consumer === 'chat')
+            throw new CodexChatAdapterError('ptah-mcp-unavailable', 'profile');
         }
       }
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
@@ -505,9 +526,28 @@ export function createCodexChatHostPorts(
         deps.billingAuth,
         deps.logger,
       );
+      const awaitPtahCatalog = consumer === 'chat' &&
+        ptahSessionUrl &&
+        mcpServers.get('ptah')?.authReference === CODEX_CHAT_PTAH_AUTH_REFERENCE &&
+        deps.catalogProbe
+        ? async (signal: AbortSignal): Promise<boolean> => {
+            const evidence = await deps.catalogProbe?.waitForSessionCatalog(
+              {
+                port: Number(new URL(ptahSessionUrl).port),
+                sessionId: routingId as string,
+                workspaceRoot: cwd,
+                toolProfile: 'coding',
+              },
+              CODEX_CHAT_CATALOG_TIMEOUT_MS,
+              signal,
+              attachmentSince,
+            );
+            return evidence?.catalogServedAt !== undefined;
+          }
+        : undefined;
       return secrets.size > 0
-        ? { profile, resume, secrets, billingMode }
-        : { profile, resume, billingMode };
+        ? { profile, resume, secrets, billingMode, ...(awaitPtahCatalog && { awaitPtahCatalog }) }
+        : { profile, resume, billingMode, ...(awaitPtahCatalog && { awaitPtahCatalog }) };
     },
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,

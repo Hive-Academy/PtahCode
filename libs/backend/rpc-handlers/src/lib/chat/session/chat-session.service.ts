@@ -1034,6 +1034,11 @@ export class ChatSessionService {
         'Codex chat is busy. Try again when the current operation finishes.',
         'CODEX_BUSY',
       );
+    } else if (adapterError?.code === 'ptah-mcp-unavailable') {
+      failure = new RpcUserError(
+        'Ptah tools did not become ready for Codex chat. Retry this turn.',
+        'CODEX_UNAVAILABLE',
+      );
     } else if (adapterError?.code === 'unavailable') {
       failure = new RpcUserError(
         'Codex chat is unavailable. Reconnect and try again.',
