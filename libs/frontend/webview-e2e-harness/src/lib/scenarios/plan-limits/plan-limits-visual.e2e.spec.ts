@@ -33,7 +33,6 @@ import { installPostMessageBridge } from '../../postmessage-bridge';
 import { installCspStub } from '../../csp-stub';
 import { installRpcAutoResponder } from '../marketplace/marketplace.fixtures';
 import {
-  CLAUDE_A,
   DASHBOARD_SNAPSHOT,
   LIVE_LANE_MESSAGES,
   LOCALE,
@@ -138,8 +137,12 @@ test.describe('plan limits > session inspector', () => {
 
         // (a) RPC snapshot: Sonnet session, 5-hour window at 94%. The Plan
         // limits section owns the notice; the stats show no plan-limit row.
+        // Each provider is one dense plan-limit card; a window is one row,
+        // keyed `<modelScope>|<windowKey>` (limitRowId), so match the key.
+        const sessionCard = limits.locator('ptah-plan-limit-card[data-provider-id="session-provider"]');
         const planTile = (windowKey: string) =>
-          limits.locator(`[data-provider-id="session-provider"] [data-tile-id="plan:${CLAUDE_A.key}:${windowKey}"]`);
+          sessionCard.locator(`[data-testid="plan-limit-row"][data-row-id$="|${windowKey}"]`);
+        await expect(sessionCard.locator('[data-testid="plan-limit-title"]')).toBeVisible();
         await expect(planTile('five_hour')).toContainText('94%');
         await expect(stats).not.toContainText('5-hour');
         const providerRows = limits.locator('ptah-provider-lane-limit-tile');
@@ -147,7 +150,9 @@ test.describe('plan limits > session inspector', () => {
           providerRows.locator(`[data-provider-id="provider:${cli}"]`);
         await expect(providerRows).toHaveCount(5);
         await expect(providerRow('codex')).toContainText('38%');
-        await expect(providerRow('opencode')).toContainText('No usage source');
+        // No usage source: a usage-only card, never a plan meter.
+        await expect(providerRow('opencode')).toContainText('Usage only');
+        await expect(providerRow('opencode').locator('[data-testid="plan-limit-row"]')).toHaveCount(0);
         await expect(providerRow('copilot')).toContainText('Usage not tracked');
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
         await capture(stats, shotPath('session-inspector', 'near', theme, width));
@@ -159,7 +164,7 @@ test.describe('plan limits > session inspector', () => {
         await capture(tile, shotPath('chat-tile', 'at-limit', theme, width));
 
         // (b) Session plan tiles and one limit row per CLI family.
-        const planTiles = limits.locator('[data-provider-id="session-provider"] [data-tile-id]');
+        const planTiles = sessionCard.locator('[data-testid="plan-limit-row"]');
         await expect(providerRows).toHaveCount(5);
         await expect(planTiles.first()).toBeVisible();
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');

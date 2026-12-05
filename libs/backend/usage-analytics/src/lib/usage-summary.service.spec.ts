@@ -622,7 +622,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       knownCostMicroUsd: 50_000, costAuthority: 'provider-reported',
     });
 
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts).toEqual(expect.arrayContaining([
@@ -657,7 +657,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       });
     }
 
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     const grok = summary.facts.filter((fact) => fact.providerId === 'grok');
@@ -698,7 +698,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       knownCostMicroUsd: null, costAuthority: 'unpriced',
     });
 
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
@@ -710,9 +710,71 @@ describe('UsageAnalyticsService ledger valuation', () => {
     ]);
   });
 
+  const writeGrokPrompts = (sessionId: string, prompts: readonly { at: number; costUsdTicks?: number }[]) => {
+    const folder = join(dir, 'sessions', encodeURIComponent(workspace), sessionId);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'updates.jsonl'), prompts.map(({ at, costUsdTicks }, index) => JSON.stringify({
+      timestamp: at, params: { update: { sessionUpdate: 'turn_completed', prompt_id: `p${index}`,
+        usage: { modelUsage: { 'grok-4.5-build': { inputTokens: 100, outputTokens: 1,
+          ...(costUsdTicks === undefined ? {} : { costUsdTicks }) } } } } },
+    })).join('\n'));
+  };
+  const recordGrokTurn = (sessionId: string) => repository.recordUsage({
+    ...usage, eventKey: sessionId, turnId: sessionId, sessionId, providerId: 'grok', modelId: 'grok-4.5',
+    inputTokens: 200, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0,
+    occurredAtMs: timestampMs + 5, coverageStartMs: timestampMs - 5, coverageEndMs: timestampMs + 50,
+    knownCostMicroUsd: null, costAuthority: 'unpriced',
+  });
+
+  it('gives a complete reported Grok cost precedence over the API-rate estimate in every view', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    writeGrokPrompts('grok-reported', [{ at: timestampMs, costUsdTicks: 391_692_000 }]);
+    await recordGrokTurn('grok-reported');
+    await recordGrokTurn('grok-estimated');
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    // Both unpriced rows took the API-rate estimate first.
+    expect(price).toHaveBeenCalledTimes(2);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'provider-reported', costBasis: 'reported',
+        costUsd: 0.039169, inputUncachedTokens: 200 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200 }),
+    ]));
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toHaveLength(2);
+    expect(summary.topSessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: 'grok-reported', costUsd: 0.039169, unpriced: false }),
+      expect.objectContaining({ sessionId: 'grok-estimated', costUsd: 9, unpriced: false }),
+    ]));
+  });
+
+  it('does not present a partially reported Grok ledger row as a complete reported cost', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    // Two disk prompts fall in one ledger row; only the first reports a cost.
+    writeGrokPrompts('grok-mixed', [{ at: timestampMs, costUsdTicks: 391_692_000 }, { at: timestampMs + 10 }]);
+    await recordGrokTurn('grok-mixed');
+    const service = new UsageAnalyticsService({ read: async () => empty },
+      new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'unpriced', costUsd: null,
+        inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'grok-mixed', tokens: 202, costUsd: null, unpriced: true }),
+    ]);
+  });
+
   it('values separate cache buckets per event and uses the same estimates in all ledger views', async () => {
     const router = { getPricing: jest.fn(async () =>
-      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })) };
+      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })), ensureHydrated: async () => false };
     registerProviderPricing({ 'anthropic/claude-opus-5-5': await router.getPricing(), 'claude-opus-5-5': await router.getPricing() });
     const pricing = new UsagePricingService(router);
     const price = jest.spyOn(pricing, 'price');
@@ -816,7 +878,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       queueMicrotask(() => modelBudget.abort());
       return new Promise(() => undefined);
     });
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts).toEqual(expect.arrayContaining([
@@ -838,7 +900,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
     } else {
       read.mockRejectedValue(new Error('fixture read failure'));
     }
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.sources).toContainEqual(expect.objectContaining({
@@ -852,7 +914,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       workspaceKey: workspace + '-worktree', worktreePath: workspace + '-worktree' });
     const foreign = await repository.getOtherWorktreeValuationRows(workspace, repositoryId, timestampMs, timestampMs + 1);
     const foreignBudget = new AbortController();
-    const pricing = new UsagePricingService({ getPricing: async () => null });
+    const pricing = new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false });
     if (reason === 'row limit') {
       const overflow = { ...foreign[0], needsPrice: 0 };
       jest.spyOn(repository, 'getOtherWorktreeValuationRows')
@@ -934,7 +996,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       coverageStartMs: timestampMs + 29, coverageEndMs: timestampMs + 45,
       inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, billable: false,
     });
-    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null) });
+    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null), ensureHydrated: async () => false });
     const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspacePath);
     expect(summary.facts).toEqual(expect.arrayContaining([

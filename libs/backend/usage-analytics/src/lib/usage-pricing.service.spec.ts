@@ -10,11 +10,52 @@ const row: UsageContribution = {
 };
 
 describe('UsagePricingService', () => {
-  const router = { getPricing: jest.fn<Promise<null | { inputCostPerToken: number; outputCostPerToken: number; cacheReadCostPerToken?: number; cacheCreationCostPerToken?: number }>, [string]>() };
+  const router = {
+    getPricing: jest.fn<Promise<null | { inputCostPerToken: number; outputCostPerToken: number; cacheReadCostPerToken?: number; cacheCreationCostPerToken?: number }>, [string]>(),
+    ensureHydrated: jest.fn<Promise<boolean>, []>(),
+  };
   const service = new UsagePricingService(router);
 
   afterEach(resetPricingMapForTesting);
-  beforeEach(() => router.getPricing.mockReset());
+  beforeEach(() => {
+    router.getPricing.mockReset();
+    router.ensureHydrated.mockReset().mockResolvedValue(false);
+  });
+
+  const kimiAlias = { ...row, providerId: 'kimi-cli', modelId: 'kimi-for-coding',
+    inputUncachedTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 };
+
+  it('joins the catalog warmup before reading the subscription rate on a cold start', async () => {
+    router.ensureHydrated.mockImplementation(async () => {
+      registerProviderPricing({ 'moonshotai/kimi-k2.7-code': {
+        inputCostPerToken: 0.63e-6, outputCostPerToken: 3.5e-6, cacheReadCostPerToken: 0.15e-6,
+      } });
+      return true;
+    });
+    const result = await service.price(kimiAlias);
+    expect(router.ensureHydrated).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ costSource: 'model-priced', priceSource: 'openrouter' });
+    expect(result.costUsd).toBeCloseTo(4.28, 9);
+  });
+
+  it('falls back to the bundled subscription rate when the catalog warmup outlasts the budget', async () => {
+    router.ensureHydrated.mockReturnValue(new Promise(() => undefined));
+    const deadline = new AbortController();
+    const result = await service.price(kimiAlias, deadline);
+    expect(deadline.signal.aborted).toBe(true);
+    expect(result).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
+    expect(result.costUsd).toBeCloseTo(4.28, 9);
+    // The expired budget is shared: later rows skip the lookup.
+    expect(await service.price(kimiAlias, deadline)).toEqual(result);
+    expect(router.ensureHydrated).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps provider reported subscription spend after joining the catalog warmup', async () => {
+    expect(await service.price({ ...kimiAlias, reportedCostUsd: 0.42 })).toMatchObject({
+      costUsd: 0.42, costSource: 'provider-reported', costBasis: 'reported',
+    });
+    expect(router.ensureHydrated).toHaveBeenCalledTimes(1);
+  });
 
   it('uses provider reported spend before any model estimate', async () => {
     router.getPricing.mockResolvedValue({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.002 });

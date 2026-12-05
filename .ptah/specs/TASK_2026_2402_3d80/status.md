@@ -52,3 +52,9 @@ no live-recheck.md or screenshots exist. The narrow re-check must be rerun.
   main sessions; sparkline needs history sampling; light-theme contrast unverified.
 - Workspace main-chat provider left as Antigravity / Gemini 4 Hydrogen (Low) by live tests.
 - Lane budgets: Codex weekly ~94% (resets 2026-12-10); Grok at usage limit.
+
+## 2026-12-05 successor session
+- Renderer rebuilt (copy-renderer-dev exit 0, 21:23 local). Live re-check: live-recheck.md —
+  D1, D2, V1, V3, V4 PASS; V2 PASS (Kimi rows not checkable); new N1 (empty Kimi card) fixed in
+  code + spec; N2–N5 follow-ups.
+- Committed eae60fb1f7 (screenshots kept local, 70 MB, not committed). Push + PR in progress.

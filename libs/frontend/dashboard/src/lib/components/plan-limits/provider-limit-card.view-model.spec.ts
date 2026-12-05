@@ -96,7 +96,7 @@ describe('provider-limit-card.view-model', () => {
     };
     const failed = card(owner([], {
       owner: kimiOwner,
-      status: 'unavailable',
+      status: 'cli-unavailable',
       statusReason: 'cli-timeout',
       source: undefined,
       readAt: undefined,
@@ -107,7 +107,7 @@ describe('provider-limit-card.view-model', () => {
 
     const unread = card(owner([], {
       owner: kimiOwner,
-      status: 'unavailable',
+      status: 'cli-unavailable',
       source: undefined,
       readAt: undefined,
     })).vm;
@@ -255,5 +255,79 @@ describe('provider-limit-card.view-model', () => {
     expect(resets.map((item) => item.value)).toEqual(['in 2d 3h · Mon 15:00']);
     const row = vm.pools.flatMap((pool) => pool.rows).find((entry) => entry.label === 'Weekly' && entry.percent !== null);
     expect(row?.resetAbsolute).toBe('Mon 15:00');
+  });
+  // Review fix: an owner-level hit ("limit reached", window unknown) drives
+  // the header badge, the panel count and the rank, as on the chat card.
+  describe('owner-level limit hits', () => {
+    const hit = (overrides: Partial<PlanLimitOwnerSnapshot['ownerEvidence'][number]> = {}) => ({
+      source: 'stream-event' as const,
+      observedAt: NOW - MIN,
+      resetsAt: NOW + 60 * MIN,
+      ...overrides,
+    });
+    const antigravity = {
+      key: 'antigravity#account:c91f00000000c91f',
+      providerId: 'antigravity',
+      identityKind: 'account' as const,
+      label: 'Antigravity',
+    };
+
+    it('marks a card with healthy windows at limit and ranks it first', () => {
+      const result = card(owner([win({ used: { kind: 'percent', percent: 10 } })], { ownerEvidence: [hit()] }));
+      expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'At limit', tone: 'err' });
+      expect(result.vm.status?.title).toContain('did not say which window');
+      expect(result.rank).toBe(0);
+      expect(result.vm.notice).toContain('Limit hit - window unknown');
+    });
+
+    it('marks a card with no windows at limit', () => {
+      const result = card(owner([], { ownerEvidence: [hit({ resetsAt: undefined })] }));
+      expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'At limit' });
+      expect(result.vm.status?.title).toContain('Reset time unknown');
+      expect(result.rank).toBe(0);
+      expect(result.vm.pools).toEqual([]);
+    });
+
+    it('names the pool of a hit scoped to a pool that is not in use', () => {
+      const result = buildProviderLimitCard(
+        owner(
+          [agy('Gemini Models', 'weekly', 20), agy('Claude and GPT models', 'weekly', 30)],
+          { owner: antigravity, ownerEvidence: [hit({ modelScope: 'antigravity/claude-gpt' })] },
+        ),
+        { selected: true, now: NOW, time: TIME, activePoolKey: 'antigravity/gemini' },
+      );
+      expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'Claude and GPT at limit' });
+      expect(result.rank).toBe(0);
+    });
+
+    it('reads a hit on the pool in use as At limit', () => {
+      const result = buildProviderLimitCard(
+        owner([agy('Gemini Models', 'weekly', 20)], {
+          owner: antigravity,
+          ownerEvidence: [hit({ modelScope: 'antigravity/gemini' })],
+        }),
+        { selected: true, now: NOW, time: TIME, activePoolKey: 'antigravity/gemini' },
+      );
+      expect(result.vm.status?.text).toBe('At limit');
+    });
+
+    it('ignores expired and estimated evidence', () => {
+      const result = card(owner([win({ used: { kind: 'percent', percent: 10 } })], {
+        ownerEvidence: [hit({ resetsAt: NOW - MIN }), hit({ source: 'estimated' })],
+      }));
+      expect(result.vm.status).toBeNull();
+      expect(result.rank).toBe(2);
+    });
+
+    it('keeps an active hit current on an owner with no current reading', () => {
+      const result = card(owner([win({ used: { kind: 'percent', percent: 10 } })], {
+        status: 'service-unavailable',
+        source: undefined,
+        readAt: undefined,
+        ownerEvidence: [hit()],
+      }));
+      expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'At limit' });
+      expect(result.rank).toBe(0);
+    });
   });
 });

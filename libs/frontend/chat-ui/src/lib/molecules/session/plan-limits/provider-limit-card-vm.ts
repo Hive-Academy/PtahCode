@@ -23,9 +23,9 @@ import {
   modelPoolKeyForScope,
   modelPoolKeys,
   newestObservedAt,
+  ownerLimitHitBadge,
   planLimitReasonLabel,
   sourceBadge,
-  type LimitBadgeVm,
   type LocalTimeOptions,
   type OwnerLimitEvidence,
   type PlanLimitOwnerSnapshot,
@@ -73,31 +73,19 @@ function cardWindows(
   return applicable;
 }
 
-/** An active owner-level limit hit: the badge and the notice line with its expiry. */
-function evidenceState(
+/** The notice line of each active owner-level limit hit, with its expiry. */
+function evidenceNotice(
   evidence: readonly OwnerLimitEvidence[] | undefined,
   now: number,
   time: LocalTimeOptions,
-): { readonly badge: LimitBadgeVm; readonly notice: string } | null {
-  const active = (evidence ?? []).filter(entry => isActiveLimitEvidence(entry, now));
-  if (active.length === 0) return null;
-  const lines = active.map(entry => {
+): string | null {
+  const lines = (evidence ?? []).filter(entry => isActiveLimitEvidence(entry, now)).map(entry => {
     const scope = entry.modelScope?.trim();
     const reset = formatResetAbsolute(entry.resetsAt, now, time);
     const resetText = reset ? `resets ${reset}` : 'reset unknown';
     return `Limit hit${scope ? ` · ${scope}` : ''} · window unknown · ${resetText}`;
   });
-  const until = formatInstantTitle(active[0].resetsAt, time);
-  return {
-    badge: {
-      id: 'at-limit',
-      text: 'At limit',
-      tone: 'err',
-      icon: 'octagon-alert',
-      title: `Limit reached; the provider did not say which window. ${until ? `Resets ${until}.` : 'Reset time unknown.'}`,
-    },
-    notice: lines.join('. '),
-  };
+  return lines.length > 0 ? lines.join('. ') : null;
 }
 
 /** The pool a model id or a persisted model scope belongs to, or `null`. */
@@ -157,8 +145,9 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   const observedAt = usageOnly ? null : newestObservedAt(windows);
   // A specific reason (e.g. "Sign in to the Grok CLI") must stay visible, not only on hover.
   const reasonNotice = usageOnly && snapshot?.statusReason ? usageOnly.reason : null;
-  const hit = usageOnly ? null : evidenceState(input.evidence, now, time);
-  const notice = [hit?.notice, input.notice || reasonNotice
+  const hitNotice = usageOnly ? null : evidenceNotice(input.evidence, now, time);
+  const hit = usageOnly ? null : ownerLimitHitBadge(input.evidence, { providerId, pools, now, time });
+  const notice = [hitNotice, input.notice || reasonNotice
     || (!usageOnly && !hit && windows.length === 0 ? 'Limits not tracked' : null)]
     .filter((line): line is string => !!line).join('. ') || null;
   const headline = limitsHeadline(pools);
@@ -170,7 +159,7 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
     accountChip: input.accountId ? `#${input.accountId}` : null,
     selected: false,
     // An owner-level hit outranks any window state: it blocks the session.
-    status: hit && headline?.id !== 'at-limit' ? hit.badge : headline,
+    status: hit && headline?.id !== 'at-limit' ? hit : headline,
     sourceBadge: source ? sourceBadge(source) : null,
     pools,
     usageOnly,

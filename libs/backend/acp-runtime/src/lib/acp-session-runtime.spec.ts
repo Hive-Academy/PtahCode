@@ -401,6 +401,65 @@ describe('createAcpSession', () => {
     }
   });
 
+  it('keeps the next Kimi turn usage when the previous prompt completion lands in its append', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-wire-'));
+    const cwd = join(home, 'worktree');
+    const sessionId = 'session_7c0e9a52-2bbb-4c1d-9f3e-0d1c2b3a4f5e';
+    const model = 'kimi-code/kimi-for-coding';
+    const wire = join(home, 'sessions', 'wd_worktree_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+    const jsonl = (rows: object[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    const opened = (turnId: number, output: number) => [
+      { type: 'turn.prompt', agentId: 'main', turnId, promptId: `msg_${turnId}`, time: 100 },
+      { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: 101, model,
+        usage: { inputOther: 5, inputCacheRead: 7, inputCacheCreation: 0, output } },
+    ];
+    const ended = (turnId: number) =>
+      ({ type: 'turn.ended', agentId: 'main', turnId, time: 103, reason: 'completed' });
+    const completed = (turnId: number) =>
+      ({ type: 'prompt.completed', agentId: 'main', promptId: `msg_${turnId}`, time: 104, reason: 'completed' });
+    try {
+      mkdirSync(dirname(wire), { recursive: true });
+      writeFileSync(wire, jsonl([{ type: 'metadata', protocol_version: '1.5' }]));
+      const h = start({
+        sessionId,
+        configOptions: [{
+          id: 'model', category: 'model', type: 'select', currentValue: model,
+          options: [{ value: model, name: 'Kimi for Coding' }],
+        }],
+      }, (agent) => {
+        let turn = 0;
+        agent.handle('session/prompt', async () => {
+          turn++;
+          // Each prompt's terminal records are flushed after the next cursor is taken.
+          if (turn === 1) appendFileSync(wire, jsonl([...opened(1, 11), ended(1)]));
+          if (turn === 2) appendFileSync(wire, jsonl([completed(1), ...opened(2, 22)]));
+          if (turn === 3) appendFileSync(wire, jsonl([ended(2), completed(2), ...opened(3, 33), ended(3)]));
+          return {
+            result: turn === 2
+              ? { stopReason: 'end_turn', _meta: { usage: { inputTokens: 13, outputTokens: 3 } } }
+              : { stopReason: 'end_turn' },
+          };
+        });
+      }, kimiAcpProfile, { workingDirectory: cwd }, undefined, {
+        baseEnv: { KIMI_CODE_HOME: home },
+        kimiWireSettleMs: 50,
+      });
+      await h.session.start();
+      for (const prompt of ['wire usage', 'ACP reply', 'wire after ACP reply']) {
+        await expect(h.session.prompt(prompt)).resolves.toBe(0);
+      }
+      const wireUsage = (output: number) =>
+        ({ model, inputTokens: 5, cacheReadTokens: 7, cacheWriteTokens: 0, outputTokens: output });
+      expect(h.events.filter((event) => event.type === 'usage').map((event) => event.usage)).toEqual([
+        wireUsage(11),
+        { model, inputTokens: 13, outputTokens: 3 },
+        wireUsage(33),
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads Copilot ACP PromptResponse.usage and names the advertised model (no drain wait)', async () => {
     const h = start(
       {

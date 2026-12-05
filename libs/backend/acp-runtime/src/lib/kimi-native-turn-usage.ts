@@ -149,7 +149,8 @@ async function readOnce(
       lines.unshift(header.subarray(0, newline).toString('utf8'));
     }
 
-    const parsed = await parseKimiWireUsage(lines, signal);
+    // An append can open with the previous prompt's late terminal records.
+    const parsed = await parseKimiWireUsage(lines, signal, cursor.offset > 0);
     if (signal.aborted) return miss('aborted');
     if (parsed.prompts > 1 || parsed.facts.length > 1) return miss('ambiguous');
     const [usage] = parsed.facts;

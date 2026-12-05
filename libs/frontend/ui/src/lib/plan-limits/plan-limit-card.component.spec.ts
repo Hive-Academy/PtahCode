@@ -139,6 +139,31 @@ describe('PlanLimitRowComponent', () => {
     expect(el.querySelectorAll('[aria-hidden="true"][tabindex], [aria-hidden="true"] button')).toHaveLength(0);
   });
 
+  // Review fix: a tap (no hover, no focus-visible) reveals the reset details.
+  it.each(['comfortable', 'dense'] as const)('discloses the reset details on activation (%s)', (density) => {
+    const w = win({ key: 'five_hour', kind: 'five_hour' });
+    const fixture = TestBed.createComponent(PlanLimitRowComponent);
+    fixture.componentRef.setInput('row', row([w], density));
+    fixture.componentRef.setInput('density', density);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const trigger = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]');
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
+
+    trigger?.click();
+    fixture.detectChanges();
+    const details = el.querySelector('[data-testid="plan-limit-reset-details"]');
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    expect(details?.id).toBe(trigger?.getAttribute('aria-controls'));
+    expect(text(details)).toContain('(2026-12-05T18:00:00Z)');
+
+    trigger?.click();
+    fixture.detectChanges();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
+  });
+
   it('renders a sparkline only with three or more history points', () => {
     const w = win({ key: 'weekly', kind: 'weekly' });
     const two = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2]]])) });

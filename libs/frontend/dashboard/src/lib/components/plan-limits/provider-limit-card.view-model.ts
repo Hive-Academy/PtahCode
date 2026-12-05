@@ -28,6 +28,7 @@ import {
   newestObservedAt,
   normalizeModelPoolWindow,
   ownerKeySuffix,
+  ownerLimitHitBadge,
   planLimitReasonLabel,
   sourceBadge,
   type LimitBadgeVm,
@@ -395,16 +396,25 @@ export function buildProviderLimitCard(
     owner.source === undefined &&
     owner.readAt === undefined;
   const headline = usage === null ? limitsHeadline(pools) : null;
+  // An active owner-level hit ("limit reached", window unknown) never shows
+  // as a row, so the pool headline cannot see it. It outranks any window
+  // state, as on the chat card, and is current evidence, never "Last known".
+  const hit =
+    usage === null
+      ? ownerLimitHitBadge(owner.ownerEvidence, { providerId, pools, now, time })
+      : null;
   const status: LimitBadgeVm | null =
-    headline !== null && lastKnown
-      ? {
-          ...headline,
-          id: 'stale',
-          tone: 'neutral',
-          text: `Last known: ${headline.text.toLowerCase()}`,
-          title: `No current reading. ${headline.title}`,
-        }
-      : headline;
+    hit !== null && headline?.id !== 'at-limit'
+      ? hit
+      : headline !== null && lastKnown
+        ? {
+            ...headline,
+            id: 'stale',
+            tone: 'neutral',
+            text: `Last known: ${headline.text.toLowerCase()}`,
+            title: `No current reading. ${headline.title}`,
+          }
+        : headline;
   const observedAt = newestObservedAt(windows) ?? owner.readAt ?? owner.localUsage?.observedAt ?? null;
   const unreadClaude = isUnreadClaudeOwner(owner);
   const rank: ProviderLimitCardRank =

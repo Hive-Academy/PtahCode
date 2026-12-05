@@ -87,8 +87,14 @@ interface KimiWireUsage {
   nativePromptId?: string;
 }
 
-/** Parse Kimi Code wire protocol 1.5, including usage scoped by turn boundaries. */
-export async function parseKimiWireUsage(lines: AsyncIterable<string> | Iterable<string>, signal?: AbortSignal) {
+/**
+ * Parse Kimi Code wire protocol 1.5, including usage scoped by turn boundaries.
+ * `appended` marks lines read from an append cursor (after the header), which
+ * may start with the previous prompt's last records.
+ */
+export async function parseKimiWireUsage(
+  lines: AsyncIterable<string> | Iterable<string>, signal?: AbortSignal, appended = false,
+) {
   const facts: KimiWireUsage[] = [];
   let malformed = 0;
   let partial = false;
@@ -96,6 +102,38 @@ export async function parseKimiWireUsage(lines: AsyncIterable<string> | Iterable
   let hasMetadata = false;
   let active: Turn | undefined;
   let uncertainBoundary = false;
+  /**
+   * A read that starts at an append cursor can begin with the last records of
+   * the previous prompt, flushed after the cursor was captured. Before the
+   * first `turn.prompt` they are checked for order and identity, never counted.
+   */
+  let tail: { turnId?: string; promptId?: string; ended: boolean; completed: boolean } | undefined;
+
+  const acceptTail = (record: WireRecord): boolean => {
+    if (!appended) return false;
+    const turnId = turnIdentity(record.turnId);
+    const promptId = promptIdentity(record.promptId);
+    if ((record.turnId !== undefined && turnId === undefined) ||
+        (record.promptId !== undefined && promptId === undefined)) return false;
+    const next = tail ?? { ended: false, completed: false };
+    if (next.completed ||
+        (turnId !== undefined && next.turnId !== undefined && turnId !== next.turnId) ||
+        (promptId !== undefined && next.promptId !== undefined && promptId !== next.promptId)) return false;
+    const identified = turnId !== undefined || promptId !== undefined;
+    if (record.type === 'usage.record' && next.ended) return false;
+    if (record.type === 'turn.ended') {
+      if (next.ended || !identified) return false;
+      next.ended = true;
+    }
+    if (record.type === 'prompt.completed') {
+      if (!identified) return false;
+      next.completed = true;
+    }
+    if (turnId !== undefined) next.turnId = turnId;
+    if (promptId !== undefined) next.promptId = promptId;
+    tail = next;
+    return true;
+  };
 
   const finishTurn = (fallbackTime?: number) => {
     if (!active) return;
@@ -169,6 +207,10 @@ export async function parseKimiWireUsage(lines: AsyncIterable<string> | Iterable
           if (!nonempty.safeParse(record.usageScope).success) malformed++;
           break;
         }
+        if (!active && prompts === 0) {
+          if (!acceptTail(record)) malformed++;
+          break;
+        }
         const model = nonempty.safeParse(record.model);
         const time = epochMs.safeParse(record.time);
         const usage = usageBuckets.safeParse(record.usage);
@@ -187,6 +229,10 @@ export async function parseKimiWireUsage(lines: AsyncIterable<string> | Iterable
         break;
       }
       case 'turn.ended': {
+        if (!active && prompts === 0) {
+          if (!acceptTail(record)) malformed++;
+          break;
+        }
         if (!active || active.ended || !matchesTurn(record, active, true)) {
           malformed++;
           break;
@@ -200,6 +246,10 @@ export async function parseKimiWireUsage(lines: AsyncIterable<string> | Iterable
         break;
       }
       case 'prompt.completed': {
+        if (!active && prompts === 0) {
+          if (!acceptTail(record)) malformed++;
+          break;
+        }
         if (!active || !matchesTurn(record, active, true)) {
           malformed++;
           break;

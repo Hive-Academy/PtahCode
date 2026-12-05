@@ -287,8 +287,8 @@ test.describe('Compaction recovery for duplicate visible session tiles (TASK_202
     await expect(stats).toContainText('Tokens');
     await expect(stats).toContainText('226.7k');
     await expect(stats).toContainText('Cost');
-    // The cost is 35.668 and the stats floor it (never round a cost up).
-    await expect(stats).toContainText('$35.66');
+    // The cost is 35.668; session costs round half up to cents (TASK_2026_2402).
+    await expect(stats).toContainText('$35.67');
     // The compaction count moved to the Orchestrator detail of the AGENTS
     // section; the compaction markers below prove the compaction itself.
 

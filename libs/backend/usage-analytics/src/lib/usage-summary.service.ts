@@ -116,9 +116,27 @@ export class UsageAnalyticsService {
         if (signal?.aborted) throw new Error('time-budget');
         const coverage = await this.statsRepository.getWorkspaceCoverage(workspaceKey);
         const byHour = new Map<number, AnalyticsUsageOverride[]>();
+        // One override per row and revision: a second one would join the row twice.
+        const overrideAt = new Map<string, { index: number; hour: number }>();
         const addOverride = (override: AnalyticsUsageOverride, timestampMs: number): void => {
-          overrides.push(override);
+          const rowKey = `${override.rowId}:${override.revision}`;
+          const existing = overrideAt.get(rowKey);
+          if (existing) {
+            const prior = overrides[existing.index];
+            if (override.costAuthority !== 'provider-reported' || prior.costAuthority === 'provider-reported') return;
+            // A complete provider-reported cost replaces the API-rate estimate in
+            // every view that joins this row (sliced groups and top sessions).
+            const reported: AnalyticsUsageOverride = { ...prior, costMicroUsd: override.costMicroUsd,
+              costBasis: override.costBasis, costAuthority: override.costAuthority };
+            overrides[existing.index] = reported;
+            const slice = byHour.get(existing.hour);
+            const sliceIndex = slice?.indexOf(prior) ?? -1;
+            if (slice && sliceIndex >= 0) slice[sliceIndex] = reported;
+            return;
+          }
           const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
+          overrideAt.set(rowKey, { index: overrides.length, hour });
+          overrides.push(override);
           const slice = byHour.get(hour);
           if (slice) slice.push(override);
           else byHour.set(hour, [override]);
@@ -174,7 +192,7 @@ export class UsageAnalyticsService {
         }
         try {
           await this.priceLedgerGrokTurns(sourceReads[this.sourceIds.indexOf('grok')], workspaceKey, since, until,
-            overrides, ledgerGrokTurns, addOverride, signal);
+            ledgerGrokTurns, addOverride, signal);
         } catch (error: unknown) {
           valuationReasons.add('Grok reported-cost lookup error');
           this.logger.warn('[UsageAnalytics] Grok ledger pricing unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
@@ -443,16 +461,17 @@ export class UsageAnalyticsService {
 
   /**
    * A Grok turn ledgered without a price takes Grok's own reported cost for
-   * the disk prompts it covers. The cost is attached to the ledger row as an
-   * analytics override, so the session keeps a single row whose tokens come
-   * from the ledger only; the disk prompts are skipped later as covered.
+   * the disk prompts it covers, when every one of them reports a cost. The
+   * cost is attached to the ledger row as an analytics override, so the
+   * session keeps a single row whose tokens come from the ledger only; the
+   * disk prompts are skipped later as covered. A row with any unpriced disk
+   * prompt keeps its estimate or stays unpriced rather than showing a subtotal.
    */
   private async priceLedgerGrokTurns(
     read: Promise<{ readonly ok: boolean; readonly result?: UsageSourceResult }> | undefined,
     workspaceKey: string,
     since: number,
     until: number,
-    overrides: readonly AnalyticsUsageOverride[],
     matches: Map<string, WorkspaceGrokTurnMatch | null>,
     addOverride: (override: AnalyticsUsageOverride, timestampMs: number) => void,
     signal: AbortSignal | undefined,
@@ -460,13 +479,11 @@ export class UsageAnalyticsService {
     if (!read || !this.statsRepository || signal?.aborted) return;
     const outcome = await read;
     if (!outcome.ok || !outcome.result) return;
-    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number }>();
+    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number; complete: boolean }>();
     const seen = new Set<string>();
     for (const contribution of outcome.result.contributions) {
       if (signal?.aborted) return;
-      const cost = contribution.reportedCostUsd;
-      if (contribution.timestampFromFile || !contribution.sessionId || cost === undefined ||
-          !Number.isFinite(cost) || cost < 0 || seen.has(contribution.key) ||
+      if (contribution.timestampFromFile || !contribution.sessionId || seen.has(contribution.key) ||
           !validContribution(contribution, since, until)) continue;
       seen.add(contribution.key);
       const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
@@ -478,12 +495,15 @@ export class UsageAnalyticsService {
         matches.set(turnKey, match);
       }
       if (!match || match.priced) continue;
-      const prior = costs.get(match.rowId);
-      costs.set(match.rowId, { match, microUsd: (prior?.microUsd ?? 0) + Math.round(cost * 1_000_000) });
+      const cost = contribution.reportedCostUsd;
+      const microUsd = cost === undefined || !Number.isFinite(cost) || cost < 0 ? undefined : Math.round(cost * 1_000_000);
+      const prior = costs.get(match.rowId) ?? { match, microUsd: 0, complete: true };
+      costs.set(match.rowId, microUsd === undefined || !prior.complete
+        ? { ...prior, complete: false }
+        : { ...prior, microUsd: prior.microUsd + microUsd });
     }
-    for (const { match, microUsd } of costs.values()) {
-      // One override per row: a second one would join the row twice.
-      if (overrides.some((override) => override.rowId === match.rowId && override.revision === match.revision)) continue;
+    for (const { match, microUsd, complete } of costs.values()) {
+      if (!complete || !Number.isSafeInteger(microUsd)) continue;
       addOverride({
         rowId: match.rowId, revision: match.revision, costMicroUsd: microUsd,
         costBasis: 'reported', costAuthority: 'provider-reported',

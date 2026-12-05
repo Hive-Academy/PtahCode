@@ -1,10 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import type { LimitRowVm, LimitsDensity } from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
 import type { PtahChartTone, PtahMeterTone } from '../charts/chart.types';
 import { PtahMeterComponent } from '../charts/meter.component';
 import { PtahSparklineComponent } from '../charts/sparkline.component';
 import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
+
+let nextRowId = 0;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -122,7 +124,10 @@ function prefersReducedMotion(): boolean {
                 type="button"
                 class="plan-limit-text text-left tabular-nums focus-visible:outline focus-visible:outline-base-content"
                 [attr.aria-label]="r.label + ': ' + denseMeta()"
+                [attr.aria-expanded]="detailsOpen()"
+                [attr.aria-controls]="detailsOpen() ? detailsId : null"
                 [ptahTooltip]="denseTitle()"
+                (click)="toggleDetails()"
                 data-testid="plan-limit-reset"
               >@for (part of denseParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</button>
             } @else {
@@ -143,7 +148,10 @@ function prefersReducedMotion(): boolean {
                 type="button"
                 class="plan-limit-text text-left tabular-nums focus-visible:outline focus-visible:outline-base-content"
                 [attr.aria-label]="resetName()"
+                [attr.aria-expanded]="detailsOpen()"
+                [attr.aria-controls]="detailsOpen() ? detailsId : null"
                 [ptahTooltip]="r.resetTitle"
+                (click)="toggleDetails()"
                 data-testid="plan-limit-reset"
               >@for (part of resetParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</button>
             } @else {
@@ -177,6 +185,13 @@ function prefersReducedMotion(): boolean {
           }
         </div>
       }
+      @if (detailsOpen() && detailsText()) {
+        <p
+          [id]="detailsId"
+          class="plan-limit-line text-[11px] leading-4 text-base-content-muted"
+          data-testid="plan-limit-reset-details"
+        ><span class="plan-limit-text tabular-nums">{{ detailsText() }}</span></p>
+      }
     </div>
   `,
 })
@@ -187,6 +202,20 @@ export class PlanLimitRowComponent {
   readonly emphasis = input(false);
 
   protected readonly animate = !prefersReducedMotion();
+  protected readonly detailsId = `ptah-plan-limit-reset-${++nextRowId}`;
+  /**
+   * Reset details revealed by activating the reset control. The tooltip
+   * covers hover and keyboard focus; a tap (no hover) needs this disclosure.
+   */
+  protected readonly detailsOpen = signal(false);
+  /** The disclosed text: the absolute reset, plus the pace when dense. */
+  protected readonly detailsText = computed(() =>
+    this.dense() ? this.denseTitle() : (this.row().resetTitle ?? ''),
+  );
+
+  protected toggleDetails(): void {
+    this.detailsOpen.update((open) => !open);
+  }
   protected readonly dense = computed(() => this.density() === 'dense');
 
   protected readonly meterTone = computed<PtahMeterTone>(() => this.row().tone);

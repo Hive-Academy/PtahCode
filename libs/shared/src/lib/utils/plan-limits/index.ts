@@ -116,6 +116,7 @@ export {
   type LimitsDensity,
   type LimitTone,
 } from './limits-view';
+export { ownerLimitHitBadge, type OwnerLimitHitInput } from './owner-limit-hit';
 export {
   computePace,
   formatInstantTitle,

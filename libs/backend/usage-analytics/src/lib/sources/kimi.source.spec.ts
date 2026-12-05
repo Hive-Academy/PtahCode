@@ -184,7 +184,7 @@ describe('KimiSource', () => {
     expect(contributions).toHaveLength(1);
     expect(contributions[0]).toMatchObject({ modelId, cacheWriteTokens: 3_000 });
 
-    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null) });
+    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null), ensureHydrated: async () => false });
     const result = await pricing.price(contributions[0]);
     expect(result).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
     expect(result.costUsd).toBeCloseTo((11_000 * 0.63 + 22_000 * 0.15 + 4_000 * 3.5) / 1e6, 12);

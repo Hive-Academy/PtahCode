@@ -9,10 +9,13 @@ const CATALOG_LOOKUP_BUDGET_MS = 500;
 
 @injectable()
 export class UsagePricingService {
-  constructor(@inject(OpenRouterPricingService) private readonly openRouter: Pick<OpenRouterPricingService, 'getPricing'>) {}
+  constructor(@inject(OpenRouterPricingService) private readonly openRouter: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'>) {}
 
   async price(contribution: UsageContribution, catalogBudget = new AbortController()): Promise<{ costUsd: number | null; cacheSavingsUsd: number | null; costSource: CostSource; costBasis?: SessionCostBasis; priceSource: 'openrouter' | 'bundled' | 'unavailable' }> {
     if (subscriptionUsageProvider(contribution.providerId)) {
+      // Subscription rates come from the shared table, which the catalog warmup
+      // fills; join that warmup within the same budget before reading the table.
+      await this.withinCatalogBudget(() => this.openRouter.ensureHydrated(), catalogBudget);
       const tokens = {
         input: contribution.inputUncachedTokens, output: contribution.outputTokens,
         cacheHit: contribution.cacheReadTokens, cacheCreation: contribution.cacheWriteTokens,
@@ -39,19 +42,10 @@ export class UsagePricingService {
     const effortBase = base && (contribution.providerId === 'antigravity' || normalizePricingModelId(base).startsWith('gemini-'))
       ? base : undefined;
     const keys = new Set([...modelPricingLookupKeys(modelId), ...modelPricingLookupKeys(effortBase ?? '')]);
-    if (!catalogBudget.signal.aborted) {
-      // One stalled lookup switches this summary to bundled pricing. Cached
-      // catalog lookups can still succeed throughout a long, healthy valuation.
-      const timer = setTimeout(() => catalogBudget.abort(), CATALOG_LOOKUP_BUDGET_MS);
-      try {
-        const catalogPrice = await untilAborted(this.findCatalogPrice(keys, catalogBudget.signal), catalogBudget.signal);
-        if (catalogPrice !== ABORTED && catalogPrice) {
-          pricing = catalogPrice;
-          priceSource = 'openrouter';
-        }
-      } finally {
-        clearTimeout(timer);
-      }
+    const catalogPrice = await this.withinCatalogBudget((signal) => this.findCatalogPrice(keys, signal), catalogBudget);
+    if (catalogPrice !== ABORTED && catalogPrice) {
+      pricing = catalogPrice;
+      priceSource = 'openrouter';
     }
     if (!pricing) {
       const contextTokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens;
@@ -80,6 +74,22 @@ export class UsagePricingService {
     const costUsd = calculateMessageCost(contribution.modelId, tokens, pricing);
     const costBasis = costUsd === null ? 'unknown' : kimiSubscriptionEstimate ? 'covered-by-subscription' : 'estimated';
     return { costUsd, costBasis, cacheSavingsUsd: costUsd === null ? null : cacheSavingsUsd, costSource: costUsd === null ? 'unpriced' : 'model-priced', priceSource };
+  }
+
+  /**
+   * One stalled lookup switches this summary to bundled pricing. Cached
+   * catalog lookups can still succeed throughout a long, healthy valuation.
+   */
+  private async withinCatalogBudget<T>(
+    lookup: (signal: AbortSignal) => Promise<T>, catalogBudget: AbortController,
+  ): Promise<T | typeof ABORTED> {
+    if (catalogBudget.signal.aborted) return ABORTED;
+    const timer = setTimeout(() => catalogBudget.abort(), CATALOG_LOOKUP_BUDGET_MS);
+    try {
+      return await untilAborted(lookup(catalogBudget.signal), catalogBudget.signal);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async findCatalogPrice(keys: ReadonlySet<string>, signal: AbortSignal): Promise<ModelPricing | null> {
