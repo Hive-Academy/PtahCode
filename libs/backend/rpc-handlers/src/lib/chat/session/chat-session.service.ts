@@ -3313,8 +3313,8 @@ export class ChatSessionService {
           });
         },
         (error: unknown) => {
-          // degradation-audit: reported - the session stays ended, as it did
-          // before this recovery existed; the user can continue it by hand.
+          // The session stays ended, as it did before this recovery existed;
+          // the user can continue it by hand.
           this.logger.warn(
             '[RPC] Automatic continuation recovery after stream exit failed',
             error instanceof Error ? error : new Error(String(error)),
