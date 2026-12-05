@@ -504,6 +504,16 @@ describe('hosted Claude runtime cancellation', () => {
     expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/private-hook-input|private-hook-reason/);
   });
 
+  it('marks only a query without a caller-supplied permission level for continuation redelivery', async () => {
+    const chat = makeHarness('ask');
+    await chat.executor.executeQuery(makeConfig(tab));
+    expect(chat.registry.find(tab)?.redeliversContinuation).toBe(true);
+
+    const gateway = makeHarness('ask');
+    await gateway.executor.executeQuery(makeConfig(tab, { permissionLevel: 'yolo' }));
+    expect(gateway.registry.find(tab)?.redeliversContinuation).toBe(false);
+  });
+
   it('keeps CLI stderr as cancellation evidence and still forwards it to the builder handler', async () => {
     const logger = makeLogger();
     const stderr = jest.fn();

@@ -516,15 +516,20 @@ export class SessionControl {
     this.logger.info(`[SessionLifecycle] Session ended: ${sessionId}`);
     // The CLI exited on its own after Ptah yielded an automatic continuation
     // and before it answered: hand the continuation to the host to redeliver.
-    const undelivered = cause === 'stream-exit'
+    // Only a desktop chat query is redelivered: the chat resume uses chat
+    // defaults, so a gateway, child or handoff session (own permission level)
+    // or a named-account session must never be relaunched through it.
+    const unanswered = cause === 'stream-exit'
       ? recordAbortSafely(this.logger, () =>
           this.registry.falseCancellation.takeUndeliveredContinuation(rec))
       : undefined;
-    if (undelivered) {
+    const undelivered = rec.redeliversContinuation === true ? unanswered : undefined;
+    if (unanswered) {
       this.logger.info('[SessionLifecycle] Stream exited before the automatic continuation was answered', {
         sessionId: registrySessionId,
         tabId: rec.tabId,
-        yieldedAgoMs: Date.now() - undelivered.yieldedAt,
+        yieldedAgoMs: Date.now() - unanswered.yieldedAt,
+        redeliver: undelivered !== undefined,
       });
     }
     if (workspaceRoot) {

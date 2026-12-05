@@ -24,9 +24,24 @@ const CALLBACK_LIMIT = 32;
 const STDERR_TAIL_LIMIT = 20;
 const STDERR_LINE_LIMIT = 400;
 // Credentials the CLI could print in a debug or error line.
-// Credential values, then `NAME=value` / `name: value` / `name value` for any
-// name ending in a credential word (ANTHROPIC_AUTH_TOKEN, X_API_KEY, ...).
-const STDERR_SECRET = /\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)|([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|authorization|bearer|cookie))(["']?\s*[:=]\s*["']?|\s+)(?:Bearer\s+)?[^\s"',}&]+/gi;
+// Matching runs on at most this many characters of a line.
+const STDERR_SCAN_LIMIT = 2000;
+// Applied in order. Every name pattern is anchored at a word start, so each
+// pass stays linear in the line length.
+const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Header values that can hold a scheme and several secrets: drop the rest of the line.
+  [/(?<![\w-])((?:set-)?cookie|(?:proxy-)?authorization)(\s*[:=]\s*)[^\r\n]*/gi, '$1$2[redacted]'],
+  // URL userinfo (scheme://user:password@host).
+  [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@'],
+  // Known credential shapes.
+  [/\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, '[redacted]'],
+  // NAME=value / name: value / name value for any name ending in a credential
+  // word (ANTHROPIC_AUTH_TOKEN, X_API_KEY, client_secret, ...).
+  [
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*["']?|\s+)(?:(?:Bearer|Basic|Digest|token)\s+)?[^\s"',}&;]+/gi,
+    '$1$2[redacted]',
+  ],
+];
 
 export const FALSE_CANCELLATION_CONTINUATION =
   '[Ptah automatic continuation] The Ptah host cancelled the tool call(s). The user did not deny anything or ask you to stop. Continue the task. Re-issue the cancelled calls if still needed.';
@@ -115,8 +130,10 @@ interface QueryState {
 }
 
 function sanitizeStderrLine(line: string): string {
-  const redacted = line.replace(STDERR_SECRET, (_match: string, key: string | undefined, separator: string | undefined) =>
-    key ? `${key}${separator ?? ' '}[redacted]` : '[redacted]');
+  let redacted = line.length > STDERR_SCAN_LIMIT ? line.slice(0, STDERR_SCAN_LIMIT) : line;
+  for (const [pattern, replacement] of STDERR_REDACTIONS) {
+    redacted = redacted.replace(pattern, replacement);
+  }
   return redacted.length > STDERR_LINE_LIMIT ? redacted.slice(0, STDERR_LINE_LIMIT) + '…' : redacted;
 }
 

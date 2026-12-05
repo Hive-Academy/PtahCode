@@ -195,8 +195,12 @@ describe('SessionControl provider end ownership', () => {
   });
 
   describe('an automatic continuation the CLI never answered', () => {
-    function yieldContinuation(registry: ReturnType<typeof makeHarness>['registry']) {
+    function yieldContinuation(
+      registry: ReturnType<typeof makeHarness>['registry'],
+      redelivers = true,
+    ) {
       const record = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-phantom');
+      record.redeliversContinuation = redelivers;
       const guard = registry.falseCancellation;
       guard.observe(record, {
         type: 'user',
@@ -221,6 +225,15 @@ describe('SessionControl provider end ownership', () => {
       expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
         cause: 'stream-exit',
         pendingContinuation: { tabId: KEY, text, yieldedAt: expect.any(Number) },
+      }));
+    });
+
+    it('does not report it for a gateway, child, handoff or named-account query', async () => {
+      const { control, registry, notifyAll } = makeHarness();
+      yieldContinuation(registry, false);
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+        pendingContinuation: expect.anything(),
       }));
     });
 

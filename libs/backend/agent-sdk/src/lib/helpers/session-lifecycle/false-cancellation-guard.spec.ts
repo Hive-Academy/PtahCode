@@ -417,6 +417,36 @@ describe('FalseCancellationGuard', () => {
       }));
     });
 
+    function stderrTail(lines: string): string[] {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      guard.recordCliStderr(query, lines);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      return (logger.info.mock.calls.find(
+        ([event]) => event === '[SessionLifecycle] Cancellation result classified',
+      )?.[1] as { cliStderrTail: string[] }).cliStderrTail;
+    }
+
+    it.each([
+      ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [redacted]'],
+      ['proxy-authorization=token abc123', 'proxy-authorization=[redacted]'],
+      ['Cookie: session=abc; csrf=def; other=ghi', 'Cookie: [redacted]'],
+      ['fetch https://user:hunter2@example.com/repo.git', 'fetch https://[redacted]@example.com/repo.git'],
+      ['push with ghp_0123456789abcdefghijABCDEFGHIJ ok', 'push with [redacted] ok'],
+      ['client_secret=s3cr3t and password: "p4ss"', 'client_secret=[redacted] and password: "[redacted]"'],
+      ['slack xoxb-1234567890-abcdef', 'slack [redacted]'],
+    ])('redacts %s', (line, expected) => {
+      expect(stderrTail(line)).toEqual([expected]);
+    });
+
+    it('sanitizes a very long unbroken token in linear time', () => {
+      const started = Date.now();
+      const [line] = stderrTail('a'.repeat(100_000) + ' token=' + '-'.repeat(100_000));
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(line).toHaveLength(401);
+    });
+
     it('keeps only the last twenty stderr lines, each bounded', () => {
       const { guard, logger } = setup();
       const query = queryIdentity();

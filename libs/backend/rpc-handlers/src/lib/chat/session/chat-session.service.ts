@@ -3247,7 +3247,8 @@ export class ChatSessionService {
    *
    * Same safety rules as {@link recoverAfterWatchdogStop}: a stop at or after
    * `endedAt` (the yield of the continuation), a user activation, or a busy
-   * session cancels it. Vetoed attempts do not count toward the cap. At most
+   * session cancels it. Attempts vetoed by a stop or a user activation do
+   * not count toward the cap; resume and send failures do. At most
    * {@link CONTINUATION_RECOVERY_LIMIT} per session per hour, so a CLI that
    * keeps exiting cannot loop.
    */
@@ -3276,9 +3277,10 @@ export class ChatSessionService {
     if (recent.length >= CONTINUATION_RECOVERY_LIMIT) {
       return { recovered: false, reason: 'limit' };
     }
+    // Reserve the slot before the awaits so concurrent ends cannot exceed the cap.
     recent.push(now);
     this.continuationRecoveries.set(input.sessionId, recent);
-    return this.withRecoveryWatch(keys, (watch) =>
+    const result = await this.withRecoveryWatch(keys, (watch) =>
       this.withActivationGate(keys, 'recovery', () =>
         this.runWatchdogRecovery(
           { ...input, senderName: CONTINUATION_SENDER },
@@ -3288,6 +3290,15 @@ export class ChatSessionService {
         ),
       ),
     );
+    // A stop or a user activation launched nothing: give the slot back.
+    // Resume and send failures keep it, so a failing resume cannot repeat.
+    if (!result.recovered && (result.reason === 'stopped' || result.reason === 'already-active')) {
+      // A concurrent call may have replaced the array: edit the current one.
+      const current = this.continuationRecoveries.get(input.sessionId);
+      const index = current?.indexOf(now) ?? -1;
+      if (current && index >= 0) current.splice(index, 1);
+    }
+    return result;
   }
 
   /**

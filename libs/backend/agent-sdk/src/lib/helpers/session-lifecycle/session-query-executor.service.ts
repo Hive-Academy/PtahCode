@@ -1944,6 +1944,7 @@ export class SessionQueryExecutor {
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
+      rec.redeliversContinuation = !named && permissionLevel === undefined;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {

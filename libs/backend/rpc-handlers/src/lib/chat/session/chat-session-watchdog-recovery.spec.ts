@@ -555,6 +555,29 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
   });
 
+  it('gives the slot back when the session is already live at the gate, keeps it on a failed resume', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    r.state.live = true; // a user activation got there first
+    for (let i = 0; i < 4; i++) {
+      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+        recovered: false,
+        reason: 'already-active',
+      });
+    }
+    r.state.live = false;
+    r.resolveSessionFolder.mockRejectedValue(new Error('folder gone'));
+    for (let i = 0; i < 3; i++) {
+      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual(
+        expect.objectContaining({ recovered: false, reason: 'resume-failed' }),
+      );
+    }
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'limit',
+    });
+  });
+
   describe('session-end subscription', () => {
     function subscribed() {
       let onEnd: ((payload: Record<string, unknown>) => unknown) | undefined;
