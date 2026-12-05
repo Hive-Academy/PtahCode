@@ -78,6 +78,7 @@ export {
 export {
   currentLaneLimitVerdict,
   deriveLaneLimitVerdict,
+  RECENT_FAILURE_BLOCK_MS,
   RECENT_FAILURE_RETRY_MS,
   worstLaneLimitVerdict,
   type LaneLimitBasis,

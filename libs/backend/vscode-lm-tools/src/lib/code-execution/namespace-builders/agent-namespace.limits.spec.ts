@@ -542,7 +542,8 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     return Array.from({ length: count }, (_, index) =>
       outcome(laneId, {
         runId: `${laneId}-newer-${index}`,
-        endedAt: NOW - HOUR + index * MIN,
+        // Inside RECENT_FAILURE_BLOCK_MS, so an older row can still block.
+        endedAt: NOW - 40 * MIN + index * MIN,
         ...fields,
       }),
     );
@@ -550,7 +551,7 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
 
   it('code review F2: a usage-limit row older than the newest 20 still decides the verdict', async () => {
     const rows = [
-      outcome('grok', { endedAt: NOW - 3 * HOUR }),
+      outcome('grok', { endedAt: NOW - 50 * MIN }),
       ...newerRows('grok', 20, {
         failureClass: 'timeout',
       } as Partial<LaneOutcomeSummary>),
@@ -575,7 +576,7 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
     expect(evidence.totals).toMatchObject({
       usageLimitFailures: 1,
-      lastUsageLimitAt: NOW - 3 * HOUR,
+      lastUsageLimitAt: NOW - 50 * MIN,
       outcomes: 21,
       tokens: 21 * 15,
     });
@@ -585,7 +586,7 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     const rows = [
       outcome('antigravity', {
         model: 'gemini-2.5-pro',
-        endedAt: NOW - 2 * HOUR,
+        endedAt: NOW - 50 * MIN,
       }),
       ...newerRows('antigravity', 20, {
         model: 'claude-sonnet-4-5',

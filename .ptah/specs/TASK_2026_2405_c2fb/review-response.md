@@ -100,3 +100,14 @@ usage-analytics, the frontend). No `catch` was added.
 - `npx tsc --noEmit` for `vscode-lm-tools`, `shared` and `lane-outcomes` (`tsconfig.lib.json`): exit 0.
 - `npx eslint` on the 14 changed files: 0 errors. All warnings are pre-existing (max-lines, unused
   imports in `protocol-dispatcher.ts`, non-null assertions in the limits spec).
+
+## PR #1680 PtahCode Review rounds 2 and 3
+
+| Finding | Verdict | Change | Spec |
+| --- | --- | --- | --- |
+| 4813717146 at-limit pooled lane never suggests its own free pool | Fixed (37bf3fb3f4) | `suggestedAction` falls back to the lane's own confirmed-room pool after other lanes | lane-usage.tool.spec "an at-limit pooled lane falls back to its own pool with room" |
+| 4813717151 disabled lane reported spawn-ok | Fixed (37bf3fb3f4) | `lane-disabled` / `lane-not-installed` actions; `verdictCore` keeps the markers | "a disabled or missing lane is never told to spawn" |
+| 4813717156 failure models show `lane-default` | Fixed (37bf3fb3f4) | model list uses `poolModel` (resolvedModel first) | CLI-default run spec asserts the models |
+| 4813717164 unvalidated caller-declared root | Fixed (37bf3fb3f4) | outcome evidence refused (unavailable) when the declared root is outside the open folders | none (builder wiring) |
+| 4814035365 transient 429 blocks a lane all day | Fixed | `RECENT_FAILURE_BLOCK_MS` (60 min, the delivery gate's unknown-reset bound) caps a no-known-reset block | lane-limit-evidence.spec "stops blocking after RECENT_FAILURE_BLOCK_MS" |
+| 4814035359, 4814035363 reset lost after the 30-min record TTL | Deferred (as round 1, 4813262873) | needs a lane-outcomes schema change; with the 60-min bound the impact is now limited to a known reset more than 60 min ahead | follow-up |

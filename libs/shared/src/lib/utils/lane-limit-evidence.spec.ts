@@ -5,6 +5,7 @@
 import {
   currentLaneLimitVerdict,
   deriveLaneLimitVerdict,
+  RECENT_FAILURE_BLOCK_MS,
   RECENT_FAILURE_RETRY_MS,
   worstLaneLimitVerdict,
   type LaneLimitEvidenceInput,
@@ -90,10 +91,25 @@ describe('deriveLaneLimitVerdict', () => {
   });
 
   it('an estimated reset is never before now', () => {
-    const verdict = derive({ outcomes: [usageLimitOutcome(NOW - 2 * HOUR)] });
+    const verdict = derive({ outcomes: [usageLimitOutcome(NOW - 50 * MIN)] });
     expect(verdict.verdict).toBe('at-limit');
     expect(verdict.resetsAt).toBe(NOW);
     expect(verdict.resetEstimated).toBe(true);
+  });
+
+  it('a failure with no known reset stops blocking after RECENT_FAILURE_BLOCK_MS (PR #1680 review)', () => {
+    // A transient 429 is filed as usage-limit too; it must not block all day.
+    expect(RECENT_FAILURE_BLOCK_MS).toBe(HOUR);
+    const verdict = derive({
+      outcomes: [usageLimitOutcome(NOW - RECENT_FAILURE_BLOCK_MS - MIN)],
+      stops: [usageLimitStop(NOW - RECENT_FAILURE_BLOCK_MS - MIN)],
+    });
+    expect(verdict).toMatchObject({
+      verdict: 'unknown',
+      basis: 'none',
+      expired: 'reset-passed',
+      usageLimitFailures: 1,
+    });
   });
 
   it('a success after the failure leaves unknown with expired success-since', () => {

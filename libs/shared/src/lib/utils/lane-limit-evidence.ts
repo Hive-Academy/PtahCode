@@ -18,10 +18,19 @@ import type { LaneLimitState } from './plan-limits';
  * Retry estimate for a usage-limit failure with no known reset: the verdict's
  * estimated `resetsAt` (`signal + RECENT_FAILURE_RETRY_MS`, never before
  * `now`), and the estimated reset of an error-derived pool exhaustion. It
- * does not end the block: such a failure keeps the lane `at-limit` until a
- * later success, a passed known reset, or the end of the caller's window.
+ * does not end the block; {@link RECENT_FAILURE_BLOCK_MS} does.
  */
 export const RECENT_FAILURE_RETRY_MS = 15 * 60 * 1000;
+
+/**
+ * How long a usage-limit failure with no known reset keeps a lane
+ * `at-limit` (unless a later success or a passed known reset clears it
+ * first). The same bound as the lane delivery gate's unknown-reset block:
+ * producers also file transient HTTP 429 rate limits as `usage-limit`, so
+ * such a failure must not read as quota exhaustion for the whole evidence
+ * window (PR #1680 review).
+ */
+export const RECENT_FAILURE_BLOCK_MS = 60 * 60 * 1000;
 
 /** What a verdict rests on. */
 export type LaneLimitBasis =
@@ -102,8 +111,8 @@ function newest(values: readonly number[]): number | undefined {
  *    that reset; a later success does not clear it.
  * 3. Otherwise a usage-limit signal (outcome `failureClass` or stop reason)
  *    is active when it is newer than the last success and newer than the
- *    latest passed reset (`max(stop.at, stopResetAt)`). The newest active
- *    signal gives `at-limit` with an estimated reset
+ *    latest passed reset (`max(stop.at, stopResetAt)`), and newer than
+ *    `now - RECENT_FAILURE_BLOCK_MS`. The newest active signal gives `at-limit` with an estimated reset
  *    (`signal + RECENT_FAILURE_RETRY_MS`, never before `now`).
  * 4. Signals that are all cleared leave `unknown` with `expired` set.
  */
@@ -189,7 +198,12 @@ export function deriveLaneLimitVerdict(
     ) ?? Number.NEGATIVE_INFINITY;
   const successCutoff = lastSuccessAt ?? Number.NEGATIVE_INFINITY;
   const active = newest(
-    signals.filter((at) => at > cutoff && at > successCutoff),
+    signals.filter(
+      (at) =>
+        at > cutoff &&
+        at > successCutoff &&
+        at > now - RECENT_FAILURE_BLOCK_MS,
+    ),
   );
   if (active !== undefined) {
     return {
