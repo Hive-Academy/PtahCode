@@ -262,6 +262,23 @@ describe('transcript turns — live inbound peer turns', () => {
     }
   });
 
+  it('renders a budget monitor handoff user turn as a lane report row', () => {
+    const user = createExecutionChatMessage({
+      id: uuid(8), role: 'user', sessionId: SESSION_ID,
+      rawContent: '<agent-report agent-id="agent-8" agent="Subagent handoff · frontend-developer" cli="ptah-budget-monitor">Continue the task.</agent-report>',
+    });
+    const preceding = { ...user, id: uuid(7), inboundPeer: { label: 'Worker' },
+      rawContent: user.rawContent!.replace('ptah-budget-monitor', 'subagent') };
+    const slots = groupLaneEvents([preceding, { ...user, inboundPeer: { label: 'Ptah budget monitor' } }], new Set());
+    expect(slots.get(preceding.id)).toMatchObject({ kind: 'row', row: { cli: 'subagent' } });
+    expect(slots.get(user.id)).toMatchObject({
+      kind: 'row', row: {
+        agent: 'Subagent handoff · frontend-developer', cli: 'Ptah budget monitor',
+        events: [{ kind: 'report', body: 'Continue the task.' }],
+      },
+    });
+  });
+
   it('maps live inbound peers to lane rows without consuming the assistant replies', () => {
     const messages = liveTranscript();
     const slots = groupLaneEvents(messages, new Set());

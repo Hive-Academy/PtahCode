@@ -313,6 +313,18 @@ describe('SubagentMessageDispatcher.pushParentMessage', () => {
     expect(consumed[1].parent_tool_use_id).toBeNull();
   });
 
+  it('passes through the explicit peer origin with parent-message priority', async () => {
+    const { streamInput, consumed } = recordingQuery(Promise.resolve());
+    const dispatcher = buildDispatcher(makeLifecycleWithQuery({ streamInput }));
+    const origin = { kind: 'peer', from: 'lane-1', name: 'Lane one' } as const;
+
+    await dispatcher.pushParentMessage('sess-peer', 'handoff', origin);
+
+    expect(consumed).toEqual([
+      expect.objectContaining({ origin, priority: 'later', parent_tool_use_id: null }),
+    ]);
+  });
+
   it('throws SESSION_NOT_FOUND when the session is not active', async () => {
     const dispatcher = buildDispatcher({
       find: jest.fn().mockReturnValue(undefined),

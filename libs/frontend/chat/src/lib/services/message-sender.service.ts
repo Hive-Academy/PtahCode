@@ -101,6 +101,7 @@ export function isCompactCommand(content: string): boolean {
  * `in_progress` transition on a session that never actually started).
  */
 export interface SendOutcome {
+  errorCode?: string;
   success: boolean;
   error?: string;
   /** Stop ended the operation; callers must not show delivery failure UI. */
@@ -1159,12 +1160,16 @@ export class MessageSenderService {
         return { success: true, settled: true };
       }
 
-      if ((result.data?.errorCode ?? result.errorCode) === 'TURN_IN_FLIGHT') {
+      const errorCode = result.data?.errorCode ?? result.errorCode;
+      if (errorCode === 'TURN_IN_FLIGHT' || errorCode === 'HANDOFF_WORK_RUNNING') {
         this.withdrawRefusedPrompt(
           activeTabId,
           userMessage.id,
           previousTabStatus,
         );
+        if (errorCode === 'HANDOFF_WORK_RUNNING') {
+          return { success: false, errorCode, error: this.sendFailureMessage(result, 'Failed to continue chat') };
+        }
         return { success: false, turnInFlight: true };
       }
 

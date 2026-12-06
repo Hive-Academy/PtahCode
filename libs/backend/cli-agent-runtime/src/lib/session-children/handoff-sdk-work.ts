@@ -6,7 +6,7 @@ export function readHandoffSdkWork(
   const hold = record?.activityHold;
   if (!record?.query || record.ending || !hold) return undefined;
   try {
-    return hold.readLiveWork?.();
+    return hold.readLiveWork?.({ includeWakeups: false });
   } catch {
     // degradation-audit: optional-capability - a failed inventory read has the
     // same effect as a missing one: `undefined` means "work may be live",

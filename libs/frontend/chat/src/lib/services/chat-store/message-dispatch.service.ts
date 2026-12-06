@@ -15,6 +15,7 @@ import {
 } from '../message-sender.service';
 import type { SendMessageOptions, TabState } from '@ptah-extension/chat-types';
 import { PermissionHandlerService } from '@ptah-extension/chat-streaming';
+import { isHandoffWorkBlocker } from './handoff-work-blocker';
 import { FollowUpQueueService } from './follow-up-queue.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import type { ComposerDraftImage } from '../composer-draft.store';
@@ -194,7 +195,7 @@ export class MessageDispatchService {
     // The renderer saw the tab idle but the backend turn still runs: the
     // idle-only send was refused with nothing sent, so queue it like any
     // other mid-turn message.
-    if (outcome?.turnInFlight === true && resolvedTabId != null && sendView) {
+    if ((outcome?.turnInFlight === true || isHandoffWorkBlocker(content, outcome)) && resolvedTabId != null && sendView) {
       return (
         this.viewMovedOn(sendView, content, options) ??
         this.queue(resolvedTabId, content, options)

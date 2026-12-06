@@ -30,6 +30,7 @@ import {
 } from './permission/host-attention-coordinator';
 import type { CompactionBoundaryGenerationRegistry } from './helpers/compaction-boundary-generation-registry';
 import { SubagentStopNotices } from './helpers/compaction/subagent-stop-notices';
+import { takeParentPeerEcho } from './helpers/subagent-message-dispatcher';
 import {
   SDKMessage,
   isResultMessage,
@@ -309,17 +310,13 @@ export class SdkMessageTransformer implements TransformerState {
         return [...events, ...this.takeBackgroundTaskRefreshes()];
       }
 
-      // A turn injected by ANOTHER session, ahead of both user-message paths
-      // below. It arrives either as a live user message or as a replay, and
-      // the replay branch drops everything unconditionally — so the check has
-      // to sit in front of both or a peer's message is silently discarded.
-      // Restricted to the two user-turn shapes on purpose: `origin` is
-      // declared on other message types too, and only a user turn has a
-      // sender to attribute.
-      if (isReplayMessage(sdkMessage)) {
-        const rec = sessionId
-          ? this.sessionLifecycle.find(sessionId)
-          : undefined;
+      // Attribute queued and direct echoes before the generic user/replay paths.
+      const isReplay = isReplayMessage(sdkMessage);
+      const isUserTurn = isReplay || isUserMessage(sdkMessage);
+      const rec = isUserTurn && sessionId
+        ? this.sessionLifecycle.find?.(sessionId)
+        : undefined;
+      if (isReplay) {
         const turn = takeAwaitingEcho(rec, sdkMessage);
         const originKind =
           turn?.message.origin?.kind ?? readOrigin(sdkMessage)?.kind;
@@ -366,10 +363,11 @@ export class SdkMessageTransformer implements TransformerState {
           );
         }
       }
-      const inboundPeer =
-        isUserMessage(sdkMessage) || isReplayMessage(sdkMessage)
-          ? resolveInboundPeerLabel(readOrigin(sdkMessage))
-          : undefined;
+      const directPeer = isUserTurn ? takeParentPeerEcho(rec, sdkMessage.uuid) : undefined;
+      if (directPeer === null) return [];
+      const inboundPeer = isUserTurn
+        ? resolveInboundPeerLabel(directPeer ?? readOrigin(sdkMessage))
+        : undefined;
       if (inboundPeer) {
         this.logger.debug(
           '[SdkMessageTransformer] Rendering inbound peer message',
@@ -514,11 +512,20 @@ export class SdkMessageTransformer implements TransformerState {
       }
 
       if (isBackgroundTasksChanged(sdkMessage)) {
-        return this.systemTransformer.transformBackgroundTasksChanged(
+        const owner = sessionId?.trim() ? sessionId : sdkMessage.session_id;
+        if (!owner?.trim()) return [];
+        const snapshots = this.systemTransformer.transformBackgroundTasksChanged(
           sdkMessage,
           this,
-          sessionId,
+          owner as SessionId,
         );
+        const liveAgents = sdkMessage.tasks.filter((task) => task.task_type === 'local_agent');
+        this.subagentRegistry.reconcileBackground(owner, new Set(liveAgents.map((task) => task.task_id)));
+        const tasks = snapshots[0].tasks.map(({ taskId, taskType, ...summary }) => ({
+          ...summary, id: taskId, type: taskType,
+        }));
+        const next = this.turnState.applySnapshot(owner, tasks, { levelSignal: true });
+        return next ? [...snapshots, toTurnStateEvent(owner, next)] : snapshots;
       }
 
       if (isTaskProgress(sdkMessage)) {

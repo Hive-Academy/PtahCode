@@ -84,13 +84,14 @@ function makeLogger(): jest.Mocked<Logger> {
 function makeSubagentRegistry(): jest.Mocked<
   Pick<
     SubagentRegistryService,
-    'pruneSession' | 'markPendingBackground' | 'setTaskId'
+    'pruneSession' | 'markPendingBackground' | 'setTaskId' | 'reconcileBackground'
   >
 > {
   return {
     pruneSession: jest.fn(),
     markPendingBackground: jest.fn(),
     setTaskId: jest.fn(),
+    reconcileBackground: jest.fn(),
   };
 }
 
@@ -358,6 +359,28 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
       ],
     };
   }
+
+  it('replaces visible work while retaining live ambient agents for reconciliation', () => {
+    transformer = build();
+    const message = snapshot();
+    expect(transformer.transform(message)).toContainEqual(expect.objectContaining({
+      eventType: 'turn_state', phase: 'awaiting-background',
+      backgroundTasks: [{ id: 'bash-task', type: 'local_bash', status: 'running', description: 'Compile' }],
+    }));
+    expect(transformer.transform({ ...message, tasks: [{
+      task_id: 'watch', task_type: 'local_agent', description: 'Watch', ambient: true,
+    }] })).toContainEqual(expect.objectContaining({ eventType: 'turn_state', phase: 'idle', backgroundTasks: [] }));
+    expect(registry.reconcileBackground).toHaveBeenLastCalledWith('session-1', new Set(['watch']));
+    transformer.transform({ ...message, session_id: '' });
+    expect(registry.reconcileBackground).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes through the payload session when the stream owner is blank', () => {
+    transformer = build();
+    const events = transformer.transform(snapshot(), '  ' as never);
+    expect(events.map((event) => event.sessionId)).toEqual(['session-1', 'session-1']);
+    expect(registry.reconcileBackground).toHaveBeenCalledWith('session-1', new Set());
+  });
 
   function taskStarted() {
     return {

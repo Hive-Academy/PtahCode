@@ -14,6 +14,8 @@ export const RPC_USER_ERROR_CODES = [
   'MODEL_NOT_AVAILABLE',
   'AUTH_REQUIRED',
   'PERSISTENCE_UNAVAILABLE',
+  /** `/session-handoff` refused because session work is still running; the renderer holds the command. */
+  'HANDOFF_WORK_RUNNING',
   'BOT_NOT_FOUND',
   'BOT_REVISION_CONFLICT',
   'BOT_ARCHIVED',

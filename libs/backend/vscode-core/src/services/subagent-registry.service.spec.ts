@@ -1,5 +1,5 @@
 /**
- * SubagentRegistryService specs — pruneSession.
+ * SubagentRegistryService specs.
  *
  * Coverage:
  *   - pruneSession(parentSessionId) removes non-background entries that
@@ -22,6 +22,114 @@ function makeLogger(): jest.Mocked<Logger> {
     error: jest.fn(),
   } as unknown as jest.Mocked<Logger>;
 }
+
+it('completes only missing background agents older than the registration grace period', () => {
+  const now = Date.now();
+  jest.useFakeTimers();
+  try {
+    const service = new SubagentRegistryService(makeLogger());
+    const ages = { stale: 16_000, fresh: 100, boundary: 15_000, live: 16_000, other: 16_000, foreground: 16_000 };
+    for (const [agentId, age] of Object.entries(ages)) {
+      jest.setSystemTime(now - age);
+      if (agentId !== 'foreground') service.markPendingBackground(agentId);
+      service.register({
+        agentId, toolCallId: agentId, agentType: 'Explore',
+        parentSessionId: agentId === 'other' ? 'second' : 'first',
+        startedAt: now - 30_000,
+      });
+    }
+    expect(service.reconcileBackground(' ', new Set(), now)).toEqual([]);
+    expect(service.reconcileBackground('first', new Set(['live']), now)).toEqual(['stale']);
+    expect(service.get('stale')).toBeNull();
+    for (const id of ['fresh', 'boundary', 'live', 'other']) expect(service.get(id)?.status).toBe('background');
+    expect(service.get('foreground')?.status).toBe('running');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+describe('SubagentRegistryService.reconcileBackground', () => {
+  const parentSessionId = 'parent';
+  const registration = {
+    toolCallId: 'tool',
+    agentId: 'agent',
+    agentType: 'Explore',
+    parentSessionId,
+    startedAt: 0,
+  };
+  const registeredAt = 60_000;
+  let service: SubagentRegistryService;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: registeredAt });
+    service = new SubagentRegistryService(makeLogger());
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('keeps a background agent listed under its SDK task ID', () => {
+    service.markPendingBackground('tool');
+    service.register(registration);
+    service.setTaskId('tool', 'sdk-task');
+    jest.setSystemTime(registeredAt + 16_000);
+
+    expect(service.reconcileBackground(parentSessionId, new Set(['sdk-task']))).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual(['tool']);
+  });
+
+  it.each([
+    ['teammate', { teammateName: 'researcher' }],
+    ['CLI agent', { isCliAgent: true }],
+  ] as const)('keeps a %s regardless of its SDK task ID', (_kind, fields) => {
+    service.markPendingBackground('tool');
+    service.register({ ...registration, ...fields });
+    jest.setSystemTime(registeredAt + 16_000);
+
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+    service.setTaskId('tool', 'sdk-task');
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+  });
+
+  it('starts the grace period when a long-running foreground agent moves to the background', () => {
+    service.register(registration);
+    const backgroundStartedAt = registeredAt + 30_000;
+    jest.setSystemTime(backgroundStartedAt);
+    service.update('tool', { status: 'background', isBackground: true, backgroundStartedAt });
+
+    jest.setSystemTime(backgroundStartedAt + 15_000);
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+    jest.setSystemTime(backgroundStartedAt + 15_001);
+    service.pruneSession(parentSessionId);
+    expect(service.recheckBackground(parentSessionId)).toEqual(['tool']);
+  });
+
+  it('forgets the previous SDK level when the parent is removed', () => {
+    service.reconcileBackground(parentSessionId, new Set());
+    service.removeBySessionId(parentSessionId);
+    service.markPendingBackground('tool');
+    service.register(registration);
+    expect(service.recheckBackground(parentSessionId, registeredAt + 16_000)).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+  });
+
+  it('preserves the registration grace period when setTaskId clones the record', () => {
+    service.register(registration);
+    service.update('tool', { status: 'background', isBackground: true });
+    service.setTaskId('tool', 'sdk-task');
+
+    jest.setSystemTime(registeredAt + 15_000);
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual([]);
+    expect(service.get('tool')?.status).toBe('background');
+    jest.setSystemTime(registeredAt + 15_001);
+    expect(service.reconcileBackground(parentSessionId, new Set())).toEqual(['tool']);
+  });
+});
 
 describe('SubagentRegistryService.hasHeldUnboundStart', () => {
   it('matches the agent and parent session without consuming the held start', () => {

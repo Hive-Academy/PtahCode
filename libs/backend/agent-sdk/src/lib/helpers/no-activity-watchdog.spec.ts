@@ -420,10 +420,21 @@ describe('NoActivityWatchdog', () => {
     });
     wd.beginTurn();
     expect(wd.readLiveWork()).toEqual(['shell-task', 'wake-id']);
+    expect(wd.readLiveWork({ includeWakeups: false })).toEqual(['shell-task']);
     wd.observe(taskNotification('shell-task', 'completed'));
     expect(wd.readLiveWork()).toEqual(['wake-id']);
     await fireHook(wd, { hook_event_name: 'Stop', background_tasks: [], session_crons: [] });
     expect(wd.readLiveWork()).toEqual([]);
+  });
+
+  it('updates ambient membership on each snapshot', () => {
+    const wd = new NoActivityWatchdog(WINDOW, jest.fn());
+    const task = { task_id: 'watch', task_type: 'local_agent' };
+    wd.observe(snapshot({ ...task, ambient: true }));
+    expect(wd.readLiveWork()).toEqual([]);
+    wd.observe(snapshot(task));
+    expect(wd.readLiveWork()).toEqual(['watch']);
+    wd.stop();
   });
 
   describe('zero-event retry evidence', () => {
