@@ -286,11 +286,10 @@ describe('CommandCenterSessionCoordinator', () => {
 
     expect(coordinator.newCommandCenter()).toBe(rootId);
     expect(lock.isHeld(rootId)).toBe(false);
-    expect(store.voiceState()).toBe('idle');
     expect([store.inputLevel(), store.outputLevel()]).toEqual([0, 0]);
   });
 
-  it('holds voice sends for nonowners and releases on mute and Stop', async () => {
+  it('holds voice sends for nonowners while capture holds the lock and releases it locally without abort', async () => {
     await coordinator.openStart();
     await coordinator.chooseSession(sdkId);
     const lock = TestBed.inject(CommandCenterSendLockService);
@@ -306,31 +305,93 @@ describe('CommandCenterSessionCoordinator', () => {
       }),
     );
     store.updateLevels(0.8, 0.8);
-    coordinator.mute();
+    coordinator.stopVoiceLocally();
     expect(lock.isHeld(rootId)).toBe(false);
-    expect(store.voiceState()).toBe('muted');
     expect([store.inputLevel(), store.outputLevel()]).toEqual([0, 0]);
     coordinator.startVoice();
+    expect(lock.isHeld(rootId)).toBe(true);
+    expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+  });
+
+  it('confirmed Stop aborts the owned session and leaves capture and its lock alive', async () => {
+    await coordinator.openStart();
+    await coordinator.chooseSession(sdkId);
+    const lock = TestBed.inject(CommandCenterSendLockService);
+    coordinator.startVoice();
     store.updateLevels(0.4, 0.6);
-    await coordinator.stop();
+    store.setSessionStatus('running');
+    expect(await coordinator.stop()).toBe(true);
     expect(rpc.call).toHaveBeenCalledWith('chat:abort', {
       sessionId: sdkId,
       source: 'command-center',
     });
-    expect(lock.isHeld(rootId)).toBe(false);
-    expect(store.voiceState()).toBe('stopped');
-    expect([store.inputLevel(), store.outputLevel()]).toEqual([0, 0]);
+    expect(store.sessionStatus()).toBe('stopped');
+    expect(lock.isHeld(rootId)).toBe(true);
+    expect([store.inputLevel(), store.outputLevel()]).toEqual([0.4, 0.6]);
   });
 
-  it('prepends status context only for a status turn', async () => {
+  it.each([
+    ['a rejected abort', () => rpc.call.mockResolvedValueOnce({ success: false })],
+    ['an abort exception', () => rpc.call.mockRejectedValueOnce(new Error('x'))],
+  ])('reports %s without showing Stopped', async (_name, arrange) => {
+    store.setSession(rootId, sdkId, '/repo');
+    store.setSessionStatus('running');
+    arrange();
+    // CodeRabbit 4813752557: a failed abort reports false so no success toast follows.
+    expect(await coordinator.stop()).toBe(false);
+    expect(store.sessionStatus()).toBe('error');
+    expect(store.toast()).toEqual({
+      message: 'Could not stop the session.',
+      tone: 'error',
+    });
+  });
+
+  it('leaves a newer binding untouched when an abort settles late', async () => {
+    store.setSession(rootId, sdkId, '/repo');
+    let resolveAbort!: (value: { success: boolean }) => void;
+    rpc.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAbort = resolve;
+      }),
+    );
+    const pending = coordinator.stop();
+    store.setSession(otherId, 'new-session', '/repo');
+    store.setSessionStatus('idle');
+    resolveAbort({ success: false });
+    expect(await pending).toBe(false);
+    expect(store.sessionStatus()).toBe('idle');
+    expect(store.toast()).toBeNull();
+  });
+
+  it('sends a status turn as the plain request with its context on the private option', async () => {
     await coordinator.openStart();
     await coordinator.chooseSession(sdkId);
-    coordinator.setStatusContextProvider(() => 'COMMAND_CENTER_STATUS_CONTEXT');
+    coordinator.setStatusContextProvider(
+      () => '<COMMAND_CENTER_STATUS_CONTEXT>\nx\n</COMMAND_CENTER_STATUS_CONTEXT>',
+    );
     await coordinator.send('normal');
     await coordinator.sendStatusTurn('status');
     expect(sender.send.mock.calls[0][0]).toBe('normal');
-    expect(sender.send.mock.calls[1][0]).toBe(
-      'COMMAND_CENTER_STATUS_CONTEXT\n\nstatus',
+    expect(sender.send.mock.calls[0][1]).not.toHaveProperty(
+      'commandCenterStatusContext',
+    );
+    expect(sender.send.mock.calls[1][0]).toBe('status');
+    expect(sender.send.mock.calls[1][1]).toEqual(
+      expect.objectContaining({
+        tabId: rootId,
+        commandCenterStatusContext:
+          '<COMMAND_CENTER_STATUS_CONTEXT>\nx\n</COMMAND_CENTER_STATUS_CONTEXT>',
+      }),
+    );
+  });
+
+  it('omits the private option when no status context is available', async () => {
+    store.setSession(rootId, sdkId, '/repo');
+    coordinator.setStatusContextProvider(() => null);
+    await coordinator.sendStatusTurn('status');
+    expect(sender.send).toHaveBeenCalledWith('status', expect.any(Object));
+    expect(sender.send.mock.calls[0][1]).not.toHaveProperty(
+      'commandCenterStatusContext',
     );
   });
 

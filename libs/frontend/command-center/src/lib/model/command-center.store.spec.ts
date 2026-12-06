@@ -1,9 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import {
   CommandCenterStore,
+  type CommandMicState,
+  type CommandVoiceOutputState,
+  type CommandVoiceState,
   type CommandWorkEdge,
   type CommandWorkNode,
 } from './command-center.store';
+import { NarrationDraft } from './narration-draft';
 
 describe('CommandCenterStore', () => {
   let store: CommandCenterStore;
@@ -17,7 +21,7 @@ describe('CommandCenterStore', () => {
     jest.useRealTimers();
   });
 
-  it('keeps typed voice failures until retry, successful listening, or a new session', () => {
+  it('keeps typed voice failures until retry, successful capture, or a new session', () => {
     store.setSession('first', null, '/workspace');
     store.setVoiceError({
       kind: 'worklet',
@@ -30,13 +34,93 @@ describe('CommandCenterStore', () => {
       kind: 'mic-denied',
       message: 'Microphone permission was denied.',
     });
-    store.setVoiceState('listening');
+    store.setMicState('error');
+    expect(store.voiceError()?.kind).toBe('mic-denied');
+    store.setMicState('narrating');
     expect(store.voiceError()).toBeNull();
     store.setVoiceError({ kind: 'stt', message: 'Transcription failed.' });
     store.setToast({ message: 'Transcription failed.', tone: 'error' });
+    store.setSendError('failed');
     store.setSession('second', null, '/workspace');
     expect(store.voiceError()).toBeNull();
     expect(store.toast()).toBeNull();
+    expect(store.sendError()).toBeNull();
+  });
+
+  it('starts with tap mode, an idle mic, silent output and an empty draft', () => {
+    expect(store.micMode()).toBe('tap');
+    expect(store.micState()).toBe('idle');
+    expect(store.voiceOutputState()).toBe('silent');
+    expect(store.muted()).toBe(false);
+    expect(store.sendError()).toBeNull();
+    expect(store.draft()).toMatchObject({
+      text: '',
+      segments: [],
+      pendingClips: 0,
+      failedClip: false,
+    });
+  });
+
+  it('holds mic mode, draft snapshot and send error as set', () => {
+    const draft = new NarrationDraft();
+    draft.edit('Ship it');
+    const slot = draft.reserveClip();
+    store.setMicMode('hands-free');
+    store.setDraft(draft.snapshot());
+    store.setSendError('question');
+
+    expect(store.micMode()).toBe('hands-free');
+    expect(store.draft().text).toBe('Ship it');
+    expect(store.draft().pendingClips).toBe(1);
+    expect(store.sendError()).toBe('question');
+
+    draft.settleClip(slot, { state: 'text', text: 'now' });
+    expect(store.draft().pendingClips).toBe(1);
+    store.setDraft(draft.snapshot());
+    expect(store.draft().pendingClips).toBe(0);
+  });
+
+  it('derives muted from the output state only', () => {
+    store.setMicState('narrating');
+    store.setVoiceOutputState('muted');
+    expect(store.muted()).toBe(true);
+    expect(store.micState()).toBe('narrating');
+    store.setVoiceOutputState('silent');
+    expect(store.muted()).toBe(false);
+  });
+
+  describe('derived scene voiceState', () => {
+    const cases: readonly [
+      CommandMicState,
+      CommandVoiceOutputState,
+      'idle' | 'running' | 'starting',
+      CommandVoiceState,
+    ][] = [
+      ['idle', 'silent', 'idle', 'idle'],
+      ['narrating', 'silent', 'idle', 'listening'],
+      ['narrating', 'held', 'running', 'listening'],
+      ['ptt-held', 'speaking', 'running', 'listening'],
+      ['hands-free-listening', 'silent', 'idle', 'listening'],
+      ['hands-free-listening', 'speaking', 'running', 'speaking'],
+      ['idle', 'speaking', 'running', 'speaking'],
+      ['sending', 'silent', 'idle', 'thinking'],
+      ['idle', 'silent', 'running', 'thinking'],
+      ['idle', 'silent', 'starting', 'thinking'],
+      ['idle', 'paused', 'running', 'thinking'],
+      ['narration-paused', 'held', 'idle', 'idle'],
+      ['hands-free-paused', 'muted', 'idle', 'idle'],
+      ['error', 'silent', 'idle', 'idle'],
+    ];
+
+    it.each(cases)(
+      'mic %s, output %s, session %s → %s',
+      (mic, output, session, expected) => {
+        store.setMicState(mic);
+        store.setVoiceOutputState(output);
+        store.setSessionStatus(session);
+        expect(store.voiceState()).toBe(expected);
+      },
+    );
   });
 
   it('tracks session, voice, input and display state through explicit updates', () => {
@@ -44,7 +128,7 @@ describe('CommandCenterStore', () => {
     expect(store.voiceState()).toBe('idle');
     store.setSession('tab-a', 'sdk-a', '/workspace');
     store.setSessionStatus('running');
-    store.setVoiceState('listening');
+    store.setMicState('narrating');
     store.setPendingInput({
       id: 'q',
       kind: 'question',
@@ -55,7 +139,7 @@ describe('CommandCenterStore', () => {
     store.setToast({ message: 'Ready', tone: 'info' });
     store.setTheme('light');
     store.setReducedMotion(true);
-    store.setMuted(true);
+    store.setVoiceOutputState('muted');
 
     expect(store.markedTabId()).toBe('tab-a');
     expect(store.sessionId()).toBe('sdk-a');
@@ -72,10 +156,10 @@ describe('CommandCenterStore', () => {
     expect(store.reducedMotion()).toBe(true);
     expect(store.muted()).toBe(true);
 
-    store.setVoiceState('muted');
+    store.setMicState('idle');
     store.setSessionStatus('stopped');
     store.setPendingInput(null);
-    expect(store.voiceState()).toBe('muted');
+    expect(store.voiceState()).toBe('idle');
     expect(store.sessionStatus()).toBe('stopped');
     expect(store.pendingInput()).toBeNull();
   });
@@ -204,11 +288,23 @@ describe('CommandCenterStore', () => {
     jest.advanceTimersByTime(1);
     store.updateLevels(2, Number.NaN);
     expect([store.inputLevel(), store.outputLevel()]).toEqual([1, 0]);
-    store.setMuted(true);
-    expect(store.inputLevel()).toBe(0);
     jest.advanceTimersByTime(500);
     store.updateLevels(0.8, -1);
-    expect([store.inputLevel(), store.outputLevel()]).toEqual([0, 0]);
+    expect([store.inputLevel(), store.outputLevel()]).toEqual([0.8, 0]);
+  });
+
+  it('keeps mic levels and captions independent of muting Ptah voice', () => {
+    jest.useFakeTimers().setSystemTime(0);
+    store.setCaption('agent', 'Working on it.');
+    store.updateLevels(0.5, 0.4);
+    store.setVoiceOutputState('muted');
+    expect(store.inputLevel()).toBe(0.5);
+    expect(store.caption()?.text).toBe('Working on it.');
+    jest.advanceTimersByTime(500);
+    store.updateLevels(0.7, 0);
+    expect(store.inputLevel()).toBe(0.7);
+    store.setVoiceOutputState('silent');
+    expect(store.caption()?.text).toBe('Working on it.');
   });
 
   it('resets both meters immediately and accepts the next sample without waiting', () => {

@@ -16,84 +16,82 @@ describe('Command Center accessible page integration', () => {
       fixture.nativeElement.querySelector('ptah-command-work-list'),
     ).not.toBeNull();
     expect(
-      fixture.nativeElement.querySelector('ptah-command-voice-hud button'),
+      fixture.nativeElement.querySelector('ptah-command-mic-controls button'),
     ).not.toBeNull();
     expect(
-      fixture.nativeElement.querySelector(
-        'ptah-command-session-controls input',
-      ),
+      fixture.nativeElement.querySelector('ptah-command-voice-output-controls button'),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-command-draft-composer textarea'),
     ).not.toBeNull();
     fixture.destroy();
   });
 
-  it('exposes every voice control as a named, enabled native button and routes each one', async () => {
+  it('exposes every Microphone and Ptah voice control as a named, enabled native button and routes each one without stopping work', async () => {
     const { fixture } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    const mute = jest.spyOn(page.voice, 'mute').mockResolvedValue(undefined);
-    const stop = jest.spyOn(page.voice, 'stop').mockResolvedValue(undefined);
-    const interrupt = jest.spyOn(page.voice, 'interruptSpeech');
-    const buttons = (): HTMLButtonElement[] =>
-      Array.from(
-        fixture.nativeElement.querySelectorAll('ptah-command-voice-hud button'),
-      );
-    const named = (name: string): HTMLButtonElement | undefined =>
-      buttons().find(
-        (button) =>
-          (button.getAttribute('aria-label') ?? button.textContent?.trim()) ===
-          name,
-      );
-    const expectReachable = (button: HTMLButtonElement | undefined) => {
-      expect(button).toBeDefined();
+    const mute = jest.spyOn(page.voice, 'toggleOutputMute');
+    const pause = jest.spyOn(page.voice, 'toggleOutputPause');
+    const skip = jest.spyOn(page.voice, 'interruptSpeech');
+    const abort = jest.spyOn(page.coordinator, 'stop');
+    const control = (selector: string): HTMLButtonElement | null =>
+      fixture.nativeElement.querySelector(selector);
+    const expectReachable = (button: HTMLButtonElement | null, name: string) => {
+      expect(button).not.toBeNull();
+      expect(
+        (button?.getAttribute('aria-label') ?? button?.textContent ?? '').trim(),
+      ).toContain(name);
       expect(button?.disabled).toBe(false);
       expect(button?.getAttribute('tabindex')).not.toBe('-1');
     };
 
-    page.store.setVoiceState('idle');
+    page.store.setProvider({ transcription: true, synthesis: true, stt: null, tts: null });
     fixture.detectChanges();
-    expectReachable(named('Start voice'));
-    named('Start voice')?.click();
+    expectReachable(control('ptah-command-mic-controls [data-mic-primary]'), 'Narrate');
+    control('ptah-command-mic-controls [data-mic-primary]')?.click();
     expect(start).toHaveBeenCalledTimes(1);
 
-    page.store.setVoiceState('listening');
+    page.store.setVoiceOutputState('speaking');
     fixture.detectChanges();
-    expect(named('Stop listening')?.getAttribute('aria-pressed')).toBe('true');
-    expectReachable(named('Mute'));
-    expectReachable(named('Stop'));
-    named('Mute')?.click();
-    named('Stop')?.click();
+    expect(
+      fixture.nativeElement
+        .querySelector('[role="group"][aria-label="Ptah voice"]'),
+    ).not.toBeNull();
+    expectReachable(control('[data-output-pause]'), 'Pause');
+    expectReachable(control('[data-output-skip]'), 'Skip');
+    expectReachable(control('[data-output-mute]'), 'Mute');
+    control('[data-output-pause]')?.click();
+    control('[data-output-skip]')?.click();
+    control('[data-output-mute]')?.click();
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(skip).toHaveBeenCalledTimes(1);
     expect(mute).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledTimes(1);
-
-    page.store.setVoiceState('speaking');
-    fixture.detectChanges();
-    expectReachable(named('Interrupt speech'));
-    named('Interrupt speech')?.click();
-    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(abort).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
-  it('sends a typed command from the labelled text field using form submit', async () => {
+  it('sends a typed draft from the labelled draft field with Enter', async () => {
     const { fixture, sender } = createHarness();
     await fixture.componentInstance.page.open();
     fixture.componentInstance.page.coordinator.chooseCurrentTab();
     fixture.detectChanges();
-    const field: HTMLInputElement = fixture.nativeElement.querySelector(
-      'ptah-command-session-controls input',
+    const field: HTMLTextAreaElement = fixture.nativeElement.querySelector(
+      'ptah-command-draft-composer textarea',
     );
     expect(
-      fixture.nativeElement.querySelector('label[for="command-text"]')
+      fixture.nativeElement.querySelector(`label[for="${field.id}"]`)
         ?.textContent,
-    ).toContain('Text command');
+    ).toContain('Message draft');
     field.value = 'Check the release plan';
     field.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    fixture.nativeElement
-      .querySelector('ptah-command-session-controls form')
-      .dispatchEvent(new Event('submit', { cancelable: true }));
-    await fixture.whenStable();
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    for (let i = 0; i < 5; i++) await fixture.whenStable();
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(sender.send.mock.calls[0]?.[0]).toBe('Check the release plan');
     fixture.destroy();

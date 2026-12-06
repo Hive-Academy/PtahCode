@@ -1,7 +1,17 @@
 import { ClaudeRpcService } from '@ptah-extension/core';
-import { CommandCenterStore } from '../model/command-center.store';
+import {
+  CommandCenterStore,
+  type CommandMicMode,
+  type CommandMicState,
+  type CommandVoiceOutputState,
+} from '../model/command-center.store';
 import { summarizeVoiceProviders } from '../model/voice-provider-summary';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import {
+  NarrationDraft,
+  type ClipSlotId,
+  type DraftSource,
+} from '../model/narration-draft';
 import { EnergyVad } from './vad';
 import {
   PcmCapture,
@@ -12,19 +22,33 @@ import {
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
 import { StatusNarrator } from './status-narrator';
+import { SubmitWindow } from './submit-window';
+import { filterTranscriptNoise, splitNarrationEndPhrase } from './transcript-noise';
 import {
   TtsPlaybackQueue,
   type AudioElementFactory,
+  type SentencePlaybackEvent,
+  type SpeechGroup,
+  type SpeechSentence,
   browserAudioFactory,
 } from './tts-playback-queue';
 
+export type SubmitDraftResult =
+  | 'empty'
+  | 'answered'
+  | 'refused'
+  | 'sent'
+  | 'failed';
+
 export interface VoiceLoopOptions {
-  readonly sendTranscript: (transcript: string) => Promise<boolean>;
+  /** Routes a finished draft: pending question, refusal, or an ordinary send. */
+  readonly submitDraft: (
+    text: string,
+    source: DraftSource,
+  ) => Promise<SubmitDraftResult>;
   readonly captureFactories?: CaptureFactories;
   readonly audioFactory?: AudioElementFactory;
-  /** The page resolves an ordinary question using its full prompt and question key. */
-  readonly answerOrdinaryQuestion?: (transcript: string) => boolean;
-  /** Identifies the voice send so a page can correlate its terminal event. */
+  /** Identifies an armed turn so a page can correlate its terminal event. */
   readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
   readonly onTurnsAbandoned?: () => void;
   /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
@@ -32,57 +56,80 @@ export interface VoiceLoopOptions {
   readonly now?: () => number;
 }
 
-interface ReplyOrigin {
-  readonly endedAt: number;
-  readonly barged: boolean;
+export interface VoiceLatencyMark {
+  readonly kind: 'cold-worker' | 'warm';
+  readonly ms: number;
 }
 
-interface PlaybackMark {
-  readonly id: number;
-  readonly replyId: number;
+interface QueuedTurn {
+  readonly minPulseSeq: number | undefined;
+  readonly origin: number | null;
+}
+
+interface CancelledDraft {
   readonly text: string;
-  origin: ReplyOrigin | null;
+  readonly source: DraftSource;
+  readonly expiresAt: number;
 }
 
 /** Spec section 4: the agent line lingers after its audio ends, the user line after its send. */
 const AGENT_CAPTION_LINGER_MS = 1200;
 const USER_CAPTION_LINGER_MS = 800;
+/** A final clip arrives from the worklet after endUtterance(); give it this long. */
+const FINAL_CLIP_TIMEOUT_MS = 1500;
+const UNDO_WINDOW_MS = 6000;
+const PTT_MIN_HOLD_MS = 250;
+const CAPTURING_STATES: readonly CommandMicState[] = [
+  'narrating',
+  'narration-paused',
+  'ptt-held',
+  'sending',
+];
+
+function slotKey(id: ClipSlotId): string {
+  return `${id.generation}:${id.seq}`;
+}
 
 /** Voice transport for a single Command Center page lifetime. */
 export class CommandVoiceLoop {
   private readonly vad = new EnergyVad();
   private readonly narrator = new StatusNarrator();
   private readonly playback: TtsPlaybackQueue;
-  private capture: PcmCapture | null = null;
+  private readonly draft = new NarrationDraft();
+  /** Voice session eligibility for output and turns, independent of the mic device. */
   private active = false;
-  private muted = false;
-  private busy = false;
-  private queuedClip: { clip: PcmClip; origin: ReplyOrigin | null } | null =
-    null;
-  private currentUtteranceOrigin: ReplyOrigin | null = null;
-  private currentReplyOrigin: ReplyOrigin | null = null;
-  private readonly playbackMarks: PlaybackMark[] = [];
-  private readonly synthesisIds: number[] = [];
-  private synthesisFailurePending = false;
-  private nextPlaybackId = 0;
-  private nextReplyId = 0;
-  private turnGeneration: number | null = null;
-  private nextVoiceTurnToken = 0;
-  private awaitingTurnToken: number | null = null;
+  private capture: PcmCapture | null = null;
+  private captureEpoch = 0;
+  private starting: Promise<boolean> | null = null;
+  private utteranceOpen = false;
+  /** VAD ended an utterance whose clip the worklet has not returned yet. */
+  private clipPending = false;
+  private speechDetected = false;
+  private pttPressedAt: number | null = null;
+  private captureEndedAt: number | null = null;
+  private finalClipWaiter: (() => void) | null = null;
+  private completion: Promise<SubmitDraftResult | null> | null = null;
+  private readonly retainedClips = new Map<string, PcmClip>();
+  /** Outstanding transcriptions, keyed to the draft generation they belong to. */
+  private readonly inFlight = new Map<Promise<void>, number>();
+  private readonly submitWindow = new SubmitWindow();
+  private cancelled: CancelledDraft | null = null;
+  private outputMuted = false;
+  private captureHold = false;
+  private readonly groupEpochs = new Map<string, number>();
+  private nextSentenceId = 0;
+  private readonly sentenceOrigins = new Map<number, number>();
+  private readonly synthFailedIds = new Set<number>();
+  private pendingSendOrigin: number | null = null;
   private awaitingBoundary = false;
-  private readonly queuedTypedTurns: (number | undefined)[] = [];
-  private sendTail: Promise<void> = Promise.resolve();
+  private awaitingTurnToken: number | null = null;
+  private currentReplyOrigin: number | null = null;
+  private nextTurnToken = 0;
+  private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
-  private bargeInOnset = false;
-  private bargeInCandidateAt: number | null = null;
-  private playbackEpoch = 0;
   private lastReply = '';
-  private generation = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly latencyMarks: {
-    kind: 'cold-worker' | 'post-barge-in' | 'warm';
-    ms: number;
-  }[] = [];
+  private readonly latencyMarks: VoiceLatencyMark[] = [];
 
   public constructor(
     private readonly store: CommandCenterStore,
@@ -91,98 +138,91 @@ export class CommandVoiceLoop {
     private readonly options: VoiceLoopOptions,
   ) {
     this.playback = new TtsPlaybackQueue(
-      async (text) => {
-        const id = this.synthesisIds.shift();
-        const epoch = this.playbackEpoch;
-        try {
-          const result = await this.rpc.call(
-            'voice:synthesize',
-            { text },
-            { timeout: 30_000 },
-          );
-          if (!result.success || !result.data?.ok)
-            throw new Error('Speech unavailable');
-          const { audioBase64, mimeType } = result.data;
-          const binary = atob(audioBase64);
-          const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-          return new Blob([bytes], { type: mimeType });
-        } catch (error: unknown) {
-          if (id !== undefined) this.removePlaybackMark(id);
-          if (epoch === this.playbackEpoch && this.active && !this.muted) {
-            this.synthesisFailurePending = true;
-            this.reportSpeechFailure('tts');
-          }
-          throw error;
-        }
-      },
-      (url) => {
-        const handle = (options.audioFactory ?? browserAudioFactory)(url);
-        const mark = this.playbackMarks.shift();
-        const origin = mark?.origin ?? null;
-        const epoch = this.playbackEpoch;
-        return {
-          play: async () => {
-            try {
-              await handle.play();
-            } catch (error: unknown) {
-              if (origin && mark) this.transferOrigin(mark.replyId, origin);
-              throw error;
-            }
-            // The caption follows the audio: each sentence shows as its clip starts.
-            if (
-              mark &&
-              epoch === this.playbackEpoch &&
-              this.active &&
-              !this.muted
-            )
-              this.showCaption('agent', mark.text);
-            if (origin && epoch === this.playbackEpoch) {
-              this.latencyMarks.push({
-                kind: origin.barged
-                  ? 'post-barge-in'
-                  : this.firstReplyAfterStart
-                    ? 'cold-worker'
-                    : 'warm',
-                ms: Math.max(0, this.now() - origin.endedAt),
-              });
-              this.firstReplyAfterStart = false;
-            }
-          },
-          stop: () => handle.stop(),
-          onEnded: (callback, onError) => handle.onEnded(callback, onError),
-        };
-      },
-      () => {
-        if (this.synthesisFailurePending) {
-          this.synthesisFailurePending = false;
-          return;
-        }
-        this.reportSpeechFailure('playback');
-      },
-      (playing) => {
-        if (!this.active || this.muted) return;
-        if (playing) {
-          this.store.setVoiceState('speaking');
-        } else if (!this.playback.hasPending) {
-          const caption = this.store.caption();
-          if (caption)
-            this.lingerCaption(
-              caption.role === 'agent'
-                ? AGENT_CAPTION_LINGER_MS
-                : USER_CAPTION_LINGER_MS,
-            );
-          if (
-            this.store.pendingInput() !== null ||
-            (!this.busy && !this.awaitingBoundary)
-          ) {
-            this.store.setVoiceState('listening');
-            this.store.resetLevels();
-          } else {
-            this.store.setVoiceState('thinking');
-          }
-        }
-      },
+      (text, sentence) => this.synthesize(text, sentence),
+      options.audioFactory ?? browserAudioFactory,
+      (_text, _error, sentence) => this.onSpeechFailure(sentence),
+      (event) => this.onPlaybackState(event),
     );
+  }
+
+  // ---------------------------------------------------------------- output
+
+  private async synthesize(text: string, sentence: SpeechSentence): Promise<Blob> {
+    try {
+      const result = await this.rpc.call(
+        'voice:synthesize',
+        { text },
+        { timeout: 30_000 },
+      );
+      if (!result.success || !result.data?.ok)
+        throw new Error('Speech unavailable');
+      const { audioBase64, mimeType } = result.data;
+      const binary = atob(audioBase64);
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      return new Blob([bytes], { type: mimeType });
+    } catch (error: unknown) {
+      // degradation-audit: reported — the queue calls onFailure, which shows the retry toast
+      this.synthFailedIds.add(sentence.id);
+      throw error;
+    }
+  }
+
+  private onSpeechFailure(sentence: SpeechSentence): void {
+    const synthesis = this.synthFailedIds.delete(sentence.id);
+    if (!this.active || this.outputMuted) return;
+    this.reportSpeechFailure(synthesis ? 'tts' : 'playback');
+  }
+
+  private onPlaybackState(event: SentencePlaybackEvent): void {
+    const { sentence } = event;
+    if (event.state === 'playing') {
+      if (this.active && !this.outputMuted)
+        this.showCaption('agent', sentence.text);
+      const origin = this.sentenceOrigins.get(sentence.id);
+      if (origin !== undefined) {
+        this.sentenceOrigins.delete(sentence.id);
+        this.latencyMarks.push({
+          kind: this.firstReplyAfterStart ? 'cold-worker' : 'warm',
+          ms: Math.max(0, this.now() - origin),
+        });
+        this.firstReplyAfterStart = false;
+      }
+    } else if (event.state === 'held' || event.state === 'paused') {
+      if (this.active && !this.outputMuted)
+        this.showCaption('held', sentence.text);
+    } else {
+      this.sentenceOrigins.delete(sentence.id);
+      this.synthFailedIds.delete(sentence.id);
+      if (!this.playback.hasPending) {
+        const caption = this.store.caption();
+        if (caption && caption.role !== 'user')
+          this.lingerCaption(AGENT_CAPTION_LINGER_MS);
+      }
+    }
+    this.updateOutputState();
+  }
+
+  private updateOutputState(): void {
+    let state: CommandVoiceOutputState;
+    if (this.outputMuted) state = 'muted';
+    else if (!this.playback.hasPending) state = 'silent';
+    else if (this.playback.isPaused) state = 'paused';
+    else if (this.playback.isPlaying) state = 'speaking';
+    else if (this.captureHold) state = 'held';
+    // Only synthesizing: "speaking" needs audible audio, so a gap between sentences keeps it.
+    else state = this.store.voiceOutputState() === 'speaking' ? 'speaking' : 'silent';
+    this.store.setVoiceOutputState(state);
+  }
+
+  private updateCaptureHold(): void {
+    const mic = this.store.micState();
+    const held =
+      CAPTURING_STATES.includes(mic) ||
+      (mic === 'hands-free-listening' &&
+        (this.utteranceOpen || this.draft.snapshot().pendingClips > 0));
+    this.captureHold = held;
+    this.playback.setCaptureHold(held);
+    this.updateOutputState();
   }
 
   private now(): number {
@@ -194,11 +234,11 @@ export class CommandVoiceLoop {
       kind === 'tts'
         ? 'Speech synthesis failed. Text is still available; retry voice when ready.'
         : 'Speech playback failed. Text is still available; retry voice when ready.';
-    this.store.setVoiceError?.({ kind, message });
+    this.store.setVoiceError({ kind, message });
     this.store.setToast({ message, tone: 'error', action: 'retry-speech' });
   }
 
-  private showCaption(role: 'user' | 'agent', text: string): void {
+  private showCaption(role: 'user' | 'agent' | 'held', text: string): void {
     this.clearCaptionTimer();
     this.store.setCaption(role, text);
   }
@@ -212,7 +252,7 @@ export class CommandVoiceLoop {
     }, ms);
   }
 
-  /** Barge-in, mute and stop remove the line at once. */
+  /** Skip, mute and exit remove the line at once. */
   private cutCaption(): void {
     this.clearCaptionTimer();
     if (this.store.caption()) this.store.clearCaption('cut');
@@ -224,33 +264,48 @@ export class CommandVoiceLoop {
     this.captionTimer = null;
   }
 
-  private removePlaybackMark(id: number): void {
-    const index = this.playbackMarks.findIndex((mark) => mark.id === id);
-    if (index < 0) return;
-    const [mark] = this.playbackMarks.splice(index, 1);
-    if (mark.origin) this.transferOrigin(mark.replyId, mark.origin);
+  /** Next epoch of a speech group; older sentences of the same key are dropped. */
+  private nextGroup(key: string): SpeechGroup {
+    // A turn's reply key (`reply:<token>`) is spoken once, so it needs no stored epoch.
+    if (/^reply:\d+$/u.test(key)) return { key, epoch: 1 };
+    const epoch = (this.groupEpochs.get(key) ?? 0) + 1;
+    this.groupEpochs.set(key, epoch);
+    if (epoch > 1) this.playback.invalidate({ key, epoch: epoch - 1 });
+    return { key, epoch };
   }
 
-  private transferOrigin(replyId: number, origin: ReplyOrigin): void {
-    const next = this.playbackMarks.find((mark) => mark.replyId === replyId);
-    if (next) next.origin = origin;
+  /** Enqueues already-spoken text sentence by sentence; the first carries the latency origin. */
+  private enqueueSpoken(
+    spoken: string,
+    group: SpeechGroup,
+    origin: number | null = null,
+  ): void {
+    if (!spoken || !this.active || this.outputMuted) return;
+    const chunker = new SentenceChunker();
+    let first = true;
+    for (const text of [...chunker.push(spoken), ...chunker.flush()]) {
+      const id = ++this.nextSentenceId;
+      if (first && origin !== null) this.sentenceOrigins.set(id, origin);
+      first = false;
+      this.playback.enqueue({ id, group, text });
+    }
+    this.updateOutputState();
   }
 
-  private enqueue(
+  private speak(
     text: string,
-    replyId: number,
-    origin: ReplyOrigin | null,
-  ): number {
-    const id = ++this.nextPlaybackId;
-    this.playbackMarks.push({ id, replyId, text, origin });
-    this.synthesisIds.push(id);
-    this.playback.enqueue(text);
-    return id;
+    kind: 'reply' | 'status',
+    key: string,
+    origin: number | null = null,
+  ): void {
+    if (!this.active || this.outputMuted) return;
+    const spoken = toSpokenText(text, kind);
+    if (spoken) this.enqueueSpoken(spoken, this.nextGroup(key), origin);
   }
 
   /** True when a finished reply will be spoken aloud rather than only shown. */
   public get speaksReplies(): boolean {
-    return this.active && !this.muted && this.store.provider().synthesis;
+    return this.active && !this.outputMuted && this.store.provider().synthesis;
   }
 
   /**
@@ -263,56 +318,161 @@ export class CommandVoiceLoop {
     this.lingerCaption(AGENT_CAPTION_LINGER_MS);
   }
 
-  public getLatencyMarks(): readonly {
-    kind: 'cold-worker' | 'post-barge-in' | 'warm';
-    ms: number;
-  }[] {
+  public getLatencyMarks(): readonly VoiceLatencyMark[] {
     return [...this.latencyMarks];
   }
 
-  public async start(): Promise<boolean> {
-    if (this.active && !this.muted) return true;
-    let config;
-    try {
-      config = await this.rpc.call(
-        'voice:getProviderConfig',
-        {},
-        { timeout: 10_000 },
+  public toggleOutputMute(): void {
+    this.outputMuted = !this.outputMuted;
+    this.playback.setMuted(this.outputMuted);
+    if (this.outputMuted && this.store.caption()?.role !== 'user')
+      this.cutCaption();
+    this.updateOutputState();
+  }
+
+  public toggleOutputPause(): void {
+    if (this.outputMuted) return;
+    this.playback.setPaused(!this.playback.isPaused);
+    this.updateOutputState();
+  }
+
+  /** Skips the current reply's audio; later queued speech still plays. */
+  public interruptSpeech(): void {
+    this.playback.skipCurrent();
+    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    this.updateOutputState();
+  }
+
+  /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
+  public silenceSpeech(): void {
+    this.playback.skipAll();
+    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    this.updateOutputState();
+  }
+
+  public retrySpeech(): void {
+    if (!this.lastReply) return;
+    this.store.setVoiceError(null);
+    this.speak(this.lastReply, 'reply', 'reply:retry');
+  }
+
+  public onProjection(root: string): void {
+    this.narrator.observe(root, this.store.nodes());
+    const updates = this.narrator.drain();
+    if (!this.active) return;
+    for (const update of updates)
+      this.enqueueSpoken(update.text, this.nextGroup(`status:${update.workId}`));
+  }
+
+  public onPendingPrompt(summary: string): void {
+    this.speak(summary, 'status', 'prompt');
+  }
+
+  // ----------------------------------------------------------------- turns
+
+  /** The controller arms a turn for every accepted send. */
+  public armTypedTurn(minPulseSeq?: number): void {
+    const origin = this.pendingSendOrigin;
+    this.pendingSendOrigin = null;
+    if (!this.active) return;
+    if (this.awaitingBoundary) {
+      this.queuedTurns.push({ minPulseSeq, origin });
+      return;
+    }
+    this.beginAwaitingTurn({ minPulseSeq, origin });
+  }
+
+  private beginAwaitingTurn(turn: QueuedTurn): void {
+    this.awaitingBoundary = true;
+    this.awaitingTurnToken = ++this.nextTurnToken;
+    this.currentReplyOrigin = turn.origin;
+    this.options.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
+  }
+
+  /** Called by the page after the assistant stream and its tool calls settle. */
+  public onTurnBoundary(assistantText: string, turnToken: number): void {
+    if (
+      !this.active ||
+      turnToken !== this.awaitingTurnToken ||
+      !this.awaitingBoundary
+    )
+      return;
+    this.awaitingBoundary = false;
+    this.awaitingTurnToken = null;
+    this.lastReply = assistantText;
+    if (toSpokenText(assistantText, 'reply'))
+      this.speak(
+        assistantText,
+        'reply',
+        `reply:${turnToken}`,
+        this.currentReplyOrigin,
       );
-    } catch {
-      // degradation-audit: reported — provider failure is shown as a safe settings prompt
-      this.store.setProvider(summarizeVoiceProviders(null));
-      this.store.setToast({
-        message: 'Voice provider unavailable. Open voice settings or use text.',
-        tone: 'error',
-      });
+    else
+      this.speak(
+        'The turn finished without a spoken reply.',
+        'status',
+        `reply:${turnToken}`,
+      );
+    this.finishTurn();
+  }
+
+  public abandonTurn(
+    turnToken: number,
+    outcome?: 'failed' | 'aborted' | 'timed-out',
+  ): void {
+    if (turnToken !== this.awaitingTurnToken) return;
+    this.awaitingTurnToken = null;
+    if (outcome === 'failed' || outcome === 'timed-out') {
+      const message =
+        outcome === 'timed-out'
+          ? 'The turn stopped responding. Please try again.'
+          : 'The turn could not finish. Please try again.';
+      this.store.setVoiceError({ kind: 'chat', message });
+      this.speak(message, 'status', `reply:${turnToken}`);
+    }
+    this.finishTurn();
+  }
+
+  /** Stop work: the awaited turn and every queued one end without narration. */
+  public abandonAllTurns(): void {
+    this.queuedTurns.length = 0;
+    if (this.awaitingTurnToken !== null)
+      this.abandonTurn(this.awaitingTurnToken, 'aborted');
+  }
+
+  private finishTurn(): void {
+    this.awaitingBoundary = false;
+    this.currentReplyOrigin = null;
+    if (this.store.caption()?.role === 'user' && !this.playback.hasPending)
+      this.lingerCaption(USER_CAPTION_LINGER_MS);
+    const next = this.queuedTurns.shift();
+    if (next && this.active) this.beginAwaitingTurn(next);
+  }
+
+  // ------------------------------------------------------------------ input
+
+  public async start(): Promise<boolean> {
+    if (this.capture) return true;
+    if (this.store.micState() === 'sending') return false;
+    // PTT opens only under a hold; a bare start (Retry microphone) only clears the error.
+    if (this.store.micMode() === 'ptt' && this.pttPressedAt === null) {
+      this.store.setVoiceError(null);
+      this.settleMic('idle');
       return false;
     }
-    if (!config.success || !config.data?.ok) {
-      this.store.setProvider(summarizeVoiceProviders(null));
-      this.store.setToast({
-        message: 'Voice provider unavailable. Open voice settings or use text.',
-        tone: 'error',
-      });
-      return false;
-    }
-    const summary = summarizeVoiceProviders(config.data.config);
-    this.store.setProvider(summary);
-    const { transcription, synthesis } = summary;
-    if (!transcription || !synthesis) {
-      this.store.setToast({
-        message:
-          'Set up the selected voice providers in voice settings, or use text.',
-        tone: 'error',
-      });
-      return false;
-    }
-    const generation = ++this.generation;
+    this.starting ??= this.openCapture().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private async openCapture(): Promise<boolean> {
+    const epoch = ++this.captureEpoch;
+    if (!(await this.providersReady())) return false;
+    if (epoch !== this.captureEpoch) return false;
     const capture = new PcmCapture(
       (samples, timeMs) => this.onFrame(samples, timeMs),
-      (clip) => {
-        if (clip) void this.onClip(clip);
-      },
+      (clip) => this.onCaptureClip(clip, epoch),
       this.options.captureFactories,
     );
     try {
@@ -337,382 +497,521 @@ export class CommandVoiceLoop {
                 message: 'Microphone is unavailable.',
               };
       this.store.setVoiceError(voiceError);
+      this.store.setMicState('error');
+      this.store.setToast({ message: voiceError.message, tone: 'error' });
+      return false;
+    }
+    if (epoch !== this.captureEpoch) {
+      // A stream obtained after release or exit is closed at once.
+      // degradation-audit: optional-capability - the stream is discarded either way
+      await capture.stop().catch(() => undefined);
+      return false;
+    }
+    this.capture = capture;
+    this.store.setVoiceError(null);
+    this.store.setSendError(null);
+    if (!this.active) {
+      this.active = true;
+      this.firstReplyAfterStart = true;
+    }
+    this.coordinator.startVoice();
+    this.vad.reset();
+    this.utteranceOpen = false;
+    this.speechDetected = false;
+    const mode = this.store.micMode();
+    this.store.setMicState(
+      mode === 'tap'
+        ? 'narrating'
+        : mode === 'ptt'
+          ? 'ptt-held'
+          : 'hands-free-listening',
+    );
+    this.updateCaptureHold();
+    return true;
+  }
+
+  private async providersReady(): Promise<boolean> {
+    let config;
+    try {
+      config = await this.rpc.call(
+        'voice:getProviderConfig',
+        {},
+        { timeout: 10_000 },
+      );
+    } catch {
+      // degradation-audit: reported — provider failure is shown as a safe settings prompt
+      config = null;
+    }
+    if (!config?.success || !config.data?.ok) {
+      this.store.setProvider(summarizeVoiceProviders(null));
       this.store.setToast({
-        message: voiceError.message,
+        message: 'Voice provider unavailable. Open voice settings or use text.',
         tone: 'error',
       });
       return false;
     }
-    if (generation !== this.generation) {
-      await capture.stop();
+    const summary = summarizeVoiceProviders(config.data.config);
+    this.store.setProvider(summary);
+    if (!summary.transcription || !summary.synthesis) {
+      this.store.setToast({
+        message:
+          'Set up the selected voice providers in voice settings, or use text.',
+        tone: 'error',
+      });
       return false;
     }
-    this.capture = capture;
-    this.store.setVoiceError?.(null);
-    this.synthesisFailurePending = false;
-    this.active = true;
-    this.muted = false;
-    this.firstReplyAfterStart = true;
-    this.store.setMuted(false);
-    this.coordinator.startVoice();
     return true;
   }
 
+  /** Closes the mic device and releases the capture lock synchronously; resolves when stopped. */
+  private releaseDevice(): Promise<void> {
+    this.captureEpoch++;
+    const capture = this.capture;
+    this.capture = null;
+    this.utteranceOpen = false;
+    this.clipPending = false;
+    this.speechDetected = false;
+    this.vad.reset();
+    if (!capture) return Promise.resolve();
+    this.coordinator.stopVoiceLocally();
+    this.store.resetLevels();
+    // degradation-audit: optional-capability - a device that fails to stop is already released from the loop
+    return capture.stop().catch(() => undefined);
+  }
+
   private onFrame(samples: Float32Array, timeMs: number): void {
-    if (!this.active || this.muted) return;
+    const capture = this.capture;
+    if (!capture) return;
     const playing = this.playback.isPlaying;
-    const independent =
-      !playing || (this.options.isIndependentSpeech?.(samples) ?? true);
-    const transition = this.vad.processFrame(samples, timeMs, playing);
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
     this.store.updateLevels(Math.min(1, rms * 5), playing ? 1 : 0);
+    // Hands-free keeps listening while a send is admitted; its clips park for the next draft.
     if (
-      playing &&
-      this.bargeInCandidateAt !== null &&
-      timeMs - this.bargeInCandidateAt >= 250 &&
-      rms > 0.02 &&
-      independent
-    ) {
-      this.playback.bargeIn();
-      this.cutCaption();
-      this.playbackEpoch++;
-      this.synthesisFailurePending = false;
-      this.playbackMarks.length = 0;
-      this.synthesisIds.length = 0;
-      this.bargeInOnset = true;
-      this.bargeInCandidateAt = null;
-    }
+      this.store.micState() === 'sending' &&
+      this.store.micMode() !== 'hands-free'
+    )
+      return;
+    const transition = this.vad.processFrame(samples, timeMs, playing);
+    const tap = this.store.micMode() === 'tap';
     if (transition === 'start') {
-      if (playing && !independent) {
+      if (playing && !(this.options.isIndependentSpeech?.(samples) ?? true)) {
         this.vad.reset();
         return;
       }
-      if (playing) {
-        this.bargeInCandidateAt = timeMs;
-      }
-      this.bargeInOnset = false;
-      this.capture?.beginUtterance();
-      if (!this.playback.hasPending) this.store.setVoiceState('listening');
+      capture.beginUtterance();
+      this.utteranceOpen = true;
+      this.speechDetected = true;
+      if (tap) this.store.setMicState('narrating');
+      this.updateCaptureHold();
     } else if (transition === 'end') {
-      if (this.bargeInCandidateAt !== null) {
-        this.bargeInCandidateAt = null;
-        this.capture?.discardUtterance();
-        if (!this.playback.hasPending) this.store.setVoiceState('listening');
-        this.store.resetLevels();
-        return;
-      }
-      this.bargeInCandidateAt = null;
-      this.currentUtteranceOrigin = {
-        endedAt: this.now(),
-        barged: this.bargeInOnset,
-      };
-      this.bargeInOnset = false;
-      this.capture?.endUtterance();
-      this.store.setVoiceState('thinking');
+      if (!this.utteranceOpen) return;
+      this.utteranceOpen = false;
+      this.captureEndedAt = this.now();
+      this.clipPending = true;
+      capture.endUtterance();
+      if (tap) this.store.setMicState('narration-paused');
+      this.updateCaptureHold();
     } else if (transition === 'discard') {
-      this.bargeInCandidateAt = null;
-      this.bargeInOnset = false;
-      this.capture?.discardUtterance();
-      if (!this.playback.hasPending) this.store.setVoiceState('listening');
-      this.store.resetLevels();
+      if (!this.utteranceOpen) return;
+      this.utteranceOpen = false;
+      capture.discardUtterance();
+      this.updateCaptureHold();
     }
   }
 
-  private async onClip(clip: PcmClip): Promise<void> {
-    if (!this.active || this.muted) return;
-    const origin = this.currentUtteranceOrigin;
-    this.currentUtteranceOrigin = null;
-    this.bargeInCandidateAt = null;
-    if (this.busy || this.awaitingBoundary) {
-      this.queuedClip ??= { clip, origin };
-      return;
+  private onCaptureClip(clip: PcmClip | null, epoch: number): void {
+    const waiter = this.finalClipWaiter;
+    this.finalClipWaiter = null;
+    if (epoch === this.captureEpoch) this.clipPending = false;
+    if (clip && epoch === this.captureEpoch) {
+      void this.onClip(clip);
+      if (
+        !waiter &&
+        this.store.micMode() === 'hands-free' &&
+        this.store.micState() === 'hands-free-listening'
+      )
+        void this.startFinish(true);
     }
-    this.busy = true;
-    this.currentReplyOrigin = origin;
-    const turnGeneration = this.generation;
-    this.turnGeneration = turnGeneration;
-    this.awaitingBoundary = false;
-    this.store.setVoiceError?.(null);
-    let requestStage: 'stt' | 'chat' = 'stt';
+    waiter?.();
+  }
+
+  /** Reserves the clip's slot in capture order, then transcribes it; parked while submitting. */
+  private async onClip(clip: PcmClip): Promise<void> {
+    if (!this.active || this.submitWindow.park(clip)) return;
+    const slot = this.draft.reserveClip();
+    this.retainedClips.set(slotKey(slot), clip);
+    this.publishDraft();
+    this.updateCaptureHold();
+    await this.track(this.transcribe(slot, clip), slot.generation);
+  }
+
+  private async track(work: Promise<void>, generation: number): Promise<void> {
+    this.inFlight.set(work, generation);
+    try {
+      await work;
+    } finally {
+      this.inFlight.delete(work);
+    }
+  }
+
+  private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
+    let transcript: string | null = null;
     try {
       const result = await this.rpc.call('voice:transcribe', clip, {
         timeout: 30_000,
       });
-      if (turnGeneration !== this.generation) return;
-      if (!result.success || !result.data?.ok) {
-        this.store.setVoiceError?.({
-          kind: 'stt',
-          message: 'Transcription failed. Please try again or use text.',
-        });
-        this.store.setToast({
-          message: 'Transcription failed. Please try again or use text.',
-          tone: 'error',
-        });
-        this.finishTurn();
-        return;
-      }
-      const transcript = result.data.transcript.trim();
-      if (!transcript) {
-        this.finishTurn();
-        return;
-      }
-      this.showCaption('user', transcript);
-      if (this.store.pendingInput()?.kind === 'question') {
-        if (this.options.answerOrdinaryQuestion?.(transcript)) {
-          this.finishTurn();
-          return;
-        }
-        this.store.setToast({
-          message: 'Answer the pending question on the page.',
-          tone: 'error',
-        });
-        this.finishTurn();
-        return;
-      }
-      if (this.store.pendingInput()?.kind === 'approval') {
-        this.store.setToast({
-          message: 'Approve or deny the request on the page.',
-          tone: 'error',
-        });
-        this.finishTurn();
-        return;
-      }
-      const priorSend = this.sendTail;
-      let releaseSend: () => void = () => undefined;
-      this.sendTail = new Promise<void>((resolve) => {
-        releaseSend = resolve;
-      });
-      await priorSend;
-      if (turnGeneration !== this.generation) {
-        releaseSend();
-        return;
-      }
-      try {
-        requestStage = 'chat';
-        const sent = await this.options.sendTranscript(transcript);
-        if (turnGeneration !== this.generation) return;
-        if (sent) {
-          this.awaitingBoundary = true;
-          this.awaitingTurnToken = ++this.nextVoiceTurnToken;
-          this.options.onVoiceSend?.(this.awaitingTurnToken);
-        } else {
-          const message = 'Voice request failed. Please try again or use text.';
-          this.store.setVoiceError?.({
-            kind: 'chat',
-            message,
-          });
-          if (!this.store.toast())
-            this.store.setToast({ message, tone: 'error' });
-          this.finishTurn();
-        }
-      } finally {
-        releaseSend();
-      }
+      if (result.success && result.data?.ok) transcript = result.data.transcript;
     } catch {
-      // degradation-audit: reported — transcription failure is shown as a safe text error and creates no turn
-      if (turnGeneration === this.generation) {
-        this.store.setVoiceError?.({
-          kind: requestStage,
-          message:
-            requestStage === 'stt'
-              ? 'Transcription failed. Please try again or use text.'
-              : 'Voice request failed. Please try again or use text.',
-        });
-        this.store.setToast({
-          message: 'Voice request failed. Please try again or use text.',
-          tone: 'error',
-        });
-        this.finishTurn();
+      // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
+      transcript = null;
+    }
+    // The sent snapshot is read-only: a result that arrives mid-submit applies after it.
+    if (this.submitWindow.isOpen) await this.submitWindow.settled();
+    // A result for a cancelled or retired draft is dropped.
+    if (slot.generation !== this.draft.snapshot().generation) return;
+    if (transcript === null) {
+      this.draft.settleClip(slot, { state: 'failed' });
+      this.publishDraft();
+      const message = 'Transcription failed. Retry the clip or use text.';
+      this.store.setVoiceError({ kind: 'stt', message });
+      this.store.setToast({ message, tone: 'error' });
+      this.updateCaptureHold();
+      return;
+    }
+    let text = filterTranscriptNoise(transcript.trim());
+    let done = false;
+    if (this.store.micMode() === 'tap')
+      ({ text, done } = splitNarrationEndPhrase(text));
+    this.retainedClips.delete(slotKey(slot));
+    if (text) {
+      this.draft.settleClip(slot, { state: 'text', text });
+      this.showCaption('user', text);
+    } else {
+      this.draft.removeClip(slot);
+    }
+    this.publishDraft();
+    this.updateCaptureHold();
+    if (done) void this.finishDraft();
+  }
+
+  /** Waits for the transcriptions of one draft generation; a cancelled draft's are not awaited. */
+  private async settleInFlight(generation: number): Promise<void> {
+    for (;;) {
+      const pending = [...this.inFlight]
+        .filter(([, owner]) => owner === generation)
+        .map(([work]) => work);
+      if (pending.length === 0) return;
+      await Promise.all(pending);
+    }
+  }
+
+  private failedSlots(): Set<string> {
+    const keys = new Set<string>();
+    for (const segment of this.draft.snapshot().segments)
+      if (segment.kind === 'clip' && segment.state === 'failed')
+        keys.add(slotKey(segment.id));
+    return keys;
+  }
+
+  /** Ends an open utterance, or one VAD already ended, and waits (bounded) for its final clip. */
+  private async closeUtterance(): Promise<void> {
+    const capture = this.capture;
+    const ending = this.utteranceOpen;
+    if (!capture || (!ending && !this.clipPending)) return;
+    this.utteranceOpen = false;
+    if (ending) this.captureEndedAt = this.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arrived = new Promise<void>((resolve) => {
+      this.finalClipWaiter = resolve;
+      timer = setTimeout(resolve, FINAL_CLIP_TIMEOUT_MS);
+    });
+    if (ending) capture.endUtterance();
+    await arrived;
+    if (timer !== null) clearTimeout(timer);
+    this.finalClipWaiter = null;
+  }
+
+  private publishDraft(): void {
+    this.store.setDraft(this.draft.snapshot());
+  }
+
+  /** Hands-free paused during a send (device already released) stays paused afterwards. */
+  private restingMicState(): CommandMicState {
+    if (this.store.micMode() !== 'hands-free') return 'idle';
+    if (this.capture) return 'hands-free-listening';
+    return this.store.micState() === 'hands-free-paused' ? 'hands-free-paused' : 'idle';
+  }
+
+  private settleMic(state: CommandMicState): void {
+    this.store.setMicState(state);
+    if (state === 'idle') this.store.resetLevels();
+    this.updateCaptureHold();
+  }
+
+  /** Done, Enter, Send now, the end phrase and PTT release all finish through here. */
+  public finishDraft(): Promise<SubmitDraftResult | null> {
+    return this.startFinish(false);
+  }
+
+  /**
+   * `auto`: a hands-free send at a pause or of parked clips. An empty draft then ends
+   * silently, and a draft with any failed clip waits for the user's Retry or Remove.
+   */
+  private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
+    if (this.completion) return this.completion;
+    let result: SubmitDraftResult | null = null;
+    const completion: Promise<SubmitDraftResult | null> = this.runFinish(auto)
+      .then((value) => {
+        result = value;
+        return value;
+      })
+      .finally(() => {
+        // A finish retired by exit or cancel no longer owns the mic, window or slot.
+        if (this.completion !== completion) return;
+        this.completion = null;
+        // Every exit path, including a generation change mid-finish, leaves 'sending'
+        // with the device released outside hands-free, so state and device agree.
+        if (this.store.micState() === 'sending') {
+          if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+          this.settleMic(this.restingMicState());
+        }
+        this.releaseParkedClips(result);
+      });
+    this.completion = completion;
+    return completion;
+  }
+
+  /** Clips that closed while a draft was submitting start the next draft, in capture order. */
+  private releaseParkedClips(previous: SubmitDraftResult | null): void {
+    const clips = this.submitWindow.close();
+    if (clips.length === 0 || !this.active) return;
+    for (const clip of clips) void this.onClip(clip);
+    // Only a settled send continues hands-free; a kept (failed/refused) draft waits for the user.
+    if (
+      this.store.micState() === 'hands-free-listening' &&
+      (previous === 'sent' || previous === 'empty')
+    )
+      void this.startFinish(true);
+  }
+
+  private async runFinish(auto: boolean): Promise<SubmitDraftResult | null> {
+    const mode = this.store.micMode();
+    const from = this.store.micState();
+    const generation = this.draft.snapshot().generation;
+    const failedBefore = this.failedSlots();
+    this.store.setSendError(null);
+    this.settleMic('sending');
+    await this.closeUtterance();
+    await this.settleInFlight(generation);
+    if (this.draft.snapshot().generation !== generation) return null;
+    const failedNow = this.failedSlots();
+    const newlyFailed = [...failedNow].some((key) => !failedBefore.has(key));
+    if (newlyFailed || (auto && failedNow.size > 0)) {
+      // A clip failed STT: nothing is sent; tap returns to narration, PTT releases.
+      // Only a manual send goes out around a failure the user had already seen.
+      if (mode === 'tap' && this.capture) {
+        this.settleMic(from === 'narrating' ? 'narration-paused' : from);
+      } else {
+        if (mode !== 'hands-free') await this.releaseDevice();
+        this.settleMic(this.restingMicState());
       }
+      return null;
     }
+    if (mode !== 'hands-free') await this.releaseDevice();
+    const snapshot = this.draft.snapshot();
+    if (snapshot.generation !== generation) return null;
+    const text = snapshot.text.trim();
+    if (!text) {
+      if (!auto) this.store.setToast({ message: 'Nothing to send yet.', tone: 'info' });
+      this.settleMic(this.restingMicState());
+      return 'empty';
+    }
+    this.pendingSendOrigin =
+      snapshot.source === 'voice' ? this.captureEndedAt : null;
+    let result: SubmitDraftResult;
+    let threw = false;
+    this.submitWindow.open();
+    try {
+      result = await this.options.submitDraft(text, snapshot.source);
+    } catch {
+      // degradation-audit: reported — the draft is kept and the failure is shown with retry
+      result = 'failed';
+      threw = true;
+    }
+    // An exit or cancel retired this draft mid-send; the next draft owns the mic state.
+    if (this.draft.snapshot().generation !== snapshot.generation) return result;
+    this.pendingSendOrigin = null;
+    if (threw) {
+      this.store.setSendError('failed');
+      this.store.setToast({
+        message: 'Sending failed. Your draft is kept.',
+        tone: 'error',
+      });
+    }
+    if (result === 'sent' || result === 'answered') {
+      this.draft.clearAccepted(snapshot);
+      this.publishDraft();
+      if (this.store.caption()?.role === 'user' && !this.playback.hasPending)
+        this.lingerCaption(USER_CAPTION_LINGER_MS);
+    }
+    this.settleMic(this.restingMicState());
+    return result;
   }
 
-  public armTypedTurn(minPulseSeq?: number): void {
-    if (!this.active) return;
-    if (this.busy || this.awaitingBoundary) {
-      this.queuedTypedTurns.push(minPulseSeq);
+  public editDraft(text: string): void {
+    if (this.store.micState() === 'sending') return;
+    this.draft.edit(text);
+    this.store.setSendError(null);
+    this.publishDraft();
+  }
+
+  /** Discards the draft now; the mic device and lock are released synchronously (tap, PTT). */
+  public cancelDraft(): void {
+    const snapshot = this.draft.snapshot();
+    if (this.utteranceOpen && this.capture) {
+      this.capture.discardUtterance();
+      this.utteranceOpen = false;
+      this.vad.reset();
+    }
+    this.pttPressedAt = null;
+    if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+    this.completion = null;
+    this.cancelled = snapshot.text.trim()
+      ? {
+          text: snapshot.text,
+          source: snapshot.source,
+          expiresAt: this.now() + UNDO_WINDOW_MS,
+        }
+      : null;
+    this.draft.reset();
+    this.retainedClips.clear();
+    this.submitWindow.discard();
+    this.publishDraft();
+    this.store.setSendError(null);
+    this.settleMic(this.restingMicState());
+    if (this.cancelled)
+      this.store.setToast({
+        message: 'Draft discarded.',
+        tone: 'info',
+        action: 'undo',
+      });
+  }
+
+  /** No-op while sending; the cancelled text stays so Undo works once the send settles. */
+  public undoCancel(): void {
+    if (this.store.micState() === 'sending') return;
+    const current = this.draft.snapshot();
+    // Undo never overwrites words or clips that arrived after the cancel; the offer stays
+    // for when the new draft is sent or cleared (NR-01).
+    if (current.text.trim() || current.segments.some((s) => s.kind === 'clip')) return;
+    const cancelled = this.cancelled;
+    this.cancelled = null;
+    if (!cancelled || this.now() > cancelled.expiresAt) return;
+    this.draft.reset(cancelled.text, cancelled.source);
+    this.publishDraft();
+    if (this.store.toast()?.action === 'undo') this.store.setToast(null);
+  }
+
+  /** No-op while sending; a transcript that lands mid-submit waits for it (see transcribe). */
+  public async retryClip(id: ClipSlotId): Promise<void> {
+    if (this.store.micState() === 'sending') return;
+    const clip = this.retainedClips.get(slotKey(id));
+    if (!clip || !this.draft.retryClip(id)) return;
+    this.store.setVoiceError(null);
+    this.publishDraft();
+    await this.track(this.transcribe(id, clip), id.generation);
+  }
+
+  public removeClip(id: ClipSlotId): void {
+    if (this.store.micState() === 'sending') return;
+    this.retainedClips.delete(slotKey(id));
+    if (this.draft.removeClip(id)) this.publishDraft();
+    this.updateCaptureHold();
+  }
+
+  public async startPtt(): Promise<boolean> {
+    if (this.store.micMode() !== 'ptt' || this.capture) return false;
+    this.pttPressedAt = this.now();
+    const started = await this.start();
+    if (!started) this.pttPressedAt = null;
+    return started;
+  }
+
+  public async releasePtt(): Promise<void> {
+    if (this.store.micState() !== 'ptt-held') {
+      // A release before the mic opens cancels that pending start.
+      if (this.pttPressedAt !== null && this.starting) this.captureEpoch++;
+      this.pttPressedAt = null;
       return;
     }
-    this.beginAwaitingTurn(minPulseSeq);
-  }
-
-  private beginAwaitingTurn(minPulseSeq?: number): void {
-    this.turnGeneration = this.generation;
-    this.awaitingBoundary = true;
-    this.awaitingTurnToken = ++this.nextVoiceTurnToken;
-    this.options.onVoiceSend?.(this.awaitingTurnToken, minPulseSeq);
-  }
-
-  /** Called by the page after the assistant stream and its tool calls settle. */
-  public onTurnBoundary(assistantText: string, turnToken: number): void {
-    if (
-      !this.active ||
-      turnToken !== this.awaitingTurnToken ||
-      this.turnGeneration !== this.generation ||
-      !this.awaitingBoundary
-    )
-      return;
-    this.awaitingBoundary = false;
-    this.awaitingTurnToken = null;
-    this.lastReply = assistantText;
-    if (toSpokenText(assistantText, 'reply'))
-      this.speak(assistantText, 'reply', this.currentReplyOrigin);
-    else this.speak('The turn finished without a spoken reply.', 'status');
-    this.currentReplyOrigin = null;
-    for (const update of this.narrator.drain()) this.speak(update, 'status');
-    this.finishTurn();
-  }
-
-  public abandonTurn(
-    turnToken: number,
-    outcome?: 'failed' | 'aborted' | 'timed-out',
-  ): void {
-    if (turnToken !== this.awaitingTurnToken) return;
-    this.awaitingTurnToken = null;
-    if (outcome === 'failed' || outcome === 'timed-out') {
-      const message =
-        outcome === 'timed-out'
-          ? 'The turn stopped responding. Please try again.'
-          : 'The turn could not finish. Please try again.';
-      this.store.setVoiceError?.({ kind: 'chat', message });
-      this.speak(message, 'status');
-    }
-    this.finishTurn();
-  }
-
-  public interruptSpeech(): void {
-    this.playback.bargeIn();
-    this.cutCaption();
-    this.playbackEpoch++;
-    this.synthesisFailurePending = false;
-    this.playbackMarks.length = 0;
-    this.synthesisIds.length = 0;
-    if (!this.busy) this.store.setVoiceState('listening');
-  }
-
-  public onProjection(root: string): void {
-    this.narrator.observe(root, this.store.nodes());
-  }
-
-  public onPendingPrompt(summary: string): void {
-    this.speak(summary, 'status');
-  }
-
-  public retrySpeech(): void {
-    if (this.lastReply) {
-      this.store.setVoiceError?.(null);
-      this.speak(this.lastReply, 'reply');
-    }
-  }
-
-  private speak(
-    text: string,
-    kind: 'reply' | 'status',
-    origin: ReplyOrigin | null = null,
-  ): void {
-    const spoken = toSpokenText(text, kind);
-    if (!spoken || this.muted || !this.active) return;
-    const chunker = new SentenceChunker();
-    const replyId = ++this.nextReplyId;
-    let first = true;
-    for (const chunk of [...chunker.push(spoken), ...chunker.flush()]) {
-      this.enqueue(chunk, replyId, first ? origin : null);
-      first = false;
-    }
-    if (this.store.voiceState() !== 'speaking')
-      this.store.setVoiceState('thinking');
-  }
-
-  private finishTurn(): void {
-    if (!this.active) return;
-    // A user line with no reply on the way lingers briefly, then leaves.
-    if (
-      this.store.caption()?.role === 'user' &&
-      !this.playback.hasPending
-    )
-      this.lingerCaption(USER_CAPTION_LINGER_MS);
-    this.busy = false;
-    this.turnGeneration = null;
-    this.awaitingBoundary = false;
-    this.currentReplyOrigin = null;
-    if (this.queuedTypedTurns.length > 0) {
-      this.beginAwaitingTurn(this.queuedTypedTurns.shift());
+    const pressedAt = this.pttPressedAt;
+    this.pttPressedAt = null;
+    const short =
+      pressedAt !== null && this.now() - pressedAt < PTT_MIN_HOLD_MS;
+    if (short && !this.speechDetected) {
+      if (this.utteranceOpen) this.capture?.discardUtterance();
+      await this.releaseDevice();
+      this.settleMic('idle');
+      this.store.setToast({ message: 'Hold to talk.', tone: 'info' });
       return;
     }
-    if (this.queuedClip && this.active && !this.muted) {
-      const { clip, origin } = this.queuedClip;
-      this.queuedClip = null;
-      this.currentUtteranceOrigin = origin;
-      void this.onClip(clip);
-    } else if (
-      !this.playback.hasPending &&
-      this.store.voiceState?.() !== 'idle' &&
-      this.store.voiceState?.() !== 'stopped'
-    ) {
-      this.store.setVoiceState(this.muted ? 'muted' : 'listening');
-      this.store.resetLevels();
-    }
+    await this.finishDraft();
   }
 
-  public async mute(): Promise<void> {
-    if (!this.active && !this.muted) return;
-    this.generation++;
-    this.options.onTurnsAbandoned?.();
-    this.muted = true;
-    this.active = false;
-    this.resetTurnState();
-    this.playback.mute();
-    this.cutCaption();
-    this.playbackEpoch++;
-    this.vad.reset();
-    await this.capture?.stop();
-    this.capture = null;
-    this.coordinator.mute();
-    this.store.resetLevels();
+  /**
+   * Hands-free only: releases the mic and its lock without touching the draft. During a
+   * send the send still settles; clips parked so far go to the next draft unsent.
+   */
+  public async pauseListening(): Promise<void> {
+    if (this.store.micMode() !== 'hands-free') return;
+    if (this.utteranceOpen) this.capture?.discardUtterance();
+    await this.releaseDevice();
+    this.settleMic('hands-free-paused');
   }
 
-  public async stop(): Promise<void> {
-    await this.release();
-    await this.coordinator.stop();
+  /** Refused while a capture or send is in progress; retires pending clip anchors. */
+  public async setMicMode(mode: CommandMicMode): Promise<boolean> {
+    if (CAPTURING_STATES.includes(this.store.micState())) return false;
+    if (mode === this.store.micMode()) return true;
+    if (this.utteranceOpen) this.capture?.discardUtterance();
+    await this.releaseDevice();
+    const snapshot = this.draft.snapshot();
+    this.draft.reset(snapshot.text, snapshot.source);
+    this.retainedClips.clear();
+    this.publishDraft();
+    this.store.setMicMode(mode);
+    this.settleMic('idle');
+    return true;
   }
 
   public async exit(): Promise<void> {
-    await this.release();
-  }
-
-  private async release(): Promise<void> {
-    this.generation++;
-    this.options.onTurnsAbandoned?.();
     this.active = false;
-    this.muted = false;
-    this.store.setMuted(false);
+    this.options.onTurnsAbandoned?.();
     this.resetTurnState();
-    this.playback.stopAll();
-    this.cutCaption();
-    this.playbackEpoch++;
-    this.vad.reset();
+    this.completion = null;
+    this.draft.reset();
+    this.retainedClips.clear();
+    this.submitWindow.discard();
+    this.cancelled = null;
+    this.pttPressedAt = null;
+    this.publishDraft();
+    this.playback.clear();
     this.narrator.clear();
-    const capture = this.capture;
-    this.capture = null;
-    this.store.setVoiceState('idle');
-    this.store.resetLevels();
-    await capture?.stop();
+    this.cutCaption();
+    const released = this.releaseDevice();
+    this.settleMic('idle');
+    await released;
   }
 
   private resetTurnState(): void {
-    this.synthesisFailurePending = false;
-    this.busy = false;
-    this.queuedClip = null;
-    this.playbackMarks.length = 0;
-    this.synthesisIds.length = 0;
-    this.turnGeneration = null;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
-    this.queuedTypedTurns.length = 0;
     this.currentReplyOrigin = null;
-    this.currentUtteranceOrigin = null;
-    this.bargeInCandidateAt = null;
+    this.pendingSendOrigin = null;
+    this.queuedTurns.length = 0;
+    this.sentenceOrigins.clear();
+    this.synthFailedIds.clear();
   }
 }

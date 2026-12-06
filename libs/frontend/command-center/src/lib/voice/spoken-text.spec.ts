@@ -48,6 +48,147 @@ describe('toSpokenText', () => {
   });
 });
 
+describe('toSpokenText Markdown normalization (R-P1-4)', () => {
+  it('reads unordered and ordered list items without their markers', () => {
+    const spoken = toSpokenText(
+      [
+        'Status:',
+        '- Running: the comparison of Grok and Kimi',
+        '* [x] Checked item',
+        '1. First step',
+        '2) Second step',
+      ].join('\n'),
+    );
+    expect(spoken).toBe(
+      'Status: Running: the comparison of Grok and Kimi. Checked item. First step. Second step.',
+    );
+  });
+
+  it('reads table rows as header and cell pairs and drops the separator', () => {
+    const spoken = toSpokenText(
+      [
+        'Results:',
+        '',
+        '| Agent | Result |',
+        '| :--- | ---: |',
+        '| Grok | passed |',
+        '| Kimi | |',
+        '',
+        'All set.',
+      ].join('\n'),
+    );
+    expect(spoken).toBe(
+      'Results: Agent: Grok, Result: passed. Agent: Kimi. All set.',
+    );
+    expect(spoken).not.toMatch(/\||---/);
+  });
+
+  it('keeps link labels and drops destinations', () => {
+    const spoken = toSpokenText(
+      [
+        'Read [the report](https://example.com/report.md) and ![diagram](./d.png).',
+        'See [docs][ref].',
+        'Open <https://example.com> for details.',
+        '',
+        '[ref]: https://example.com/docs',
+      ].join('\n'),
+    );
+    expect(spoken).toBe(
+      'Read the report and diagram. See docs. Open for details.',
+    );
+    expect(spoken).not.toMatch(/example|https|\.png|\[|\]|<|>/);
+  });
+
+  it('drops quote markers and horizontal rules', () => {
+    expect(
+      toSpokenText(
+        ['> Quoted note.', '', '---', '', 'After the rule.'].join('\n'),
+      ),
+    ).toBe('Quoted note. After the rule.');
+  });
+
+  it('leaves Markdown inside code blocks and diffs out of speech', () => {
+    const spoken = toSpokenText(
+      [
+        'Here it is.',
+        '```md',
+        '| a | b |',
+        '|---|---|',
+        '- item',
+        '```',
+        '@@ -1 +1 @@',
+        '-- old',
+        '+- new',
+        '',
+        'Done.',
+      ].join('\n'),
+    );
+    expect(spoken).toBe('Here it is. Done.');
+  });
+});
+
+describe('toSpokenText bookkeeping filter (R-P1-5)', () => {
+  it('drops budget-pause and pause-record sentences and keeps the outcome', () => {
+    expect(
+      toSpokenText(
+        'Both investigators finished. The budget monitor paused them. I marked the pause records dismissed. Grok found two regressions.',
+      ),
+    ).toBe('Both investigators finished. Grok found two regressions.');
+  });
+
+  it('removes a bookkeeping clause beside a useful outcome in one sentence', () => {
+    expect(
+      toSpokenText(
+        'The budget monitor paused them, but both reports are complete.',
+      ),
+    ).toBe('Both reports are complete.');
+    expect(
+      toSpokenText(
+        'Grok finished the comparison and I marked the pause records dismissed.',
+      ),
+    ).toBe('Grok finished the comparison.');
+  });
+
+  it('keeps an actionable budget blocker', () => {
+    const text = 'Kimi was paused by the budget; raise the limit to continue.';
+    expect(toSpokenText(text)).toBe(text);
+  });
+
+  it('keeps ordinary mentions of a budget or a pause', () => {
+    const text =
+      'The budget for this run is five dollars. The work paused for review.';
+    expect(toSpokenText(text)).toBe(text);
+  });
+
+  it('returns nothing when only bookkeeping remains', () => {
+    expect(toSpokenText('Marked pause records dismissed.', 'status')).toBe('');
+    expect(toSpokenText('Budget monitor completed.', 'status')).toBe('');
+  });
+
+  it('filters bookkeeping list items before the four-sentence cap', () => {
+    expect(
+      toSpokenText(
+        [
+          '- Budget pause recorded',
+          '- Pause record dismissed',
+          '- Grok done',
+          '- Kimi done',
+          '- Report ready',
+          '- Tests pass',
+        ].join('\n'),
+      ),
+    ).toBe('Grok done. Kimi done. Report ready. Tests pass.');
+  });
+
+  it('applies to the reply excerpt caption too', () => {
+    expect(
+      replyExcerpt(
+        'The budget monitor paused them. Both reports are complete.',
+      ),
+    ).toBe('Both reports are complete.');
+  });
+});
+
 describe('replyExcerpt', () => {
   it('keeps only the first prose sentence of a reply', () => {
     expect(

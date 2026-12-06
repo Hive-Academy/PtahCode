@@ -9,7 +9,10 @@ import { ClaudeRpcService, ThemeService, WallClockService } from '@ptah-extensio
 import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import { CommandCenterPageController } from './command-center-page.controller';
+import {
+  CommandCenterPageController,
+  liveDurationAnchor,
+} from './command-center-page.controller';
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandOverlayComponent } from './command-overlay.component';
 
@@ -282,16 +285,18 @@ describe('CommandCenterPageController', () => {
     });
   });
 
-  it('routes start, mute, and stop controls to the voice loop', async () => {
+  it('routes start to the voice loop and Stop work to the coordinator only', async () => {
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    const mute = jest.spyOn(page.voice, 'mute').mockResolvedValue(undefined);
-    const stop = jest.spyOn(page.voice, 'stop').mockResolvedValue(undefined);
+    // PtahReview 4813966834: Stop work silences all queued speech, not one group.
+    const silence = jest.spyOn(page.voice, 'silenceSpeech');
+    const interrupt = jest.spyOn(page.voice, 'interruptSpeech');
     await page.startVoice();
-    await page.muteVoice();
-    await page.stopVoice();
+    expect(coordinator.stop).not.toHaveBeenCalled();
+    await page.stopWork();
     expect(start).toHaveBeenCalledTimes(1);
-    expect(mute).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(silence).toHaveBeenCalledTimes(1);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(coordinator.stop).toHaveBeenCalledTimes(1);
   });
 
   it('shows the idle Ptah root before the first SDK session exists', () => {
@@ -364,14 +369,14 @@ describe('CommandCenterPageController', () => {
     expect(page.store.toast()).toBeNull();
   });
 
-  it('does not turn an untouched microphone into an Unmute action', async () => {
+  it('mutes Ptah output without starting the mic or aborting work', () => {
     tabs.set([{ id: 'root-tab', status: 'streaming' }]);
     page.store.setSession('root-tab', null, '/workspace');
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    await page.toggleMuteVoice();
-    expect(page.store.muted()).toBe(false);
+    page.voice.toggleOutputMute();
     expect(page.store.voiceState()).toBe('idle');
     expect(start).not.toHaveBeenCalled();
+    expect(coordinator.stop).not.toHaveBeenCalled();
   });
 
   it('allows Stop for a streaming typed turn and settles status at the terminal pulse', () => {
@@ -664,21 +669,21 @@ describe('CommandCenterPageController', () => {
     expect(page.shownSessionStatus()).toBe('running');
   });
 
-  it('ends the voice loop and clears mute when the marked session changes', async () => {
+  it('ends the voice loop when the marked session changes', async () => {
     tabs.set([{ id: 'root-tab', status: 'loaded' }]);
     page.store.setSession('root-tab', null, '/workspace');
     TestBed.tick();
-    page.voice['muted'] = true;
-    page.store.setMuted(true);
-    page.store.setVoiceState('muted');
+    const exit = jest.spyOn(page.voice, 'exit');
+    page.voice['active'] = true;
     tabs.set([{ id: 'new-tab', status: 'loaded' }]);
     page.store.setSession('new-tab', null, '/workspace');
     page.store.setSessionStatus('idle');
     TestBed.tick();
     await Promise.resolve();
-    expect(page.store.muted()).toBe(false);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
     expect(page.store.voiceState()).toBe('idle');
-    expect(page.voice['muted']).toBe(false);
+    expect(page.voice['active']).toBe(false);
   });
 
   it('reports a voice exit failure on marked-tab change', async () => {
@@ -734,26 +739,28 @@ describe('CommandCenterPageController', () => {
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['muteVoice', 'stopVoice', 'exit'] as const)(
+  it.each(['stopWork', 'exit'] as const)(
     'clears armed turns on %s',
     async (action) => {
       page.voice['options'].onVoiceSend?.(1);
       expect(page['armedTurns']).toHaveLength(1);
-      jest
-        .spyOn(
-          page.voice,
-          action === 'muteVoice'
-            ? 'mute'
-            : action === 'stopVoice'
-              ? 'stop'
-              : 'exit',
-        )
-        .mockResolvedValue(undefined);
+      jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
       await page[action]();
       expect(page['armedTurns']).toHaveLength(0);
       expect(page['voiceTurnToken']()).toBeNull();
     },
   );
+
+  it('drops queued voice turns on Stop work so none stays awaited (CodeRabbit 4813752607)', async () => {
+    page.voice['active'] = true;
+    page.voice.armTypedTurn(1);
+    page.voice.armTypedTurn(2);
+    expect(page['armedTurns']).toHaveLength(1);
+    await page.stopWork();
+    expect(page['armedTurns']).toHaveLength(0);
+    expect(page.voice['awaitingTurnToken']).toBeNull();
+    expect(page.voice['queuedTurns']).toHaveLength(0);
+  });
 
   it('provides timestamp ages in explicit status context', () => {
     page.store.setSession('tab', 'session', '/workspace');
@@ -839,10 +846,9 @@ describe('CommandCenterPageController', () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
     page.voice['speak'] = jest.fn();
-    page.voice['turnGeneration'] = page.voice['generation'];
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
-    page.voice['nextVoiceTurnToken'] = 1;
+    page.voice['nextTurnToken'] = 1;
     page.voice['options'].onVoiceSend?.(1);
     const pulse = (
       seq: number,
@@ -922,10 +928,9 @@ describe('CommandCenterPageController', () => {
     });
     lastTerminalPulseByTab.set(new Map([['root-tab', pulse(4, 'Old')]]));
     TestBed.tick();
-    page.voice['turnGeneration'] = page.voice['generation'];
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
-    page.voice['nextVoiceTurnToken'] = 1;
+    page.voice['nextTurnToken'] = 1;
     page.voice['options'].onVoiceSend?.(1);
     expect(await page.sendCommand('Typed request')).toBe(true);
     expect(page.voice['awaitingTurnToken']).toBe(1);
@@ -1084,7 +1089,8 @@ describe('CommandCenterPageController', () => {
     finishSend?.(true);
     expect(await pending).toBe(true);
     expect(
-      page.voice['queuedTypedTurns'][0] ?? page['armedTurns'][0]?.minPulseSeq,
+      page.voice['queuedTurns'][0]?.minPulseSeq ??
+        page['armedTurns'][0]?.minPulseSeq,
     ).toBe(0);
   });
 
@@ -1178,25 +1184,269 @@ describe('CommandCenterPageController', () => {
     },
   );
 
-  it('marks the root voice session only after capture starts and clears it on stop', async () => {
+  it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    jest.spyOn(page.voice, 'stop').mockResolvedValue(undefined);
+    jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
     expect(await page.startVoice()).toBe(true);
     expect(voiceSessions.activate).toHaveBeenCalledWith('root-tab');
-    await page.stopVoice();
+    page.voice.toggleOutputMute();
+    expect(voiceSessions.deactivate).not.toHaveBeenCalled();
+    await page.exit();
     expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
   });
 
-  it('deactivates the root voice flag on mute and reactivates on unmute', async () => {
-    page.store.setSession('root-tab', 'session', '/workspace');
-    jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    jest.spyOn(page.voice, 'mute').mockResolvedValue(undefined);
-    expect(await page.startVoice()).toBe(true);
-    await page.muteVoice();
-    expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
-    page.store.setMuted(true);
-    await page.toggleMuteVoice();
-    expect(voiceSessions.activate).toHaveBeenCalledTimes(2);
+  describe('submitDraft routing (design-spec §1.5)', () => {
+    const question = (id = 'question-1') => ({
+      id,
+      tabId: 'root-tab',
+      questions: [
+        {
+          question: 'Which branch?',
+          header: 'Branch',
+          options: [],
+          multiSelect: false as const,
+        },
+      ],
+    });
+    beforeEach(() => {
+      tabs.set([
+        { id: 'root-tab', status: 'loaded', claudeSessionId: 'session' },
+      ]);
+      page.store.setSession('root-tab', 'session', '/workspace');
+      TestBed.tick();
+    });
+    afterEach(() => {
+      expect(coordinator.stop).not.toHaveBeenCalled();
+      expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+    });
+
+    it('returns empty for a blank draft and sends nothing', async () => {
+      expect(await page.submitDraft('  \n ', 'voice')).toBe('empty');
+      expect(coordinator.send).not.toHaveBeenCalled();
+    });
+
+    it('answers a pending supported question once instead of sending', async () => {
+      questionRequests.set([question()]);
+      TestBed.tick();
+      expect(await page.submitDraft(' main ', 'voice')).toBe('answered');
+      expect(coordinator.answerQuestion).toHaveBeenCalledWith({
+        id: 'question-1',
+        answers: { 'Which branch?': 'main' },
+      });
+      expect(coordinator.send).not.toHaveBeenCalled();
+    });
+
+    it('refuses an approval with a page toast and no chat send', async () => {
+      permissionRequests.set([
+        {
+          id: 'permission-1',
+          tabId: 'root-tab',
+          toolName: 'Bash',
+          description: 'Run tests',
+        },
+      ]);
+      TestBed.tick();
+      expect(await page.submitDraft('Approve', 'voice')).toBe('refused');
+      expect(page.store.sendError()).toBe('approval');
+      expect(page.store.toast()?.message).toBe(
+        'Approve or deny the request on the page. Your draft is kept.',
+      );
+      expect(coordinator.send).not.toHaveBeenCalled();
+      expect(handlePermissionResponse).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unsupported question (no first question) with a page toast', async () => {
+      questionRequests.set([{ ...question(), questions: [] }]);
+      const answer = jest
+        .spyOn(page, 'answerOrdinaryQuestion')
+        .mockReturnValue(false);
+      jest
+        .spyOn(page, 'shownInput')
+        .mockReturnValue({
+          id: 'question-1',
+          kind: 'question',
+          title: 'Branch',
+          description: 'Which branch?',
+          prompt: 'Which branch?',
+        } as ReturnType<typeof page.shownInput>);
+      expect(await page.submitDraft('main', 'text')).toBe('refused');
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(page.store.sendError()).toBe('question');
+      expect(page.store.toast()?.message).toBe(
+        'Answer the pending question on the page. Your draft is kept.',
+      );
+      expect(coordinator.send).not.toHaveBeenCalled();
+    });
+
+    it('sends a draft during running work as a follow-up and arms its turn', async () => {
+      tabs.set([
+        { id: 'root-tab', status: 'streaming', claudeSessionId: 'session' },
+      ]);
+      TestBed.tick();
+      const arm = jest.spyOn(page.voice, 'armTypedTurn');
+      expect(await page.submitDraft(' Also run lint ', 'voice')).toBe('sent');
+      expect(coordinator.send).toHaveBeenCalledWith('Also run lint');
+      expect(arm).toHaveBeenCalledTimes(1);
+      expect(page.store.toast()?.message).toBe('Sent as a follow-up.');
+    });
+
+    it('returns failed and keeps the send error when the send is refused or throws', async () => {
+      coordinator.send.mockResolvedValueOnce(false);
+      expect(await page.submitDraft('Run tests', 'text')).toBe('failed');
+      expect(page.store.sendError()).toBe('failed');
+      coordinator.send.mockRejectedValueOnce(new Error('host down'));
+      expect(await page.submitDraft('Run tests', 'text')).toBe('failed');
+      expect(page.store.sendError()).toBe('failed');
+    });
+  });
+
+  describe('selectedSessionId', () => {
+    it('follows the marked root tab session and a late session ID', () => {
+      tabs.set([{ id: 'root-tab', status: 'streaming' }]);
+      page.store.setSession('root-tab', null, '/workspace');
+      expect(page.selectedSessionId()).toBeNull();
+      tabs.set([
+        { id: 'root-tab', status: 'streaming', claudeSessionId: 'late' },
+      ]);
+      expect(page.selectedSessionId()).toBe('late');
+    });
+  });
+
+  describe('liveDurationMs (R-P1-6c)', () => {
+    type DurationTab = Parameters<typeof tabs.set>[0][number] & {
+      messages?: { timestamp: number }[];
+      olderHistoryCursor?: string | null;
+      agentOrigin?: { startedAt: number };
+      sessionStats?: { durationMs?: number | null };
+    };
+    const setTabs = (list: DurationTab[]) => tabs.set(list);
+
+    it('anchors on the root run start and ticks without new snapshots', () => {
+      clockNow.set(10_000);
+      setTabs([
+        {
+          id: 'root-tab',
+          status: 'streaming',
+          claudeSessionId: 'a',
+          messages: [{ timestamp: 4_000 }],
+          sessionStats: { durationMs: 1 },
+        },
+      ]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      expect(page.liveDurationMs()).toBe(6_000);
+      clockNow.set(13_000);
+      expect(page.liveDurationMs()).toBe(9_000);
+    });
+
+    it('prefers an agent start, and ignores a partial history start', () => {
+      clockNow.set(10_000);
+      setTabs([
+        {
+          id: 'root-tab',
+          status: 'streaming',
+          claudeSessionId: 'a',
+          agentOrigin: { startedAt: 2_000 },
+          messages: [{ timestamp: 4_000 }],
+        },
+      ]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      expect(page.liveDurationMs()).toBe(8_000);
+      setTabs([
+        {
+          id: 'root-tab',
+          status: 'streaming',
+          claudeSessionId: 'a',
+          olderHistoryCursor: 'more',
+          messages: [{ timestamp: 4_000 }],
+        },
+      ]);
+      expect(page.liveDurationMs()).toBeNull();
+    });
+
+    it('falls back to the earliest running owned-work start', () => {
+      clockNow.set(10_000);
+      setTabs([{ id: 'root-tab', status: 'streaming', claudeSessionId: 'a' }]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      const nodes = [
+        { kind: 'root' as const, state: 'running' as const },
+        { kind: 'agent' as const, state: 'running' as const, startedAt: 7_000 },
+        { kind: 'agent' as const, state: 'running' as const, startedAt: 5_000 },
+        { kind: 'agent' as const, state: 'completed' as const, startedAt: 1_000 },
+      ];
+      expect(liveDurationAnchor({}, nodes, 10_000)).toBe(5_000);
+      expect(
+        liveDurationAnchor({ messages: [{ timestamp: 99_000 }] }, nodes, 10_000),
+      ).toBe(5_000);
+    });
+
+    it('is null without a valid anchor', () => {
+      clockNow.set(10_000);
+      setTabs([
+        {
+          id: 'root-tab',
+          status: 'streaming',
+          claudeSessionId: 'a',
+          messages: [{ timestamp: 0 }],
+        },
+      ]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      expect(page.liveDurationMs()).toBeNull();
+    });
+
+    it('settles on the measured total at terminal', () => {
+      clockNow.set(10_000);
+      const tab = {
+        id: 'root-tab',
+        claudeSessionId: 'a',
+        messages: [{ timestamp: 4_000 }],
+      };
+      setTabs([{ ...tab, status: 'streaming' }]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      TestBed.tick();
+      setTabs([{ ...tab, status: 'loaded', sessionStats: { durationMs: 5_500 } }]);
+      TestBed.tick();
+      clockNow.set(60_000);
+      expect(page.liveDurationMs()).toBe(5_500);
+    });
+
+    it('captures elapsed once at terminal when nothing was measured', () => {
+      clockNow.set(10_000);
+      const tab = {
+        id: 'root-tab',
+        claudeSessionId: 'a',
+        messages: [{ timestamp: 4_000 }],
+      };
+      setTabs([{ ...tab, status: 'streaming' }]);
+      page.store.setSession('root-tab', 'a', '/workspace');
+      TestBed.tick();
+      clockNow.set(12_000);
+      setTabs([{ ...tab, status: 'loaded' }]);
+      TestBed.tick();
+      expect(page.liveDurationMs()).toBe(8_000);
+      clockNow.set(90_000);
+      TestBed.tick();
+      expect(page.liveDurationMs()).toBe(8_000);
+    });
+
+    it('shows each selected session its own value across a switch and back', () => {
+      clockNow.set(10_000);
+      const a = { id: 'tab-a', claudeSessionId: 'a', messages: [{ timestamp: 4_000 }] };
+      const b = { id: 'tab-b', claudeSessionId: 'b', messages: [{ timestamp: 9_000 }] };
+      setTabs([{ ...a, status: 'streaming' }, { ...b, status: 'streaming' }]);
+      page.store.setSession('tab-a', 'a', '/workspace');
+      TestBed.tick();
+      clockNow.set(11_000);
+      setTabs([{ ...a, status: 'loaded' }, { ...b, status: 'streaming' }]);
+      TestBed.tick();
+      expect(page.liveDurationMs()).toBe(7_000);
+      page.store.setSession('tab-b', 'b', '/workspace');
+      TestBed.tick();
+      expect(page.liveDurationMs()).toBe(2_000);
+      clockNow.set(20_000);
+      page.store.setSession('tab-a', 'a', '/workspace');
+      TestBed.tick();
+      expect(page.liveDurationMs()).toBe(7_000);
+    });
   });
 });

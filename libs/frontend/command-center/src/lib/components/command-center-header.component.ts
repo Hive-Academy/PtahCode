@@ -26,8 +26,8 @@ import { AudioLines, CircleGauge, LucideAngularModule, Moon, Settings, Sparkles,
           <span class="size-2 rounded-full" [class.bg-success]="voiceReady()" [class.bg-warning]="!voiceReady()" aria-hidden="true"></span>
           <span class="truncate">{{ voiceProviderText() }}</span>
         </button>
-        <span ptahBadge appearance="outline" class="font-mono text-xs">Session {{ shortSessionId() }}</span>
-        <span ptahBadge appearance="outline" class="font-mono text-xs" role="status">{{ sessionStatus() }}</span>
+        <span ptahBadge appearance="outline" class="font-mono text-xs" data-testid="header-session-id">Session {{ shortSessionId() }}</span>
+        <span ptahBadge appearance="outline" class="font-mono text-xs" role="status" data-testid="header-session-status">{{ sessionStatus() }}</span>
         @if (showContext()) {
           <span ptahBadge appearance="outline" [tone]="contextWarning() ? 'warn' : 'neutral'" class="gap-1 font-mono text-xs">
             <lucide-angular [img]="gaugeIcon" class="size-3" aria-hidden="true" /> Context {{ contextLabel() }}
@@ -53,7 +53,16 @@ export class CommandCenterHeaderComponent {
   public readonly micError = input(false);
   public readonly voiceSettings = output<void>();
   public readonly themeToggle = output<void>();
-  public readonly shortSessionId = computed(() => this.sessionId()?.slice(0, 8) || 'new');
+  /**
+   * The selected session's id once the SDK reports it. A run in flight before
+   * that reads "pending", so a running session never reads "new".
+   */
+  public readonly shortSessionId = computed(() => {
+    const id = this.sessionId()?.slice(0, 8);
+    if (id) return id;
+    const status = this.sessionStatus();
+    return status === 'running' || status === 'starting' ? 'pending' : 'new';
+  });
   public readonly contextWarning = computed(() => {
     const percent = this.contextPercent();
     return percent !== null && percent >= 70;

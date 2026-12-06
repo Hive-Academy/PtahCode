@@ -3,7 +3,7 @@ import { createHarness } from './integration-harness.testing';
 
 type Rpc = ReturnType<typeof createHarness>['rpc'];
 
-const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' };
+const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;
 
 /** Lets queued synthesis rejections and playback callbacks settle. */
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -13,13 +13,18 @@ function answerTranscription(
   rpc: Rpc,
   outcome: { transcript: string } | 'fail',
 ) {
-  rpc.call.mockImplementation(async (method: string) => ({
+  rpc.call.mockImplementation((async (method: string) => ({
     success: method === 'voice:transcribe' && outcome !== 'fail',
     data:
       method === 'voice:transcribe' && outcome !== 'fail'
         ? { ok: true, transcript: outcome.transcript }
         : null,
-  }));
+  })) as never);
+}
+
+/** Voice RPC calls as `[method, request]` pairs. */
+function callsOf(rpc: Rpc): [string, unknown][] {
+  return rpc.call.mock.calls as unknown as [string, unknown][];
 }
 
 describe('Command Center failure and fallback integration', () => {
@@ -31,9 +36,9 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     page.voice['active'] = true;
-    page.store.setVoiceState('thinking');
     answerTranscription(rpc, { transcript: 'First command' });
     await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('sent');
     expect(sender.send).toHaveBeenCalledTimes(1);
     pulses.set([
       {
@@ -51,14 +56,15 @@ describe('Command Center failure and fallback integration', () => {
     fixture.detectChanges();
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(page.store.toast()).toMatchObject({
-      message: 'Transcription failed. Please try again or use text.',
+      message: 'Transcription failed. Retry the clip or use text.',
       tone: 'error',
     });
     expect(fixture.nativeElement.textContent).toContain('Transcription failed');
-    expect(page.store.voiceState()).toBe('listening');
+    expect(page.store.micState()).not.toBe('sending');
 
     answerTranscription(rpc, { transcript: 'Second command' });
     await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('sent');
     expect(sender.send.mock.calls.map(([content]) => content)).toEqual([
       'First command',
       'Second command',
@@ -73,16 +79,15 @@ describe('Command Center failure and fallback integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     page.voice['active'] = true;
-    page.store.setVoiceState('thinking');
     rpc.call.mockRejectedValueOnce(new Error('sk-test-123 stt backend down'));
     await page.voice['onClip'](clip);
     fixture.detectChanges();
     expect(sender.send).not.toHaveBeenCalled();
     expect(page.store.toast()?.message).toBe(
-      'Voice request failed. Please try again or use text.',
+      'Transcription failed. Retry the clip or use text.',
     );
     expect(fixture.nativeElement.textContent).not.toContain('sk-test-123');
-    expect(page.store.voiceState()).toBe('listening');
+    expect(page.store.micState()).not.toBe('sending');
     expect(await page.sendCommand('Typed instead')).toBe(true);
     expect(sender.send.mock.calls.map(([content]) => content)).toEqual([
       'Typed instead',
@@ -99,15 +104,15 @@ describe('Command Center failure and fallback integration', () => {
     page.voice['active'] = true;
     answerTranscription(rpc, { transcript: 'Summarize the build' });
     await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('sent');
     expect(sender.send).toHaveBeenCalledTimes(1);
     const synthesisCalls = () =>
-      rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
-        .length;
-    rpc.call.mockImplementation(async (method: string) => {
+      callsOf(rpc).filter(([method]) => method === 'voice:synthesize').length;
+    rpc.call.mockImplementation((async (method: string) => {
       if (method === 'voice:synthesize')
         throw new Error('sk-test-123 synthesis backend down');
       return { success: false, data: null };
-    });
+    }) as never);
     pulses.set([
       {
         tabId: page.store.markedTabId() ?? '',
@@ -225,7 +230,7 @@ describe('Command Center failure and fallback integration', () => {
     );
     expect(row?.textContent).toContain('CLI agent');
     expect(row?.textContent).toContain('failed');
-    const spoken = rpc.call.mock.calls
+    const spoken = callsOf(rpc)
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
     expect(
