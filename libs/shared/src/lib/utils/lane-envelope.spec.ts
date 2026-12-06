@@ -195,6 +195,13 @@ describe('parseLaneEnvelope', () => {
 });
 
 describe('laneEnvelopePeerLabel', () => {
+  it('replays a budget-monitor handoff with its live origin name', () => {
+    const envelope = parseLaneEnvelope(
+      '<agent-report agent-id="a" agent="Subagent handoff · Explore" cli="ptah-budget-monitor">\nx\n</agent-report>',
+    );
+    expect(envelope && laneEnvelopePeerLabel(envelope)).toBe('Ptah budget monitor');
+  });
+
   it('matches the origin name a CLI lane sends', () => {
     const envelope = parseLaneEnvelope(
       '<agent-report agent-id="a" agent="Glm" cli="ptah-cli">\nx\n</agent-report>',

@@ -25,14 +25,15 @@
  *
  * Logs carry ids, attempt counts and the error type, never handoff text.
  */
+import { BUDGET_MONITOR_CLI, BUDGET_MONITOR_LABEL } from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type { SDKMessageOrigin } from '../../types/sdk-types/claude-sdk.types';
 import type { HandoffSubject } from './subagent-handoff-message';
 
 const BUDGET_MONITOR_ORIGIN = {
   kind: 'peer',
-  from: 'ptah-budget-monitor',
-  name: 'Ptah budget monitor',
+  from: BUDGET_MONITOR_CLI,
+  name: BUDGET_MONITOR_LABEL,
 } as const satisfies SDKMessageOrigin;
 
 /** `pushParentMessage` calls per user-turn delivery: the first and two retries. */

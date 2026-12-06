@@ -16,6 +16,8 @@ export * from './image-media-type';
 export { pickPrimaryModel, type ModelUsageEntry } from './pick-primary-model';
 export { classifyTestCommand } from './test-command-matcher';
 export {
+  BUDGET_MONITOR_CLI,
+  BUDGET_MONITOR_LABEL,
   laneEnvelopePeerLabel,
   parseLaneEnvelope,
   type LaneEnvelope,
