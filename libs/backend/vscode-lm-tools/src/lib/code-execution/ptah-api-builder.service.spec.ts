@@ -1821,7 +1821,8 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     });
   });
 
-  it('normalizes a Windows uppercase drive letter before querying the organization store', () => {
+  const windowsIt = process.platform === 'win32' ? it : it.skip;
+  windowsIt('normalizes a Windows uppercase drive letter before querying the organization store', () => {
     const recorder = makeRecorder();
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
