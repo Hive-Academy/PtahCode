@@ -154,8 +154,8 @@ export interface SessionRecord {
    */
   permissionLevel: PermissionLevel;
   /**
-   * True only for a desktop chat query: no caller-supplied permission level
-   * (gateway, agent child and handoff sessions pass one) and no named
+   * True only for a desktop main chat query (explicit opt-in from the chat
+   * start/resume path) with no caller-supplied permission level and no named
    * account. Only such a session may be resumed by the host to redeliver an
    * automatic continuation, because that resume uses the chat defaults.
    */

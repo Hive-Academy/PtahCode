@@ -504,14 +504,14 @@ describe('hosted Claude runtime cancellation', () => {
     expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/private-hook-input|private-hook-reason/);
   });
 
-  it('marks only a query without a caller-supplied permission level for continuation redelivery', async () => {
-    const chat = makeHarness('ask');
-    await chat.executor.executeQuery(makeConfig(tab));
-    expect(chat.registry.find(tab)?.redeliversContinuation).toBe(true);
-
-    const gateway = makeHarness('ask');
-    await gateway.executor.executeQuery(makeConfig(tab, { permissionLevel: 'yolo' }));
-    expect(gateway.registry.find(tab)?.redeliversContinuation).toBe(false);
+  it.each([
+    ['the main chat opt-in', { continuationRedelivery: true }, true],
+    ['no opt-in (Ptah CLI, Apps, surface, other hosts)', {}, false],
+    ['an opt-in with a caller-supplied level', { continuationRedelivery: true, permissionLevel: 'yolo' as const }, false],
+  ])('marks continuation redelivery for %s', async (_name, overrides, expected) => {
+    const h = makeHarness('ask');
+    await h.executor.executeQuery(makeConfig(tab, overrides));
+    expect(h.registry.find(tab)?.redeliversContinuation).toBe(expected);
   });
 
   it('keeps CLI stderr as cancellation evidence and still forwards it to the builder handler', async () => {

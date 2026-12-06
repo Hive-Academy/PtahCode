@@ -1917,6 +1917,11 @@ export class ChatSessionService {
                     admissionDeadline: input.admissionDeadline,
                   }
                 : {}),
+              // The chat resume can only restore a main chat session's
+              // settings, so only it may be relaunched for a continuation.
+              ...(input.mainChat && !input.accountSelection && !input.phase
+                ? { continuationRedelivery: true }
+                : {}),
             }
           : { model: execution.seed.model }),
       };
@@ -3258,10 +3263,13 @@ export class ChatSessionService {
     readonly prompt: string;
     readonly endedAt: number;
   }): Promise<ContinuationRecoveryResult> {
+    // A stop since the yield, or a tab that was closed or now shows another
+    // session, cancels the recovery. The runner rechecks after every await.
     const stoppedSinceEnd = (): boolean =>
       [input.sessionId, input.tabId].some(
         (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
-      );
+      ) ||
+      this.followUpQueue?.isTabBoundToSession(input.sessionId, input.tabId) === false;
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
     const keys = [...new Set([input.sessionId, input.tabId])];
     if (this.hasUserIntent(keys)) {
@@ -3292,7 +3300,11 @@ export class ChatSessionService {
     );
     // A stop or a user activation launched nothing: give the slot back.
     // Resume and send failures keep it, so a failing resume cannot repeat.
-    if (!result.recovered && (result.reason === 'stopped' || result.reason === 'already-active')) {
+    // An admission refusal (busy or session-ended) is reported as
+    // `already-active` WITH a detail; it is a send failure and keeps it.
+    const vetoed = !result.recovered && (result.reason === 'stopped' ||
+      (result.reason === 'already-active' && result.detail === undefined));
+    if (vetoed) {
       // A concurrent call may have replaced the array: edit the current one.
       const current = this.continuationRecoveries.get(input.sessionId);
       const index = current?.indexOf(now) ?? -1;
@@ -3831,6 +3843,9 @@ export class ChatSessionService {
                     accountSelection,
                     admissionDeadline: params.admissionDeadline,
                   }
+                : {}),
+              ...(mainChat && !accountSelection
+                ? { continuationRedelivery: true }
                 : {}),
             }
           : {

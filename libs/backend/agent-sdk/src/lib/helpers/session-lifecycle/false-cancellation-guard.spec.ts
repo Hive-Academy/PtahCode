@@ -359,6 +359,19 @@ describe('FalseCancellationGuard', () => {
       expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
     });
 
+    it('is not answered by a repeat of the result that queued it', () => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      const ending = { ...result, uuid: '00000000-0000-0000-0000-000000000001' } as unknown as SDKMessage;
+      guard.observe(query, cancellation);
+      const admission = guard.observe(query, ending);
+      expect(admission?.admit()).toBe(true);
+      guard.recordHostTurn(query, 'auto-continuation');
+      admission?.yielded();
+      guard.observe(query, ending);
+      expect(guard.takeUndeliveredContinuation(query)).toBeDefined();
+    });
+
     it('is not recorded before the continuation is yielded', () => {
       const { guard } = setup();
       const query = queryIdentity();
@@ -444,18 +457,47 @@ describe('FalseCancellationGuard', () => {
       expect(stderrTail(line)).toEqual([expected]);
     });
 
-    it('sanitizes a very long unbroken token in linear time', () => {
+    it('bounds the work on a very long line and drops the token the cut split', () => {
       const started = Date.now();
-      const [line] = stderrTail('a'.repeat(100_000) + ' token=' + '-'.repeat(100_000));
+      const [line] = stderrTail('a'.repeat(100_000) + ' token=' + '-'.repeat(100_000) + '\n');
       expect(Date.now() - started).toBeLessThan(1_000);
-      expect(line).toHaveLength(401);
+      expect(line).toBe('[cut]');
+      const value = 'v'.repeat(3_000);
+      expect(stderrTail(`note ${'n'.repeat(1_990)} secret=${value}\n`)[0]).not.toContain('vvv');
+    });
+
+    it('stays linear on long word runs inside the scan limit', () => {
+      const started = Date.now();
+      // Every position starts a credential word, the worst case for backtracking.
+      stderrTail('key'.repeat(660) + '\n');
+      stderrTail('cookie'.repeat(330) + '\n');
+      expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('redacts a credential split across stderr chunks, and keeps an unterminated last line', () => {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      guard.recordCliStderr(query, `[DEBUG] header Authori`);
+      guard.recordCliStderr(query, `zation: Bearer ${'x'.repeat(12)}\nlast line wit`);
+      guard.recordCliStderr(query, `h pass${'word'}=${'y'.repeat(8)}`);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        cliStderrTail: ['[DEBUG] header Authorization: [redacted]', `last line with pass${'word'}=[redacted]`],
+      }));
+    });
+
+    it('keeps a value after a semicolon redacted', () => {
+      expect(stderrTail(`pass${'word'}=${'a'.repeat(6)};${'b'.repeat(6)} next\n`)).toEqual([
+        `pass${'word'}=[redacted] next`,
+      ]);
     });
 
     it('keeps only the last twenty stderr lines, each bounded', () => {
       const { guard, logger } = setup();
       const query = queryIdentity();
-      for (let i = 0; i < 25; i++) guard.recordCliStderr(query, `line ${i}`);
-      guard.recordCliStderr(query, 'x'.repeat(1_000));
+      for (let i = 0; i < 25; i++) guard.recordCliStderr(query, `line ${i}\n`);
+      guard.recordCliStderr(query, 'x'.repeat(1_000) + '\n');
       guard.observe(query, cancellation);
       guard.observe(query, result);
       const classified = logger.info.mock.calls.find(

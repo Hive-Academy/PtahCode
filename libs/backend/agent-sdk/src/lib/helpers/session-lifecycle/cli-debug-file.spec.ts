@@ -16,7 +16,7 @@ describe('resolveCliDebugFile', () => {
     expect(resolveCliDebugFile({ [CLI_DEBUG_DIR_ENV]: dir }, 'tab/../x:y', 42, mkdir)).toBe(
       join(dir, 'claude-cli-tab_.._x_y-42.log'),
     );
-    expect(mkdir).toHaveBeenCalledWith(dir, { recursive: true });
+    expect(mkdir).toHaveBeenCalledWith(dir, { recursive: true, mode: 0o700 });
   });
 
   it('runs without a debug log when the directory cannot be created', () => {

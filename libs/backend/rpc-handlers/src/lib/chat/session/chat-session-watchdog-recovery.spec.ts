@@ -110,6 +110,8 @@ function receiver(overrides: Record<string, unknown> = {}) {
     launches: 0,
     now: 0,
     stopAt: new Map<string, number>(),
+    /** Whether the tab still shows the session (false after a close or rebind). */
+    tabBound: true,
   };
   const sendMessageToSession = jest.fn(async () => undefined);
   const resolveSessionFolder = jest.fn(async (_id: string) => '/work/tree');
@@ -132,6 +134,7 @@ function receiver(overrides: Record<string, unknown> = {}) {
       advanceStopGeneration: (id: string) => {
         state.stopAt.set(id, state.now);
       },
+      isTabBoundToSession: () => state.tabBound,
     },
     // `chat:abort` returns right after it records the stop.
     ptahCli: { handleAbort: jest.fn(async () => ({ success: true })) },
@@ -511,6 +514,48 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     });
     expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('does not resume into a tab that was closed or now shows another session', async () => {
+    const r = receiver();
+    r.state.tabBound = false;
+    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
+    expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+  });
+
+  it('stands down when the tab is rebound while the session folder is read', async () => {
+    const r = receiver();
+    const folder = deferred<string>();
+    r.resolveSessionFolder.mockImplementationOnce(() => folder.promise);
+    const recovery = (r.self as Recoverable).recoverCancelledContinuation(CONTINUATION);
+    await settle();
+    r.state.tabBound = false;
+    folder.resolve('/work/tree');
+    await expect(recovery).resolves.toEqual({ recovered: false, reason: 'stopped' });
+    expect(r.state.launches).toBe(0);
+    expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the slot when the send is refused because the session ended', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    r.sendMessageToSession.mockRejectedValue(
+      new SessionAdmissionRefusedError('session-ended', 'admission-1') as never,
+    );
+    for (let i = 0; i < 3; i++) {
+      r.state.live = false;
+      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual(
+        expect.objectContaining({ recovered: false, reason: 'already-active', detail: expect.any(String) }),
+      );
+    }
+    r.state.live = false;
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'limit',
+    });
   });
 
   it('leaves the session to a user continue that is already open', async () => {

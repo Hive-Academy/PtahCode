@@ -1141,6 +1141,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile?: ProviderProfile;
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1229,6 +1231,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
               { data: string; mediaType: string }[] | undefined,
           }
         : undefined,
+      continuationRedelivery: config.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
@@ -1553,6 +1556,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
       knownSessionChild?: boolean;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1747,6 +1752,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       sessionConfig: sessionConfigWithProfileModel,
       resumeSessionId: sessionId as string,
+      continuationRedelivery: config?.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),

@@ -30,7 +30,8 @@ const STDERR_SCAN_LIMIT = 2000;
 // pass stays linear in the line length.
 const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   // Header values that can hold a scheme and several secrets: drop the rest of the line.
-  [/(?<![\w-])((?:set-)?cookie|(?:proxy-)?authorization)(\s*[:=]\s*)[^\r\n]*/gi, '$1$2[redacted]'],
+  // Prefixed (HTTP_COOKIE, X-Authorization) and JSON-quoted keys included.
+  [/(?<![\w-])([\w-]*(?:cookie|authorization))(["']?\s*[:=]\s*)[^\r\n]*/gi, '$1$2[redacted]'],
   // URL userinfo (scheme://user:password@host).
   [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@'],
   // Known credential shapes.
@@ -38,7 +39,7 @@ const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   // NAME=value / name: value / name value for any name ending in a credential
   // word (ANTHROPIC_AUTH_TOKEN, X_API_KEY, client_secret, ...).
   [
-    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*["']?|\s+)(?:(?:Bearer|Basic|Digest|token)\s+)?[^\s"',}&;]+/gi,
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*["']?|\s+)(?:(?:Bearer|Basic|Digest|token)\s+)?[^\s"',}&]+/gi,
     '$1$2[redacted]',
   ],
 ];
@@ -126,11 +127,20 @@ interface QueryState {
   lastCallbackAt?: number;
   /** Last sanitized CLI stderr lines. */
   stderrTail: string[];
-  undelivered?: UndeliveredContinuation;
+  /** Unterminated text of the last stderr chunk, redacted once its line ends. */
+  stderrPartial: string;
+  undelivered?: UndeliveredContinuation & {
+    /** Uuid of the result that queued it; a repeat of that result answers nothing. */
+    readonly afterResult?: string;
+  };
 }
 
 function sanitizeStderrLine(line: string): string {
-  let redacted = line.length > STDERR_SCAN_LIMIT ? line.slice(0, STDERR_SCAN_LIMIT) : line;
+  // Cut before matching, then drop the token the cut split, so a long secret
+  // cut mid-value cannot escape a pattern that needs its end.
+  let redacted = line.length > STDERR_SCAN_LIMIT
+    ? line.slice(0, STDERR_SCAN_LIMIT).replace(/\S*$/, '[cut]')
+    : line;
   for (const [pattern, replacement] of STDERR_REDACTIONS) {
     redacted = redacted.replace(pattern, replacement);
   }
@@ -323,7 +333,15 @@ export class FalseCancellationGuard {
   /** Keep the last sanitized CLI stderr lines as evidence for an ambiguous cancellation. */
   recordCliStderr(query: QueryIdentity, data: string): void {
     const state = this.state(query);
-    for (const line of data.split(/\r?\n/)) {
+    // A chunk need not end at a line end: hold the unterminated rest so a
+    // credential split across chunks is redacted as one line.
+    const lines = (state.stderrPartial + data).split(/\r?\n/);
+    const partial = lines.pop() ?? '';
+    // Bounded: beyond the scan limit nothing more of the line is kept.
+    state.stderrPartial = partial.length > STDERR_SCAN_LIMIT
+      ? partial.slice(0, STDERR_SCAN_LIMIT + 1)
+      : partial;
+    for (const line of lines) {
       if (!line.trim()) continue;
       state.stderrTail.push(sanitizeStderrLine(line));
     }
@@ -341,7 +359,7 @@ export class FalseCancellationGuard {
     const state = this.queries.get(query);
     const undelivered = state?.undelivered;
     if (state) state.undelivered = undefined;
-    return undelivered;
+    return undelivered && { text: undelivered.text, yieldedAt: undelivered.yieldedAt };
   }
 
   trackPermissionStop(query: QueryIdentity): () => boolean {
@@ -375,9 +393,13 @@ export class FalseCancellationGuard {
     const state = this.state(query);
     const turn = state.turn;
     turn.sessionId = message.session_id ?? turn.sessionId;
-    // Model output or a terminal result after the yield means the CLI took the continuation.
-    if (message.type === 'result' || (message.type === 'assistant' && !message.parent_tool_use_id)) {
+    // Model output or a terminal result after the yield means the CLI took the
+    // continuation. A repeat of the result that queued it answers nothing.
+    if (message.type === 'assistant' && !message.parent_tool_use_id) {
       state.undelivered = undefined;
+    } else if (message.type === 'result') {
+      const uuid = (message as { uuid?: string }).uuid;
+      if (uuid === undefined || uuid !== state.undelivered?.afterResult) state.undelivered = undefined;
     }
     if (message.type === 'result') return this.finishTurn(query, state, message, reportBackstop);
 
@@ -546,7 +568,12 @@ export class FalseCancellationGuard {
         return true;
       },
       yielded: () => {
-        state.undelivered = { text, yieldedAt: this.now() };
+        const afterResult = (message as { uuid?: string }).uuid;
+        state.undelivered = {
+          text,
+          yieldedAt: this.now(),
+          ...(afterResult !== undefined ? { afterResult } : {}),
+        };
         this.log('Cancellation continuation yielded', diagnostic);
       },
     };
@@ -574,7 +601,11 @@ export class FalseCancellationGuard {
         };
       }),
       msSinceLastCallback: state.lastCallbackAt === undefined ? null : now - state.lastCallbackAt,
-      cliStderrTail: state.stderrTail.slice(),
+      // The unterminated last line counts too: the CLI may have died mid-line.
+      cliStderrTail: (state.stderrPartial.trim()
+        ? [...state.stderrTail, sanitizeStderrLine(state.stderrPartial)]
+        : state.stderrTail
+      ).slice(-STDERR_TAIL_LIMIT),
     };
   }
 
@@ -604,6 +635,7 @@ export class FalseCancellationGuard {
         humanInputCount: 0,
         callbacks: new Map(),
         stderrTail: [],
+        stderrPartial: '',
       };
       this.queries.set(query, state);
     }

@@ -65,6 +65,8 @@ interface Harness {
   notifyAll: jest.Mock;
   logger: Logger;
   events: SdkAdapterEvents;
+  /** The global permission level the handler reports (default `ask`). */
+  getPermissionLevel: jest.Mock;
 }
 
 function makeHarness(
@@ -77,8 +79,10 @@ function makeHarness(
   const registry = new SessionRegistry(logger);
 
   const cleanupPendingPermissions = jest.fn();
+  const getPermissionLevel = jest.fn(() => 'ask');
   const permissionHandler = {
     cleanupPendingPermissions,
+    getPermissionLevel,
   } as unknown as ISdkPermissionHandler;
 
   const markAllInterrupted = jest.fn();
@@ -118,6 +122,7 @@ function makeHarness(
     notifyAll,
     logger,
     events,
+    getPermissionLevel,
   };
 }
 
@@ -225,6 +230,16 @@ describe('SessionControl provider end ownership', () => {
       expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
         cause: 'stream-exit',
         pendingContinuation: { tabId: KEY, text, yieldedAt: expect.any(Number) },
+      }));
+    });
+
+    it('does not report it when the session ran at another level than the global one', async () => {
+      const { control, registry, notifyAll, getPermissionLevel } = makeHarness();
+      yieldContinuation(registry); // the record runs at `ask`
+      getPermissionLevel.mockReturnValue('yolo');
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+        pendingContinuation: expect.anything(),
       }));
     });
 

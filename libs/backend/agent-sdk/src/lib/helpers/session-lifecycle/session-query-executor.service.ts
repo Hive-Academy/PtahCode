@@ -1572,6 +1572,7 @@ export class SessionQueryExecutor {
       initialUserQuery,
       authEnvOverride,
       admissionDeadline,
+      continuationRedelivery,
     } = config;
 
     this.logger.info(
@@ -1944,7 +1945,10 @@ export class SessionQueryExecutor {
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
-      rec.redeliversContinuation = !named && permissionLevel === undefined;
+      // Explicit opt-in from the desktop main chat; the other checks are a
+      // second line of defence for a caller that sets it by mistake.
+      rec.redeliversContinuation =
+        continuationRedelivery === true && !named && permissionLevel === undefined;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {

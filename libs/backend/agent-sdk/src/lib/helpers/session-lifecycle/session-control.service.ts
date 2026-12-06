@@ -523,7 +523,11 @@ export class SessionControl {
       ? recordAbortSafely(this.logger, () =>
           this.registry.falseCancellation.takeUndeliveredContinuation(rec))
       : undefined;
-    const undelivered = rec.redeliversContinuation === true ? unanswered : undefined;
+    // The resume starts at the global level: redeliver only when that is the
+    // level this session ran at, so the relaunch never loosens approvals.
+    const sameLevel = recordAbortSafely(this.logger, () =>
+      this.permissionHandler.getPermissionLevel() === rec.permissionLevel) === true;
+    const undelivered = rec.redeliversContinuation === true && sameLevel ? unanswered : undefined;
     if (unanswered) {
       this.logger.info('[SessionLifecycle] Stream exited before the automatic continuation was answered', {
         sessionId: registrySessionId,
