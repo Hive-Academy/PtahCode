@@ -183,6 +183,7 @@ function makeHarness(
     idle?: IdleCompactionSignals;
     canUseTool?: CanUseTool;
     hooks?: Options['hooks'];
+    stderr?: Options['stderr'];
   } = {},
 ): Harness {
   const logger = compaction.logger ?? makeLogger();
@@ -215,6 +216,7 @@ function makeHarness(
           permissionMode: input.permissionMode,
           canUseTool: compaction.canUseTool,
           hooks: compaction.hooks,
+          stderr: compaction.stderr,
           settingSources: ['project', 'local'],
           env: { ...authEnv, ...input.authEnvOverride },
         },
@@ -497,8 +499,39 @@ describe('hosted Claude runtime cancellation', () => {
     expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
       sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
       toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
+      callback: 'pre-tool-use', elapsedMs: expect.any(Number),
     });
     expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/private-hook-input|private-hook-reason/);
+  });
+
+  it.each([
+    ['the main chat opt-in', { continuationRedelivery: true }, true],
+    ['no opt-in (Ptah CLI, Apps, surface, other hosts)', {}, false],
+    ['an opt-in with a caller-supplied level', { continuationRedelivery: true, permissionLevel: 'yolo' as const }, false],
+  ])('marks continuation redelivery for %s', async (_name, overrides, expected) => {
+    const h = makeHarness('ask');
+    await h.executor.executeQuery(makeConfig(tab, overrides));
+    expect(h.registry.find(tab)?.redeliversContinuation).toBe(expected);
+  });
+
+  it('keeps CLI stderr as cancellation evidence and still forwards it to the builder handler', async () => {
+    const logger = makeLogger();
+    const stderr = jest.fn();
+    const h = makeHarness('ask', {}, { logger, stderr });
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
+    if (!options?.stderr || !run.onMessage) throw new Error('Expected a hosted stream with stderr');
+    expect(options.debugFile).toBeUndefined();
+    options.stderr('[WARN] control request timed out\n');
+    expect(stderr).toHaveBeenCalledWith('[WARN] control request timed out\n');
+    await run.onMessage(assistant);
+    await run.onMessage(cancellation);
+    await run.onMessage(result);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+      classification: 'ambiguous',
+      callbacks: [{ toolUseId, reachedCallback: false }],
+      cliStderrTail: ['[WARN] control request timed out'],
+    }));
   });
 
   it.each([
@@ -586,6 +619,7 @@ describe('hosted Claude runtime cancellation', () => {
         expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
           sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
           toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
+          callback: 'can-use-tool', elapsedMs: expect.any(Number),
         });
       }
       if (scenario === 'host interrupt' || scenario === 'user stop' || scenario === 'send now' ||

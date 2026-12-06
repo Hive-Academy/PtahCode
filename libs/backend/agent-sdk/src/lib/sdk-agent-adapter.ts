@@ -158,6 +158,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
   readonly info: ProviderInfo = SDK_PROVIDER_INFO;
 
   private initialized = false;
+  /** Set by {@link recordHostShutdown}; never cleared (the host is quitting). */
+  private hostShuttingDown = false;
 
   /**
    * The in-flight `initialize()` pass, or `null` when none is running.
@@ -1141,6 +1143,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile?: ProviderProfile;
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1229,6 +1233,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
               { data: string; mediaType: string }[] | undefined,
           }
         : undefined,
+      continuationRedelivery: config.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
@@ -1553,6 +1558,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
       knownSessionChild?: boolean;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1747,6 +1754,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       sessionConfig: sessionConfigWithProfileModel,
       resumeSessionId: sessionId as string,
+      continuationRedelivery: config?.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
@@ -1875,7 +1883,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   recordHostShutdown(): void {
+    this.hostShuttingDown = true;
     this.sessionLifecycle.recordHostShutdown();
+  }
+
+  isHostShuttingDown(): boolean {
+    return this.hostShuttingDown;
   }
 
   getLiveSessionUsageIds(): string[] {
@@ -2315,6 +2328,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot relaunch a legacy child without phase evidence',
       );
     }
+    const relaunchPhase = slashPhase?.success
+      ? slashPhase.data
+      : this.phaseBySession.get(sessionId as string);
     const {
       sdkQuery,
       initialModel,
@@ -2330,9 +2346,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       command,
       {
-        phase: slashPhase?.success
-          ? slashPhase.data
-          : this.phaseBySession.get(sessionId as string),
+        phase: relaunchPhase,
+        // A phase (child) relaunch never redelivers, whatever the caller asked.
+        continuationRedelivery:
+          config.continuationRedelivery === true && relaunchPhase === undefined,
         sessionConfig,
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,

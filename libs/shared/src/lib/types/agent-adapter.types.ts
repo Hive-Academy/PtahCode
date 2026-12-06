@@ -279,6 +279,12 @@ export interface AgentSessionStartConfig extends AISessionConfig {
    * from its per-agent registry.
    */
   providerProfile?: ProviderProfile;
+  /**
+   * Set only by the desktop main chat. Lets the host resume this session to
+   * redeliver an automatic continuation the CLI never answered. Absent for
+   * gateway, child, handoff, surface, Apps, Ptah CLI and named sessions.
+   */
+  continuationRedelivery?: boolean;
 }
 
 /**
@@ -322,6 +328,8 @@ export interface AgentSessionResumeConfig extends AISessionConfig {
   includePartialMessages?: boolean;
   /** See {@link AgentSessionStartConfig.providerProfile}. */
   providerProfile?: ProviderProfile;
+  /** See {@link AgentSessionStartConfig.continuationRedelivery}. */
+  continuationRedelivery?: boolean;
 }
 
 /**
@@ -388,6 +396,12 @@ export interface IAgentAdapter extends IAIProvider, FollowUpQueueOperations {
 
   /** Whether a session is currently active in memory. */
   isSessionActive(sessionId: SessionId): boolean;
+
+  /**
+   * Whether host shutdown has begun. Automatic work (such as a continuation
+   * redelivery) must not start a session after this returns true.
+   */
+  isHostShuttingDown?(): boolean;
 
   /**
    * Opaque identity of the record currently registered under this id, or null.

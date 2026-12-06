@@ -200,6 +200,11 @@ export interface ExecuteQueryConfig {
   sessionConfig?: AISessionConfig;
   /** If set, resume this session instead of creating new */
   resumeSessionId?: string;
+  /**
+   * The desktop main chat started or resumed this query. Only such a query
+   * may be resumed by the host to redeliver an automatic continuation.
+   */
+  continuationRedelivery?: boolean;
   /** Initial prompt to queue before starting query */
   initialPrompt?: {
     content: string;
@@ -331,6 +336,8 @@ export interface SlashCommandConfig {
   includePartialMessages?: boolean;
   /** Mirrors `ExecuteQueryConfig.authEnvOverride` (from a ProviderProfile). */
   authEnvOverride?: AuthEnv;
+  /** Mirrors `ExecuteQueryConfig.continuationRedelivery` (desktop main chat only). */
+  continuationRedelivery?: boolean;
 }
 
 /**
@@ -1067,6 +1074,7 @@ export class SessionLifecycleManager {
       enableFileCheckpointing: config.enableFileCheckpointing,
       includePartialMessages: config.includePartialMessages,
       authEnvOverride: config.authEnvOverride,
+      continuationRedelivery: config.continuationRedelivery === true,
     });
   }
 
