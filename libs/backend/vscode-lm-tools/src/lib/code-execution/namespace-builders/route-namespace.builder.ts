@@ -201,7 +201,7 @@ export function buildRouteCandidateSource(
   return {
     childSessionEligible: () => childSession?.canStart().ok === true,
     namedAccountParent: childSession?.isNamedAccountParent
-      ? () => childSession.isNamedAccountParent!()
+      ? () => childSession.isNamedAccountParent?.() ?? Promise.resolve(false)
       : undefined,
     rows: async () => {
       const rows = [...await agent.list()];

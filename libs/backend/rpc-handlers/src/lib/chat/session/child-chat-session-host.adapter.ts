@@ -108,6 +108,13 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
     return this.session.resolveAgentChildModel(input);
   }
 
+  isNamedAccountParent(input: {
+    readonly workspaceRoot: string;
+    readonly parentSessionId: string;
+  }) {
+    return this.session.isNamedAccountParent(input);
+  }
+
   async startChildSession(
     input: ChildChatSessionStartInput,
   ): Promise<ChildChatSessionStartOutcome & { readonly accountRefusal?: ProviderAccountPortRefusal }> {

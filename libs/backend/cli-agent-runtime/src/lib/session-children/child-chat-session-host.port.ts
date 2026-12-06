@@ -79,9 +79,12 @@ export interface IChildChatSessionHost {
    * Cheap pre-check for the `ptah_route_decide` Decision Brief: true when
    * `parentSessionId` is pinned to a named account, whose model catalog
    * `resolveChildModel` always refuses with `model-catalog-unavailable`
-   * before provisioning. Absent hosts are treated as not named.
+   * before provisioning. Takes the same `workspaceRoot` as `resolveChildModel`
+   * so a non-native active provider's `inheritedSource` short-circuit
+   * activates the same way. Absent hosts are treated as not named.
    */
   isNamedAccountParent?(input: {
+    readonly workspaceRoot: string;
     readonly parentSessionId: string;
   }): Promise<boolean>;
   resolveChildModel(input: {
