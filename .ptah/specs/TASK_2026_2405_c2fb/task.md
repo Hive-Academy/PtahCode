@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2405_c2fb
-status: in_review
+status: done
 type: FEATURE
 title: Add an agent tool to read any CLI lane's usage reliably
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2408_b61a
-status: in_progress
+status: done
 type: FEATURE
 title: "Parse provider limit-window + reset, persist with lane outcome, fix verdict blocking"
 depends_on: []

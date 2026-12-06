@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2409_41dc
-status: in_review
+status: done
 type: BUGFIX
 title: "Follow-ups from PR #1680: lane usage evidence fixes"
 depends_on: []

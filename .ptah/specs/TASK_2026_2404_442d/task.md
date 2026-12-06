@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2404_442d
-status: in_review
+status: done
 type: FEATURE
 title: Make route_decide a decision-grade brief for agents
 depends_on: []
