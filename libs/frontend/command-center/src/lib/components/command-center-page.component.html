@@ -102,7 +102,7 @@
                 [inputLevel]="page.store.inputLevel()"
                 [outputLevel]="page.store.outputLevel()"
                 [reservedTop]="statsBandHeight()"
-                [reservedBottom]="captionReserve"
+                [reservedBottom]="16"
                 (selection)="page.store.select($event)"
                 (hoveredNodeId)="page.hoveredNodeId.set($event)"
                 (canvasUnavailable)="page.canvasUnavailable.set($event)"
@@ -159,12 +159,6 @@
                <p>Canvas unavailable. Use the delegated work list for status and selection.</p>
              </main>
            }
-          <ptah-command-caption-strip
-            [caption]="stageCaption()"
-            [exit]="page.store.captionExit()"
-            [reducedMotion]="page.store.reducedMotion()"
-            [micOpen]="micOpen()"
-          />
         </div>
         <ptah-command-dock
             class="dock block min-w-0"
@@ -177,10 +171,10 @@
             [turnAbortable]="page.turnAbortable()"
             [sessionKey]="page.store.markedTabId()"
             [runningAgents]="runningAgents()"
+            [agents]="runningAgents()"
             [provider]="page.store.provider()"
             [voiceError]="page.store.voiceError()"
             [inputLevel]="page.store.inputLevel()"
-            [outputLevel]="page.store.outputLevel()"
             [sessionStatus]="page.shownSessionStatus()"
             (draftEdit)="page.voice.editDraft($event)"
             (submitDraft)="finishDraft()"
@@ -203,7 +197,15 @@
             (stopWork)="stopWork()"
             (retrySend)="finishDraft()"
             (goToRequest)="goToRequest()"
+          >
+          <ptah-command-caption-strip
+            dockCaption
+            [caption]="stageCaption()"
+            [exit]="page.store.captionExit()"
+            [reducedMotion]="page.store.reducedMotion()"
+            [micOpen]="micOpen()"
           />
+        </ptah-command-dock>
         <aside
           class="rail rounded-xl border border-base-300 bg-base-200 text-base-content"
           [attr.data-glass-surface]="isElectron ? null : 'chrome'"
@@ -213,8 +215,9 @@
           <ptah-command-rail-header
             class="rail-header"
             [node]="selectedNode()"
-            [delegatedCount]="delegatedNodes().length"
+            [metrics]="headerMetrics()"
             [runningCount]="stageCounts().running"
+            [pending]="page.store.pendingInput()"
             [now]="page.now()"
             [reducedMotion]="page.store.reducedMotion()"
           />
@@ -223,6 +226,8 @@
               [active]="activeTab()"
               [displayCount]="displayCount()"
               [displayCountUnit]="displayCountUnit"
+              [waitingCount]="page.store.pendingInput() ? 1 : 0"
+              [workCount]="delegatedNodes().length"
               (activeChange)="activeTab.set($event)"
             />
           </nav>

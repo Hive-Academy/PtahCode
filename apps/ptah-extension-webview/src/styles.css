@@ -154,6 +154,23 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
   --ptah-link: var(--ptah-gold-strong);
 }
 
+/* `--ptah-state-you` — the gold "you" ink of the Command dock (listening,
+   transcribing, draft; TASK_2026_2403 D37), with `--ptah-state-tint`, the
+   share of a state ink in its own tint fill. Measured (sRGB) against each
+   Ptah theme's base-200 mixed with the ink at the tint:
+   dark 16%: anubis 8.03:1, ptah-glass 7.25:1 (10.85:1 on bare base-200);
+   light 8%: anubis-light 5.04:1, ptah-glass-light 5.02:1 (5.63:1 bare).
+   The theme `secondary` gold measures 3.66:1 in light and cannot carry text,
+   so light themes use the darker gold. */
+:root {
+  --ptah-state-you: #efd48c;
+  --ptah-state-tint: 16%;
+}
+[data-theme-mode='light'] {
+  --ptah-state-you: #75570a;
+  --ptah-state-tint: 8%;
+}
+
 /* ============================================================================
    SEMANTIC SURFACES + ELEVATION (design-elevation Batch 0)
    ============================================================================

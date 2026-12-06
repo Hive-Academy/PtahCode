@@ -1,344 +1,234 @@
-# Command dock and rail header redesign (TASK_2026_2403_92eb)
+# Command dock (voice-first) and rail header redesign, v2 (TASK_2026_2403_92eb)
 
-Scope: the Command dock (bottom of the Command Center page) and the rail header and tab bar.
-Triggered by user feedback after the PR 1 and PR 2 builds. Electron first. No Angular code here.
-Prototype: `dock-header-prototype/index.html` (state switcher, dark/light, wide/narrow).
+Scope: the Command dock (bottom of the Command Center page) and the rail header. The tab bar keeps the v1 underline restyle.
+Direction: D36 (user-confirmed): voice-first, the orb is the control, text is a small secondary control, one status line.
+Behaviours D2, D3, D9, D35 are unchanged. Electron first. No Angular code here.
+Prototype: `dock-header-prototype/index.html` (v2). Open it, use the state switchers, the theme and width toggles, "Show groups" and "Reduced motion".
+Deep links for review: `index.html#state=speaking&theme=light&typing=1&menu=1&confirm=1&draft=1&narrow=1&h=needs`.
 
-Supersedes: `design-spec.md` §2 (dock layout) and `rail-design-spec.md` §2 (header) and the tab
-look in `rail-design-spec.md`. The rail's structure (fixed header, tab bar, one scroll region)
-and every approved behaviour stay as they are.
+## 1. What changed from v1 and why
 
-Design system applied: the existing Ptah tokens and `libs/frontend/ui` primitives. No new colour,
-radius or type value. Values below trace to `libs/frontend/ui/src/lib/tokens/ptah-tokens.css`
-(`--ptah-*`) or to the daisyUI themes `ptah-glass` (dark) and `anubis-light` (light).
-
-## 1. Problems found
-
-Dock, from `visual/dock-dark-focus.png` and the components:
-
-1. Three rows of equal-weight text buttons. There is no primary action and nothing says what to do next.
-2. Mic, voice output and work groups are separated only by row, not by purpose. "Ptah voice" has a
-   label and a dot meter that say nothing while Ptah is quiet.
-3. Disabled controls (Narrate, Pause, Skip, Stop work) are rendered next to live ones with almost the
-   same weight. Five dead controls are on screen in the commonest state.
-4. The no-provider state is a sentence in the middle of the controls plus a text link.
-5. Status is trailing text ("Session idle."). There is no visual for idle, listening, speaking or working.
-6. Stop work looks like a checkbox (a square outline with a label), not a destructive button.
-7. Keyboard hints are a sentence in the footer, not key chips.
-8. The mic is not in the composer, so voice and text feel like two products.
-
-Rail header, from `visual/rail-root-dark-live-1500.png` and `command-rail-header.component.ts`:
-
-1. Four plain text rows with the same weight. "Provider —", "Elapsed —", "Work None delegated" read as a form.
-2. Empty values render as a row of dashes (the §2 rule "every row renders for every node").
-3. No numbers are visible as numbers. Delegated and running counts are a sentence.
-4. The state is a text word with a small icon. Provider is an icon plus text with no brand mark in the header.
-5. The tab bar's active tab is a bordered, tinted pill. All four tabs read as buttons, not as a view switch
-   (same confusion the user reported for the dock).
-
-## 2. Design principles
-
-1. One primary action per surface, and it follows the situation (Set up voice, Narrate, Done, Send).
-2. Show a control only when it can act. A control that cannot act is absent, not dimmed.
-3. Group by purpose and keep the groups apart: Voice (state and output), Composer (mic, mode, send), Work (session).
-4. State is a pill with a glyph, an icon and a word, never colour alone.
-5. Numbers are numbers: stat tiles with tabular figures. Missing data is hidden, never a dash.
-6. Compose from shared primitives only; where none exists, say so and propose it (section 6).
-7. Status is a pill, not a button; actions are buttons with an icon.
-
-## 3. Area 1: the Command dock
-
-### 3.1 Layout (container over 720px)
-
-```
-┌ dock card: glass surface, radius 14, padding 12, gap 8 ─────────────────────────────┐
-│ STATUS BAR  (min 32px)                                                              │
-│  [◉ Listening]  ▂▅▇▅▂           [● Working, 2 agents] [Status] [New] │ [■ Stop work] │
-│  voice group (left)             work group (right, only place Stop lives)           │
-│ SPEAKING STRIP (40px, only while Ptah speaks or holds queued speech)                │
-│  ▂▅▇▅▂  "Ptah is comparing the three providers…"        +2   [Pause][Skip][Mute]    │
-│ ALERT (only on a real error)                                                        │
-│ ┌ COMPOSER: bordered field, radius 12, padding 8/12 ──────────────────────────────┐ │
-│ │ textarea, 2 rows min, grows to 6, then scrolls                                  │ │
-│ │ [🎙 Tap to narrate ▾] [↩ Sends as a follow-up]            [ 🎙 Narrate ]          │ │
-│ └─────────────────────────────────────────────────────────────────────────────────┘ │
-│ HINTS  [Ctrl+Shift+Space] Narrate   [Enter] Send   [Shift][Enter] New line          │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-Heights are minimums; the dock grows with the textarea. The dock is the query container
-(`container: command-dock / inline-size`, as today).
-
-Why this works for the feedback:
-
-- The mic is inside the composer toolbar, beside Send, like a modern chat input.
-- Pause, Skip and Mute exist only in the speaking strip, which exists only while Ptah speaks.
-  Mute stays reachable when quiet through `Ctrl+Shift+M` and, when muted, through a
-  `Muted` pill in the status bar (see Open question 3).
-- Status and New are ghost icon buttons in the work group. Stop work appears only while work runs.
-- The error is an alert above the composer. It is never among the controls.
-
-### 3.2 Primary action rule
-
-Exactly one `variant="primary"` button is on screen in the composer toolbar at a time:
-
-| Situation | Primary | Other toolbar buttons |
+| v1 (rejected) | v2 | Why |
 |---|---|---|
-| No voice provider | Set up voice (settings icon) | none (Send is absent while the field is empty) |
-| Idle, ready | Narrate (mic icon) | none |
-| Listening | Done (check icon) | Cancel: ghost icon button, X |
-| Draft pending | Send (arrow-up icon) | Narrate more: outline icon button |
-| Sending | Send, busy and disabled | Narrate more: disabled outline icon button |
-| Ptah speaking | Narrate | none (barge-in is allowed; D3 hold and resume) |
-| Work running | Narrate | none |
-| Error (mic) | Retry microphone | none |
+| Text composer was the centre; Narrate was a large yellow button in the toolbar | The orb is the centre and the only large control; the text field starts collapsed behind a keyboard icon | User: "focused on the text, inspired by main chat, not what I want" |
+| Two pills (voice, session), Status, New, mode chip, hints row | One status line under the orb. Status, New and mic mode live in the ⋯ menu. Key hints are tooltips (and shown as plain text in the menu) | Dock was "busy" and "confusing" |
+| Narrate primary while typing, Send not visible | While the field is open, **Send** is the only filled button; the orb stays the voice control | One primary per surface; Send must be visible when typing |
+| Voice state was a pill, separate from the stage orb | One state model drives both the dock orb and the stage orb | Voice state split from the orb |
+| Four stat tiles in the header | One hero tile (state) plus three stat badges | D35/D36 |
+| `ptahKbd` primitive proposed for key chips | Dropped. No key chip row, so no new `ui` primitive | Chips are gone |
 
-Typing text while no provider is set up makes Send primary and Set up voice an outline button.
-The rule is "primary = the most likely next action", implemented as one computed `primaryAction`.
+## 2. Layout
 
-### 3.3 States
-
-Voice pill = `span[ptahBadge]` soft, size sm (20 px), a lucide icon at 14 px (`--ptah-icon-sm`) and a word.
-Session pill = `ptah-status` appearance `pill`, size sm.
-
-| State | Voice pill (tone, icon, word) | Composer | Toolbar right | Extras |
-|---|---|---|---|---|
-| Idle, no voice | warn, `MicOff`, "Voice not set up" | text enabled, placeholder "Type or narrate a message for Ptah" | **Set up voice** primary | Mode chip hidden. Hint line: "Add a speech provider to talk to Ptah. You can still type." |
-| Idle, ready | neutral, `Mic`, "Ready" | empty | **Narrate** primary | hints: key chips for Narrate, Send, New line |
-| Listening | accent, `Mic`, "Listening" | live draft, border in `secondary`, interim words appended | **Done** primary + Cancel ghost icon | Level bars (5 bars, `secondary`) beside the pill. Mode chip disabled with title "Finish or cancel to change the mode". Hints: Enter Done, Esc Cancel |
-| Draft pending | neutral, `PencilLine`, "Draft ready" | editable text | **Send** primary + Narrate more outline icon | Hints: Enter Send, Ctrl+Shift+Space Add more |
-| Sending | info, `LoaderCircle` (spin), "Sending" | read-only | Send busy (disabled) | Mic disabled. Hands-free keeps the device open, so the pill stays "Listening" there |
-| Ptah speaking | info, `AudioLines`, "Ptah is speaking" (Voice paused: neutral, `Pause`) | unchanged | Narrate primary | Speaking strip: output bars (`run`), the current sentence as a caption (truncated, one line), `+N` queued count badge, Pause/Resume, Skip, Mute ghost buttons with icon and label |
-| Work running | neutral, "Ready" (voice is independent of work) | placeholder "Add a follow-up for Ptah. It never interrupts the work." | Narrate primary | Session pill: run ink, "Working, 2 agents". Stop work outline danger button. Composer chip "Sends as a follow-up" (a hint, not a button) |
-| Stop confirm | unchanged | unchanged | unchanged | The work group is replaced in place by the inline confirm: "Stop all work?" + **Keep working** (ghost, focused) + **Stop work** (`variant="danger"`). Esc keeps working. Existing `ptah-inline-confirm tone="danger"` |
-| Error (mic) | err, `CircleAlert`, "Microphone problem" | text enabled | **Retry microphone** primary | `ptah-alert` tone err, compact, role alert: "Microphone access is blocked. Allow it in system settings, then retry." + link button "Voice settings". Send failure ("Couldn't send your draft") uses the same alert with Retry send as its action |
-
-Failed clips (`Retry`/`Remove` inline today) become chips inside the composer under the textarea:
-`ptahBadge` tone err + two xs ghost buttons. Their behaviour is unchanged.
-
-### 3.4 Component mapping (dock)
-
-| Element | Shared primitive (exact) | Notes |
-|---|---|---|
-| Dock card | existing glass surface (`ptahSurface` / dock host class today) | Radius `--glass-radius-inner` 14 px, padding `--ptah-space-3` |
-| Voice state pill | `span[ptahBadge]` tone `neutral` / `accent` / `info` / `warn` / `err`, appearance `soft`, size `sm` + `lucide-angular` icon | Inside an `aria-live="polite"` `role="status"` host. One live region for the dock |
-| Session pill | `ptah-status` appearance `pill` (inks run, idle, done, err; glyph shapes keep it colour-independent) | Replaces "Session idle." text |
-| Level meter | existing meter markup (`role="meter"`), restyled as 5 bars | Shown only while the mic is open |
-| Mic, Send, Done | `button[ptahButton]` `size="md"` (40 px) `variant="primary"` (icon + label), or `ptahIconButton` for icon-only | Only one primary at a time |
-| Cancel, Narrate more | `ptahButton` / `ptahIconButton` `variant="ghost"` / `"outline"`, `size="md"` | Square, aria-label and `ptahTooltip` with the shortcut |
-| Mode chip | `ptahButton variant="ghost" size="sm"` + `ptah-native-dropdown` (as today) + `ptah-native-option` | Label hidden at narrow widths, icon stays. Icons: `Mic` (tap), `Hand` (push to talk), `AudioLines` (hands-free) |
-| Pause, Skip, Mute | `ptahButton variant="ghost" size="sm"` with icon + label | `aria-pressed` on Mute |
-| Status, New | `ptahButton variant="ghost" size="sm"` icon (`Activity`, `Plus`) + label, `ptahTooltip` | Label hidden at narrow widths |
-| Stop work | `ptahButton variant="outline" tone="danger" size="sm"` icon `Square` + "Stop work" | Existing `ptahTooltip`; confirm button is `variant="danger"` |
-| Stop confirm | existing `ptah-inline-confirm tone="danger"` | Cancel is the default focus |
-| Alert | `ptah-alert` `compact` tone err | |
-| Composer textarea | `textarea[ptahTextarea]`, bare (no own border) inside the composer frame | |
-| Key chips | **Missing**. No `ptah` kbd primitive exists (searched `libs/frontend`). Proposal: `kbd[ptahKbd]` plus `ptah-kbd-hint` (keys + label) in `libs/frontend/ui/src/lib/badge/`. Stop-gap: daisyUI `kbd kbd-xs` | Look in the prototype: height 18 px, 1 px border, 2 px bottom border, radius 6, caption type |
-| Follow-up hint chip | `span[ptahBadge] appearance="outline" size="xs"` + `Reply` icon | Not interactive |
-
-### 3.5 Tokens (dock)
-
-- Spacing: dock padding `--ptah-space-3` (12 px); gaps `--ptah-space-2` (8); group gap `--ptah-space-4` (16).
-- Control heights: `--ptah-control-h-md` (40 px) for composer buttons, `--ptah-control-h-sm` (32 px) for status bar and strip buttons.
-- Icons: `--ptah-icon-sm` (14 px) in pills and small buttons, `--ptah-icon-md` (16 px) in md buttons, `--ptah-icon-xs` (12 px) in chevrons and xs pills. No other sizes.
-- Type: label role (0.75rem/1rem 500-600) for buttons and pills, body (0.875rem/1.25rem) for the textarea, hint (0.75rem/1rem) for hints, caption (0.6875rem) for kbd.
-- Colour: state inks `--ptah-state-info`, `-warn`, `-err`, `-ok` through the Tailwind `text-state-*` classes already used in `command-state-icon.ts`; `secondary` for the listening accent.
-- Radius: controls `--ptah-radius-control`, composer 12 px (between control and the 14 px surface), pills `--ptah-radius-pill`.
-- Motion: pulse and bars respect `prefers-reduced-motion` (animation off; the word and glyph still change).
-
-### 3.6 Accessibility (dock)
-
-- Contrast measured with WCAG 2.2 AA (1.4.3 text 4.5:1, 1.4.11 non-text 3:1; the project states no other standard). See section 5.
-- No state is conveyed by colour alone: every pill has a word and an icon; `ptah-status` adds a glyph shape.
-- One polite live region (the voice pill). The caption strip keeps its own debounced announcer (unchanged).
-- Mic button: `aria-keyshortcuts="Control+Shift+Space"`; Mic mode chip: `aria-haspopup="listbox"`, `aria-expanded`, locked state explained by title and `aria-describedby`.
-- Icon-only buttons (narrow) keep `aria-label` and tooltip. Hit areas stay at least 32 px.
-- Stop confirm: `role="alertdialog"` inline, focus lands on "Keep working", Esc keeps working, focus returns to Stop work on cancel.
-- Tab order: voice pill, work group, speaking strip, textarea, mode chip, toolbar buttons. The Work group sits before the composer in DOM but visually top-right; Stop work has no shortcut (kept).
-- Disabled controls are not used to show state; only Send while sending (with `aria-disabled` and a busy label).
-
-### 3.7 Narrow layout (container 720px or less)
-
-- Status bar wraps: voice pill (left) and session pill + icon buttons (right) stay on one line down to about 360 px; Stop work becomes an icon button (`aria-label` "Stop work").
-- Status and New lose their labels (icon only, tooltip). Pause, Skip, Mute in the strip lose their labels.
-- The mode chip shows its icon and chevron only. The follow-up chip is hidden (the placeholder already says it).
-- Hints show the first hint only.
-- The rail stacks under the dock at the same container breakpoint (unchanged).
-
-### 3.8 Behaviours kept
-
-Tap-to-narrate default, push-to-talk, hands-free (D2). Live editable draft; Done, Enter or an end phrase sends. TTS holds and
-resumes while narrating (D3). Three independent groups: Mic and mode (composer), Voice output (strip), Work (status bar); Stop work
-confirms and sits apart from the mic (D9). Status asks Ptah for an update; New begins a new session; `Ctrl+Shift+Space`,
-`Ctrl+Shift+.`, `Ctrl+Shift+S`, `Ctrl+Shift+M` unchanged. A draft sent while work runs is a follow-up, never an abort. No voice
-provider offers the way to settings. Failed clips keep Retry and Remove.
-
-## 4. Area 2: the rail header and tab bar
-
-### 4.1 Layout (rail 360 to 450 px)
-
-Fixed height **7.5rem (120 px)**, up from 7rem (+8 px). Justification: the two text rows (provider/elapsed and task/work)
-become one 48 px tile row; the identity block keeps two lines. Arithmetic: padding 12 + identity 40 + gap 8 + tiles 48 + padding 12 = 120.
-The height never depends on node kind, state or data.
+### 2.1 Dock, container over 560 px
 
 ```
-┌ header (7.5rem, flat, padding 12) ──────────────────────────────┐
-│ ┌──┐ Ptah                                   [◌ Running]          │  h2 24px + state pill 20px
-│ │ A│ [✦ Orchestrator] Anthropic                       4s ago     │  caption line 16px
-│ └──┘                                                            │
-│ ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐     │  tiles 48px, equal columns
-│ │ 4          │ │ 2 (blue)   │ │ 12m 4s     │ │ ~48.2k     │     │
-│ │ 👥 Delegated│ │ ◉ Running  │ │ ⏲ Elapsed  │ │ ¢ Tokens   │     │
-│ └────────────┘ └────────────┘ └────────────┘ └────────────┘     │
-├ tab bar (2.5rem): Live | Work (4) | Stats | Display (2) ─────────┤
+┌ dock card (surface, radius 14, padding 12) ────────────────────────────────────────┐
+│ [⌨]                                                                          [⋯]   │  corner buttons 36 px (ghost icon)
+│        caption (right-aligned,        ┌────────┐       [Pause] [Skip] [Mute]       │
+│        up to 3 lines)  ─────────────▶ │  ORB   │ ◀──── (only while Ptah speaks)    │
+│                                       │ 76 px  │       [■ Stop work] (only while   │
+│                                       └────────┘        work runs)                  │
+│                                  Ready  Tap or Ctrl+Shift+Space to talk            │  ONE status line, role=status
+│ ─ zone (hidden until typing or a draft exists) ─────────────────────────────────── │
+│  Draft  "Compare the three providers…"  [Send] [✎] [✕]                             │
+│  [ field …………………………………………………………… ] [Send]                                       │
+└────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Avatar (32 px, radius control): the provider mark (`ptah-provider-mark size="md"`, monogram tile for unknown providers).
-  No provider: the kind icon tile. No session: dashed circle icon, no fill.
-- Title row: `h2` (section-title role) with the node label, truncated with a `title`. The state pill is right-aligned.
-- Caption line: a kind chip (`ptahBadge` outline xs + kind icon), then one truncating text, then the age at the end.
-  Root: the provider name. Child, subagent, CLI lane: the first line of the task (max 160 chars, full text in `title`).
-  This keeps the task, which was row 4 before; the provider name moves to the avatar's accessible name and tooltip for non-root nodes.
-- Tiles: `ptah-stat` `layout="tile"` (value over label). Label has a 12 px lucide icon. The value uses tabular figures.
-  A tile with a running count above zero is tinted `run`; a zero count uses muted text.
-- Tile priority and visibility (missing data hides the tile; there are no dashes):
-  1. Delegated (root), Elapsed or Ran (all), Running (root), Tokens, Cost (non-root).
-  2. Column count = number of visible tiles, at most 4. When the header container is narrower than 352 px, only the first 3 show.
-  3. Provisional figures keep the `~` prefix and "estimated" for assistive tech (as in the Stats rows).
-- Tokens and Cost come from the same `CommandNodeStatsRow`s that the Stats tab uses (`command-rail-stats-rows.ts`); the header receives the
-  list, it does not recompute. Root: Tokens only (cost lives in Stats). Non-root: Tokens and Cost where the record has them.
-- Where there are no tiles at all (idle child, no session) the tile slot shows one dashed empty slot with a caption
-  ("Details appear when a node is selected" / "Stats appear after the first turn"). The height stays fixed so the tabs never move.
+- Grid `1fr auto 1fr`, gap 16, horizontal padding 44 (clears the corner buttons), main row min height 128 px.
+- Left column: caption (live words while listening, the sentence while Ptah speaks, `+N` queued). Right column: Pause/Skip/Mute while speaking, Stop work while work runs.
+- The three groups stay as concepts and as DOM regions: **Mic** (orb, keyboard, mode in menu), **Voice output** (caption, Pause/Skip/Mute), **Work** (Stop work, confirm). "Show groups" in the prototype outlines them.
+- Container query `max-width: 560px`: one column, orb first, then status line, caption, controls. Pause/Skip/Mute lose labels (icon only, tooltip stays). Dock card never exceeds the rail-less stage column.
+- Heights: idle dock about 190 px (was 220 to 260 px in v1), typing open adds 52 px.
 
-### 4.2 States
+### 2.2 Rail header, 7.5rem (120 px), width 344 to 450 px
 
-| State | Pill (ptah-status) | Caption line | Tiles |
+```
+┌ header (padding 12, flat) ──────────────────────────────────────┐
+│ [A] Ptah                                       (Orchestrator)   │  identity row 24 px
+│ ┌───────────────┐ ┌─────┐ ┌───────┐ ┌───────┐                   │  tiles row 64 px, gap 8
+│ │ ◌ Working     │ │ 3/5 │ │12m 4s │ │ 48.2k │                   │  grid: 2fr 1fr 1fr 1fr
+│ │   3 agents    │ │Agents│ │Elapsed│ │Tokens │                   │
+│ └───────────────┘ └─────┘ └───────┘ └───────┘                   │
+├ tabs (2.5rem, underline): Live (1) | Work 4 | Stats | Display 2 ─┤
+```
+
+Arithmetic: 12 + 24 + 8 + 64 + 12 = 120 = 7.5rem. The height never changes with node kind, state or data. Missing stats are removed and the hero takes the freed width (grid columns follow the count). There are no dashes.
+
+**Hero tile**: 32 px icon tile + state word (0.9375rem/600, state ink) + one short detail (0.6875rem, base-content). Radius 14, border state ink 45%, fill state ink at 8% (light) or 16% (dark) over base-200.
+Words (max 10 characters so 125 px holds them): Idle, Starting, Working, Needs you, Done, Failed, Stopped. Details: "3 agents", "1 question", "Ran 6m 8s", "4m ago", "Exit 1, 2m ago".
+Icons (lucide): Idle `Circle`, Working `LoaderCircle` (spins unless reduced motion), Needs you `MessageCircleQuestion`, Done `CircleCheck`, Failed `CircleAlert`, Starting `LoaderCircle`, Stopped `Square`.
+**Not a button** (status is not a button). The pending question is reached through the dock orb (Needs you) and the Live tab badge.
+
+**Three stat badges and why these three** (each from the existing header, Stats tab or `command-session-stats`: cost, tokens, agents, duration; node stats):
+
+| # | Badge | Value | Why it earns a slot |
 |---|---|---|---|
-| Root idle | idle, "Idle" | Orchestrator, Anthropic, 4m ago | Delegated 0, Running 0 (muted) |
-| Root running with delegated work | run, "Running" | Orchestrator, Anthropic, 4s ago | Delegated 4, Running 2 (tinted), Elapsed 12m 4s, Tokens ~48.2k |
-| Root waiting for input | need, "Waiting for input" | Orchestrator, Anthropic | Delegated 3, Running 0, Elapsed, Tokens |
-| Child session | run, "Running" | Child session, task first line | Elapsed, Tokens, Cost |
-| Subagent | run, "Running" | Subagent, task first line | Elapsed, Tokens (no cost data) |
-| CLI lane | done, "Completed" (or run) | CLI lane, task first line | Ran 6m 8s, Tokens ~92k, Cost ~$0.31 |
-| No session | none | "Select a node on the stage to inspect it." | Empty slot caption |
+| 1 | Agents (`Users`) | `running/total`, e.g. `3/5`; the badge tints `run` while any run | The first question when work is delegated is "how many are active"; replaces the old Delegated/Running rows. Root only; for a child/lane it is hidden and the slot is freed |
+| 2 | Elapsed (`Clock`; "Ran" when finished) | `12m 4s`, tabular | Tells running from stalled; was header row 4 |
+| 3 | Tokens (`Hash`) | `48.2k`, `~` prefix and sr-only "estimated" when provisional | The running cost signal that is known for every node kind. Cost is not a fourth badge: it is often missing and costs width; it moves into the badge tooltip and stays in the Stats tab. For a CLI lane or a child that reports cost and not tokens, **Cost** (`Coins`) replaces Tokens |
 
-The state mapping reuses `stateLabel()` for the word and maps `CommandWorkState` to `PtahStatus`:
-running, starting to `running`; queued, idle, unknown to `queued`; awaiting input to `needs-review` (label "Waiting for input");
-completed to `completed`; failed to `failed`; cancelled to `queued` with label "Cancelled". `ptah-status` replaces the lucide state icon in the header
-(its glyph shape is the non-colour cue; `stateIcon()` stays for Work rows).
+Rejected as badges: pending requests (already in the hero detail, the dock orb and the Live tab count), files (not in the header data today; would need new plumbing), updated time (hero detail).
 
-### 4.3 Tab bar
+Header states:
 
-Restyle from the bordered glowing pill to a flat underline tab bar. The tab bar was the second source of "buttons that look alike":
-an active pill reads as a pressed button. Underline tabs read as one control that switches views.
+| State | Hero | Badges |
+|---|---|---|
+| Root idle | Idle, "4m ago" (idle ink) | Agents 0 (muted). Elapsed absent |
+| Root working | Working, "3 agents" (run) | Agents 3/5 (run tint), Elapsed 12m 4s, Tokens 48.2k |
+| Waiting for input | Needs you, "1 question" (need) | Agents 0/5, Elapsed, Tokens. Live tab count tinted `need` |
+| Child session done | Done, "Ran 6m 8s" (done) | Ran 6m 8s, Tokens 92.4k, Cost $0.31 (three, no Agents) |
+| Failed lane | Failed, "Exit 1, 2m ago" (err) | Ran 3m 2s, Tokens 12.1k |
+| No session | Idle ink, detail "Select a node on the stage" | none (hero spans the row) |
 
-- 40 px high, padding-inline `--ptah-space-3`, bottom divider 1 px. Tabs share the width equally.
-- Each tab: lucide 14 px icon (`Radio` Live, `ListChecks` Work, `ChartColumn` Stats, `Monitor` Display), the label (label role, 600), and a count badge.
-- Active: base-content text and a 2 px `secondary` bar on the divider (radius 2 on the top corners). Inactive: muted text. Hover: 6% tint. No pill, no glow.
-- Count badge: `span[ptahBadge count size="xs"]`. Work: tone `info` while anything runs, otherwise `neutral`. Display: `neutral`. No badge at zero.
-- Below a 340 px bar width, labels hide except on the active tab. Roving tabindex, arrows, Home/End unchanged.
+Identity row: provider mark 20 px (`ptah-provider-mark`; monogram tile if unknown), `h2` label (task line for child, subagent and lane nodes, full text in `title`), kind chip `ptahBadge` outline `xs`.
 
-### 4.4 Component mapping (header)
+## 3. The orb (dock) and every state
 
-| Element | Primitive |
+Size: core 76 px (target well above 44), ring field 112 px. It is a `button` with `aria-keyshortcuts="Control+Shift+Space"` and an `aria-label` that repeats the status ("Listening. Tap again when you are done"). The stage orb (`ptah-command-scene`) gets the same `orbState` and keeps its 3D look; the dock orb is a 2D element so the dock works when the canvas is unavailable.
+
+Colour language: **gold = you** (listening, transcribing, draft), **blue = Ptah** (speaking, working), orange = needs attention, red = error, neutral = idle. Colour is never the only signal: each state has its own glyph, motion shape and word.
+
+| State | Source (priority, first match wins) | Visual | Glyph | Word (status line) | Tap or Ctrl+Shift+Space |
+|---|---|---|---|---|---|
+| Error | `voiceError` or send error | Dashed red ring, no motion | `MicOff` | "Microphone blocked. Tap to retry" + alert row with settings link | Retry |
+| No voice | provider missing | Dashed orange ring | `MicOff` | "Voice not set up. Tap to open Voice settings" + alert | Open Voice settings |
+| Needs you | `pendingInput` set | Solid 3 px orange ring, slow nudge | `MessageCircleQuestion` | "Ptah needs you. 1 question waiting" | Jump to the pending card |
+| Listening | mic `narrating`, `ptt-held`, `hands-free-listening` | Two gold ripples; reach and a halo follow the input level (`inputLevel`) | `Mic` | "Listening. Tap again when you are done" | Finish (tap mode) |
+| Transcribing | mic closed and `draft.pendingClips > 0`, or `sending` in tap mode | Rotating dashed gold arc; `aria-busy` | `TextCursorInput` | "Transcribing. Turning your words into text" | Disabled (no action) |
+| Speaking | output `speaking`, `held`, `paused` | Blue equaliser bars inside the core, two slow outward rings. Held/paused freezes the animation | `AudioLines` (bars replace it) | "Ptah is speaking" / "Voice paused" | Talk: Ptah holds its voice (D3), then listening |
+| Working | session `running` or `starting` with no speech | Blue dashed track, one orbiting dot per agent (max 4) | `Activity` | "Working. 3 agents. Tap to add a follow-up" | Dictate a follow-up (never aborts) |
+| Idle | otherwise | Hairline ring, 4 s breathing | `Mic` | "Ready. Tap or Ctrl+Shift+Space to talk" | Start listening |
+| Draft ready | idle plus non-empty draft | Idle orb; status word in gold | `Mic` | "Draft ready. Send it, or tap to add more" | Narrate more (adds to the draft, D3) |
+
+Transcribing and "draft ready" are not new store states: derive them in a pure `orbStateOf()` (section 6). Speaking while work runs shows the speaking orb; the status detail says "3 agents still working" and Stop work stays visible.
+Reduced motion (`prefers-reduced-motion` and the prototype toggle): all animation off; shapes still differ (solid double ring = listening, dashed ring = transcribing, two static rings plus bars = speaking, dots on dashed track = working).
+
+## 4. Dock elements
+
+- **Status line** (`role="status"`, `aria-live="polite"`, the only live region of the dock): bold state word in the state ink plus one muted detail. It replaces the old mic status, session status, voice pill and session pill.
+- **Corner buttons**: ⌨ (`Keyboard`, `aria-expanded`, `aria-controls`) toggles the typing zone; ⋯ (`Ellipsis`, `aria-haspopup="menu"`) opens the menu. 36 px ghost icon buttons, tooltips on hover and focus.
+- **⋯ menu**: group **Session** ("Ask Ptah for status" `Activity`, "New session" `Plus`), group **Microphone mode** (radio: Tap to narrate `Mic` default, Push to talk `Hand`, Hands-free `AudioLines`). Shortcuts appear as plain muted text on the item, not chips. While listening or transcribing the radios are `aria-disabled` and a note explains why (as today). Esc closes and returns focus to ⋯.
+- **Typing zone** (collapsed, no height when closed): textarea (1 row, grows to 4), **Send** (filled primary, the only filled button in the dock). While work runs the placeholder reads "Add a follow-up. It never interrupts the work.", the button reads "Send follow-up" and a hint line says "Sent as a follow-up. Your work keeps running." Enter sends, Shift+Enter adds a line, Esc collapses (the draft is kept and the ⌨ button shows a dot).
+- **Draft row** (collapsed field plus non-empty draft): "Draft" tag, one-line preview, **Send** (primary), Edit (opens the field), Discard. Voice and typing write into the same editable draft (D3). Failed clips keep Retry/Remove as today, shown as chips in this zone.
+- **Voice output controls**: Pause/Resume, Skip, Mute (`ghost`, icon + label, `aria-pressed` on Mute). **Mute exists only while Ptah speaks** (D35). Muted state is shown in the idle detail ("Ptah's voice is muted") and via Mute pressed while speaking.
+- **Stop work**: `outline` danger, only while work runs. Click replaces it with the inline confirm row ("Stop all work? 3 agents stop now. Your last message stays in the chat." [Keep working] [Stop work]); Keep working is focused; Esc keeps working and returns focus to Stop work (D9). Confirm uses `role="alertdialog"` with label and description.
+- **Alert row**: `ptah-alert` compact, only for mic error, no voice provider, send failure ("Retry send"), pending question or approval ("Go to the request").
+
+## 5. Interaction and keyboard map
+
+| Key | Action |
 |---|---|
-| Container | `header` element kept; `container-type: inline-size` for the 4-tile breakpoint |
-| Avatar | `ptah-provider-mark` / `ptah-monogram-tile` (as today) inside a 32 px tile |
-| Title | `h2`, section-title role (kept, with `aria-describedby` to the kind chip and the state) |
-| State pill | `ptah-status` appearance `pill` size `sm` |
-| Kind chip | `span[ptahBadge]` appearance `outline` size `xs` + lucide icon |
-| Tiles | `ptah-stat` `layout="tile"`. Verify it fits 48 px; if not, add `size="xs"` rather than a new component |
-| Empty slot | Plain bordered `div` with hint type; no primitive. `ptah-state-panel density="compact"` is too tall for 48 px, so it is not used here |
-| Tabs | Keep the hand-written `ptah-command-rail-tabs` (reason in its header comment) restyled; badges `span[ptahBadge count]` |
+| Ctrl/Cmd+Shift+Space | Orb action (table in section 3). Same as clicking the orb |
+| Space | On the focused orb: same as click |
+| Ctrl/Cmd+Shift+. | Pause or resume Ptah's voice |
+| Ctrl/Cmd+Shift+S | Skip the reply |
+| Ctrl/Cmd+Shift+M | Mute (only effective while Ptah speaks, as before) |
+| Enter | In the typing field or draft: send. Shift+Enter: new line |
+| Esc | Menu open: close. Confirm open: keep working. Listening: cancel (Undo toast as today). Typing: collapse |
+| Arrow Up/Down | Move through menu items |
 
-### 4.5 Tokens (header)
+No new global shortcut is introduced. (Prototype tooltip texts for "Type a message" and "Ask Ptah for status" show no shortcut in the implementation unless the user wants one; the prototype labels them as proposals, see open question 2.)
 
-Spacing 12 / 8 / 4 only. Type: section-title (h2), label (pill), caption (kind chip, tiles label, age), tile value 1rem/1.5rem 600
-(section-title size at weight 600 with `tabular-nums`; no new role). Radius: tiles and avatar `--ptah-radius-control`, pills `--ptah-radius-pill`.
-Tile fill: `bc` at 6% (8% tint rule below). Icons 12 px in tiles, 14 px in tabs and pills.
+## 6. Accessibility
 
-### 4.6 Accessibility (header)
+- Standard applied: WCAG 2.2 AA (project states no other). Text 4.5:1 (1.4.3), non-text 3:1 (1.4.11), target at least 24 px (2.5.8); our targets: orb 76, corner buttons 36, small buttons 32.
+- Roles: dock `role="group"` "Command dock"; status line `role="status"` (single polite live region); orb is a `button`; menu `role="menu"` with `menuitem` and `menuitemradio`; Stop confirm `role="alertdialog"`; alert row `role="alert"`; header hero `role="status"` with label "Working, 3 agents", stat badges `role="group"` with name "Agents: 3 of 5" (value and label read once).
+- Every state has a word: the orb never relies on colour. The status line is the text label for the orb.
+- Focus order: ⌨, ⋯, orb, caption (not focusable), Pause, Skip, Mute, Stop work (or confirm), typing zone (field, Send), alert action. DOM order matches this; the corner buttons come first so the layout can stay visual only. Focus ring: 2 px base-content, offset 2.
+- The caption announcer stays the existing debounced one in `command-caption-strip`; the status line announces only state changes (not every sentence).
+- Tooltips show on hover and keyboard focus and carry the shortcut; the accessible name is the label, with `aria-keyshortcuts` where a shortcut exists.
+- Menu opened by the pointer or by Enter/Space; focus lands on the first item; Esc and outside click close; focus returns to ⋯.
 
-- `h2` carries the node label. Its description lists kind and state.
-- Each tile is `role="group"` with an accessible name "Delegated: 4", so assistive tech reads "name: value" once (the visible label and value are one unit).
-- The avatar is `role="img"` with "Provider: Anthropic". A missing provider has no avatar name (no "unknown").
-- State is word plus glyph shape plus colour; no meaning is colour only. The "tinted" running tile also has the word "Running".
-- Updated age is visible text; the pill's `title` repeats it.
-- No dashes: missing values are not rendered, so there is no "not available" text to announce.
-
-### 4.7 Narrow layout
-
-The rail is 360 to 450 px; stacked (container 720 px or less) it fills the container width, up to about 520 px. Tiles stay equal columns.
-The header height and structure do not change. Below 352 px of header width the fourth tile hides.
-
-### 4.8 Behaviours kept
-
-Fixed header, tab bar and a single scroll region; header never scrolls or wraps; node label, kind, state, provider, elapsed and task all remain
-visible (task now in the caption line); the root summary of delegated and running counts remains (as tiles); `Live` streaming status stays in the header (D16).
-
-## 5. Contrast measured (WCAG 2.2 AA; both themes)
-
-Token values from `ptah-glass` and `anubis-light`; computed in sRGB against the opaque `base-200` panel. Glass blur is not part of the measure,
-so the panel's real alpha must stay at or above the existing glass tokens.
+### Contrast measured (sRGB, computed in the prototype session; state ink on its own tint: dark 16%, light 8%)
 
 | Pair | Dark | Light | Need |
 |---|---|---|---|
-| base-content on base-200 | 14.05 | 14.21 | 4.5 |
-| base-content-muted on base-200 | 11.70 | 5.39 | 4.5 |
-| run ink on base-200 | 8.22 | 5.42 | 4.5 |
-| done ink on base-200 | 9.49 | 5.09 | 4.5 |
-| need ink on base-200 | 8.74 | 5.21 | 4.5 |
-| err ink on base-200 | 7.54 | 5.47 | 4.5 |
-| primary-content on primary (Narrate, Send) | 9.88 | 6.84 | 4.5 |
-| secondary on base-200 (tab bar, live border; non-text) | 10.85 | 3.66 | 3.0 |
-| ink on its own pill tint (dark 16%, light 8%): run / done / need / err | 5.84 / 6.57 / 6.18 / 5.52 | 4.85 / 4.57 / 4.68 / 4.83 | 4.5 |
-| muted on neutral pill tint (8%) | 9.33 | 4.61 | 4.5 |
-| run value on run tile tint (dark 14%, light 8%) | 6.11 | 4.85 | 4.5 |
+| base-content / base-200 | 14.05 | 14.21 | 4.5 |
+| muted text / base-200 (status detail, labels) | 11.70 | 5.39 | 4.5 |
+| Hero word, ink on its tint: run, done, need, err, idle | 5.84, 6.57, 6.18, 5.52, 7.61 | 4.85, 4.57, 4.68, 4.83, 4.85 | 4.5 |
+| Hero detail, base-content on the tint (all states) | 9.1 to 10.3 | 12.6 to 12.8 | 4.5 |
+| Status word, ink on base-200 (run, need, err, "you") | 8.22, 8.74, 7.54, 10.85 | 5.42, 5.21, 5.47, 5.63 | 4.5 |
+| Stat badge value / label on its tile (6% fill) | 11.91 / 9.91 | 12.65 / 4.80 | 4.5 |
+| Stat label on the run-tinted Agents tile | 8.30 | 4.82 | 4.5 |
+| Need count badge, ink on tint | 6.18 | 4.68 | 4.5 |
+| Orb glyph and ring, ink on core fill (non-text): run, need, err, "you" | 5.57, 5.88, 5.28, 6.83 | 4.19, 4.06, 4.11, 4.38 | 3.0 |
+| Active tab underline ("you" ink) / base-200 | 10.85 | 5.63 | 3.0 |
 
-Finding: the light theme tint must be 8%, not 14 to 16%, or `done` (4.09) and `need` (4.18) fall below 4.5. The prototype implements this as `--tint`.
-The accent (listening) pill keeps its text in base-content in both themes because `secondary` text on light fails (3.66).
+Reasoning for light theme: state inks are tuned to about 5:1 on base-200, and each loses about 0.5 to 0.9 when placed on its own tint. At 16% tint (the dark value) `done` falls to 4.09 and `need` to 4.18, below 4.5, so the light theme **must use an 8% tint** (`done` 4.57, the minimum). Anywhere the state word sits on a tint (hero tile, confirm row, alert row) uses `--tint` 8% light, 16% dark. Secondary detail text in the hero uses base-content, not muted, because muted on tint would drop to about 4.4 in light. The listening ink in light is a darker gold (`#75570a`, 5.63 on base-200) because the theme's `secondary` is 3.66 and cannot carry text; the implementation derives it from `secondary` darkened, or adds one token `--ptah-state-you` (open question 3). Light-theme muted label on the stat tile is 4.80, within 0.3 of the floor: do not lower the tile fill below 6% base-content.
 
-## 6. Missing primitives and proposals
+## 7. Mapping to existing components and primitives
 
-| Need | Status | Proposal |
+| Element | Existing | Notes |
 |---|---|---|
-| Key chip | Missing | `kbd[ptahKbd]` and `ptah-kbd-hint` (keys + label); put in `badge/`; unit test + a11y spec |
-| Stat tile at 48 px | Probably covered by `ptah-stat layout="tile"` | Verify; if too tall, add `size="xs"` to `ptah-stat` |
-| Provider brand art in the avatar | `ptah-provider-mark` exists (the prototype uses a letter tile as a stand-in) | None |
-| Meter as bars | Existing meter markup in the dock components | Restyle only |
+| Dock card | existing dock host surface | unchanged radius/padding |
+| Orb | **new** `ptah-command-orb` (command-center lib, not `ui`) | domain widget; uses lucide icons, tokens; no `ui` primitive fits |
+| Corner buttons | `ptahIconButton` variant `ghost`, `ptahTooltip` | |
+| ⋯ menu | `ptah-native-dropdown` + `ptah-native-option` (as the mode chip uses today) | `panelRole` accepts listbox or null; the menu needs `role="menu"`: pass `null` and set the roles on the content, or add `'menu'` to the union (open question 4) |
+| Mic mode radios | `ptah-native-option` with `role="menuitemradio"` | |
+| Pause, Skip, Mute | `ptahButton` ghost `size="sm"`, icon + label | existing `command-voice-output-controls` |
+| Stop work | `ptahButton` outline danger `size="sm"`; confirm `ptah-inline-confirm tone="danger"` | existing |
+| Send, draft Send | `ptahButton variant="primary"` | one filled button |
+| Textarea | `textarea[ptahTextarea]` | |
+| Alert | `ptah-alert` compact | existing |
+| Header hero | header-local markup using tokens (no `ui` equivalent; `ptah-status` is a pill) | `ptah-status` stays for node state elsewhere |
+| Stat badges | `ptah-stat layout="tile"` with `tone` (`info` when Agents run), `valueWeight`, `accessibleValue`, small icon | verify 64 px fit; fallback is header-local tile |
+| Kind chip, tab counts | `ptahBadge` | |
+| Provider mark | `ptah-provider-mark` / `ptah-monogram-tile` | |
+| Tabs | existing hand-written `ptah-command-rail-tabs`, underline style | unchanged from v1 spec |
 
-## 7. Code changes per file (for planning)
+No new `@ptah-extension/ui` primitive is required (v1's `ptahKbd` is dropped).
+
+## 8. Code changes per source file (file-disjoint batches)
+
+**Batch A: dock (command-center components)**
 
 | File | Change |
 |---|---|
-| `command-dock.component.ts` | Replace the five-area grid with: status bar, speaking strip, alert, composer, hints. Compute `primaryAction` and the voice pill model from mic, output and provider state. Remove the footer status text. Move keyboard map unchanged |
-| `command-draft-composer.component.ts` | Becomes the composer frame: textarea auto-grow (2 to 6 rows), toolbar slot (left: mode chip, follow-up chip; right: buttons), failed-clip chips |
-| `command-mic-controls.component.ts` | Becomes toolbar content: the primary mic/Done/Retry/Set up voice button, Cancel, mode chip. Remove the dot meter and the inline error and settings link (the alert in the dock owns them) |
-| `command-voice-output-controls.component.ts` | Becomes the speaking strip: rendered only for `speaking`, `held`, `paused` (and queued speech); bars, caption, queue badge, Pause, Skip, Mute. Remove "Ptah voice" label and the always-on meter |
-| `command-session-controls.component.ts` | Becomes the work group: session pill, Status and New icon buttons, Stop work only while `turnAbortable`; inline confirm replaces the group |
-| `command-caption-strip.component.ts` | No visual change. The strip's sentence may reuse the same caption source |
-| `command-rail-header.component.ts` | New template: avatar, title, state pill, caption line, tiles. New inputs: `metrics` (list of `{label, value, provisional, icon}`). Remove `row-*` fixed rows and the dash template. Height 7.5rem |
-| `command-node-stats.component.ts` | Unchanged. Its rows are the source for header metrics (shared function in `command-rail-stats-rows.ts`) |
-| `command-rail-tabs.component.ts` | Underline styling, tab icons, `ptahBadge count` tones. Remove the pill border and tint |
-| `command-center-page.component.ts/.css/.html` | `.rail-header` height `7.5rem`; pass `metrics` into the header; session pill input for the dock |
-| `libs/frontend/ui` | Add `ptahKbd` (and spec) |
-| specs | Update dock, mic, output, session, header and tabs specs for the new DOM; add a spec for `primaryAction` (one primary per state) and the hidden-when-empty tile rules |
+| new `command-orb-state.ts` (+spec) | pure `orbStateOf({micState, micMode, voiceOutputState, sessionStatus, pendingClips, pendingInput, voiceError, provider})` returning the table in section 3 plus the status word/detail strings; one test per row and priority |
+| new `command-voice-orb.component.ts` (+spec) | the orb button, rings, bars, satellites, `inputLevel` and `agents` inputs, reduced-motion handling, `aria-label` from state |
+| `command-dock.component.ts` | new template: corners, 3-column main grid, status line, alert, confirm, zone. Remove five-area grid, footer status text, two pills. Keep the keyboard handler (add Esc rules in section 5) |
+| `command-mic-controls.component.ts` | shrinks to the mode menu content and the orb event wiring; remove the Narrate/Done/Cancel buttons, dot meter and inline error and settings link |
+| `command-draft-composer.component.ts` | becomes the collapsed zone: draft row and field; auto-grow 1 to 4 rows; failed-clip chips; `followUp` placeholder and button label |
+| `command-voice-output-controls.component.ts` | rendered only for `speaking`, `held`, `paused`; Pause, Skip, Mute; no label or meter |
+| `command-session-controls.component.ts` | Stop work and confirm only; Status and New move to the menu (events unchanged) |
+| `command-caption-strip.component.ts` | no visual change; its sentence feeds the left column |
+| specs | update dock, mic, draft, output, session specs |
 
-The page-level layout in `command-center-page.component.css` is owned by another agent right now; do not start before it lands.
+**Batch B: rail header and tabs**
 
-## 8. Decisions
+| File | Change |
+|---|---|
+| `command-rail-header.component.ts` (+spec) | new template: identity row, hero, `ptah-stat` badges; new input `metrics` (list of `{key, label, value, provisional, icon, tone}`), max 3; height `7.5rem`; remove fixed `row-*` and dash template |
+| `command-rail-stats-rows.ts` (+spec) | add `headerMetrics(node, sessionStats, now)` that picks Agents, Elapsed, Tokens or Cost per node kind with the hide-if-missing rule |
+| `command-rail-tabs.component.ts` (+spec) | underline style, tab icons, `ptahBadge` counts (`need` tone on Live while a question waits) |
+| `command-center-page.component.ts/.css/.html` | `.rail-header` height `7.5rem`; pass `metrics`; pass `orbState`, `agents` into the dock. Owned by Batch B alone; Batch A does not touch the page files |
+
+**Batch C (optional, scene)**: `scene/command-scene.component.ts` accepts the richer `orbState` for the 3D orb colours. Not needed to ship the dock; its own batch.
+
+Batches A and B touch disjoint files except the page, which only Batch B edits (it also passes the dock inputs). Batch A therefore needs Batch B's page change to wire `orbState`; order: A then B, or B with a stub input.
+
+## 9. Decisions
 
 | Decision | Options | Evidence | Reversible |
 |---|---|---|---|
-| Header height 7.5rem, not 7rem | stay 7rem with two-row tiles, 7.5rem, 8.5rem | a 48 px tile row replaces two 16 px rows; 120 px is the smallest height that keeps title, caption and a real tile | yes |
-| Underline tabs replace the pill | keep pill, underline | user's complaint "buttons that look the same"; underline is the standard view switch | yes |
-| Dock voice state uses `ptahBadge` with icon; node/session state uses `ptah-status` | one pill family | `ptah-status` has 5 inks only and cannot say Listening vs Speaking | yes |
-| Stop work rests as outline danger, confirm is solid danger | solid at rest | solid red at rest is the loudest object while the user is trying to talk; the confirm step is where the solid danger belongs | yes |
-| Task line stays in the header (caption line); provider name for non-root nodes moves to the avatar tooltip | drop task | the task tells what a worker is doing; it was row 4 | yes |
-| Idle voice output controls are absent, not disabled | keep disabled | principle 2 and the feedback | yes |
+| Dock orb is a 2D widget in the command-center lib, scene orb mirrors it | make the 3D scene orb the control | Scene may be unavailable (`canvasUnavailable`); dock must always work; the store already exposes `voiceState` | yes |
+| Gold = you, blue = Ptah | one accent for all voice | Needs to separate "my input" from "Ptah" with two inks; each state also has glyph and motion | yes |
+| Hero is not a button | clickable hero to open the question | Status is not a button; the orb and Live tab carry the action | yes |
+| Cost is not a header badge | cost as the fourth | Often missing; width; kept in tooltip and Stats | yes |
+| Menu shortcuts shown as muted text | none | The menu is the one place a hint costs no space | yes |
+| Header height 7.5rem | 7rem | 64 px tile row needs it (arithmetic in 2.2) | yes |
 
-## 9. Open questions for the user
+## 10. Open questions for the user
 
-1. The header grows by 8 px (7rem to 7.5rem) so the stat tiles can sit under the title. Is that acceptable, or must it stay at 7rem (then tiles would be 2 only)?
-2. Tab bar: approve the underline style that replaces the glowing pill?
-3. Mute is visible only while Ptah speaks (and as a "Muted" pill when muted); otherwise it is the shortcut `Ctrl+Shift+M`. Is that enough, or do you want a permanent mute button in the status bar?
+1. Header badges: Agents, Elapsed, Tokens (Cost replaces Tokens when only cost exists). Keep, or prefer Cost always shown?
+2. Do you want shortcuts for "Type a message" (the prototype tooltip says Ctrl+Shift+T) and "Ask Ptah for status" (Ctrl+Shift+I)? They are proposals; v1 had no shortcut for either.
+3. Light-theme listening ink: derive a darker gold from the theme or add a token `--ptah-state-you`?
+4. Should `ptah-native-dropdown` get a `'menu'` panel role (small change in `libs/frontend/ui`) or should the dock set roles on its own content?
+
+## Lane-introduced constraints
+
+- `[lane-proposed]` Typing and draft zone is collapsed by default and the only filled button is Send.
+- `[lane-proposed]` Mute exists only while Ptah speaks (from D35, restated).
+- `[lane-proposed]` Light tint 8%, dark 16% for any state ink on a tint.
+- `[lane-proposed]` Shortcuts for Type and Status (question 2).

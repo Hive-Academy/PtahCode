@@ -18,9 +18,13 @@ describe('Command Center accessible page integration', () => {
     expect(
       fixture.nativeElement.querySelector('ptah-command-mic-controls button'),
     ).not.toBeNull();
+    // The orb is the voice control; Ptah voice controls show only while Ptah speaks (D35).
+    expect(
+      fixture.nativeElement.querySelector('ptah-command-voice-orb [data-testid="orb-button"]'),
+    ).not.toBeNull();
     expect(
       fixture.nativeElement.querySelector('ptah-command-voice-output-controls button'),
-    ).not.toBeNull();
+    ).toBeNull();
     expect(
       fixture.nativeElement.querySelector('ptah-command-draft-composer textarea'),
     ).not.toBeNull();
@@ -50,8 +54,10 @@ describe('Command Center accessible page integration', () => {
 
     page.store.setProvider({ transcription: true, synthesis: true, stt: null, tts: null });
     fixture.detectChanges();
-    expectReachable(control('ptah-command-mic-controls [data-mic-primary]'), 'Narrate');
-    control('ptah-command-mic-controls [data-mic-primary]')?.click();
+    const orb = control('ptah-command-voice-orb [data-testid="orb-button"]');
+    expectReachable(orb, '');
+    expect(orb?.getAttribute('aria-label')?.trim()).toBeTruthy();
+    orb?.click();
     expect(start).toHaveBeenCalledTimes(1);
 
     page.store.setVoiceOutputState('speaking');

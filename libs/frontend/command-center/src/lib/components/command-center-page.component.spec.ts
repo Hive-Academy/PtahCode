@@ -488,20 +488,16 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
-  it('passes the existing output level signal to the Ptah voice controls', () => {
+  it('shows the Ptah voice controls only while Ptah speaks', () => {
     store.setVoiceOutputState('speaking');
-    store.resetLevels();
-    store.updateLevels(0, 0.7);
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
-    const output = fixture.debugElement.query(
-      By.directive(CommandVoiceOutputControlsComponent),
-    ).componentInstance as CommandVoiceOutputControlsComponent;
-    expect(output.outputLevel()).toBe(0.7);
-    expect(
-      fixture.nativeElement.querySelector('[data-dock-waveform]'),
-    ).not.toBeNull();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(fixture.debugElement.query(By.directive(CommandVoiceOutputControlsComponent))).not.toBeNull();
+    expect(host.querySelector('ptah-command-dock [data-output-mute]')).not.toBeNull();
     store.setVoiceOutputState('silent');
+    fixture.detectChanges();
+    expect(host.querySelector('ptah-command-dock [data-output-mute]')).toBeNull();
     fixture.destroy();
   });
 
@@ -603,6 +599,10 @@ describe('CommandCenterPageComponent', () => {
       message: "Couldn't send your draft. It's still here.",
       tone: 'error',
     });
+    // focusDraft opens the collapsed typing field, then focuses it after the next render.
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(dock.typing()).toBe(true);
     expect(document.activeElement).toBe(
       fixture.nativeElement.querySelector('ptah-command-draft-composer textarea'),
     );
@@ -669,6 +669,8 @@ describe('CommandCenterPageComponent', () => {
   });
 
   it('handles the page keyboard map on the host and has no Stop work shortcut', async () => {
+    // Voice is set up, so the orb (and Ctrl/Cmd+Shift+Space) starts talking.
+    store.setProvider({ transcription: true, synthesis: true, stt: null, tts: null });
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
@@ -683,9 +685,12 @@ describe('CommandCenterPageComponent', () => {
     press('keydown', { key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true }, textarea);
     expect(controller.voice.toggleOutputMute).toHaveBeenCalledTimes(1);
     store.setMicState('narrating');
+    // Spec §5: while listening, Esc from the typing field still reaches the page and cancels.
+    fixture.detectChanges();
     press('keydown', { key: 'Escape', code: 'Escape' }, textarea);
     expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
     store.setMicState('idle');
+    fixture.detectChanges();
     store.setMicMode('ptt');
     press('keydown', { key: ' ', code: 'Space' }, textarea);
     expect(controller.voice.startPtt).not.toHaveBeenCalled();
@@ -699,6 +704,28 @@ describe('CommandCenterPageComponent', () => {
     for (const code of ['KeyX', 'Backspace', 'Delete', 'KeyQ', 'Period'])
       press('keydown', { key: code, code, ctrlKey: true, shiftKey: true });
     expect(controller.stopWork).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('Ctrl/Cmd+Shift+Space runs the orb tap action of the shown state (DH-02)', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const shortcut = () =>
+      host.dispatchEvent(new KeyboardEvent('keydown', {
+        key: ' ', code: 'Space', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+      }));
+    store.setSendError('failed');
+    fixture.detectChanges();
+    shortcut();
+    expect(controller.voice.finishDraft).toHaveBeenCalledTimes(1);
+    expect(controller.startVoice).not.toHaveBeenCalled();
+    store.setSendError(null);
+    store.setProvider({ transcription: false, synthesis: true, stt: null, tts: null });
+    fixture.detectChanges();
+    shortcut();
+    expect(controller.openVoiceSettings).toHaveBeenCalledTimes(1);
+    expect(controller.startVoice).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
@@ -716,6 +743,8 @@ describe('CommandCenterPageComponent', () => {
     'cancels a keyboard push-to-talk hold without sending on %s (PtahReview 4813966816)',
     (_label, lose) => {
       store.setMicMode('ptt');
+      // Voice is set up, so Ctrl/Cmd+Shift+Space holds to talk like the orb.
+      store.setProvider({ transcription: true, synthesis: true, stt: null, tts: null });
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
       fixture.detectChanges();
       const host = fixture.nativeElement as HTMLElement;
@@ -774,6 +803,14 @@ describe('CommandCenterPageComponent', () => {
     expect(header.sessionId()).toBe('sdk-session-7');
     expect(stats.liveDurationMs()).toBe(65_000);
     expect(caption.micOpen()).toBe(true);
+    const host = fixture.nativeElement as HTMLElement;
+    expect(
+      host.querySelector('ptah-command-dock .dock-caption > ptah-command-caption-strip'),
+    ).not.toBeNull();
+    expect(host.querySelector('.stage-column ptah-command-caption-strip')).toBeNull();
+    const scene = fixture.debugElement.query(By.directive(SceneStubComponent))
+      .componentInstance as SceneStubComponent;
+    expect(scene.reservedBottom()).toBe(16);
     controller.selectedSessionId.set(null);
     controller.liveDurationMs.set(null);
     fixture.destroy();
@@ -810,6 +847,7 @@ describe('CommandCenterPageComponent', () => {
     expect(rail).toContain('flex-direction: column');
     expect(rail).toContain('overflow: hidden');
     expect(rule('.rail-header')).toContain('flex: none');
+    expect(rule('.rail-header')).toContain('block-size: 7.5rem');
     expect(rule('.rail-tabs')).toContain('flex: none');
     expect(rule('.rail-tabs')).toContain('block-size: 2.5rem');
     expect(scroll).toContain('flex: 1 1 auto');
@@ -1428,7 +1466,10 @@ describe('CommandCenterPageComponent', () => {
       const tabsEl = [
         ...fixture.nativeElement.querySelectorAll('[role="tab"]'),
       ] as HTMLElement[];
-      expect(tabsEl.map((tab) => tab.textContent?.trim())).toEqual([
+      // The label span only: Work carries its agent count badge (dock/header spec §2.2).
+      expect(
+        tabsEl.map((tab) => tab.querySelector('span')?.textContent?.trim()),
+      ).toEqual([
         'Live',
         'Work',
         'Stats',
@@ -2186,7 +2227,7 @@ describe('CommandCenterPageComponent new Electron session', () => {
       expect(host.querySelector('canvas')).not.toBeNull();
       expect(snapshot.mock.lastCall?.[0].layout.nodes[0]?.node.id).toBe(`root:${firstId}`);
       const nextButton = host.querySelector<HTMLButtonElement>(
-        'ptah-command-dock .session-new',
+        'ptah-command-dock [data-testid="dock-new-session"]',
       );
       expect(nextButton).not.toBeNull();
       nextButton?.click();

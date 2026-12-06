@@ -21,7 +21,6 @@ import {
   SessionStatsSummaryComponent,
 } from '@ptah-extension/chat-ui';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
-import type { SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
   type CommandCaption,
@@ -50,8 +49,10 @@ import {
   type CommandNodeStatsVm,
 } from './command-node-stats.component';
 import {
+  childStatsOf,
   childStatsRows,
   laneStatsRows,
+  railHeaderMetrics,
   subagentStatsRows,
 } from './command-rail-stats-rows';
 import { RailSeenDisplays } from './rail-seen-displays';
@@ -88,9 +89,6 @@ import {
   isUserDisplayOpen,
   type DisplayDockView,
 } from './command-rail-display-cue';
-
-/** Scene space kept clear for a one-line stage caption (spec section 4). */
-const CAPTION_RESERVE_PX = 72;
 
 @Component({
   selector: 'ptah-command-center-page',
@@ -143,7 +141,7 @@ export class CommandCenterPageComponent {
   public readonly panelResize = inject(PanelResizeService);
   private readonly displayFocusVersion = signal(0);
 
-  activateDisplaySource(): void {
+  public activateDisplaySource(): void {
     this.displayFocusVersion.update(value => value + 1);
   }
   public readonly page = inject(CommandCenterPageController);
@@ -162,24 +160,8 @@ export class CommandCenterPageComponent {
       const result: Record<string, CommandChildStats> = {};
       for (const node of this.page.projection().nodes) {
         if (!node.tabId || node.kind === 'root') continue;
-        const snapshot: SessionStatsEntry | null =
-          this.tabById(node.tabId)?.sessionStats ?? null;
-        if (!snapshot) continue;
-        const stats: CommandChildStats = {
-          ...(!snapshot.provisional || snapshot.messageCount > 0
-            ? { messages: snapshot.messageCount }
-            : {}),
-          provisional: snapshot.provisional,
-          ...(typeof snapshot.tokenCount === 'number' &&
-          Number.isFinite(snapshot.tokenCount)
-            ? { tokens: snapshot.tokenCount }
-            : {}),
-          ...(typeof snapshot.totalCost === 'number' &&
-          Number.isFinite(snapshot.totalCost)
-            ? { costUsd: snapshot.totalCost }
-            : {}),
-        };
-        result[node.id] = stats;
+        const snapshot = this.tabById(node.tabId)?.sessionStats ?? null;
+        if (snapshot) result[node.id] = childStatsOf(snapshot);
       }
       return result;
     },
@@ -235,7 +217,6 @@ export class CommandCenterPageComponent {
     );
   });
 
-  public readonly captionReserve = CAPTION_RESERVE_PX;
   public readonly activeTab = signal<CommandRailTab>('live');
   protected readonly tabId = railTabId;
   protected readonly panelId = railPanelId;
@@ -332,6 +313,9 @@ export class CommandCenterPageComponent {
         };
     }
   });
+
+  /** The rail header's stat badges (dock/header spec §2.2) for the selected node. */
+  public readonly headerMetrics = computed(() => railHeaderMetrics(this));
 
   /** Root and child tabs show the session summary; a child also gets its own grid above it. */
   public readonly showNodeStats = computed(() => {
@@ -576,6 +560,7 @@ export class CommandCenterPageComponent {
       micState: this.page.store.micState(),
       voiceOutputState: this.page.store.voiceOutputState(),
       hasDraft: this.hasDraft(),
+      orbAction: this.dock()?.orb().action ?? null,
       host: this.host.nativeElement,
     };
     const action = resolveDockKeydown(event, ctx);
@@ -617,15 +602,16 @@ export class CommandCenterPageComponent {
   private runKeyAction(action: DockKeyAction): void {
     const voice = this.page.voice;
     switch (action) {
-      case 'start': return this.startMic();
-      case 'finish': void this.finishDraft(); return;
       case 'cancelDraft': return this.cancelDraft();
       case 'pttStart': return this.startTalk();
       case 'pttEnd': return this.releaseTalk();
-      case 'pauseListening': void voice.pauseListening(); return;
       case 'togglePause': return voice.toggleOutputPause();
       case 'skip': return voice.interruptSpeech();
       case 'toggleMute': return voice.toggleOutputMute();
+      case 'openTyping': return this.dock()?.openTyping();
+      case 'requestStatus': void this.requestStatus(); return;
+      // Orb tap actions: the dock emits them exactly as a tap would.
+      default: return this.dock()?.runOrbAction(action);
     }
   }
 
