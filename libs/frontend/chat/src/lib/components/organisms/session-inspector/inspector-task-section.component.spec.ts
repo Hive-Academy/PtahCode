@@ -257,6 +257,46 @@ describe('InspectorTaskSectionComponent', () => {
       expect(source(root)?.querySelector('lucide-angular')).not.toBeNull();
     });
 
+    it('makes the worktree path reachable without hover (a11y)', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'worktree',
+          root: WORKTREE,
+          branch: 'feat/x',
+          searchedWorktrees: 2,
+        }),
+      );
+      const line = source(root);
+      const detail = root.querySelector<HTMLElement>(
+        '[data-testid="task-source-detail"]',
+      );
+      expect(line?.getAttribute('tabindex')).toBe('0');
+      expect(detail?.textContent?.trim()).toBe(`Worktree path: ${WORKTREE}`);
+      expect(detail?.id).toBeTruthy();
+      expect(line?.getAttribute('aria-describedby')).toBe(detail?.id);
+      // Hidden until the line has keyboard focus, then shown in place.
+      expect(detail?.classList).toContain('sr-only');
+      expect(detail?.classList).toContain('peer-focus-visible:not-sr-only');
+      expect(line?.classList).toContain('peer');
+    });
+
+    it('describes a main-checkout source without making it focusable', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'main-worktree-removed',
+          root: 'C:/repo',
+          branch: null,
+          searchedWorktrees: 1,
+        }),
+      );
+      expect(source(root)?.hasAttribute('tabindex')).toBe(false);
+      expect(
+        root
+          .querySelector('[data-testid="task-source-detail"]')
+          ?.textContent?.trim(),
+      ).toBe("The session's worktree was removed after merge.");
+    });
+
     it('names a detached worktree by its folder', () => {
       const { root } = mount(
         resolved({

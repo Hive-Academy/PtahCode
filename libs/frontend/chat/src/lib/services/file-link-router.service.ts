@@ -120,7 +120,13 @@ export class FileLinkRouterService
     target: MarkdownFileLinkTarget,
     anchor: HTMLAnchorElement,
   ): Promise<void> {
-    return this.open({ ...target, origin: anchor });
+    // Fields are copied one by one: an agent-authored link never picks a root.
+    return this.open({
+      path: target.path,
+      line: target.line,
+      column: target.column,
+      origin: anchor,
+    });
   }
 
   /**
@@ -136,7 +142,12 @@ export class FileLinkRouterService
    * outcome resolves (L-6).
    */
   async open(request: FileLinkOpenRequest): Promise<void> {
-    const context = this.resolveContext(request.origin ?? null);
+    const resolved = this.resolveContext(request.origin ?? null);
+    // A caller-resolved root (a task read from a worktree) wins over the tab
+    // root; the backend still authorizes it (`resolveForView`).
+    const context: LinkContext = request.workspaceRoot
+      ? { ...resolved, workspaceRoot: request.workspaceRoot }
+      : resolved;
     if (this.vscode.isElectron) {
       const activeTabId = context.tabId ?? this.tabManager.activeTabId();
       const registered = activeTabId ? this.displayDocks.get(activeTabId) : undefined;

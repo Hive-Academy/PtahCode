@@ -173,6 +173,11 @@ export interface TaskSourceLine {
   /** Branch (or worktree folder name when detached) for a worktree source. */
   readonly branch: string | null;
   readonly title: string;
+  /**
+   * The full detail behind the tooltip, for assistive technology and keyboard
+   * focus: the worktree path, or why the main checkout was read.
+   */
+  readonly detail: string;
 }
 
 /** No line for a plain main-checkout read: that is today's look. */
@@ -186,6 +191,7 @@ export function taskSourceLine(
         text: 'From worktree',
         branch: resolution.branch ?? basenameOf(resolution.root),
         title: resolution.root,
+        detail: `Worktree path: ${resolution.root}`,
       };
     case 'main-worktree-removed':
       return {
@@ -193,6 +199,7 @@ export function taskSourceLine(
         text: 'Worktree removed · read from the main checkout',
         branch: null,
         title: "The session's worktree was removed after merge.",
+        detail: "The session's worktree was removed after merge.",
       };
     case 'main-worktrees-unchecked':
       return {
@@ -200,6 +207,7 @@ export function taskSourceLine(
         text: 'From the main checkout · worktrees not checked',
         branch: null,
         title: 'git worktree list failed; only the main checkout was checked.',
+        detail: 'git worktree list failed; only the main checkout was checked.',
       };
     default:
       return null;
@@ -344,10 +352,14 @@ let nextTaskSectionId = 0;
             </p>
           }
           @if (sourceLine(); as source) {
+            <!-- The worktree line takes focus and then shows its path below
+                 it, so the path is reachable without hover (a11y). -->
             <p
               data-testid="task-source"
-              class="flex min-w-0 items-center gap-1 text-[11px] text-base-content-muted"
+              class="task-source peer flex min-w-0 items-center gap-1 text-[11px] text-base-content-muted"
               [title]="source.title"
+              [attr.tabindex]="source.worktree ? 0 : null"
+              [attr.aria-describedby]="sourceDetailId"
             >
               @if (source.worktree) {
                 <lucide-angular
@@ -361,6 +373,15 @@ let nextTaskSectionId = 0;
                 {{ ' ' }}
                 <span class="min-w-0 truncate font-mono">{{ branch }}</span>
               }
+            </p>
+            <p
+              data-testid="task-source-detail"
+              [id]="sourceDetailId"
+              class="sr-only truncate text-[11px] text-base-content-muted peer-focus-visible:not-sr-only"
+              [class.font-mono]="source.worktree"
+              [title]="source.title"
+            >
+              {{ source.detail }}
             </p>
           }
 
@@ -1133,7 +1154,8 @@ let nextTaskSectionId = 0;
     .task-chip:not(:disabled):hover > span {
       border-color: var(--surface-border-strong);
     }
-    .task-chip:focus-visible {
+    .task-chip:focus-visible,
+    .task-source:focus-visible {
       outline: var(--ptah-focus-ring-width) solid var(--ptah-focus-ring-color);
       outline-offset: var(--ptah-focus-ring-offset);
     }
@@ -1176,6 +1198,7 @@ export class InspectorTaskSectionComponent {
   protected readonly documentFailure = DOCUMENT_FAILURE;
   private readonly sectionId = ++nextTaskSectionId;
   protected readonly headingId = `ptah-task-h-${this.sectionId}`;
+  protected readonly sourceDetailId = `ptah-task-source-${this.sectionId}`;
   protected readonly relatedId = `ptah-task-related-${this.sectionId}`;
   protected readonly documentsMenuId = `ptah-task-documents-menu-${this.sectionId}`;
   protected readonly previewId = `ptah-task-preview-${this.sectionId}`;

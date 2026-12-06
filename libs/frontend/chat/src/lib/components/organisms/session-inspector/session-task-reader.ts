@@ -78,6 +78,13 @@ export interface TaskDocumentOpenError {
 /** Trailing debounce of `tasks:changed` refreshes. */
 const REFRESH_DEBOUNCE_MS = 300;
 
+/**
+ * Re-read period while the lead was read from a sibling worktree. The host
+ * does not watch sibling worktrees (design D18), so no `tasks:changed` event
+ * arrives for them.
+ */
+export const WORKTREE_REFRESH_MS = 30_000;
+
 /** The session's resolved task link; `null` = unknown (section not rendered). */
 interface TaskLink {
   readonly lead: SessionTaskLinkSummary;
@@ -113,7 +120,8 @@ function sameResolution(
   return (
     a.resolvedFrom === b.resolvedFrom &&
     a.branch === b.branch &&
-    a.searchedWorktrees === b.searchedWorktrees &&
+    // `searchedWorktrees` is not compared: it is not shown and does not change
+    // what is read, so a change in it alone must not re-read the digest.
     normalizeWorkspaceRoot(a.root) === normalizeWorkspaceRoot(b.root)
   );
 }
@@ -134,6 +142,21 @@ function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
 
 function linkKey(link: TaskLink): string {
   return `${normalizeWorkspaceRoot(link.workspaceRoot ?? '')}\0${link.lead.taskId}`;
+}
+
+/** Whether the lead was read from a sibling worktree, which the host does not watch. */
+function isWorktreeRead(link: TaskLink | null): boolean {
+  return link?.lead.resolution?.resolvedFrom === 'worktree';
+}
+
+/**
+ * The document path under `root`, written with the root's own separator so a
+ * Windows backslash root does not get mixed separators.
+ */
+export function taskDocumentPath(root: string, taskId: string, file: string): string {
+  const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/';
+  const base = root.replace(/[\\/]+$/, '');
+  return [base, '.ptah', 'specs', taskId, file].join(separator);
 }
 
 export function documentExcerpt(content: string): string {
@@ -279,8 +302,40 @@ export class SessionTaskReader {
       });
     });
 
+    // A worktree read gets no `tasks:changed` (D18), so it is re-read while
+    // shown: on a modest period, and when the session is selected again or
+    // the window becomes visible. Main-checkout reads rely on the event.
+    effect((onCleanup) => {
+      if (!isWorktreeRead(this.link())) return;
+      const timer = setInterval(() => {
+        if (document.visibilityState !== 'hidden') void this.read(true);
+      }, WORKTREE_REFRESH_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+
+    let selected: { readonly tabId: string; readonly active: boolean } | null = null;
+    effect(() => {
+      const tabId = this.tabIdSource()?.();
+      if (!tabId || !isWorktreeRead(this.link())) {
+        selected = null;
+        return;
+      }
+      const active = this.tabs.activeTabId() === tabId;
+      const reselected = selected?.tabId === tabId && !selected.active && active;
+      selected = { tabId, active };
+      if (reselected) untracked(() => void this.read(true));
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && isWorktreeRead(untracked(this.link))) {
+        void this.read(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
     });
   }
@@ -387,9 +442,10 @@ export class SessionTaskReader {
       }
 
       // The editor reopens this path for reading. The file can change between
-      // the contained backend check and the editor's own path open.
-      const path = `${root.replace(/[\\/]+$/, '')}/.ptah/specs/${taskId}/${file}`;
-      await this.opener.open({ path, origin });
+      // the contained backend check and the editor's own path open. The
+      // root goes along so the opener does not fall back to the tab root.
+      const path = taskDocumentPath(root, taskId, file);
+      await this.opener.open({ path, workspaceRoot: root, origin });
     } catch (error: unknown) {
       if (this.destroyed) return;
       this.logger.error('SessionTaskReader', 'Could not open a task document', error instanceof Error ? error : new Error(String(error)));
@@ -442,7 +498,12 @@ export class SessionTaskReader {
     }, REFRESH_DEBOUNCE_MS);
   }
 
-  private async read(): Promise<void> {
+  /**
+   * Read the lead's digest. A `background` refresh (the worktree period,
+   * re-selection, visibility) keeps the held state on screen instead of
+   * showing it as loading.
+   */
+  private async read(background = false): Promise<void> {
     if (this.destroyed) return;
     if (this.inFlight) {
       this.dirty = true;
@@ -457,7 +518,9 @@ export class SessionTaskReader {
       ? held.state.data
       : this.sectionData(link, null);
     this.inFlight = true;
-    this.result.set({ key, state: { status: 'loading', data } });
+    if (!(background && held?.key === key && held.state.status !== 'loading')) {
+      this.result.set({ key, state: { status: 'loading', data } });
+    }
     try {
       const params = {
         workspaceRoot: link.workspaceRoot ?? undefined,
