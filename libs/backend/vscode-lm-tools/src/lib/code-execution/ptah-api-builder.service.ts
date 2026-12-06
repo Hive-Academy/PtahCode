@@ -953,6 +953,10 @@ export class PtahAPIBuilder {
                 code: 'chat-runtime-unavailable',
                 reason: 'session spawner unavailable',
               },
+            isNamedAccountParent: () =>
+              this.resolveSessionSpawner()?.isNamedAccountParent?.(
+                this.resolveChildSessionCallerId(),
+              ) ?? Promise.resolve(false),
           },
           container: this.container,
           hasIDECapabilities: this.ideCapabilities !== undefined,

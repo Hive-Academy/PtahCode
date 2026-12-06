@@ -295,6 +295,7 @@ export function referenceRouteBriefInput(detail: BriefInput['detail'] = 'brief')
     passes: { asked: ['implement', 'code-review'], notAsked: ['architecture-review', 'tests'] },
     decisionModel: 'system-one:claude-haiku-5',
     usageUnreported: true,
+    namedAccountParent: false,
   };
 }
 

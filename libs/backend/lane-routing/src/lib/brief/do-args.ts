@@ -12,6 +12,12 @@ export interface SpawnDoContext {
   readonly phaseId: string;
   readonly taskKind: OutcomeTaskKind;
   readonly tier: ModelTier;
+  /**
+   * True when the calling session is pinned to a named account: a
+   * `child-session` card then omits `model`, which the host would otherwise
+   * refuse with `model-catalog-unavailable` before provisioning.
+   */
+  readonly namedAccountParent: boolean;
 }
 
 export function spawnDoOf(option: BriefOption, context: SpawnDoContext): SpawnDo {
@@ -46,10 +52,12 @@ export function spawnDoOf(option: BriefOption, context: SpawnDoContext): SpawnDo
       };
     case 'child-session':
       // Assumption A5: `ptah_session_start` accepts `model` and `effort`.
+      // A named-account parent's host refuses an explicit child `model` with
+      // `model-catalog-unavailable` before provisioning, so the card omits it.
       return {
         tool: 'ptah_session_start',
         args: {
-          ...(option.laneDefault ? {} : { model: option.model }),
+          ...(option.laneDefault || context.namedAccountParent ? {} : { model: option.model }),
           ...(option.effortSent ? { effort: option.effort } : {}),
         },
       };

@@ -18,19 +18,19 @@ describe('fallbacksOf (R5, AD12)', () => {
   it('gives none and a no-fallback warning with one eligible candidate', () => {
     const input = referenceRouteBriefInput();
     const plan = input.phases[0];
-    expect(fallbacksOf({ ...plan, ranked: plan.ranked.slice(0, 1) }, 'r')).toEqual([]);
+    expect(fallbacksOf({ ...plan, ranked: plan.ranked.slice(0, 1) }, 'r', false)).toEqual([]);
   });
 
   it('sets on by the primary kind, plus review-rejected on the first fallback of a non-review card', () => {
-    const plan = fallbacksOf(facts('plan'), 'r');
+    const plan = fallbacksOf(facts('plan'), 'r', false);
     expect(plan.map((entry) => entry.on)).toEqual([
       ['at-limit', 'spawn-failed', 'spawn-refused', 'run-failed', 'review-rejected'],
       ['at-limit', 'spawn-failed', 'spawn-refused', 'run-failed'],
     ]);
-    expect(fallbacksOf(facts('design'), 'r').map((entry) => entry.on)).toEqual([
+    expect(fallbacksOf(facts('design'), 'r', false).map((entry) => entry.on)).toEqual([
       ['spawn-failed', 'run-failed', 'review-rejected'],
     ]);
-    expect(fallbacksOf(facts('code-review'), 'r').map((entry) => entry.on)).toEqual([
+    expect(fallbacksOf(facts('code-review'), 'r', false).map((entry) => entry.on)).toEqual([
       ['at-limit', 'spawn-failed', 'spawn-refused', 'run-failed'],
       ['at-limit', 'spawn-failed', 'spawn-refused', 'run-failed'],
     ]);

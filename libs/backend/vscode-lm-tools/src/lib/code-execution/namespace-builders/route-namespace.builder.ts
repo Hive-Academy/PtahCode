@@ -69,7 +69,11 @@ export interface RouteNamespace extends Partial<SpawnRouteReader> {
 export interface RouteNamespaceDependencies {
   readonly agent: Pick<AgentNamespace, 'list' | 'limits' | 'listRoles' | 'hasConfiguredSpawnLane'>;
   /** Lazy caller-bound child eligibility; absent hosts offer no child session. */
-  readonly childSession?: { canStart(): SessionChildEligibility };
+  readonly childSession?: {
+    canStart(): SessionChildEligibility;
+    /** True when the caller session is pinned to a named account (do-args). */
+    isNamedAccountParent?(): Promise<boolean>;
+  };
   readonly hasIDECapabilities: boolean;
   readonly readSpawnRoutingPolicy?: SpawnRouteReader['readSpawnRoutingPolicy'];
   /** Read on every call. Absent or unregistered → F9, and no agent I/O. */
@@ -130,7 +134,10 @@ export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWin
 export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
-  childSession?: { canStart(): SessionChildEligibility },
+  childSession?: {
+    canStart(): SessionChildEligibility;
+    isNamedAccountParent?(): Promise<boolean>;
+  },
   now: () => number = Date.now,
 ): RouteCandidateSource {
   const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows, options) => {
@@ -193,6 +200,9 @@ export function buildRouteCandidateSource(
   };
   return {
     childSessionEligible: () => childSession?.canStart().ok === true,
+    namedAccountParent: childSession?.isNamedAccountParent
+      ? () => childSession.isNamedAccountParent!()
+      : undefined,
     rows: async () => {
       const rows = [...await agent.list()];
       const rowsById = new Map(rows.map(row => [limitKey(row), row]));

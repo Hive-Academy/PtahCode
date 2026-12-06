@@ -67,10 +67,11 @@ function cardOf(facts: BriefPhaseFacts, input: BriefInput): BriefCard {
       phaseId: facts.phaseId,
       taskKind: row.taskKind,
       tier: row.tier,
+      namedAccountParent: input.namedAccountParent,
     }),
     why: chosenWhy(facts, chosen, confidence),
     confidence,
-    fallbacks: fallbacksOf(facts, input.routeId),
+    fallbacks: fallbacksOf(facts, input.routeId, input.namedAccountParent),
     warnings: chosenCardWarnings(facts, chosen, confidence, fallbackOptionsOf(facts), input),
     ...(review ? {
       reviews: {

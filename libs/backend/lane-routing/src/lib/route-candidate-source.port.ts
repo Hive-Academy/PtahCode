@@ -55,6 +55,13 @@ export interface RouteRecentLimitInputs {
 export interface RouteCandidateSource {
   /** Read at route time. True means this caller may start a new child. */
   childSessionEligible?(): boolean;
+  /**
+   * True when the calling session is pinned to a named account: a
+   * `child-session` card must then omit `model`, since the host rejects an
+   * explicit child model for a named account with `model-catalog-unavailable`
+   * before provisioning. Absent or a rejected promise is treated as unknown.
+   */
+  namedAccountParent?(): Promise<boolean>;
   rows(): Promise<readonly CliDetectionResult[] & {
     /** Identity snapshot for tool reads made from this result. */
     readonly rowsById?: ReadonlyMap<string, CliDetectionResult>;

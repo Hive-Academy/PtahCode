@@ -574,6 +574,8 @@ export interface ISessionSpawner {
     listener: (child: SessionChildSnapshot) => void,
   ): void;
   canStart(callerSessionId: string | undefined): SessionChildEligibility;
+  /** Cheap named-account pre-check for the `ptah_route_decide` Decision Brief (do-args). */
+  isNamedAccountParent?(callerSessionId: string | undefined): Promise<boolean>;
   start(request: SessionChildStartRequest): Promise<SessionChildStartResult>;
   /** Replace a live child with a successor in its existing worktree. */
   succeed(

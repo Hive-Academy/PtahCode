@@ -32,6 +32,7 @@ export interface GateFacts {
   readonly passes: BriefInput['passes'];
   readonly decisionModel: string | null;
   readonly usageUnreported: boolean;
+  readonly namedAccountParent: boolean;
 }
 
 export function optionOf(
@@ -147,5 +148,6 @@ export function briefInputOf(facts: GateFacts): BriefInput {
     passes: facts.passes,
     decisionModel: facts.decisionModel,
     usageUnreported: facts.usageUnreported,
+    namedAccountParent: facts.namedAccountParent,
   };
 }

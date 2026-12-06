@@ -498,10 +498,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       plans, resolutions, coverage, passes, usageUnreported,
     } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget);
     const nowMs = this.nowMs;
+    // A throw is treated the same as "named": the card then omits `model`
+    // rather than risk a guaranteed `model-catalog-unavailable` refusal.
+    const namedAccountParent = await source.namedAccountParent?.().catch(() => true) ?? false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
       const assembled = assembleDecisionBrief(briefInputOf({
         detail, result, routeId, nowMs, plans, resolutions, coverage, gathered, passes,
-        decisionModel: decisionModelIdOf(caller), usageUnreported,
+        decisionModel: decisionModelIdOf(caller), usageUnreported, namedAccountParent,
       }));
       const validated = DecisionBriefSchema.safeParse(assembled);
       if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
