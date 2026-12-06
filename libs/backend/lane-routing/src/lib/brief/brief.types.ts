@@ -82,4 +82,6 @@ export interface BriefInput {
   readonly passes: { readonly asked: readonly string[]; readonly notAsked: readonly string[] };
   readonly decisionModel: string | null;
   readonly usageUnreported: boolean;
+  /** True when the calling session is pinned to a named account (R2, do-args). */
+  readonly namedAccountParent: boolean;
 }

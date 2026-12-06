@@ -498,10 +498,20 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       plans, resolutions, coverage, passes, usageUnreported,
     } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget);
     const nowMs = this.nowMs;
+    // A throw is treated the same as "named": the card then omits `model`
+    // rather than risk a guaranteed `model-catalog-unavailable` refusal. The
+    // try/catch also covers a synchronous throw from `namedAccountParent()`
+    // itself, which `.catch()` alone would miss.
+    let namedAccountParent = false;
+    try {
+      namedAccountParent = (await source.namedAccountParent?.()) ?? false;
+    } catch {
+      namedAccountParent = true;
+    }
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
       const assembled = assembleDecisionBrief(briefInputOf({
         detail, result, routeId, nowMs, plans, resolutions, coverage, gathered, passes,
-        decisionModel: decisionModelIdOf(caller), usageUnreported,
+        decisionModel: decisionModelIdOf(caller), usageUnreported, namedAccountParent,
       }));
       const validated = DecisionBriefSchema.safeParse(assembled);
       if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
