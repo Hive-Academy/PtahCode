@@ -27,7 +27,10 @@ import { createMockFileSystemProvider } from '@ptah-extension/platform-core/test
 import { DEFAULT_GIT_TIMEOUT_MS, TOKENS } from '@ptah-extension/vscode-core';
 import type { DegradationReporter, Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
-import { TASK_FOLDER_VISIBILITY_TOKEN } from './task-folder-visibility.port';
+import {
+  NoOpTaskFolderVisibility,
+  TASK_FOLDER_VISIBILITY_TOKEN,
+} from './task-folder-visibility.port';
 import { registerTaskSpecsServices } from './di/register';
 import {
   FETCH_TIMEOUT_MS,
@@ -751,5 +754,157 @@ describe('GitTaskFolderVisibility create deadlines', () => {
     await expect(service.listBeyondWorkspace(ROOT, options()))
       .resolves.toContain('TASK_2026_310_c0de');
     expect(calls.filter(({ args }) => args[0] === 'worktree')).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// describeWorktrees — the local-only worktree half (TASK_2026_2412 Comp 15A)
+// ---------------------------------------------------------------------------
+
+describe('GitTaskFolderVisibility.describeWorktrees', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('lists the other worktrees with their task folders and never touches the network', async () => {
+    const { service, subcommands } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    const result = await service.describeWorktrees(ROOT);
+
+    expect(result).toEqual({
+      listed: true,
+      worktrees: [
+        {
+          path: SIBLING,
+          branch: 'feature',
+          isMain: false,
+          folderNames: ['TASK_2026_310_c0de'],
+        },
+      ],
+    });
+    expect(subcommands()).toEqual(['worktree']);
+    expect(subcommands()).not.toContain('fetch');
+    expect(subcommands()).not.toContain('ls-tree');
+  });
+
+  it('keeps the main worktree, flagged isMain, when called from a linked worktree', async () => {
+    const { service } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+
+    const result = await service.describeWorktrees(SIBLING);
+
+    expect(result.listed).toBe(true);
+    expect(result.worktrees).toEqual([
+      expect.objectContaining({ branch: 'main', isMain: true, folderNames: [] }),
+    ]);
+  });
+
+  it('reports a detached HEAD as a null branch', async () => {
+    const detached = WORKTREE_LIST.replace('branch refs/heads/feature', 'detached');
+    const { service } = makeService({ worktree: { stdout: detached } });
+
+    const result = await service.describeWorktrees(ROOT);
+
+    expect(result.worktrees[0].branch).toBeNull();
+  });
+
+  it('answers listed: false, and reports the failure, when git cannot list worktrees', async () => {
+    const { service, degradation, subcommands } = makeService({
+      worktree: new Error('spawn git ENOENT'),
+    });
+
+    await expect(service.describeWorktrees(ROOT)).resolves.toEqual({
+      listed: false,
+      worktrees: [],
+    });
+    expect(subcommands()).toEqual(['worktree']);
+    expect(degradation.report).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'task-visibility.worktree-list-failed' }),
+    );
+  });
+
+  it('answers listed: false on a non-zero exit too', async () => {
+    const { service } = makeService({
+      worktree: { exitCode: 128, stderr: 'fatal: not a git repository' },
+    });
+
+    await expect(service.describeWorktrees(ROOT)).resolves.toEqual({
+      listed: false,
+      worktrees: [],
+    });
+  });
+
+  it('isolates an unreadable worktree to an empty folder list', async () => {
+    const { service } = makeService(
+      { worktree: { stdout: WORKTREE_LIST } },
+      { readDirectoryThrows: true },
+    );
+
+    const result = await service.describeWorktrees(ROOT);
+
+    expect(result.listed).toBe(true);
+    expect(result.worktrees[0]).toEqual(
+      expect.objectContaining({ path: SIBLING, folderNames: [] }),
+    );
+  });
+
+  it('serves the cache inside the TTL and re-reads after it', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-09T00:00:00.000Z'));
+    const { service, subcommands } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+
+    const first = await service.describeWorktrees(ROOT);
+    const second = await service.describeWorktrees(ROOT);
+    expect(second).toBe(first);
+    expect(subcommands()).toEqual(['worktree']);
+
+    jest.setSystemTime(Date.now() + VISIBILITY_CACHE_TTL_MS + 1);
+    await service.describeWorktrees(ROOT);
+    expect(subcommands()).toEqual(['worktree', 'worktree']);
+  });
+
+  it('bypasses a fresh cache once with refresh: true and stores the new answer', async () => {
+    const { service, subcommands } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+
+    await service.describeWorktrees(ROOT);
+    await service.describeWorktrees(ROOT, { refresh: true });
+    await service.describeWorktrees(ROOT);
+
+    expect(subcommands()).toEqual(['worktree', 'worktree']);
+  });
+
+  it('shares one in-flight scan between concurrent callers', async () => {
+    const { service, subcommands } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+
+    const [a, b] = await Promise.all([
+      service.describeWorktrees(ROOT),
+      service.describeWorktrees(ROOT),
+    ]);
+
+    expect(a).toBe(b);
+    expect(subcommands()).toEqual(['worktree']);
+  });
+
+  it('keeps its cache apart from listBeyondWorkspace, whose behaviour is unchanged', async () => {
+    const { service, subcommands } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+
+    await service.describeWorktrees(ROOT);
+    const names = await service.listBeyondWorkspace(ROOT);
+
+    expect([...names].sort()).toEqual([
+      'TASK_2026_310_c0de',
+      'TASK_2026_401_11aa',
+      'TASK_2026_402_22bb',
+    ]);
+    expect(subcommands()).toEqual(['worktree', 'worktree', 'fetch', 'ls-tree']);
+  });
+
+  it('the no-op port answers listed: false', async () => {
+    await expect(new NoOpTaskFolderVisibility().describeWorktrees()).resolves.toEqual({
+      listed: false,
+      worktrees: [],
+    });
   });
 });

@@ -28,6 +28,8 @@ export const TASK_SPECS_TOKENS = {
   /** TaskIndexService — lazy start + watcher + debounce (Batch B). */
   TASK_INDEX_SERVICE: Symbol.for('TaskSpecsIndexService'),
   TASK_DIGEST: Symbol.for('TaskSpecsDigest'),
+  /** TaskLinkResolver — where a session's linked task folder lives (S1). */
+  TASK_LINK_RESOLVER: Symbol.for('TaskSpecsTaskLinkResolver'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

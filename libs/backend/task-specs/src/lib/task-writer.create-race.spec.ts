@@ -179,6 +179,9 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
       async listBeyondWorkspace() {
         return [`TASK_${YEAR}_001_aaaa`];
       },
+      async describeWorktrees() {
+        return { listed: false, worktrees: [] };
+      },
     };
     const { writer } = makeWriter(elsewhere);
 
@@ -211,7 +214,10 @@ describe('TaskWriterService.create deadlines and request identity', () => {
     const listBeyondWorkspace = jest.fn()
       .mockImplementationOnce(() => new Promise(() => undefined))
       .mockResolvedValue([]);
-    const { writer, fs } = makeWriter({ listBeyondWorkspace });
+    const { writer, fs } = makeWriter({
+      listBeyondWorkspace,
+      describeWorktrees: async () => ({ listed: false, worktrees: [] }),
+    });
 
     const pending = writer.create(ROOT, input, options('visibility-retry'));
     await jest.advanceTimersByTimeAsync(100);

@@ -54,7 +54,12 @@ import {
 } from '@ptah-extension/vscode-core';
 import { parseWorktreeList } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
-import type { ITaskFolderVisibility } from './task-folder-visibility.port';
+import type {
+  DescribeWorktreesOptions,
+  ITaskFolderVisibility,
+  WorktreeTaskFolderEntry,
+  WorktreeTaskFolders,
+} from './task-folder-visibility.port';
 
 /** How long one workspace's union is reused before git is consulted again. */
 export const VISIBILITY_CACHE_TTL_MS = 60_000;
@@ -202,6 +207,19 @@ interface CacheEntry {
   readonly names: readonly string[];
 }
 
+interface WorktreeCacheEntry {
+  readonly at: number;
+  readonly value: WorktreeTaskFolders;
+}
+
+/**
+ * `parseWorktreeList` reports a detached HEAD as `'HEAD (detached)'` and a
+ * missing branch line as `'HEAD'`; neither names a branch.
+ */
+function branchOrNull(branch: string): string | null {
+  return branch === 'HEAD' || branch === 'HEAD (detached)' ? null : branch;
+}
+
 /**
  * `git ls-tree --name-only -z origin/main .ptah/specs/` → the task folder names.
  *
@@ -243,6 +261,11 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
   private readonly exec: ExecGitFn;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inFlight = new Map<string, Promise<readonly string[]>>();
+  private readonly worktreeCache = new Map<string, WorktreeCacheEntry>();
+  private readonly worktreeInFlight = new Map<
+    string,
+    Promise<WorktreeTaskFolders>
+  >();
 
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
@@ -286,6 +309,69 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     } finally {
       this.inFlight.delete(root);
     }
+  }
+
+  async describeWorktrees(
+    workspaceRoot: string,
+    options?: DescribeWorktreesOptions,
+  ): Promise<WorktreeTaskFolders> {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+
+    if (!options?.refresh) {
+      const cached = this.worktreeCache.get(root);
+      if (cached && Date.now() - cached.at < VISIBILITY_CACHE_TTL_MS) {
+        return cached.value;
+      }
+      const running = this.worktreeInFlight.get(root);
+      if (running) return running;
+    }
+
+    const scan = this.scanWorktrees(root);
+    this.worktreeInFlight.set(root, scan);
+    try {
+      return await scan;
+    } finally {
+      // A refresh that overlapped an older scan must not drop the newer entry.
+      if (this.worktreeInFlight.get(root) === scan) {
+        this.worktreeInFlight.delete(root);
+      }
+    }
+  }
+
+  /**
+   * The worktree half of the scan only: `git worktree list` plus one
+   * `.ptah/specs` read per other worktree. No `fetch`, no `ls-tree`.
+   */
+  private async scanWorktrees(root: string): Promise<WorktreeTaskFolders> {
+    const stdout = await this.worktreeListOutput(root);
+    if (stdout === null) {
+      const value: WorktreeTaskFolders = { listed: false, worktrees: [] };
+      this.worktreeCache.set(root, { at: Date.now(), value });
+      return value;
+    }
+
+    const own = path.resolve(root);
+    const others = parseWorktreeList(stdout).filter(
+      (worktree) =>
+        worktree.path !== '' &&
+        !worktree.isBare &&
+        path.relative(path.resolve(worktree.path), own) !== '',
+    );
+    const worktrees = await mapWithConcurrency(
+      others,
+      SCAN_CONCURRENCY,
+      async (worktree): Promise<WorktreeTaskFolderEntry> => ({
+        path: worktree.path,
+        branch: branchOrNull(worktree.branch),
+        isMain: worktree.isMain,
+        folderNames: await this.scanSpecsDir(
+          path.join(worktree.path, '.ptah', 'specs'),
+        ),
+      }),
+    );
+    const value: WorktreeTaskFolders = { listed: true, worktrees };
+    this.worktreeCache.set(root, { at: Date.now(), value });
+    return value;
   }
 
   private async scanBeyondWorkspace(
@@ -431,6 +517,21 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     root: string,
     options?: TaskVisibilityCreateOptions,
   ): Promise<string[] | null> {
+    const stdout = await this.worktreeListOutput(root, options);
+    return stdout === null ? null : specDirsFromWorktreeList(stdout);
+  }
+
+  /**
+   * Raw `git worktree list --porcelain` output — the one worktree discovery
+   * shared by {@link listBeyondWorkspace} and {@link describeWorktrees}.
+   *
+   * @returns `null` when git could not answer (reported as
+   *   `task-visibility.worktree-list-failed`).
+   */
+  private async worktreeListOutput(
+    root: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<string | null> {
     return this.tracePhase(options, 'gitDiscovery', async () => {
       try {
         const result = await withinVisibilityDeadline(
@@ -443,7 +544,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
               this.gitOptions(DEFAULT_GIT_TIMEOUT_MS, options, 'gitDiscovery'),
             ),
         );
-        if (result.exitCode === 0) return specDirsFromWorktreeList(result.stdout);
+        if (result.exitCode === 0) return result.stdout;
         this.degrade(
           'task-visibility.worktree-list-failed',
           'Could not list git worktrees; task ids see this checkout only.',

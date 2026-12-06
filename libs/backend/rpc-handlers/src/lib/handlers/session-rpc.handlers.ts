@@ -102,6 +102,7 @@ import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-statu
 import type {
   SessionStatusParams,
   SessionStatusResponse,
+  TaskLinkLookup,
 } from '@ptah-extension/shared';
 import {
   SESSION_ORGANIZATION_TOKENS,
@@ -111,6 +112,8 @@ import {
 import {
   TASK_SPECS_TOKENS,
   type TaskIndexService,
+  type TaskLinkRequest,
+  type TaskLinkResolver,
 } from '@ptah-extension/task-specs';
 import {
   SessionCliOutputPageParamsSchema,
@@ -378,6 +381,13 @@ export class SessionRpcHandlers {
     /** Stops a deleted provider session's agent; absent without provider sessions. */
     @inject(SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE, { isOptional: true })
     private readonly providerSessionRelease: ProviderSessionDeleteRelease | null = null,
+    /**
+     * Resolves where each linked task folder lives — the session's worktree,
+     * another registered worktree, or the open root (TASK_2026_2412 S1).
+     * Absent: the open root's index alone decides `missing`, as before.
+     */
+    @inject(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, { isOptional: true })
+    private readonly taskLinkResolver: TaskLinkResolver | null = null,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -666,13 +676,13 @@ export class SessionRpcHandlers {
             (changedSessionIds) =>
               this.pushMessageCountsChanged(workspacePath, changedSessionIds),
           );
-          const missingTaskIds = organization
-            ? await this.findMissingTaskIds(
+          const taskLinks = organization
+            ? await this.resolveTaskLinks(
                 workspacePath,
                 paginated.map((s) => s.sessionId),
                 organization.map,
               )
-            : new Set<string>();
+            : undefined;
           const sessions = paginated.flatMap((s) => {
             let id: SessionId;
             try {
@@ -726,7 +736,7 @@ export class SessionRpcHandlers {
                       organization: toSessionOrganizationSummary(
                         organization.map.get(s.sessionId),
                         organization.childCounts.get(s.sessionId) ?? 0,
-                        missingTaskIds,
+                        taskLinks,
                       ),
                     }
                   : {}),
@@ -820,8 +830,41 @@ export class SessionRpcHandlers {
   }
 
   /**
+   * Where each linked task of the page lives (TASK_2026_2412 S1). One
+   * resolver call per list, and only when a page row has task links. Without
+   * a resolver, the open root's index alone decides `missing`.
+   */
+  private async resolveTaskLinks(
+    workspacePath: string,
+    pageSessionIds: readonly string[],
+    map: SessionOrganizationMap,
+  ): Promise<TaskLinkLookup | undefined> {
+    const links: TaskLinkRequest[] = [];
+    for (const sessionId of pageSessionIds) {
+      const stored = map.get(sessionId);
+      for (const task of stored?.tasks ?? []) {
+        links.push({
+          taskId: task.taskId,
+          sessionWorktreePath: stored?.worktreePath ?? null,
+        });
+      }
+    }
+    if (links.length === 0) return undefined;
+    if (this.taskLinkResolver) {
+      return this.taskLinkResolver.resolve(workspacePath, links);
+    }
+    const missingTaskIds = await this.findMissingTaskIds(
+      workspacePath,
+      pageSessionIds,
+      map,
+    );
+    return (taskId) => (missingTaskIds.has(taskId) ? 'missing' : undefined);
+  }
+
+  /**
    * Linked task ids of the page that no longer exist in the task index. One
-   * `taskIndex.list` read, and only when a page row has task links.
+   * `taskIndex.list` read, and only when a page row has task links. The
+   * fallback for a host that binds no {@link TaskLinkResolver}.
    */
   private async findMissingTaskIds(
     workspacePath: string,

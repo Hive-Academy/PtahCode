@@ -30,7 +30,13 @@ import {
   type StoredOrganization,
   type StoredSessionTaskLink,
 } from '@ptah-extension/session-organization';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  TaskLinkResolver,
+  type ITaskFolderVisibility,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
   type SessionOrganizationMutationResult,
@@ -154,7 +160,11 @@ function createFakes(): Fakes {
 /** Build in a child container; `withService: false` is the VS Code shape. */
 function build(
   fakes: Fakes,
-  opts: { withService: boolean; withTaskIndex?: boolean } = {
+  opts: {
+    withService: boolean;
+    withTaskIndex?: boolean;
+    taskLinkResolver?: TaskLinkResolver;
+  } = {
     withService: true,
   },
 ): SessionOrganizationRpcHandlers {
@@ -186,12 +196,46 @@ function build(
       fakes.taskIndex,
     );
   }
+  if (opts.taskLinkResolver) {
+    child.registerInstance(
+      TASK_SPECS_TOKENS.TASK_LINK_RESOLVER,
+      opts.taskLinkResolver,
+    );
+  }
   child.register(SessionOrganizationRpcHandlers, {
     useClass: SessionOrganizationRpcHandlers,
   });
   const handlers = child.resolve(SessionOrganizationRpcHandlers);
   handlers.register();
   return handlers;
+}
+
+const SESSION_WORKTREE = '/fake/worktrees/feat-s1';
+
+/**
+ * A real `TaskLinkResolver` over the fakes' task index and a worktree scan in
+ * which `SESSION_WORKTREE` holds `folderNames` (TASK_2026_2412 S1).
+ */
+function worktreeResolver(
+  fakes: Fakes,
+  folderNames: string[],
+): { resolver: TaskLinkResolver; describeWorktrees: jest.Mock } {
+  const describeWorktrees = jest.fn().mockResolvedValue({
+    listed: true,
+    worktrees: [
+      { path: SESSION_WORKTREE, branch: 'feat/s1', isMain: false, folderNames },
+    ],
+  });
+  const visibility: ITaskFolderVisibility = {
+    listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+    describeWorktrees,
+  };
+  const resolver = new TaskLinkResolver(
+    fakes.taskIndex as unknown as TaskIndexService,
+    visibility,
+    fakes.logger as unknown as Logger,
+  );
+  return { resolver, describeWorktrees };
 }
 
 async function callRaw(
@@ -648,6 +692,34 @@ describe('SessionOrganizationRpcHandlers', () => {
         ],
       };
 
+      it('S1: a mutation result resolves a task found only in the session worktree', async () => {
+        const fakes = createFakes();
+        fakes.organization.linkSessionTask.mockResolvedValue(
+          okResult({ ...linkedSummary, worktreePath: SESSION_WORKTREE }),
+        );
+        fakes.taskIndex.list.mockResolvedValue({ tasks: [], excluded: [] });
+        const { resolver, describeWorktrees } = worktreeResolver(fakes, [TASK_2]);
+        build(fakes, { withService: true, taskLinkResolver: resolver });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:linkTask',
+          { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
+        );
+        expect(fakes.taskIndex.list).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(result.ok && result.organization.tasks).toEqual([
+          expect.objectContaining({ taskId: TASK_1, missing: true }),
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: expect.objectContaining({
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+            }),
+          }),
+        ]);
+      });
+
       it('marks linked tasks absent from the task index (one read)', async () => {
         const fakes = createFakes();
         fakes.organization.linkSessionTask.mockResolvedValue(
@@ -1053,6 +1125,51 @@ describe('SessionOrganizationRpcHandlers', () => {
         expect(result.ok && result.organization.tasks).toEqual([
           expect.objectContaining({ taskId: TASK_1, missing: false }),
           expect.objectContaining({ taskId: TASK_2, missing: true }),
+        ]);
+      });
+
+      it('S1: resolves a task that lives only in the session worktree', async () => {
+        const fakes = createFakes();
+        fakes.organization.queryWorkspace.mockReturnValue(
+          new Map([
+            [
+              SESSION_A,
+              storedRow(SESSION_A, {
+                worktreePath: SESSION_WORKTREE,
+                branch: 'feat/s1',
+                tasks: [
+                  {
+                    taskId: TASK_2,
+                    role: 'primary',
+                    source: 'user',
+                    createdAt: 1,
+                    autoRule: null,
+                    autoEvidence: null,
+                  },
+                ],
+              }),
+            ],
+          ]),
+        );
+        fakes.taskIndex.list.mockResolvedValue({ tasks: [], excluded: [] });
+        const { resolver } = worktreeResolver(fakes, [TASK_2]);
+        build(fakes, { withService: true, taskLinkResolver: resolver });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:getOrganization',
+          { sessionId: SESSION_A },
+        );
+        expect(result.ok && result.organization.tasks).toEqual([
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+              branch: 'feat/s1',
+              searchedWorktrees: 1,
+            },
+          }),
         ]);
       });
 
