@@ -271,6 +271,58 @@ placeholder worktreePath and the MCP schema location).
   — **6 tasks: 6 succeeded** (lint + typecheck × 3 projects), exit code 0.
   Full log: `.ptah/tmp/batch-b-verify.log`.
 
+---
+
+# Status — Review-fix round + PR
+
+A cross-family review (antigravity/gemini, `code-logic-review.md`) found the
+Batches A+B implementation REVISE: 5 blocking (B1-B5), 1 serious (S1), 4
+minor (M1-M4). All fixed in a third commit:
+
+- B1/B2/S1: `onTaskCreated`'s lookup moved from the raw event's
+  `workspaceRoot`/`sessionId` (a worktree path on Windows, or a webview tab
+  id) to a new `linkTaskForCaller()` on `PtahAPIBuilder` that resolves the
+  caller's own canonical session id and workspace root via
+  `resolveCallerLiveSessionId()`/`resolveSessionWorkspaceRoot()` (matching
+  every other producer in that file), and refuses to link across worktrees
+  when an explicit `worktreePath` doesn't match the caller's own registered
+  one.
+- B3: both `linkTaskForCaller()` and the `tasks-namespace.builder.ts` call
+  site now swallow a throw so a failing hook can never turn an
+  already-committed task creation into `{ok: false}`.
+- B4: `SqliteTaskEndStore.getOrCreateCloseOut`'s synthetic-worktree
+  enrichment now requires `value.linked`, so an unlinked (evidence-only)
+  call can never overwrite a linked row's real `worktree_path` with the
+  sentinel or reset its cleanup refusals.
+- B5: `apps/ptah-electron/src/activation/task-end-hook.activation.spec.ts`
+  (a file this task hadn't touched) was broken by `linked` becoming
+  required on `CloseOutRunRecord`/`TaskCloseOutRequest`; fixed its
+  fixtures.
+- M1-M3: `autoRemoveMergedWorktreeAndBranch` forced `false` on an unlinked
+  resumed/retried run regardless of the opt-in setting; an explicit
+  `branch` is trimmed (whitespace-only now treated as absent); the
+  namespace's triplicated live-link check collapsed into one lookup.
+- M4: added the spec gaps the review named (unlinked resume/retry in
+  `task-pr-reconcile-scan.spec.ts`/`task-pr-reconciler.service.spec.ts`;
+  live-link-takes-precedence-over-explicit-branch in
+  `task-close-out.namespace.spec.ts`).
+
+Verification: all three focused jest runs green (vscode-lm-tools 201/201,
+task-end-hook 82/82, ptah-electron activation spec 13/13). Combined
+`npm run verify -- --related -p vscode-lm-tools,task-end-hook,persistence-sqlite,ptah-electron`
+clean except the same 2 pre-existing environmental failures already
+documented above (neither touched by this task). Lint/typecheck clean for
+all three backend projects; `ptah-electron:typecheck` OOM'd 3 times on this
+shared machine under concurrent load (confirmed environmental — no
+non-spec `ptah-electron` file is touched, and the one touched file is
+excluded by `tsconfig.app.json`'s `**/*.spec.ts`).
+
+Migration `0090` re-confirmed free on `origin/main` (highest merged is
+`0089`) immediately before the push. Pushed; PR opened:
+https://github.com/Hive-Academy/PtahCode/pull/1696. `task.md` set to
+`in_review`. Batch C (backfill) calls are in the PR body — cannot run
+until this PR merges and the app reloads.
+
 ## Plan deviations
 
 - Added a new DB column (migration 0090) and threaded `linked` through
