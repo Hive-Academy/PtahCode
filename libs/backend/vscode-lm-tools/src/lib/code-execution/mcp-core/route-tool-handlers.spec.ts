@@ -8,6 +8,7 @@ import {
   RouteDecideArgsSchema,
   RouteDecideService,
   RouteDecideWireSchema,
+  toPreflightWire,
   type DecisionBrief,
   type DecisionModelConfig,
   type RouteCandidateSource,
@@ -308,15 +309,18 @@ describe('handleRouteToolCall', () => {
     expect(reply).toEqual({ isError: false, text: JSON.stringify(BRIEF) });
   });
 
+  // The namespace projects pre-flight (route-namespace.builder.spec.ts); the
+  // handler returns that wire unchanged.
   it('returns pre-flight with decoded proposals and never the option label (R18.1)', async () => {
     const proposal = { option: 'o3', value: 'BUGFIX', confidence: 0.91, threshold: 0.7 };
-    const result: RouteDecideOutput = {
+    if (RESULT.stage !== 'pre-flight') throw new Error('pre-flight fixture expected');
+    const result = {
       ...RESULT,
       taskType: { ...RESULT.taskType, modelProposal: proposal },
     };
     const reply = await handleRouteToolCall(
       { stage: 'pre-flight', request: 'fix the parser' },
-      route(jest.fn().mockResolvedValue(result)),
+      route(jest.fn().mockResolvedValue(toPreflightWire(result))),
       logger(),
     );
 
@@ -492,7 +496,11 @@ describe('handleRouteToolCall', () => {
           phases,
           detail: 'trace',
         },
-        route((parsed, context) => service.decide(parsed, source, context)),
+        // The namespace projects pre-flight to wire; a gate result is already wire.
+        route(async (parsed, context) => {
+          const decided = await service.decide(parsed, source, context);
+          return decided.stage === 'pre-flight' ? toPreflightWire(decided) : decided;
+        }),
         logger(),
       );
 

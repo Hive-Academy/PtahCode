@@ -14,9 +14,6 @@
 import {
   ROUTE_DEADLINE_MS,
   RouteDecideArgsSchema,
-  toPreflightWire,
-  type RouteDecideOutput,
-  type RouteDecideWire,
 } from '@ptah-extension/lane-routing';
 import type { ZodError } from 'zod';
 import {
@@ -86,11 +83,6 @@ export function routeFailureText(error: unknown): string {
   return `${ROUTE_DECIDE_TOOL_NAME} failed: ${redact(raw)}`;
 }
 
-/** Pre-flight shows decoded proposals, never the option label (R18.1). */
-function toWire(result: RouteDecideOutput): RouteDecideWire {
-  return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
-}
-
 function invalidArguments(error: ZodError): RouteToolReply {
   return {
     isError: true,
@@ -118,7 +110,7 @@ export async function handleRouteToolCall(
   try {
     const deadlineAtMs = enteredAt + ROUTE_DEADLINE_MS[parsed.data.stage];
     const result = await route.decide(parsed.data, { ...context, deadlineAtMs });
-    const text = compactRouteWire(toWire(result), deadlineAtMs, now);
+    const text = compactRouteWire(result, deadlineAtMs, now);
     if (text === null) {
       const { chars, tokens } = ROUTE_DECIDE_RESULT_BUDGET;
       return {

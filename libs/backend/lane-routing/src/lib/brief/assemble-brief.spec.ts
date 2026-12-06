@@ -1,6 +1,7 @@
 import { DecisionBriefSchema, type BriefCard } from '../contracts/decision-brief.schema';
 import { BRIEF_WHY_MAX } from '../routing-constants';
 import { assembleDecisionBrief } from './assemble-brief';
+import type { BriefOption } from './brief.types';
 import {
   REFERENCE_NOW_MS,
   REFERENCE_ROUTE_ID,
@@ -212,5 +213,34 @@ describe('assembleDecisionBrief - card warnings (R6, R7)', () => {
       { code: 'lane-default-model' }, { code: 'cold-evidence' }, { code: 'decided-by-rotation' },
       { code: 'effort-not-sent' }, { code: 'limit-unknown', lane: 'opencode', detail: 'no usage source' },
     ]));
+  });
+});
+
+describe('assembleDecisionBrief - recent usage-limit lane (R21.1)', () => {
+  const recentGrok = (option: BriefOption): BriefOption =>
+    option.candidate.kind === 'lane' && option.candidate.id === 'grok'
+      ? { ...option, candidate: { ...option.candidate, limitState: 'near-limit', recentLimit: {
+          usageLimitFailures: 1, lastUsageLimitAt: REFERENCE_NOW_MS - 10 * 60_000,
+          resetsAt: REFERENCE_NOW_MS + 5 * 60_000, resetEstimated: true,
+        } } }
+      : option;
+  const input = referenceRouteBriefInput();
+  const brief = assembleDecisionBrief({
+    ...input,
+    phases: input.phases.map((facts) => ({
+      ...facts,
+      chosen: facts.chosen === null ? null : recentGrok(facts.chosen),
+      ranked: facts.ranked.map(recentGrok),
+    })),
+  });
+
+  it('names the lane in a recent-usage-limit warning and bands the card low', () => {
+    const planReview = card(brief.phases, 'plan-review');
+    expect(planReview.do?.tool).toBe('ptah_agent_spawn');
+    expect(planReview.warnings).toContainEqual({
+      code: 'recent-usage-limit', lane: 'grok', detail: 'usage-limit failure 10 min ago, reset estimated',
+    });
+    expect(planReview.warnings.some((entry) => entry.code === 'limit-unknown' && entry.lane === 'grok')).toBe(false);
+    expect(planReview.confidence).toMatchObject({ limit: 'near', band: 'low' });
   });
 });

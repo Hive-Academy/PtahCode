@@ -49,8 +49,18 @@ import {
 } from '../ranking/rotation.store';
 import type { FallbackModel, ListedModel } from '../ranking/score';
 import { MISSING_INPUTS, type MissingInput } from '../reasons/compile-reasons';
-import type { RouteCandidateSource, RouteLimitEvidence } from '../route-candidate-source.port';
-import { GATHER_BUDGET_MS, LIMIT_SETTLEMENT_MARGIN_MS, NEUTRAL_SCORE } from '../routing-constants';
+import type {
+  RouteCandidateSource,
+  RouteLimitEvidence,
+  RouteRecentLimitInputs,
+} from '../route-candidate-source.port';
+import {
+  GATHER_BUDGET_MS,
+  LIMIT_SETTLEMENT_MARGIN_MS,
+  NEUTRAL_SCORE,
+  RECENT_USAGE_LIMIT_WINDOW_MS,
+} from '../routing-constants';
+import { applyRecentLimits } from './recent-limit';
 import {
   readCandidateToolsIncremental,
   sanitizeGatherReason,
@@ -234,6 +244,7 @@ export async function gatherRouteCall(input: {
     gatherDeadline,
   );
   const limitsPromise = readLimits(input.source, rowSnapshot, input.logger, gatherDeadline);
+  const recentPromise = readRecentLimitInputs(input.source, rowSnapshot, input.logger, gatherDeadline);
   const listedPromise = input.choice === true && input.catalog !== undefined
     ? readCatalogModels(
         input.catalog,
@@ -260,6 +271,7 @@ export async function gatherRouteCall(input: {
     phaseDefReasons,
     timedOutPhaseDefinitions,
     toolResult,
+    recentInputs,
   ] = await Promise.all([
     limitsPromise,
     rolesPromise,
@@ -273,10 +285,13 @@ export async function gatherRouteCall(input: {
       : phaseDefs.reasonsPromise,
     phaseDefs?.timedOutPhasesPromise,
     toolResultPromise,
+    recentPromise,
   ]);
 
-  const lanes = rowSnapshot.map((row) =>
-    toLaneCandidate(row, limits.map, limits.evidence),
+  const lanes = applyRecentLimits(
+    rowSnapshot.map((row) => toLaneCandidate(row, limits.map, limits.evidence)),
+    recentInputs,
+    input.nowMs,
   );
 
   const catalogReason = diagnoseCatalog(loadedMatrix, lanes, listed.byLaneId);
@@ -424,6 +439,48 @@ async function readLimits(
     }
   }
   return { map, evidence, failed };
+}
+
+/**
+ * One read of recent outcome rows and stops for every row (R21), inside the
+ * gather deadline. Absent, rejected, timed-out or null -> null, so every lane
+ * keeps the state its usage source gave (enrichment only, never `missing`).
+ */
+async function readRecentLimitInputs(
+  source: RouteCandidateSource,
+  rows: readonly CliDetectionResult[],
+  logger: LaneRoutingLogger,
+  deadline?: RouteDeadline,
+): Promise<ReadonlyMap<string, RouteRecentLimitInputs> | null> {
+  const readInputs = source.recentLimitInputs;
+  if (readInputs === undefined || rows.length === 0) return null;
+  const remaining = deadline?.remainingMs() ?? Infinity;
+  const deadlineMs = Number.isFinite(remaining) ? remaining - LIMIT_SETTLEMENT_MARGIN_MS : undefined;
+  if (deadlineMs !== undefined && deadlineMs <= 0) return null;
+  const read = (signal?: AbortSignal) => readInputs.call(source, rows, {
+    windowMs: RECENT_USAGE_LIMIT_WINDOW_MS,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (deadline !== undefined) {
+    const raced = await withinBudget(deadline, read, (error) => {
+      logger.warn('[lane-routing] recent usage-limit evidence rejected after deadline', logFacts(error));
+    });
+    if (raced.kind === 'ok') return raced.value;
+    if (raced.kind === 'deadline') {
+      logger.warn('[lane-routing] recent usage-limit evidence timed out');
+    } else {
+      logger.warn('[lane-routing] recent usage-limit evidence failed', logFacts(raced.error));
+    }
+    return null;
+  }
+  try {
+    return await read();
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged; lanes keep the usage-source state (R21 enrichment only).
+    logger.warn('[lane-routing] recent usage-limit evidence failed', logFacts(error));
+    return null;
+  }
 }
 
 async function readRoles(

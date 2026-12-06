@@ -1144,3 +1144,61 @@ describe('readCandidateTools', () => {
     ]);
   });
 });
+
+describe('gatherRouteCall recent usage-limit evidence (R21)', () => {
+  const NOW = 10 * 60 * 60_000;
+  const usageLimit = { verdict: 'failed' as const, failureClass: 'usage-limit' as const, endedAt: NOW - 10 * 60_000, model: 'grok-4' };
+  const noUsageSource: LimitEvidence = { state: 'unknown', lookup: 'ok', status: 'no-usage-source', readAt: null };
+  const base = (recentLimitInputs?: RouteCandidateSource['recentLimitInputs']) => ({
+    source: {
+      rows: async () => [lane('grok'), lane('codex')],
+      limits: async () => null,
+      limitEvidence: async ([row]: readonly CliDetectionResult[]) => new Map<string, RouteLimitEvidence>([
+        [row.cli, row.cli === 'codex'
+          ? { state: 'confirmed-room', lookup: 'ok', status: 'available', readAt: NOW }
+          : noUsageSource],
+      ]),
+      roles: async () => [],
+      ...(recentLimitInputs === undefined ? {} : { recentLimitInputs }),
+    },
+    listing: undefined, matrix: neutralMatrix(), rotation: okRotation(), logger: testLogger(),
+    nowMs: NOW, listingBudgetMs: 100,
+  });
+
+  it('turns an unknown lane with a 10-minute-old usage-limit failure into near-limit with one port call (R21.1)', async () => {
+    const recentLimitInputs = jest.fn(async () => new Map([
+      ['grok', { outcomes: [usageLimit], stops: [] }],
+      ['codex', { outcomes: [{ ...usageLimit, model: 'gpt-5' }], stops: [] }],
+    ]));
+    const gathered = await gatherRouteCall(base(recentLimitInputs));
+    expect(recentLimitInputs).toHaveBeenCalledTimes(1);
+    expect(recentLimitInputs.mock.calls[0]).toEqual([
+      [lane('grok'), lane('codex')], expect.objectContaining({ windowMs: 6 * 60 * 60_000 }),
+    ]);
+    const grok = gathered.lanes.find((entry) => entry.id === 'grok');
+    expect(grok).toMatchObject({ limitState: 'near-limit', recentLimit: {
+      usageLimitFailures: 1, lastUsageLimitAt: usageLimit.endedAt, resetEstimated: true,
+    } });
+    // A known engine state always stands (sibling U4).
+    const codex = gathered.lanes.find((entry) => entry.id === 'codex');
+    expect(codex?.limitState).toBe('confirmed-room');
+    expect(codex?.recentLimit).toBeUndefined();
+    expect(gathered.missing).not.toContain('limits');
+  });
+
+  it('keeps today\'s state when the port is absent, rejects or returns null', async () => {
+    for (const port of [undefined, async () => { throw new Error('reader down'); }, async () => null]) {
+      const gathered = await gatherRouteCall(base(port));
+      expect(gathered.lanes.find((entry) => entry.id === 'grok')).toMatchObject({ limitState: 'unknown' });
+      expect(gathered.lanes.some((entry) => entry.recentLimit !== undefined)).toBe(false);
+    }
+  });
+
+  it('keeps today\'s state when the port misses the gather deadline', async () => {
+    const gathered = await gatherRouteCall({
+      ...base(() => new Promise(() => undefined)),
+      deadline: createRouteDeadline(Date.now() + 200, () => Date.now()),
+    });
+    expect(gathered.lanes.find((entry) => entry.id === 'grok')?.recentLimit).toBeUndefined();
+  });
+});

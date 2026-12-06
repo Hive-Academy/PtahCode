@@ -1,5 +1,6 @@
 import type {
   CliDetectionResult,
+  LaneLimitEvidenceInput,
   LaneLimitState,
   LaneStateContext,
   PlanLimitOwnerSnapshot,
@@ -40,6 +41,16 @@ interface LimitReadOptions {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * A lane's recent outcome rows and recorded stops, the local evidence the
+ * shared `deriveLaneLimitVerdict` reads (R21). The host gathers them; the
+ * router applies the verdict.
+ */
+export interface RouteRecentLimitInputs {
+  readonly outcomes: LaneLimitEvidenceInput['outcomes'];
+  readonly stops: LaneLimitEvidenceInput['stops'];
+}
+
 /** Host adapter that reads the current candidate rows, limits, and subagent roles. */
 export interface RouteCandidateSource {
   /** Read at route time. True means this caller may start a new child. */
@@ -57,6 +68,14 @@ export interface RouteCandidateSource {
     rows: readonly CliDetectionResult[],
     options?: LimitReadOptions,
   ): Promise<ReadonlyMap<string, RouteLimitEvidence> | null>;
+  /**
+   * Recent outcome rows and stops per lane id over `windowMs` (R21). Null or a
+   * rejection leaves every lane as the usage source left it.
+   */
+  recentLimitInputs?(
+    rows: readonly CliDetectionResult[],
+    options: LimitReadOptions & { readonly windowMs: number },
+  ): Promise<ReadonlyMap<string, RouteRecentLimitInputs> | null>;
   roles(): Promise<readonly string[]>;
   /** Null means the effective list cannot be read. Called only at gate stage. */
   tools?(candidate: RoutingCandidate, phase: {

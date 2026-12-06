@@ -544,6 +544,17 @@ export interface SpawnRoutingBypass {
   readonly alternative: SpawnRoutingAlternative | null;
 }
 
+/**
+ * A structured spawn warning (TASK_2026_2404 R21.2). `pinned-at-limit`: the
+ * pin proceeds although the spawn ranking holds the pinned lane at its limit;
+ * `alternative` is the ranked lane to fall back to, when one exists.
+ */
+export interface SpawnRoutingWarning {
+  readonly code: 'pinned-at-limit';
+  readonly lane: string;
+  readonly alternative: SpawnRoutingAlternative | null;
+}
+
 export interface SpawnRoutingSummary {
   readonly facts: RouteSpawnFacts;
   readonly alternative: SpawnRoutingAlternative | null;
@@ -684,6 +695,7 @@ export interface AgentOutput {
 export interface SpawnAgentResult {
   readonly routing?: SpawnRoutingSummary;
   readonly routingBypass?: SpawnRoutingBypass;
+  readonly routingWarnings?: readonly SpawnRoutingWarning[];
   readonly waitingForMemory?: boolean;
   /** CLI is a placeholder until detection resolves. */
   readonly cliDetectionPending?: boolean;

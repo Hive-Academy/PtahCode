@@ -478,6 +478,10 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('I6 spawn ove
       expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining({ cli: 'antigravity', model }), true);
       if (policy !== 'off') {
         expect(forced.structuredContent).toMatchObject({ routingBypass: { pinHeld: true, alternative: sibling } });
+        // R21.2: the pin proceeds and the reply carries the structured warning.
+        expect(forced.structuredContent).toMatchObject({
+          routingWarnings: [{ code: 'pinned-at-limit', lane: 'antigravity', alternative: sibling }],
+        });
       }
       rankForSpawn.mockResolvedValueOnce({
         kind: 'pin-held', reason: 'at-limit', executor: { cli: 'antigravity' },

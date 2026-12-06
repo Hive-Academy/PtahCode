@@ -508,7 +508,7 @@ export class AgentToolDispatcher {
             transport: 'stdio',
             debug: (message) => this.logger.debug(message),
           });
-          const { spawnArgs: p, routing, routingBypass, refusal, audit } = resolution;
+          const { spawnArgs: p, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
           if (refusal) throw new SpawnRouteRefusal(refusal, audit);
           target = spawnRequestTarget(p);
           const spawnRequest = {
@@ -565,6 +565,7 @@ export class AgentToolDispatcher {
                 ...spawned,
                 routing: spawned.routing ?? publicSpawnRouting(routing),
                 routingBypass: spawned.status === 'running' ? routingBypass : undefined,
+                routingWarnings: spawned.status === 'running' ? routingWarnings : undefined,
               };
             } catch (error: unknown) {
               if (ticket && (gate === undefined || error instanceof StdioSpawnGateRefusal)) {
@@ -586,6 +587,7 @@ export class AgentToolDispatcher {
               ptahCliId: spawnRequest.ptahCliId,
               routing: publicSpawnRouting(routing),
               routingBypass,
+              routingWarnings,
               status: 'starting' as const,
               startedAt: admission.startedAt,
               ...(admission.waitingForMemory && { waitingForMemory: true }),
@@ -660,6 +662,7 @@ export class AgentToolDispatcher {
           startedAt: result.startedAt,
           ...(result.routing && { routing: result.routing }),
           ...(result.routingBypass && { routingBypass: result.routingBypass }),
+          ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
           ...(result.cliSessionId ? { cliSessionId: result.cliSessionId } : {}),
           ...(result.ptahCliId ? { ptahCliId: result.ptahCliId } : {}),
           ...(result.ptahCliName ? { ptahCliName: result.ptahCliName } : {}),

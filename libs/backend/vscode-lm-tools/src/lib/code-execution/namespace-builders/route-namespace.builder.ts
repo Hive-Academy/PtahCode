@@ -24,7 +24,8 @@ import {
   type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
-  type RouteDecideOutput,
+  toPreflightWire,
+  type RouteDecideWire,
   type RouteDecideService,
   type HostRoutingSetting,
   type RoutingBypassRecorderPort,
@@ -62,7 +63,7 @@ export interface RouteNamespace extends Partial<SpawnRouteReader> {
   decide(
     args: RouteDecideArgs,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
-  ): Promise<RouteDecideOutput>;
+  ): Promise<RouteDecideWire>;
 }
 
 export interface RouteNamespaceDependencies {
@@ -108,6 +109,9 @@ function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
  * the usage source reports neither; never estimated.
  */
 type RouteLimitWindow = NonNullable<RouteLimitEvidence['window']>;
+type RecentLimitInputs = NonNullable<
+  Awaited<ReturnType<NonNullable<RouteCandidateSource['recentLimitInputs']>>>
+> extends ReadonlyMap<string, infer V> ? V : never;
 
 export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWindow | undefined {
   let best: RouteLimitWindow | undefined;
@@ -161,6 +165,30 @@ export function buildRouteCandidateSource(
     }
     return map;
   };
+  // R21: the outcome rows and stops `agent.limits` reads for its local
+  // evidence; the router applies the shared verdict to them itself.
+  const recentLimitInputs: NonNullable<RouteCandidateSource['recentLimitInputs']> = async (
+    rows,
+    { windowMs, ...options },
+  ) => {
+    const listed = await agent.limits?.(rows, {
+      ...options,
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+      recentWindowMs: windowMs,
+    });
+    if (listed === undefined) return null;
+    const map = new Map<string, RecentLimitInputs>();
+    for (const entry of listed) {
+      const evidence = entry.localEvidence;
+      if (evidence === undefined || 'unavailable' in evidence) continue;
+      map.set(limitKey(entry.row), {
+        outcomes: evidence.recentOutcomes,
+        stops: evidence.lastStop === undefined ? [] : [evidence.lastStop],
+      });
+    }
+    return map;
+  };
   return {
     childSessionEligible: () => childSession?.canStart().ok === true,
     rows: async () => {
@@ -177,6 +205,7 @@ export function buildRouteCandidateSource(
       return states;
     },
     limitEvidence,
+    recentLimitInputs,
 
     // A rejection stays a rejection. Gather records "roles unavailable"
     // and still offers built-in roles. Swallowing it as [] would hide that.
@@ -228,7 +257,12 @@ export function buildRouteNamespace(
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
   return {
-    decide: async (args, context) => service().decide(args, candidateSource(), context),
+    // Code Mode and the MCP tool share this boundary: pre-flight shows decoded
+    // proposals, never the option label (R18.1).
+    decide: async (args, context) => {
+      const result = await service().decide(args, candidateSource(), context);
+      return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
+    },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
     get recordBypass(): RouteNamespace['recordBypass'] {
       const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;

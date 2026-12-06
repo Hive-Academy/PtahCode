@@ -272,3 +272,33 @@ describe('Decision Brief do.args on the spawn path (R2.3)', () => {
     });
   });
 });
+
+describe('pinned-at-limit spawn warning (R21.2)', () => {
+  it('lets an at-limit pin proceed and adds a structured warning naming the lane and alternative', async () => {
+    const result = await resolveSpawnRoute({ task: 'work', cli: 'codex', pinReason: 'user asked' }, ports('advise'));
+    expect(result.refusal).toBeUndefined();
+    expect(result.spawnArgs.cli).toBe('codex');
+    expect(result.routingBypass).toMatchObject({ pinHeld: true, reason: 'at-limit' });
+    expect(result.routingWarnings).toEqual([{ code: 'pinned-at-limit', lane: 'codex', alternative }]);
+  });
+
+  it('warns on a card lane fallback too (route + a different lane held at its limit)', async () => {
+    const result = await resolveSpawnRoute({ task: 'work', route, cli: 'codex' }, ports('advise'));
+    expect(result.refusal).toBeUndefined();
+    expect(result.routing?.facts).toMatchObject({ laneId: 'codex', pinOverride: true });
+    expect(result.routingWarnings).toEqual([{ code: 'pinned-at-limit', lane: 'codex', alternative }]);
+  });
+
+  it('adds no warning when the pin is held for another reason, chosen, or ranking is unavailable', async () => {
+    const lower = ports();
+    lower.route.rankForSpawn.mockImplementation(async ({ pin }) => ({
+      kind: 'pin-held', reason: 'ranked-lower',
+      facts: { ...recorded, laneId: pin ?? 'codex', source: 'pin' }, executor: { cli: pin ?? 'codex' }, alternative,
+    }));
+    expect((await resolveSpawnRoute({ task: 'work', cli: 'codex' }, lower)).routingWarnings).toBeUndefined();
+    const none = ports();
+    none.route.rankForSpawn.mockResolvedValue(unavailable);
+    expect((await resolveSpawnRoute({ task: 'work', cli: 'codex' }, none)).routingWarnings).toBeUndefined();
+    expect((await resolveSpawnRoute({ task: 'work' }, ports())).routingWarnings).toBeUndefined();
+  });
+});

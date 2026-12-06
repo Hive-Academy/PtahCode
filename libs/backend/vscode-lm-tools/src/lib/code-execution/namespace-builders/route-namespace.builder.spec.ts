@@ -253,7 +253,7 @@ describe('buildRouteNamespace', () => {
     const { container } = locator({ registered: true, service: { decide } });
     const namespace = buildRouteNamespace({ hasIDECapabilities: false, agent: rows, container });
 
-    await expect(namespace.decide(ARGS)).resolves.toBe(RESULT);
+    await expect(namespace.decide(ARGS)).resolves.toEqual(RESULT);
     expect(decide).toHaveBeenCalledTimes(1);
     expect(decide.mock.calls[0]?.[0]).toBe(ARGS);
 
@@ -551,5 +551,50 @@ describe('spawn routing namespace', () => {
     expect(namespace.spawnFacts?.('r', 'p')).toBe(facts);
     expect(spawnFacts).toHaveBeenCalledWith('r', 'p');
     expect(host.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('Code Mode pre-flight wire (R18.1)', () => {
+  it('returns decoded proposals and never the option label, like the MCP tool', async () => {
+    const proposal = { option: 'o3', value: 'BUGFIX', confidence: 0.91, threshold: 0.7 };
+    if (RESULT.stage !== 'pre-flight') throw new Error('pre-flight fixture expected');
+    const decide = jest.fn().mockResolvedValue({ ...RESULT, taskType: { ...RESULT.taskType, modelProposal: proposal } });
+    const { container } = locator({ registered: true, service: { decide } });
+    const namespace = buildRouteNamespace({ hasIDECapabilities: false, agent: agent(), container });
+
+    const result = await namespace.decide(ARGS);
+    if (result.stage !== 'pre-flight') throw new Error('pre-flight expected');
+    expect(result.taskType.modelProposal).toEqual({ value: 'BUGFIX', confidence: 0.91, threshold: 0.7 });
+    expect(JSON.stringify(result)).not.toContain('"option"');
+  });
+});
+
+describe('route candidate recent usage-limit inputs (R21)', () => {
+  it('reads outcomes and the last stop through agent.limits local evidence over the window', async () => {
+    const grok = cliRow('grok');
+    const glm = cliRow('ptah-cli', 'glm');
+    const outcome = { runId: 'r1', laneId: 'grok', model: 'grok-4', verdict: 'failed' as const,
+      failureClass: 'usage-limit' as const, endedAt: 1_000 };
+    const lastStop = { stopReason: 'usage-limit' as const, at: 1_000 };
+    const limits = jest.fn().mockResolvedValue([
+      { ...limitEntry(grok, 'unknown'), localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1 },
+        recentOutcomes: [outcome], lastStop,
+      } },
+      { ...limitEntry(glm, 'unknown'), localEvidence: { unavailable: true } },
+    ]);
+    const source = buildRouteCandidateSource(agent({ limits }));
+
+    const inputs = await source.recentLimitInputs?.([grok, glm], { windowMs: 21_600_000, deadlineMs: 500 });
+    expect(limits).toHaveBeenCalledWith([grok, glm], {
+      deadlineMs: 500, allowCliFallback: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
+    });
+    expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [lastStop] });
+    expect(inputs?.has('glm')).toBe(false);
+  });
+
+  it('returns null when the host has no limit lookup', async () => {
+    const source = buildRouteCandidateSource(agent());
+    await expect(source.recentLimitInputs?.([cliRow('grok')], { windowMs: 1 })).resolves.toBeNull();
   });
 });

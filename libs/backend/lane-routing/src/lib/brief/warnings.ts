@@ -48,10 +48,23 @@ function effortBelowPolicy(facts: BriefPhaseFacts, chosen: BriefOption): BriefWa
   return null;
 }
 
+/** "usage-limit failure 10 min ago, reset estimated": numbers and fixed words only (R6.9). */
+function recentLimitDetail(candidate: LaneCandidate, nowMs: number): string | undefined {
+  const recent = candidate.recentLimit;
+  if (recent === undefined) return undefined;
+  const parts: string[] = [];
+  if (recent.lastUsageLimitAt !== undefined) {
+    const minutes = Math.max(0, Math.round((nowMs - recent.lastUsageLimitAt) / 60_000));
+    parts.push(`usage-limit failure ${minutes} min ago`);
+  }
+  if (recent.resetEstimated === true) parts.push('reset estimated');
+  return parts.length === 0 ? undefined : parts.join(', ');
+}
+
 /** Warnings that apply to a lane a card names, as primary or fallback. */
 function laneWarnings(
   option: BriefOption,
-  input: Pick<BriefInput, 'modelListFailures'>,
+  input: Pick<BriefInput, 'modelListFailures' | 'nowMs'>,
   primary: boolean,
 ): BriefWarning[] {
   const { candidate } = option;
@@ -64,7 +77,12 @@ function laneWarnings(
       candidate.limitEvidence?.status === 'no-usage-source' ? 'no usage source' : undefined,
     ));
   }
-  if (candidate.limitState === 'near-limit') out.push(warning('near-limit', candidate.id));
+  // R21.1: near because of a recent usage-limit failure, not a usage window.
+  if (candidate.recentLimit !== undefined) {
+    out.push(warning('recent-usage-limit', candidate.id, recentLimitDetail(candidate, input.nowMs)));
+  } else if (candidate.limitState === 'near-limit') {
+    out.push(warning('near-limit', candidate.id));
+  }
   if (hasPartialLimit(candidate)) out.push(warning('partial-limit', candidate.id));
   if (input.modelListFailures.includes(candidate.id)) out.push(warning('model-list-timeout', candidate.id));
   return out;
@@ -75,7 +93,7 @@ export function chosenCardWarnings(
   chosen: BriefOption,
   confidence: ConfidenceBrief,
   fallbacks: readonly BriefOption[],
-  input: Pick<BriefInput, 'modelListFailures' | 'passes'>,
+  input: Pick<BriefInput, 'modelListFailures' | 'passes' | 'nowMs'>,
 ): BriefWarning[] {
   const out: BriefWarning[] = [];
   if (chosen.candidate.kind === 'lane' && chosen.laneDefault) out.push(warning('lane-default-model'));
