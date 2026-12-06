@@ -108,6 +108,7 @@ function deps(
     agentProcessManager: {} as AgentProcessManager,
     cliDetectionService: detection as CliDetectionService,
     getWorkspaceRoot: () => 'D:/ws',
+    getScopedWorkspaceRoot: () => 'D:/ws',
     getPtahCliRegistry: () => registry as Registry,
     getLaneLimits,
     logger: { warn: jest.fn() },
@@ -418,6 +419,93 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
     // PR #1684 review: every usage-limit stop the verdict reads is forwarded.
     expect(evidence.usageLimitStops).toEqual([evidence.lastStop]);
+  });
+
+  it('drops another workspace\'s stop record, consistent with the outcome reader\'s own workspace scoping (PR #1680 follow-up)', async () => {
+    const reader = { recentOutcomes: jest.fn(async () => []) };
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [grokLimit],
+        reader,
+        records: [
+          {
+            // Newer than the same-workspace stop below, so dropping it (not
+            // merely sorting it second) is the only way `lastStop`/
+            // `usageLimitStops` can end up pointing at the other record.
+            cli: 'grok',
+            status: 'failed',
+            startedAt: new Date(NOW - 10 * MIN).toISOString(),
+            completedAt: new Date(NOW - 5 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            workspaceKey: 'D:/other-workspace',
+          },
+          {
+            cli: 'grok',
+            status: 'failed',
+            startedAt: new Date(NOW - 40 * MIN).toISOString(),
+            completedAt: new Date(NOW - 30 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            workspaceKey: 'D:/ws',
+          },
+        ],
+      }),
+    );
+
+    // `deps()` resolves the call's workspace to 'D:/ws' (`getScopedWorkspaceRoot`).
+    const limits = await agent.limits?.([GROK_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.lastStop).toMatchObject({ at: NOW - 30 * MIN });
+    expect(evidence.usageLimitStops).toHaveLength(1);
+    expect(evidence.totals?.usageLimitFailures).toBe(1);
+  });
+
+  it('keeps a worktree stop (a descendant of the scoped root) and one with no workspaceKey, dropping only the other workspace', async () => {
+    const reader = { recentOutcomes: jest.fn(async () => []) };
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [grokLimit],
+        reader,
+        records: [
+          {
+            cli: 'grok',
+            status: 'failed',
+            startedAt: new Date(NOW - 50 * MIN).toISOString(),
+            completedAt: new Date(NOW - 45 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            // A worktree under the scoped root, declared with its own
+            // (deeper) path — must still count as the same workspace.
+            workspaceKey: 'D:/ws/.claude-worktrees/task',
+          },
+          {
+            cli: 'grok',
+            status: 'failed',
+            startedAt: new Date(NOW - 40 * MIN).toISOString(),
+            completedAt: new Date(NOW - 35 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            // Unattributable: never filtered out.
+          },
+          {
+            cli: 'grok',
+            status: 'failed',
+            startedAt: new Date(NOW - 10 * MIN).toISOString(),
+            completedAt: new Date(NOW - 5 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            workspaceKey: 'D:/other-workspace',
+          },
+        ],
+      }),
+    );
+
+    const limits = await agent.limits?.([GROK_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.usageLimitStops).toHaveLength(2);
+    expect(evidence.totals?.usageLimitFailures).toBe(2);
   });
 
   it('marks the evidence unavailable and keeps the engine verdict when the reader is missing, throws or is slow (U11)', async () => {

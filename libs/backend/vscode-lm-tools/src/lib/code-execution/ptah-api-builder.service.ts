@@ -804,6 +804,10 @@ export class PtahAPIBuilder {
           getRouteRecordReader: () => resolveRouteDecideService(this.container),
           resolveModel: (...args) => this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args).model,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          // No `os.homedir()` fallback, unlike `getWorkspaceRoot` above —
+          // matches `resolveLaneOutcomeReader()`'s own root below, so local
+          // limit evidence scopes stop records and outcome rows the same way.
+          getScopedWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
               if (this.liveChatSessions) {

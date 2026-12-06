@@ -13,6 +13,7 @@
 import {
   deriveLaneLimitVerdict,
   modelPoolKeyForModel,
+  normalizeWorkspaceRoot,
   worstLaneLimitVerdict,
   type AgentProcessInfo,
   type LaneLimitEvidenceInput,
@@ -47,6 +48,13 @@ export interface LaneEvidenceSources {
     | undefined;
   /** Every agent record this process still holds (live and finished). */
   readonly listAgentRecords: () => readonly AgentProcessInfo[];
+  /**
+   * The workspace the outcome rows above were scoped to, when known. A stop
+   * record stamped with another workspace's key is filtered out of
+   * {@link laneStops} the same way an outcome row is filtered at the store —
+   * `undefined` here keeps every record visible, matching an unscoped read.
+   */
+  readonly workspaceRoot?: string;
   readonly logger: {
     debug?(message: string, metadata?: Record<string, unknown>): void;
   };
@@ -101,10 +109,36 @@ function recordTime(info: AgentProcessInfo): number {
   return Date.parse(info.completedAt ?? info.lastActivityAt ?? info.startedAt);
 }
 
+/**
+ * Whether a stop record belongs to the workspace the evidence was read for.
+ * No `workspaceRoot` (unscoped read) or no `workspaceKey` on the record
+ * (unattributable; cannot be stop-record evidence for another workspace)
+ * keeps it visible — only a record stamped with a DIFFERENT workspace is
+ * dropped (PR #1680 round-5 follow-up: other workspaces' stops leaking in).
+ *
+ * Containment, not equality: a worktree's `workspaceKey` is its own folder,
+ * a descendant of the repo root the evidence call is scoped to, the same
+ * direction `AgentSpawnEnvironment.isWithinScope` and the outcome store's own
+ * `WORKSPACE_MATCH` already match on — so a worktree's stop is not dropped
+ * just because its caller declared the deeper path.
+ */
+function inWorkspace(
+  info: AgentProcessInfo,
+  workspaceRoot: string | undefined,
+): boolean {
+  if (!workspaceRoot || !info.workspaceKey) {
+    return true;
+  }
+  const scopeKey = normalizeWorkspaceRoot(workspaceRoot);
+  const recordKey = normalizeWorkspaceRoot(info.workspaceKey);
+  return recordKey === scopeKey || recordKey.startsWith(`${scopeKey}/`);
+}
+
 /** The stops recorded for one lane, newest first. */
 function laneStops(
   records: readonly AgentProcessInfo[],
   row: AgentLimitWithEvidence['row'],
+  workspaceRoot: string | undefined,
 ): StopWithReason[] {
   const stops: StopWithReason[] = [];
   for (const info of records) {
@@ -112,6 +146,7 @@ function laneStops(
       ? info.ptahCliId === row.ptahCliId
       : info.cli === row.cli && !info.ptahCliId;
     if (!sameLane || info.stopReason === undefined) continue;
+    if (!inWorkspace(info, workspaceRoot)) continue;
     const at = recordTime(info);
     if (!Number.isFinite(at)) continue;
     const model = info.observedModel ?? info.model;
@@ -353,7 +388,7 @@ export async function attachLaneEvidence(
           : laneEvidence(
               limit,
               outcomes,
-              laneStops(records, limit.row),
+              laneStops(records, limit.row, sources.workspaceRoot),
               now,
               windowMs,
             );

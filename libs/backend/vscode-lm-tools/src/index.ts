@@ -29,6 +29,7 @@ export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-requ
 // The `ptah_agent_list` Plan limits rows; the `$limits` host read builds its
 // rows from the same function so both show the same text.
 export {
+  effectiveLaneState,
   formatPlanLimitRows,
   type AgentLimit,
 } from './lib/code-execution/mcp-core/agent-limit.formatter';
