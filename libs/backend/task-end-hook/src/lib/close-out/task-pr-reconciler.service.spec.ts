@@ -17,13 +17,13 @@ const task: TaskPrReconcileTask = {
 const merged = { kind: 'merged', number: 7, url: 'https://github.com/a/b/pull/7' } as const;
 const waiting: CloseOutRunRecord = {
   runId: 'run', repoId: task.repoId, taskId: task.taskId, mainRoot: '/main',
-  worktreePath: '/stored', branch: 'stored', prNumber: 8,
+  worktreePath: '/stored', branch: 'stored', prNumber: 8, linked: true,
   prUrl: 'https://github.com/a/b/pull/8', identityConflict: null,
   steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
 };
 const storedRequest: TaskCloseOutRequest = {
   repoId: waiting.repoId, taskId: waiting.taskId, mainRoot: waiting.mainRoot,
-  worktreePath: waiting.worktreePath, branch: waiting.branch,
+  worktreePath: waiting.worktreePath, branch: waiting.branch, linked: true,
   prNumber: waiting.prNumber, prUrl: waiting.prUrl, merged: true,
   sessionIds: task.sessionIds, autoRemoveMergedWorktreeAndBranch: false,
 };

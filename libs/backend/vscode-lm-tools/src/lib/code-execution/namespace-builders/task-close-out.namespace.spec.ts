@@ -93,6 +93,107 @@ describe('task close-out namespace', () => {
     });
   });
 
+  const doneTaskDetail = {
+    id: input.taskId,
+    folderName: input.taskId,
+    title: 'Finished task',
+    type: null,
+    status: 'done' as const,
+    dependsOn: [],
+    labels: [],
+    duplicates: [],
+    relatesTo: [],
+    created: null,
+    updated: null,
+    frontmatterValid: true,
+    validationIssues: [],
+    body: '',
+    artifacts: [],
+  };
+  const unlinkedIndex = () => ({
+    ensureStarted: jest.fn().mockResolvedValue(undefined),
+    list: jest.fn(),
+    getDetail: async () => doneTaskDetail,
+  });
+
+  it('accepts an explicit branch as evidence when no live link exists and its PR is merged', async () => {
+    const start = jest.fn<
+      ReturnType<TaskCloseOutServiceLike['start']>,
+      Parameters<TaskCloseOutServiceLike['start']>
+    >();
+    start.mockReturnValue({ kind: 'run', record: run });
+    const getPrStatus = jest.fn().mockResolvedValue({ kind: 'merged', number: 9, url: 'https://example.org/9' });
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: unlinkedIndex,
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus,
+      allowRemoval: () => true,
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 9 }))
+      .resolves.toEqual({ status: 'accepted', runId: run.runId });
+    expect(getPrStatus).toHaveBeenCalledWith(input.workspaceRoot, 'evidence-branch');
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoId: 'repo', taskId: input.taskId, branch: 'evidence-branch',
+        merged: true, linked: false, prNumber: 9,
+        // Never honor the user's auto-remove setting on the evidence-only path.
+        autoRemoveMergedWorktreeAndBranch: false,
+      }),
+      true,
+    );
+  });
+
+  it('refuses an explicit branch whose PR is not confirmed merged', async () => {
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: unlinkedIndex,
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus: async () => ({ kind: 'open', number: 9, url: 'https://example.org/9' }),
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused', reason: 'A merged PR could not be confirmed.',
+    });
+  });
+
+  it('refuses pr-number-mismatch when the explicit prNumber disagrees with the resolved PR', async () => {
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: unlinkedIndex,
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus: async () => ({ kind: 'merged', number: 9, url: 'https://example.org/9' }),
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 999 })).resolves.toEqual({
+      status: 'refused', reason: 'pr-number-mismatch',
+    });
+  });
+
+  it('keeps the unchanged refusal when neither a live link nor an explicit branch exists', async () => {
+    const getPrStatus = jest.fn();
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: unlinkedIndex,
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus,
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'refused', reason: 'No linked task worktree and branch.',
+    });
+    expect(getPrStatus).not.toHaveBeenCalled();
+  });
+
   it('returns a retryable failure when storage throws', async () => {
     const { namespace, start } = setup();
     start.mockImplementation(() => {

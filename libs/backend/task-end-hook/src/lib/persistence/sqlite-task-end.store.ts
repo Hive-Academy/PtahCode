@@ -120,12 +120,15 @@ const closeOutIdentitySchema = z.object({
   repoId: z.string().min(1), taskId: z.string().min(1),
   prNumber: z.number().int().positive(), prUrl: z.string().url(),
   mainRoot: z.string().min(1), worktreePath: z.string().min(1),
-  branch: z.string().min(1),
+  branch: z.string().min(1), linked: z.boolean(),
 });
-const closeOutRunRow = closeOutIdentitySchema.extend({
-  runId: z.string().min(1),
-  conflictJson: z.string().nullable(),
-});
+const closeOutRunRow = closeOutIdentitySchema
+  .omit({ linked: true })
+  .extend({
+    runId: z.string().min(1),
+    conflictJson: z.string().nullable(),
+    linked: z.number().int().min(0).max(1).transform((value) => value === 1),
+  });
 const closeOutConflictSchema = z.object({
   fields: z.array(z.object({
     field: z.enum(['prUrl', 'mainRoot']),
@@ -136,7 +139,7 @@ const closeOutConflictSchema = z.object({
 });
 const CLOSE_OUT_RUN_COLUMNS = `run_id AS runId, repo_id AS repoId,
   task_id AS taskId, pr_number AS prNumber, pr_url AS prUrl, main_root AS mainRoot,
-  worktree_path AS worktreePath, branch, identity_conflict AS conflictJson`;
+  worktree_path AS worktreePath, branch, identity_conflict AS conflictJson, linked`;
 const closeOutStepRow = z.object({
   step: z.enum(['memory', 'learning', 'worktree', 'branch']),
   state: z.enum(['pending', 'running', 'ok', 'failed', 'refused', 'skipped']),
@@ -184,10 +187,10 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
       const runId = ulid();
       this.db.prepare(`INSERT OR IGNORE INTO task_close_out_runs
         (run_id, repo_id, task_id, pr_number, pr_url, main_root,
-         worktree_path, branch, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         worktree_path, branch, linked, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(runId, value.repoId, value.taskId, value.prNumber, value.prUrl,
-          value.mainRoot, value.worktreePath, value.branch, now, now);
+          value.mainRoot, value.worktreePath, value.branch, value.linked ? 1 : 0, now, now);
       const row = closeOutRunRow.parse(this.db.prepare(`SELECT ${CLOSE_OUT_RUN_COLUMNS}
         FROM task_close_out_runs
         WHERE repo_id = ? AND task_id = ? AND pr_number = ?`)

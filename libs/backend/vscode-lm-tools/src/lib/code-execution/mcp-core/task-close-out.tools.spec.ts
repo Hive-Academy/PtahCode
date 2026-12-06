@@ -14,6 +14,15 @@ describe('task close-out MCP tools', () => {
     ).toBe(true);
   });
 
+  it('accepts and forwards an explicit evidence-only branch and prNumber', async () => {
+    const closeOut = jest.fn().mockResolvedValue({ status: 'accepted', runId: 'run-1' });
+    const api = Object.assign({} as PtahAPI, { tasks: { closeOut } });
+    const withEvidence = { ...input, branch: 'evidence-branch', prNumber: 9 };
+    expect(TaskCloseOutArgsSchema.safeParse(withEvidence).success).toBe(true);
+    await callTaskCloseOut(withEvidence, api);
+    expect(closeOut).toHaveBeenCalledWith(withEvidence);
+  });
+
   it('rejects unknown options such as the removed harvestSkills flag', () => {
     expect(
       TaskCloseOutArgsSchema.safeParse({ ...input, harvestSkills: true })

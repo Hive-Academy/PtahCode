@@ -88,6 +88,9 @@ export class TaskPrReconcilerService {
       prUrl: pr.url, mainRoot: task.mainRoot, worktreePath: task.worktreePath,
       branch: task.branch, merged: true, sessionIds: task.sessionIds,
       autoRemoveMergedWorktreeAndBranch: task.autoRemoveMergedWorktreeAndBranch,
+      // This automatic reconcile path always resolved a live session link
+      // (task.worktreePath/branch come from one) before reaching here.
+      linked: true,
     };
     if (hasCloseOut?.(pr.number)) {
       this.closeOut.recordMerge(request);
@@ -113,7 +116,7 @@ export class TaskPrReconcilerService {
           repoId: record.repoId, taskId: record.taskId, mainRoot: record.mainRoot,
           worktreePath: record.worktreePath, branch: record.branch,
           prNumber: record.prNumber, prUrl: record.prUrl, merged: true,
-          sessionIds: request.sessionIds,
+          sessionIds: request.sessionIds, linked: record.linked,
         },
         due: previous?.due ?? Date.now() + POLL_MS,
         backoff: previous?.backoff ?? POLL_MS,

@@ -30,7 +30,7 @@ const T0 = 1_700_000_000_000;
 const closeOutIdentity = {
   repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
   prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
-  worktreePath: '/repo/task', branch: 'task',
+  worktreePath: '/repo/task', branch: 'task', linked: true,
 };
 
 const observe = (
@@ -133,6 +133,16 @@ describe('SqliteTaskEndStore', () => {
     expect(restarted?.steps.find((step) => step.step === 'learning')).toMatchObject({ state: 'failed', attempts: 1 });
     h.store().startCloseOutStep(first.runId, 'learning');
     expect(store.getCloseOut(first.runId)?.steps.find((step) => step.step === 'learning')?.attempts).toBe(2);
+  });
+
+  it('persists an unlinked (evidence-only) identity and reads it back as linked: false', () => {
+    const store = h.store();
+    const { record } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, taskId: 'TASK_2026_UNLINKED', linked: false,
+    });
+    expect(record.linked).toBe(false);
+    expect(h.store().getCloseOut(record.runId)?.linked).toBe(false);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record.linked).toBe(true);
   });
 
   it('keeps stored identity across canonical roots and worktree drift', () => {

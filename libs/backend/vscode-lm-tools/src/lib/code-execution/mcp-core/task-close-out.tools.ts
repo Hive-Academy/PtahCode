@@ -12,6 +12,14 @@ export const TaskCloseOutArgsSchema = z
   .object({
     taskId,
     workspaceRoot: z.string().min(1),
+    /**
+     * Evidence-only close-out when no live session link exists (worktree or
+     * session long gone): confirms via this branch's merged PR instead.
+     * Ignored when a live link already has its own branch.
+     */
+    branch: z.string().min(1).optional(),
+    /** Optional cross-check against the resolved PR's own number. */
+    prNumber: z.number().int().positive().optional(),
   })
   .strict();
 export const TaskCloseOutStatusArgsSchema = z
@@ -21,13 +29,16 @@ export const TaskCloseOutStatusArgsSchema = z
 export const taskCloseOutTool: MCPToolDefinition = {
   name: 'ptah_task_close_out',
   description:
-    'After a merged PR, start or retry task close-out: memory curation, skill harvest ' +
-    '(not run on Stop) and cleanup evaluation. Poll ptah_task_close_out_status with the runId.',
+    'After a merged PR, start or retry task close-out: memory curation, skill harvest, ' +
+    'cleanup. Poll ptah_task_close_out_status with runId. No link? Pass branch ' +
+    '(+prNumber) as merge evidence.',
   inputSchema: {
     type: 'object',
     properties: {
       taskId: { type: 'string' },
       workspaceRoot: { type: 'string' },
+      branch: { type: 'string' },
+      prNumber: { type: 'number' },
     },
     required: ['taskId', 'workspaceRoot'],
     additionalProperties: false,
