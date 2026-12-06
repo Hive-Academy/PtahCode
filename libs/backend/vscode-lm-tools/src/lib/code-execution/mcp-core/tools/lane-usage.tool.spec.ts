@@ -303,20 +303,14 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       const entry = laneOf(report, 'grok');
       expect(entry.statusLines).toEqual(formatLimitStatusLines(grokLimit, NOW));
       expect(entry.why.startsWith(blockedColumn(block))).toBe(true);
-      // The list cell carries the same blocked text. `formatAgentList` has no
-      // `now` parameter of its own (it defaults to real `Date.now()`), and
-      // TASK_2026_2408's D5 re-read (`currentLaneLimitVerdict`) now expires an
-      // estimated-reset recent-failure verdict once `RECENT_FAILURE_BLOCK_MS`
-      // has elapsed since `lastUsageLimitAt` — real time, not this file's
-      // fixed `NOW` — so the real clock must be pinned for this one call.
-      const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
-      try {
-        expect(formatAgentList([grok.row], undefined, [grokLimit])).toContain(
-          'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source',
-        );
-      } finally {
-        dateNowSpy.mockRestore();
-      }
+      // The list cell carries the same blocked text. TASK_2026_2408's D5
+      // re-read (`currentLaneLimitVerdict`) now expires an estimated-reset
+      // recent-failure verdict once `RECENT_FAILURE_BLOCK_MS` has elapsed
+      // since `lastUsageLimitAt`, so `now` must be this file's fixed `NOW`,
+      // not `formatAgentList`'s default real `Date.now()`.
+      expect(formatAgentList([grok.row], undefined, [grokLimit], NOW)).toContain(
+        'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source',
+      );
       expect(report.alternatives).toEqual({
         confirmedRoom: ['codex'],
         nearLimit: [],
