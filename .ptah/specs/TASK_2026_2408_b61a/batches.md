@@ -505,21 +505,36 @@ no gaps found, so no new spec files were needed:
 - Pin to a confirmed-room+parsed-reset lane still spawns: `spawn-route-resolver.spec.ts`
   (case added in Batch 8).
 
-Verify command 1 (`--related`, 6 projects): 5 succeeded, 4 cached, 1 failed — the failure reused
-the same cached terminal output already diagnosed in Batch 7/8 (the pre-existing, out-of-scope
-`formatAgentList`/`formatPlanLimitsSection` calendar-drift bug in `mcp-response-formatter.ts`/
-`agent-limit.formatter.ts`, neither file in any batch's write set). No new regression.
+Verify command 1 (`--related`, 6 projects), first run: 5 succeeded, 4 cached, 1 failed — the
+`formatAgentList`/`formatPlanLimitsSection` clock bug flagged in Batch 7/8's notes. **That "pre-
+existing, out-of-scope" call was wrong** (parent flagged it): confirmed by running the identical
+call against `main` (passes there, since Batch 2's D5 re-read elapsed-time expiry is new on this
+branch). Fixed in the Phase B review round-1 fix commit (`a2964a76e8`, clock-pinned tests) and
+then properly in `1f389ecce9` (`fix(vscode-lm-tools): pass now to plan-limits formatter`) per the
+parent's decision: `formatAgentList` now takes an optional `now` (default `Date.now()`, so
+production callers are unaffected) threaded to `formatLimitStatusLines`/
+`formatPlanLimitsSection`/`formatAlternatives`. Re-ran after both fix commits: `--related` for
+the same 6 projects is 5/6 succeeded (cache hit on the one already-diagnosed `vscode-lm-tools`
+failure, now reduced to only the 2 genuinely environmental cases below — the 3 clock-dependent
+tests pass).
 
-Verify command 2 (`lint,typecheck`, 6 projects + `ptah-electron`): 13/14 succeeded; the 1 failure
-was `ptah-electron:typecheck` — a Node OOM ("JavaScript heap out of memory") during `tsc --noEmit`,
-not a type error. Confirmed environmental, not a regression: (a) this branch has zero commits and
-zero diff under `apps/ptah-electron` (`git log`/`git diff --stat main..HEAD -- apps/ptah-electron`
-both empty); (b) rerunning the identical `tsc --noEmit --project apps/ptah-electron/tsconfig.app.json`
-with `NODE_OPTIONS=--max-old-space-size=6144` (more heap headroom, no other change) completes with
-exit 0 and zero errors; (c) `node scripts/verify.mjs --status` showed only 5.0 GB free at the time,
-matching the "near heap limit" V8 auto-sizing crash signature rather than a code-size change. Left
-unfixed (raising Node heap limits workspace-wide is out of scope for this task); flagged here for
-whoever owns CI/dev-machine memory headroom for `ptah-electron`'s typecheck.
+Verify command 2 (`lint,typecheck`, 6 projects + `ptah-electron`), re-run after both fix commits:
+13/14 succeeded; the 1 failure is still `ptah-electron:typecheck` — a Node OOM ("JavaScript heap
+out of memory") during `tsc --noEmit`, not a type error. Confirmed environmental, not a
+regression, both before and after the fix commits: (a) this branch has zero commits and zero
+diff under `apps/ptah-electron` (`git log`/`git diff --stat main..HEAD -- apps/ptah-electron`
+both empty; `mcp-response-formatter.ts` is not imported by `ptah-electron`'s own typecheck
+project in a way that changed its error count — 0 errors both times); (b) rerunning the identical
+`tsc --noEmit --project apps/ptah-electron/tsconfig.app.json` with
+`NODE_OPTIONS=--max-old-space-size=6144` (more heap headroom, no other change) completes with
+exit 0 and zero errors, both before and after; (c) `node scripts/verify.mjs --status` showed only
+5.0 GB free at the time, matching the "near heap limit" V8 auto-sizing crash signature rather
+than a code-size change. Left unfixed (raising Node heap limits workspace-wide is out of scope
+for this task); flagged here for whoever owns CI/dev-machine memory headroom for
+`ptah-electron`'s typecheck. Also still present, also environmental, also unaffected by the fix
+commits: one `mcp-response-formatter.spec.ts` Jest-worker OOM (175/175 pass with
+`NODE_OPTIONS=--max-old-space-size=6144`) and one `code-namespace.nav.spec.ts` Windows `EPERM`
+creating a symlink.
 
 ## Batch verification (applies to every batch)
 

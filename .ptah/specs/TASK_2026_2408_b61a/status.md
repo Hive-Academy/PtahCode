@@ -1,6 +1,6 @@
 # Status - TASK_2026_2408_b61a
 
-Updated: 2026-12-06 (Batch 10 done — all 10/10 batches complete; starting PR flow)
+Updated: 2026-12-06 (Batch 10 re-verified green; Phase B review closed APPROVED; PR flow next)
 
 ## Done (10/10 batches, all committed on feat/limit-window-reset, no push yet)
 
@@ -180,15 +180,35 @@ out-of-batch production file. All verify green:
 `--related` 2476/2505 (only the 2 already-diagnosed environmental failures remain), lint+typecheck
 2/2 (`.ptah/tmp/phase-b-fix-related.log`, `.ptah/tmp/phase-b-fix-lint-typecheck.log`).
 
+## Phase B review, round 2 — APPROVED, closed
+
+Resumed the same lane for round 2; confirmed all 4 round-1 findings resolved and non-vacuous.
+Also independently sanity-checked the parent's `now`-threading decision (below) as sound,
+properly scoped, and not papering over a production bug. No remaining findings.
+
+## `formatAgentList` now-threading fix (parent decision, commit `1f389ecce9`)
+
+Parent decided the clock-dependent `formatAgentList` bug must be fixed properly in this PR
+(CI runs the full `vscode-lm-tools` test target, and the bug now reproduces on `main` too, not
+just this branch) rather than left as a test-only `Date.now()` spy. Added an optional `now`
+parameter to `formatAgentList` (default `Date.now()`, so the 2 production call sites in
+`protocol-dispatcher.ts`/`agent-tool.dispatcher.ts` are unaffected), threaded to
+`formatLimitStatusLines`/`formatPlanLimitsSection`/`formatAlternatives` (all three already took
+`now`). Replaced the 3 `jest.spyOn(Date, 'now')` hacks with a direct `now: NOW` / 4th-arg call.
+Re-ran Batch 10's both verify commands after this fix (and after the Phase B fix commit): same
+2 genuinely environmental failures only (ptah-electron:typecheck OOM, confirmed 0 errors with
+more heap both before and after; mcp-response-formatter.spec.ts OOM, 175/175 with more heap;
+code-namespace.nav.spec.ts Windows EPERM) — no regression from either fix commit.
+
 ## Remaining
 
-- Resume the Phase B review lane (same CLI session, like Phase A's round 2) for a focused
-  re-check of just these fixes; fold in any further findings.
-- Then: full PR flow — commit the code fix (this session) and the docs update separately per
-  this task's usual pattern, push (background), open PR against main (title <70 chars, `##
-  Summary`/`## Test plan` with real results, noting the corrected diagnosis and the still-open
-  environmental OOM/EPERM), watch CI/reviews, fix actionable findings, set task.md to in_review.
-  Do NOT merge. Not started.
+- Full PR flow: push the 5 commits since the last report (`a2964a76e8` Phase B fix,
+  `b4dc57fe5b` Batch-10/Phase-B-round-1 docs, `1f389ecce9` now-threading fix, `ad3142d4d2`
+  Phase-B-round-2 docs — plus whatever commit marks Batch 10's re-verify), open PR against main
+  (title <70 chars, `## Summary`/`## Test plan` with real results, noting the corrected
+  diagnosis and the still-open environmental OOM/EPERM items), watch CI/reviews, fix actionable
+  findings, set task.md to in_review. Do NOT merge. Not started.
+- Re-confirm migration 0089 is still free on origin/main immediately before the push.
 - Re-confirm migration 0089 is still free on origin/main immediately before the push.
 - Report final PR state to the parent session.
 
