@@ -41,8 +41,7 @@ correction in agent-lanes §6; any code you change is independently reviewed bef
    `depth.value`; for null values, use the rules above. An explicit user choice wins.
    Record the choice and any user override in `decisions.md`, along with each answer's
    `source`, `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its
-   threshold, plus `usage`. If the tool is not listed, use the rules above.
-   `reasons` and `usage`. If the tool is not listed, use the rules above.
+   threshold, plus `reasons` and `usage`. If the tool is not listed, use the rules above.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
 
