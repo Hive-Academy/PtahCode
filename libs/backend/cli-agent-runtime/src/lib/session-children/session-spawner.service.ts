@@ -603,7 +603,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         parentSessionId: eligibility.caller,
       });
     } catch {
-      // Unknown is the same risk as named: a card with no model always starts.
+      // degradation-audit: optional-capability — unknown is the same risk as
+      // named: a card with no model always starts.
       return true;
     }
   }

@@ -1404,9 +1404,7 @@ export class ChatSessionService {
    * `resolveAgentChildModel` always refuses with `model-catalog-unavailable`
    * before provisioning. Takes the same `workspaceRoot` as that method so the
    * `inheritedSource` short-circuit activates the same way for a non-native
-   * active provider. A thrown gate failure is reported as named too:
-   * `resolveAgentChildModel` already refuses on any such throw regardless
-   * of cause, so this stays consistent with the refusal it is predicting.
+   * active provider.
    */
   async isNamedAccountParent(input: {
     readonly workspaceRoot: string;
@@ -1420,6 +1418,9 @@ export class ChatSessionService {
       });
       return Boolean(account);
     } catch {
+      // degradation-audit: optional-capability — a thrown gate failure is
+      // reported as named too: resolveAgentChildModel already refuses on
+      // any such throw regardless of cause.
       return true;
     }
   }
