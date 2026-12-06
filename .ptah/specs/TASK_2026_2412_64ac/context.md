@@ -51,6 +51,9 @@ fields (phases 1–4).
 |---|---|---|---|
 | Research | TASK_2026_2411_9a3b | #1691 | in_review |
 | 0 provider-free fixes | TASK_2026_2412_64ac | – | in_progress |
+| 0 / P5a S1 sidebar task folder fix | TASK_2026_2414_0b2e | #1697 | in_review |
+| 0 / P6 Kanban width + card redesign | TASK_2026_2413_6a32 | #1692 | in_review |
+| 0 / P1–P5b, P4 | – | – | not started (awaiting user go-ahead) |
 | 1 TaskSource port + overlay store | – | – | not started |
 | 2 GitHub Issues | – | – | not started |
 | 3 GitHub Projects v2 | – | – | not started |
