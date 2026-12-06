@@ -1,4 +1,3 @@
-import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { TaskSpecSummary } from '@ptah-extension/shared';
 import { TaskCardBadgesComponent } from './task-card-badges.component';
@@ -55,26 +54,6 @@ describe('TaskCardBadgesComponent', () => {
     const root = render({ duplicates: ['TASK_2026_1', 'TASK_2026_2'] });
     expect(q(root, 'task-card-duplicate')?.getAttribute('title')).toBe(
       'Duplicates: TASK_2026_1, TASK_2026_2',
-    );
-  });
-
-  it('projects content at the end of the row', () => {
-    @Component({
-      standalone: true,
-      imports: [TaskCardBadgesComponent],
-      template: `<ptah-task-card-badges type="BUGFIX"
-        ><span data-testid="projected">3d ago</span></ptah-task-card-badges
-      >`,
-    })
-    class HostComponent {}
-
-    const fixture = TestBed.createComponent(HostComponent);
-    fixture.detectChanges();
-    const row = (fixture.nativeElement as HTMLElement).querySelector(
-      '[data-testid="task-card-meta"]',
-    );
-    expect(row?.lastElementChild?.getAttribute('data-testid')).toBe(
-      'projected',
     );
   });
 });

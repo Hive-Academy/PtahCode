@@ -165,3 +165,95 @@ At 1280 and 1600 the lane is 260px and the card is 232px (242px in the scroll-gu
 - **Viewport widths.** Used 1600x1000 and 1280x800 as asked, plus a 1600x2600 view for whole-lane review. Reversible: yes.
 - **Contrast backgrounds.** Used the composited card surface and not the glass backdrop. Reason: the card is opaque. Reversible: yes.
 - **Stress data.** Added one parent with 12 sub-tasks and 12 dependencies and 11 related (not in the brief) to test strip wrapping at 260px.
+
+## Re-check after fix pass
+
+Head `d31cc2c91e` (committed). Electron only, same method and temp workspace as "Environment" above (36 carriers, all six lanes populated).
+
+### Environment (re-check)
+
+- Rebuilt under the verify lock: `electron-build-p6c` (`nx build-dev ptah-electron`, exit 0, `.ptah/tmp/vr-build-p6c.log`) and `electron-build-p6c-renderer` (`nx copy-renderer-dev ptah-electron`, exit 0, `.ptah/tmp/vr-build-p6c-renderer.log`).
+- Renderer chunk `dist/apps/ptah-electron/renderer/chunk-4JPLYN6I.js` contains `min-w-[240px]`. No renderer chunk contains `min-w-[260px]` any more.
+- Launched with `--remote-debugging-port=9335`, driven by Playwright over CDP, widths by `Emulation.setDeviceMetricsOverride` (DPR 1; DPR 3 for card crops). Themes `ptah-glass` and `ptah-glass-light` through the theme menu. Theme restored to `ptah-glass` and verified.
+- Cleanup: killed only the PIDs whose command line held port 9335 (env.exe 11032, node.exe 13396, electron.exe 26744 and 10328). One `electron.exe` is still running; it was not started by this check (no 9335 in its command line).
+- Screenshots: `screenshots/recheck-*.png` (34 files): `recheck-{dark,light}-{1600,1280}-board.png`, `-1600-board-scrolled-right`, `-1600-tall`, `-card-*` (DPR 3 crops), `-hover-*`.
+- Note: `git status` in the worktree shows `task-card.component.ts` and its spec as modified. I did not edit them. The build above came from those working-tree files, not only from the committed head. Please check that this edit is intended before relying on this verdict.
+
+### Verdict: REJECTED (1 visual-breaking, 2 serious, 3 moderate). Score 6/10
+
+The fix pass cleared the status footer and mostly cleared the age row, but moving the age into the backlog/blocked footer broke that footer at the new 240px lane width.
+
+### Per-item results
+
+| # | Item | Result |
+| - | ---- | ------ |
+| 1 | Six lanes fit at 1600, no horizontal scroll | FAIL (28px) |
+| 2 | Age never alone on its own row | PARTIAL (7 of 36 cards still alone) |
+| 3 | No status footer line | PASS |
+| 4 | Ring track visible | IMPROVED, still under 3:1 |
+| 5 | 60% borders, chips, avatar | Dark PASS; light under 3:1 on pills and badges |
+| 6 | Dependency, related, updated tooltips | PASS (native `title`) |
+| 7 | Todo progress bar | NOT EXERCISED |
+
+### Findings
+
+#### Visual breaking
+
+**B1. Backlog and blocked card footer overflows: the age overlaps the Start button and the executor menu button is cut off.**
+- Evidence: `recheck-dark-1600-board.png`, `recheck-dark-card-backlog-plain.png`, `recheck-light-card-blocked-stats.png`. All 20 footer cards (19 backlog and the blocked card) at 1600 and 1280, both themes.
+- Measured (card body 190px wide, x 84 to 274): the `time` text spans 170 to 206 and the Start button spans 199 to 265, so 7px of overlap. The updated host is only 37px wide, so its text overflows it. The executor menu button ends at x=294, 20px past the body edge (16px on the blocked card, whose body is 200px). The card clips it. The person-icon button is visibly cut in half.
+- Cause: footer content (Isolate toggle 62px + age + Start 66px + menu 30px + gaps) is wider than a 190px body. The row did not fit at 261px before and does not fit at 190px now.
+- Fix: `task-card.component.ts` footer row (`data-testid=task-card-actions`). Let the row wrap (`flex-wrap`), or give the age `shrink-0` and move the Isolate toggle or the age to a second row, or hide the age below a container width.
+
+#### Serious
+
+**S1. Horizontal scroll with all six lanes populated at 1600, and the Cancelled lane is cut.**
+- Evidence: `recheck-dark-1600-board.png`, `recheck-dark-1600-board-scrolled-right.png`. Lanes are 240px wide at x 64, 316, 568, 820, 1072, 1324. Scroller `scrollWidth 1532` against `clientWidth 1504` (28px scroll, `overflow-x:auto`, 16px side padding). The Cancelled lane ends at x=1564 while the scroller ends at x=1552, so the lane's right 12px (including the count badge "2") is cut. At 1280 the scrollWidth is 1532 against 1184.
+- Needs 6 x 240 + 5 x 12 + 32 = 1532 against 1504. The fix needs 28px more space: 6 x 235, or a smaller gap or side padding, or `min-w-[232px]`. Note this sits against the card footer fit in B1, which also needs width.
+
+**S2. The age is still alone on its own row in 7 of 36 cards.**
+- Evidence: `recheck-dark-card-parent-ring-stats.png` ("12h ago" under the dependency and related counts), `recheck-dark-1600-board.png`.
+- Pattern: it is correct on all 20 backlog and blocked cards (footer) and on most plain cards (end of the badge row, y within 1px of the badges). It wraps alone when the row before it is full:
+  - badge row of type + estimate + executor, at 212 to 222px card width: "Child one of parent", "In review research", "Child two done", "Complete child A", "Complete child B" (5 cards; the age sits 20px below the badges);
+  - stats strip with the ring pill (139 to 147px) or with deps + related (100 + 63px): "Parent feature with partial sub-tasks", "Parent with all sub-tasks complete" (2 cards).
+- Impact: these cards are about 20px taller than needed. Type + estimate + executor is the common case for any card with an executor.
+- Fix: `task-card-updated` should shrink or drop its icon when the row is full, or move to the footer line for all non-backlog cards, or hide the "ago" text and show only the number plus icon.
+
+#### Moderate
+
+**M1. Ring track is still below 3:1.** Track is `currentColor` at 28% (`--ptah-ring-track`). Dark 2.36:1 against `rgb(32,35,41)` (was 1.35). Light 1.79:1 against the card (was 1.4). The filled arc is 9.49:1 dark and 6.06:1 light. The "1 / 4" text carries the value, so this is not an AA failure of information, but the 3:1 non-text target is missed. A track alpha of about 36% in dark and about 50% in light would reach 3:1 (computed, not rendered).
+
+**M2. Light-theme 60% borders are under 3:1.** Border against the adjacent card surface, dark / light:
+- status pills: backlog and cancelled 5.13 / 2.97; in progress 3.86 / 2.83; blocked 3.60 / 2.99; in review 4.07 / 2.50; done 4.29 / 2.71;
+- type badges: FEATURE and SAAS_INIT 4.67 / 2.80; BUGFIX 3.60 / 2.99; REFACTORING and DEVOPS 3.86 / 2.83; DOCUMENTATION 4.29 / 2.71; RESEARCH and CREATIVE 4.07 / 2.50.
+- All dark values pass. In light, every state is under 3:1 (2.50 to 2.99). The text inside meets AA (light minimum 4.52:1 for in review, research and creative; dark minimum 6.25:1), so the border is secondary. Raise the light-theme border mix to about 75% to clear 3:1.
+
+**M3. A truncated label chip is cut on both sides with no ellipsis.** `recheck-light-card-blocked-stats.png` shows "l-by-infrastructure-team-a" for `blocked-by-infrastructure-team-approval`. The chips have `justify-center truncate` with `max-w-[9rem]`, so overflow clips both ends. 2 of 20 chips are truncated (`kanban-board-layout-regression`, `blocked-by-infrastructure-team-approval`). Fix: drop `justify-center`, or put the text in an inner `truncate` span (the title already carries the full text).
+
+#### Minor
+
+- Executor avatar initial is 9px bold in a 16x16 disc. Contrast is 15.7:1 dark and 15.4:1 light, so it passes, but 9px is smaller than the other 11px text. Every executor name here starts with a distinct letter except `claude` and `codex`, which both show "c".
+- Executor badge has no border (transparent, so no 60% border). The avatar disc carries its identity. No issue found.
+- Label chips, including 1-character ones (`r`, `a`, `b`, `c`, `x`): 24x16, not truncated, text contrast 6.38:1 minimum. Chip borders against the dark card are 1.99 to 3.04 (indigo, red, orange pastel fills); the pale fills, not the borders, set the chip apart. Light borders 4.32 to 6.60.
+
+### Item 3: status footer
+
+0 of 36 cards have a status text line outside the status pill and the dropdown, in both themes and both widths. The `border-t` that remains belongs to the 20 footer rows (Isolate, Start). PASS.
+
+### Item 6: tooltips
+
+Hovering the stat on the card in both themes: `:hover` true, and `elementFromPoint` at the stat centre returns the stat, so the card's stretched link does not cover it.
+- Dependencies: `Depends on: TASK_2026_9001_pa1, TASK_2026_9004_pa4` (also on the blocked card: `Depends on: TASK_2026_9006_pa6`).
+- Related: `Related: TASK_2026_9005_pa5, TASK_2026_9006_pa6, TASK_2026_9007_pa7`.
+- Updated: `Updated 12/6/2026, 6:42:23 AM` (hit area 59x14; 37x14 on plain cards).
+- These are native `title` tooltips drawn by the OS, so CDP screenshots cannot capture the bubble. Screenshots `recheck-*-hover-*.png` show the card with the pointer on the stat. The tooltip text was verified from the attribute, not from a rendered bubble.
+
+### Item 7: todo progress bar
+
+Not exercised. The bar needs a linked session that reported todos. Links come from the host RPC (`TaskSessionLinksService`) and the host's session store, and the temp workspace has none. I could not seed that without creating real sessions or touching the user's data, so I did not. The sessions row and the bar remain unverified.
+
+### Not covered
+
+- Widths came from CDP emulation, not an OS window resize.
+- Native tooltip bubbles (see item 6).
+- No test was run.

@@ -5,7 +5,7 @@ import {
   input,
   output,
 } from '@angular/core';
-import { GitBranch, History, Link2, LucideAngularModule } from 'lucide-angular';
+import { GitBranch, Link2, LucideAngularModule } from 'lucide-angular';
 import type { TaskChildRollup } from '@ptah-extension/shared';
 import {
   PtahButtonDirective,
@@ -15,11 +15,16 @@ import {
 } from '@ptah-extension/ui';
 
 /**
- * The card's "updated" age, e.g. `3d ago`, with the absolute time as its
- * hover title and a `<time datetime>` for machines. The card places it at the
- * end of whichever row it already has (footer, stats strip or meta row), so
- * it never takes a row of its own. Render it only when {@link hasUpdatedAge}
- * holds.
+ * The card's "updated" age in compact form (`17m`, `3d`, `2mo`), with a
+ * `<time datetime>` for machines. It has one place on every card: the header
+ * row, right-aligned before the warning icon and status menu, so it never
+ * takes a row of its own and never competes with the footer for width. Render
+ * it only when {@link hasUpdatedAge} holds.
+ *
+ * The compact glyph alone does not say what it measures, so the host's
+ * accessible name is the full sentence (`Updated 3d ago`) and its title adds
+ * the absolute time. The visible glyph is hidden from assistive tech so the
+ * age is not read twice.
  *
  * Raised above the card title's `::after` overlay (`relative z-10`) so the
  * title tooltip is reachable.
@@ -36,33 +41,41 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class:
-      'relative z-10 inline-flex items-center gap-1 text-[11px] leading-tight text-base-content-muted',
+      'relative z-10 inline-flex shrink-0 items-center whitespace-nowrap text-[11px] leading-none tabular-nums text-base-content-muted',
     'data-testid': 'task-card-stat-updated',
-    '[title]': "'Updated ' + updatedAbsolute()",
+    role: 'note',
+    '[attr.aria-label]': 'label()',
+    '[title]': 'title()',
   },
   template: `
-    <lucide-angular
-      [img]="HistoryIcon"
-      class="h-3 w-3 shrink-0"
-      aria-hidden="true"
-    />
-    <span class="sr-only">Updated </span>
-    <time class="whitespace-nowrap tabular-nums" [attr.datetime]="updated()">{{
-      age()
-    }}</time>
+    <time aria-hidden="true" [attr.datetime]="updated()">{{ compact() }}</time>
   `,
 })
 export class TaskCardUpdatedComponent {
   public readonly updated = input<string | null>(null);
 
-  protected readonly age = computed(() =>
+  /** `3d ago`, `just now`, `in 5m`: the full relative text. */
+  private readonly relative = computed(() =>
     formatRelative(this.updated() ?? '', Date.now()),
   );
-  protected readonly updatedAbsolute = computed(() =>
-    formatAbsolute(this.updated() ?? ''),
-  );
 
-  protected readonly HistoryIcon = History;
+  protected readonly compact = computed(() => compactAge(this.relative()));
+  protected readonly label = computed(() => `Updated ${this.relative()}`);
+  protected readonly title = computed(() => {
+    const absolute = formatAbsolute(this.updated() ?? '');
+    return absolute ? `${this.label()} (${absolute})` : this.label();
+  });
+}
+
+/**
+ * The header's compact age: `3d ago` -> `3d`, `just now` -> `now`. A future
+ * date (`in 5m`, a clock skew) keeps its `in`, so it never reads as the past.
+ */
+export function compactAge(relative: string): string {
+  if (relative === 'just now') return 'now';
+  return relative.endsWith(' ago')
+    ? relative.slice(0, -' ago'.length)
+    : relative;
 }
 
 /**
@@ -70,10 +83,9 @@ export class TaskCardUpdatedComponent {
  * charts and counts. It renders only the cells that have data, and the card
  * renders the strip only when at least one count does (see
  * {@link hasTaskCardStats}), so a card with nothing to count gains no row of
- * zeros. The updated age is not a reason to render the strip: the card passes
- * `updated` here only when the strip exists and the card has no footer.
+ * zeros. The updated age is not part of the strip: it lives in the card header.
  *
- * The cells with a hover title (dependencies, related, updated) are raised
+ * The cells with a hover title (dependencies and related) are raised
  * above the card title's `::after` overlay (`relative z-10`, as the card body
  * raises its controls), so their tooltips are reachable. Everywhere else a
  * click still lands on the overlay and opens the card.
@@ -85,12 +97,7 @@ export class TaskCardUpdatedComponent {
 @Component({
   selector: 'ptah-task-card-stats',
   standalone: true,
-  imports: [
-    LucideAngularModule,
-    PtahButtonDirective,
-    PtahRingComponent,
-    TaskCardUpdatedComponent,
-  ],
+  imports: [LucideAngularModule, PtahButtonDirective, PtahRingComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -114,11 +121,13 @@ export class TaskCardUpdatedComponent {
           data-testid="task-card-rollup"
           (click)="$event.stopPropagation(); filterChildren.emit()"
         >
-          <!-- The track is base-content at 28%: the ring's default track
-               (surface-border-strong) is about 1.4:1 on the card, so a
-               partial ring read as a short arc instead of a gauge. -->
+          <!-- The track is base-content at 50%: the ring's default track
+               (surface-border-strong) is about 1.4:1 on the card, and 28%
+               measured 2.36:1 dark and 1.79:1 light. 50% is the light-theme
+               figure for 3:1 non-text contrast (SC 1.4.11); dark needs 36%,
+               so one value clears both. -->
           <ptah-ring
-            class="[--ptah-ring-track:color-mix(in_oklch,currentColor_28%,transparent)]"
+            class="[--ptah-ring-track:color-mix(in_oklch,currentColor_50%,transparent)]"
             size="inline"
             tone="ok"
             [bare]="true"
@@ -149,9 +158,10 @@ export class TaskCardUpdatedComponent {
             aria-hidden="true"
           />
           <span class="text-base-content-muted"
-            ><span class="text-[12px] font-semibold tabular-nums text-base-content">{{
-              dependsOn().length
-            }}</span>
+            ><span
+              class="text-[12px] font-semibold tabular-nums text-base-content"
+              >{{ dependsOn().length }}</span
+            >
             {{ dependsOn().length === 1 ? 'dependency' : 'dependencies' }}</span
           >
         </span>
@@ -168,15 +178,13 @@ export class TaskCardUpdatedComponent {
             aria-hidden="true"
           />
           <span class="text-base-content-muted"
-            ><span class="text-[12px] font-semibold tabular-nums text-base-content">{{
-              relatesTo().length
-            }}</span>
+            ><span
+              class="text-[12px] font-semibold tabular-nums text-base-content"
+              >{{ relatesTo().length }}</span
+            >
             related</span
           >
         </span>
-      }
-      @if (updated(); as when) {
-        <ptah-task-card-updated class="ml-auto" [updated]="when" />
       }
     </div>
   `,
@@ -187,8 +195,6 @@ export class TaskCardStatsComponent {
   public readonly rollupActionTitle = input('');
   public readonly dependsOn = input<readonly string[]>([]);
   public readonly relatesTo = input<readonly string[]>([]);
-  /** The updated date, when the card shows its age in this strip. */
-  public readonly updated = input<string | null>(null);
   /** The card's roving tab index, applied to the rollup control. */
   public readonly tabIndex = input(-1);
 
@@ -199,10 +205,7 @@ export class TaskCardStatsComponent {
   protected readonly Link2Icon = Link2;
 }
 
-/**
- * Whether a task has a count for {@link TaskCardStatsComponent} to show. The
- * updated age alone is not enough: it never takes a row of its own.
- */
+/** Whether a task has a count for {@link TaskCardStatsComponent} to show. */
 export function hasTaskCardStats(stats: {
   readonly rollup: TaskChildRollup | null;
   readonly dependsOn: readonly string[];

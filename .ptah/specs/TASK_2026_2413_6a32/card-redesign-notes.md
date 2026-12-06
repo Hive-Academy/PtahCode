@@ -77,3 +77,34 @@ Not run, as the brief requires: no build, serve or e2e, and no visual check in E
 | `npm run verify -- -t typecheck-templates -p ptah-extension-webview` | **1/1 task succeeded.** |
 
 Not run: build, serve, e2e and a visual check in Electron. The new placements (age in footer, stats strip and meta row) and the ring track want a visual re-check.
+
+## Fix pass 2 (re-check B1, S1, S2, M1-M3)
+
+Kept the coordinator's uncommitted edit: the status pill binds one static `[class.text-…]` per status, because the ui-class-audit rejects `[class]="statusInk()"`. No new dynamic `[class]` or `[ngClass]` was added.
+
+| Finding | Change |
+| --- | --- |
+| B1 + S2 updated age | The age has one place on every card: the header row, right-aligned in the end group before the warning icon and the status menu (`data-testid="task-card-header-end"`). It is gone from the footer, the stats strip and the meta row. `updatedPlacement` became `hasAge`. The stats strip lost its `updated` input, and the badges component lost its `<ng-content>` slot and that spec. `TaskCardUpdatedComponent` shows a compact age (`17m`, `3d`, `2mo`, `now`) through the new `compactAge()`, with no icon. Its host has `role="note"`, `aria-label="Updated 3d ago"` and `title="Updated 3d ago (<absolute time>)"`. The visible `<time datetime>` is `aria-hidden`. It keeps `data-testid="task-card-stat-updated"`, `relative z-10` and `shrink-0`. |
+| Header fit at a 190px body | The row is `flex-nowrap` (`data-testid="task-card-header"`). The checkbox, the pending spinner, the end group and the age are all shrink-0, and the status pill (`min-w-0`, word in a `truncate` span) is the only item that shrinks. Worst case: checkbox 24 + pill margin 6 + spinner 16 + age ~27 + warning 12 + menu 32 + 5 gaps 20 = 137px, which leaves about 53px for the pill. "In Progress" (~84px) ends in an ellipsis when the spinner and the warning are both shown, and fits whole without them. Specs pin these classes. jsdom cannot measure the layout, so the fit still needs a rendered check. |
+| B1 footer fit | The age is gone from the footer. The Isolate label is `min-w-0` and its word truncates. The Start/assign `join` is `shrink-0` (`data-testid="task-card-start-group"`). No in-flow element of the row has a fixed `w-*`. Only the 12px icons inside buttons and the out-of-flow agent menu do, and a spec checks this. Isolate ~62 + gap 8 + Start/assign ~96 = ~166px of a 190px body. |
+| M1 ring track | `--ptah-ring-track` mix 28% → 50% (`color-mix(in_oklch,currentColor_50%,transparent)`). This is the review's computed light-theme figure for 3:1. Dark needs 36%, so 50% clears both themes. The figure was computed, not rendered. |
+| M2 light badge borders | Left as is. The word inside the pill or badge carries the meaning (light text at 4.52:1 or more), and the 60% border is decorative, so SC 1.4.11 does not need it at 3:1. |
+| M3 label chips | Removed `justify-center` and added `text-center`. `min-w-[1.5rem]` and `max-w-[9rem]` are kept. The text now sits in a `<span class="ptah-badge-text flex-1">`, because the badge CSS (`ptah-badge.css`) says direct text in an inline-flex badge cannot show an ellipsis. `flex-1` lets `text-center` centre a short label, and a long label ends in an ellipsis on the right. |
+| S1 lane width | Not changed. The lane minimum stays `min-w-[240px]`. When all six lanes are populated, the board scrolls horizontally by design: 6 x 240 + 5 x 12 + 32 = 1532px against a 1504px scroller at 1600. The cards need the 240px for the header and footer fits above. |
+
+### Decisions
+
+- **Compact age has no icon.** Options: keep the 12px History icon, or drop it. Dropping it saves 16px of header width. The name and title say "Updated …". Reversible.
+- **Age host is `role="note"` with an `aria-label`.** A bare `aria-label` on a generic span is not reliably announced. The card's sessions summary already uses `role="note"` with a label. Reversible.
+- **`TaskCardUpdatedComponent` stays in `task-card-stats.component.ts`.** A new file would start at a 0 baseline in the ui-class-audit. Reversible.
+
+### Fix-pass-2 verification
+
+| Command | Result |
+| --- | --- |
+| `npx ts-node --transpile-only tools/ui-class-audit/check-ui-classes.ts` | exit 0. `TOTAL 790 blocked token(s) across 202 file(s); 0 token count(s) over baseline`. Raw-spacing: `TOTAL 470 … 0 over baseline`. `task-card.component.ts` `<dynamic>=2 (ok)`, unchanged. |
+| `npm run verify -- --related -p tasks-ui` (log `.ptah/tmp/card-fix2-related.log`) | First run: 1 failure, in my own footer-width spec. Its regex matched `min-w-0` and icon `w-3`. I rewrote it to check class tokens of in-flow elements. Final, after prettier: **24/24 suites, 784/784 tests passed**. |
+| `npm run verify -- -t lint,typecheck -p tasks-ui` | **2/2 tasks succeeded.** ESLint on the changed files: 0 errors, 1 warning (`max-lines`, `task-card.component.ts`, 962 > 700, already present). |
+| `npm run verify -- -t typecheck-templates -p ptah-extension-webview` | **1/1 task succeeded.** |
+
+Not run: build, serve, e2e and Electron. The header and footer fits at a 190px body, the label ellipsis and the 50% ring track all need a rendered re-check.

@@ -40,7 +40,6 @@ import {
   isStartableStatus,
   labelChipClass,
 } from '../../task-presentation';
-import { TASK_STATUS_INK } from '../../task-stage';
 import { TaskCardBadgesComponent } from './task-card-badges.component';
 import {
   TaskCardStatsComponent,
@@ -186,8 +185,17 @@ const HTTP_URL = /^https?:\/\//i;
         class="flex flex-col gap-2 [&_.dropdown]:z-20 [&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 [&_input]:relative [&_input]:z-10 [&_label]:relative [&_label]:z-10"
         data-testid="task-card-body"
       >
-        <!-- Header row: checkbox + id + warning + status menu -->
-        <div class="flex items-start justify-between gap-1">
+        <!-- Header row: checkbox, status pill, then right-aligned the pending
+             spinner or bulk outcome, the updated age, the warning icon and the
+             status menu. It never wraps: everything after the pill is
+             shrink-0, and the pill is the one item that shrinks (min-w-0, its
+             word truncates), so at a 190px body "In Progress" with a spinner,
+             a warning, the age and the menu gives way by ellipsis, not by a
+             second line or an overflow past the card edge. -->
+        <div
+          class="flex flex-nowrap items-start justify-between gap-1"
+          data-testid="task-card-header"
+        >
           <!-- The multi-select checkbox (FR-C4.1). It is the DISCOVERABLE half
                of the selection model: Ctrl-click and Shift-click do the same
                job faster, but neither announces itself, and a selection model
@@ -226,10 +234,19 @@ const HTTP_URL = /^https?:\/\//i;
                on a 10% tint of itself, with a dot. The word is the signal; the
                ink and the dot reinforce it (WCAG 1.4.1). Not a ptahBadge: the
                badge family owns its own ink, and the status ink is the
-               contract this lib already audits for status text. -->
+               contract this lib already audits for status text. One static
+               [class.x] per ink, not [class]="...": the UI class audit
+               rejects a dynamic class expression. The spec pins these to
+               TASK_STATUS_INK. -->
           <span
             class="ml-1.5 inline-flex h-5 min-w-0 items-center gap-1 self-center rounded-full border px-1.5 text-[11px] font-medium leading-none [background-color:color-mix(in_oklch,currentColor_10%,transparent)] [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
-            [class]="statusInk()"
+            [class.text-base-content-muted]="
+              task().status === 'backlog' || task().status === 'cancelled'
+            "
+            [class.text-state-run]="task().status === 'in_progress'"
+            [class.text-state-need]="task().status === 'in_review'"
+            [class.text-state-err]="task().status === 'blocked'"
+            [class.text-state-done]="task().status === 'done'"
             data-testid="task-card-status"
             [attr.data-status]="task().status"
           >
@@ -237,7 +254,9 @@ const HTTP_URL = /^https?:\/\//i;
               class="h-1.5 w-1.5 shrink-0 rounded-full bg-current"
               aria-hidden="true"
             ></span>
-            <span class="truncate">{{ statusLabel(task().status) }}</span>
+            <span class="truncate" data-testid="task-card-status-label">{{
+              statusLabel(task().status)
+            }}</span>
           </span>
           <span class="flex-1"></span>
           <!-- A write for THIS card is in flight (FR-C4.11). Per-card rather
@@ -284,7 +303,15 @@ const HTTP_URL = /^https?:\/\//i;
               }
             </span>
           }
-          <div class="flex items-center gap-1 flex-shrink-0">
+          <div
+            class="flex items-center gap-1 flex-shrink-0"
+            data-testid="task-card-header-end"
+          >
+            <!-- The updated age: its only place on the card, compact ("3d"),
+                 with the full sentence as its name and title. -->
+            @if (hasAge()) {
+              <ptah-task-card-updated [updated]="task().updated" />
+            }
             @if (!task().frontmatterValid) {
               <span
                 class="text-warning"
@@ -407,22 +434,13 @@ const HTTP_URL = /^https?:\/\//i;
         </div>
 
         <!-- Meta row: type, estimate, executor and duplicate
-             (TaskCardBadgesComponent). The updated age joins the end of this
-             row only when the card has neither a footer nor a stats strip to
-             carry it, so it never takes a row of its own. -->
+             (TaskCardBadgesComponent). -->
         <ptah-task-card-badges
           [type]="task().type"
           [estimate]="task().estimate"
           [executor]="task().executor"
           [duplicates]="task().duplicates"
-        >
-          @if (updatedPlacement() === 'meta') {
-            <ptah-task-card-updated
-              class="ml-auto"
-              [updated]="task().updated"
-            />
-          }
-        </ptah-task-card-badges>
+        />
 
         <!-- Label chips.        <!-- Label chips. Colour is hashed from the label text and is never the
              sole carrier of meaning — every chip renders the text the author
@@ -443,11 +461,15 @@ const HTTP_URL = /^https?:\/\//i;
                 ptahBadge
                 tone="neutral"
                 size="xs"
-                class="border font-medium text-[11px] max-w-[9rem] min-w-[1.5rem] justify-center truncate"
+                class="border font-medium text-[11px] max-w-[9rem] min-w-[1.5rem] text-center"
                 [class]="chipClass(label)"
                 [title]="'Label: ' + label"
               >
-                {{ label }}
+                <!-- The text sits in a .ptah-badge-text child: direct text in
+                     the inline-flex badge clips without an ellipsis. flex-1
+                     lets text-center centre a short label in the 1.5rem
+                     floor; a long one ends in an ellipsis on the right. -->
+                <span class="ptah-badge-text flex-1">{{ label }}</span>
               </span>
             }
             @if (hiddenLabels().length > 0) {
@@ -468,17 +490,13 @@ const HTTP_URL = /^https?:\/\//i;
 
         <!-- Stats strip: sub-task ring, dependency and relation counts. Rendered
              only when one of them has data, so a bare card keeps its four
-             blocks and gains no row of zeros. The updated age joins it only
-             on a card without a footer (see updatedPlacement). -->
+             blocks and gains no row of zeros. -->
         @if (hasStats()) {
           <ptah-task-card-stats
             [rollup]="childRollup()"
             [rollupActionTitle]="rollupActionTitle()"
             [dependsOn]="task().dependsOn"
             [relatesTo]="task().relatesTo"
-            [updated]="
-              updatedPlacement() === 'stats' ? task().updated : null
-            "
             [tabIndex]="rovingTabIndex()"
             (filterChildren)="filterChildren.emit(task().id)"
           />
@@ -605,17 +623,20 @@ const HTTP_URL = /^https?:\/\//i;
           </div>
         }
 
-        <!-- Actions: agent-managed worktree isolation toggle + Start, with
-             the updated age between them. Only backlog and blocked tasks are
-             startable. Every other card has no footer: the status pill in the
-             header already names its status. -->
+        <!-- Actions: agent-managed worktree isolation toggle + Start. Only
+             backlog and blocked tasks are startable. Every other card has no
+             footer: the status pill in the header already names its status.
+             Fits a 190px body: Isolate (~62px) + gap + Start/assign (~96px).
+             Start/assign never shrinks; the Isolate label is the item that
+             gives way (min-w-0, truncating word), so the assign button is
+             never pushed past the card edge. -->
         @if (canStart()) {
           <div
             class="flex items-center justify-between gap-2 border-t border-surface-border pt-2"
             data-testid="task-card-actions"
           >
             <label
-              class="flex cursor-pointer items-center gap-1"
+              class="flex min-w-0 cursor-pointer items-center gap-1"
               [title]="'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'"
             >
               <input
@@ -628,15 +649,11 @@ const HTTP_URL = /^https?:\/\//i;
                 (change)="onIsolateToggle($event)"
                 aria-label="Run implementation in an isolated git worktree"
               />
-              <span class="text-[11px] text-base-content">Isolate</span>
+              <span class="truncate text-[11px] text-base-content"
+                >Isolate</span
+              >
             </label>
-            @if (updatedPlacement() === 'footer') {
-              <ptah-task-card-updated
-                class="ml-auto min-w-0"
-                [updated]="task().updated"
-              />
-            }
-            <div class="join">
+            <div class="join shrink-0" data-testid="task-card-start-group">
               <button
                 type="button"
                 ptahButton
@@ -976,11 +993,6 @@ export class TaskCardComponent {
       : `${hidden.length} more label(s): ${hidden.join(', ')}`;
   });
 
-  /** Status ink for the header pill — the lane dot's ink, see TASK_STATUS_INK. */
-  protected readonly statusInk = computed(
-    () => TASK_STATUS_INK[this.task().status],
-  );
-
   /** Whether the stats strip has any cell to render. */
   protected readonly hasStats = computed(() =>
     hasTaskCardStats({
@@ -990,19 +1002,10 @@ export class TaskCardComponent {
     }),
   );
 
-  /**
-   * Where the updated age renders, or `null` for no age. It never takes a
-   * row of its own: it shares the footer with Isolate and Start when the card
-   * has one, else the stats strip when that has other cells, else the end of
-   * the meta row.
-   */
-  protected readonly updatedPlacement = computed<
-    'footer' | 'stats' | 'meta' | null
-  >(() => {
-    if (!hasUpdatedAge(this.task().updated)) return null;
-    if (this.canStart()) return 'footer';
-    return this.hasStats() ? 'stats' : 'meta';
-  });
+  /** Whether the header shows an updated age (the date parses). */
+  protected readonly hasAge = computed(() =>
+    hasUpdatedAge(this.task().updated),
+  );
 
   /**
    * Child counts for this task, or `null` when it has none.

@@ -43,8 +43,7 @@ const TASK_TYPE_ICONS: Record<TaskType, LucideIconData> = {
 
 /**
  * The card's meta row: type, estimate, executor and the duplicate marker.
- * Presentational only. Projected content (the card's updated age, when it has
- * no other row to sit on) renders at the end of the row.
+ * Presentational only.
  */
 @Component({
   selector: 'ptah-task-card-badges',
@@ -134,7 +133,6 @@ const TASK_TYPE_ICONS: Record<TaskType, LucideIconData> = {
         duplicate
       </span>
     }
-    <ng-content />
   `,
 })
 export class TaskCardBadgesComponent {

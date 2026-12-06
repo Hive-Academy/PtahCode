@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   buildTaskGraph,
+  TASK_STATUSES,
   type SessionPrLinkSummary,
   type TaskGraph,
   type TaskLinkedSession,
@@ -9,10 +10,12 @@ import {
 } from '@ptah-extension/shared';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
 import { LABEL_CHIP_CLASSES, labelChipClass } from '../../task-presentation';
+import { TASK_STATUS_INK } from '../../task-stage';
 import {
   TaskCardComponent,
   type TaskStatusChange,
 } from './task-card.component';
+import { compactAge } from './task-card-stats.component';
 import type { TaskStartRequest } from '../../types/task-agent.types';
 
 function makeTask(overrides: Partial<TaskSpecSummary> = {}): TaskSpecSummary {
@@ -592,8 +595,12 @@ describe('TaskCardComponent', () => {
       const chip = host.querySelector(
         '[data-testid="task-card-labels"] [data-ptah-badge]',
       );
-      expect(chip?.className).toContain('truncate');
       expect(chip?.className).toContain('max-w-');
+      // The text is in a .ptah-badge-text child, the badge family's ellipsis
+      // hook: direct text in the inline-flex badge clips with no ellipsis.
+      expect(chip?.querySelector('.ptah-badge-text')?.textContent).toBe(
+        'a'.repeat(200),
+      );
     });
   });
 
@@ -866,24 +873,37 @@ describe('TaskCardComponent — badges and stats', () => {
     },
   );
 
+  // The template binds one static [class.x] per ink (the UI class audit
+  // rejects a dynamic [class] expression), so pin it to the lane ink map.
+  it.each(TASK_STATUSES)(
+    'status pill for %s wears TASK_STATUS_INK',
+    (status) => {
+      const pill = q(host(makeTask({ status })), 'task-card-status');
+      expect(pill?.classList.contains(TASK_STATUS_INK[status])).toBe(true);
+    },
+  );
+
   it.each([
     ['BUGFIX', 'err'],
     ['FEATURE', 'accent'],
     ['DOCUMENTATION', 'ok'],
     ['RESEARCH', 'warn'],
-  ] as const)('tints the %s type badge with its own tone and a glyph', (type, tone) => {
-    const badge = q(host(makeTask({ type })), 'task-card-type');
-    expect(badge?.getAttribute('data-tone')).toBe(tone);
-    expect(badge?.getAttribute('data-appearance')).toBe('soft');
-    expect(badge?.textContent?.trim()).toBe(type);
-    expect(badge?.querySelector('lucide-angular')).not.toBeNull();
-  });
+  ] as const)(
+    'tints the %s type badge with its own tone and a glyph',
+    (type, tone) => {
+      const badge = q(host(makeTask({ type })), 'task-card-type');
+      expect(badge?.getAttribute('data-tone')).toBe(tone);
+      expect(badge?.getAttribute('data-appearance')).toBe('soft');
+      expect(badge?.textContent?.trim()).toBe(type);
+      expect(badge?.querySelector('lucide-angular')).not.toBeNull();
+    },
+  );
 
   it('gives types that share a tone different glyphs', () => {
     const glyph = (type: 'REFACTORING' | 'DEVOPS') =>
-      q(host(makeTask({ type })), 'task-card-type')
-        ?.querySelector('lucide-angular')
-        ?.innerHTML;
+      q(host(makeTask({ type })), 'task-card-type')?.querySelector(
+        'lucide-angular',
+      )?.innerHTML;
     expect(glyph('REFACTORING')).not.toBe(glyph('DEVOPS'));
   });
 
@@ -906,7 +926,10 @@ describe('TaskCardComponent — badges and stats', () => {
   });
 
   it('renders the executor as a pill with an initial avatar', () => {
-    const pill = q(host(makeTask({ executor: 'frontend-developer' })), 'task-card-executor');
+    const pill = q(
+      host(makeTask({ executor: 'frontend-developer' })),
+      'task-card-executor',
+    );
     expect(pill?.textContent).toContain('frontend-developer');
     const avatar = pill?.querySelector('[aria-hidden="true"]');
     expect(avatar?.textContent?.trim()).toBe('f');
@@ -916,8 +939,10 @@ describe('TaskCardComponent — badges and stats', () => {
   });
 
   it('renders labels through labelChipClass at 11px', () => {
-    const chip = q(host(makeTask({ labels: ['licensing'] })), 'task-card-labels')
-      ?.firstElementChild as HTMLElement | null;
+    const chip = q(
+      host(makeTask({ labels: ['licensing'] })),
+      'task-card-labels',
+    )?.firstElementChild as HTMLElement | null;
     for (const cls of labelChipClass('licensing').split(' ')) {
       expect(chip?.classList.contains(cls)).toBe(true);
     }
@@ -925,7 +950,14 @@ describe('TaskCardComponent — badges and stats', () => {
     // A 9rem cap, and a floor so a one-letter label is a chip, not a dot.
     expect(chip?.classList.contains('max-w-[9rem]')).toBe(true);
     expect(chip?.classList.contains('min-w-[1.5rem]')).toBe(true);
-    expect(chip?.classList.contains('justify-center')).toBe(true);
+    // justify-center clipped a truncated label on BOTH sides with no
+    // ellipsis; text-center on a growing text child centres a short label and
+    // lets a long one end in an ellipsis.
+    expect(chip?.classList.contains('justify-center')).toBe(false);
+    expect(chip?.classList.contains('text-center')).toBe(true);
+    const text = chip?.querySelector('.ptah-badge-text');
+    expect(text?.textContent).toBe('licensing');
+    expect(text?.classList.contains('flex-1')).toBe(true);
   });
 
   it('draws the status pill and type badge edges at 60% of their ink', () => {
@@ -936,33 +968,56 @@ describe('TaskCardComponent — badges and stats', () => {
     expect(q(root, 'task-card-type')?.className).toContain('currentColor_60%');
   });
 
-  describe('updated age placement (never a row of its own)', () => {
+  describe('updated age: one place, the header', () => {
     const updated = () => new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const ages = (root: HTMLElement) =>
+      root.querySelectorAll('[data-testid="task-card-stat-updated"]');
 
-    it('shares the actions footer with Isolate and Start on a startable card', () => {
-      const root = host(makeTask({ status: 'backlog', updated: updated() }));
-      const cell = q(root, 'task-card-stat-updated');
-      expect(cell?.closest('[data-testid="task-card-actions"]')).not.toBeNull();
-      expect(q(root, 'task-card-stats')).toBeNull();
-    });
+    it.each([
+      ['a startable card (footer)', { status: 'backlog' }],
+      ['a blocked card (footer)', { status: 'blocked' }],
+      [
+        'a card with stats',
+        { status: 'in_progress', dependsOn: ['TASK_2026_1'] },
+      ],
+      ['a plain card', { status: 'done' }],
+    ] as const)(
+      'renders exactly once, in the header, on %s',
+      (_name, fields) => {
+        const root = host(makeTask({ ...fields, updated: updated() }));
+        expect(ages(root)).toHaveLength(1);
+        const cell = q(root, 'task-card-stat-updated');
+        expect(
+          cell?.closest('[data-testid="task-card-header"]'),
+        ).not.toBeNull();
+        // Never in the footer, the stats strip or the meta row.
+        expect(cell?.closest('[data-testid="task-card-actions"]')).toBeNull();
+        expect(cell?.closest('[data-testid="task-card-stats"]')).toBeNull();
+        expect(cell?.closest('[data-testid="task-card-meta"]')).toBeNull();
+      },
+    );
 
-    it('joins the stats strip when the card has no footer and other stats', () => {
+    it('sits right-aligned, before the warning icon and the status menu', () => {
       const root = host(
         makeTask({
-          status: 'in_progress',
           updated: updated(),
-          dependsOn: ['TASK_2026_1'],
+          frontmatterValid: false,
+          validationIssues: [
+            { field: 'type', code: 'invalid_type', message: 'bad type' },
+          ],
         }),
       );
-      const cell = q(root, 'task-card-stat-updated');
-      expect(cell?.closest('[data-testid="task-card-stats"]')).not.toBeNull();
-      expect(root.querySelectorAll('[data-testid="task-card-stat-updated"]')).toHaveLength(1);
+      const end = q(root, 'task-card-header-end');
+      const children = Array.from(end?.children ?? []);
+      expect(children[0]?.getAttribute('data-testid')).toBe(
+        'task-card-stat-updated',
+      );
+      expect(children[1]?.classList.contains('text-warning')).toBe(true);
+      expect(children[2]?.classList.contains('dropdown')).toBe(true);
     });
 
-    it('ends the meta row when the card has no footer and no other stats', () => {
-      const root = host(makeTask({ status: 'done', updated: updated() }));
-      const cell = q(root, 'task-card-stat-updated');
-      expect(cell?.closest('[data-testid="task-card-meta"]')).not.toBeNull();
+    it('does not create a stats strip on its own', () => {
+      const root = host(makeTask({ status: 'in_review', updated: updated() }));
       expect(q(root, 'task-card-stats')).toBeNull();
     });
 
@@ -970,6 +1025,69 @@ describe('TaskCardComponent — badges and stats', () => {
       const root = host(makeTask({ status: 'done', updated: 'not a date' }));
       expect(q(root, 'task-card-stat-updated')).toBeNull();
     });
+  });
+
+  it('keeps the header on one line at a 190px body: only the pill gives way', () => {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        status: 'in_progress',
+        updated: new Date(Date.now() - 17 * 60_000).toISOString(),
+        frontmatterValid: false,
+        validationIssues: [
+          { field: 'type', code: 'invalid_type', message: 'bad type' },
+        ],
+      }),
+    );
+    fixture.componentRef.setInput('graph', null);
+    fixture.componentRef.setInput('pending', true);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const header = q(root, 'task-card-header');
+    expect(header?.classList.contains('flex-nowrap')).toBe(true);
+    expect(header?.classList.contains('flex-wrap')).toBe(false);
+    // Everything after the pill keeps its size...
+    expect(q(root, 'task-card-select')?.classList.contains('shrink-0')).toBe(
+      true,
+    );
+    expect(q(root, 'task-card-pending')?.classList.contains('shrink-0')).toBe(
+      true,
+    );
+    expect(
+      q(root, 'task-card-header-end')?.classList.contains('flex-shrink-0'),
+    ).toBe(true);
+    expect(
+      q(root, 'task-card-stat-updated')?.classList.contains('shrink-0'),
+    ).toBe(true);
+    // ...and the pill is the one that shrinks, its word ending in an ellipsis.
+    expect(q(root, 'task-card-status')?.classList.contains('min-w-0')).toBe(
+      true,
+    );
+    const label = q(root, 'task-card-status-label');
+    expect(label?.textContent?.trim()).toBe('In Progress');
+    expect(label?.classList.contains('truncate')).toBe(true);
+  });
+
+  it('fits the footer to a 190px body: Start and assign never shrink', () => {
+    const root = host(makeTask({ status: 'backlog' }));
+    const footer = q(root, 'task-card-actions');
+    // No fixed widths in the row that could add up past the body. Icons are
+    // 12px glyphs inside their buttons, and the agent menu is out of flow.
+    const fixedWidths = Array.from(footer?.querySelectorAll('*') ?? [])
+      .filter((el) => !el.closest('lucide-angular, .dropdown-content'))
+      .flatMap((el) => Array.from(el.classList))
+      .filter((cls) => /^w-(\d|\[)/.test(cls));
+    expect(fixedWidths).toEqual([]);
+    expect(
+      q(root, 'task-card-start-group')?.classList.contains('shrink-0'),
+    ).toBe(true);
+    const isolate = footer?.querySelector('label');
+    expect(isolate?.classList.contains('min-w-0')).toBe(true);
+    expect(isolate?.querySelector('span')?.classList.contains('truncate')).toBe(
+      true,
+    );
   });
 
   it('raises the titled stat cells above the title overlay so tooltips work', () => {
@@ -991,6 +1109,42 @@ describe('TaskCardComponent — badges and stats', () => {
       expect(cell?.classList.contains('z-10')).toBe(true);
       expect(cell?.getAttribute('title')).toBeTruthy();
     }
+  });
+
+  describe('compact updated age', () => {
+    const cell = (updated: string) =>
+      q(host(makeTask({ updated })), 'task-card-stat-updated');
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+    it.each([
+      [17 * 60_000, '17m'],
+      [3 * 86_400_000, '3d'],
+      [65 * 86_400_000, '2mo'],
+    ])('shows %sms ago as %s, with a machine date', (ms, text) => {
+      const updated = ago(ms);
+      const time = cell(updated)?.querySelector('time');
+      expect(time?.textContent?.trim()).toBe(text);
+      expect(time?.getAttribute('datetime')).toBe(updated);
+    });
+
+    it('names itself with the full sentence and titles it with the absolute time', () => {
+      const updated = ago(3 * 86_400_000);
+      const el = cell(updated);
+      expect(el?.getAttribute('aria-label')).toBe('Updated 3d ago');
+      expect(el?.getAttribute('title')).toBe(
+        `Updated 3d ago (${new Date(updated).toLocaleString()})`,
+      );
+      // The compact glyph is not read a second time.
+      expect(el?.querySelector('time')?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
+    });
+
+    it('maps the edge words', () => {
+      expect(compactAge('just now')).toBe('now');
+      expect(compactAge('1y ago')).toBe('1y');
+      expect(compactAge('in 5m')).toBe('in 5m');
+    });
   });
 
   describe('stats strip', () => {
@@ -1017,7 +1171,9 @@ describe('TaskCardComponent — badges and stats', () => {
       );
       expect(q(root, 'task-card-stats')).not.toBeNull();
       expect(
-        q(root, 'task-card-stat-deps')?.textContent?.replace(/\s+/g, ' ').trim(),
+        q(root, 'task-card-stat-deps')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
       ).toBe('2 dependencies');
       expect(q(root, 'task-card-stat-related')).toBeNull();
       expect(q(root, 'task-card-stat-updated')).toBeNull();
@@ -1029,39 +1185,46 @@ describe('TaskCardComponent — badges and stats', () => {
         makeTask({ relatesTo: ['TASK_2026_300'], dependsOn: ['TASK_2026_1'] }),
       );
       expect(
-        q(root, 'task-card-stat-related')?.textContent?.replace(/\s+/g, ' ').trim(),
+        q(root, 'task-card-stat-related')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
       ).toBe('1 related');
       expect(
-        q(root, 'task-card-stat-deps')?.textContent?.replace(/\s+/g, ' ').trim(),
+        q(root, 'task-card-stat-deps')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
       ).toBe('1 dependency');
     });
 
-    it('states the updated age, with a machine date and a spoken prefix', () => {
-      const updated = new Date(Date.now() - 3 * 86_400_000).toISOString();
-      const cell = q(host(makeTask({ updated })), 'task-card-stat-updated');
-      expect(cell?.querySelector('time')?.textContent?.trim()).toBe('3d ago');
-      expect(cell?.querySelector('time')?.getAttribute('datetime')).toBe(
-        updated,
-      );
-      expect(cell?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-        'Updated 3d ago',
-      );
-    });
-
     it('draws the sub-task rollup as a decorative ring beside the numbers', () => {
-      const parent = makeTask({ id: 'TASK_2026_100', folderName: 'TASK_2026_100' });
+      const parent = makeTask({
+        id: 'TASK_2026_100',
+        folderName: 'TASK_2026_100',
+      });
       const graph = buildTaskGraph([
         parent,
-        makeTask({ id: 'TASK_2026_101', folderName: 'TASK_2026_101', parent: 'TASK_2026_100', status: 'done' }),
-        makeTask({ id: 'TASK_2026_102', folderName: 'TASK_2026_102', parent: 'TASK_2026_100' }),
+        makeTask({
+          id: 'TASK_2026_101',
+          folderName: 'TASK_2026_101',
+          parent: 'TASK_2026_100',
+          status: 'done',
+        }),
+        makeTask({
+          id: 'TASK_2026_102',
+          folderName: 'TASK_2026_102',
+          parent: 'TASK_2026_100',
+        }),
       ]);
       const root = host(parent, graph);
       const ring = q(root, 'task-card-rollup-ring');
       expect(ring).not.toBeNull();
       // The ring adds no second, competing accessible name.
       expect(ring?.querySelector('[aria-hidden="true"]')).not.toBeNull();
-      // A visible track: base-content at 28%, not the near-invisible default.
-      expect(ring?.className).toContain('--ptah-ring-track');
+      // A visible track: base-content at 50%, 3:1 non-text contrast in light
+      // (dark needs 36%), not the near-invisible default.
+      expect(ring?.className).toContain(
+        '[--ptah-ring-track:color-mix(in_oklch,currentColor_50%,transparent)]',
+      );
       expect(ring?.querySelector('[role]')).toBeNull();
       expect(
         q(root, 'task-card-rollup')?.querySelector('.sr-only')?.textContent,
