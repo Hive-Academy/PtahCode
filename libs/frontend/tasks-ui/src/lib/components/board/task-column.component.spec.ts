@@ -222,12 +222,14 @@ describe('TaskColumnComponent', () => {
       return fixture.nativeElement as HTMLElement;
     }
 
-    it('uses 242px lanes that narrow to 220px from 1100px', () => {
-      const section = lane('backlog', [
-        makeTask('TASK_2026_200'),
-      ]).querySelector('section');
-      expect(section?.className).toContain('w-[242px]');
-      expect(section?.className).toContain('min-[1100px]:w-[220px]');
+    it('shares board width between lanes with a 220px minimum', () => {
+      const host = lane('backlog', [makeTask('TASK_2026_200')]);
+      const section = host.querySelector('section');
+      expect(host.className).toContain('flex-1');
+      expect(host.className).toContain('basis-0');
+      expect(host.className).toContain('min-w-[220px]');
+      expect(section?.className).not.toContain('w-[242px]');
+      expect(section?.className).not.toContain('min-[1100px]:w-[220px]');
       expect(section?.className).toContain('bg-surface-1');
       expect(section?.className).toContain('border-surface-border');
     });
@@ -237,6 +239,8 @@ describe('TaskColumnComponent', () => {
       const rail = host.querySelector('[data-testid="task-column-rail"]');
 
       expect(rail?.className).toContain('w-[58px]');
+      expect(host.className).toContain('flex-none');
+      expect(host.className).not.toContain('flex-1');
       expect(rail?.textContent).toContain('Cancelled');
       expect(
         host
@@ -256,6 +260,32 @@ describe('TaskColumnComponent', () => {
           '[data-testid="task-column-rail"]',
         ),
       ).toBeNull();
+    });
+
+    it('swaps host sizing classes on one live Cancelled fixture as it fills and empties', () => {
+      const fixture = TestBed.createComponent(TaskColumnComponent);
+      fixture.componentRef.setInput('status', 'cancelled');
+      fixture.componentRef.setInput('tasks', []);
+      fixture.componentRef.setInput('total', null);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+
+      expect(host.className).toContain('flex-none');
+      expect(host.className).not.toContain('flex-1');
+
+      fixture.componentRef.setInput('tasks', [
+        makeTask('TASK_2026_200', 'cancelled'),
+      ]);
+      fixture.detectChanges();
+      expect(host.className).toContain('flex-1');
+      expect(host.className).toContain('basis-0');
+      expect(host.className).toContain('min-w-[220px]');
+      expect(host.className).not.toContain('flex-none');
+
+      fixture.componentRef.setInput('tasks', []);
+      fixture.detectChanges();
+      expect(host.className).toContain('flex-none');
+      expect(host.className).not.toContain('flex-1');
     });
 
     it('never collapses another empty status', () => {
