@@ -36,14 +36,32 @@ No overlap found between PR #1689's changed files and this task's Batch 1-6/9 wr
 (our lane-routing changes are in `brief/warnings.ts` and `pipeline/recent-limit.ts`, neither
 touched by #1689).
 
+## Phase A review (round 1) — REVISE, fixed
+
+Lane `2ea06ad4-5bbd-4095-adaf-71c6a4cd7847` (antigravity/gemini-4-neon-high, combined Phase A
+cross-side code-logic review of Batches 2-5) returned **VERDICT REVISE**, written to
+`phase-a-review.md`: 1 Moderate (fractional-ms parsed resets silently coerced to `null` by the
+lane-outcome Zod schema's `.catch(null)`, losing `limitResetAt` once the 30-min in-memory TTL
+expires) + 3 Minor (two thin test assertions, one untested-but-working D10/R3 edge). Fixed in
+commit `5fe6fe1d35`: round `parsedResetAt`/`limitResetAt` to integer ms in
+`agent-process-manager.service.ts` and `lane-completion-outcome.ts`, strengthened the
+session-mismatch and continuation specs, added 2 regression tests (fractional Antigravity
+reset in APM spec; fractional `stopResetAt` in the writer spec). Related tests + lint/typecheck
+for `@ptah-extension/cli-agent-runtime` green (`.ptah/tmp/phase-a-fix-related.log`,
+`.ptah/tmp/phase-a-fix-lint-typecheck.log`). Deferred (not fixed, reviewer called it optional):
+Minor finding 4 — D10 Copilot `rate-limit` parsed-reset path and the exact `engine.resetsAt ===
+now` boundary have no dedicated test, though the code path is otherwise covered and working.
+
 ## In progress
 
-- Lane `2ea06ad4-5bbd-4095-adaf-71c6a4cd7847` (antigravity/gemini-4-neon-high): combined
-  "Phase A" cross-side code-logic review of Batches 2-5. Started ~14:03 UTC 2026-12-06,
-  still running as of this note, no output yet. This session is idle, waiting on its
-  completion signal (adopted into this session; do not re-spawn or poll).
+- Lane `676715b3-749c-4111-a78f-867f9f33983c` (antigravity/gemini-4-neon-high, resumed from the
+  same CLI session `fd0c0f95-d21d-4f8b-af8c-21b5d0319602`): focused re-review of commit
+  `5fe6fe1d35` only. Started ~14:21 UTC 2026-12-06, still running. Asked it to also confirm
+  deferring Minor finding 4 is acceptable. This session is idle, waiting on its completion
+  signal (adopted into this session; do not re-spawn or poll). Deliverable:
+  `phase-a-review-round2.md`.
 
-## Remaining (blocked on the review verdict above)
+## Remaining (blocked on the round-2 review verdict above)
 
 - Wave 3: Batch 7 (evidence namespace stop mapping — Task 7.0 sibling-branch check for
   `feat/limit-followups` first, then Task 7.1), then Batch 8 (ptah_lane_usage report +
