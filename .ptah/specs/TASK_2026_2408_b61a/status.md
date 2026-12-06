@@ -1,6 +1,6 @@
 # Status - TASK_2026_2408_b61a
 
-Updated: 2026-12-06 (after Wave 2 and the origin/main merge, during Wave 3 wait)
+Updated: 2026-12-06 (Phase A review closed APPROVED; starting Wave 3 / Batch 7)
 
 ## Done (7/10 batches, all committed on feat/limit-window-reset, no push yet)
 
@@ -52,34 +52,52 @@ for `@ptah-extension/cli-agent-runtime` green (`.ptah/tmp/phase-a-fix-related.lo
 Minor finding 4 — D10 Copilot `rate-limit` parsed-reset path and the exact `engine.resetsAt ===
 now` boundary have no dedicated test, though the code path is otherwise covered and working.
 
-## In progress
+## Phase A review (round 2) — APPROVED, closed
 
-- Lane `676715b3-749c-4111-a78f-867f9f33983c` (antigravity/gemini-4-neon-high, resumed from the
-  same CLI session `fd0c0f95-d21d-4f8b-af8c-21b5d0319602`): focused re-review of commit
-  `5fe6fe1d35` only. Started ~14:21 UTC 2026-12-06, still running. Asked it to also confirm
-  deferring Minor finding 4 is acceptable. This session is idle, waiting on its completion
-  signal (adopted into this session; do not re-spawn or poll). Deliverable:
-  `phase-a-review-round2.md`.
+Resumed lane `676715b3-749c-4111-a78f-867f9f33983c` (same CLI session `fd0c0f95-...`) re-checked
+commit `5fe6fe1d35` only and returned **VERDICT APPROVED**, written to
+`phase-a-review-round2.md`. All 3 fixed findings confirmed resolved and non-vacuous; the
+deferred Minor finding 4 (D10 Copilot `rate-limit` + R3 exact-boundary test coverage) confirmed
+acceptable to skip. **No remaining findings. Phase A review is closed.**
 
-## Remaining (blocked on the round-2 review verdict above)
+## Second merge with origin/main (done)
 
-- Wave 3: Batch 7 (evidence namespace stop mapping — Task 7.0 sibling-branch check for
-  `feat/limit-followups` first, then Task 7.1), then Batch 8 (ptah_lane_usage report +
-  pin warning), sequential, same project.
-- Wave 4: Batch 10 (cross-component regression, senior-tester), after 7/8/9 committed and
-  the Phase B review (if distinct from the Batch 2-5 review above — re-check batches.md's
-  per-batch "Phase review" lines) is accepted.
+PR #1688 ("limit follow-ups", the sibling branch `feat/limit-followups`) merged into main at
+`750e650445` (lane-outcomes: `lane-outcome-reader.service.ts`, `sqlite-lane-outcome.store.ts` +
+specs; vscode-lm-tools: `agent-limit-evidence.ts`, `agent-namespace.builder.ts`,
+`agent-namespace.limits.spec.ts`, `ptah-api-builder.service.ts`, `index.ts`; rpc-handlers:
+`lane-plan-limits-rpc.handlers.ts`). Added no migration, so 0089 stays ours (confirmed free on
+`origin/main` before merging). `git merge origin/main --no-edit` auto-merged cleanly — Git
+resolved the overlapping edits in `sqlite-lane-outcome.store.ts`/`.spec.ts` itself, no manual
+conflict markers, no `git status` leftovers. Verified our `limitWindowKind`/`limitResetAt`
+column-map lines (`sqlite-lane-outcome.store.ts:85-86`) survived intact. Reran the inner loop:
+- `npm run verify -- --related -p @ptah-extension/lane-outcomes,@ptah-extension/vscode-lm-tools`
+  — 2 tasks succeeded (`.ptah/tmp/merge2-related.log`).
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/lane-outcomes,@ptah-extension/vscode-lm-tools`
+  — 4 tasks succeeded (`.ptah/tmp/merge2-lint-typecheck.log`).
+Task 7.0 (sibling-branch check) is now satisfied: the sibling is merged into main and we're
+merged up to date with it.
+
+## Remaining
+
+- Wave 3: Batch 7 (evidence namespace stop mapping, building on the now-merged
+  `agent-limit-evidence.ts`), then Batch 8 (ptah_lane_usage report + pin warning), sequential,
+  same project (vscode-lm-tools). Starting now.
+- Wave 4: Batch 10 (cross-component regression, senior-tester), after 7/8/9 committed. No
+  separate "Phase B" review was ever spawned for this task — re-check batches.md's per-batch
+  "Phase review" lines before Wave 4 to confirm whether 7/8 need their own cross-side review or
+  fall under Batch 10's regression pass.
 - Then: full PR flow (verify, cross-family review per task rules, commit, push, open PR
   against main, watch CI/reviews, set task.md to in_review). Not started.
 
 ## Open watch items
 
-- Sibling branch `feat/limit-followups` may touch `agent-limit-evidence.ts` and the
-  lane-outcomes reader (2,000-row cap, workspace filter, `$limits` RPC parity). Task 7.0
-  re-checks this before Batch 7 starts. If merged into origin/main first, `git merge
-  origin/main` (never rebase) before continuing.
-- Migration 0089: re-confirm `origin/main` and `origin/feat/limit-followups` still have
-  head `0088_memory_owner` right before the PR push (both heads were free as of Batch 3).
+- Migration 0089: re-confirm `origin/main` still has head `0088_memory_owner` right before the
+  PR push (confirmed free through both merges above).
 - Never edit TASK_2026_2402_3d80-owned files (auth-providers quota readers, ledger,
   plan-usage.service.ts, plan-limit types/utils, acp-runtime, agent-sdk, usage-analytics,
   frontend).
+- Also untouched per `context.md`/batches.md: `lane-limit-classifier.ts`,
+  `spawn-route-resolver.ts`, `lane-outcome-reader.service.ts`, `key-value-lane-outcome.store.ts`,
+  `in-memory-lane-outcome.store.ts` — all of which the PR #1688 merge just touched/left in a new
+  state upstream of us; read, don't edit, when Batch 7/8 touch adjacent code.
