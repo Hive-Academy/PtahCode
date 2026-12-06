@@ -257,3 +257,87 @@ Not exercised. The bar needs a linked session that reported todos. Links come fr
 - Widths came from CDP emulation, not an OS window resize.
 - Native tooltip bubbles (see item 6).
 - No test was run.
+
+## Re-check 2
+
+Head `e0b253899e` (committed; `git status` clean). Electron only, same temp workspace (36 carriers, all six lanes populated), same CDP method as above (DPR 1 for boards and measurements, DPR 3 for card crops). Themes `ptah-glass` and `ptah-glass-light` through the theme menu; the app was restored to `ptah-glass` and verified.
+
+### Environment (re-check 2)
+
+- Rebuilt under the verify lock: `electron-build-p6d` (`nx build-dev ptah-electron`, exit 0, `.ptah/tmp/vr-build-p6d.log`) and `electron-build-p6d-renderer` (`nx copy-renderer-dev ptah-electron`, exit 0, `.ptah/tmp/vr-build-p6d-renderer.log`).
+- Renderer chunk `dist/apps/ptah-electron/renderer/chunk-3N6ZXWJN.js` contains `task-card-stat-updated` (2 hits) and `min-w-[240px]`. The source shows `<ptah-task-card-updated>` inside `task-card-header-end` (`task-card.component.ts:313`), and `compactAge` in `task-card-stats.component.ts:74`.
+- Launched with `--remote-debugging-port=9335`. Killed only the PIDs of this launch (node 1452, electron 14356, 27224, 25036); none remain.
+- Screenshots: `screenshots/recheck2-*.png` (32 files): `recheck2-{dark,light}-{1600,1280}-board`, `-1600-tall`, `-1600-board-sim-spinner-warn`, and DPR 3 card crops (`-card-backlog-plain`, `-backlog-long-labels`, `-backlog-deps-related`, `-one-char-label`, `-four-labels`, `-ring-stats`, `-progress-plain`, `-in-review-ring`, `-blocked-stats`, `-in-review-plain`, `-sim-in-progress`, `-sim-in-review`).
+- Measurement: per card, rects of every header item (checkbox, status pill, spinner, outcome, age, warning, menu) and every footer item, tested for containment in the card body and for pairwise overlap; `scrollWidth > clientWidth` for the pill label, the age and footer cells. Contrast uses the composited card surface as before. Raw data: `%TEMP%\vr-cards\recheck2.json`.
+- Limitation: no carrier in the temp workspace has a pending write or invalid frontmatter, so the spinner and the warning triangle were simulated by inserting elements with the template's own classes into the header of every In Progress and In Review card (7 cards, both themes, both widths). The spinner shows as a plain dot in the crop because the simulation is a DOM insert. The layout result is valid, but the real spinner and warning states were not rendered by the app.
+
+### Verdict: PASS. Score 9/10
+
+All four prior findings are fixed. One minor remains, plus the already known board-level scroll.
+
+### Per-item results
+
+| # | Item | Result |
+| - | ---- | ------ |
+| 1 | B1: header and footer overflow or overlap | PASS |
+| 2 | S2: age exactly once, in the header | PASS |
+| 3 | M1: ring track at least 3:1 | PASS (dark 4.58, light 3.15) |
+| 4 | M3: long label chips ellipsize, keep the start | PASS |
+| 5 | No regressions on the rest of the card | PASS |
+
+### 1. B1 header and footer
+
+Narrowest card body: 190px (a lane with a vertical scrollbar; lanes without one are 200px). Measured on all 36 cards, both themes, both widths (144 card measurements):
+
+- Header: 0 items outside the body, 0 overlaps, 0 clipped pill labels or ages. Header height 32px on every card. The smallest gap from the pill to the next item is 20px.
+- Footer (20 backlog and blocked cards: Isolate, Start, assign): 0 items outside the body (right edge 190 at 190px bodies), 0 clipped cells or buttons. Footer height 33px on every card. Items at the 190px body: Isolate 0 to 62, Start 95 to 161, assign 160 to 190. The only overlap the script flags is the 1px join between Start and the assign button (a split button that shares its border; by design).
+- Narrowest header with the longest pills plus a spinner and a warning (simulated, 7 cards): checkbox 0 to 20, pill 30 to 100 (70 wide), spinner 108, age 124, warning 142, menu 158 to 190. 0 overlaps, 0 outside, header still 32px. The pill gives way: "In Progress" shows about 39 to 47 of 59px (ends in an ellipsis), "In Review" shows 39 to 46 of 50px at 190px. With the spinner alone or the warning alone the pill has room. The truncation is the documented design (comment at `task-card.component.ts:189`), not a defect. Crops: `recheck2-dark-card-sim-in-progress.png`, `recheck2-light-card-sim-in-review.png`.
+- No horizontal protrusion of any element beyond the card (`protrude` empty on all 144 measurements).
+
+### 2. S2 age placement
+
+36 of 36 cards, in every theme and width: exactly 1 `task-card-stat-updated`, and it is inside the header. 0 cards show an age outside the header (regex over the body text without the header). The stats strip has no age cell. Compact values seen: `1h 3h 6h 13h 1d 2d 3d 5d 7d 9d 10d 12d 19d 20d 1mo 2mo 3mo 1y`; no ` ago` suffix. Plain cards no longer carry a lone age row (card height 123 to 254px at 1600; the shortest was 123).
+
+### 3. M1 ring track
+
+Track `--ptah-ring-track: color-mix(in oklch, currentColor 50%, transparent)`, ring 20x20.
+
+| Theme | Track vs card surface | Fill vs card surface | Surface |
+| ----- | --------------------- | -------------------- | ------- |
+| Dark | 4.58:1 (was 2.36) | 9.49:1 | rgb(32,35,41) |
+| Light | 3.15:1 (was 1.79) | 6.06:1 | rgb(238,232,248) |
+
+Both reach 3:1. Light has 0.15 of headroom.
+
+### 4. M3 label chips
+
+18 chips per theme and width. 2 are truncated (`kanban-board-layout-regression`, 172px of text in a 134px box; `blocked-by-infrastructure-team-approval`, 218px in 134px). Both: `text-overflow: ellipsis`, `overflow: hidden`, `white-space: nowrap`, text starts at the left edge of the text box (offset 0), the chip is 144px wide and inside the card. Crop: `recheck2-dark-card-backlog-long-labels.png`, `recheck2-dark-card-blocked-stats.png` (the "blocked-by-infrast…" chip). 1-character chips (`r`, `a`, `b`, `c`, `d`, `x`): 24x16, not truncated, text centred (offsets 3.9 to 4.9), text contrast 6.38:1 minimum over all chips. The "+1" overflow chip still renders.
+
+### 5. Regressions
+
+None found. Type badge, estimate, executor, ring, dependency and relation stats, title clamp and the parent crumb rendered as before in the crops. Light and dark board shots match the prior pass apart from the removed age row.
+
+### Findings
+
+#### Visual breaking
+
+None.
+
+#### Serious
+
+None.
+
+#### Moderate
+
+None new. The board still scrolls horizontally with all six lanes populated (`scrollWidth 1532` against `clientWidth 1504` at 1600, and `1184` at 1280). This is the earlier S1 and is outside this card check; I did not re-assess it.
+
+#### Minor
+
+- The status pill's word is ellipsized when the spinner and the warning show together on a card in the In Progress or In Review lane (9 to 20px of the word is lost). The lane and the dropdown still name the status, and the pill keeps its title. Simulated, not rendered by the app.
+- Light ring track margin is 0.15 above 3:1. A theme tweak could drop it below.
+
+### Not covered
+
+- Real pending-write spinner and frontmatter-warning states (simulated by DOM insert, see above).
+- The todo progress bar and the linked-sessions row remain unexercised, as before.
+- Widths came from CDP emulation, not an OS window resize. No test was run.
