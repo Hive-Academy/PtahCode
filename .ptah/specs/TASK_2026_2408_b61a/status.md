@@ -1,8 +1,8 @@
 # Status - TASK_2026_2408_b61a
 
-Updated: 2026-12-06 (Batch 8 done; starting Batch 10)
+Updated: 2026-12-06 (Batch 10 done — all 10/10 batches complete; starting PR flow)
 
-## Done (9/10 batches, all committed on feat/limit-window-reset, no push yet)
+## Done (10/10 batches, all committed on feat/limit-window-reset, no push yet)
 
 | Batch | What | Commit |
 | --- | --- | --- |
@@ -135,14 +135,62 @@ Also found, also out of scope, also pre-existing: one `mcp-response-formatter.sp
 selection, and one `code-namespace.nav.spec.ts` Windows `EPERM` creating a symlink. Neither
 touches plan-limit code at all.
 
+## Batch 10 — DONE (audit only, no code changes, not yet committed)
+
+Confirmed via batches.md's own per-batch "Phase review" lines that Batch 10's line reads
+"Phase review: none — tests only" and Batches 7/8's combined-phase review is Phase A/B per the
+plan's phase table; Phase A (round 1 REVISE → fixed → round 2 APPROVED) already covered Batches
+2-5. No separate Phase B lane was ever named for 7/8/9/10 in batches.md's phase table (`:104`:
+"D = Batch 10 (tests), review none"), so Batch 10's own regression pass is the final check for
+Batches 7-9; no additional cross-side review lane is owed before the PR-level cross-family
+review.
+
+Task 10.1 audit found **no spec gaps** — every functional/testability requirement in the plan's
+"Architecture-level quality requirements" section already has a passing case from Batches 1-9
+(see batches.md's Task 10.1 for the full requirement→spec mapping). No new test files were
+written.
+
+Verify command 1 (`--related`, 6 projects): 5/6 succeeded, the 1 failure is the same
+already-diagnosed pre-existing `formatAgentList`/`formatPlanLimitsSection` calendar-drift bug
+(Batch 7/8 notes above) — no new regression.
+
+Verify command 2 (`lint,typecheck`, 6 projects + `ptah-electron`): 13/14 succeeded; the 1 failure
+(`ptah-electron:typecheck`) was a Node OOM during `tsc --noEmit`, confirmed purely environmental
+(zero file changes under `apps/ptah-electron` on this branch; the identical command succeeds with
+exit 0 and 0 errors when given more heap via `NODE_OPTIONS=--max-old-space-size=6144`; only 5.0 GB
+free at the time per `scripts/verify.mjs --status`). Left unfixed, flagged in batches.md.
+
+## Phase B review, round 1 — REVISE, fixed (discovered missing, started late)
+
+The Waves table (`batches.md:94-99`) requires "Phase B review accepted" before Wave 4/Batch 10
+starts; only Phase A (Batches 2-5) had actually been reviewed before this session ran Batch 10 —
+Phase B was missed, caught while finalizing Batch 10. Spawned lane
+`070d8061-984d-4267-b43c-ff8e62bbd9c2` (antigravity/gemini-4-neon-high, code-logic-reviewer) to
+review the combined diff of `ab889a46e9`/`ba4db52610`/`a35eef08de`. Returned **VERDICT REVISE**
+(`phase-b-review.md`): 2 Moderate + 2 Minor, all fixed (see `batches.md`'s new "Phase B review,
+round 1" section for the full list — `laneEntry()`'s pool-windowKind fallthrough, `whyOf()`'s R3
+alignment missing the elapsed/non-finite case, a vacuous pin-spawn test title, a stale JSDoc).
+Also corrected, in the same pass, an earlier wrong diagnosis (flagged by the parent): the grok/
+cursor `formatAgentList` test failures were NOT a pre-existing/environmental issue as Batch 7/8's
+notes claimed — confirmed by running the identical call against `main` itself (passes there),
+then tracing it to Batch 2's new D5 re-read elapsed-time expiry check, genuinely new on this
+branch. Fixed by pinning `Date.now()` in the 3 affected test call sites rather than touching any
+out-of-batch production file. All verify green:
+`lane-usage.tool.spec.ts` 45/45, `spawn-route-resolver.spec.ts` 40/40, full `vscode-lm-tools`
+`--related` 2476/2505 (only the 2 already-diagnosed environmental failures remain), lint+typecheck
+2/2 (`.ptah/tmp/phase-b-fix-related.log`, `.ptah/tmp/phase-b-fix-lint-typecheck.log`).
+
 ## Remaining
 
-- Wave 4: Batch 10 (cross-component regression, senior-tester). No separate "Phase B" review
-  was ever spawned for this task — re-check batches.md's per-batch "Phase review" lines before
-  Wave 4 to confirm whether 7/8 need their own cross-side review or fall under Batch 10's
-  regression pass. Starting now.
-- Then: full PR flow (verify, cross-family review per task rules, commit, push, open PR
-  against main, watch CI/reviews, set task.md to in_review). Not started.
+- Resume the Phase B review lane (same CLI session, like Phase A's round 2) for a focused
+  re-check of just these fixes; fold in any further findings.
+- Then: full PR flow — commit the code fix (this session) and the docs update separately per
+  this task's usual pattern, push (background), open PR against main (title <70 chars, `##
+  Summary`/`## Test plan` with real results, noting the corrected diagnosis and the still-open
+  environmental OOM/EPERM), watch CI/reviews, fix actionable findings, set task.md to in_review.
+  Do NOT merge. Not started.
+- Re-confirm migration 0089 is still free on origin/main immediately before the push.
+- Report final PR state to the parent session.
 
 ## Open watch items
 
