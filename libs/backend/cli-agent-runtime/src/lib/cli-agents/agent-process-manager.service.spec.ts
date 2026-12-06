@@ -5495,6 +5495,23 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         });
       });
 
+      it('rounds a fractional-second parsed reset to integer milliseconds', async () => {
+        laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+        const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+
+        sdkControls.emitOutput(
+          '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h2m3.1234s.\n',
+        );
+        sdkControls.resolve(1);
+        await settle();
+
+        const fields = stopFields(agentId);
+        expect(fields.stopReason).toBe('usage-limit');
+        expect(fields.stopResetSource).toBe('error-derived');
+        expect(typeof fields.stopResetAt).toBe('number');
+        expect(Number.isInteger(fields.stopResetAt)).toBe(true);
+      });
+
       it('marks a reset that only the ledger supplied as ledger-sourced', async () => {
         const reset = Date.now() + 60_000;
         laneOwners.ownerForLane.mockReturnValue(codexAccount);
@@ -5548,8 +5565,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             callbacks.push(cb);
           },
         });
-        laneOwners.ownerForLane.mockReturnValue(codexAccount);
-        const agentId = await spawnLane('codex');
+        laneOwners.ownerForLane.mockReturnValue(owner('anthropic', 'account'));
+        const agentId = await spawnLane('ptah-cli');
 
         for (const cb of callbacks) {
           cb({
@@ -5557,9 +5574,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             content: 'session-mismatch: OpenCode resumed a different session',
           });
         }
-        sdkControls.emitOutput(
-          "You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n",
-        );
+        sdkControls.emitOutput('Weekly limit reached ∙ resets 5pm\n');
         sdkControls.resolve(1);
         await settle();
 
@@ -5586,6 +5601,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(stopFields(agentId)).toMatchObject({
           stopReason: 'usage-limit',
           stopResetSource: 'error-derived',
+          stopWindowKind: 'weekly',
         });
 
         await manager.continueConversation(agentId, 'second turn');

@@ -339,6 +339,15 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
     });
   });
 
+  it('rounds a fractional-millisecond parsed reset to an integer', () => {
+    expect(recordedRow({
+      failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: reset + 0.456,
+      stopWindowKind: 'weekly', stopResetSource: 'error-derived',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: reset,
+    });
+  });
+
   it('never persists a ledger-sourced reset as a parsed one', () => {
     expect(recordedRow({
       failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: reset,

@@ -132,8 +132,12 @@ export function enqueueLaneCompletionOutcome(
       // plan-limit ledger supplied is not a parsed reset and stays null here.
       limitWindowKind: usageLimitStop ? info.stopWindowKind ?? null : null,
       limitResetAt:
-        usageLimitStop && info.stopResetSource === 'error-derived'
-          ? info.stopResetAt ?? null
+        usageLimitStop &&
+        info.stopResetSource === 'error-derived' &&
+        typeof info.stopResetAt === 'number' &&
+        Number.isFinite(info.stopResetAt) &&
+        info.stopResetAt > 0
+          ? Math.round(info.stopResetAt)
           : null,
       startedAt: Number.isFinite(startedAt) ? startedAt : null,
       endedAt: Number.isFinite(endedAt) ? endedAt : Date.now(),

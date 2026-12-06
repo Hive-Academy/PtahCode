@@ -4369,7 +4369,11 @@ export class AgentProcessManager {
       ].filter(
         (value): value is number => value !== undefined && value > observedAt,
       );
-      const parsedResetAt = copilotLimit?.resetsAt ?? limit?.resetsAt;
+      const rawParsedResetAt = copilotLimit?.resetsAt ?? limit?.resetsAt;
+      const parsedResetAt =
+        rawParsedResetAt !== undefined && Number.isFinite(rawParsedResetAt)
+          ? Math.round(rawParsedResetAt)
+          : undefined;
       const ledgerResetAt = registeredResets.length > 0
         ? Math.min(...registeredResets)
         : undefined;
