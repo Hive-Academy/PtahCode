@@ -277,6 +277,7 @@ describe('InspectorTaskSectionComponent', () => {
       // Hidden until the line has keyboard focus, then shown in place.
       expect(detail?.classList).toContain('sr-only');
       expect(detail?.classList).toContain('peer-focus-visible:not-sr-only');
+      expect(detail?.classList).toContain('peer-focus-visible:whitespace-nowrap');
       expect(line?.classList).toContain('peer');
     });
 

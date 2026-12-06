@@ -353,7 +353,8 @@ let nextTaskSectionId = 0;
           }
           @if (sourceLine(); as source) {
             <!-- The worktree line takes focus and then shows its path below
-                 it, so the path is reachable without hover (a11y). -->
+                 it, so the path is reachable without hover (a11y). not-sr-only resets
+                 white-space, so nowrap keeps the path on one truncated line. -->
             <p
               data-testid="task-source"
               class="task-source peer flex min-w-0 items-center gap-1 text-[11px] text-base-content-muted"
@@ -377,7 +378,7 @@ let nextTaskSectionId = 0;
             <p
               data-testid="task-source-detail"
               [id]="sourceDetailId"
-              class="sr-only truncate text-[11px] text-base-content-muted peer-focus-visible:not-sr-only"
+              class="sr-only truncate text-[11px] text-base-content-muted peer-focus-visible:not-sr-only peer-focus-visible:whitespace-nowrap"
               [class.font-mono]="source.worktree"
               [title]="source.title"
             >
