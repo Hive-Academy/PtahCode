@@ -63,6 +63,22 @@ const PreferenceSourceSchema = z
   .transform((value) => (value === '' ? undefined : value))
   .describe(PREFERENCE_SOURCE_DESCRIPTION);
 
+/** Result detail levels of stage gate-0.1 (Requirement R1). */
+export const BRIEF_DETAILS = ['brief', 'trace'] as const;
+export type BriefDetail = (typeof BRIEF_DETAILS)[number];
+
+const DETAIL_RULE = "detail applies only to stage gate-0.1 (allowed: 'brief' | 'trace')";
+
+/**
+ * One schema object on both stage branches, so the flattened MCP input schema
+ * shows a single `detail` enum. Pre-flight rejects it in `superRefine` (R1.3).
+ */
+const DetailSchema = z
+  .enum(BRIEF_DETAILS, { error: DETAIL_RULE })
+  .describe(
+    "gate-0.1 only. 'brief' (default) returns the Decision Brief; 'trace' adds per-phase " +
+      'candidates, explanation, reason and top-level excluded/reasons.',
+  );
 
 export const RouteDecideArgsSchema = z
   .discriminatedUnion('stage', [
@@ -70,6 +86,7 @@ export const RouteDecideArgsSchema = z
       .object({
         stage: z.literal('pre-flight'),
         request: z.string().trim().min(1).max(8000),
+        detail: DetailSchema.optional(),
       })
       .strict(),
     z
@@ -90,10 +107,14 @@ export const RouteDecideArgsSchema = z
           .strict()
           .optional()
           .describe('Candidate preferences. Applies to stage gate-0.1.'),
+        detail: DetailSchema.optional(),
       })
       .strict(),
   ])
   .superRefine((args, ctx) => {
+    if (args.stage === 'pre-flight' && args.detail !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['detail'], message: DETAIL_RULE });
+    }
     if (args.stage !== 'gate-0.1') return;
 
     const phaseIds = new Set<string>();

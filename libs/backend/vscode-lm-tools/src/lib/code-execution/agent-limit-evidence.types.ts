@@ -76,6 +76,15 @@ export type LaneLocalEvidence =
       readonly lastStop?: LaneStopSignal & {
         readonly stopReason: LaneStopReason;
       };
+      /**
+       * Every usage-limit stop the verdict reads (in the window, or older
+       * with a reset still ahead), newest first; omitted when there is none.
+       * Lets a consumer re-derive the verdict without losing an earlier
+       * blocking stop behind a newer stop of another reason.
+       */
+      readonly usageLimitStops?: readonly (LaneStopSignal & {
+        readonly stopReason: LaneStopReason;
+      })[];
     }
   | { readonly unavailable: true };
 

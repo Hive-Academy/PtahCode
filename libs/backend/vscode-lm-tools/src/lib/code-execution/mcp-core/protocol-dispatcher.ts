@@ -1477,7 +1477,7 @@ async function handleIndividualTool(
                     ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
                     : undefined),
                 });
-                const { spawnArgs, routing, routingBypass, refusal, audit } = resolution;
+                const { spawnArgs, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
                 target = spawnRequestTarget(spawnArgs);
                 spawnCli = spawnArgs.cli ?? (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
@@ -1555,6 +1555,7 @@ async function handleIndividualTool(
                         ...spawned,
                         routing: spawned.routing ?? publicSpawnRouting(routing),
                         routingBypass: spawned.status === 'running' ? routingBypass : undefined,
+                        routingWarnings: spawned.status === 'running' ? routingWarnings : undefined,
                       };
                     } finally {
                       spawnedAt = performance.now();
@@ -1577,6 +1578,7 @@ async function handleIndividualTool(
                     ptahCliId: spawnRequest.ptahCliId,
                     routing: publicSpawnRouting(routing),
                     routingBypass,
+                    routingWarnings,
                     status: 'starting' as const,
                     startedAt: admission.startedAt,
                     ...(admission.waitingForMemory && {
@@ -1606,7 +1608,7 @@ async function handleIndividualTool(
             spawnedAt = performance.now();
             agentId = result.agentId;
             if (deduped.replay) {
-              return await createToolSuccessResponse(
+              const replay = await createToolSuccessResponse(
                 request,
                 `Replay of earlier spawn: ${result.agentId}\n` +
                   'An identical ptah_agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
@@ -1619,6 +1621,11 @@ async function handleIndividualTool(
                       : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
                 deps,
               );
+              // A lost first reply must not lose its warning (e.g. pinned-at-limit).
+              if (result.routingWarnings) {
+                attachStructuredContent(replay, { routingWarnings: result.routingWarnings });
+              }
+              return replay;
             }
           } catch (error: unknown) {
             const failure =
@@ -1737,10 +1744,11 @@ async function handleIndividualTool(
                   : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
             deps,
           );
-          if (result.routing || result.routingBypass) {
+          if (result.routing || result.routingBypass || result.routingWarnings) {
             attachStructuredContent(response, {
               ...(result.routing && { routing: result.routing }),
               ...(result.routingBypass && { routingBypass: result.routingBypass }),
+              ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
             });
           }
           return response;

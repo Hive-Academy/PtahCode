@@ -825,7 +825,7 @@ describe('CapabilityMatrixStore', () => {
 
     for (const snapshot of [off, explicitOff]) {
       // plan-part-GHI.md H3 carries supported pair effort in both ranking modes.
-      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve', 'resolvePair']);
+      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve', 'resolvePair', 'seedStale']);
       expect(snapshot.outcomeFigures('codex', 'implement')).toEqual({
         laneId: 'codex', taskKind: 'implement', delivered: 1, failed: 1,
       });
@@ -859,6 +859,16 @@ describe('CapabilityMatrixStore', () => {
     expect(snapshot.resolve('z-ai', 'glm-5', 'implement').cell).toMatchObject({
       source: 'seed',
     });
+  });
+
+  it('flags seedStale only when a seed cell is past the staleness age (R10.3)', async () => {
+    const { files } = harness();
+    const store = new CapabilityMatrixStore({ fileSystem: files, ptahHomeDir: HOME });
+    const fresh = Date.parse('2026-02-20T00:00:00.000Z');
+    expect(isStale('2026-02-17', fresh)).toBe(false);
+    expect(isStale('2026-02-17', NOW)).toBe(true);
+    expect((await store.load({ nowMs: fresh, outcomeQueries: [] })).seedStale).toBe(false);
+    expect((await store.load({ nowMs: NOW, outcomeQueries: [] })).seedStale).toBe(true);
   });
 
   it('reports the unmatched seed profile in both direct catalog results and debug logs', async () => {

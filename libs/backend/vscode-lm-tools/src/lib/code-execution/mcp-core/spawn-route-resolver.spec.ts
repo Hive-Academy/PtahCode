@@ -1,6 +1,9 @@
 import 'reflect-metadata';
 import type { RouteSpawnFacts, SpawnRoutingPolicy } from '@ptah-extension/shared';
 import { ROUTE_DEADLINE_MS, ROUTE_RETURN_RESERVE_MS } from '@ptah-extension/lane-routing';
+import type { BriefCard, SpawnDo } from '@ptah-extension/lane-routing';
+import { referenceRouteBrief } from '@ptah-extension/lane-routing/testing';
+import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
 import { resolveSpawnRoute, type SpawnRouteReader } from './spawn-route-resolver';
 
 const route = { routeId: 'stored', phaseId: 'review' };
@@ -220,4 +223,82 @@ it('keeps off-mode stdio native and stamps off on a matching legacy route', asyn
   const named = await resolveSpawnRoute({ task: 'work', route, cli: 'claude' }, stdio);
   expect(named.routing?.facts).toMatchObject({ laneId: 'claude', spawnRoutingPolicy: 'off' });
   expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+});
+
+describe('Decision Brief do.args on the spawn path (R2.3)', () => {
+  type LaneDo = Extract<SpawnDo, { tool: 'ptah_agent_spawn' }>;
+  const isLane = (spawn: SpawnDo | null): spawn is LaneDo => spawn?.tool === 'ptah_agent_spawn';
+  const laneOf = (spawn: LaneDo): string => spawn.args.ptahCliId ?? spawn.args.cli ?? '';
+  const found = referenceRouteBrief().phases.find((entry): entry is BriefCard & { do: LaneDo } =>
+    isLane(entry.do) && entry.fallbacks.some((fallback) =>
+      isLane(fallback.do) && laneOf(fallback.do) !== laneOf(entry.do as LaneDo)));
+  if (found === undefined) throw new Error('reference brief has no lane card with a lane fallback');
+  const card = found;
+  const primary = card.do;
+  const fallback = card.fallbacks.map((entry) => entry.do).find(
+    (spawn): spawn is LaneDo => isLane(spawn) && laneOf(spawn) !== laneOf(primary));
+  if (fallback === undefined) throw new Error('lane fallback expected');
+
+  function cardPorts(policy: SpawnRoutingPolicy) {
+    const deps = ports(policy);
+    const facts: RouteSpawnFacts = {
+      ...recorded, ...primary.args.route, laneId: laneOf(primary), source: card.source,
+    };
+    deps.route.spawnFacts.mockReturnValue(facts);
+    deps.route.spawnContext.mockReturnValue({
+      phaseKind: card.kind, earlierAuthors: [], calibration: null,
+      executor: { kind: 'lane', selector: primary.args.ptahCliId
+        ? { ptahCliId: primary.args.ptahCliId } : { cli: primary.args.cli as 'codex' } },
+    });
+    return deps;
+  }
+
+  it.each(['off', 'advise', 'enforce'] as const)('resolves the card do.args through its route with the card source (%s)', async (policy) => {
+    const deps = cardPorts(policy);
+    const result = await resolveSpawnRoute(AgentSpawnArgsSchema.parse({ ...primary.args, task: 'x' }), deps);
+    expect(result.refusal).toBeUndefined();
+    expect(result.routing?.facts).toMatchObject({ ...primary.args.route, source: card.source });
+    expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['advise', 'enforce'] as const)('resolves a lane fallback on the same route as a pin, never policy-unjustified-pin (%s)', async (policy) => {
+    const deps = cardPorts(policy);
+    const result = await resolveSpawnRoute(AgentSpawnArgsSchema.parse({ ...fallback.args, task: 'x' }), deps);
+    expect(fallback.args.route).toEqual(primary.args.route);
+    expect(result.refusal?.code).not.toBe('policy-unjustified-pin');
+    expect(result.refusal).toBeUndefined();
+    expect(result.routing?.facts).toMatchObject({
+      ...fallback.args.route, laneId: laneOf(fallback), source: 'pin', pinOverride: true,
+    });
+  });
+});
+
+describe('pinned-at-limit spawn warning (R21.2)', () => {
+  it('lets an at-limit pin proceed and adds a structured warning naming the lane and alternative', async () => {
+    const result = await resolveSpawnRoute({ task: 'work', cli: 'codex', pinReason: 'user asked' }, ports('advise'));
+    expect(result.refusal).toBeUndefined();
+    expect(result.spawnArgs.cli).toBe('codex');
+    expect(result.routingBypass).toMatchObject({ pinHeld: true, reason: 'at-limit' });
+    expect(result.routingWarnings).toEqual([{ code: 'pinned-at-limit', lane: 'codex', alternative }]);
+  });
+
+  it('warns on a card lane fallback too (route + a different lane held at its limit)', async () => {
+    const result = await resolveSpawnRoute({ task: 'work', route, cli: 'codex' }, ports('advise'));
+    expect(result.refusal).toBeUndefined();
+    expect(result.routing?.facts).toMatchObject({ laneId: 'codex', pinOverride: true });
+    expect(result.routingWarnings).toEqual([{ code: 'pinned-at-limit', lane: 'codex', alternative }]);
+  });
+
+  it('adds no warning when the pin is held for another reason, chosen, or ranking is unavailable', async () => {
+    const lower = ports();
+    lower.route.rankForSpawn.mockImplementation(async ({ pin }) => ({
+      kind: 'pin-held', reason: 'ranked-lower',
+      facts: { ...recorded, laneId: pin ?? 'codex', source: 'pin' }, executor: { cli: pin ?? 'codex' }, alternative,
+    }));
+    expect((await resolveSpawnRoute({ task: 'work', cli: 'codex' }, lower)).routingWarnings).toBeUndefined();
+    const none = ports();
+    none.route.rankForSpawn.mockResolvedValue(unavailable);
+    expect((await resolveSpawnRoute({ task: 'work', cli: 'codex' }, none)).routingWarnings).toBeUndefined();
+    expect((await resolveSpawnRoute({ task: 'work' }, ports())).routingWarnings).toBeUndefined();
+  });
 });

@@ -26,12 +26,12 @@
           {
             "candidate": "codex",
             "displayName": "codex",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -42,12 +42,12 @@
           {
             "candidate": "grok",
             "displayName": "grok",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -58,12 +58,12 @@
           {
             "candidate": "openrouter-main",
             "displayName": "OpenRouter Main",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -77,7 +77,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -87,7 +87,7 @@
             "disposition": "ranked"
           }
         ],
-        "explanation": "Selected codex (model lane-default) with total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] over runner-up grok at total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] (gap +0), decided by tie-break, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
+        "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] over runner-up grok at total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] (gap +0), decided by tie-break, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
       }
     ],
     "overallSource": "model",
@@ -128,12 +128,12 @@
           {
             "candidate": "codex",
             "displayName": "codex",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -144,12 +144,12 @@
           {
             "candidate": "grok",
             "displayName": "grok",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -160,12 +160,12 @@
           {
             "candidate": "openrouter-main",
             "displayName": "OpenRouter Main",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -179,7 +179,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -189,7 +189,7 @@
             "disposition": "ranked"
           }
         ],
-        "explanation": "Selected codex (model lane-default) with total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] over runner-up grok at total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] (gap +0), decided by tie-break, no preferences active, policy R2 kind=review weight omitted, opus/high, limit unknown (age unknown)."
+        "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] over runner-up grok at total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] (gap +0), decided by tie-break, no preferences active, policy R2 kind=review weight omitted, opus/high, limit unknown (age unknown)."
       }
     ],
     "overallSource": "model",
@@ -230,12 +230,12 @@
           {
             "candidate": "codex",
             "displayName": "codex",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -254,12 +254,12 @@
           {
             "candidate": "openrouter-main",
             "displayName": "OpenRouter Main",
-            "total": 55,
+            "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
-              "limit": 0,
+              "limit": -5,
               "exploration": 5,
               "priorSource": "neutral",
               "sampleCount": 0
@@ -273,7 +273,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -283,7 +283,7 @@
             "disposition": "ranked"
           }
         ],
-        "explanation": "Selected codex (model lane-default) with total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] over runner-up OpenRouter Main (openrouter-main) at total 55 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit +0] (gap +0), decided by tie-break, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
+        "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] over runner-up OpenRouter Main (openrouter-main) at total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] (gap +0), decided by tie-break, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
       }
     ],
     "overallSource": "model",
@@ -322,13 +322,13 @@
         "tier": "sonnet",
         "effort": "medium",
         "provenance": "reported",
-        "score": 67,
+        "score": 60,
         "source": "ranking",
         "taskKind": "implement",
         "confidence": null,
         "fallbackCause": "timeout",
         "modelProposal": null,
-        "reason": "phase impl-1; executor lane openrouter-main; model glm-4.7-max; score 67; provenance local, sample count 5; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause timeout; policy R5; tier sonnet, effort medium, shape unset, weight unset",
+        "reason": "phase impl-1; executor lane openrouter-main; model glm-4.7-max; score 60; provenance local, sample count 5; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause timeout; policy R5; tier sonnet, effort medium, shape unset, weight unset",
         "candidates": [
           {
             "candidate": "openrouter-main",
@@ -352,7 +352,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -370,7 +370,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -398,7 +398,7 @@
             "modelListStatus": "ok"
           }
         ],
-        "explanation": "Selected OpenRouter Main (openrouter-main) (model glm-4.7-max) with total 60 [prior 50 (neutral), learned +15 (exploration +0, n=5), preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (exploration +0, n=3), preference +0, limit -5] (gap +3), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
+        "explanation": "Selected OpenRouter Main (openrouter-main) (model glm-4.7-max) with total 60 [prior 50 (neutral), learned +15 (n=5), exploration +0, preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (n=3), exploration +0, preference +0, limit -5] (gap +3), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
       }
     ],
     "overallSource": "ranking",
@@ -446,13 +446,13 @@
         "tier": "sonnet",
         "effort": "medium",
         "provenance": "configured",
-        "score": 64,
+        "score": 59,
         "source": "ranking",
         "taskKind": "implement",
         "confidence": null,
         "fallbackCause": "timeout",
         "modelProposal": null,
-        "reason": "phase impl-1; executor lane openrouter-main; model glm-4.7-air; score 64; provenance local, sample count 4; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause timeout; policy R5; tier sonnet, effort medium, shape unset, weight unset",
+        "reason": "phase impl-1; executor lane openrouter-main; model glm-4.7-air; score 59; provenance local, sample count 4; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause timeout; policy R5; tier sonnet, effort medium, shape unset, weight unset",
         "candidates": [
           {
             "candidate": "openrouter-main",
@@ -476,7 +476,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -494,7 +494,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -522,7 +522,7 @@
             "modelListStatus": "ok"
           }
         ],
-        "explanation": "Selected OpenRouter Main (openrouter-main) (model glm-4.7-air) with total 59 [prior 50 (neutral), learned +14 (exploration +0, n=4), preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (exploration +0, n=3), preference +0, limit -5] (gap +2), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
+        "explanation": "Selected OpenRouter Main (openrouter-main) (model glm-4.7-air) with total 59 [prior 50 (neutral), learned +14 (n=4), exploration +0, preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (n=3), exploration +0, preference +0, limit -5] (gap +2), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
       }
     ],
     "overallSource": "ranking",
@@ -583,7 +583,7 @@
             "total": 58,
             "parts": {
               "prior": 50,
-              "learned": 13,
+              "learned": 8,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -598,7 +598,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -616,7 +616,7 @@
             "total": 50,
             "parts": {
               "prior": 50,
-              "learned": 5,
+              "learned": 0,
               "preference": 0,
               "limit": -5,
               "exploration": 5,
@@ -645,7 +645,7 @@
             "modelListStatus": "ok"
           }
         ],
-        "explanation": "Selected implement (subagent:implement) (model sonnet) with total 58 [prior 50 (neutral), learned +13 (exploration +5, n=2), preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (exploration +0, n=3), preference +0, limit -5] (gap +1), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
+        "explanation": "Selected implement (subagent:implement) (model sonnet) with total 58 [prior 50 (neutral), learned +8 (n=2), exploration +5, preference +0, limit -5] over runner-up grok at total 57 [prior 50 (neutral), learned +12 (n=3), exploration +0, preference +0, limit -5] (gap +1), decided by score, no preferences active, policy R5 shape=unset weight omitted, sonnet/medium, limit unknown (age unknown)."
       }
     ],
     "overallSource": "ranking",

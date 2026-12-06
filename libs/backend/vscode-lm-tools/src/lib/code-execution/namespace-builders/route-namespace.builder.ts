@@ -14,6 +14,7 @@ import {
   MODEL_POOLS,
   modelPoolKeys,
   NEAR_LIMIT_PERCENT,
+  usedPercent,
   type CliDetectionResult,
   type LaneLimitState,
   type RoutingBypassEvent,
@@ -23,14 +24,15 @@ import {
   type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
-  type RouteDecideResult,
+  toPreflightWire,
+  type RouteDecideWire,
   type RouteDecideService,
   type HostRoutingSetting,
   type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
 import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
-import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
+import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
 
@@ -61,7 +63,7 @@ export interface RouteNamespace extends Partial<SpawnRouteReader> {
   decide(
     args: RouteDecideArgs,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
-  ): Promise<RouteDecideResult>;
+  ): Promise<RouteDecideWire>;
 }
 
 export interface RouteNamespaceDependencies {
@@ -100,6 +102,31 @@ function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
   return row.cli;
 }
 
+/**
+ * The usage window `lanes[].window` reports (R9.2, A6): of the lane's
+ * applicable windows, the one with the highest used percent; a window that
+ * reports only a reset time is used when none reports a percent. Absent when
+ * the usage source reports neither; never estimated.
+ */
+type RouteLimitWindow = NonNullable<RouteLimitEvidence['window']>;
+type RecentLimitInputs = NonNullable<
+  Awaited<ReturnType<NonNullable<RouteCandidateSource['recentLimitInputs']>>>
+> extends ReadonlyMap<string, infer V> ? V : never;
+
+export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWindow | undefined {
+  let best: RouteLimitWindow | undefined;
+  for (const { window } of entry.state.windows) {
+    const percent = usedPercent(window.used);
+    const usedPct = percent === undefined ? null : Math.max(0, percent);
+    const resetsAt = window.resetsAt ?? null;
+    if (usedPct === null && resetsAt === null) continue;
+    const better = best === undefined ||
+      (usedPct !== null && (best.usedPct === null || usedPct > best.usedPct));
+    if (better) best = { name: window.label, usedPct, resetsAt };
+  }
+  return best;
+}
+
 export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
@@ -126,12 +153,40 @@ export function buildRouteCandidateSource(
             })),
           }
         : undefined;
+      const window = laneLimitWindow(entry);
       map.set(limitKey(entry.row), {
         state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
         status: entry.snapshot?.status ?? null,
         readAt: entry.snapshot?.readAt ?? null,
         ...(modelLimits === undefined ? {} : { modelLimits }),
+        ...(window === undefined ? {} : { window }),
+      });
+    }
+    return map;
+  };
+  // R21: the outcome rows and stops `agent.limits` reads for its local
+  // evidence; the router applies the shared verdict to them itself.
+  const recentLimitInputs: NonNullable<RouteCandidateSource['recentLimitInputs']> = async (
+    rows,
+    { windowMs, ...options },
+  ) => {
+    const listed = await agent.limits?.(rows, {
+      ...options,
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+      recentWindowMs: windowMs,
+    });
+    if (listed === undefined) return null;
+    const map = new Map<string, RecentLimitInputs>();
+    for (const entry of listed) {
+      const evidence = entry.localEvidence;
+      if (evidence === undefined || 'unavailable' in evidence) continue;
+      map.set(limitKey(entry.row), {
+        outcomes: evidence.recentOutcomes,
+        // Every usage-limit stop the shared verdict reads, so a newer stop
+        // of another reason cannot hide an earlier block with a future reset.
+        stops: evidence.usageLimitStops ?? [],
       });
     }
     return map;
@@ -152,6 +207,7 @@ export function buildRouteCandidateSource(
       return states;
     },
     limitEvidence,
+    recentLimitInputs,
 
     // A rejection stays a rejection. Gather records "roles unavailable"
     // and still offers built-in roles. Swallowing it as [] would hide that.
@@ -203,7 +259,12 @@ export function buildRouteNamespace(
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
   return {
-    decide: async (args, context) => service().decide(args, candidateSource(), context),
+    // Code Mode and the MCP tool share this boundary: pre-flight shows decoded
+    // proposals, never the option label (R18.1).
+    decide: async (args, context) => {
+      const result = await service().decide(args, candidateSource(), context);
+      return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
+    },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
     get recordBypass(): RouteNamespace['recordBypass'] {
       const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;

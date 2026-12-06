@@ -9,9 +9,12 @@ import { isSendable, resolvePhase } from './phase-resolve';
 import { TASK_TYPES, type RoutingRule } from '@ptah-extension/shared';
 import type { GatheredCall } from './gather';
 import { antigravityLimits, ANTIGRAVITY_MODELS } from './model-pool.test-support';
-import { candidatesFor, earlierAuthorsOf, planRoutePhases, type GateArgs } from './phase-plan';
+import { candidatesFor, effectiveTotal, planRoutePhases, type GateArgs } from './phase-plan';
+import { reviewCoverageOf } from './review-coverage';
+import { deriveChoiceEvidence } from '../matrix/choice-evidence';
+import { CONFIDENCE_THRESHOLD } from '../routing-constants';
 
-it('collects chosen earlier authors in roster order, including previous reviews', () => {
+it('collects chosen earlier non-review authors in roster order, never previous reviews (R7.2, R7.3)', () => {
   const phases: GateArgs['phases'] = [
     { id: 'plan', kind: 'plan' },
     { id: 'earlier-review', kind: 'document-review' },
@@ -25,9 +28,8 @@ it('collects chosen earlier authors in roster order, including previous reviews'
   const resolutions = new Map([
     ['later-implement', chosen], ['earlier-review', chosen], ['plan', chosen],
   ]);
-  expect(earlierAuthorsOf('review', phases, resolutions)).toEqual([
+  expect(reviewCoverageOf({ id: 'review' }, phases, resolutions).authors).toEqual([
     { phaseId: 'plan', kind: 'plan', family: chosen.candidate.family },
-    { phaseId: 'earlier-review', kind: 'document-review', family: chosen.candidate.family },
   ]);
 });
 
@@ -1085,7 +1087,8 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     expect(designSubagent?.scored.total).toBe(100);
     expect(designSubagent?.scored.parts).toMatchObject({
       prior: 50,
-      learned: 5,
+      learned: 0,
+      exploration: 5,
       preference: 12,
       limit: -5,
       override: 38,
@@ -1096,6 +1099,7 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       designParts
         ? designParts.prior +
             designParts.learned +
+            (designParts.exploration ?? 0) +
             designParts.preference +
             designParts.limit +
             (designParts.override ?? 0)
@@ -1431,5 +1435,82 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     ).plans[0];
     expect(decisive.spread?.pick?.candidate.id).toBe('opencode');
     expect(decisive.ruleExclusionChangedChoice).toBe(true);
+  });
+
+  describe('selection fixes (R14 wiring, R15 parts, R17, R18.1)', () => {
+    const lanes = [makeLane('codex'), makeLane('grok'), makeLane('opencode')];
+    const gathered = makeGathered(lanes, { codex: 70, grok: 68, opencode: 66 }, {
+      matrix: {
+        ...makeGathered(lanes, { codex: 70, grok: 68, opencode: 66 }).matrix,
+        evidence: deriveChoiceEvidence([], Date.now()),
+      },
+    });
+    const gateArgs = (phases: GateArgs['phases'], extra: Partial<GateArgs> = {}): GateArgs => ({
+      stage: 'gate-0.1', request: 'Ship', taskType: 'FEATURE', depth: 'Full', phases, ...extra,
+    });
+    const planOne = (args: GateArgs, rules?: readonly RoutingRule[]): PhasePlan => planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, true, [], () => undefined, false,
+      undefined, rules === undefined ? undefined : { rules },
+    ).plans[0];
+
+    it.each(['plan', 'architecture', 'batch', 'review', 'document-review', 'visual-review', 'completion'] as const)(
+      'sets the policy effort as the floor for %s (R14.1)',
+      (kind) => {
+        const planned = planOne(gateArgs([{ id: 'p', kind, role: 'custom-role' }]));
+        expect(planned.choice?.effortFloor).toBe(planned.policy.effort);
+      },
+    );
+
+    it('sets no floor for other kinds, a pin or a rule effort (R14.5)', () => {
+      expect(planOne(gateArgs([{ id: 'p', kind: 'implement', role: 'custom-role' }])).choice?.effortFloor)
+        .toBeUndefined();
+      const pinned = planOne(gateArgs([{ id: 'p', kind: 'plan', role: 'custom-role' }], {
+        pins: [{ phaseId: 'p', executor: 'codex' }],
+      }));
+      expect(pinned.choice).toMatchObject({ effortFixed: true });
+      expect(pinned.choice?.effortFloor).toBeUndefined();
+      const ruled = planOne(gateArgs([{ id: 'p', kind: 'plan', role: 'custom-role' }]), [
+        { id: 'low-plan', match: { kind: 'plan' }, set: { effort: 'low' } },
+      ]);
+      expect(ruled.choice?.effortFloor).toBeUndefined();
+    });
+
+    it('keeps every ranked total equal to the sum of its parts after ordering (R15.3, A3)', () => {
+      const planned = planOne(gateArgs([{ id: 'build', kind: 'implement', role: 'custom-role' }], {
+        preferences: { prefer: ['opencode'] },
+      }));
+      expect(planned.ranked.length).toBeGreaterThan(1);
+      for (const row of [...planned.ranked, ...(planned.rankedByTotal ?? [])]) {
+        const parts = row.scored.parts;
+        if (parts === undefined) throw new Error(`missing parts for ${row.candidate.id}`);
+        expect(parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
+          (parts.override ?? 0)).toBe(effectiveTotal(row.scored));
+      }
+    });
+
+    it('decodes a rejected proposal into executor/model and its threshold (R18.1)', () => {
+      const planned = planOne(gateArgs([{ id: 'build', kind: 'implement', role: 'custom-role' }]));
+      const options = laneQuestion(planned).options;
+      const resolve = (option: string) => resolvePhase(planned, {
+        mode: 'model', blockedCause: null, limited: new Set(),
+        outcome: {
+          sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+          answers: new Map([['build', {
+            cause: 'low-confidence' as const, confidence: 0.3, choice: null, proposal: { option, confidence: 0.3 },
+          }]]),
+          offered: new Map([['build', options]]),
+          inputTokens: null, outputTokens: null, outcomeFigures: 0,
+        },
+      });
+      expect(resolve('o2')).toMatchObject({
+        kind: 'chosen', source: 'ranking', cause: 'low-confidence',
+        proposal: {
+          option: 'o2', value: `${options[1].laneId}/${options[1].model}`, confidence: 0.3, threshold: CONFIDENCE_THRESHOLD,
+        },
+      });
+      expect(resolve('o9')).toMatchObject({
+        proposal: { option: 'o9', value: null, confidence: 0.3, threshold: CONFIDENCE_THRESHOLD },
+      });
+    });
   });
 });

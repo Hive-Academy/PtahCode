@@ -31,42 +31,49 @@ If `ptah_route_decide` is listed, make the initial `stage:'gate-0.1'` call with 
 `mechanical|logic|contract|test|docs|review`; `weight` is the integer 0-200000 token
 estimate for the batch read and write sets from `ptah_count_tokens`, plus 10% framing.
 Pass explicit user `pins` and known `preferenceSource`/`preferences` when
-available. Use `roster` entries with `status:'chosen'` to
-select the reported executor and model; an `unavailable` entry follows the existing
-disclosed fallback. Show phase, executor, model, reason, source and confidence (`—`
-for null), plus `overallSource`, `overallConfidence` and reasons. Record the result
-in `decisions.md` with stage, source, confidence, reasons, fallback cause and any
-low-confidence model proposal. If the tool is not listed, skip it silently and use
-the live-list rules below.
+available. The default result is a Decision Brief: read `phases[]`, one card per phase
+(`phase`, `kind`, `status`, `source`, `do`, `why`, `confidence`, `fallbacks`, `warnings`,
+`reviews`, `report`). Act on it as follows:
+
+- A `chosen` card is the executor: spawn with `do.tool` and the card's `do.args` copied as
+  they are, plus the phase prompt. `ptah_agent_spawn` takes `task`; `ptah_session_start` takes
+  the phase prompt in `task`, plus `branch`; `Agent` takes `description` and `prompt`. Do not hand-assemble
+  cli, model, tier, effort, taskKind or route. A user-pinned lane/model wins.
+- An `unavailable` card has no `do`; its `exclusion.reason` says why. Follow the existing
+  disclosed fallback and record it.
+- On a failure, take the first `fallbacks[]` entry whose `on` contains the observed trigger
+  (`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`) and run its `do`
+  the same way. With no matching entry, follow the disclosed fallback.
+- A card's `truncated` names the arrays (`fallbacks`, `warnings`) cut to fit the result budget.
+  Such an array is incomplete, not empty: call `ptah_route_decide` again for fewer phases (for
+  example only that phase) to recover the entries before you rely on it.
+- Act on `warnings[]` by code (for example `near-limit`, `near-limit-concentration`,
+  `cold-evidence`, `independence-weakened`, `effort-below-policy`, `no-fallback`,
+  `reviews-ignored`, `recent-usage-limit`). A `detail` text explains the code.
+- On a review card, `reviews.covers` names the author phases the verdict targets;
+  `reviews.authorFamilies` and `reviewerFamily` show the independence.
+- Before spawning, read `unavailable[]` (executors removed for every phase) and `lanes[]`
+  (limit state and which phases share each lane). Avoid piling phases onto a near-limit lane.
+- Report with the card's `report` and the route's `learn.afterRun` (`ptah_outcome_report`).
+  After a fallback, report `routingSource:'pin'`.
+- Re-decide when a `refreshIf` condition holds or after `expiresAt`.
+- Request `detail:'trace'` only to audit or dispute a pick. It nests the full roster row under
+  each card as `trace` (candidates, scores, exclusions) and adds `overallSource`,
+  `overallConfidence`, `excluded` and `reasons` at the top level.
+- Record in `decisions.md`, per phase: phase, `do.tool`, executor, `confidence.band`,
+  `confidence.decidedBy` and `warnings`.
 
 Pass `preferences.prefer` selectors as candidate ids or display names, or family or
 CLI values (`kimi code` matches a display name). Earlier entries rank higher and add
-a boost of 12, 8, 4 or 2 points to the total. A boost never pins a lane. Each chosen
-row carries a one-sentence `explanation` — selected executor, total with its score
-parts, runner-up with gap, deciding factor, preference diagnostics — and `candidates[]`
-where every candidate is `chosen`, `ranked` or `excluded` with a named rule
-(`user-rule:<id>` for a routing rule).
-When the result exceeds the tool budget, compaction first keeps the chosen candidate and
-best available alternative per row. It can then drop the alternative and the chosen trace
-entry before shortening or dropping explanations. If needed, or if the route deadline
-expires during compaction, the result falls back to the legacy roster without explanations,
-candidate traces, or omission counts.
+a boost of 12, 8, 4 or 2 points to the total. A boost never pins a lane.
 
-Each chosen roster row returns `executor`, `model`, `tier`
-(`haiku|sonnet|opus`), `effort` (`low|medium|high|xhigh|max`) and a `reason` ending
-`policy Rn; tier ..., effort ..., shape ..., weight ...`. For subagent Agent/Task calls,
-pass `tier` as per-call `model` alias and `effort` where host and model support it.
-Keep frontmatter `model:` as the phase-kind default; record requested vs observed model
-when observable. In supported Claude Code versions, model precedence is call ->
-frontmatter -> `CLAUDE_CODE_SUBAGENT_MODEL` -> parent; `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`
-and `CLAUDE_CODE_EFFORT_LEVEL` can override. For system CLI rows other than `claude`,
-`model` is `lane-default` unless the decision chose an exact ID from that CLI's live
-model list (`source: model`); unavailable rows have null. Deterministic ranking uses
-`lane-default`. Pass a concrete row `model` as spawn `model`; omit it for `lane-default`.
-For ptah-cli and `cli: "claude"` rows, pass `tier` as `modelTier`, not row `model`.
-Pass row `effort` as spawn `effort` when present; it overrides the per-CLI effort setting.
-A user-pinned lane/model wins. Never invent a model id. System CLI resolution is request
-`model` -> `agentOrchestration.<cli>Model` setting -> native CLI default.
+For system CLI cards other than `claude`, `do.args.model` is absent (the lane default) unless
+the decision chose an exact ID from that CLI's live model list. Never invent a model id.
+System CLI resolution is request `model` -> `agentOrchestration.<cli>Model` setting -> native
+CLI default.
+
+Record the result in `decisions.md` as listed above. If the tool is not listed, skip it silently and use
+the live-list rules below.
 
 Record it in `context.md` under `## CLI Lanes`: the preference source, mode (`enabled` / `auto` / `disabled`), the
 approval mode (`Approval: lane-review` / `Approval: user`, per

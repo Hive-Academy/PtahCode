@@ -14,8 +14,6 @@ import type { LaneModelEntry } from '../lane-model-listing.port';
 import {
   MAX_DECISION_REQUESTS,
   ROUTING_RULE_ID_PATTERN,
-  SCORE_MAX,
-  SCORE_MIN,
 } from '../routing-constants';
 import { DEPTHS } from './route-decide-args.schema';
 
@@ -64,12 +62,29 @@ const UNAVAILABLE_SOURCES = [
   'ranking',
 ] as const satisfies readonly RoutedSource[];
 
-const ConfidenceSchema = z.number().min(0).max(1).nullable();
+export const ConfidenceSchema = z.number().min(0).max(1).nullable();
 const FallbackCauseSchema = z.enum(FALLBACK_CAUSES).nullable();
+/**
+ * The decision model's proposal (internal and trace). `value` is the decoded
+ * label (a TASK_TYPES or DEPTHS member, or `<executorId>/<model>`) and
+ * `threshold` is `CONFIDENCE_THRESHOLD` (Requirement R18.1). Both are optional
+ * until the pipeline fills them; older records carry `option` only.
+ */
 const ModelProposalSchema = z
   .object({
     option: z.string(),
+    value: z.string().nullable().optional(),
     confidence: ConfidenceSchema,
+    threshold: z.number().min(0).max(1).optional(),
+  })
+  .strict()
+  .nullable();
+/** Pre-flight wire proposal: the decoded value only, never the opaque label (R18.1). */
+const WireModelProposalSchema = z
+  .object({
+    value: z.string().nullable(),
+    confidence: ConfidenceSchema,
+    threshold: z.number().min(0).max(1),
   })
   .strict()
   .nullable();
@@ -112,8 +127,9 @@ const ScorePartsSchema = z.object({
   preference: z.number(),
   limit: z.number(),
   exploration: z.number().optional(),
-  priorSource: z.enum(['user', 'seed', 'neutral']).optional(),
+  priorSource: z.enum(['user', 'seed', 'neutral', 'local']).optional(),
   sampleCount: z.number().int().nonnegative().optional(),
+  cellScore: z.number().optional(),
   override: z.number().optional(),
   overrideLabel: z.string().min(1).max(120).optional(),
   effort: ModelEffortSchema.optional(),
@@ -148,7 +164,7 @@ const ExclusionFieldsSchema = z.object({
   cause: PrunedCauseSchema.optional(),
 }).strict();
 
-const ExcludedSchema = ExclusionFieldsSchema.extend({ phaseId: z.string() });
+export const ExcludedSchema = ExclusionFieldsSchema.extend({ phaseId: z.string() });
 
 export type UserRuleExclusion = `user-rule:${string}`;
 export type PrunedCause = z.infer<typeof PrunedCauseSchema>;
@@ -214,7 +230,8 @@ export const ChosenEntrySchema = z
       expected: z.enum(EFFORT_DISPOSITIONS),
     }).strict().optional(),
     provenance: z.enum(PROVENANCE),
-    score: z.number().int().min(SCORE_MIN).max(SCORE_MAX),
+    // The additive total; preference points can lift it above SCORE_MAX (R15.1, AD11).
+    score: z.number().int(),
     source: z.enum(CHOSEN_SOURCES),
     taskKind: z.enum(OUTCOME_TASK_KINDS),
     confidence: ConfidenceSchema,
@@ -295,14 +312,17 @@ const UsageSchema = z
   .strict();
 
 /** Null with source `skill-table` is the skill-table signal (Requirement 2.2). */
-const AnswerSchema = <T extends z.ZodType>(value: T) =>
+const AnswerSchema = <T extends z.ZodType, P extends z.ZodType>(
+  value: T,
+  proposal: P,
+) =>
   z
     .object({
       value: value.nullable(),
       source: z.enum(['model', 'skill-table']),
       confidence: ConfidenceSchema,
       fallbackCause: FallbackCauseSchema,
-      modelProposal: ModelProposalSchema,
+      modelProposal: proposal,
     })
     .strict()
     .superRefine((parsed, ctx) => {
@@ -322,8 +342,24 @@ const AnswerSchema = <T extends z.ZodType>(value: T) =>
 export const PreflightResultSchema = z
   .object({
     stage: z.literal('pre-flight'),
-    taskType: AnswerSchema(z.enum(TASK_TYPES)),
-    depth: AnswerSchema(z.enum(DEPTHS)),
+    taskType: AnswerSchema(z.enum(TASK_TYPES), ModelProposalSchema),
+    depth: AnswerSchema(z.enum(DEPTHS), ModelProposalSchema),
+    overallConfidence: ConfidenceSchema,
+    reasons: z.array(z.string()),
+    usage: UsageSchema,
+  })
+  .strict();
+
+/**
+ * The pre-flight result as `ptah_route_decide` returns it: each proposal shows
+ * its decoded value and the threshold it was held to, never the opaque option
+ * label (Requirement R18.1, decision AD8).
+ */
+export const PreflightWireSchema = z
+  .object({
+    stage: z.literal('pre-flight'),
+    taskType: AnswerSchema(z.enum(TASK_TYPES), WireModelProposalSchema),
+    depth: AnswerSchema(z.enum(DEPTHS), WireModelProposalSchema),
     overallConfidence: ConfidenceSchema,
     reasons: z.array(z.string()),
     usage: UsageSchema,
@@ -354,6 +390,7 @@ export const RouteDecideResultSchema = z.discriminatedUnion('stage', [
 ]);
 
 export type PreflightResult = z.infer<typeof PreflightResultSchema>;
+export type PreflightWire = z.infer<typeof PreflightWireSchema>;
 export type GateResult = z.infer<typeof GateResultSchema>;
 export type RouteDecideResult = z.infer<typeof RouteDecideResultSchema>;
 export type ChosenEntry = z.infer<typeof ChosenEntrySchema>;

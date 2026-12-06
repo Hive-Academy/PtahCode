@@ -41,7 +41,7 @@ import {
   type PreflightResult,
   type RankReminderInput,
   type RouteCandidateSource,
-  type RouteDecideResult,
+  type RouteDecideOutput,
   type RouteDecideService,
   type GateResult,
   type ScopeAssessment,
@@ -279,12 +279,12 @@ function harness(options: {
         },
       }),
   );
-  const decideQueue: Array<Promise<RouteDecideResult>> = [];
+  const decideQueue: Array<Promise<RouteDecideOutput>> = [];
   const decide = jest.fn(
     (
       _args: unknown,
       _source: RouteCandidateSource,
-    ): Promise<RouteDecideResult> =>
+    ): Promise<RouteDecideOutput> =>
       decideQueue.shift() ?? Promise.resolve(preflight()),
   );
   const agent = {
@@ -406,8 +406,8 @@ function harness(options: {
       assessQueue.push(d.promise);
       return d;
     },
-    deferDecide(): Deferred<RouteDecideResult> {
-      const d = deferred<RouteDecideResult>();
+    deferDecide(): Deferred<RouteDecideOutput> {
+      const d = deferred<RouteDecideOutput>();
       decideQueue.push(d.promise);
       return d;
     },

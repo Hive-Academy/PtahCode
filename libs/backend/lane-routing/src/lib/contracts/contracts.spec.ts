@@ -1,10 +1,12 @@
 import type { z } from 'zod';
 import { MAX_DECISION_REQUESTS } from '../routing-constants';
 import { RouteDecideArgsSchema } from './route-decide-args.schema';
+import { RouteDecideWireSchema } from './decision-brief.schema';
 import {
   ChosenEntrySchema,
   GateResultSchema,
   PreflightResultSchema,
+  PreflightWireSchema,
   RouteDecideResultSchema,
   UnavailableEntrySchema,
 } from './route-decide-result.schema';
@@ -688,5 +690,70 @@ describe('route-decide results, P1-C4 cross-field rules', () => {
     expect(
       GateResultSchema.safeParse(gate(MAX_DECISION_REQUESTS + 1)).success,
     ).toBe(false);
+  });
+});
+
+describe('additive gate fields (C2)', () => {
+  it('keeps accepting a legacy option-only proposal and accepts value and threshold', () => {
+    const legacy = { option: 'o1', confidence: 0.4 };
+    expect(GateResultSchema.safeParse(gateOf([{ ...chosen, modelProposal: legacy }])).success).toBe(true);
+    const decoded = { ...legacy, value: 'codex/gpt-6.2-sol', threshold: 0.6 };
+    expect(GateResultSchema.safeParse(gateOf([{ ...chosen, modelProposal: decoded }])).success).toBe(true);
+    expect(
+      GateResultSchema.safeParse(gateOf([{ ...chosen, modelProposal: { ...decoded, threshold: 2 } }])).success,
+    ).toBe(false);
+  });
+
+  it("accepts priorSource 'local' and cellScore in score parts", () => {
+    const parts = {
+      prior: 60, learned: 4, preference: 0, limit: 0,
+      priorSource: 'local', sampleCount: 12, cellScore: 64,
+    };
+    const row = {
+      ...chosen,
+      candidates: [{ candidate: 'claude', displayName: 'claude', total: 64, parts, disposition: 'chosen' }],
+    };
+    expect(GateResultSchema.safeParse(gateOf([row])).success).toBe(true);
+  });
+
+  it('accepts a chosen score above SCORE_MAX and keeps it an integer (R15.1)', () => {
+    expect(ChosenEntrySchema.safeParse({ ...chosen, score: 112 }).success).toBe(true);
+    expect(ChosenEntrySchema.safeParse({ ...chosen, score: 80.5 }).success).toBe(false);
+  });
+});
+
+describe('PreflightWireSchema (R18.1)', () => {
+  const answer = {
+    value: 'FEATURE',
+    source: 'model',
+    confidence: 0.8,
+    fallbackCause: null,
+    modelProposal: { value: 'FEATURE', confidence: 0.8, threshold: 0.6 },
+  };
+  const wire = {
+    stage: 'pre-flight',
+    taskType: answer,
+    depth: { ...answer, value: 'Full', modelProposal: { value: 'Full', confidence: 0.8, threshold: 0.6 } },
+    overallConfidence: 0.8,
+    reasons: [],
+    usage,
+  };
+
+  it('accepts decoded proposals', () => {
+    expect(PreflightWireSchema.safeParse(wire).success).toBe(true);
+  });
+
+  it('rejects the opaque option label on the wire', () => {
+    const labelled = { ...answer, modelProposal: { ...answer.modelProposal, option: 'o1' } };
+    expect(PreflightWireSchema.safeParse({ ...wire, taskType: labelled }).success).toBe(false);
+  });
+
+  it('requires the threshold on the wire', () => {
+    const noThreshold = { ...answer, modelProposal: { value: 'FEATURE', confidence: 0.8 } };
+    expect(PreflightWireSchema.safeParse({ ...wire, taskType: noThreshold }).success).toBe(false);
+  });
+
+  it('is part of the route-decide wire union', () => {
+    expect(RouteDecideWireSchema.safeParse(wire).success).toBe(true);
   });
 });

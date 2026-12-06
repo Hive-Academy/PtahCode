@@ -1,5 +1,9 @@
 import { LANE_DEFAULT_MODEL, type LaneOutcomeSummary } from '@ptah-extension/shared';
-import { GateResultSchema, type ModelEffort } from '../contracts/route-decide-result.schema';
+import {
+  GateResultSchema,
+  type ModelEffort,
+  type ScoreParts,
+} from '../contracts/route-decide-result.schema';
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
 import { FAMILY_PROFILE_MODEL, type MatrixProfile, type ValueMatrixCell } from '../matrix/matrix.types';
 import { NEUTRAL_SCORE } from '../routing-constants';
@@ -316,10 +320,10 @@ describe('model and effort choices', () => {
       choice: choice(rows, { evidence: deriveChoiceEvidence(rows, NOW, glm5Seed) }),
     };
     expect(score(sampled, 'implement', priors)).toMatchObject({
-      score: 16, total: 16, parts: { prior: 16, priorSource: 'seed', learned: 0, sampleCount: 40 },
+      score: 16, total: 16, parts: { prior: 16, priorSource: 'local', learned: 0, sampleCount: 40 },
     });
     expect(score({ ...sampled, models: [model('unseeded')] }, 'implement', priors)).toMatchObject({
-      model: 'unseeded', total: 90, parts: { priorSource: 'neutral' },
+      model: 'unseeded', total: 90, parts: { priorSource: 'local' },
     });
     const local = { ...value('local', 16), sampleCount: 40 };
     expect(score(input, 'implement', {
@@ -407,6 +411,109 @@ describe('bounded exploration', () => {
       });
     },
   );
+
+  it('skips an adjacent effort below the policy floor and explores the next eligible one', () => {
+    const input = (effortFloor?: ModelEffort): ScoreInput => ({
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['medium', 'high', 'xhigh'])],
+      choice: choice(runs(4, { model: 'selected', effort: 'high', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', ...(effortFloor === undefined ? {} : { effortFloor }),
+      }),
+    });
+    // No floor: lower-effort exploration stays available.
+    expect(score(input(), 'implement', matrix())).toMatchObject({ effort: 'medium', parts: { explore: true } });
+    // PR #1684 review: the floored `medium` pair is skipped, not retried forever.
+    expect(score(input('high'), 'implement', matrix())).toMatchObject({ effort: 'xhigh', parts: { explore: true } });
+  });
+});
+
+describe('policy effort floor (R14)', () => {
+  function floorInput(lowRuns: number, overrides: Partial<ChoiceInput> = {}): ScoreInput {
+    const rows = [
+      ...runs(lowRuns, { taskKind: 'plan', model: 'selected', effort: 'low' }),
+      ...runs(12, { taskKind: 'plan', model: 'selected', effort: 'xhigh', verdict: 'failed' }),
+    ];
+    return {
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['low', 'medium', 'high', 'xhigh'])],
+      choice: choice(rows, { policyEffort: 'xhigh', ...overrides }),
+    };
+  }
+
+  it('keeps the policy effort when the lower-effort pair has fewer than 10 runs', () => {
+    const unfloored = score(floorInput(2), 'plan', matrix());
+    expect(unfloored.effort).toBe('low');
+    const floored = score(floorInput(2, { effortFloor: 'xhigh' }), 'plan', matrix());
+    expect(floored).toMatchObject({ model: 'selected', effort: 'xhigh' });
+  });
+
+  it('lets a lower-effort pair with at least 10 runs go below the floor', () => {
+    const result = score(floorInput(12, { effortFloor: 'xhigh' }), 'plan', matrix());
+    expect(result).toMatchObject({ effort: 'low', parts: { evidence: 'pair', sampleCount: 12 } });
+  });
+
+  it('never blocks learned evidence above the floor', () => {
+    const rows = [
+      ...runs(2, { taskKind: 'plan', model: 'selected', effort: 'max' }),
+      ...runs(12, { taskKind: 'plan', model: 'selected', effort: 'high', verdict: 'failed' }),
+    ];
+    const result = score({
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['high', 'max'])],
+      choice: choice(rows, { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'plan', matrix());
+    expect(result.effort).toBe('max');
+  });
+
+  it('does not explore an adjacent effort below the floor; it explores the eligible one above', () => {
+    const rows = [
+      ...runs(4, { model: 'selected', routingSource: 'ranking' }),
+      ...runs(3, { model: 'selected', effort: 'max', verdict: 'failed' }),
+    ];
+    const input: ScoreInput = {
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['max', 'high', 'low'])],
+      choice: choice(rows, { exploreTurn: true, effortFloor: 'medium' }),
+    };
+    const result = score(input, 'implement', matrix());
+    // `low` is below the floor and skipped; the unsampled `high` pair is explored (PR #1684 review).
+    expect(result.effort).toBe('high');
+    expect(result.parts.explore).toBe(true);
+  });
+});
+
+describe('score and parts agree (R15)', () => {
+  function partsSum(parts: ScoreParts): number {
+    return parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
+      (parts.override ?? 0);
+  }
+
+  it('moves the exploit-to-explored difference into exploration only', () => {
+    const rows = [
+      ...runs(4, { model: 'selected', routingSource: 'ranking' }),
+      ...runs(3, { model: 'selected', effort: 'max', verdict: 'failed' }),
+    ];
+    const exploreChoice = choice(rows, { exploreTurn: true });
+    const input: ScoreInput = {
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['max', 'high', 'low'])],
+      choice: exploreChoice,
+    };
+    const explored = score(input, 'implement', matrix());
+    const exploit = score({ ...input, choice: { ...exploreChoice, exploreTurn: false } }, 'implement', matrix());
+    expect(explored.parts.explore).toBe(true);
+    expect(explored.total).toBe(exploit.total);
+    expect(partsSum(explored.parts)).toBe(explored.total);
+    expect(explored.parts.learned).toBe(0);
+    expect(explored.parts.cellScore).toBe(explored.score);
+    expect(partsSum(exploit.parts)).toBe(exploit.total);
+    expect(exploit.parts.cellScore).toBe(exploit.score);
+  });
 });
 
 describe('route choice result schema', () => {

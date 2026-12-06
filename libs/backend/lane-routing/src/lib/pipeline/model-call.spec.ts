@@ -823,3 +823,110 @@ describe('System One admission and token measurement', () => {
     });
   });
 });
+
+describe('usage token reporting (R19)', () => {
+  const QUESTIONS = [{ phaseId: 'task_type', labels: ['o1', 'o2'] }];
+
+  function answering(
+    usage: { input_tokens?: number; output_tokens?: number } | undefined,
+    choice = 'o1',
+  ): { decide: () => Promise<SystemOneCallResult> } {
+    return {
+      decide: async () => ({
+        ok: true,
+        result: {
+          model: 'nimble',
+          answers: { task_type: { type: 'choice', choice, confidence: 0.9 } },
+          ...(usage === undefined ? {} : { usage }),
+        },
+      }),
+    };
+  }
+
+  it('reports a provider 0 behind a parsed answer as unreported, not 0 (R19.2 reproduction)', async () => {
+    const outcome = await callSystemOne(
+      answering({ input_tokens: 2140, output_tokens: 0 }),
+      PAYLOAD,
+      new Map(),
+      QUESTIONS,
+    );
+    expect(outcome.answers.get('task_type')?.choice).toBe('o1');
+    expect(outcome).toMatchObject({
+      sent: true,
+      succeeded: true,
+      inputTokens: 2140,
+      outputTokens: null,
+      usageUnreported: true,
+    });
+  });
+
+  it('reports absent usage as unreported', async () => {
+    const outcome = await callSystemOne(answering(undefined), PAYLOAD, new Map(), QUESTIONS);
+    expect(outcome).toMatchObject({ outputTokens: null, usageUnreported: true });
+  });
+
+  it('keeps a real count and sets no flag', async () => {
+    const outcome = await callSystemOne(
+      answering({ input_tokens: 2140, output_tokens: 12 }),
+      PAYLOAD,
+      new Map(),
+      QUESTIONS,
+    );
+    expect(outcome.outputTokens).toBe(12);
+    expect(outcome.usageUnreported).toBeUndefined();
+  });
+
+  it('keeps a reported 0 when no answer was parsed', async () => {
+    const outcome = await callSystemOne(
+      answering({ input_tokens: 10, output_tokens: 0 }, 'invented'),
+      PAYLOAD,
+      new Map(),
+      QUESTIONS,
+    );
+    expect(outcome.answers.get('task_type')?.choice).toBeNull();
+    expect(outcome.outputTokens).toBe(0);
+    expect(outcome.usageUnreported).toBeUndefined();
+  });
+
+  it('marks a structured success as unreported because the completer has no usage', async () => {
+    const outcome = await callStructured(
+      {
+        kind: 'structured',
+        completer: completer(async () => ({ task_type: 'o2' })),
+        providerId: 'ollama',
+        model: 'nimble',
+        signal: new AbortController().signal,
+      },
+      'prompt',
+      { type: 'object' },
+      new Map(),
+      QUESTIONS,
+      quietLogger(),
+    );
+    expect(outcome).toMatchObject({
+      succeeded: true,
+      requestCause: null,
+      outputTokens: null,
+      usageUnreported: true,
+    });
+  });
+
+  it('sets no flag on a request that was not sent', async () => {
+    const outcome = await callSystemOne(
+      {
+        decide: async (): Promise<SystemOneCallResult> => ({
+          ok: false,
+          cause: 'model-cold',
+          detail: 'load backoff active',
+          notFound: false,
+          skipped: 'backoff',
+        }),
+      },
+      PAYLOAD,
+      new Map(),
+      QUESTIONS,
+    );
+    expect(outcome.sent).toBe(false);
+    expect(outcome.usageUnreported).toBeUndefined();
+  });
+});

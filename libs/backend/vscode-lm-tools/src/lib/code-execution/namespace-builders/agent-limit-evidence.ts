@@ -219,6 +219,12 @@ function laneEvidence(
     .slice(0, MAX_RECENT_OUTCOMES)
     .map(compactOutcome);
   const lastStop = stops[0];
+  const usageLimitStops = stops.filter(
+    (stop) =>
+      stop.stopReason === 'usage-limit' &&
+      (stop.at >= now - windowMs ||
+        (stop.stopResetAt !== undefined && stop.stopResetAt > now)),
+  );
   const pools = limit.state.poolAlternatives;
   let lane: LaneLimitVerdict;
   let poolVerdicts: Record<string, LaneLimitVerdict> | undefined;
@@ -258,6 +264,7 @@ function laneEvidence(
     recentOutcomes,
     totals: laneTotals(limit, sorted, stops, now, windowMs),
     ...(lastStop && { lastStop }),
+    ...(usageLimitStops.length > 0 && { usageLimitStops }),
   };
 }
 

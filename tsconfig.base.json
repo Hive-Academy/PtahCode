@@ -205,6 +205,9 @@
       "@ptah-extension/lane-routing": [
         "./libs/backend/lane-routing/src/index.ts"
       ],
+      "@ptah-extension/lane-routing/testing": [
+        "./libs/backend/lane-routing/src/testing/index.ts"
+      ],
       "@ptah-extension/output-styles": [
         "./libs/backend/output-styles/src/index.ts"
       ],

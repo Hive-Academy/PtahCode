@@ -30,6 +30,43 @@ function parseGate(preferenceSource: unknown):
   throw new Error('expected the gate-0.1 branch');
 }
 
+describe('route-decide detail (R1.3)', () => {
+  it('accepts brief, trace or no detail on gate-0.1', () => {
+    for (const detail of ['brief', 'trace', undefined]) {
+      expect(RouteDecideArgsSchema.safeParse({ ...gateArgs, detail }).success).toBe(true);
+    }
+  });
+
+  it('rejects an unknown value naming the allowed values and the stage', () => {
+    const result = RouteDecideArgsSchema.safeParse({ ...gateArgs, detail: 'full' });
+    expect(result.success).toBe(false);
+    const issues = JSON.stringify(result.error?.issues);
+    expect(issues).toContain("'brief' | 'trace'");
+    expect(issues).toContain('gate-0.1');
+  });
+
+  it('rejects detail on pre-flight naming the stage', () => {
+    const result = RouteDecideArgsSchema.safeParse({
+      stage: 'pre-flight',
+      request: 'Plan it',
+      detail: 'brief',
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({
+        path: ['detail'],
+        message: "detail applies only to stage gate-0.1 (allowed: 'brief' | 'trace')",
+      }),
+    ]);
+  });
+
+  it('keeps pre-flight without detail valid', () => {
+    expect(
+      RouteDecideArgsSchema.safeParse({ stage: 'pre-flight', request: 'Plan it' }).success,
+    ).toBe(true);
+  });
+});
+
 describe('route-decide preferenceSource', () => {
   it('accepts plain text', () => {
     const result = parseGate('user standing order');

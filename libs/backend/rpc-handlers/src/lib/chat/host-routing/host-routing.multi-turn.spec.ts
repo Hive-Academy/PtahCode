@@ -35,7 +35,7 @@ import {
   REMINDER_PHASES,
   type LaneRoutingLogger,
   type RouteCandidateSource,
-  type RouteDecideResult,
+  type RouteDecideOutput,
   type ScopeAssessment,
   type ScopeConversation,
 } from '@ptah-extension/lane-routing';
@@ -155,7 +155,7 @@ function harness() {
     async (
       _args: unknown,
       _source: RouteCandidateSource,
-    ): Promise<RouteDecideResult> => PREFLIGHT,
+    ): Promise<RouteDecideOutput> => PREFLIGHT,
   );
   const agent = {
     list: async (): Promise<CliDetectionResult[]> => [

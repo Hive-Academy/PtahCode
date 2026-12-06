@@ -98,13 +98,42 @@ export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/e
 export {
   RouteDecideService,
   type RouteDecideDependencies,
+  type RouteDecideOutput,
 } from './lib/route-decide.service';
+export { toPreflightWire } from './lib/brief/preflight-wire';
 export {
+  BRIEF_DETAILS,
   DEPTHS,
   PHASE_KINDS,
   RouteDecideArgsSchema,
+  type BriefDetail,
   type RouteDecideArgs,
 } from './lib/contracts/route-decide-args.schema';
+export {
+  DECIDED_BY,
+  DecisionBriefSchema,
+  FALLBACK_TRIGGERS,
+  REFRESH_TRIGGERS,
+  RouteDecideWireSchema,
+  UNAVAILABLE_STATES,
+  WARNING_CODES,
+  type BriefCard,
+  type BriefFallback,
+  type BriefReviews,
+  type BriefWarning,
+  type ConfidenceBrief,
+  type DecidedBy,
+  type DecisionBrief,
+  type FallbackTrigger,
+  type LaneLedgerEntry,
+  type RefreshTrigger,
+  type ReportPrefill,
+  type RouteDecideWire,
+  type SpawnDo,
+  type UnavailableExecutor,
+  type UnavailableState,
+  type WarningCode,
+} from './lib/contracts/decision-brief.schema';
 export {
   resolvePhaseDefinition,
   resolvePhaseDispatch,
@@ -118,6 +147,7 @@ export {
   FALLBACK_CAUSES,
   GateResultSchema,
   PreflightResultSchema,
+  PreflightWireSchema,
   PROVENANCE,
   RouteDecideResultSchema,
   type CandidateTrace,
@@ -130,6 +160,7 @@ export {
   type UserRuleExclusion,
   type GateResult,
   type PreflightResult,
+  type PreflightWire,
   type RouteDecideResult,
   type UnavailableEntry,
 } from './lib/contracts/route-decide-result.schema';

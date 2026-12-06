@@ -13,8 +13,13 @@ import {
   PreflightResultSchema,
   type GateResult,
   type PreflightResult,
-  type RouteDecideResult,
 } from './contracts/route-decide-result.schema';
+import {
+  DecisionBriefSchema,
+  type DecisionBrief,
+} from './contracts/decision-brief.schema';
+import { assembleDecisionBrief } from './brief/assemble-brief';
+import { briefInputOf, type GateFacts } from './brief/brief-input';
 import {
   PHASE_KINDS,
   RouteDecideArgsSchema,
@@ -64,7 +69,6 @@ import {
 } from './pipeline/model-refine';
 import {
   dispatchMode,
-  earlierAuthorsOf,
   effectiveTotal,
   isReviewPhase,
   laneQuestion,
@@ -78,6 +82,8 @@ import {
   type PhaseResolution,
 } from './pipeline/phase-plan';
 import { isSendable } from './pipeline/phase-resolve';
+import { byStakes, stakesOf } from './pipeline/question-order';
+import { reviewCoverageOf, reviewTargetsOf, type ReviewCoverage } from './pipeline/review-coverage';
 import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
 import { scoreCandidate } from './pipeline/phase-score';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
@@ -106,12 +112,19 @@ import {
   DECISION_QUESTIONS_PER_CALL,
   DECISION_REQUEST_TIMEOUT_MS,
   MODEL_LISTING_BUDGET_MS,
-  MIN_OPTIONS_PER_PHASE,
   QUESTIONS_PER_REQUEST,
   REQUEST_SIZE_LIMIT_BYTES,
   ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './routing-constants';
+
+/**
+ * What `decide()` returns. Gate 0.1 is the Decision Brief (or brief + trace).
+ * Pre-flight stays the internal result: the host coordinator records its
+ * proposal labels for calibration (R20.3), and the MCP tool projects it with
+ * `toPreflightWire` before it reaches an agent (R18.1).
+ */
+export type RouteDecideOutput = PreflightResult | DecisionBrief;
 
 export interface RouteDecideSeams {
   readonly now?: () => number;
@@ -188,7 +201,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     args: unknown,
     source: RouteCandidateSource,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
-  ): Promise<RouteDecideResult> {
+  ): Promise<RouteDecideOutput> {
     const started = this.nowMs;
     const monotonicNow = this.deps.seams?.monotonicNow ?? (() => performance.now());
     const enteredAt = monotonicNow();
@@ -242,7 +255,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       }
       const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline);
       gate.commit(context?.sessionKey);
-      return gate.result;
+      return gate.brief(parsed.data.detail ?? 'brief');
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -471,13 +484,29 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
     budget?: { remaining: number },
-  ): Promise<{ result: GateResult; routeId: string; commit(sessionKey?: string, sessionId?: string): void }> {
+  ): Promise<{
+    result: GateResult;
+    routeId: string;
+    commit(sessionKey?: string, sessionId?: string): void;
+    brief(detail: GateFacts['detail']): DecisionBrief;
+  }> {
     const opened: Promise<OpenedCaller> = budget?.remaining === 0
       ? Promise.resolve({ kind: 'unset' })
       : this.openCaller(ioDeadline);
-    const { result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts } = await this.runGate(
-      args, source, started, ioDeadline, opened, false, [], budget,
-    );
+    const {
+      result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts,
+      plans, resolutions, coverage, passes, usageUnreported,
+    } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget);
+    const nowMs = this.nowMs;
+    const brief = (detail: GateFacts['detail']): DecisionBrief => {
+      const assembled = assembleDecisionBrief(briefInputOf({
+        detail, result, routeId, nowMs, plans, resolutions, coverage, gathered, passes,
+        decisionModel: decisionModelIdOf(caller), usageUnreported,
+      }));
+      const validated = DecisionBriefSchema.safeParse(assembled);
+      if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
+      return validated.data;
+    };
     const commit = (sessionKey?: string, sessionId?: string): void => {
       const preflight = sessionKey === undefined ? null
         : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
@@ -502,7 +531,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
       }
     };
-    return { result, routeId, commit };
+    return { result, routeId, commit, brief };
   }
 
   private async runGate(
@@ -523,6 +552,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     optionPicks: RotationState;
     routedEfforts: ReadonlyMap<string, string>;
     phaseContexts: ReadonlyMap<string, GatePhaseContext>;
+    resolutions: ReadonlyMap<string, PhaseResolution>;
+    coverage: ReadonlyMap<string, ReviewCoverage>;
+    passes: PassFacts;
+    usageUnreported: boolean;
   }> {
     const choice = this.deps.performanceRouting?.isEnabled() ?? false;
     const routeId = (this.deps.newRouteId ?? randomUUID)();
@@ -570,8 +603,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routingRules,
       laneOnly,
     );
+    const planOrder = phases.map((phase) => phase.id);
+    const pass1Stakes = new Map(nonReview.map((phase) => [phase.id, stakesOf(phase)]));
     const pass1Run = await this.runPass(
-      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
+      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      byStakes(pass1Stakes, planOrder), budget,
     );
     const resolutions = new Map<string, PhaseResolution>();
     const plans = new Map<string, PhasePlan>();
@@ -591,22 +627,36 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routingRules,
       laneOnly,
     ).plans[0];
-    const authorsFor = (phaseId: string) => [
-      ...verifiedEarlierAuthors, ...earlierAuthorsOf(phaseId, phases, resolutions),
+    // R7: a review forbids only the families of the phases it covers.
+    const phaseById = new Map(phases.map((phase) => [phase.id, phase]));
+    const coverageOf = (phase: GateArgs['phases'][number]): ReviewCoverage =>
+      reviewCoverageOf(phase, phases, resolutions);
+    const authorsFor = (covered: ReviewCoverage): KnownPhaseExecutor[] => [
+      ...verifiedEarlierAuthors, ...covered.authors,
     ];
-    const reviewQuestions = reviews.map((phase) => planReview(phase, authorsFor(phase.id)));
+    const pass2Stakes = new Map<string, number>();
+    const reviewQuestions = reviews.map((phase) => {
+      // Stakes count earlier review targets that resolve later in this pass.
+      pass2Stakes.set(phase.id, stakesOf(phase, reviewTargetsOf(phase, phases, resolutions)));
+      return planReview(phase, authorsFor(coverageOf(phase)));
+    });
     const pass2Run = await this.runPass(
-      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
+      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      byStakes(pass2Stakes, planOrder), budget,
     );
     const phaseContexts = new Map<string, GatePhaseContext>();
     for (const phase of nonReview) {
       phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors: [] });
     }
+    const coverage = new Map<string, ReviewCoverage>();
     for (const phase of reviews) {
-      const earlierAuthors = authorsFor(phase.id);
+      const covered = coverageOf(phase);
+      const earlierAuthors = authorsFor(covered);
+      coverage.set(phase.id, covered);
       phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
       storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
     }
+    const passes = passFactsOf(planOrder, [pass1Run, pass2Run]);
 
     let optionPicks = emptyRotationState();
     for (const [questions, outcome] of [
@@ -644,7 +694,6 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       for (const plan of pass) costReasons.set(plan.phaseId, reason);
     }
     const deadlineReads = gathered.deadlineReads;
-    const phaseById = new Map(phases.map((phase) => [phase.id, phase]));
     const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
     const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
       ...result,
@@ -685,7 +734,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
       if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
     }
-    return { result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts };
+    return {
+      result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts,
+      resolutions, coverage, passes, usageUnreported: tally.requests > 0 && tally.unreported === true,
+    };
   }
 
   private async openCaller(deadline: RouteDeadline): Promise<OpenedCaller> {
@@ -795,6 +847,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     callerMode: DispatchMode,
     outcomes: OutcomeFigureLookup,
     deadline: RouteDeadline,
+    order: (a: PhasePlan, b: PhasePlan) => number,
     budget?: { remaining: number },
   ): Promise<{
     readonly outcome: ModelRequestOutcome | null;
@@ -802,10 +855,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
   }> {
     const mode = callerMode === 'model' && budget?.remaining === 0 ? 'ranking' : callerMode;
     const sendable = mode === 'ranking' ? [] : plans.filter(isSendable);
-    sendable.sort((a, b) =>
-      Number(laneQuestion(b).primaryCount >= MIN_OPTIONS_PER_PHASE) -
-      Number(laneQuestion(a).primaryCount >= MIN_OPTIONS_PER_PHASE),
-    );
+    // R13: stakes first, then the closest in-band call, then plan order.
+    sendable.sort(order);
     const isSystemOne = caller.kind === 'system-one';
     const cap = isSystemOne ? DECISION_QUESTIONS_PER_CALL : QUESTIONS_PER_REQUEST;
     const send = sendable.slice(0, cap);
@@ -929,6 +980,29 @@ function unavailableReadTimedOut(
   const target = inventory.find((candidate) => candidate.id === pin) ??
     inventory.find((candidate) => candidate.kind === 'lane' && candidate.cli === pin);
   return target !== undefined && timedOut.has(target.id);
+}
+
+/** Phases the decision model was asked, and phases the question cap left out (R12.3, R13.4). */
+export interface PassFacts {
+  readonly asked: readonly string[];
+  readonly notAsked: readonly string[];
+}
+
+function passFactsOf(
+  planOrder: readonly string[],
+  runs: readonly { readonly outcome: ModelRequestOutcome | null; readonly context: PassContext }[],
+): PassFacts {
+  const asked = new Set<string>();
+  const notAsked = new Set<string>();
+  for (const { outcome, context } of runs) {
+    if (outcome?.sent) for (const id of outcome.offered.keys()) asked.add(id);
+    for (const id of outcome?.questionCap ?? []) notAsked.add(id);
+    for (const id of context.limited) notAsked.add(id);
+  }
+  return {
+    asked: planOrder.filter((id) => asked.has(id)),
+    notAsked: planOrder.filter((id) => notAsked.has(id) && !asked.has(id)),
+  };
 }
 
 function decisionModelIdOf(caller: OpenedCaller): string | null {

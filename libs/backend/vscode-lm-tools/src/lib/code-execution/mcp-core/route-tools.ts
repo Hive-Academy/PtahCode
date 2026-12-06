@@ -115,18 +115,17 @@ export function buildRouteDecideTool(): MCPToolDefinition {
     description:
       'Choose how to staff one engineering request. stage "pre-flight" takes ' +
       '"request" and returns task type and depth. stage "gate-0.1" also takes ' +
-      '"taskType", "depth", "phases" and optional "pins", "preferenceSource" ' +
-      'and "preferences", and returns one roster entry per phase. Each phase ' +
-      'may include "shape" (mechanical, logic, contract, test, docs, review) ' +
-      'and "weight" (source tokens in its read and write sets, ' +
-      'plus 10% framing). ' +
-      'Each row has "model", "tier" and "effort". For subagents, ' +
-      '"tier" is the model alias to pass. For ptah-cli and "claude" rows, pass ' +
-      '"tier" as "modelTier"; for other CLI rows, pass "model" unless ' +
-      '"lane-default", and "effort". Pass route: { routeId, phaseId } to ' +
-      'ptah_agent_spawn. Pins win. Invalid ' +
-      'arguments are an error that names the field. The call updates rotation ' +
-      `state. A result over 64,000 characters or 25,600 tokens is a tool error. When routing is not registered in this host, the error is: ${ROUTING_UNAVAILABLE_MESSAGE}.`,
+      '"taskType", "depth", "phases" (each may set "shape" and "weight": source ' +
+      'tokens in its read and write sets, plus 10% framing) and optional "pins", ' +
+      '"preferenceSource" and "preferences". It returns the Decision Brief, one ' +
+      'card per phase: "do" (tool and args to copy, plus the phase prompt; lane ' +
+      'args hold route: { routeId, phaseId } for ptah_agent_spawn), "why", ' +
+      '"confidence", "fallbacks", "warnings", "reviews", "report"; route-level ' +
+      '"unavailable", "lanes", "learn", "expiresAt", "refreshIf". detail "trace" ' +
+      'adds candidates, explanations and reasons, to audit a pick. Pins win. ' +
+      'Invalid arguments are an error that names the field. The call updates ' +
+      'rotation state. ' +
+      `A result over 64,000 characters or 25,600 tokens is a tool error. When routing is not registered in this host, the error is: ${ROUTING_UNAVAILABLE_MESSAGE}.`,
     inputSchema: inputSchemaOf(RouteDecideArgsSchema),
     annotations: { readOnlyHint: false },
   };

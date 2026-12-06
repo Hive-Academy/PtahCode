@@ -16,7 +16,10 @@ import {
   type LaneLimitState,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
-import type { RouteLimitEvidence } from '../route-candidate-source.port';
+import type {
+  RouteLimitEvidence,
+  RouteLimitWindow,
+} from '../route-candidate-source.port';
 
 export interface LaneCandidate {
   readonly kind: 'lane';
@@ -31,8 +34,22 @@ export interface LaneCandidate {
   readonly limitState: LaneLimitState;
   readonly limitEvidence?: LimitEvidence;
   readonly modelLimits?: RouteLimitEvidence['modelLimits'];
+  /** Usage window from the limit evidence; absent when the source reports none (R9.2). */
+  readonly limitWindow?: RouteLimitWindow;
   /** Copied from the row. `0` means unranked and is preserved. */
   readonly preferredRank?: number;
+  /** An active recent usage-limit failure; the lane then reads `near-limit` (R21.1). */
+  readonly recentLimit?: RecentUsageLimit;
+}
+
+/** The shared `recent-failure` verdict facts a lane carries (R21). */
+export interface RecentUsageLimit {
+  readonly usageLimitFailures: number;
+  /** Epoch ms of the newest usage-limit signal in the window. */
+  readonly lastUsageLimitAt?: number;
+  readonly resetsAt?: number;
+  /** True when `resetsAt` is the retry estimate, not a known reset. */
+  readonly resetEstimated?: true;
 }
 
 export interface SubagentCandidate {
@@ -136,6 +153,7 @@ export function toLaneCandidate(
     limitState: limitEvidence?.state ?? limitStateForCandidate(id, limits),
     ...(limitEvidence === undefined ? {} : { limitEvidence }),
     ...(entry?.modelLimits === undefined ? {} : { modelLimits: entry.modelLimits }),
+    ...(entry?.window === undefined ? {} : { limitWindow: entry.window }),
     ...(typeof row.preferredRank === 'number'
       ? { preferredRank: row.preferredRank }
       : {}),

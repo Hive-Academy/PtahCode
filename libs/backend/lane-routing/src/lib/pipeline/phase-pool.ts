@@ -6,14 +6,26 @@ import type { GatheredCall } from './gather';
 import { scoreCandidate } from './phase-score';
 import type { PhasePolicy } from './tier-effort-policy';
 
+/** The model's own pool state, before the lane's recent usage-limit failure (R21). */
+function poolStateOf(candidate: LaneCandidate, model: string): LaneCandidate['limitState'] {
+  const limits = candidate.modelLimits;
+  if (limits === undefined) return candidate.limitState;
+  return classifyOwnerModelLimits(limits.owner, limits.snapshot, model, limits.context).state;
+}
+
+/**
+ * The lane as seen for one model. A lane-level recent usage-limit failure
+ * keeps every open pool `near-limit` (R21.1), so ranking, alternate models
+ * and the card's `recent-usage-limit` warning agree.
+ */
 export function laneForModel(candidate: LaneCandidate, model: string): LaneCandidate {
   const evidence = candidate.limitEvidence;
-  const limits = candidate.modelLimits;
-  if (limits === undefined) return candidate;
-  const { state } = classifyOwnerModelLimits(limits.owner, limits.snapshot, model, limits.context);
+  if (candidate.modelLimits === undefined) return candidate;
+  const state = poolStateOf(candidate, model);
+  const limitState = candidate.recentLimit !== undefined && state !== 'at-limit' ? 'near-limit' : state;
   return {
     ...candidate,
-    limitState: state,
+    limitState,
     ...(evidence === undefined ? {} : { limitEvidence: { ...evidence, state } }),
   };
 }
@@ -70,8 +82,10 @@ export function scoreSiblingPool(
     if (!isPromotable(listed)) continue;
     const poolSubstitution = poolSubstitutionReason(lane, model, listed.id);
     if (poolSubstitution === undefined) continue;
+    // Eligibility reads the pool itself: a recent failure never excludes (R21.1).
+    const poolState = poolStateOf(lane, listed.id);
+    if (poolState !== 'confirmed-room' && poolState !== 'unknown') continue;
     const sibling = laneForModel(lane, listed.id);
-    if (sibling.limitState !== 'confirmed-room' && sibling.limitState !== 'unknown') continue;
     const scored = score({ candidate: sibling, fixedModel: listed, choice }, taskKind, gathered.matrix);
     if (best === undefined || scored.total > best.total) best = { ...scored, poolSubstitution };
   }

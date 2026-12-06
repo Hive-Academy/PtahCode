@@ -2,9 +2,10 @@
  * Resolves one planned phase after a decision-model pass, or from the
  * ranking pick when that pass did not send the phase.
  */
+import type { DecisionOption } from '../decision-model/decision-payload';
 import type { RoutingCandidate } from '../ranking/candidate.types';
 import type { FallbackCause } from '../reasons/compile-reasons';
-import { MIN_OPTIONS_PER_PHASE } from '../routing-constants';
+import { CONFIDENCE_THRESHOLD, MIN_OPTIONS_PER_PHASE } from '../routing-constants';
 import { optionIndex } from './model-refine';
 import type {
   ChosenResolution,
@@ -81,6 +82,7 @@ export function resolvePhase(
   }
   if (!outcome.offered.has(plan.phaseId)) return fallback(null);
   const validation = outcome.answers.get(plan.phaseId);
+  const options = outcome.offered.get(plan.phaseId) ?? [];
   if (
     validation === undefined ||
     validation.cause !== null ||
@@ -88,10 +90,9 @@ export function resolvePhase(
   ) {
     return fallback(
       validation?.cause ?? 'bad-output',
-      validation?.proposal ?? null,
+      validation?.proposal ? decodeProposal(validation.proposal, options) : null,
     );
   }
-  const options = outcome.offered.get(plan.phaseId) ?? [];
   const index = optionIndex(validation.choice);
   const option = index === null ? undefined : options[index];
   const row =
@@ -121,6 +122,25 @@ export function resolvePhase(
     proposal: null,
     reported: validation.confidence,
     modelRefined,
+  };
+}
+
+/**
+ * Decodes an opaque option label into `<executorId>/<model>` beside the
+ * threshold the confidence missed (Requirement 18.1). A label that names no
+ * offered option decodes to null.
+ */
+function decodeProposal(
+  proposal: { readonly option: string; readonly confidence: number | null },
+  options: readonly DecisionOption[],
+): NonNullable<ChosenResolution['proposal']> {
+  const index = optionIndex(proposal.option);
+  const option = index === null ? undefined : options[index];
+  return {
+    option: proposal.option,
+    value: option === undefined ? null : `${option.laneId}/${option.model}`,
+    confidence: proposal.confidence,
+    threshold: CONFIDENCE_THRESHOLD,
   };
 }
 

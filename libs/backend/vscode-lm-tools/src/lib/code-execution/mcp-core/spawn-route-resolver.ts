@@ -7,6 +7,7 @@ import {
   type SpawnRoutingBypass,
   type SpawnRoutingPolicy,
   type SpawnRoutingSummary,
+  type SpawnRoutingWarning,
 } from '@ptah-extension/shared';
 import type { AgentNamespace } from '../types';
 import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
@@ -58,6 +59,8 @@ export interface SpawnRouteResolution {
   readonly spawnArgs: SpawnArgs;
   readonly routing?: TrustedSpawnRouting;
   readonly routingBypass?: SpawnRoutingBypass;
+  /** R21.2: e.g. `pinned-at-limit` when a pin proceeds to a lane held at its limit. */
+  readonly routingWarnings?: readonly SpawnRoutingWarning[];
   readonly refusal?: {
     readonly code: 'policy-unjustified-pin' | 'unknown-lane' | 'non-lane-executor';
     readonly message: string;
@@ -153,6 +156,7 @@ export async function resolveSpawnRoute(
     alternative: SpawnRoutingSummary['alternative'],
     selectedBy: SpawnRouteAudit['laneSelectedBy'],
     routingBypass?: SpawnRoutingBypass,
+    routingWarnings?: readonly SpawnRoutingWarning[],
   ) => result(selectedBy, {
     spawnArgs: {
       ...spawnArgs, cli: selector.cli, ptahCliId: selector.ptahCliId,
@@ -161,6 +165,7 @@ export async function resolveSpawnRoute(
     },
     routing: { facts: { ...facts, spawnRoutingPolicy: policy }, alternative },
     ...(routingBypass && { routingBypass }),
+    ...(routingWarnings && { routingWarnings }),
   });
 
   let readyRows: readonly CliDetectionResult[] | undefined;
@@ -289,6 +294,13 @@ export async function resolveSpawnRoute(
       if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane' &&
         (installed === false || !deps.route.hasSpawnLane)) return refuse('unknown-lane', pick.reason);
     }
+    const overrideAlternative = heldAlternative(ranked);
+    // R21.2 also on a card's lane fallback (route + a different lane): the
+    // fallback pin still wins, but the caller learns it is at its limit.
+    const overrideWarnings: SpawnRoutingWarning[] | undefined =
+      ranked?.kind === 'pin-held' && ranked.reason === 'at-limit'
+        ? [{ code: 'pinned-at-limit', lane: namedLane, alternative: overrideAlternative }]
+        : undefined;
     return selected(pin, {
       ...ranked?.facts,
       routeId, phaseId, laneId: namedLane, source: 'pin', pinOverride: true,
@@ -296,7 +308,7 @@ export async function resolveSpawnRoute(
       effort: ranked?.facts.effort ?? 'lane-default',
       decisionModel: facts.decisionModel, proposalConfidence: facts.proposalConfidence,
       calibration: context?.calibration ?? facts.calibration,
-    }, heldAlternative(ranked), 'pin');
+    }, overrideAlternative, 'pin', undefined, overrideWarnings);
   }
 
   if (policy === 'off') return result(namedLane ? 'pin' : 'native-fallback');
@@ -320,8 +332,12 @@ export async function resolveSpawnRoute(
       policy, pinnedLane: namedLane, ranking: ranked ? 'ranked' : 'unavailable',
       pinHeld: !!held, reason: held?.reason ?? null, pinReason: reason, alternative,
     };
+    // R21.2: pins win; the caller still learns the lane is at its limit.
+    const routingWarnings: SpawnRoutingWarning[] | undefined = held?.reason === 'at-limit'
+      ? [{ code: 'pinned-at-limit', lane: namedLane, alternative }]
+      : undefined;
     return ranked
-      ? selected(pin, { ...ranked.facts, source: 'pin' }, alternative, 'pin', routingBypass)
+      ? selected(pin, { ...ranked.facts, source: 'pin' }, alternative, 'pin', routingBypass, routingWarnings)
       : result('pin', { routingBypass });
   }
 

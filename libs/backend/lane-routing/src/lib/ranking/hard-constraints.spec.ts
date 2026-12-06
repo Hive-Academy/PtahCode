@@ -332,6 +332,35 @@ describe('constrainPhase requirement 3.3', () => {
     ]);
   });
 
+  it('forbids a Claude subagent reviewer when the covered author is an anthropic-api Ptah CLI agent (R7.7)', () => {
+    const subagent = toSubagentCandidate('code-logic-reviewer');
+    const result = constrainPhase(
+      reviewOf('anthropic-api', [
+        subagent,
+        lane({ id: 'claude-cli-agent', cli: 'ptah-cli', family: 'claude-cli', ptahCliId: 'cc' }),
+        lane({ id: 'grok', cli: 'grok', family: 'grok' }),
+      ]),
+    );
+
+    expect(ids(result)).toEqual(['grok']);
+    expect(result.excluded).toEqual([
+      { candidate: subagent.id, rule: 'reviewer-family' },
+      { candidate: 'claude-cli-agent', rule: 'reviewer-family' },
+    ]);
+  });
+
+  it('forbids an anthropic-api Ptah CLI reviewer when the covered author is a Claude subagent (R7.7)', () => {
+    const result = constrainPhase(
+      reviewOf(SUBAGENT_FAMILY, [
+        lane({ id: 'anubis', cli: 'ptah-cli', family: 'anthropic-api', ptahCliId: 'anubis' }),
+        lane({ id: 'codex', cli: 'codex', family: 'codex' }),
+      ]),
+    );
+
+    expect(ids(result)).toEqual(['codex']);
+    expect(result.excluded).toEqual([{ candidate: 'anubis', rule: 'reviewer-family' }]);
+  });
+
   it('excludes every earlier author family, including child sessions and subagents', () => {
 const child: ChildSessionCandidate = { id: 'child-session', kind: 'child-session', family: SUBAGENT_FAMILY };
     const result = constrainPhase({
