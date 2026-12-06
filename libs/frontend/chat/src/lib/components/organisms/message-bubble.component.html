@@ -50,6 +50,7 @@
                 <li class="min-w-0">
                   <ptah-execution-node
                     [node]="child"
+                    [depth]="1"
                     [isStreaming]="isStreaming()"
                     [textClosed]="
                       child.id !== lastChildId() && child.type === 'text'
@@ -82,12 +83,16 @@
       @if (parts.answer.length > 0) {
         <div
           class="cs-answer max-w-[600px] text-[13px] leading-[1.6]"
+          #answerBody
+          [attr.id]="railChrome ? answerDomId() : null"
+          [class.cs-rail-clamped]="answerClamped()"
           dir="auto"
           [class.pt-2]="hasLog() || disclosureLabel() !== null"
         >
           @for (child of parts.answer; track child.id; let last = $last) {
             <ptah-execution-node
               [node]="child"
+              [depth]="1"
               [isStreaming]="isStreaming()"
               [textClosed]="child.id !== lastChildId() && child.type === 'text'"
               [isFinalizing]="isFinalizing()"
@@ -106,6 +111,9 @@
       <!-- No tree (raw, system or error text): the raw text is the answer. -->
       <div
         class="cs-answer max-w-[600px] text-[13px] leading-[1.6]"
+        #answerBody
+        [attr.id]="railChrome ? answerDomId() : null"
+        [class.cs-rail-clamped]="answerClamped()"
         [attr.dir]="mermaidFallbackText() ? null : 'auto'"
       >
         @if (mermaidFallbackText(); as text) {
@@ -141,6 +149,21 @@
           <ptah-typing-cursor colorClass="text-base-content-muted" />
         }
       </div>
+    }
+
+    <!-- Rail density (chrome 'rail'): answers taller than 20 rem are clamped
+         with a fade; the text button expands this message only. -->
+    @if (railChrome && answerOverflows()) {
+      <button
+        type="button"
+        class="cs-rail-clamp-toggle mt-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+        data-testid="rail-answer-clamp-toggle"
+        [attr.aria-expanded]="answerExpanded()"
+        [attr.aria-controls]="answerDomId()"
+        (click)="toggleAnswerClamp()"
+      >
+        {{ answerExpanded() ? 'Show less' : 'Show more' }}
+      </button>
     }
 
     @if (message().isInterrupted && interruptedLabel()) {

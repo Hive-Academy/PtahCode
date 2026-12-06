@@ -203,22 +203,27 @@ const LIVE_HISTORY_REFRESH_MS = 5000;
       }
     </div>
     <!-- Below the scroller, outside it: transcript rows never pass under it.
-         Stop and Send to background are in its toolbar, not in the header. -->
-    <ptah-subagent-lane-composer
-      [class]="columnClass + ' shrink-0 pt-2 pb-2'"
-      [record]="record()"
-      [context]="isNativeCodex() ? null : context()"
-      [sessionId]="isNativeCodex() ? null : sessionId()"
-      [stopPending]="stopPending()"
-      [backgroundPending]="backgroundPending()"
-      (stopRequested)="onStop($event)"
-      (backgroundRequested)="onBackground($event)"
-    />
+         Stop and Send to background are in its toolbar, not in the header.
+         Read-only views (Worker Live) render no composer at all. -->
+    @if (!readOnly()) {
+      <ptah-subagent-lane-composer
+        [class]="columnClass + ' shrink-0 pt-2 pb-2'"
+        [record]="record()"
+        [context]="isNativeCodex() ? null : context()"
+        [sessionId]="isNativeCodex() ? null : sessionId()"
+        [stopPending]="stopPending()"
+        [backgroundPending]="backgroundPending()"
+        (stopRequested)="onStop($event)"
+        (backgroundRequested)="onBackground($event)"
+      />
+    }
   `,
 })
 export class SubagentLaneComponent {
   readonly showStats = input(true);
   readonly presentation = input<'card' | 'flat'>('card');
+  /** When true the lane is a read-only view: the composer is not rendered. */
+  readonly readOnly = input(false);
   readonly record = input.required<SubagentRecord>();
   readonly sessionId = input<string | null>(null);
   readonly getPermissionForTool = input<

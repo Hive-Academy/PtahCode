@@ -251,4 +251,97 @@ describe('CommandCenterProjectionSource', () => {
     ).toBe(false);
   });
 
+  it('keys SDK subagent nodes by agent id, falling back to the Task tool use id', () => {
+    const tabs = Object.assign(Object.create(null) as TabManagerService, {
+      tabs: signal([
+        Object.assign({} as TabState, {
+          id: 'root-tab',
+          claudeSessionId: 'root',
+          status: 'running',
+        }),
+      ]),
+      activeWorkspacePath: '/workspace',
+    });
+    const chat = Object.assign(Object.create(null) as ChatStore, {
+      questionRequests: signal([]),
+      sessions: signal([]),
+    });
+    const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
+      agents: signal([
+        {
+          agentId: 'lane',
+          cli: 'codex',
+          parentSessionId: 'root',
+          status: 'running',
+          startedAt: 1,
+        },
+      ] as MonitoredAgent[]),
+      subagents: signal(
+        new Map([
+          [
+            'toolu_a',
+            {
+              parentToolUseId: 'toolu_a',
+              agentId: 'adcecb2',
+              parentSessionId: 'root',
+              status: 'running',
+              startedAt: 1,
+            },
+          ],
+          [
+            'toolu_b',
+            {
+              parentToolUseId: 'toolu_b',
+              parentSessionId: 'root',
+              status: 'running',
+              startedAt: 1,
+            },
+          ],
+        ]),
+      ),
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        CommandCenterProjectionSource,
+        { provide: TabManagerService, useValue: tabs },
+        { provide: ChatStore, useValue: chat },
+        { provide: AgentMonitorStore, useValue: monitor },
+      ],
+    });
+    const nodes = projectOwnedWork(
+      TestBed.inject(CommandCenterProjectionSource).input(
+        { tabId: 'root-tab', sessionId: 'root' },
+        2,
+      ),
+    ).nodes;
+    const keys = nodes
+      .filter((node) => node.kind === 'agent')
+      .map(({ id, agentKind, agentId, parentSessionId }) => ({
+        id,
+        agentKind,
+        agentId,
+        parentSessionId,
+      }));
+    expect(keys).toEqual([
+      {
+        id: 'cli:lane',
+        agentKind: 'cli',
+        agentId: 'lane',
+        parentSessionId: undefined,
+      },
+      {
+        id: 'sdk:root:adcecb2',
+        agentKind: 'sdk',
+        agentId: 'adcecb2',
+        parentSessionId: 'root',
+      },
+      {
+        id: 'sdk:root:toolu_b',
+        agentKind: 'sdk',
+        agentId: 'toolu_b',
+        parentSessionId: 'root',
+      },
+    ]);
+  });
+
 });

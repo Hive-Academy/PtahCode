@@ -1,4 +1,4 @@
-import { Component, computed, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { Component, computed, input, output, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { readFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { ArtifactStore, DisplayDockState, PanelResizeService, ResizeHandleCompon
 import { MODEL_REFRESH_CONTROL, TabManagerService } from '@ptah-extension/chat-state';
 import { sessionContextCue } from '@ptah-extension/chat-ui';
 import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
-import type { SessionStatsEntry } from '@ptah-extension/shared';
+import type { ArtifactRecord, SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
   type CommandWorkNode,
@@ -24,11 +24,17 @@ import { CommandDockComponent } from './command-dock.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageComponent } from './command-center-page.component';
 import { CommandCenterPageController } from './command-center-page.controller';
-import { CommandNodeDetailComponent } from './command-node-detail.component';
 import { CommandSessionStatsComponent } from './command-session-stats.component';
+import type {
+  MonitoredAgent,
+  SubagentRecord,
+} from '@ptah-extension/chat-streaming';
 import {
   LivePanelStubComponent,
   RAIL_STUB_OVERRIDE,
+  RailDisplayStubComponent,
+  agentMonitorStub,
+  agentMonitorStubProvider,
   railStubProviders,
 } from './command-rail.testing';
 
@@ -122,6 +128,7 @@ describe('CommandCenterPageComponent', () => {
     record: 'lastSession';
   } | null>(null);
   const store = new CommandCenterStore();
+  const monitor = agentMonitorStub();
   const controller = {
     store,
     projection,
@@ -191,6 +198,8 @@ describe('CommandCenterPageComponent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    monitor.agentList.set([]);
+    monitor.subagentMap.set(new Map());
     store.setSession('root-tab', null, '/workspace');
     tabs.set([]);
     backgroundTabs = [];
@@ -227,6 +236,7 @@ describe('CommandCenterPageComponent', () => {
           useValue: { commandCenterRecordWriteFailure: recordWriteFailure },
         },
         ...railStubProviders(),
+        agentMonitorStubProvider(monitor),
       ],
     });
     TestBed.overrideComponent(CommandCenterPageComponent, {
@@ -308,18 +318,26 @@ describe('CommandCenterPageComponent', () => {
       By.directive(CommandSessionStatsComponent),
     ).componentInstance as CommandSessionStatsComponent;
     expect(strip.snapshot()?.sessionId).toBe('root');
-    const rail = fixture.nativeElement.querySelector(
-      '[aria-label="Selected work"]',
+    const header = fixture.nativeElement.querySelector(
+      'ptah-command-rail-header header[aria-label="Selected work"]',
     ) as HTMLElement;
-    expect(rail.querySelector('ptah-command-node-detail')).not.toBeNull();
-    expect(rail.textContent).toContain('7 messages');
-    expect(rail.textContent).not.toContain('99 messages');
-    expect(rail.textContent).toContain('<b>Work</b>');
-    expect(rail.querySelector('b')).toBeNull();
-    const detail = fixture.debugElement.query(
-      By.directive(CommandNodeDetailComponent),
-    ).componentInstance as CommandNodeDetailComponent;
-    expect(detail.childStats()?.tokens).toBe(30);
+    expect(header.textContent).toContain('Child session');
+    expect(header.textContent).toContain('<b>Work</b>');
+    expect(header.querySelector('b')).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('ptah-command-node-detail'),
+    ).toBeNull();
+    fixture.componentInstance.activeTab.set('stats');
+    fixture.detectChanges();
+    const grid = fixture.nativeElement.querySelector(
+      'ptah-command-node-stats',
+    ) as HTMLElement;
+    expect(grid.textContent).toContain('Messages');
+    expect(grid.textContent).toContain('7');
+    expect(grid.textContent).not.toContain('99');
+    expect(fixture.componentInstance.nodeStats().rows).toContainEqual(
+      expect.objectContaining({ label: 'Tokens', value: '30' }),
+    );
     fixture.destroy();
   });
 
@@ -345,12 +363,14 @@ describe('CommandCenterPageComponent', () => {
     store.select('child:one');
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
-    const rail = fixture.nativeElement.querySelector(
-      '[aria-label="Selected work"]',
+    fixture.componentInstance.activeTab.set('stats');
+    fixture.detectChanges();
+    const grid = fixture.nativeElement.querySelector(
+      'ptah-command-node-stats',
     ) as HTMLElement;
-    expect(rail.textContent).toContain('~12.3k tokens');
-    expect(rail.textContent).toContain('~$0.01');
-    expect(rail.textContent).not.toContain('0 messages');
+    expect(grid.textContent).toContain('~12.3k');
+    expect(grid.textContent).toContain('~$0.01');
+    expect(grid.textContent).not.toContain('Messages');
     fixture.destroy();
   });
 
@@ -771,40 +791,54 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
-  it('fills the rail remainder with the delegated-work scroller', () => {
+  it('stacks a fixed header, the tab bar and one scroll region in the rail', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     const styles = readFileSync(
       join(__dirname, 'command-center-page.component.css'),
       'utf8',
     );
-    const rail = styles.match(/^\.rail\s*\{([^}]*)\}/m)?.[1];
-    const workList = styles.match(/^\.work-list-region\s*\{([^}]*)\}/m)?.[1];
-    const workListHost = styles.match(/^\.work-list-region > ptah-command-work-list\s*\{([^}]*)\}/m)?.[1];
+    const rule = (selector: string) =>
+      styles.match(
+        new RegExp(`^${selector.replace(/[.>]/g, '\\$&')}\\s*\\{([^}]*)\\}`, 'm'),
+      )?.[1];
+    const rail = rule('.rail');
+    const scroll = rule('.rail-scroll');
+    const notices = rule('.rail-notices');
+    const liveScroller = rule('.rail-scroll.live > .live-panel');
     const narrow = styles.split('@container (max-width: 720px)')[1];
-    const panel = styles.match(/^\.rail-panel\s*\{([^}]*)\}/m)?.[1];
-    expect(rail).toContain('display: flex');
     expect(rail).toContain('flex-direction: column');
-    // The rail clips; only its panels scroll, so the tabs and pending card stay put.
-    expect(rail).toContain('min-height: 0');
     expect(rail).toContain('overflow: hidden');
-    expect(rail).not.toContain('overflow-y: auto');
-    expect(panel).toContain('flex: 1 1 auto');
-    expect(panel).toContain('min-height: 0');
-    expect(panel).toContain('overflow-y: auto');
-    expect(workList).toContain('display: flex');
-    expect(workList).toContain('flex-direction: column');
-    expect(workList).toContain('flex: 1 1 auto');
-    expect(workList).toContain('min-height: 7rem');
-    expect(workList).toContain('overflow-y: auto');
-    expect(workListHost).toContain('display: flex');
-    expect(workListHost).toContain('flex: 1 1 auto');
-    expect(workListHost).toContain('min-height: 0');
+    expect(rule('.rail-header')).toContain('flex: none');
+    expect(rule('.rail-tabs')).toContain('flex: none');
+    expect(rule('.rail-tabs')).toContain('block-size: 2.5rem');
+    expect(scroll).toContain('flex: 1 1 auto');
+    expect(scroll).toContain('min-height: 0');
+    expect(scroll).toContain('overflow-y: auto');
+    expect(scroll).toContain('overscroll-behavior: contain');
+    expect(notices).toContain('max-block-size: 45%');
+    expect(notices).toContain('overflow-y: auto');
+    expect(liveScroller).toContain('flex: 1 1 auto');
+    expect(liveScroller).toContain('min-block-size: 8rem');
+    // The Work list has no frame or scroller of its own any more.
+    expect(styles).not.toContain('.work-list-region');
+    expect(styles).not.toContain('.rail-head ');
     expect(narrow).toContain('.layout { display: flex; flex: none; flex-direction: column; }');
     expect(narrow).toContain('.stage-column, .dock, .rail { flex: none; width: 100%; }');
     expect(narrow).toContain('.stage { min-height: 500px; }');
-    expect(narrow).toContain('.work-list-region { display: block; flex: none; max-height: 24rem; }');
-    expect(narrow).toContain('.work-list-region > ptah-command-work-list { display: block; min-height: auto; }');
+    expect(narrow).toContain('.rail-scroll { flex: none; max-block-size: 32rem; }');
+    expect(narrow).toContain('.rail-scroll.live { block-size: 28rem; }');
+    const host: HTMLElement = fixture.nativeElement;
+    const aside = host.querySelector('aside.rail') as HTMLElement;
+    expect(
+      [...aside.children].map((child) => child.classList[0] ?? child.tagName),
+    ).toEqual(['rail-resize-handle', 'rail-header', 'rail-tabs', 'rail-scroll']);
+    expect(host.querySelector('.rail-scroll ptah-command-work-list')).toBeNull();
+    fixture.componentInstance.activeTab.set('work');
+    fixture.detectChanges();
+    const list = host.querySelector('ptah-command-work-list') as HTMLElement;
+    expect(list.parentElement?.getAttribute('role')).toBe('tabpanel');
+    expect(list.closest('.rail-scroll')).not.toBeNull();
     fixture.destroy();
   });
 
@@ -1109,11 +1143,11 @@ describe('CommandCenterPageComponent', () => {
     expect(
       dock.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // The Work panel has rows, so its rows (not the panel) are the tab stop.
     expect(
-      rail
-        .querySelector('[aria-label="Delegated work list"]')
-        ?.getAttribute('tabindex'),
-    ).toBe('0');
+      rail.querySelector('#command-rail-panel-work')?.hasAttribute('tabindex'),
+    ).toBe(false);
+    expect(rail.querySelector('[aria-label="Delegated work list"]')).toBeNull();
     expect(dock.querySelector('ptah-command-mic-controls')).not.toBeNull();
     expect(dock.querySelector('ptah-command-voice-output-controls')).not.toBeNull();
     expect(dock.querySelector('ptah-command-draft-composer')).not.toBeNull();
@@ -1237,8 +1271,9 @@ describe('CommandCenterPageComponent', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
     const notice = fixture.nativeElement.querySelector(
-      'aside p[role="status"]',
+      'aside ptah-alert[data-testid="record-write-failure"] [role="status"]',
     ) as HTMLElement | null;
+    expect(notice?.classList.contains('alert-warning')).toBe(true);
     expect(notice?.textContent).toContain(
       'The session pointer could not be saved',
     );
@@ -1413,23 +1448,38 @@ describe('CommandCenterPageComponent', () => {
       fixture.destroy();
     });
 
-    it('keeps pending input above the tabs', () => {
+    it('keeps pending input in the notices slot under the tabs on every tab', () => {
+      store.setPendingInput({
+        id: 'q-1',
+        kind: 'question',
+        title: 'Pick one',
+        description: 'Which file?',
+      });
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
       fixture.detectChanges();
-      const pending = fixture.nativeElement.querySelector(
-        'ptah-command-pending-input',
-      ) as HTMLElement;
-      const tablist = fixture.nativeElement.querySelector(
-        '[role="tablist"]',
-      ) as HTMLElement;
-      expect(
-        pending.compareDocumentPosition(tablist) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      for (const key of ['live', 'work'] as const) {
+        fixture.componentInstance.activeTab.set(key);
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const pending = host.querySelector(
+          'ptah-command-pending-input',
+        ) as HTMLElement;
+        const notices = pending.parentElement as HTMLElement;
+        expect(notices.classList).toContain('rail-notices');
+        expect(notices.classList).toContain('has-notice');
+        expect(notices.parentElement?.classList).toContain('rail-scroll');
+        expect(notices.parentElement?.firstElementChild).toBe(notices);
+        expect(host.querySelector('ptah-command-rail-header ptah-command-pending-input')).toBeNull();
+        const tablist = host.querySelector('[role="tablist"]') as HTMLElement;
+        expect(
+          tablist.compareDocumentPosition(pending) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
       fixture.destroy();
     });
 
-    it('streams a live child tab, the root tab for SDK agents, and nothing for a persisted child', () => {
+    it('binds each node to its own view and never to a parent transcript', () => {
       const withAgents: CommandWorkNode[] = [
         ...nodes,
         {
@@ -1442,41 +1492,97 @@ describe('CommandCenterPageComponent', () => {
           tabId: 'child-tab',
         },
         {
-          id: 'sdk:root:a1',
+          id: 'sdk:root-session:a1',
           kind: 'agent',
           agentKind: 'sdk',
           parentId: 'root:session',
           label: 'Researcher',
           providerId: null,
           state: 'running',
+          agentId: 'a1',
+          parentSessionId: 'root-session',
         },
         {
-          id: 'sdk:child:a2',
+          id: 'sdk:root-session:a2',
           kind: 'agent',
           agentKind: 'sdk',
-          parentId: 'child:live',
-          label: 'Nested',
+          parentId: 'root:session',
+          label: 'Explore',
+          providerId: null,
+          state: 'queued',
+          agentId: 'a2',
+          parentSessionId: 'root-session',
+          task: 'Map the repo.',
+        },
+        {
+          id: 'cli:lane-1',
+          kind: 'agent',
+          agentKind: 'cli',
+          parentId: 'root:session',
+          label: 'Codex',
           providerId: null,
           state: 'running',
+          agentId: 'lane-1',
         },
       ];
       projection.set({ nodes: withAgents, edges: [] });
       store.setProjection('root:session', withAgents, []);
       tabs.set([{ id: 'root-tab' }, { id: 'child-tab' }]);
+      monitor.subagentMap.set(
+        new Map([
+          [
+            'tool-a1',
+            {
+              parentToolUseId: 'tool-a1',
+              agentId: 'a1',
+              parentSessionId: 'root-session',
+            } as unknown as SubagentRecord,
+          ],
+          [
+            'tool-other',
+            {
+              parentToolUseId: 'tool-other',
+              agentId: 'a2',
+              parentSessionId: 'other-session',
+            } as unknown as SubagentRecord,
+          ],
+        ]),
+      );
+      monitor.agentList.set([
+        { agentId: 'lane-1', startedAt: 0 } as unknown as MonitoredAgent,
+      ]);
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
       fixture.detectChanges();
+      const page = fixture.componentInstance;
+      expect(liveTarget(fixture)).toBe('root-tab');
+      page.activeTab.set('stats');
       store.select('child:live');
       fixture.detectChanges();
-      expect(liveTarget(fixture)).toBe('child-tab');
-      store.select('sdk:root:a1');
-      fixture.detectChanges();
-      expect(liveTarget(fixture)).toBe('root-tab');
-      store.select('sdk:child:a2');
+      // Selecting a node keeps the active tab.
+      expect(page.activeTab()).toBe('stats');
+      page.activeTab.set('live');
       fixture.detectChanges();
       expect(liveTarget(fixture)).toBe('child-tab');
+      store.select('sdk:root-session:a1');
+      fixture.detectChanges();
+      expect(liveTarget(fixture)).toBe('subagent:sdk:root-session:a1');
+      expect(page.railDockTabId()).toBeNull();
+      // Same agent id under another session is not this node's record.
+      store.select('sdk:root-session:a2');
+      fixture.detectChanges();
+      expect(page.railBinding()).toEqual({
+        kind: 'none',
+        nodeId: 'sdk:root-session:a2',
+        reason: 'not-started',
+        summary: 'Map the repo.',
+        label: 'Explore',
+      });
+      store.select('cli:lane-1');
+      fixture.detectChanges();
+      expect(liveTarget(fixture)).toBe('lane:cli:lane-1');
       store.select('child:one');
       fixture.detectChanges();
-      expect(fixture.componentInstance.liveTarget().tabId).toBeNull();
+      expect(page.railBinding()).toMatchObject({ kind: 'none', reason: 'ended' });
       fixture.destroy();
     });
 
@@ -1501,10 +1607,12 @@ describe('CommandCenterPageComponent', () => {
       fixture.detectChanges();
       store.select('child:closed');
       fixture.detectChanges();
-      expect(fixture.componentInstance.liveTarget()).toEqual({
-        tabId: null,
-        state: 'completed',
+      expect(fixture.componentInstance.railBinding()).toEqual({
+        kind: 'none',
+        nodeId: 'child:closed',
+        reason: 'ended',
         summary: 'Wrote the report.',
+        label: 'Finished child',
       });
       fixture.componentInstance.activeTab.set('stats');
       fixture.detectChanges();
@@ -1516,19 +1624,40 @@ describe('CommandCenterPageComponent', () => {
       fixture.destroy();
     });
 
-    it('marks every rail panel focusable and controls only panels in the DOM', () => {
+    it('shows orchestrator rebinds the root and focuses the Live tab', async () => {
+      tabs.set([{ id: 'root-tab' }]);
+      store.select('child:one');
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
       fixture.detectChanges();
+      fixture.componentInstance.activeTab.set('display');
+      fixture.detectChanges();
+      const live = fixture.debugElement.query(By.directive(LivePanelStubComponent))
+        .componentInstance as LivePanelStubComponent;
+      live.showOrchestrator.emit();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(store.selectedId()).toBe('root:session');
+      expect(fixture.componentInstance.activeTab()).toBe('live');
+      expect(document.activeElement?.id).toBe('command-rail-tab-live');
+      fixture.destroy();
+    });
+
+    it('gives a panel a tab stop only when it holds no focusable content', () => {
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      const expected = { live: '0', work: null, stats: '0', display: '0' };
       for (const key of ['live', 'work', 'stats', 'display'] as const) {
         fixture.componentInstance.activeTab.set(key);
         fixture.detectChanges();
+        const panel = fixture.nativeElement.querySelector(
+          `#command-rail-panel-${key}`,
+        ) as HTMLElement;
+        expect(panel.getAttribute('tabindex')).toBe(expected[key]);
         const panels = [
           ...fixture.nativeElement.querySelectorAll('[role="tabpanel"]'),
         ] as HTMLElement[];
-        for (const panel of panels) {
-          expect(panel.getAttribute('tabindex')).toBe('0');
-          expect(panel.getAttribute('aria-labelledby')).toBeTruthy();
-        }
+        for (const each of panels)
+          expect(each.getAttribute('aria-labelledby')).toBeTruthy();
         const controlled = [
           ...fixture.nativeElement.querySelectorAll('[role="tab"][aria-controls]'),
         ] as HTMLElement[];
@@ -1540,6 +1669,83 @@ describe('CommandCenterPageComponent', () => {
           ).not.toBeNull();
         }
       }
+      tabs.set([{ id: 'root-tab' }]);
+      fixture.componentInstance.activeTab.set('live');
+      fixture.detectChanges();
+      expect(
+        fixture.nativeElement
+          .querySelector('#command-rail-panel-live')
+          .hasAttribute('tabindex'),
+      ).toBe(false);
+      fixture.destroy();
+    });
+
+    it('gives the Display panel no tab stop while it shows the worker state (RR-03)', () => {
+      const withWorker: CommandWorkNode[] = [
+        ...nodes,
+        {
+          id: 'sdk:root-session:w1',
+          kind: 'agent',
+          agentKind: 'sdk',
+          parentId: 'root:session',
+          label: 'Explore',
+          providerId: null,
+          state: 'queued',
+          agentId: 'w1',
+          parentSessionId: 'root-session',
+        },
+      ];
+      projection.set({ nodes: withWorker, edges: [] });
+      store.setProjection('root:session', withWorker, []);
+      tabs.set([{ id: 'root-tab' }]);
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.componentInstance.activeTab.set('display');
+      fixture.detectChanges();
+      const panel = (): HTMLElement =>
+        fixture.nativeElement.querySelector('#command-rail-panel-display');
+      // Root with no displays: the panel itself is the tab stop.
+      expect(panel().getAttribute('tabindex')).toBe('0');
+      // Worker (not started): "Show orchestrator" is the tab stop.
+      store.select('sdk:root-session:w1');
+      fixture.detectChanges();
+      expect(fixture.componentInstance.railBinding()).toMatchObject({
+        kind: 'none',
+        reason: 'not-started',
+      });
+      expect(panel().hasAttribute('tabindex')).toBe(false);
+      // An ended child has no action there, so the panel keeps its tab stop.
+      store.select('child:one');
+      fixture.detectChanges();
+      expect(panel().getAttribute('tabindex')).toBe('0');
+      fixture.destroy();
+    });
+
+    it('resets the rail scroll and focuses the request from "Go to the request" (RR-04)', () => {
+      tabs.set([{ id: 'root-tab' }]);
+      store.setPendingInput({
+        id: 'q-1',
+        kind: 'question',
+        title: 'Pick one',
+        description: 'Which file?',
+      });
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      // Live with a bound tab: the short-rail fallback scrolls `.rail-scroll` too.
+      expect(fixture.componentInstance.liveScroll()).toBe(true);
+      const region = fixture.nativeElement.querySelector('.rail-scroll') as HTMLElement;
+      Object.defineProperty(region, 'scrollTop', {
+        value: 240,
+        writable: true,
+        configurable: true,
+      });
+      const card = fixture.nativeElement.querySelector(
+        'ptah-command-pending-input',
+      ) as HTMLElement;
+      const scrollIntoView = jest.fn();
+      card.scrollIntoView = scrollIntoView;
+      fixture.componentInstance.goToRequest();
+      expect(region.scrollTop).toBe(0);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
       fixture.destroy();
     });
 
@@ -1567,6 +1773,9 @@ describe('CommandCenterPageComponent', () => {
         'command-rail-tab-stats',
       );
       expect(panel.textContent).toContain('Stats appear after the first turn.');
+      const empty = panel.querySelector('[data-testid="stats-empty"]') as HTMLElement;
+      expect(empty.querySelector('ptah-state-panel')).not.toBeNull();
+      expect(empty.querySelector('[data-density="compact"] [data-testid="state-panel-icon"]')).not.toBeNull();
       tabs.set([
         {
           id: 'root-tab',
@@ -1587,6 +1796,10 @@ describe('CommandCenterPageComponent', () => {
       expect(
         fixture.nativeElement.querySelector('ptah-session-stats-summary'),
       ).not.toBeNull();
+      const heading = panel.querySelector(
+        'ptah-section-header h3#command-rail-session-stats',
+      );
+      expect(heading?.textContent).toContain('This session');
       fixture.destroy();
     });
 
@@ -1650,6 +1863,19 @@ describe('CommandCenterPageComponent', () => {
         fixture.nativeElement.querySelector('[data-testid="rail-tab-display"]') as HTMLElement;
       return { fixture, live, dock, settle, displayTab };
     };
+    /** An artifact published for a tab (its card key is `artifact:<id>`). */
+    const publish = (tabId: string, id: string) => {
+      const records = TestBed.inject(ArtifactStore).records as WritableSignal<
+        Readonly<Record<string, readonly ArtifactRecord[]>>
+      >;
+      records.update((all) => ({
+        ...all,
+        [tabId]: [
+          ...(all[tabId] ?? []),
+          { id, title: id, createdAt: '2026-01-01T00:00:00Z', revision: 1 } as ArtifactRecord,
+        ],
+      }));
+    };
 
     it('keeps the Live embed content-visible while the Display tab shows its dock', () => {
       const { fixture, live, dock, settle } = mountPage();
@@ -1691,26 +1917,191 @@ describe('CommandCenterPageComponent', () => {
 
     it('badges displays published while another tab is active until Display is shown', () => {
       const { fixture, dock, settle, displayTab } = mountPage();
-      dock.requestAutoOpen('root-tab', 'turn-1', 'surface-a');
+      const open = jest.spyOn(dock, 'open');
+      publish('root-tab', 'surface-a');
       settle();
-      dock.requestAutoOpen('root-tab', 'turn-1', 'surface-b');
+      publish('root-tab', 'surface-b');
       settle();
       expect(fixture.componentInstance.activeTab()).toBe('live');
       expect(displayTab().querySelector('.tab-badge')?.textContent?.trim()).toBe('2');
       expect(displayTab().getAttribute('aria-label')).toBe('Display, 2 new');
       fixture.componentInstance.activeTab.set('display');
       settle();
-      expect(dock.tab('root-tab').open).toBe(true);
+      // D15: on Electron the Display tab never opens the window by itself.
+      expect(open).not.toHaveBeenCalled();
       expect(displayTab().querySelector('.tab-badge')).toBeNull();
       expect(displayTab().getAttribute('aria-label')).toBeNull();
-      dock.requestAutoOpen('root-tab', 'turn-2', 'surface-c');
+      const display = fixture.debugElement.query(By.directive(RailDisplayStubComponent))
+        .componentInstance as RailDisplayStubComponent;
+      // The cards keep their "New" chips during the visit.
+      expect(display.seenKeys().size).toBe(0);
+      expect(display.tabId()).toBe('root-tab');
+      expect(display.bindingKind()).toBe('tab');
+      publish('root-tab', 'surface-c');
       settle();
       expect(displayTab().querySelector('.tab-badge')).toBeNull();
       fixture.componentInstance.activeTab.set('live');
       settle();
-      dock.requestAutoOpen('root-tab', 'turn-2', 'surface-d');
+      publish('root-tab', 'surface-d');
       settle();
       expect(displayTab().querySelector('.tab-badge')?.textContent?.trim()).toBe('1');
+      fixture.destroy();
+    });
+
+    it('keeps per-tab counts and the window binding while a worker is selected', () => {
+      const withWorker: CommandWorkNode[] = [
+        ...nodes,
+        {
+          id: 'sdk:root-session:w1',
+          kind: 'agent',
+          agentKind: 'sdk',
+          parentId: 'root:session',
+          label: 'Explore',
+          providerId: null,
+          state: 'running',
+          agentId: 'w1',
+          parentSessionId: 'root-session',
+        },
+      ];
+      projection.set({ nodes: withWorker, edges: [] });
+      store.setProjection('root:session', withWorker, []);
+      const { fixture, dock, settle, displayTab } = mountPage();
+      const page = fixture.componentInstance;
+      publish('root-tab', 'surface-a');
+      publish('root-tab', 'surface-b');
+      settle();
+      expect(displayTab().querySelector('.tab-badge')?.textContent?.trim()).toBe('2');
+      store.select('sdk:root-session:w1');
+      settle();
+      expect(page.railDockTabId()).toBeNull();
+      expect(page.windowDockTabId()).toBe('root-tab');
+      expect(displayTab().querySelector('.tab-badge')).toBeNull();
+      // A user open while a worker is bound does not force its empty Display into view.
+      dock.openArtifact('root-tab', 'artifact-1');
+      settle();
+      expect(page.activeTab()).toBe('live');
+      // Published (or caught up) while the worker is bound: counted on reselect.
+      publish('root-tab', 'surface-c');
+      settle();
+      store.select('root:session');
+      settle();
+      expect(displayTab().querySelector('.tab-badge')?.textContent?.trim()).toBe('3');
+      fixture.destroy();
+    });
+
+    it('reports 0 on the first sighting of a tab and seeds its seen keys', () => {
+      const withChild: CommandWorkNode[] = [
+        nodes[0],
+        { ...nodes[1], tabId: 'child-tab' },
+      ];
+      projection.set({ nodes: withChild, edges: [] });
+      store.setProjection('root:session', withChild, []);
+      const { fixture, settle, displayTab } = mountPage();
+      publish('child-tab', 'surface-a');
+      settle();
+      store.select('child:one');
+      settle();
+      expect(fixture.componentInstance.railDockTabId()).toBe('child-tab');
+      expect(displayTab().querySelector('.tab-badge')).toBeNull();
+      fixture.componentInstance.activeTab.set('display');
+      settle();
+      const display = fixture.debugElement.query(By.directive(RailDisplayStubComponent))
+        .componentInstance as RailDisplayStubComponent;
+      expect(display.seenKeys().size).toBe(1);
+      fixture.destroy();
+    });
+
+    const displayStub = (
+      fixture: ComponentFixture<CommandCenterPageComponent>,
+    ): RailDisplayStubComponent =>
+      fixture.debugElement.query(By.directive(RailDisplayStubComponent))
+        .componentInstance as RailDisplayStubComponent;
+
+    it('ends a Display visit left by selecting a worker, so no stale "New" chips (RR-01)', () => {
+      const withWorker: CommandWorkNode[] = [
+        ...nodes,
+        {
+          id: 'sdk:root-session:w1',
+          kind: 'agent',
+          agentKind: 'sdk',
+          parentId: 'root:session',
+          label: 'Explore',
+          providerId: null,
+          state: 'running',
+          agentId: 'w1',
+          parentSessionId: 'root-session',
+        },
+      ];
+      projection.set({ nodes: withWorker, edges: [] });
+      store.setProjection('root:session', withWorker, []);
+      const { fixture, settle, displayTab } = mountPage();
+      publish('root-tab', 'surface-a');
+      publish('root-tab', 'surface-b');
+      settle();
+      fixture.componentInstance.activeTab.set('display');
+      settle();
+      expect(displayStub(fixture).seenKeys().size).toBe(0);
+      store.select('sdk:root-session:w1');
+      settle();
+      store.select('root:session');
+      settle();
+      expect(fixture.componentInstance.activeTab()).toBe('display');
+      expect(displayStub(fixture).seenKeys().size).toBe(2);
+      // Only what was published after the visit is new.
+      store.select('sdk:root-session:w1');
+      settle();
+      publish('root-tab', 'surface-c');
+      settle();
+      store.select('root:session');
+      settle();
+      expect(displayStub(fixture).seenKeys().size).toBe(2);
+      expect(displayTab().querySelector('.tab-badge')).toBeNull();
+      fixture.destroy();
+    });
+
+    it('ends a Display visit left by selecting a child, so no stale "New" chips (RR-01)', () => {
+      const withChild: CommandWorkNode[] = [
+        nodes[0],
+        { ...nodes[1], tabId: 'child-tab' },
+      ];
+      projection.set({ nodes: withChild, edges: [] });
+      store.setProjection('root:session', withChild, []);
+      const { fixture, settle } = mountPage();
+      publish('root-tab', 'surface-a');
+      settle();
+      fixture.componentInstance.activeTab.set('display');
+      settle();
+      expect(displayStub(fixture).seenKeys().size).toBe(0);
+      store.select('child:one');
+      settle();
+      expect(fixture.componentInstance.railDockTabId()).toBe('child-tab');
+      store.select('root:session');
+      settle();
+      expect(displayStub(fixture).tabId()).toBe('root-tab');
+      expect(displayStub(fixture).seenKeys().has('artifact:surface-a')).toBe(true);
+      fixture.destroy();
+    });
+
+    it('moves the Display window off a closed tab to the open root, else none (RR-02)', () => {
+      const withChild: CommandWorkNode[] = [
+        nodes[0],
+        { ...nodes[1], tabId: 'child-tab' },
+      ];
+      projection.set({ nodes: withChild, edges: [] });
+      store.setProjection('root:session', withChild, []);
+      const { fixture, settle } = mountPage();
+      const page = fixture.componentInstance;
+      expect(page.windowDockTabId()).toBe('root-tab');
+      store.select('child:one');
+      settle();
+      expect(page.windowDockTabId()).toBe('child-tab');
+      tabs.set([{ id: 'root-tab' }]);
+      settle();
+      expect(page.railBinding()).toMatchObject({ kind: 'none', reason: 'ended' });
+      expect(page.windowDockTabId()).toBe('root-tab');
+      tabs.set([]);
+      settle();
+      expect(page.windowDockTabId()).toBeNull();
       fixture.destroy();
     });
 

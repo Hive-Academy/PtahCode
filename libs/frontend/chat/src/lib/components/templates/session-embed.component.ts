@@ -62,6 +62,11 @@ export class SessionEmbedComponent implements OnDestroy {
   private readonly parentActive = inject(SURFACE_ACTIVE, { optional: true });
 
   readonly tabId = input.required<string>();
+  /**
+   * Chrome for the hosted chat view: `'full'`, `'bare'` (host brings its own
+   * header), or `'rail'` (bare plus Command Center rail transcript density).
+   * Read when the hosted view first injects it; later changes are not forwarded.
+   */
   readonly chrome = input<SessionEmbedChrome>('full');
   readonly visible = input(true);
   /** Hide transcript work while a lane covers it without hiding its session surface. */

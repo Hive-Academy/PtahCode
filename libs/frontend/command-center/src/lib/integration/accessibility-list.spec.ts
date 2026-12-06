@@ -118,10 +118,10 @@ describe('Command Center accessible page integration', () => {
       children: children('running'),
     }));
     fixture.detectChanges();
-    const rows = (): HTMLButtonElement[] =>
+    const rows = (): HTMLElement[] =>
       Array.from(
         fixture.nativeElement.querySelectorAll(
-          'ptah-command-work-list ul button',
+          'ptah-command-work-list ul [role="button"]',
         ),
       );
     expect(rows().map((row) => row.getAttribute('tabindex'))).toEqual([
@@ -159,7 +159,7 @@ describe('Command Center accessible page integration', () => {
       'ptah-command-work-list [aria-live="polite"]',
     );
     expect(live?.textContent).toContain('Beta: completed');
-    expect(rows()[1]?.textContent).toContain('completed');
+    expect(rows()[1]?.textContent).toContain('Completed');
     fixture.destroy();
   });
 

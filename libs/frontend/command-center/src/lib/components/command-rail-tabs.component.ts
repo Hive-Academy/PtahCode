@@ -32,8 +32,13 @@ export function railPanelId(key: CommandRailTab): string {
 
 /**
  * WAI-ARIA tablist for the Command Center rail: roving tabindex, arrow keys
- * move and activate, Home/End jump. The selected tab takes the shared
- * `.glass-glow` and `[data-glass-focus]` rules from the webview glass layer.
+ * move and activate, Home/End jump. It stays hand-written rather than
+ * `ptah-native-tab-group` because that component renders one tabpanel directly
+ * under the strip, while the rail keeps its tabs outside the scroll region and
+ * a separate, always-mounted Live panel (DQ-03). The selected tab is the
+ * prototype's flat 1px secondary border and tint, with no glow, so nothing
+ * spills past the 40px bar; the hairline under the bar is the page's
+ * `.rail-tabs` border.
  */
 @Component({
   selector: 'ptah-command-rail-tabs',
@@ -43,7 +48,12 @@ export function railPanelId(key: CommandRailTab): string {
   host: { class: 'block' },
   styles: `
     [role='tab'] { min-height: 32px; }
-    [role='tab'][aria-selected='true'] { border-color: oklch(var(--s)); }
+    [role='tab']:hover { background: oklch(var(--bc) / 0.06); }
+    [role='tab'][aria-selected='true'] {
+      border-color: oklch(var(--s));
+      background: oklch(var(--bc) / 0.1);
+      box-shadow: none;
+    }
     @media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
       :host-context([data-theme][data-glass='on']) [role='tab'][aria-selected='true'] {
         background: var(--glass-sel);
@@ -66,10 +76,9 @@ export function railPanelId(key: CommandRailTab): string {
           type="button"
           role="tab"
           data-glass-focus
-          class="inline-flex flex-1 items-center justify-center gap-1 rounded-full border border-transparent px-2 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+          class="inline-flex flex-1 items-center justify-center gap-1 rounded-full border border-transparent px-2 text-ptah-label font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
           [id]="tabId(tab.key)"
           [attr.aria-selected]="active() === tab.key"
-          [class.glass-glow]="active() === tab.key"
           [attr.aria-controls]="controlsPanel(tab.key) ? panelId(tab.key) : null"
           [attr.tabindex]="active() === tab.key ? 0 : -1"
           [class.text-base-content]="active() === tab.key"

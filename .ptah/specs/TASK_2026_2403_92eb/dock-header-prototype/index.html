@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-width="wide">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Command dock and rail header redesign (TASK_2026_2403_92eb, prototype)</title>
+<style>
+/* Tokens copied from the project's theme sources, same as rail-prototype/index.html:
+   dark = daisyUI `ptah-glass`, light = `anubis-light` (apps/ptah-extension-webview/tailwind.config.js);
+   spacing / type / control heights / icon sizes = libs/frontend/ui/src/lib/tokens/ptah-tokens.css.
+   Component looks mirror libs/frontend/ui: ptahButton (button/ptah-button.css), ptahBadge and ptah-status
+   (badge/ptah-badge.css), ptah-alert, ptah-stat tile. Icons are lucide (inlined, no network). */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --b1:#17191d; --b2:#202329; --b3:#2a2e35; --bc:#f2f2f1; --bcm:#dcdee3;
+  --run:#93bdff; --done:#5fe0a0; --need:#ffb066; --err:#ff9696; --idle:#dcdee3;
+  --sec:#efd48c; --p:#e4b94a; --pc:#1b1403; --errc:#1d0a0a;
+  --edge: rgb(242 242 241 / .22); --edge-strong: rgb(242 242 241 / .38); --hair: rgb(242 242 241 / .12);
+  --tint:16%; --glass: color-mix(in srgb, #202329 70%, transparent); --glass-field: color-mix(in srgb, #17191d 72%, transparent);
+  --page: radial-gradient(1200px 700px at 70% 20%, #4a3a1a 0%, transparent 60%), radial-gradient(900px 600px at 15% 80%, #2b2a3a 0%, transparent 60%), #0e0f12;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --b1:#faf7f5; --b2:#efeae6; --b3:#e7e2df; --bc:#291334; --bcm:#745665;
+  --run:#2a56c6; --done:#13713a; --need:#8f5200; --err:#b4232a; --idle:#745665;
+  --sec: oklch(58% 0.132 75); --p: oklch(85% 0.138 181.071); --pc: oklch(36% 0.078 188.216); --errc:#faf7f5;
+  --edge: rgb(41 19 52 / .26); --edge-strong: rgb(41 19 52 / .45); --hair: rgb(41 19 52 / .14);
+  --tint:8%; --glass: color-mix(in srgb, #efeae6 78%, transparent); --glass-field: color-mix(in srgb, #faf7f5 80%, transparent);
+  --page: radial-gradient(1000px 600px at 70% 15%, #f3e3c4 0%, transparent 60%), radial-gradient(900px 600px at 10% 90%, #d9e8e4 0%, transparent 60%), #f4efe9;
+}
+:root {
+  /* ptah-tokens.css */
+  --s1:.25rem; --s2:.5rem; --s3:.75rem; --s4:1rem; --s6:1.5rem;
+  --h-xs:1.5rem; --h-sm:2rem; --h-md:2.5rem; --h-lg:2.75rem;
+  --i-xs:.75rem; --i-sm:.875rem; --i-md:1rem; --i-lg:1.25rem;
+  --r-control:.625rem; --r-surface:14px; --r-pill:9999px;
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); background-attachment:fixed; color:var(--bc); font-size:.875rem; line-height:1.25rem; min-height:100vh; }
+button, textarea { font:inherit; color:inherit; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+:focus-visible { outline:2px solid var(--bc); outline-offset:2px; }
+svg.ic { width:var(--i-md); height:var(--i-md); flex:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+svg.ic.sm { width:var(--i-sm); height:var(--i-sm); } svg.ic.xs { width:var(--i-xs); height:var(--i-xs); } svg.ic.lg { width:var(--i-lg); height:var(--i-lg); }
+.num { font-variant-numeric:tabular-nums; }
+.muted { color:var(--bcm); }
+
+/* ---------- prototype chrome (not part of the design) ---------- */
+.proto-bar { position:sticky; top:0; z-index:50; display:flex; flex-wrap:wrap; gap:8px 24px; align-items:center; padding:8px 16px; background:var(--b2); border-bottom:1px solid var(--hair); font-size:12px; }
+.proto-bar fieldset { display:flex; flex-wrap:wrap; gap:4px; align-items:center; border:0; padding:0; margin:0; }
+.proto-bar legend { float:left; margin-right:8px; color:var(--bcm); font-weight:600; }
+.proto-bar button { border:1px solid var(--hair); background:var(--b1); border-radius:6px; padding:3px 8px; cursor:pointer; font-size:12px; }
+.proto-bar button[aria-pressed='true'] { border-color:var(--bc); font-weight:600; }
+.page { padding:24px 16px 48px; display:flex; justify-content:center; }
+.layout { display:grid; gap:16px; width:100%; max-width:1320px; grid-template-columns:minmax(0,1fr) 400px; align-items:start; }
+[data-width='narrow'] .layout { grid-template-columns:minmax(0,1fr); max-width:460px; }
+.card { background:var(--glass); backdrop-filter:blur(16px) saturate(1.2); border:1px solid var(--hair); border-radius:var(--r-surface); }
+.stage { height:520px; display:grid; place-items:center; color:var(--bcm); font-size:12px; text-align:center; position:relative; overflow:hidden; }
+[data-width='narrow'] .stage { height:200px; }
+.orb { width:120px; height:120px; border-radius:50%; border:2px solid var(--sec); box-shadow:0 0 0 8px color-mix(in srgb, var(--sec) 12%, transparent); display:grid; place-items:center; background:var(--glass-field); }
+[data-width='narrow'] .orb { width:64px; height:64px; }
+.stage-col { display:flex; flex-direction:column; gap:16px; min-width:0; }
+
+/* ---------- shared primitives (look of libs/frontend/ui) ---------- */
+/* ptahButton: heights, radius, label type from ptah-button.css */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--s2); height:var(--h-sm); min-height:var(--h-sm); padding-inline:var(--s3);
+  border-radius:var(--r-control); border:1px solid transparent; background:transparent; font-size:.75rem; line-height:1rem; font-weight:600; cursor:pointer; white-space:nowrap; transition:background .12s, border-color .12s; }
+.btn.xs { height:var(--h-xs); min-height:var(--h-xs); padding-inline:var(--s2); }
+.btn.md { height:var(--h-md); min-height:var(--h-md); padding-inline:var(--s4); font-size:.875rem; line-height:1.25rem; }
+.btn.square { width:var(--h-sm); padding-inline:0; } .btn.md.square { width:var(--h-md); } .btn.xs.square { width:var(--h-xs); }
+.btn.primary { background:var(--p); color:var(--pc); } .btn.primary:hover { background:color-mix(in oklch, var(--p) 88%, var(--bc)); }
+.btn.outline { border-color:var(--edge); } .btn.outline:hover { border-color:var(--edge-strong); background:color-mix(in srgb, var(--bc) 6%, transparent); }
+.btn.ghost:hover { background:color-mix(in srgb, var(--bc) 9%, transparent); }
+.btn.ghost.muted-ink { color:var(--bcm); } .btn.ghost.muted-ink:hover { color:var(--bc); }
+.btn.tone-danger.outline, .btn.tone-danger.ghost { color:var(--err); } .btn.tone-danger.outline { border-color:color-mix(in srgb, var(--err) 55%, transparent); }
+.btn.tone-danger.outline:hover, .btn.tone-danger.ghost:hover { background:color-mix(in srgb, var(--err) 10%, transparent); }
+.btn.danger { background:var(--err); color:var(--errc); } .btn.danger:hover { background:color-mix(in oklch, var(--err) 88%, var(--bc)); }
+.btn.link { height:auto; min-height:0; padding:0; text-decoration:underline; text-underline-offset:2px; }
+.btn[disabled] { opacity:.45; cursor:not-allowed; }
+.btn.busy svg.spin { animation:spin 1s linear infinite; }
+.btn[aria-pressed='true'] { background:color-mix(in srgb, var(--bc) 12%, transparent); border-color:var(--edge-strong); }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .spin, .pulse, .bars i, .glyph { animation:none !important; } }
+
+/* ptahBadge (soft, sm = 20px, xs = 16px). Tone ink = text + glyph; accent keeps text at base-content (gold on light fails 4.5:1). */
+.pill { display:inline-flex; align-items:center; gap:var(--s1); height:1.25rem; padding-inline:var(--s2); border-radius:var(--r-pill); font-size:.75rem; line-height:1rem; font-weight:600; white-space:nowrap;
+  background:color-mix(in srgb, var(--ink) var(--tint), transparent); color:var(--ink); }
+.pill.xs { height:1rem; padding-inline:6px; font-size:.6875rem; }
+.pill.lg { height:1.5rem; padding-inline:var(--s3); }
+.pill.neutral { --ink:var(--bcm); background:color-mix(in srgb, var(--bc) 8%, transparent); }
+.pill.info { --ink:var(--run); } .pill.ok { --ink:var(--done); } .pill.warn { --ink:var(--need); } .pill.err { --ink:var(--err); }
+.pill.accent { --ink:var(--sec); color:var(--bc); }
+.pill.outline { background:transparent; border:1px solid var(--hair); color:var(--bc); }
+.pill.count { min-width:1rem; justify-content:center; padding-inline:5px; font-variant-numeric:tabular-nums; }
+.pill .ic { width:var(--i-sm); height:var(--i-sm); } .pill.xs .ic { width:var(--i-xs); height:var(--i-xs); }
+/* ptah-status (pill): glyph shapes ring / hollow / diamond / square / filled so colour is never the only cue */
+.status { display:inline-flex; align-items:center; gap:6px; height:1.25rem; padding-inline:var(--s2); border-radius:var(--r-pill); font-size:.75rem; line-height:1rem; font-weight:600; white-space:nowrap;
+  background:color-mix(in srgb, var(--ink) var(--tint), transparent); color:var(--ink); }
+.status[data-ink='run'] { --ink:var(--run); } .status[data-ink='idle'] { --ink:var(--idle); background:color-mix(in srgb, var(--bc) 8%, transparent); } .status[data-ink='need'] { --ink:var(--need); } .status[data-ink='err'] { --ink:var(--err); } .status[data-ink='done'] { --ink:var(--done); }
+.glyph { width:.5rem; height:.5rem; flex:none; background:var(--ink); }
+.status[data-ink='run'] .glyph { background:transparent; border:2px solid var(--ink); border-radius:50%; animation:pulse 1.6s ease-in-out infinite; }
+.status[data-ink='idle'] .glyph { background:transparent; border:2px solid var(--ink); border-radius:50%; }
+.status[data-ink='need'] .glyph { transform:rotate(45deg); border-radius:1px; }
+.status[data-ink='err'] .glyph { border-radius:1px; } .status[data-ink='done'] .glyph { border-radius:50%; }
+@keyframes pulse { 50% { opacity:.35; } }
+/* kbd: no ptah primitive exists; proposed ptahKbd. Look = daisyUI `kbd kbd-xs` on theme tokens */
+kbd { display:inline-flex; align-items:center; height:1.125rem; padding-inline:6px; border:1px solid var(--edge); border-bottom-width:2px; border-radius:6px; background:color-mix(in srgb, var(--bc) 7%, transparent); font:600 .6875rem/1rem Inter, system-ui, sans-serif; color:var(--bc); }
+/* ptah-alert (compact) */
+.alert { display:flex; align-items:center; gap:var(--s2); padding:var(--s2) var(--s3); border-radius:var(--r-control); border:1px solid color-mix(in srgb, var(--ink) 45%, transparent); background:color-mix(in srgb, var(--ink) 10%, transparent); font-size:.75rem; line-height:1rem; }
+.alert .ic { color:var(--ink); } .alert.err { --ink:var(--err); } .alert .msg { flex:1; min-width:0; }
+/* stat tile (ptah-stat layout=tile) */
+.tile { min-width:0; height:3rem; padding:var(--s1) var(--s2); border-radius:var(--r-control); background:color-mix(in srgb, var(--bc) 6%, transparent); display:flex; flex-direction:column; justify-content:center; }
+.tile .v { font-size:1rem; line-height:1.5rem; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tile .l { display:flex; align-items:center; gap:var(--s1); font-size:.6875rem; line-height:1rem; font-weight:500; color:var(--bcm); white-space:nowrap; }
+.tile[data-tone='run'] { background:color-mix(in srgb, var(--run) var(--tint), transparent); } .tile[data-tone='run'] .v { color:var(--run); }
+.tile[data-tone='zero'] .v { color:var(--bcm); }
+
+/* ======================= COMMAND DOCK ======================= */
+.dock-host { container:command-dock / inline-size; min-width:0; }
+.dock { display:flex; flex-direction:column; gap:var(--s2); padding:var(--s3); }
+.dock-bar { display:flex; align-items:center; justify-content:space-between; gap:var(--s2) var(--s4); flex-wrap:wrap; min-height:var(--h-sm); }
+.grp { display:flex; align-items:center; gap:var(--s2); min-width:0; }
+.grp.work { gap:var(--s1); margin-inline-start:auto; }
+.sep { width:1px; height:1rem; background:var(--hair); margin-inline:var(--s1); }
+.bars { display:inline-flex; align-items:center; gap:2px; height:1rem; }
+.bars i { display:block; width:3px; border-radius:2px; background:var(--sec); height:4px; animation:bar 1s ease-in-out infinite; }
+.bars i:nth-child(2){animation-delay:.12s} .bars i:nth-child(3){animation-delay:.24s} .bars i:nth-child(4){animation-delay:.36s} .bars i:nth-child(5){animation-delay:.48s}
+.bars.out i { background:var(--run); }
+@keyframes bar { 0%,100% { height:4px; } 50% { height:14px; } }
+.speak { display:flex; align-items:center; gap:var(--s2); padding:var(--s1) var(--s2) var(--s1) var(--s3); border-radius:var(--r-control); background:color-mix(in srgb, var(--run) 10%, transparent); min-height:var(--h-md); }
+.speak .cap { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.75rem; line-height:1rem; color:var(--bcm); }
+.composer { border:1px solid var(--edge); border-radius:12px; background:var(--glass-field); padding:var(--s2) var(--s3) var(--s2); display:flex; flex-direction:column; gap:var(--s2); }
+.composer:focus-within { border-color:var(--bc); }
+.composer[data-live='true'] { border-color:color-mix(in srgb, var(--sec) 70%, transparent); }
+.composer textarea { width:100%; resize:none; border:0; outline:0; background:transparent; font-size:.875rem; line-height:1.25rem; min-height:2.5rem; padding:var(--s1) 0; }
+.composer textarea::placeholder { color:var(--bcm); }
+.composer textarea:focus-visible { outline:0; }
+.cbar { display:flex; align-items:center; gap:var(--s2); min-width:0; }
+.cbar .left { display:flex; align-items:center; gap:var(--s2); flex:1; min-width:0; }
+.cbar .right { display:flex; align-items:center; gap:var(--s2); }
+.menu-wrap { position:relative; }
+.menu { position:absolute; bottom:calc(100% + 8px); left:0; z-index:20; width:min(18.75rem, calc(100cqw - 24px)); padding:var(--s1); border-radius:12px; background:var(--b2); border:1px solid var(--edge); box-shadow:0 12px 32px rgb(0 0 0 / .35); }
+.menu button { display:flex; gap:var(--s2); width:100%; text-align:left; padding:var(--s2); border:0; background:none; border-radius:8px; cursor:pointer; }
+.menu button:hover, .menu button[aria-selected='true'] { background:color-mix(in srgb, var(--bc) 8%, transparent); }
+.menu .t { font-weight:600; } .menu .d { font-size:.75rem; line-height:1rem; color:var(--bcm); }
+.hints { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s1) var(--s4); font-size:.75rem; line-height:1rem; color:var(--bcm); min-height:1.125rem; padding-inline:var(--s1); }
+.hints .h { display:inline-flex; align-items:center; gap:var(--s1); }
+.confirm { display:inline-flex; align-items:center; gap:var(--s2); padding:2px 2px 2px var(--s3); border-radius:var(--r-control); border:1px solid color-mix(in srgb, var(--err) 55%, transparent); background:color-mix(in srgb, var(--err) 8%, transparent); font-size:.75rem; font-weight:600; }
+.toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--b2); border:1px solid var(--edge); padding:8px 16px; border-radius:10px; font-size:12px; z-index:60; }
+
+/* narrow dock: container <= 720px (design spec section 5) */
+@container command-dock (max-width: 720px) {
+  .btn .lbl-wide { display:none; }
+  .btn.has-wide-label { width:var(--h-sm); padding-inline:0; }
+  .hints .h:nth-child(n+2) { display:none; }
+  .mode-lbl { display:none; }
+  .cbar .left .follow { display:none; }
+  .dock-bar { gap:var(--s2); }
+}
+
+/* ======================= RAIL ======================= */
+.rail { height:640px; display:flex; flex-direction:column; overflow:hidden; }
+[data-width='narrow'] .rail { height:520px; }
+.rh { container:rail-header / inline-size; flex:none; block-size:7.5rem; padding:var(--s3); display:flex; flex-direction:column; gap:var(--s2); overflow:hidden; }
+.rh-id { display:flex; align-items:center; gap:var(--s3); min-width:0; block-size:2.5rem; }
+.avatar { flex:none; width:2rem; height:2rem; border-radius:var(--r-control); display:grid; place-items:center; background:color-mix(in srgb, var(--bc) 10%, transparent); font-size:.75rem; font-weight:700; }
+.avatar.empty { border:1px dashed var(--edge); background:none; color:var(--bcm); }
+.rh-text { flex:1; min-width:0; }
+.rh-line1 { display:flex; align-items:center; gap:var(--s2); block-size:1.5rem; }
+.rh h2 { margin:0; flex:1; min-width:0; font-size:1rem; line-height:1.5rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rh h2.none { font-weight:500; color:var(--bcm); font-size:.875rem; }
+.rh-line2 { display:flex; align-items:center; gap:var(--s2); block-size:1rem; font-size:.6875rem; line-height:1rem; font-weight:500; color:var(--bcm); min-width:0; }
+.rh-line2 .txt { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rh-line2 .age { flex:none; }
+.tiles { display:grid; grid-template-columns:repeat(var(--n,3), minmax(0,1fr)); gap:var(--s2); block-size:3rem; }
+.tiles .t4 { display:none; }
+@container rail-header (min-width: 352px) { .tiles .t4 { display:flex; } }
+.tiles-empty { block-size:3rem; border:1px dashed var(--hair); border-radius:var(--r-control); display:flex; align-items:center; justify-content:center; font-size:.6875rem; line-height:1rem; font-weight:500; color:var(--bcm); }
+.tabs { flex:none; block-size:2.5rem; display:flex; align-items:stretch; padding-inline:var(--s3); gap:var(--s1); border-bottom:1px solid var(--hair); }
+.tab { flex:1; min-width:0; display:inline-flex; align-items:center; justify-content:center; gap:6px; border:0; background:none; border-radius:var(--r-control) var(--r-control) 0 0; font-size:.75rem; line-height:1rem; font-weight:600; color:var(--bcm); cursor:pointer; position:relative; }
+.tab:hover { background:color-mix(in srgb, var(--bc) 6%, transparent); color:var(--bc); }
+.tab[aria-selected='true'] { color:var(--bc); }
+.tab[aria-selected='true']::after { content:''; position:absolute; inset-inline:var(--s2); bottom:-1px; height:2px; border-radius:2px 2px 0 0; background:var(--sec); }
+.tab:focus-visible { outline-offset:-2px; }
+@container rail-tabs (max-width: 340px) { .tab .tl { display:none; } .tab[aria-selected='true'] .tl { display:inline; } }
+.tabs-host { container:rail-tabs / inline-size; }
+.rail-body { flex:1; min-height:0; overflow-y:auto; padding:var(--s3); display:flex; flex-direction:column; gap:var(--s2); }
+.line { height:.625rem; border-radius:4px; background:color-mix(in srgb, var(--bc) 10%, transparent); }
+.row { display:flex; align-items:center; gap:var(--s2); padding:var(--s2) 0; border-bottom:1px solid var(--hair); font-size:.875rem; }
+.row .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls">
+  <fieldset><legend>Theme</legend><button data-set="theme:dark" aria-pressed="true">Dark</button><button data-set="theme:light" aria-pressed="false">Light</button></fieldset>
+  <fieldset><legend>Width</legend><button data-set="width:wide" aria-pressed="true">Wide (dock over 720px)</button><button data-set="width:narrow" aria-pressed="false">Narrow (stacked, 440px)</button></fieldset>
+  <fieldset id="dockStates"><legend>Dock state</legend></fieldset>
+  <fieldset id="railStates"><legend>Header state</legend></fieldset>
+</div>
+
+<div class="page">
+  <div class="layout">
+    <div class="stage-col">
+      <div class="card stage"><div><div class="orb" aria-hidden="true"><svg class="ic lg" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></svg></div><p style="margin:12px 0 0">Stage placeholder (not part of this redesign)</p></div></div>
+      <div class="dock-host">
+        <section class="card dock" id="dock" role="group" aria-label="Command dock"></section>
+      </div>
+    </div>
+    <aside class="card rail" aria-label="Selected work">
+      <header class="rh" id="rh"></header>
+      <div class="tabs-host"><nav class="tabs" id="tabs" role="tablist" aria-label="Rail views"></nav></div>
+      <div class="rail-body" id="railBody" role="tabpanel"></div>
+    </aside>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+const ICONS = {"mic":"<path d=\"M12 19v3\"/><path d=\"M19 10v2a7 7 0 0 1-14 0v-2\"/><rect x=\"9\" y=\"2\" width=\"6\" height=\"13\" rx=\"3\"/>","send":"<path d=\"M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z\"/><path d=\"m21.854 2.147-10.94 10.939\"/>","arrowUp":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","check":"<path d=\"M20 6 9 17l-5-5\"/>","x":"<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>","settings":"<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","pause":"<rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/><rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/>","play":"<path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/>","skip":"<path d=\"M21 4v16\"/><path d=\"M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z\"/>","vol":"<path d=\"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z\"/><path d=\"M16 9a5 5 0 0 1 0 6\"/><path d=\"M19.364 18.364a9 9 0 0 0 0-12.728\"/>","volx":"<path d=\"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z\"/><line x1=\"22\" x2=\"16\" y1=\"9\" y2=\"15\"/><line x1=\"16\" x2=\"22\" y1=\"9\" y2=\"15\"/>","square":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/>","plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","activity":"<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>","chev":"<path d=\"m6 9 6 6 6-6\"/>","alert":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\"/><line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\"/>","hand":"<path d=\"M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2\"/><path d=\"M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2\"/><path d=\"M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8\"/><path d=\"M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15\"/>","lines":"<path d=\"M2 10v3\"/><path d=\"M6 6v11\"/><path d=\"M10 3v18\"/><path d=\"M14 8v7\"/><path d=\"M18 5v13\"/><path d=\"M22 10v3\"/>","spark":"<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>","branch":"<path d=\"M15 6a9 9 0 0 0-9 9V3\"/><circle cx=\"18\" cy=\"6\" r=\"3\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/>","bot":"<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>","term":"<path d=\"M12 19h8\"/><path d=\"m4 17 6-6-6-6\"/>","radio":"<path d=\"M16.247 7.761a6 6 0 0 1 0 8.478\"/><path d=\"M19.075 4.933a10 10 0 0 1 0 14.134\"/><path d=\"M4.925 19.067a10 10 0 0 1 0-14.134\"/><path d=\"M7.753 16.239a6 6 0 0 1 0-8.478\"/><circle cx=\"12\" cy=\"12\" r=\"2\"/>","tasks":"<path d=\"M13 5h8\"/><path d=\"M13 12h8\"/><path d=\"M13 19h8\"/><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/>","chart":"<path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"M18 17V9\"/><path d=\"M13 17V5\"/><path d=\"M8 17v-3\"/>","monitor":"<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>","retry":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>","micoff":"<path d=\"M12 19v3\"/><path d=\"M15 9.34V5a3 3 0 0 0-5.68-1.33\"/><path d=\"M16.95 16.95A7 7 0 0 1 5 12v-2\"/><path d=\"M18.89 13.23A7 7 0 0 0 19 12v-2\"/><path d=\"m2 2 20 20\"/><path d=\"M9 9v3a3 3 0 0 0 5.12 2.12\"/>","dashed":"<path d=\"M10.1 2.182a10 10 0 0 1 3.8 0\"/><path d=\"M13.9 21.818a10 10 0 0 1-3.8 0\"/><path d=\"M17.609 3.721a10 10 0 0 1 2.69 2.7\"/><path d=\"M2.182 13.9a10 10 0 0 1 0-3.8\"/><path d=\"M20.279 17.609a10 10 0 0 1-2.7 2.69\"/><path d=\"M21.818 10.1a10 10 0 0 1 0 3.8\"/><path d=\"M3.721 6.391a10 10 0 0 1 2.7-2.69\"/><path d=\"M6.391 20.279a10 10 0 0 1-2.69-2.7\"/>","clock":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/>","coins":"<path d=\"M13.744 17.736a6 6 0 1 1-7.48-7.48\"/><path d=\"M15 6h1v4\"/><path d=\"m6.134 14.768.866-.5 2 3.464\"/><circle cx=\"16\" cy=\"8\" r=\"6\"/>","users":"<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><path d=\"M16 3.128a4 4 0 0 1 0 7.744\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/>","reply":"<path d=\"M20 18v-2a4 4 0 0 0-4-4H4\"/><path d=\"m9 17-5-5 5-5\"/>","pencil":"<path d=\"M13 21h8\"/><path d=\"m15 5 4 4\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/>","loader":"<path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/>"};
+const ic = (n, c = '') => `<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---------------- prototype chrome ---------------- */
+const DOCK_STATES = [
+  ['novoice', 'Idle, no voice'], ['ready', 'Idle, ready'], ['listening', 'Listening'], ['draft', 'Draft pending'],
+  ['sending', 'Sending'], ['speaking', 'Ptah speaking'], ['working', 'Work running'], ['confirm', 'Stop confirm'], ['error', 'Error'],
+];
+const RAIL_STATES = [
+  ['root-idle', 'Root idle'], ['root-running', 'Root, delegated work'], ['root-input', 'Root, waiting'], ['child', 'Child'],
+  ['subagent', 'Subagent'], ['lane', 'CLI lane'], ['none', 'No session'],
+];
+const S = { dock: 'ready', rail: 'root-running', tab: 'live', mode: 'tap', menu: false, paused: false, muted: false };
+function mkButtons(host, list, key) {
+  const el = $(host);
+  list.forEach(([id, label]) => { const b = document.createElement('button'); b.textContent = label; b.dataset.id = id; b.setAttribute('aria-pressed', 'false'); b.onclick = () => { S[key] = id; S.menu = false; S.paused = false; render(); }; el.appendChild(b); });
+}
+mkButtons('#dockStates', DOCK_STATES, 'dock'); mkButtons('#railStates', RAIL_STATES, 'rail');
+document.querySelectorAll('[data-set]').forEach((b) => b.onclick = () => {
+  const [k, v] = b.dataset.set.split(':'); document.documentElement.dataset[k] = v;
+  document.querySelectorAll(`[data-set^="${k}:"]`).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+});
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2200); }
+
+/* ---------------- dock ---------------- */
+const MODES = {
+  tap: { label: 'Tap to narrate', desc: 'Talk freely. Press Done or say "that\'s all" to send.', icon: 'mic', mic: 'Narrate', kbd: 'Ctrl+Shift+Space' },
+  ptt: { label: 'Push to talk', desc: 'Hold Space or the mic button. Release to send.', icon: 'hand', mic: 'Hold to talk', kbd: 'Space' },
+  'hands-free': { label: 'Hands-free', desc: 'Always listening. A pause sends.', icon: 'lines', mic: 'Start listening', kbd: 'Ctrl+Shift+Space' },
+};
+const DRAFT_TEXT = 'Compare Grok, Kimi and Codex on the new provider benchmark, then summarise the differences in a short table.';
+const kb = (...k) => k.map((x) => `<kbd>${x}</kbd>`).join('');
+const hint = (keys, text) => `<span class="h">${keys}<span>${text}</span></span>`;
+
+function dockModel() {
+  const m = MODES[S.mode]; const st = S.dock;
+  const d = { pill: ['neutral', 'mic', 'Ready'], live: false, text: '', ph: 'Type or narrate a message for Ptah', readonly: false, session: ['idle', 'Session idle'], stop: false, confirm: false,
+    speak: false, alert: null, modeChip: true, modeLocked: false, follow: false, hints: [], bars: false };
+  d.hints = [hint(kb('Enter'), 'Send'), hint(kb('Shift', 'Enter'), 'New line'), hint(kb(m.kbd), m.label.toLowerCase().includes('hold') ? 'Talk' : 'Narrate')];
+  d.hints = [hint(kb(m.kbd), S.mode === 'ptt' ? 'Hold to talk' : 'Narrate'), hint(kb('Enter'), 'Send'), hint(kb('Shift', 'Enter'), 'New line')];
+  d.right = `<button class="btn primary md" data-act="mic" aria-keyshortcuts="Control+Shift+Space">${ic(m.icon)}${m.mic}</button>`;
+  switch (st) {
+    case 'novoice':
+      d.pill = ['warn', 'micoff', 'Voice not set up']; d.modeChip = false;
+      d.hints = [hint('', 'Add a speech provider to talk to Ptah. You can still type.'), hint(kb('Enter'), 'Send')];
+      d.right = `<button class="btn primary md" data-act="setup">${ic('settings')}Set up voice</button>`; break;
+    case 'listening':
+      d.pill = ['accent', 'mic', 'Listening']; d.live = true; d.bars = 'in'; d.modeLocked = true;
+      d.text = 'Compare Grok, Kimi and Codex on the new provider benchmark, then summarise the'; d.ph = '';
+      d.hints = [hint(kb('Enter'), 'Done and send'), hint(kb('Esc'), 'Cancel'), hint(kb('Ctrl', 'Shift', 'Space'), 'Done')];
+      d.right = `<button class="btn ghost md square" data-act="cancel" aria-label="Cancel draft" title="Cancel draft (Esc)">${ic('x')}</button><button class="btn primary md" data-act="done">${ic('check')}Done</button>`; break;
+    case 'draft':
+      d.pill = ['neutral', 'pencil', 'Draft ready']; d.text = DRAFT_TEXT;
+      d.hints = [hint(kb('Enter'), 'Send'), hint(kb('Shift', 'Enter'), 'New line'), hint(kb('Ctrl', 'Shift', 'Space'), 'Add more')];
+      d.right = `<button class="btn outline md square" data-act="mic" aria-label="Narrate more" title="Narrate more (Ctrl+Shift+Space)">${ic(m.icon)}</button><button class="btn primary md" data-act="send">${ic('arrowUp')}Send</button>`; break;
+    case 'sending':
+      d.pill = ['info', 'loader', 'Sending']; d.text = DRAFT_TEXT; d.readonly = true; d.modeLocked = true;
+      d.right = `<button class="btn outline md square" disabled aria-label="Narrate">${ic(m.icon)}</button><button class="btn primary md busy" disabled aria-disabled="true">${ic('loader', 'spin')}Sending</button>`; break;
+    case 'speaking':
+      d.pill = ['info', 'lines', 'Ptah is speaking']; d.speak = true; break;
+    case 'working':
+      d.session = ['run', 'Working, 2 agents']; d.stop = true; d.follow = true; d.ph = 'Add a follow-up for Ptah. It never interrupts the work.';
+      d.right = `<button class="btn primary md" data-act="mic" aria-keyshortcuts="Control+Shift+Space">${ic(m.icon)}${m.mic}</button>`; break;
+    case 'confirm':
+      d.session = ['run', 'Working, 2 agents']; d.confirm = true; d.follow = true; d.ph = 'Add a follow-up for Ptah. It never interrupts the work.'; break;
+    case 'error':
+      d.pill = ['err', 'alert', 'Microphone problem']; d.alert = 'Microphone access is blocked. Allow it in system settings, then retry.';
+      d.right = `<button class="btn primary md" data-act="retry">${ic('retry')}Retry microphone</button>`; break;
+  }
+  if (st === 'speaking' && S.paused) d.pill = ['neutral', 'pause', 'Voice paused'];
+  return d;
+}
+
+function renderDock() {
+  const d = dockModel(); const m = MODES[S.mode]; const [tone, icon, label] = d.pill; const [ink, sess] = d.session;
+  const workGroup = d.confirm
+    ? `<span class="confirm" role="alertdialog" aria-label="Stop all work">Stop all work?<button class="btn ghost xs" data-act="keep" id="keepBtn">Keep working</button><button class="btn danger xs" data-act="stopnow">${ic('square', 'xs')}Stop work</button></span>`
+    : `<span class="status" data-ink="${ink}"><span class="glyph"></span>${sess}</span>
+       <button class="btn ghost has-wide-label" data-act="status" aria-label="Ask Ptah for a status update" title="Ask Ptah for a status update">${ic('activity')}<span class="lbl-wide">Status</span></button>
+       <button class="btn ghost has-wide-label" data-act="new" aria-label="Start a new session" title="Start a new session">${ic('plus')}<span class="lbl-wide">New</span></button>
+       ${d.stop ? `<span class="sep"></span><button class="btn outline tone-danger has-wide-label" data-act="stop" aria-label="Stop work" title="Stop all running work">${ic('square')}<span class="lbl-wide">Stop work</span></button>` : ''}`;
+  const bars = d.bars ? `<span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="sr-only">Microphone level</span>` : '';
+  const speak = d.speak ? `<div class="speak" role="group" aria-label="Ptah voice">
+      <span class="bars out" aria-hidden="true" ${S.paused ? 'style="opacity:.4"' : ''}><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="cap" title="Ptah is comparing the three providers on latency and cost.">Ptah is comparing the three providers on latency and cost.</span>
+      <span class="pill count info xs" title="2 more sentences queued" aria-label="2 more queued">+2</span>
+      <button class="btn ghost has-wide-label" data-act="pause" aria-label="${S.paused ? 'Resume' : 'Pause'} voice" title="${S.paused ? 'Resume' : 'Pause'} (Ctrl+Shift+.)">${ic(S.paused ? 'play' : 'pause')}<span class="lbl-wide">${S.paused ? 'Resume' : 'Pause'}</span></button>
+      <button class="btn ghost has-wide-label" data-act="skip" aria-label="Skip this sentence" title="Skip (Ctrl+Shift+S)">${ic('skip')}<span class="lbl-wide">Skip</span></button>
+      <button class="btn ghost has-wide-label" data-act="mute" aria-pressed="${S.muted}" aria-label="Mute Ptah voice" title="Mute (Ctrl+Shift+M)">${ic(S.muted ? 'volx' : 'vol')}<span class="lbl-wide">${S.muted ? 'Unmute' : 'Mute'}</span></button>
+    </div>` : '';
+  const modeChip = d.modeChip ? `<div class="menu-wrap">
+      <button class="btn ghost muted-ink" data-act="menu" aria-haspopup="listbox" aria-expanded="${S.menu}" ${d.modeLocked ? 'disabled title="Finish or cancel to change the mode"' : 'title="Change how the microphone listens"'} aria-label="Microphone mode: ${m.label}">${ic(m.icon, 'sm')}<span class="mode-lbl">${m.label}</span>${ic('chev', 'xs')}</button>
+      ${S.menu ? `<div class="menu" role="listbox" aria-label="Microphone mode">${Object.entries(MODES).map(([k, v]) => `<button role="option" data-mode="${k}" aria-selected="${k === S.mode}">${ic(v.icon, 'sm')}<span><span class="t">${v.label}</span> ${k === S.mode ? ic('check', 'xs') : ''}<br><span class="d">${v.desc}</span></span></button>`).join('')}</div>` : ''}
+    </div>` : '';
+  $('#dock').innerHTML = `
+    <div class="dock-bar">
+      <div class="grp voice" role="status" aria-live="polite"><span class="pill ${tone}">${ic(icon)}${label}</span>${bars}${S.muted && !d.speak ? `<button class="pill neutral" data-act="mute" aria-pressed="true" title="Unmute Ptah voice" style="border:0;cursor:pointer">${ic("volx")}Muted</button>` : ""}</div>
+      <div class="grp work" role="group" aria-label="Work">${workGroup}</div>
+    </div>
+    ${speak}
+    ${d.alert ? `<div class="alert err" role="alert">${ic('alert')}<span class="msg">${d.alert}</span><button class="btn link" data-act="setup">Voice settings</button></div>` : ''}
+    <div class="composer" data-live="${d.live}">
+      <textarea id="draft" rows="2" aria-label="Message for Ptah" placeholder="${esc(d.ph)}" ${d.readonly ? 'readonly' : ''}>${esc(d.text)}</textarea>
+      <div class="cbar"><div class="left">${modeChip}${d.follow ? `<span class="pill outline xs follow">${ic('reply')}Sends as a follow-up</span>` : ''}</div><div class="right">${d.right}</div></div>
+    </div>
+    <div class="hints" aria-label="Keyboard shortcuts">${d.hints.join('')}</div>`;
+  if (S.dock === 'confirm') $('#keepBtn')?.focus();
+}
+$('#dock').addEventListener('click', (e) => {
+  const mode = e.target.closest('[data-mode]'); if (mode) { S.mode = mode.dataset.mode; S.menu = false; return renderDock(); }
+  const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
+  const go = (s, ms) => { S.dock = s; render(); if (ms) setTimeout(() => { S.dock = ms[0]; render(); }, ms[1]); };
+  if (a === 'menu') { S.menu = !S.menu; return renderDock(); }
+  if (a === 'mic') return go('listening');
+  if (a === 'done' || a === 'send') return go('sending', ['working', 900]);
+  if (a === 'cancel' || a === 'retry') return go('ready');
+  if (a === 'stop') return go('confirm');
+  if (a === 'keep') return go('working');
+  if (a === 'stopnow') return go('ready');
+  if (a === 'pause') { S.paused = !S.paused; return renderDock(); }
+  if (a === 'mute') { S.muted = !S.muted; return renderDock(); }
+  if (a === 'skip') return go('ready');
+  if (a === 'setup') return toast('Opens Settings, Voice');
+  if (a === 'status') return toast('Asked Ptah for a status update');
+  if (a === 'new') return toast('Starts a new session');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { if (S.menu) { S.menu = false; renderDock(); } else if (S.dock === 'confirm') { S.dock = 'working'; render(); } else if (S.dock === 'listening') { S.dock = 'ready'; render(); } }
+});
+
+/* ---------------- rail header ---------------- */
+const KIND = { root: ['spark', 'Orchestrator'], child: ['branch', 'Child session'], subagent: ['bot', 'Subagent'], lane: ['term', 'CLI lane'] };
+const STATE = { running: ['run', 'Running'], idle: ['idle', 'Idle'], need: ['need', 'Waiting for input'], done: ['done', 'Completed'] };
+const NODES = {
+  'root-idle': { kind: 'root', label: 'Ptah', state: 'idle', provider: ['A', 'Anthropic'], age: '4m ago', tiles: [['users', 'Delegated', '0', 'zero'], ['radio', 'Running', '0', 'zero']], counts: [0, 0] },
+  'root-running': { kind: 'root', label: 'Ptah', state: 'running', provider: ['A', 'Anthropic'], age: '4s ago', tiles: [['users', 'Delegated', '4'], ['radio', 'Running', '2', 'run'], ['clock', 'Elapsed', '12m 4s'], ['coins', 'Tokens', '~48.2k']], counts: [4, 2] },
+  'root-input': { kind: 'root', label: 'Ptah', state: 'need', provider: ['A', 'Anthropic'], age: '9s ago', tiles: [['users', 'Delegated', '3'], ['radio', 'Running', '0', 'zero'], ['clock', 'Elapsed', '6m 31s'], ['coins', 'Tokens', '31.7k']], counts: [3, 0] },
+  child: { kind: 'child', label: 'Fix the flaky retry test', state: 'running', provider: ['A', 'Anthropic'], task: 'Fix the flaky retry test in the agent runtime', age: '2s ago', tiles: [['clock', 'Elapsed', '3m 12s'], ['coins', 'Tokens', '21.4k'], ['coins', 'Cost', '$0.42']], counts: [0, 0] },
+  subagent: { kind: 'subagent', label: 'Code reviewer', state: 'running', provider: ['A', 'Anthropic'], task: 'Review the voice loop for double submit', age: '1s ago', tiles: [['clock', 'Elapsed', '45s'], ['coins', 'Tokens', '8.1k']], counts: [0, 0] },
+  lane: { kind: 'lane', label: 'Codex lane', state: 'done', provider: ['C', 'Codex'], task: 'Compare Grok, Kimi and Codex on the new provider benchmark', age: '1m ago', tiles: [['clock', 'Ran', '6m 8s'], ['coins', 'Tokens', '~92k'], ['coins', 'Cost', '~$0.31']], counts: [0, 0] },
+  none: null,
+};
+function renderHeader() {
+  const n = NODES[S.rail]; const el = $('#rh');
+  if (!n) {
+    el.innerHTML = `<div class="rh-id"><span class="avatar empty" aria-hidden="true">${ic('dashed')}</span><div class="rh-text"><div class="rh-line1"><h2 class="none">No agent selected</h2></div><div class="rh-line2"><span class="txt">Select a node on the stage to inspect it.</span></div></div></div>
+      <div class="tiles-empty">Details appear when a node is selected</div>`;
+    return;
+  }
+  const [kIcon, kLabel] = KIND[n.kind]; const [ink, sLabel] = STATE[n.state];
+  const second = n.kind === 'root' ? n.provider[1] : n.task;
+  const tiles = n.tiles.map((t, i) => `<div class="tile ${i === 3 ? 't4' : ''}" data-tone="${t[3] || ''}" role="group" aria-label="${t[1]}: ${t[2]}">
+      <span class="v">${t[2]}</span><span class="l">${ic(t[0], 'xs')}${t[1]}</span></div>`).join('');
+  const visible = Math.min(n.tiles.length, 3);
+  el.innerHTML = `<div class="rh-id">
+      <span class="avatar" role="img" aria-label="Provider: ${n.provider[1]}" title="${n.provider[1]}">${n.provider[0]}</span>
+      <div class="rh-text">
+        <div class="rh-line1"><h2 title="${esc(n.label)}">${esc(n.label)}</h2><span class="status" data-ink="${ink}" title="Updated ${n.age}"><span class="glyph"></span>${sLabel}</span></div>
+        <div class="rh-line2"><span class="pill outline xs">${ic(kIcon, 'xs')}${kLabel}</span><span class="txt" title="${esc(second)}">${esc(second)}</span><span class="age num">${n.age}</span></div>
+      </div></div>
+    <div class="tiles" style="--n:${n.tiles.length}" data-n="${n.tiles.length}">${tiles}</div>`;
+  // header container <352px shows at most 3 tiles
+  const cq = el.clientWidth; const g = el.querySelector('.tiles'); g.style.setProperty('--n', cq >= 352 ? n.tiles.length : visible);
+}
+const TABS = [['live', 'Live', 'radio'], ['work', 'Work', 'tasks'], ['stats', 'Stats', 'chart'], ['display', 'Display', 'monitor']];
+function renderTabs() {
+  const n = NODES[S.rail]; const work = n ? n.counts[0] : 0; const run = n ? n.counts[1] : 0;
+  const badge = { work: work ? `<span class="pill count xs ${run ? 'info' : 'neutral'}" aria-label="${work} delegated, ${run} running">${work}</span>` : '', display: n && n.kind === 'root' ? `<span class="pill count xs neutral" aria-label="2 outputs">2</span>` : '' };
+  $('#tabs').innerHTML = TABS.map(([k, l, i]) => `<button class="tab" role="tab" id="t-${k}" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" data-tab="${k}">${ic(i, 'sm')}<span class="tl">${l}</span>${badge[k] || ''}</button>`).join('');
+  $('#railBody').innerHTML = S.tab === 'work'
+    ? ['Research providers', 'Fix flaky retry test', 'Review voice loop', 'Write migration notes'].slice(0, work || 0).map((t, i) => `<div class="row"><span class="status" data-ink="${i < run ? 'run' : 'idle'}"><span class="glyph"></span>${i < run ? 'Running' : 'Queued'}</span><span class="grow">${t}</span></div>`).join('') || `<p class="muted" style="margin:24px 0;text-align:center">Nothing delegated yet.</p>`
+    : `<div class="line" style="width:90%"></div><div class="line" style="width:72%"></div><div class="line" style="width:84%"></div><div class="line" style="width:40%"></div><p class="muted" style="font-size:.75rem">${TABS.find((t) => t[0] === S.tab)[1]} tab content is unchanged by this redesign.</p>`;
+}
+$('#tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { S.tab = b.dataset.tab; renderTabs(); } });
+$('#tabs').addEventListener('keydown', (e) => { const keys = TABS.map((t) => t[0]); const i = keys.indexOf(S.tab); const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (k) { S.tab = keys[(i + k + keys.length) % keys.length]; renderTabs(); $('#t-' + S.tab).focus(); } });
+
+function render() {
+  document.querySelectorAll('#dockStates button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === S.dock)));
+  document.querySelectorAll('#railStates button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === S.rail)));
+  renderDock(); renderHeader(); renderTabs();
+}
+new ResizeObserver(() => renderHeader()).observe($('.rail'));
+render();
+</script>
+</body>
+</html>

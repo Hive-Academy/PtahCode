@@ -96,4 +96,13 @@ describe('CommandRailTabsComponent', () => {
     fixture.detectChanges();
     expect(tabs()[3].getAttribute('aria-label')).toBe('Display, 2 new');
   });
+
+  it('marks the selected tab with the flat border, not the spilling glow (DQ-03)', () => {
+    for (const tab of tabs()) {
+      expect(tab.classList.contains('glass-glow')).toBe(false);
+      expect(tab.classList.contains('text-ptah-label')).toBe(true);
+      expect(tab.className).not.toContain('text-xs');
+    }
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+  });
 });
