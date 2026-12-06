@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2408_b61a
 
-Total tasks: 16 | Batches: 10 | Complete: 7/10
+Total tasks: 16 | Batches: 10 | Complete: 8/10
 
 Root (all paths below are relative to it):
 `C:\projects\PtahCode\.claude-worktrees\feat-limit-window-reset-66c94fb17954\`
@@ -350,12 +350,15 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - `npm run verify -- --related -p @ptah-extension/vscode-lm-tools` surfaced one pre-existing
   failure in `lane-usage.tool.spec.ts` ("U5/U6 grok with a recent usage-limit failure"),
   confirmed unrelated by re-running it with this batch's changes stashed (still fails
-  identically). It is Batch 8's own concern (`whyOf`/`formatAgentList` not yet aligned with
-  Batch 2's confirmed-room/near-limit override rule) — left for Batch 8 to fix, not re-run
-  here. Narrow jest run on just `agent-namespace.limits.spec.ts`: 20/20 passed. Lint+typecheck
-  for `@ptah-extension/vscode-lm-tools`: 2/2 tasks passed.
+  identically). Guessed at the time that it was Batch 8's concern (`whyOf` not yet aligned) —
+  **correction, found while implementing Batch 8**: the real cause is
+  `formatAgentList`→`formatPlanLimitsSection(limits)` (no `now` arg; defaults to `Date.now()`),
+  outside any batch's write set and unrelated to window-kind/reset parsing. See Batch 8's note
+  and `status.md` for the full explanation; left unfixed, out of scope. Narrow jest run on just
+  `agent-namespace.limits.spec.ts`: 20/20 passed. Lint+typecheck for
+  `@ptah-extension/vscode-lm-tools`: 2/2 tasks passed.
 
-## Batch 8: ptah_lane_usage report and pin warning (Component 7) — PENDING
+## Batch 8: ptah_lane_usage report and pin warning (Component 7) — DONE (commit a35eef08de)
 
 - Shape: logic
 - Estimated weight (tokens): ~24k
@@ -380,9 +383,21 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Tasks: 2 | Depends on: Batch 7
 - Phase: B (last batch) | Phase review: code-logic on Phase B diff
 
-### Task 8.1: Report window kind, clamp wait-until, align why — PENDING
+### Task 8.1: Report window kind, clamp wait-until, align why — DONE
 
-### Task 8.2: agent-limit.state comment + pin spec — PENDING
+- `whyOf`'s R3 alignment excludes `rawBlock.kind === 'recent-failure'`: the recent-failure
+  block's own `resetsAt` is intentionally `undefined` on an estimated reset (shown via its
+  dedicated "retry estimated after..." suffix instead), and lowering it there regressed an
+  existing grok test before this guard was added.
+- Found but out of scope (pre-existing, not caused by this batch, confirmed unaffected by
+  stashing/unstashing): `formatAgentList`/`formatPlanLimitsSection` default `now` to
+  `Date.now()` instead of the caller's `now`, so 3 tests across `lane-usage.tool.spec.ts` and
+  `agent-limit.formatter.spec.ts` fail more as real time drifts from their fixed fixture date
+  (2026-10-03); one `mcp-response-formatter.spec.ts` OOM under a wider `--related` suite
+  selection; one `code-namespace.nav.spec.ts` Windows `EPERM` creating a symlink. None of these
+  files are in this task's write set.
+
+### Task 8.2: agent-limit.state comment + pin spec — DONE
 
 ## Batch 9: Docs (Component 8 + ptah-tools line) — DONE (commit 1799ec5325)
 

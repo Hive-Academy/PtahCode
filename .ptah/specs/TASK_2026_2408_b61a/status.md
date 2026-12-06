@@ -1,8 +1,8 @@
 # Status - TASK_2026_2408_b61a
 
-Updated: 2026-12-06 (Batch 7 done; starting Batch 8)
+Updated: 2026-12-06 (Batch 8 done; starting Batch 10)
 
-## Done (8/10 batches, all committed on feat/limit-window-reset, no push yet)
+## Done (9/10 batches, all committed on feat/limit-window-reset, no push yet)
 
 | Batch | What | Commit |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Updated: 2026-12-06 (Batch 7 done; starting Batch 8)
 | 5 | APM live stamping + outcome writer | 2e904769cf |
 | 6 | Router recent-limit fact + warning card | ab889a46e9 |
 | 7 | Evidence namespace stop mapping (laneStops spread, compactOutcome) | ba4db52610 |
+| 8 | ptah_lane_usage report + pin warning (windowKind, clamp, whyOf align) | a35eef08de |
 
 Wave-1 and Wave-2 bookkeeping fixed in `batches.md` by `2c5cdc1f8a` and `7c8d74af61`
 (the latter from this session, after a stream-exit left 4-6 marked PENDING despite being
@@ -90,27 +91,56 @@ dropped before reaching the router). Added 2 regression tests to
 surviving `compactOutcome()` into `recentOutcomes`.
 
 **Found but did NOT fix:** `npm run verify -- --related -p @ptah-extension/vscode-lm-tools`
-surfaced 1 pre-existing failure, `lane-usage.tool.spec.ts` "U5/U6 grok with a recent usage-limit
-failure" — `formatAgentList` doesn't yet reflect Batch 2's confirmed-room/near-limit override
-rule. Confirmed unrelated to Batch 7 by stashing this batch's changes and re-running the same
-spec file in isolation (identical failure with or without Batch 7). This is squarely Batch 8's
-job (`whyOf`/`suggestedAction` alignment, Component 7 of the plan) — left for Batch 8 to fix.
-Verified clean with a narrow run instead: `agent-namespace.limits.spec.ts` 20/20 passed directly
-via `npx jest --runTestsByPath`; lint+typecheck for `@ptah-extension/vscode-lm-tools` 2/2 tasks
-green (`.ptah/tmp/batch7-lint-typecheck.log`).
+surfaced 1 failure, `lane-usage.tool.spec.ts` "U5/U6 grok with a recent usage-limit failure".
+Initially guessed (wrongly, corrected in Batch 8 below) that this was `whyOf`/`suggestedAction`
+not yet aligned. Confirmed unrelated to Batch 7 by stashing this batch's changes and re-running
+the same spec file in isolation (identical failure with or without Batch 7). Verified clean with
+a narrow run instead: `agent-namespace.limits.spec.ts` 20/20 passed; lint+typecheck 2/2 green.
+
+## Batch 8 — DONE (commit a35eef08de)
+
+`earliestPoolReset` now returns `{ resetsAt, windowKind? }`; `suggestedAction` clamps every
+`wait-until` to `Math.max(resetsAt, now)`; `LaneUsageLane` gains `limitWindowKind?` (set from
+whichever pool/evidence verdict supplied the reset, carried through `verdictCore`); `whyOf`
+appends `" (<kind> window)"` and aligns its block's `resetsAt` with the evidence verdict's
+earlier parsed reset the same way `suggestedAction` does (review round 2, finding 3) — **but
+only when `rawBlock.kind !== 'recent-failure'`**: a first pass that applied this unconditionally
+broke the existing "estimated retry" case, where `recentFailureBlock`'s `resetsAt` is
+*deliberately* `undefined` (shown via its own "retry estimated after..." suffix instead); caught
+by rerunning `lane-usage.tool.spec.ts` before committing. Replaced the stale `laneBlock()`
+comment in `agent-limit.state.ts` with the three-way rule. Added 4 new cases to
+`lane-usage.tool.spec.ts` (clamp sanity; confirmed-room + parsed weekly reset; pooled parsed
+reset carries its kind; R3 engine-at-limit lowered to an earlier parsed reset, `why` and
+`suggestedAction` citing the same time) and 1 to `spawn-route-resolver.spec.ts` (a pin to a
+confirmed-room-with-parsed-reset lane still spawns, no source change needed there since the
+override reaches routing as `near-limit`, never the `'at-limit'` `pin-held` reason).
+
+**Root cause of the Batch-7-flagged failure, found while fixing Batch 8 (correction to the
+guess above):** it is NOT in `lane-usage.report.ts` at all. `formatAgentList`
+(`mcp-response-formatter.ts:1792`) calls `formatPlanLimitsSection(limits)` and
+`formatAlternatives(limits)` with no `now` argument; both default to `now = Date.now()`
+(`agent-limit.formatter.ts:292`), so they use real wall-clock time instead of the test's fixed
+`NOW` (2026-10-03). As real time drifts past that fixture date, a "10-minutes-old" recent
+failure looks ancient and the recent-failure override no longer fires in that code path only.
+Confirmed by finding the same failure pattern in 2 more `agent-limit.formatter.spec.ts` tests
+once a wider `--related` run picked them up. **Out of scope for this task**: neither
+`mcp-response-formatter.ts` nor `agent-limit.formatter.ts`'s `formatPlanLimitsSection`/
+`formatAlternatives` call sites are in any batch's write set, the bug has nothing to do with
+window-kind/reset parsing, and it predates this task (both files untouched since before Batch 1
+per `git log`). Left unfixed; flagged here and in the commit message for whoever owns
+`ptah_agent_list`'s Markdown rendering.
+
+Also found, also out of scope, also pre-existing: one `mcp-response-formatter.spec.ts` OOM
+("Jest worker ran out of memory") under the wider `--related --changedSince=main` suite
+selection, and one `code-namespace.nav.spec.ts` Windows `EPERM` creating a symlink. Neither
+touches plan-limit code at all.
 
 ## Remaining
 
-- Batch 8 (`ptah_lane_usage` report + pin warning, same project, sequential after Batch 7):
-  fix the pre-existing `lane-usage.tool.spec.ts` failure above as part of its own scope (align
-  `whyOf`/`suggestedAction` with the confirmed-room/near-limit override rule), plus the rest of
-  plan Component 7 (`earliestPoolReset`, lane row type, stale comment in `agent-limit.state.ts`,
-  `spawn-route-resolver.ts` — no source change expected there per the plan, ptah-tools.md
-  already done in Batch 9). Starting now.
-- Wave 4: Batch 10 (cross-component regression, senior-tester), after 7/8/9 committed. No
-  separate "Phase B" review was ever spawned for this task — re-check batches.md's per-batch
-  "Phase review" lines before Wave 4 to confirm whether 7/8 need their own cross-side review or
-  fall under Batch 10's regression pass.
+- Wave 4: Batch 10 (cross-component regression, senior-tester). No separate "Phase B" review
+  was ever spawned for this task — re-check batches.md's per-batch "Phase review" lines before
+  Wave 4 to confirm whether 7/8 need their own cross-side review or fall under Batch 10's
+  regression pass. Starting now.
 - Then: full PR flow (verify, cross-family review per task rules, commit, push, open PR
   against main, watch CI/reviews, set task.md to in_review). Not started.
 
