@@ -140,8 +140,9 @@ export function activeCooldown(
  * at-limit hits; `cooldown` is an active retry delay; `full-window` is a fresh
  * reading of 100 % or more, which the engine files as near limit because it
  * carries no exhaustion evidence. `resetsAt` is absent when any hit has no
- * known reset. `recent-failure` is the shared evidence verdict (a recent
- * usage-limit failure on a lane the engine could not measure); it only exists
+ * known reset. `recent-failure` is the shared evidence verdict (R21.1): an
+ * unmeasured engine with a recent usage-limit failure, or a parsed future
+ * reset overriding a `confirmed-room`/`near-limit` engine; it only exists
  * when the caller attached local evidence, and an estimated reset is dropped.
  */
 export interface LaneBlock {

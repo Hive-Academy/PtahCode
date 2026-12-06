@@ -1042,9 +1042,20 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
     const column =
       'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source';
     expect(formatLimitColumn(grok, NOW)).toBe(column);
-    expect(formatAgentList([grok.row], undefined, [grok])).toContain(
-      `| ${column} |`,
-    );
+    // `formatAgentList` has no `now` parameter of its own (it defaults to
+    // real `Date.now()`), and TASK_2026_2408's D5 re-read
+    // (`currentLaneLimitVerdict`) expires an estimated-reset recent-failure
+    // verdict once `RECENT_FAILURE_BLOCK_MS` has elapsed since
+    // `lastUsageLimitAt` — real time, not this file's fixed `NOW` — so the
+    // real clock must be pinned for this one call.
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      expect(formatAgentList([grok.row], undefined, [grok])).toContain(
+        `| ${column} |`,
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+    }
 
     const alternatives = formatAlternatives([grok, roomLane], { now: NOW });
     // The whole line, so a repeated suffix fails (code review F1).
@@ -1078,7 +1089,14 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
     expect(formatLimitColumn(cursor, NOW)).toBe(
       'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived]',
     );
-    const list = formatAgentList([cursor.row], undefined, [cursor]);
+    // Same real-clock pin as the grok case above (D5 re-read expiry).
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    let list: string;
+    try {
+      list = formatAgentList([cursor.row], undefined, [cursor]);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
     expect(list).toContain(
       '- cursor: at limit, recent usage-limit failure, reset unknown [error-derived]',
     );

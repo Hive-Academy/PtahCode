@@ -256,12 +256,21 @@ function whyOf(
   // basis === 'recent-failure', so align the block's own reset with the
   // evidence's lowered one before building `why`, the same reset
   // `suggestedAction` reports.
+  // Phase B review finding 2: match R3's exact replacement predicate
+  // (lane-limit-evidence.ts) so an elapsed (`<= now`) or non-finite engine
+  // resetsAt is also replaced, not just one that is still in the future but
+  // later than the parsed reset -- otherwise `why` cites a stale/unknown
+  // engine reset tagged with the evidence's window kind while
+  // `suggestedAction` cites the future parsed one.
   const block =
     rawBlock &&
     rawBlock.kind !== 'recent-failure' &&
     evidenceVerdict?.resetsAt !== undefined &&
     Number.isFinite(evidenceVerdict.resetsAt) &&
-    (rawBlock.resetsAt === undefined || evidenceVerdict.resetsAt < rawBlock.resetsAt)
+    (rawBlock.resetsAt === undefined ||
+      !Number.isFinite(rawBlock.resetsAt) ||
+      rawBlock.resetsAt <= now ||
+      evidenceVerdict.resetsAt < rawBlock.resetsAt)
       ? { ...rawBlock, resetsAt: evidenceVerdict.resetsAt }
       : rawBlock;
   if (block) {
@@ -635,7 +644,11 @@ function laneEntry(
     verdict,
     basis,
     why: whyOf(limit, verdict, evidence?.lane, now),
-    limitWindowKind: poolReset?.windowKind ?? evidence?.lane.windowKind,
+    // Phase B review finding 1: once a pool supplied the reset, its own
+    // windowKind (even undefined) must stand -- `??` would otherwise fall
+    // through to a different, worse pool's windowKind via `evidence.lane`.
+    limitWindowKind:
+      poolReset !== undefined ? poolReset.windowKind : evidence?.lane.windowKind,
     statusLines: formatLimitStatusLines(limit, now),
     windows: pools
       ? undefined

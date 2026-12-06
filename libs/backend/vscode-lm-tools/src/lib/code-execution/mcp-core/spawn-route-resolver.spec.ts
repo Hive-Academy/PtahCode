@@ -302,14 +302,19 @@ describe('pinned-at-limit spawn warning (R21.2)', () => {
     expect((await resolveSpawnRoute({ task: 'work' }, ports())).routingWarnings).toBeUndefined();
   });
 
-  it('a pin to a lane whose engine is confirmed-room with a parsed future reset still spawns (TASK_2026_2408, R21.1)', async () => {
-    // Per Component 5, a confirmed-room/near-limit engine with a fresh
-    // parsed-reset override reaches routing as `near-limit`, never
-    // `at-limit` (`RankForSpawnResult.reason` has no `'near-limit'` member),
-    // so ranking never holds this pin for `reason: 'at-limit'` and the
-    // ranker picks it outright. spawn-route-resolver.ts has no source
-    // change for this task; this only confirms the pin still proceeds with
-    // no blocking refusal and no `pinned-at-limit` warning.
+  it('resolver seam: a `chosen` pin result (as ranking returns for R21.1 near-limit, never at-limit) proceeds with no refusal or warning (Phase B review finding 3)', async () => {
+    // This test checks only `spawn-route-resolver.ts`'s own behavior given
+    // `rankForSpawn`'s result; it does not exercise the R21.1 ranking logic
+    // itself (that is `lane-routing`'s job, already covered end-to-end by
+    // `recent-limit.spec.ts:67-81` and the sibling `ranked-lower` case at
+    // `:292-298` above). Per Component 5, a confirmed-room/near-limit engine
+    // with a fresh parsed-reset override reaches routing as `near-limit`,
+    // never `at-limit` (`RankForSpawnResult.reason` has no `'near-limit'`
+    // member), so ranking never holds this pin for `reason: 'at-limit'` and
+    // returns `chosen` instead; `spawn-route-resolver.ts` has no source
+    // change for this task, so this only confirms that seam: a `chosen`
+    // result still proceeds with no blocking refusal and no
+    // `pinned-at-limit` warning.
     const deps = ports();
     deps.route.rankForSpawn.mockImplementation(async ({ pin }) => ({
       kind: 'chosen',

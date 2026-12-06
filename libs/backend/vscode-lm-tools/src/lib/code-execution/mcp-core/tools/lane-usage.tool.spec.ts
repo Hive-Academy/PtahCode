@@ -271,6 +271,25 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       expect(entry.why).toContain(`retry estimated after ${retry} (estimated)`);
     });
 
+    it('an estimated retry with a parsed window kind (no parsed reset) still shows "reset unknown" and the kind, never the whyOf R3 alignment (Phase B review finding 3)', async () => {
+      const report = await runLaneUsage(
+        {},
+        agentFor(
+          [grok],
+          { grok: [outcome('grok', { limitWindowKind: 'weekly' } as Partial<LaneOutcomeSummary>)] },
+        ),
+        clock,
+      );
+      const entry = laneOf(report, 'grok');
+      expect(entry.basis).toBe('recent-failure');
+      expect(entry.limitWindowKind).toBe('weekly');
+      const retry = new Date(NOW + 5 * MIN).toISOString();
+      expect(entry.suggestedAction).toBe(`wait-until:${retry}`);
+      expect(entry.why).toContain('reset unknown');
+      expect(entry.why).toContain(`retry estimated after ${retry} (estimated)`);
+      expect(entry.why).toContain('(weekly window)');
+    });
+
     it('uses the exact list wording: statusLines, blocked why, alternatives (U3, U6, U7)', async () => {
       const agent = agentFor([grok, codexRoom], outcomes);
       const report = await runLaneUsage({}, agent, clock);
@@ -284,10 +303,20 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       const entry = laneOf(report, 'grok');
       expect(entry.statusLines).toEqual(formatLimitStatusLines(grokLimit, NOW));
       expect(entry.why.startsWith(blockedColumn(block))).toBe(true);
-      // The list cell carries the same blocked text.
-      expect(formatAgentList([grok.row], undefined, [grokLimit])).toContain(
-        'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source',
-      );
+      // The list cell carries the same blocked text. `formatAgentList` has no
+      // `now` parameter of its own (it defaults to real `Date.now()`), and
+      // TASK_2026_2408's D5 re-read (`currentLaneLimitVerdict`) now expires an
+      // estimated-reset recent-failure verdict once `RECENT_FAILURE_BLOCK_MS`
+      // has elapsed since `lastUsageLimitAt` — real time, not this file's
+      // fixed `NOW` — so the real clock must be pinned for this one call.
+      const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+      try {
+        expect(formatAgentList([grok.row], undefined, [grokLimit])).toContain(
+          'AT LIMIT (recent usage-limit failure, reset unknown) [error-derived] · no usage source',
+        );
+      } finally {
+        dateNowSpy.mockRestore();
+      }
       expect(report.alternatives).toEqual({
         confirmedRoom: ['codex'],
         nearLimit: [],
@@ -350,7 +379,7 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       expect(entry.why).toContain('(weekly window)');
     });
 
-    it('a parsed pool reset carries its window kind to the lane row', async () => {
+    it('a parsed pool reset carries its own window kind to the lane row, not the other pool\'s (Phase B review finding 1)', async () => {
       const limit = lane(
         row('antigravity'),
         snapshot({
@@ -361,10 +390,20 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
           ],
         }),
       );
+      // Both pools are at-limit with different resets and window kinds, so a
+      // fallthrough to the wrong pool's kind (or to the worst pool via
+      // `evidence.lane`) would be caught: the Claude/GPT pool resets later
+      // with `five_hour`, the Gemini pool (the one that actually supplies
+      // `suggestedAction`'s earlier reset) resets sooner with `weekly`.
       const report = await runLaneUsage(
         {},
         agentFor([limit], {
           antigravity: [
+            outcome('antigravity', {
+              model: 'claude-3-5-sonnet',
+              limitWindowKind: 'five_hour',
+              limitResetAt: NOW + 3 * HOUR,
+            } as Partial<LaneOutcomeSummary>),
             outcome('antigravity', {
               model: 'gemini-2.5-pro',
               limitWindowKind: 'weekly',
@@ -378,6 +417,50 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       expect(entry.verdict).toBe('at-limit');
       expect(entry.suggestedAction).toBe(`wait-until:${new Date(NOW + HOUR).toISOString()}`);
       expect(entry.limitWindowKind).toBe('weekly');
+    });
+
+    it('a parsed pool reset with no window kind of its own stays undefined, never leaking another pool\'s kind (Phase B review finding 1)', async () => {
+      const limit = lane(
+        row('antigravity'),
+        snapshot({
+          owner: { key: 'antigravity#account:ab12', providerId: 'antigravity', identityKind: 'account', label: 'Account' },
+          windows: [
+            { key: 'five_hour', kind: 'five_hour', label: '5-hour session', group: 'Claude and GPT models', observedAt: NOW - MIN } as PlanLimitWindow,
+            // Pool 1 (Gemini) is at-limit purely from the engine's own
+            // reading (no outcome, so no evidence-derived windowKind), and
+            // resets earlier than Pool 0's evidence-derived reset.
+            {
+              key: 'five_hour',
+              kind: 'five_hour',
+              label: '5-hour session',
+              group: 'Gemini Models',
+              used: { kind: 'percent', percent: 100 },
+              usedSource: 'provider-api',
+              resetsAt: NOW + HOUR,
+              resetSource: 'provider-api',
+              lastResetAt: NOW - 2 * HOUR,
+              observedAt: NOW - 20_000,
+            } as PlanLimitWindow,
+          ],
+        }),
+      );
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [
+            outcome('antigravity', {
+              model: 'claude-3-5-sonnet',
+              limitWindowKind: 'weekly',
+              limitResetAt: NOW + 3 * HOUR,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.suggestedAction).toBe(`wait-until:${new Date(NOW + HOUR).toISOString()}`);
+      expect(entry.limitWindowKind).toBeUndefined();
     });
 
     it('R3: an engine at-limit lowered to an earlier parsed local reset keeps basis, why and suggestedAction cite the same lowered time (review round 2, finding 3)', async () => {
@@ -405,6 +488,56 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       const lowered = NOW + HOUR;
       expect(entry.suggestedAction).toBe(`wait-until:${new Date(lowered).toISOString()}`);
       expect(entry.why).toContain(formatToolUtc(lowered));
+      expect(entry.why).not.toContain(formatToolUtc(NOW + 3 * HOUR));
+      expect(entry.why).toContain('(weekly window)');
+    });
+
+    it('R3: an engine at-limit with an elapsed own reset (active exhaustion) is also lowered to the parsed local reset (Phase B review finding 2)', async () => {
+      // The window's own `resetsAt` has already passed, but its `exhaustion`
+      // keeps it active until later: `atLimitBlock()` still reports the
+      // elapsed `window.resetsAt`, not the active exhaustion's. Before the
+      // fix, `whyOf()`'s alignment only replaced a still-future `resetsAt`
+      // that was *later* than the parsed reset, so an elapsed one slipped
+      // through untouched.
+      const limit = lane(
+        row('codex'),
+        snapshot({
+          windows: [
+            {
+              ...window(100),
+              resetsAt: NOW - HOUR,
+              exhaustion: {
+                observedAt: NOW - 20_000,
+                source: 'provider-api',
+                resetsAt: NOW + 3 * HOUR,
+              },
+            },
+          ],
+          source: 'provider-api',
+          readAt: NOW - 20_000,
+        }),
+      );
+      expect(limit.state.state).toBe('at-limit');
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          codex: [
+            outcome('codex', {
+              limitWindowKind: 'weekly',
+              limitResetAt: NOW + HOUR,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'codex');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('windows');
+      expect(entry.limitWindowKind).toBe('weekly');
+      const lowered = NOW + HOUR;
+      expect(entry.suggestedAction).toBe(`wait-until:${new Date(lowered).toISOString()}`);
+      expect(entry.why).toContain(formatToolUtc(lowered));
+      expect(entry.why).not.toContain(formatToolUtc(NOW - HOUR));
       expect(entry.why).not.toContain(formatToolUtc(NOW + 3 * HOUR));
       expect(entry.why).toContain('(weekly window)');
     });
