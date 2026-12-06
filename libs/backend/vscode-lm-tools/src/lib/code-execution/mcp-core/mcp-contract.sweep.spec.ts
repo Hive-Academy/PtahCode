@@ -1528,6 +1528,8 @@ const CONTROL_TOOL_EXCEPTIONS: Readonly<Record<string, string>> = {
     'routing service: covered with focused handler and namespace specs; the generic oversized reply fixture cannot fake the injected routing service',
   ptah_outcome_report:
     'small recorder acknowledgement: covered with focused runner specs; the generic oversized reply fixture does not apply',
+  ptah_lane_usage:
+    'lane limit report: its renderer fits its own budget (lane-usage.tool.spec.ts, 60-lane fixture); the generic oversized reply fixture cannot fake the limit lookup with evidence',
   approval_prompt:
     'control/UI: answers the host permission prompt with an allow/deny decision; it never returns model-facing content to budget',
   ptah_run_check:
@@ -1666,6 +1668,9 @@ const PINNED_BUDGET_OVERRIDES: Readonly<
   // TASK_2026_646: a 100-phase (schema maximum) route result; tokens at
   // 2.5 chars/token, because score-heavy roster JSON is token-dense (N-1).
   ptah_route_decide: { chars: 64_000, tokens: 25_600 },
+  // TASK_2026_2405 U10: about 550 chars per lane for 40 lanes; the renderer
+  // fits the JSON itself.
+  ptah_lane_usage: { chars: 24_000, tokens: 9_600 },
   // The surface catalog's `maxStateReadBytes` (548 KiB); tokens at 4 chars/token.
   ptah_surface_get_state: { chars: 561_152, tokens: 140_288 },
   // TASK_2026_2299: own cap of ~15,000 chars under a 16,000-char ceiling; code is
@@ -1710,6 +1715,7 @@ const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_session_handoff_ack',
   'ptah_route_decide',
   'ptah_outcome_report',
+  'ptah_lane_usage',
   'ptah_task_list',
 ]);
 
@@ -2079,7 +2085,7 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
 // ---------------------------------------------------------------------------
 
 describe('coverage matrix — served tools across host, caller and transport (defect 1)', () => {
-  it('HTTP coding with IDE capabilities serves 80 identically-named tools across every caller kind', async () => {
+  it('HTTP coding with IDE capabilities serves 81 identically-named tools across every caller kind', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: true });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2110,11 +2116,11 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_* read
     // tools (issue #1400 Part 1); the 5 write tools need `cronWriteApproval`.
     // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
-    expect(namesPerCaller[0]).toHaveLength(80);
+    expect(namesPerCaller[0]).toHaveLength(81);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
-  it('HTTP coding without IDE capabilities serves 77 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
+  it('HTTP coding without IDE capabilities serves 78 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: false });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2140,7 +2146,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
     // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
     // ptah_read_symbol and ptah_grep).
-    expect(namesPerCaller[0]).toHaveLength(77);
+    expect(namesPerCaller[0]).toHaveLength(78);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2184,7 +2190,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_932: +1, ptah_session_clear_finished.
         // Issue #1400 Part 1: +4, the ptah_cron_* read tools. The 5 write tools
         // are hidden from a caller without `cronWriteApproval`.
-        expect(apps).toHaveLength(hasIDECapabilities ? 83 : 80);
+        expect(apps).toHaveLength(hasIDECapabilities ? 84 : 81);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2698,6 +2704,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,
+      // TASK_2026_2405: the description states it stays under 400 chars.
+      ptah_lane_usage: 400,
       // TASK_2026_597 Batch 34, measured 2026-10-04: 491 chars.
       ptah_run_check: 540,
       ptah_run_check_wait: 320,

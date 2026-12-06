@@ -9393,8 +9393,9 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_*
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
-      // caller whose credential has no `cronWriteApproval`.
-      expect(coding).toHaveLength(hasIDECapabilities ? 80 : 77);
+      // caller whose credential has no `cronWriteApproval`. +1:
+      // ptah_lane_usage (TASK_2026_2405).
+      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -9566,7 +9567,7 @@ function sessionDeps(spawner: Partial<ISessionSpawner>) {
 }
 
 describe('protocol-handlers › session tools', () => {
-  it('lists the six tools in the agent group, right after ptah_agent_list', async () => {
+  it('lists the six tools in the agent group, right after ptah_agent_list and ptah_lane_usage', async () => {
     const names = listedToolNames(
       await handleMCPRequest(
         makeRequest({ id: 's-list', method: 'tools/list' }),
@@ -9574,7 +9575,8 @@ describe('protocol-handlers › session tools', () => {
       ),
     );
     const at = names.indexOf('ptah_agent_list');
-    expect(names.slice(at + 1, at + 7)).toEqual(SESSION_TOOLS);
+    expect(names[at + 1]).toBe('ptah_lane_usage');
+    expect(names.slice(at + 2, at + 8)).toEqual(SESSION_TOOLS);
   });
 
   it('drops them with the agent namespace toggle', async () => {
@@ -9585,6 +9587,7 @@ describe('protocol-handlers › session tools', () => {
       ),
     );
     for (const tool of SESSION_TOOLS) expect(names).not.toContain(tool);
+    expect(names).not.toContain('ptah_lane_usage');
   });
 
   it('serves a byte-identical tool list to every caller', async () => {

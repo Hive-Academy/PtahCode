@@ -290,13 +290,19 @@ export class AgentToolDispatcher {
   private async lookupAgentLimits(
     rows?: readonly CliDetectionResult[],
     spawn?: { readonly target: AgentLimitTarget; readonly model?: string },
+    options?: { readonly includeLocalEvidence?: boolean },
   ) {
     try {
       if (!this.ptahAPI.agent.limits) return undefined;
       const listed = rows ?? (await this.ptahAPI.agent.list());
-      return await this.ptahAPI.agent.limits(
-        spawn ? rowsWithSpawnModel(listed, spawn.target, spawn.model) : listed,
-      );
+      const targetRows = spawn
+        ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
+        : listed;
+      // T6: the list gets local evidence, never the CLI fallback; a spawn
+      // passes no options, so the gate's lookup is unchanged.
+      return await (options?.includeLocalEvidence
+        ? this.ptahAPI.agent.limits(targetRows, { includeLocalEvidence: true })
+        : this.ptahAPI.agent.limits(targetRows));
     } catch {
       // degradation-audit: optional-capability - limit fields only enrich the
       // tool result; LaneLimitLookupService logs its own lane failures, and the
@@ -1074,7 +1080,9 @@ export class AgentToolDispatcher {
     }
     try {
       const agents = await this.ptahAPI.agent.list();
-      const limits = await this.lookupAgentLimits(agents);
+      const limits = await this.lookupAgentLimits(agents, undefined, {
+        includeLocalEvidence: true,
+      });
       const roles = await this.listRolesOrEmpty();
       return await this.toolSuccess(
         request,

@@ -77,6 +77,17 @@ export {
   SUBAGENT_FAMILY,
   type LaneFamilyInput,
 } from './lane-family';
+export {
+  currentLaneLimitVerdict,
+  deriveLaneLimitVerdict,
+  RECENT_FAILURE_BLOCK_MS,
+  RECENT_FAILURE_RETRY_MS,
+  worstLaneLimitVerdict,
+  type LaneLimitBasis,
+  type LaneLimitEvidenceInput,
+  type LaneLimitVerdict,
+  type LaneStopSignal,
+} from './lane-limit-evidence';
 export { flattenSettingsTree } from './settings-tree.utils';
 export {
   normalizeMcpServerUrl,

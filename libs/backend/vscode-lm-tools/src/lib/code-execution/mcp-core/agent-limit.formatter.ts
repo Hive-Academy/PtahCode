@@ -15,60 +15,48 @@ import {
   formatToolUtc,
   formatUsed,
   groupAlternatives,
-  usedPercent,
   windowObservedAt,
   type ClassifiedWindow,
-  type CliDetectionResult,
   type LaneLimitState,
   type LanePoolState,
-  type LaneStateReason,
-  type OwnerLimitEvidence,
-  type PlanLimitCooldown,
-  type PlanLimitStatusReason,
-  type PlanWindowBlockingState,
   type PlanWindowState,
   type UsageSourceLabel,
 } from '@ptah-extension/shared';
-import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
+import {
+  activeCooldown,
+  blockedColumn,
+  effectiveLaneState,
+  findAgentLimit,
+  hasNoUsageSource,
+  laneBlock,
+  ownerLimitEvidence,
+  reasonText,
+  resetPhrase,
+  rowName,
+  targetRowKey,
+  unknownCause,
+  type AgentLimit,
+  type AgentLimitTarget,
+  type LaneBlock,
+} from './agent-limit.state';
 
-export type AgentLimit = LaneLimitResult<CliDetectionResult>;
-export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'>;
-
-/** Stable lane key: two Ptah CLI agents differ by `ptahCliId`. */
-export function targetRowKey(target: AgentLimitTarget): string {
-  return `${target.cli}:${target.ptahCliId ?? ''}`;
-}
-
-export function findAgentLimit(
-  limits: readonly AgentLimit[],
-  target: AgentLimitTarget,
-): AgentLimit | undefined {
-  const key = targetRowKey(target);
-  return limits.find((limit) => targetRowKey(limit.row) === key);
-}
-
-/**
- * The lane a spawn request names. A Ptah CLI id wins over `cli`, as it does in
- * `agent.spawn`; `undefined` when the CLI is auto-detected.
- */
-export function spawnRequestTarget(request: {
-  readonly cli?: CliDetectionResult['cli'];
-  readonly ptahCliId?: string;
-}): AgentLimitTarget | undefined {
-  if (request.ptahCliId) {
-    return { cli: 'ptah-cli', ptahCliId: request.ptahCliId };
-  }
-  return request.cli ? { cli: request.cli } : undefined;
-}
-
-/** Design §2.2 reason labels for a window that blocks confirmed room. */
-const WINDOW_STATE_REASON: Readonly<Record<PlanWindowBlockingState, string>> = {
-  'reset-usage-unknown': 'reset passed, usage unknown',
-  'usage-unknown': 'usage unknown',
-  'estimate-only': 'estimate only',
-  aged: 'aged value',
-  'not-confirmed': 'last reset unknown',
-};
+// The lane state lives in `agent-limit.state.ts`; callers keep importing it
+// from this module.
+export {
+  blockedColumn,
+  effectiveLaneState,
+  findAgentLimit,
+  laneBlock,
+  rowName,
+  spawnRequestTarget,
+  targetRowKey,
+  unknownCause,
+} from './agent-limit.state';
+export type {
+  AgentLimit,
+  AgentLimitTarget,
+  LaneBlock,
+} from './agent-limit.state';
 
 /** `### Plan limits` State cell per window state (design §5.1). */
 const WINDOW_STATE_CELL: Readonly<Record<PlanWindowState, string>> = {
@@ -81,240 +69,6 @@ const WINDOW_STATE_CELL: Readonly<Record<PlanWindowState, string>> = {
   'estimate-only': 'estimate',
   ok: 'ok',
 };
-
-function reasonText(reason: LaneStateReason): string {
-  switch (reason.kind) {
-    case 'lookup-failed':
-      return reason.failure === 'timed-out'
-        ? 'limit lookup timed out'
-        : 'limit lookup failed';
-    case 'owner-limit':
-      return 'at limit, window unknown';
-    case 'window-limit':
-      return `${reason.window.label}: limit reached`;
-    case 'window-near-limit':
-      return `${reason.window.label} ${formatUsed(reason.window.used)}`;
-    case 'window-state':
-      return `${reason.window.label}: ${WINDOW_STATE_REASON[reason.state]}`;
-    case 'model-scope-unknown':
-      return 'model scope unknown';
-    case 'estimated-limit':
-      return 'estimated limit';
-    case 'cooldown-active':
-      return 'cooldown active';
-    case 'stale':
-      return 'aged value';
-    case 'no-usage-source':
-      return 'no usage source';
-    case 'no-snapshot':
-      return 'limits not tracked';
-    case 'no-windows':
-      return 'no windows reported';
-    case 'window-set-not-established':
-      return 'window set not established, partial data';
-    case 'status':
-      return reason.status.replaceAll('-', ' ');
-  }
-}
-
-/** The lane name the tool text uses: the agent name for a Ptah CLI lane. */
-export function rowName(limit: AgentLimit): string {
-  return limit.row.cli === 'ptah-cli'
-    ? (limit.row.ptahCliName ?? 'Unknown')
-    : limit.row.cli;
-}
-
-function resetPhrase(resetsAt: number | undefined, now: number): string {
-  return resetsAt === undefined
-    ? 'reset unknown'
-    : `resets ${formatToolInstant(resetsAt, now)}`;
-}
-
-/** Active, non-estimated owner-level evidence that put the lane at its limit. */
-function ownerLimitEvidence(limit: AgentLimit): OwnerLimitEvidence | undefined {
-  for (const reason of limit.state.reasons) {
-    if (reason.kind === 'owner-limit') return reason.evidence;
-  }
-  return undefined;
-}
-
-function hasNoUsageSource(limit: AgentLimit): boolean {
-  return limit.snapshot?.status === 'no-usage-source';
-}
-
-function activeCooldown(
-  limit: AgentLimit,
-  now: number,
-): PlanLimitCooldown | undefined {
-  const cooldown = limit.snapshot?.cooldown;
-  return cooldown !== undefined && cooldown.until > now ? cooldown : undefined;
-}
-
-/**
- * Why a lane blocks a spawn. `window` and `owner` are the engine's own
- * at-limit hits; `cooldown` is an active retry delay; `full-window` is a fresh
- * reading of 100 % or more, which the engine files as near limit because it
- * carries no exhaustion evidence. `resetsAt` is absent when any hit has no
- * known reset.
- */
-export interface LaneBlock {
-  readonly kind: 'window' | 'owner' | 'cooldown' | 'full-window';
-  readonly resetsAt?: number;
-  readonly detail: string;
-}
-
-/** The latest reset of every hit, or `undefined` when any reset is unknown. */
-function latestReset(
-  resets: readonly (number | undefined)[],
-): number | undefined {
-  if (resets.length === 0) return undefined;
-  let latest = -Infinity;
-  for (const resetsAt of resets) {
-    if (resetsAt === undefined) return undefined;
-    latest = Math.max(latest, resetsAt);
-  }
-  return latest;
-}
-
-function atLimitBlock(limit: AgentLimit): LaneBlock {
-  const evidence = ownerLimitEvidence(limit);
-  const resets: (number | undefined)[] = [];
-  const labels: string[] = [];
-  for (const reason of limit.state.reasons) {
-    if (reason.kind === 'owner-limit') resets.push(reason.evidence.resetsAt);
-    if (reason.kind === 'window-limit') {
-      resets.push(reason.window.resetsAt ?? reason.evidence.resetsAt);
-      labels.push(reason.window.label);
-    }
-  }
-  return {
-    kind: evidence ? 'owner' : 'window',
-    resetsAt: latestReset(resets),
-    detail: evidence
-      ? 'usage limit hit, window unknown'
-      : `${labels.join(', ')} limit reached`,
-  };
-}
-
-/** A fresh applicable window that reads 100 % used and has not reset yet. */
-function fullWindow(
-  limit: AgentLimit,
-  now: number,
-): ClassifiedWindow | undefined {
-  return limit.state.windows.find(
-    ({ window, state }) =>
-      (state === 'near-limit' || state === 'ok') &&
-      (usedPercent(window.used) ?? 0) >= 100 &&
-      (window.resetsAt === undefined || window.resetsAt > now),
-  );
-}
-
-/**
- * Whether the lane is at its limit for a spawn, and why. Pure: a lane with no
- * snapshot only blocks on the engine's own at-limit state.
- */
-export function laneBlock(
-  limit: AgentLimit,
-  now: number,
-): LaneBlock | undefined {
-  if (!limit.snapshot) return undefined;
-  if (limit.state.state === 'at-limit') return atLimitBlock(limit);
-  const cooldown = activeCooldown(limit, now);
-  if (cooldown) {
-    return {
-      kind: 'cooldown',
-      resetsAt: cooldown.until,
-      detail: 'cooldown active',
-    };
-  }
-  const full = fullWindow(limit, now);
-  if (full) {
-    return {
-      kind: 'full-window',
-      resetsAt: full.window.resetsAt,
-      detail: `${full.window.label} ${formatUsed(full.window.used)}`,
-    };
-  }
-  return undefined;
-}
-
-/**
- * The lane state the tool text and the spawn gate share: a lane that blocks a
- * spawn reads as at its limit even when the engine filed it otherwise.
- */
-export function effectiveLaneState(
-  limit: AgentLimit,
-  now: number,
-): LaneLimitState {
-  return laneBlock(limit, now) ? 'at-limit' : limit.state.state;
-}
-
-/** Status words for a snapshot whose reader could not measure the lane. */
-const UNKNOWN_STATUS_CAUSE: Readonly<
-  Partial<Record<NonNullable<AgentLimit['snapshot']>['status'], string>>
-> = {
-  'no-usage-source': 'no usage source',
-  stale: 'reader failed, aged value',
-  'provider-unsupported': 'no reader for provider',
-  'unsupported-config': 'credential missing',
-  'unsupported-auth': 'API key, no plan',
-  'cli-unavailable': 'cli unavailable',
-  'cli-version-unsupported': 'cli version unsupported',
-};
-
-const UNAVAILABLE_REASON_CAUSE: Partial<Record<PlanLimitStatusReason, string>> =
-  {
-    'account-unverified': 'account could not be verified',
-    'cli-unavailable': 'usage reader unavailable',
-    'cli-not-found': 'usage reader unavailable',
-    'cli-timeout': 'usage reader timed out',
-    'cli-not-signed-in': 'sign in required',
-    'cli-exit-error': 'usage reader failed',
-    'cli-parse-failed': 'usage response unreadable',
-    'cli-backoff': 'usage read paused after a failure',
-    'usage-budget-exhausted': 'usage read timed out',
-  };
-
-/**
- * The one short cause of an unknown lane state: why the limit could not be
- * read. It wins over the first engine reason for the column and the
- * alternatives detail.
- */
-export function unknownCause(limit: AgentLimit): string {
-  switch (limit.lookup) {
-    case 'no-owner':
-      return 'limits not tracked';
-    case 'timeout':
-      return 'limit lookup timed out';
-    case 'failed':
-      return 'limit lookup failed';
-    default:
-      break;
-  }
-  const snapshot = limit.snapshot;
-  if (snapshot?.status === 'service-unavailable') {
-    if (snapshot.unavailableReason === 'no-open-session')
-      return 'no open session';
-    return snapshot.statusReason
-      ? (UNAVAILABLE_REASON_CAUSE[snapshot.statusReason] ?? 'reader failed')
-      : 'reader failed';
-  }
-  const statusCause = snapshot && UNKNOWN_STATUS_CAUSE[snapshot.status];
-  if (statusCause) return statusCause;
-  const first = limit.state.reasons[0];
-  return first ? reasonText(first) : 'limits not tracked';
-}
-
-function blockedColumn(block: LaneBlock): string {
-  if (block.kind === 'cooldown') {
-    return `AT LIMIT (cooldown, retry after ${block.resetsAt === undefined ? 'an unknown time' : formatToolUtc(block.resetsAt)})`;
-  }
-  const reset =
-    block.resetsAt === undefined
-      ? 'reset unknown'
-      : 'resets ' + formatToolUtc(block.resetsAt);
-  return `AT LIMIT (${block.detail}, ${reset})`;
-}
 
 /** The list's `Limit state` cell and the spawn's `**Limit state:**` value. */
 const USAGE_SOURCE_LABELS: Readonly<Record<UsageSourceLabel, string>> = {
@@ -377,7 +131,13 @@ function formatLimitColumnBase(limit: AgentLimit, now: number): string {
       .join('; ')})`;
   }
   const block = laneBlock(limit, now);
-  if (block) return blockedColumn(block);
+  if (block) {
+    const noSource =
+      block.kind === 'recent-failure' && hasNoUsageSource(limit)
+        ? ' · no usage source'
+        : '';
+    return blockedColumn(block) + noSource;
+  }
   if (state === 'near-limit') {
     const near = windows.find((entry) => entry.state === 'near-limit');
     return near
@@ -462,6 +222,11 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
       ...allowanceRows,
     ];
   }
+  const block = laneBlock(limit, now);
+  const recent = block?.kind === 'recent-failure' ? block : undefined;
+  // F1: a recent usage-limit failure is its own row, never an `unknown` State.
+  const recentRow = (window: string, used: string): string[] =>
+    [name, window, used, 'AT LIMIT (recent usage-limit failure)', resetPhrase(recent?.resetsAt, now), 'error-derived'];
   if (windows.length > 0) {
     return [
       ...windows.map(({ window, state }) => [
@@ -474,11 +239,16 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
         formatToolResetText(window, now),
         formatToolSourceText(window),
       ]),
+      // Measured windows keep their own states; the evidence adds one row.
+      ...(recent ? [recentRow('(recent failure)', '-')] : []),
       ...allowanceRows,
     ];
   }
   const evidence = ownerLimitEvidence(limit);
   const noSource = hasNoUsageSource(limit);
+  if (recent) {
+    return [recentRow('(none)', noSource ? 'no usage source' : 'unknown'), ...allowanceRows];
+  }
   if (evidence || noSource) {
     return [
       [
@@ -580,16 +350,24 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
   const { windows } = limit.state;
   const parts: string[] = [];
   const evidence = ownerLimitEvidence(limit);
+  const block = laneBlock(limit, now);
+  const recent = block?.kind === 'recent-failure' ? block : undefined;
   if (evidence) {
     parts.push(
       `at limit, window unknown, ${resetPhrase(evidence.resetsAt, now)} [${evidence.source}]`,
     );
+  } else if (recent) {
+    const noSource = hasNoUsageSource(limit) ? ' · no usage source' : '';
+    parts.push(
+      `at limit, recent usage-limit failure, ${resetPhrase(recent.resetsAt, now)} [error-derived]${noSource}`,
+    );
   }
   if (windows.length > 0) {
     parts.push(windows.map((entry) => windowLine(entry, now)).join('; '));
-  } else if (!evidence) {
+  } else if (!evidence && !recent) {
     parts.push(noWindowsDetail(limit));
-  } else if (hasNoUsageSource(limit)) {
+  } else if (evidence && hasNoUsageSource(limit)) {
+    // A recent-failure part already carries this suffix (code review F1).
     parts[0] += ' · no usage source';
   }
   const cooldown = activeCooldown(limit, now);

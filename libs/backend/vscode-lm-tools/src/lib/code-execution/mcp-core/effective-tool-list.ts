@@ -91,6 +91,7 @@ import {
 import { lifecycleTools } from './lifecycle-tools';
 import { buildRouteDecideTool } from './route-tools';
 import { buildOutcomeReportTool } from './tools/outcome-report.tool';
+import { buildLaneUsageTool } from './tools/lane-usage.tool';
 
 export interface EffectiveToolListDependencies {
   readonly hasIDECapabilities?: boolean;
@@ -195,6 +196,7 @@ export function buildToolDefinitions(
           buildAgentReportTool(),
           buildAgentStopTool(),
           buildAgentListTool(),
+          buildLaneUsageTool(),
           // Child chat sessions (TASK_2026_584): the same group, so the one
           // `agent` toggle governs every way to start delegated work.
           buildSessionStartTool(),

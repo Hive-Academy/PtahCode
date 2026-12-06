@@ -31,6 +31,7 @@ import {
   READ_SYMBOL_TOOL_NAME,
 } from './nav/read-symbol.limits';
 import { INSPECT_MAX_RESULT_CHARS, INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import { LANE_USAGE_TOOL_NAME } from './tools/lane-usage.tool';
 import {
   applyOutputBudget,
   reduceOutput,
@@ -102,6 +103,16 @@ export const ROUTE_DECIDE_RESULT_BUDGET: TextBudget = Object.freeze({
 });
 
 /**
+ * `ptah_lane_usage` (TASK_2026_2405, U10): one compact JSON report, about
+ * 550 chars per lane, so 40 lanes fit. The renderer drops optional fields
+ * until the report fits, so the budget engine never cuts the JSON.
+ */
+export const LANE_USAGE_RESULT_BUDGET: TextBudget = Object.freeze({
+  tokens: 9_600,
+  chars: 24_000,
+});
+
+/**
  * Tools whose own description documents a larger bound. Nothing else is
  * overridden. `ptah_surface_get_state` promises that the whole answer stays
  * within `maxStateReadBytes` UTF-8 bytes; a UTF-16 length never exceeds the
@@ -114,6 +125,7 @@ export const TOOL_RESULT_BUDGET_OVERRIDES: Readonly<
   ptah_session_read: charBudget(SESSION_READ_CHARS),
   ptah_surface_get_state: charBudget(SURFACE_LIMITS.maxStateReadBytes),
   ptah_route_decide: ROUTE_DECIDE_RESULT_BUDGET,
+  [LANE_USAGE_TOOL_NAME]: LANE_USAGE_RESULT_BUDGET,
   // The descriptions state a ~15,000-char own cap; the handlers cut on a line
   // boundary below this budget. Code text is token-dense (about 2.7 chars per
   // token), so the token ceiling is not the 4 chars/token default.
@@ -172,6 +184,8 @@ export const TOOL_CONTENT_HINTS: Readonly<Record<string, ContentKind>> =
     // receipt. The outline reducer would keep a header and drop the body.
     ptah_route_decide: 'preformatted',
     ptah_outcome_report: 'preformatted',
+    // Lane usage (TASK_2026_2405): one JSON report, fitted by its renderer.
+    [LANE_USAGE_TOOL_NAME]: 'preformatted',
     ptah_task_list: 'preformatted',
   });
 

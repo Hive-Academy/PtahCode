@@ -242,6 +242,11 @@ import {
   type OutcomeReportDependencies,
 } from './tools/outcome-report.tool';
 import { handleOutcomeReportToolCall } from './tools/outcome-report.handler';
+import {
+  LANE_USAGE_TOOL_NAME,
+  LaneUsageArgsSchema,
+} from './tools/lane-usage.tool';
+import { handleLaneUsageToolCall } from './tools/lane-usage.handler';
 import { executeCode, serializeResult } from './code-execution.engine';
 import { handleApprovalPrompt } from './approval-prompt.handler';
 import { buildServerInstructions } from './server-instructions';
@@ -351,7 +356,10 @@ async function lookupAgentLimits(
   ptahAPI: PtahAPI,
   rows?: readonly CliDetectionResult[],
   spawn?: { readonly target: AgentLimitTarget; readonly model?: string },
-  allowCliFallback = false,
+  options: {
+    readonly allowCliFallback?: boolean;
+    readonly includeLocalEvidence?: boolean;
+  } = {},
 ) {
   try {
     if (!ptahAPI.agent.limits) return undefined;
@@ -359,8 +367,13 @@ async function lookupAgentLimits(
     const targetRows = spawn
       ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
       : listed;
-    return await (allowCliFallback
-      ? ptahAPI.agent.limits(targetRows, { allowCliFallback: true })
+    // A spawn passes no options, so the gate's lookup is unchanged and never
+    // sees local evidence.
+    return await (options.allowCliFallback || options.includeLocalEvidence
+      ? ptahAPI.agent.limits(targetRows, {
+          ...(options.allowCliFallback && { allowCliFallback: true }),
+          ...(options.includeLocalEvidence && { includeLocalEvidence: true }),
+        })
       : ptahAPI.agent.limits(targetRows));
   } catch {
     // degradation-audit: optional-capability - limit fields only enrich the
@@ -2025,12 +2038,10 @@ async function handleIndividualTool(
       case 'ptah_agent_list': {
         logger.info('[MCP] ptah_agent_list called', 'CodeExecutionMCP');
         const agents = await ptahAPI.agent.list();
-        const limits = await lookupAgentLimits(
-          ptahAPI,
-          agents,
-          undefined,
-          true,
-        );
+        const limits = await lookupAgentLimits(ptahAPI, agents, undefined, {
+          allowCliFallback: true,
+          includeLocalEvidence: true,
+        });
         let roles: string[] = [];
         try {
           roles = await ptahAPI.agent.listRoles();
@@ -2958,6 +2969,9 @@ async function handleIndividualTool(
       case OUTCOME_REPORT_TOOL_NAME:
         return outcomeReportResponse(request, args, deps);
 
+      case LANE_USAGE_TOOL_NAME:
+        return await laneUsageResponse(request, args, ptahAPI, deps);
+
       case 'ptah_ast_analyze': {
         const { file, workspaceRoot } = args as {
           file: string;
@@ -3444,6 +3458,28 @@ async function routeDecideResponse(
     logger,
     sessionKey ? { sessionKey } : undefined,
   );
+  return reply.isError
+    ? toolErrorResponse(request, reply.text)
+    : createToolSuccessResponse(request, reply.text, deps);
+}
+
+/**
+ * One-line delegation for `ptah_lane_usage` (TASK_2026_2405). A tool error
+ * only for invalid arguments or a host with no limit lookup; every source
+ * failure is a per-lane `unknown` inside the report.
+ */
+async function laneUsageResponse(
+  request: MCPRequest,
+  args: unknown,
+  ptahAPI: PtahAPI,
+  deps: ProtocolHandlerDependencies,
+): Promise<MCPResponse> {
+  const parsed = LaneUsageArgsSchema.safeParse(args ?? {});
+  deps.logger.info('[MCP] ptah_lane_usage called', 'CodeExecutionMCP', {
+    lanes: parsed.success ? (parsed.data.lanes?.length ?? 'all') : 'invalid',
+    refresh: parsed.success && parsed.data.refresh,
+  });
+  const reply = await handleLaneUsageToolCall(args, ptahAPI.agent);
   return reply.isError
     ? toolErrorResponse(request, reply.text)
     : createToolSuccessResponse(request, reply.text, deps);
