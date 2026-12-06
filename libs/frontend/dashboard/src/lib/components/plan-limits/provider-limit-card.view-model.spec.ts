@@ -329,5 +329,40 @@ describe('provider-limit-card.view-model', () => {
       expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'At limit' });
       expect(result.rank).toBe(0);
     });
+
+    // Review fix: a usage-only owner keeps its body but shows an active hit.
+    const grokOwner = {
+      key: 'grok#cli-store:26e800000000026e8',
+      providerId: 'grok',
+      identityKind: 'cli-store' as const,
+      label: 'Grok CLI login',
+    };
+    const grok = (ownerEvidence: PlanLimitOwnerSnapshot['ownerEvidence']) =>
+      owner([], { owner: grokOwner, status: 'no-usage-source', source: undefined, readAt: undefined, ownerEvidence });
+    const localUsage = { kind: 'local-usage' as const, label: 'Local usage', tokens: 14_200, estimatedCostUsd: 0.0496, observedAt: NOW, source: 'local-cli' as const };
+
+    it('marks a no-usage-source owner at limit and ranks it with other at-limit cards', () => {
+      const result = card(grok([hit()]));
+      expect(result.vm.usageOnly?.reason).toContain('does not report plan limits');
+      expect(result.vm.status).toMatchObject({ id: 'at-limit', text: 'At limit', tone: 'err' });
+      expect(result.vm.notice).toBe('Limit hit - window unknown');
+      expect(result.rank).toBe(0);
+    });
+
+    it('marks a windowless owner with local usage at limit', () => {
+      const result = card(owner([], { localUsage, ownerEvidence: [hit({ modelScope: 'sonnet' })] }));
+      expect(result.vm.usageOnly?.summary).toBe('Usage only · $0.05 · 14.2K');
+      expect(result.vm.status?.id).toBe('at-limit');
+      expect(result.vm.notice).toBe('Limit hit (sonnet) - window unknown');
+      expect(result.rank).toBe(0);
+    });
+
+    it('leaves the plain usage-only card when the evidence has expired', () => {
+      const result = card(grok([hit({ resetsAt: NOW - MIN })]));
+      expect(result.vm.usageOnly).not.toBeNull();
+      expect(result.vm.status).toBeNull();
+      expect(result.vm.notice).toBeNull();
+      expect(result.rank).toBe(5);
+    });
   });
 });

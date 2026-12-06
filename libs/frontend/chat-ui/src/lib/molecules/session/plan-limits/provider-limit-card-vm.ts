@@ -145,8 +145,9 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   const observedAt = usageOnly ? null : newestObservedAt(windows);
   // A specific reason (e.g. "Sign in to the Grok CLI") must stay visible, not only on hover.
   const reasonNotice = usageOnly && snapshot?.statusReason ? usageOnly.reason : null;
-  const hitNotice = usageOnly ? null : evidenceNotice(input.evidence, now, time);
-  const hit = usageOnly ? null : ownerLimitHitBadge(input.evidence, { providerId, pools, now, time });
+  // A usage-only card keeps its body but still shows an active hit (pools is empty).
+  const hitNotice = evidenceNotice(input.evidence, now, time);
+  const hit = ownerLimitHitBadge(input.evidence, { providerId, pools, now, time });
   const notice = [hitNotice, input.notice || reasonNotice
     || (!usageOnly && !hit && windows.length === 0 ? 'Limits not tracked' : null)]
     .filter((line): line is string => !!line).join('. ') || null;

@@ -556,6 +556,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   let promptSettled: Promise<number> | undefined;
   /** Aborted by {@link interrupt} or the watchdog: the turn's pending approvals answer `cancelled`. */
   let turnApprovals: AbortController | undefined;
+  /**
+   * Set while a completed Kimi turn waits for its usage in the native wire
+   * log: `session/prompt` has answered, so {@link interrupt} only ends this
+   * wait instead of cancelling or killing the finished turn.
+   */
+  let turnUsageWait: AbortController | undefined;
   /** Approvals waiting on the sink, so an interrupt can let them answer before `session/cancel`. */
   const pendingApprovals = new Set<Promise<unknown>>();
   const reportedExtensionMethods = new Set<string>();
@@ -1974,16 +1980,21 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           missReason = 'no-wire-cursor';
         }
         if (!turnUsage && kimiCursor) {
+          // Set synchronously with the prompt answer: an interrupt from here on
+          // only ends this wait and keeps the completed turn (PR #1679 review).
+          const usageWait = new AbortController();
+          turnUsageWait = usageWait;
           const native = await readKimiNativeTurnUsage(
             kimiCursor,
             selectedModel,
-            approvals.signal,
+            usageWait.signal,
             config.kimiWireSettleMs ?? KIMI_WIRE_SETTLE_MS,
           );
+          turnUsageWait = undefined;
           turnUsage = native.usage;
           usageSource = native.usage ? 'wire' : 'none';
           missReason = native.reason;
-          if (signal.aborted || turnCancelledByPtah || dropStale(target, 'Kimi wire usage')) {
+          if (signal.aborted || dropStale(target, 'Kimi wire usage')) {
             turnUsage = undefined;
             usageSource = 'none';
             missReason = 'turn-ended-while-reading';
@@ -2029,6 +2040,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       promptInFlight = false;
       turnApprovals = undefined;
+      turnUsageWait = undefined;
       currentTurnId = undefined;
       refusedThisTurn = undefined;
       turnCancelledByPtah = false;
@@ -2070,6 +2082,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       signal.aborted
     ) {
       return false;
+    }
+    if (turnUsageWait) {
+      // The prompt already answered: end only the usage wait. No
+      // `session/cancel`, no kill; the turn keeps its completed status.
+      turnUsageWait.abort();
+      await settled;
+      return isLive(target) && !target.retired;
     }
     turnCancelledByPtah = true;
     // ACP: the client answers its pending permission requests `cancelled` when

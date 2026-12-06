@@ -91,6 +91,37 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(vm.notice).toBe('Limits not tracked');
   });
 
+  // Review fix: a usage-only card still shows an active owner-level limit hit.
+  describe('usage-only owners with owner-level limit evidence', () => {
+    const active = [{ source: 'stream-event' as const, observedAt: NOW - MIN, resetsAt: NOW + 60 * MIN }];
+    const usage = { costValue: '$0.04', tokensValue: '20.9k' };
+
+    it('marks a no-usage-source owner at limit and keeps its usage-only body', () => {
+      const vm = card(null, snapshot('grok', [], 'no-usage-source'), { title: 'Grok', usage, evidence: active });
+      expect(vm.usageOnly?.summary).toBe('Usage only · $0.04 · 20.9k tok');
+      expect(vm.status).toMatchObject({ id: 'at-limit', text: 'At limit', tone: 'err' });
+      expect(vm.notice).toMatch(/^Limit hit · window unknown · resets /);
+      expect(vm.notice).not.toContain('Usage only');
+    });
+
+    it('marks a windowless owner with local usage at limit', () => {
+      const vm = card(null, snapshot('kimi-code', []), { title: 'Kimi', usage, evidence: active });
+      expect(vm.usageOnly).not.toBeNull();
+      expect(vm.pools).toEqual([]);
+      expect(vm.status?.id).toBe('at-limit');
+      expect(vm.notice).toContain('Limit hit · window unknown');
+      expect(vm.notice).not.toContain('Limits not tracked');
+    });
+
+    it('leaves the plain usage-only card when the evidence has expired', () => {
+      const expired = [{ ...active[0], resetsAt: NOW - MIN }];
+      const vm = card(null, snapshot('grok', [], 'no-usage-source'), { title: 'Grok', usage, evidence: expired });
+      expect(vm.usageOnly?.summary).toBe('Usage only · $0.04 · 20.9k tok');
+      expect(vm.status).toBeNull();
+      expect(vm.notice).toBeNull();
+    });
+  });
+
   it('resolves a shared lane pool and drops it for unknown or mixed models', () => {
     expect(sharedActivePoolKey('antigravity', [{ modelScope: 'antigravity/gemini' }])).toBe('antigravity/gemini');
     expect(sharedActivePoolKey('antigravity', [{ model: null }])).toBeNull();

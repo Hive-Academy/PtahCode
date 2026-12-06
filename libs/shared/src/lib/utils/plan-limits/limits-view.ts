@@ -453,6 +453,8 @@ function buildRow(
     resetSentence,
     unknownUsage ? null : formatUpdatedAgo(observedAt, ctx.now),
     pace?.text,
+    // The visible pace line is aria-hidden; keep "limit in ~…" spoken here.
+    pace?.projectedLimitText,
   ]);
 
   return {

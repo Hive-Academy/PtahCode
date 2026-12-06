@@ -364,6 +364,14 @@ describe('row deviation, badges and accessible text', () => {
     expect(row.ariaValueText).toBe('32% used, 68% left');
   });
 
+  it('speaks the projected time to limit, which the visible pace line hides from readers', () => {
+    const row = pools([
+      win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 }, lastResetAt: NOW - 2 * HOUR }),
+    ])[0].rows[0];
+    expect(row.pace?.projectedLimitText).toBe('limit in ~30m');
+    expect(row.ariaLabel).toContain('limit in ~30m');
+  });
+
   it('writes the at-limit sentence', () => {
     const row = pools([win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 100 } })])[0].rows[0];
     expect(row.ariaLabel).toBe(

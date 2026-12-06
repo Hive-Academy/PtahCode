@@ -460,6 +460,72 @@ describe('createAcpSession', () => {
     }
   });
 
+  it('ends only the Kimi wire-usage wait when interrupted after the prompt answered', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-wire-'));
+    const cwd = join(home, 'worktree');
+    const sessionId = 'session_3b1f6c2d-8e4a-4f7b-9c0d-1a2b3c4d5e6f';
+    const model = 'kimi-code/kimi-for-coding';
+    const wire = join(home, 'sessions', 'wd_worktree_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+    const jsonl = (rows: object[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    let promptsAnswered = 0;
+    try {
+      mkdirSync(dirname(wire), { recursive: true });
+      writeFileSync(wire, jsonl([{ type: 'metadata', protocol_version: '1.5' }]));
+      const h = start({
+        sessionId,
+        configOptions: [{
+          id: 'model', category: 'model', type: 'select', currentValue: model,
+          options: [{ value: model, name: 'Kimi for Coding' }],
+        }],
+      }, (agent) => {
+        let turn = 0;
+        agent.handle('session/prompt', async () => {
+          turn++;
+          // Turn 1 appends nothing, so the usage read polls until interrupted.
+          if (turn === 2) {
+            appendFileSync(wire, jsonl([
+              { type: 'turn.prompt', agentId: 'main', turnId: 2, promptId: 'msg_2', time: 100 },
+              { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: 101, model,
+                usage: { inputOther: 4, inputCacheRead: 6, inputCacheCreation: 0, output: 8 } },
+              { type: 'turn.ended', agentId: 'main', turnId: 2, time: 103, reason: 'completed' },
+              { type: 'prompt.completed', agentId: 'main', promptId: 'msg_2', time: 104, reason: 'completed' },
+            ]));
+          }
+          promptsAnswered++;
+          return { result: { stopReason: 'end_turn' } };
+        });
+      }, kimiAcpProfile, { workingDirectory: cwd }, undefined, {
+        baseEnv: { KIMI_CODE_HOME: home },
+        // Far longer than the test: only the interrupt can end this wait.
+        kimiWireSettleMs: 60_000,
+      });
+      await h.session.start();
+      const first = h.session.prompt('no usage yet');
+      // Wait until the prompt has answered and the wire read is polling.
+      for (let i = 0; i < 200 && promptsAnswered === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(h.session.isTurnRunning()).toBe(true);
+      await expect(h.session.interrupt()).resolves.toBe(true);
+      await expect(first).resolves.toBe(0);
+      expect(h.agent.received.some((message) => message.method === 'session/cancel')).toBe(false);
+      expect(h.transport.killCount).toBe(0);
+      const terminals = h.events.filter((event) => event.type === 'terminal');
+      expect(terminals).toEqual([
+        expect.objectContaining({ type: 'terminal', status: 'completed', disposition: 'reusable' }),
+      ]);
+      expect(terminals[0]).not.toHaveProperty('usage');
+      await expect(h.session.prompt('wire usage')).resolves.toBe(0);
+      expect(h.events.filter((event) => event.type === 'usage').map((event) => event.usage)).toEqual([
+        undefined,
+        { model, inputTokens: 4, cacheReadTokens: 6, cacheWriteTokens: 0, outputTokens: 8 },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads Copilot ACP PromptResponse.usage and names the advertised model (no drain wait)', async () => {
     const h = start(
       {

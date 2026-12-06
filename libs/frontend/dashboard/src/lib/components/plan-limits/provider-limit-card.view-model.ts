@@ -287,14 +287,17 @@ function cardNotice(
       `Showing cached account data; refresh failed${owner.staleSince === undefined ? '' : ` ${formatElapsed(owner.staleSince, now)}`}.`,
     );
   } else if (tile.statusNotice) notices.push(tile.statusNotice);
-  for (const evidence of owner.ownerEvidence) {
-    if (isActiveLimitEvidence(evidence, now)) {
-      notices.push(
-        `Limit hit${evidence.modelScope ? ` (${evidence.modelScope})` : ''} - window unknown`,
-      );
-    }
-  }
+  notices.push(...hitNotices(owner, now));
   return notices.length ? notices.join(' | ') : null;
+}
+
+/** One line per active owner-level limit hit ("limit reached", window unknown). */
+function hitNotices(owner: PlanLimitOwnerSnapshot, now: number): string[] {
+  return owner.ownerEvidence
+    .filter((evidence) => isActiveLimitEvidence(evidence, now))
+    .map((evidence) =>
+      `Limit hit${evidence.modelScope ? ` (${evidence.modelScope})` : ''} - window unknown`,
+    );
 }
 
 /** Accounting-only owners (no limit windows) show their first amount. */
@@ -399,10 +402,8 @@ export function buildProviderLimitCard(
   // An active owner-level hit ("limit reached", window unknown) never shows
   // as a row, so the pool headline cannot see it. It outranks any window
   // state, as on the chat card, and is current evidence, never "Last known".
-  const hit =
-    usage === null
-      ? ownerLimitHitBadge(owner.ownerEvidence, { providerId, pools, now, time })
-      : null;
+  // A usage-only card keeps its body but still shows the hit (pools is empty).
+  const hit = ownerLimitHitBadge(owner.ownerEvidence, { providerId, pools, now, time });
   const status: LimitBadgeVm | null =
     hit !== null && headline?.id !== 'at-limit'
       ? hit
@@ -418,7 +419,7 @@ export function buildProviderLimitCard(
   const observedAt = newestObservedAt(windows) ?? owner.readAt ?? owner.localUsage?.observedAt ?? null;
   const unreadClaude = isUnreadClaudeOwner(owner);
   const rank: ProviderLimitCardRank =
-    usage !== null
+    usage !== null && status === null
       ? 5
       : status !== null
         ? (RANK_BY_BADGE[status.id] ?? 2)
@@ -442,7 +443,7 @@ export function buildProviderLimitCard(
       usage === null
         ? (cardNotice(owner, tile, now) ??
           (pools.length === 0 ? emptyCardNotice(owner) : null))
-        : null,
+        : hitNotices(owner, now).join(' | ') || null,
     updatedText: unreadClaude ? 'No recent reading' : formatUpdatedAgo(observedAt, now),
     updatedTitle:
       observedAt === null

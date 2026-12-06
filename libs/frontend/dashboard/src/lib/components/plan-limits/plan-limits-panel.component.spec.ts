@@ -306,6 +306,25 @@ describe('PlanLimitsPanelComponent', () => {
     expect(cards(el).map((card) => card.dataset['provider'])).toEqual(['kimi', 'openai-codex']);
   });
 
+  // Review fix: a usage-only owner with an active hit counts and ranks as at limit.
+  it('counts, ranks and renders an owner-level hit on a usage-only card', () => {
+    const el = render(
+      snapshotOf(
+        owner('openai-codex', 'Codex', { windows: [windowFixture({ used: { kind: 'percent', percent: 10 } })] }),
+        owner('grok', 'Grok', {
+          status: 'no-usage-source',
+          ownerEvidence: [{ source: 'stream-event', observedAt: NOW - 60_000, resetsAt: NOW + 3_600_000 }],
+        }),
+      ),
+    );
+    expect(textOf(el.querySelector('[data-testid="plan-limits-summary"]'))).toContain('1 limit reached');
+    expect(cards(el).map((card) => card.dataset['provider'])).toEqual(['grok', 'openai-codex']);
+    const [grok] = cards(el);
+    expect(textOf(grok.querySelector('[data-testid="plan-limit-status"]'))).toBe('At limit');
+    expect(textOf(grok.querySelector('[data-testid="plan-limit-notice"]'))).toBe('Limit hit - window unknown');
+    expect(grok.querySelector('[data-testid="plan-limit-usage-only"]')).not.toBeNull();
+  });
+
   it('keeps readings and shows a relative refresh failure', () => {
     const el = render(snapshotOf(owner('anthropic', 'Claude', { windows: [windowFixture()] })));
     expect(el.querySelector('[data-testid="plan-limits-refresh"]')).toBeNull();
