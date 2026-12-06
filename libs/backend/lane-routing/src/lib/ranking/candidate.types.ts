@@ -14,6 +14,7 @@ import {
   type CliType,
   type LaneFamilyInput,
   type LaneLimitState,
+  type PlanWindowKind,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
 import type {
@@ -50,6 +51,8 @@ export interface RecentUsageLimit {
   readonly resetsAt?: number;
   /** True when `resetsAt` is the retry estimate, not a known reset. */
   readonly resetEstimated?: true;
+  /** The plan window the parsed limit evidence named; absent when unknown. */
+  readonly windowKind?: PlanWindowKind;
 }
 
 export interface SubagentCandidate {

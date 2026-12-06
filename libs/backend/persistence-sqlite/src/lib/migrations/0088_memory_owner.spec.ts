@@ -97,11 +97,10 @@ function chunkRowids(raw: DatabaseSync, owned: 0 | 1): number[] {
 }
 
 describe('0088_memory_owner', () => {
-  it('registers version 88 as the last entry, immediately after version 87', () => {
+  it('registers version 88 immediately after version 87', () => {
     const entries = MIGRATIONS.filter((migration) => migration.version === 88);
     expect(entries).toEqual([{ version: 88, name: '0088_memory_owner', sql }]);
     expect(MIGRATIONS[MIGRATIONS.indexOf(entries[0]) - 1]?.version).toBe(87);
-    expect(MIGRATIONS[MIGRATIONS.length - 1]).toBe(entries[0]);
   });
 
   it('migrates a ledger at 87 to 88, keeps legacy rows unowned and leaves the FTS index untouched', async () => {
@@ -138,7 +137,10 @@ describe('0088_memory_owner', () => {
         expect(queueBefore).toHaveLength(2);
         expect(docsizeBefore).toHaveLength(3);
 
-        const result = await runner.applyAll(MIGRATIONS, { vecExtensionLoaded: false });
+        const result = await runner.applyAll(
+          MIGRATIONS.filter((migration) => migration.version <= 88),
+          { vecExtensionLoaded: false },
+        );
         expect(result.appliedVersions).toEqual([88]);
         expect(result.finalVersion).toBe(88);
 

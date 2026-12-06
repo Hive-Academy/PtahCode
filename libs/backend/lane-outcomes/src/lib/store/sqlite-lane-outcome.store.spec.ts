@@ -43,6 +43,7 @@ function fixture(file = ':memory:', migrate = false) {
     applyMigration(db, 78);
     applyMigration(db, 79);
     applyMigration(db, 85); // lane outcome route identity
+    applyMigration(db, 89); // lane outcome limit window kind and reset
   } else db.exec(`
     CREATE TABLE IF NOT EXISTS lane_outcome_records (
       run_id TEXT NOT NULL PRIMARY KEY, executor_kind TEXT NOT NULL,
@@ -63,6 +64,7 @@ function fixture(file = ':memory:', migrate = false) {
       calibration_task_type TEXT, calibration_depth TEXT,
       calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
+      limit_window_kind TEXT, limit_reset_at INTEGER,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS lane_outcome_report_receipts (
@@ -185,6 +187,58 @@ describe('SqliteLaneOutcomeStore', () => {
     }
   });
 
+  it('round-trips the limit window kind and reset time (migration 0089)', async () => {
+    const { db, store } = fixture(':memory:', true);
+    try {
+      const limit = { limitWindowKind: 'weekly_model' as const, limitResetAt: 1_800_000_000_000 };
+      await store.insertIfAbsent({ ...outcomeRow('limited'), executorKind: 'cli', failureClass: 'usage-limit', ...limit });
+      expect(await store.get('limited')).toMatchObject(limit);
+      expect(db.prepare('SELECT limit_window_kind, limit_reset_at FROM lane_outcome_records WHERE run_id = ?')
+        .get('limited')).toEqual({ limit_window_kind: 'weekly_model', limit_reset_at: 1_800_000_000_000 });
+      await store.update('limited', { reviseRounds: 1 });
+      expect(await store.get('limited')).toMatchObject(limit);
+      await store.insertIfAbsent(outcomeRow('unlimited'));
+      expect(await store.get('unlimited')).toMatchObject({ limitWindowKind: null, limitResetAt: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reads a pre-0089 row as null and coerces corrupt limit values to null', async () => {
+    const db = new DatabaseConstructor(':memory:');
+    try {
+      for (const version of [54, 64]) applyMigration(db, version);
+      db.exec('ALTER TABLE lane_outcome_records ADD COLUMN phase_kind TEXT;');
+      for (const version of [78, 79, 85]) applyMigration(db, version);
+      db.prepare(`INSERT INTO lane_outcome_records
+        (run_id, executor_kind, lane_id, agent_id, family, model, verdict,
+         ended_at, created_at, updated_at)
+        VALUES (?, 'cli', 'lane', 'old', 'codex', 'model', 'failed', 1, 1, 1)`)
+        .run('pre-0089');
+      const connection = Object.create(
+        SqliteConnectionService.prototype,
+      ) as SqliteConnectionService;
+      Object.defineProperty(connection, 'db', { value: db });
+      Object.defineProperty(connection, 'isOpen', { value: true });
+      const store = new SqliteLaneOutcomeStore(connection, testLogger());
+      const nullLimit = { limitWindowKind: null, limitResetAt: null };
+      // Before the migration the columns are absent from SELECT *.
+      expect(await store.get('pre-0089')).toMatchObject(nullLimit);
+
+      applyMigration(db, 89);
+      expect(await store.get('pre-0089')).toMatchObject(nullLimit);
+
+      db.prepare(`INSERT INTO lane_outcome_records
+        (run_id, executor_kind, lane_id, agent_id, family, model, verdict,
+         ended_at, created_at, updated_at, limit_window_kind, limit_reset_at)
+        VALUES (?, 'cli', 'lane', 'old', 'codex', 'model', 'failed', 1, 1, 1, ?, ?)`)
+        .run('corrupt', 'fortnightly', -5);
+      expect(await store.get('corrupt')).toMatchObject({ runId: 'corrupt', ...nullLimit });
+    } finally {
+      db.close();
+    }
+  });
+
   it('reopens a database migrated through 0085 and reads and writes outcomes with spawn routing off', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lane-outcome-routing-off-'));
     const file = join(dir, 'outcomes.sqlite');
@@ -247,6 +301,7 @@ describe('SqliteLaneOutcomeStore', () => {
       applyMigration(db, 78);
       applyMigration(db, 79);
       applyMigration(db, 85);
+      applyMigration(db, 89);
 
       const connection = Object.create(
         SqliteConnectionService.prototype,

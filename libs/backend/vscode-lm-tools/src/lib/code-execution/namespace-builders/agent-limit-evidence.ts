@@ -102,6 +102,8 @@ function compactOutcome(outcome: LaneOutcomeSummary): LaneLocalOutcome {
     inputTokens: outcome.inputTokens,
     outputTokens: outcome.outputTokens,
     costUsd: outcome.costUsd,
+    limitWindowKind: outcome.limitWindowKind,
+    limitResetAt: outcome.limitResetAt,
   };
 }
 
@@ -154,6 +156,8 @@ function laneStops(
       stopReason: info.stopReason,
       at,
       ...(info.stopResetAt !== undefined && { stopResetAt: info.stopResetAt }),
+      ...(info.stopWindowKind !== undefined && { stopWindowKind: info.stopWindowKind }),
+      ...(info.stopResetSource !== undefined && { stopResetSource: info.stopResetSource }),
       ...(model !== undefined && { model }),
     });
   }

@@ -42,6 +42,55 @@ describe('recentLimitOf (R21)', () => {
     expect(result).toMatchObject({ resetsAt: NOW + 90 * MIN });
     expect(result?.resetEstimated).toBeUndefined();
   });
+
+  it('carries the window kind of the parsed evidence that supplied the reset', () => {
+    const result = recentLimitOf(lane('grok', 'unknown'), {
+      outcomes: [],
+      stops: [{
+        stopReason: 'usage-limit', at: NOW - 2 * MIN, stopResetAt: NOW + 90 * MIN,
+        stopResetSource: 'error-derived', stopWindowKind: 'five_hour',
+      }],
+    }, NOW);
+    expect(result).toMatchObject({ resetsAt: NOW + 90 * MIN, windowKind: 'five_hour' });
+  });
+
+  it('omits the window kind when the evidence named none', () => {
+    const result = recentLimitOf(lane('grok', 'unknown'), { outcomes: [failure(10 * MIN)], stops: [] }, NOW);
+    expect(result).toBeDefined();
+    expect(result).not.toHaveProperty('windowKind');
+  });
+});
+
+describe('applyRecentLimits with a known engine state (Requirement 3)', () => {
+  const weeklyReset = NOW + 3 * 24 * 60 * MIN;
+
+  it('blocks a confirmed-room lane on a parsed reset stop, near-limit and not excluded', () => {
+    const roomy = lane('grok', 'confirmed-room');
+    const [blocked] = applyRecentLimits([roomy], new Map([
+      ['grok', {
+        outcomes: [],
+        stops: [{
+          stopReason: 'usage-limit' as const, at: NOW - 2 * MIN, stopResetAt: weeklyReset,
+          stopResetSource: 'error-derived' as const, stopWindowKind: 'weekly' as const,
+        }],
+      }],
+    ]), NOW);
+    expect(blocked.limitState).toBe('near-limit');
+    expect(blocked.recentLimit).toMatchObject({ usageLimitFailures: 1, resetsAt: weeklyReset, windowKind: 'weekly' });
+    expect(blocked.recentLimit?.resetEstimated).toBeUndefined();
+  });
+
+  it('never overrides a known engine state on a ledger-sourced reset (PR #1680 regression)', () => {
+    const roomy = lane('grok', 'confirmed-room');
+    const ledgerStop = {
+      stopReason: 'usage-limit' as const, at: NOW - 2 * MIN, stopResetAt: weeklyReset,
+      stopResetSource: 'ledger' as const, stopWindowKind: 'weekly' as const,
+    };
+    expect(recentLimitOf(roomy, { outcomes: [], stops: [ledgerStop] }, NOW)).toBeUndefined();
+    const [unchanged] = applyRecentLimits([roomy], new Map([['grok', { outcomes: [], stops: [ledgerStop] }]]), NOW);
+    expect(unchanged).toBe(roomy);
+    expect(unchanged.recentLimit).toBeUndefined();
+  });
 });
 
 describe('applyRecentLimits (R21.1, R21.3)', () => {

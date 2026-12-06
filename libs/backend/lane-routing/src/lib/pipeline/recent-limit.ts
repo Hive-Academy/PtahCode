@@ -4,10 +4,19 @@
  * The verdict rule belongs to the shared `deriveLaneLimitVerdict`
  * (TASK_2026_2405): this module only builds its input from the lane's engine
  * state and the host's outcome rows and stops, and maps the one result R21
- * acts on. A lane whose recent usage-limit failure is still active reads as
- * `near-limit` (R21.1 says near, so this source never excludes a lane). Every
- * other verdict leaves the lane as the usage source left it, so a known engine
- * state always stands. Quality cells are never touched (R21.3).
+ * acts on: an active `recent-failure` block. The shared rule reads local
+ * evidence three ways:
+ *
+ * - A parsed (error-derived) future reset overrides whatever the engine says
+ *   and blocks until that reset, even on a `confirmed-room` lane.
+ * - No parsed reset and a known engine state: the engine stands, with no
+ *   extra block.
+ * - No parsed reset and an `unknown` engine: a recent usage-limit failure
+ *   blocks for at most the 60-minute `RECENT_FAILURE_BLOCK_MS` bound.
+ *
+ * A lane with an active block reads as `near-limit` here (R21.1 says near, so
+ * this source never excludes a lane). Every other verdict leaves the lane as
+ * the usage source left it. Quality cells are never touched (R21.3).
  */
 import {
   deriveLaneLimitVerdict,
@@ -44,6 +53,7 @@ export function recentLimitOf(
     ...(verdict.lastUsageLimitAt === undefined ? {} : { lastUsageLimitAt: verdict.lastUsageLimitAt }),
     ...(verdict.resetsAt === undefined ? {} : { resetsAt: verdict.resetsAt }),
     ...(verdict.resetEstimated === true ? { resetEstimated: true } : {}),
+    ...(verdict.windowKind === undefined ? {} : { windowKind: verdict.windowKind }),
   };
 }
 

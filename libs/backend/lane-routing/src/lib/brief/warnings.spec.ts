@@ -1,4 +1,5 @@
 import type { ConfidenceBrief } from '../contracts/decision-brief.schema';
+import type { LaneCandidate, RecentUsageLimit } from '../ranking/candidate.types';
 import type { BriefPhaseFacts } from './brief.types';
 import { chosenCardWarnings } from './warnings';
 import { referenceRouteBriefInput } from './__fixtures__/reference-route';
@@ -29,6 +30,34 @@ function belowPolicy(facts: BriefPhaseFacts): string | undefined {
   return chosenCardWarnings(facts, facts.chosen, confidence, [], input)
     .find((entry) => entry.code === 'effort-below-policy')?.detail;
 }
+
+describe('recent-usage-limit detail (R6.9, R21.1)', () => {
+  const nowMs = 1_000 * 60_000;
+
+  function recentDetail(recentLimit: RecentUsageLimit): string | undefined {
+    const facts = planWithSupported(null);
+    if (facts.chosen === null) throw new Error('no chosen option');
+    const candidate: LaneCandidate = {
+      kind: 'lane', id: 'grok', cli: 'grok', family: 'xai', installed: true, disabled: false,
+      limitState: 'near-limit', recentLimit,
+    };
+    const input = { modelListFailures: [], passes: { asked: [], notAsked: [] }, nowMs };
+    return chosenCardWarnings(facts, { ...facts.chosen, candidate }, confidence, [], input)
+      .find((entry) => entry.code === 'recent-usage-limit' && entry.lane === 'grok')?.detail;
+  }
+
+  it('names the window kind when the parsed evidence named one', () => {
+    expect(recentDetail({
+      usageLimitFailures: 1, lastUsageLimitAt: nowMs - 10 * 60_000, resetsAt: nowMs + 60 * 60_000, windowKind: 'weekly',
+    })).toBe('usage-limit failure 10 min ago, weekly window');
+  });
+
+  it('leaves the window out when it is unknown', () => {
+    expect(recentDetail({
+      usageLimitFailures: 1, lastUsageLimitAt: nowMs - 10 * 60_000, resetsAt: nowMs + 5 * 60_000, resetEstimated: true,
+    })).toBe('usage-limit failure 10 min ago, reset estimated');
+  });
+});
 
 describe('effort-below-policy (R14.4, PR #1684 review)', () => {
   it('reports a known empty effort list under a floor as highest supported none', () => {

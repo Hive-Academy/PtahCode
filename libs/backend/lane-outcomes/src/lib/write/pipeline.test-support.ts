@@ -154,6 +154,7 @@ export function sqliteFixture(file: string): {
       calibration_task_type TEXT, calibration_depth TEXT,
       calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
+      limit_window_kind TEXT, limit_reset_at INTEGER,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS lane_outcome_report_receipts (

@@ -82,6 +82,8 @@ const columns = [
   ['proposalTaskType', 'proposal_task_type'],
   ['proposalDepth', 'proposal_depth'],
   ['calibrationProposalConfidence', 'calibration_proposal_confidence'],
+  ['limitWindowKind', 'limit_window_kind'],
+  ['limitResetAt', 'limit_reset_at'],
 ] as const;
 const names = columns.map(([, column]) => column);
 const INSERT = `INSERT OR IGNORE INTO lane_outcome_records (${names.join(', ')}, created_at, updated_at) VALUES (${names.map(() => '?').join(', ')}, ?, ?)`;

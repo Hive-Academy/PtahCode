@@ -48,7 +48,10 @@ function effortBelowPolicy(facts: BriefPhaseFacts, chosen: BriefOption): BriefWa
   return null;
 }
 
-/** "usage-limit failure 10 min ago, reset estimated": numbers and fixed words only (R6.9). */
+/**
+ * "usage-limit failure 10 min ago, reset estimated, weekly window": numbers,
+ * enums and fixed words only (R6.9).
+ */
 function recentLimitDetail(candidate: LaneCandidate, nowMs: number): string | undefined {
   const recent = candidate.recentLimit;
   if (recent === undefined) return undefined;
@@ -58,6 +61,7 @@ function recentLimitDetail(candidate: LaneCandidate, nowMs: number): string | un
     parts.push(`usage-limit failure ${minutes} min ago`);
   }
   if (recent.resetEstimated === true) parts.push('reset estimated');
+  if (recent.windowKind !== undefined) parts.push(`${recent.windowKind} window`);
   return parts.length === 0 ? undefined : parts.join(', ');
 }
 

@@ -8,7 +8,7 @@ import type { AgentDeliveryReceipt } from './agent-messaging.types';
 import { v4 as uuidv4 } from 'uuid';
 import type { AgentTurnTelemetry } from './agent-turn-usage.types';
 import type { FlatStreamEventUnion } from './execution';
-import type { QuotaOwnerRef } from './plan-limit.types';
+import type { PlanWindowKind, QuotaOwnerRef } from './plan-limit.types';
 import type {
   ProviderAccountBinding,
   ProviderAccountSelection,
@@ -424,6 +424,20 @@ export interface AgentProcessInfo {
   /** Known provider reset time, in Unix milliseconds, for a usage-limit exit. */
   stopResetAt?: number;
   /**
+   * The limit window the usage-limit exit named (five-hour, weekly, ...), parsed from the
+   * provider's error text. Set only when `stopReason === 'usage-limit'` and the classifier
+   * named a window; absent for every other provider and for an unparsed error.
+   */
+  stopWindowKind?: PlanWindowKind;
+  /**
+   * Where `stopResetAt` came from, set only when `stopReason === 'usage-limit'`:
+   * `'error-derived'` when the provider's error text or structured payload named the reset
+   * directly; `'ledger'` when it fell back to a plan-limit ledger snapshot (cooldown, owner
+   * evidence, or an exhausted window). Only an `'error-derived'` reset may override a
+   * confirmed-room or near-limit engine verdict (TASK_2026_2408).
+   */
+  stopResetSource?: LaneStopResetSource;
+  /**
    * Task kind this lane was routed for (TASK_2026_646, Req 5.2, SC-6).
    * Copied from the spawn request; the outcome record keeps `null` when the
    * spawn did not name one.
@@ -466,6 +480,13 @@ export const LANE_STOP_REASONS = [
   ...AGENT_BUDGET_STOP_REASONS,
 ] as const;
 export type LaneStopReason = (typeof LANE_STOP_REASONS)[number];
+/**
+ * Provenance of a usage-limit stop's `stopResetAt` (TASK_2026_2408): `'error-derived'` when
+ * parsed from the provider's own error text or structured payload, `'ledger'` when it fell back
+ * to a plan-limit ledger snapshot. Only `'error-derived'` resets may override a confirmed-room or
+ * near-limit engine verdict.
+ */
+export type LaneStopResetSource = 'error-derived' | 'ledger';
 export interface AgentBudgetRecord {
   readonly weightedTokens: number;
   readonly rawTokens: number;

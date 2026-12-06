@@ -32,6 +32,8 @@ export type LaneLocalOutcome = Pick<
   | 'inputTokens'
   | 'outputTokens'
   | 'costUsd'
+  | 'limitWindowKind'
+  | 'limitResetAt'
 >;
 
 /**

@@ -140,8 +140,9 @@ export function activeCooldown(
  * at-limit hits; `cooldown` is an active retry delay; `full-window` is a fresh
  * reading of 100 % or more, which the engine files as near limit because it
  * carries no exhaustion evidence. `resetsAt` is absent when any hit has no
- * known reset. `recent-failure` is the shared evidence verdict (a recent
- * usage-limit failure on a lane the engine could not measure); it only exists
+ * known reset. `recent-failure` is the shared evidence verdict (R21.1): an
+ * unmeasured engine with a recent usage-limit failure, or a parsed future
+ * reset overriding a `confirmed-room`/`near-limit` engine; it only exists
  * when the caller attached local evidence, and an estimated reset is dropped.
  */
 export interface LaneBlock {
@@ -245,9 +246,15 @@ export function laneBlock(
   limit: AgentLimit,
   now: number,
 ): LaneBlock | undefined {
-  // Evidence first: cursor, pi and owner-less lanes have no snapshot. The
-  // shared verdict only says recent-failure on an engine-unknown lane, so it
-  // never hides an engine at-limit, cooldown or full-window block.
+  // Evidence first: cursor, pi and owner-less lanes have no snapshot. Under
+  // the three-way rule (R21.1 / TASK_2026_2408_b61a): a parsed future reset
+  // overrides and blocks until that reset, so recent-failure can now also
+  // fire on a confirmed-room or near-limit engine, not only an unknown one;
+  // with no parse, a known engine state stands untouched; with no parse and
+  // an unknown engine, local evidence alone decides. So evidence-first here
+  // still never hides an engine at-limit, cooldown or full-window block: an
+  // at-limit engine always keeps its own basis and block (R3/R4), and a
+  // parsed reset only ever lowers the reported reset, never the basis.
   const recent = recentFailureBlock(limit, now);
   if (recent) return recent;
   if (!limit.snapshot) return undefined;

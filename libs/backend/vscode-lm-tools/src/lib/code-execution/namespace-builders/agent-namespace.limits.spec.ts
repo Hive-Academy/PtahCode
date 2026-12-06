@@ -260,6 +260,15 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
   }
 
+  /** codex: a single confirmed-room window, well under NEAR_LIMIT_PERCENT. */
+  const codexLimit = result(CODEX_ROW, {
+    owner: owner('codex'),
+    status: 'available',
+    windowSetEstablished: true,
+    windows: [window('primary', 10)],
+    ownerEvidence: [],
+  });
+
   function outcome(
     laneId: string,
     fields: Partial<LaneOutcomeSummary>,
@@ -419,6 +428,61 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
     // PR #1684 review: every usage-limit stop the verdict reads is forwarded.
     expect(evidence.usageLimitStops).toEqual([evidence.lastStop]);
+  });
+
+  it('a confirmed-room engine with a fresh parsed-reset stop is marked at-limit (TASK_2026_2408, finding 7)', async () => {
+    expect(codexLimit.state.state).toBe('confirmed-room');
+    const reader = { recentOutcomes: jest.fn(async () => []) };
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [codexLimit],
+        reader,
+        records: [
+          {
+            cli: 'codex',
+            status: 'failed',
+            startedAt: new Date(NOW - 10 * MIN).toISOString(),
+            completedAt: new Date(NOW - 5 * MIN).toISOString(),
+            stopReason: 'usage-limit',
+            stopResetAt: NOW + HOUR,
+            stopWindowKind: 'five_hour',
+            stopResetSource: 'error-derived',
+          },
+        ],
+      }),
+    );
+
+    const limits = await agent.limits?.([CODEX_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.lane).toMatchObject({
+      verdict: 'at-limit',
+      basis: 'recent-failure',
+      provenance: 'error-derived',
+      resetsAt: NOW + HOUR,
+      windowKind: 'five_hour',
+    });
+  });
+
+  it('carries a persisted limitWindowKind/limitResetAt through compactOutcome() into recentOutcomes (review round 2, finding 1)', async () => {
+    const reader = {
+      recentOutcomes: jest.fn(async () => [
+        outcome('grok', { limitWindowKind: 'weekly', limitResetAt: NOW + 2 * HOUR }),
+      ]),
+    };
+    const agent = buildAgentNamespace(evidenceDeps({ limits: [grokLimit], reader }));
+
+    const limits = await agent.limits?.([GROK_ROW], {
+      includeLocalEvidence: true,
+    });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.recentOutcomes[0]).toMatchObject({
+      limitWindowKind: 'weekly',
+      limitResetAt: NOW + 2 * HOUR,
+    });
   });
 
   it('drops another workspace\'s stop record, consistent with the outcome reader\'s own workspace scoping (PR #1680 follow-up)', async () => {

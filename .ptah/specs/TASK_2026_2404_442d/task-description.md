@@ -596,7 +596,12 @@ with stop-reason `usage-limit`.
 
 1. A lane whose most recent run in the last 6 hours ended with `failureClass: 'usage-limit'`, and
    which has no newer successful run, shall be treated as `limit: 'near'` with a
-   `recent-usage-limit` warning (new `WarningCode`), even when its usage source is absent.
+   `recent-usage-limit` warning (new `WarningCode`), even when its usage source is absent. The
+   block this warning rides on is not a flat 60-minute window: a parsed, still-future reset
+   overrides and the lane blocks until that reset; with no parse and a non-`unknown` engine state,
+   that engine state stands and no extra block is added; with no parse and an `unknown` engine, the
+   existing ~60-minute `RECENT_FAILURE_BLOCK_MS` bound applies. (Implemented/clarified by
+   TASK_2026_2408_b61a.)
    Acceptance: given one `usage-limit` outcome 10 minutes old and no usage source, the card naming
    that lane carries `recent-usage-limit` and its confidence band is `low` (R4.2).
 2. When a spawn is pinned to a lane the spawn ranking classifies as `at-limit`, the spawn result
