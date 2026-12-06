@@ -121,3 +121,52 @@ Commits reviewed (branch `feat/limit-window-reset`, combined Phase B diff):
 ---
 
 VERDICT: REVISE
+
+
+---
+
+# Phase B Code-Logic Re-Review (Round 2) — TASK_2026_2408_b61a
+
+VERDICT: APPROVED
+
+Commit reviewed (branch `feat/limit-window-reset`):
+- `a2964a76e8` — `fix(vscode-lm-tools): fix Phase B review findings, pin clock in grok tests`
+
+---
+
+## Resolution of Round 1 Findings
+
+1. **[Moderate] `laneEntry()` leaks a different pool's `windowKind` onto `limitWindowKind` when the earliest pool reset has no `windowKind` — Resolved.**
+   - `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/lane-usage.report.ts:650-651`: now computes `limitWindowKind: poolReset !== undefined ? poolReset.windowKind : evidence?.lane.windowKind`. Once `earliestPoolReset()` supplies a pool reset, that pool's own `windowKind` (including `undefined`) stands rather than coalescing to another pool's kind via `evidence.lane`.
+   - Regression coverage verified non-vacuous in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/lane-usage.tool.spec.ts:376-458`:
+     - `:376-414` puts both pools `at-limit` with distinct resets and window kinds (`Claude and GPT`: `five_hour` at `NOW + 3h`; `Gemini`: `weekly` at `NOW + 1h`) and asserts `wait-until:<NOW + 1h>` with `limitWindowKind: 'weekly'`; dropping `windowKind` from `earliestPoolReset()` would fall back to `evidence.lane` (`'five_hour'`) and fail.
+     - `:416-458` puts Pool 0 `at-limit` via evidence (`weekly` at `NOW + 3h`) and Pool 1 `at-limit` via engine reading (`NOW + 1h`, no `windowKind`) and asserts `wait-until:<NOW + 1h>` with `limitWindowKind: undefined`; the prior `??` expression would leak `'weekly'` and fail.
+
+2. **[Moderate] `whyOf()` R3 alignment misses elapsed (`<= now`) and non-finite engine `resetsAt` values — Resolved.**
+   - `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/lane-usage.report.ts:265-275`: replacement predicate now checks `rawBlock.resetsAt === undefined || !Number.isFinite(rawBlock.resetsAt) || rawBlock.resetsAt <= now || evidenceVerdict.resetsAt < rawBlock.resetsAt`, matching the exact negation of R3's keep-engine condition in `libs/shared/src/lib/utils/lane-limit-evidence.ts:310-315`. Because `engineOf()` (`agent-limit-evidence.ts:72-92`) reads `engine.resetsAt` from the same non-evidence `laneBlock()`, `rawBlock.resetsAt` equals `engine.resetsAt` for every non-`recent-failure` block, keeping `why` and `suggestedAction` aligned across every R3/R4 branch.
+   - Regression coverage verified non-vacuous in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/lane-usage.tool.spec.ts:489-540`: constructs an engine `at-limit` window with elapsed `resetsAt: NOW - HOUR` kept active by `exhaustion.resetsAt: NOW + 3 * HOUR`, paired with a parsed local reset `NOW + HOUR` (`weekly`), and asserts `basis: 'windows'`, `limitWindowKind: 'weekly'`, and both `suggestedAction` and `why` citing `NOW + HOUR` (not `NOW - HOUR` or `NOW + 3 * HOUR`).
+
+3. **[Minor] Vacuous pin-spawn regression test and untested Batch 8 branches — Resolved (optional coverage items deferred, accepted).**
+   - `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/spawn-route-resolver.spec.ts:305-329`: title and comment now accurately scope the test to the `spawn-route-resolver.ts` seam for a `chosen` pin result, cross-referencing `recent-limit.spec.ts:67-81` and the sibling `ranked-lower` test.
+   - `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/lane-usage.tool.spec.ts:274-291`: adds a non-vacuous regression test for `whyOf()`'s `rawBlock.kind !== 'recent-failure'` exclusion on an estimated retry with `limitWindowKind: 'weekly'`, asserting `reset unknown`, `retry estimated after <retry> (estimated)`, and `(weekly window)` together (removing the exclusion overwrites `reset unknown` and fails this test).
+   - Deferral of the optional sub-items (direct assertions for `suggestedAction()`'s clamp belt on an elapsed non-evidence reset, `verdictCore()` truncation retaining `limitWindowKind`, and `local.lastStop.stopWindowKind`) is accepted as non-blocking; all three paths were verified sound in Round 1.
+
+4. **[Minor] Stale `LaneBlock` interface doc comment in `agent-limit.state.ts` — Resolved.**
+   - `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-limit.state.ts:138-147`: updated to describe the three-way R21.1 rule, matching `laneBlock()` (`:249-257`).
+
+---
+
+## Sanity Check: `formatAgentList` Clock-Pinning Fix & D5 Root-Cause Claim
+
+- **Root-cause diagnosis verified sound:** On `main`, `currentLaneLimitVerdict()` returned any `resetEstimated: true` verdict unchanged regardless of `now`. Batch 2's D5 re-read (`libs/shared/src/lib/utils/lane-limit-evidence.ts:423-444`) added `verdict.lastUsageLimitAt + RECENT_FAILURE_BLOCK_MS <= now` expiry for estimated-reset `recent-failure` verdicts so re-reads match `deriveLaneLimitVerdict()`. The 3 failing calls (`agent-limit.formatter.spec.ts:1053,1096` and `lane-usage.tool.spec.ts:314` in `a2964a76e8`) use a fixed historical fixture `NOW = Date.UTC(2026, 9, 3, 12, 0)` (two months behind real time), and at `a2964a76e8` `formatAgentList` had no `now` parameter and defaulted to real `Date.now()`. That caused D5 to expire `RECENT` as `block-elapsed` in those tests only.
+- **Scope verified appropriate (not papering over a production bug):** Production callers pass freshly derived live evidence evaluated against real `Date.now()`. Pinning `jest.spyOn(Date, 'now').mockReturnValue(NOW)` inside `try { ... } finally { dateNowSpy.mockRestore(); }` around just the 3 affected test calls in `a2964a76e8` is minimal, properly scoped, and keeps out-of-batch production files untouched. *(Note: an uncommitted follow-up edit present in the working tree during verification replaces those 3 spies with an optional `now = Date.now()` 4th parameter on `formatAgentList` in `mcp-response-formatter.ts`, which is also clean and passes the focused suites.)*
+- **Ownership boundary:** Respected (`a2964a76e8` touches only `vscode-lm-tools` `mcp-core` files: `lane-usage.report.ts`, doc comment in `agent-limit.state.ts`, and 3 spec files).
+- **Verification run:** Focused Jest on `lane-usage.tool.spec.ts`, `spawn-route-resolver.spec.ts`, and `agent-limit.formatter.spec.ts` — 3/3 suites, 158/158 tests passed.
+
+---
+
+## Remaining Findings
+
+None.
+
+VERDICT: APPROVED
