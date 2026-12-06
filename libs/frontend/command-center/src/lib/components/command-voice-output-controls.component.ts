@@ -1,7 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input, linkedSignal, output } from '@angular/core';
 import { LucideAngularModule, Pause, Play, SkipForward, Volume2, VolumeX } from 'lucide-angular';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import type { CommandVoiceOutputState } from '../model/command-center.store';
+
+/** Design-spec §2: "Skipped" stays readable this long after a Skip. */
+export const SKIPPED_LABEL_MS = 2500;
 
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '') ? 'Cmd' : 'Ctrl';
 
@@ -79,8 +82,19 @@ export class CommandVoiceOutputControlsComponent {
   public readonly skip = output<void>();
   public readonly toggleMute = output<void>();
 
-  /** "Skipped" shows after a Skip until the output state next changes. */
-  private readonly skipped = linkedSignal({ source: this.state, computation: () => false });
+  /**
+   * "Skipped" survives the move to silent that the Skip itself causes, for
+   * SKIPPED_LABEL_MS; newer speech or mute replaces it at once.
+   */
+  private readonly skipped = linkedSignal<CommandVoiceOutputState, boolean>({
+    source: this.state,
+    computation: (state, previous) => state === 'silent' && (previous?.value ?? false),
+  });
+  private skippedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public constructor() {
+    inject(DestroyRef).onDestroy(() => this.clearSkippedTimer());
+  }
 
   protected readonly speaking = computed(() => this.state() === 'speaking');
   protected readonly muted = computed(() => this.state() === 'muted');
@@ -101,6 +115,17 @@ export class CommandVoiceOutputControlsComponent {
   protected onSkip(): void {
     if (!this.active()) return;
     this.skipped.set(true);
+    this.clearSkippedTimer();
+    this.skippedTimer = setTimeout(() => {
+      this.skippedTimer = null;
+      this.skipped.set(false);
+    }, SKIPPED_LABEL_MS);
     this.skip.emit();
+  }
+
+  private clearSkippedTimer(): void {
+    if (this.skippedTimer === null) return;
+    clearTimeout(this.skippedTimer);
+    this.skippedTimer = null;
   }
 }

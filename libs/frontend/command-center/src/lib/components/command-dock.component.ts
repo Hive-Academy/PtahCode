@@ -21,8 +21,9 @@ const MIC_OPEN_STATES: readonly CommandMicState[] = ['narrating', 'narration-pau
 /** Ptah voice states in which Pause/Resume and Skip apply. */
 const OUTPUT_ACTIVE_STATES: readonly CommandVoiceOutputState[] = ['speaking', 'held', 'paused'];
 
-export function isMicOpen(state: CommandMicState): boolean {
-  return MIC_OPEN_STATES.includes(state);
+/** Hands-free keeps the device open while a send is admitted (its clips park for the next draft). */
+export function isMicOpen(state: CommandMicState, mode?: CommandMicMode): boolean {
+  return MIC_OPEN_STATES.includes(state) || (state === 'sending' && mode === 'hands-free');
 }
 
 /**
@@ -261,7 +262,8 @@ export function resolveDockKeydown(event: KeyboardEvent, ctx: DockKeyContext): D
   if (mod && event.code === 'Space') {
     if (event.repeat) return null;
     if (ctx.micMode === 'ptt') return state === 'idle' || state === 'error' ? 'pttStart' : null;
-    if (ctx.micMode === 'hands-free') return state === 'hands-free-listening' ? 'pauseListening' : state === 'sending' ? null : 'start';
+    if (ctx.micMode === 'hands-free')
+      return state === 'hands-free-listening' || state === 'sending' ? 'pauseListening' : 'start';
     if (state === 'narrating' || state === 'narration-paused') return 'finish';
     return state === 'idle' || state === 'error' ? 'start' : null;
   }

@@ -905,6 +905,133 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
+  describe('PtahReview fixes', () => {
+    it('exit retires a pending finish so the next session can send (4813966810)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('From session A');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const stale = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      await h.loop.exit();
+      h.loop.editDraft('From session B');
+      expect(await h.loop.finishDraft()).toBe('sent');
+      expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
+        'From session A',
+        'From session B',
+      ]);
+      // A newer finish started after the stale one settles is not shadowed by it.
+      const next = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => next.promise);
+      h.loop.editDraft('Again in B');
+      const current = h.loop.finishDraft();
+      await flush();
+      send.resolve('sent');
+      await stale;
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop['completion']).toBe(current);
+      next.resolve('sent');
+      expect(await current).toBe('sent');
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('pauses hands-free during a send; parked clips land unsent (4813966830)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.loop.editDraft('Run the tests');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      await h.loop.pauseListening();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(h.loop['capture']).toBeNull();
+      send.resolve('sent');
+      expect(await finished).toBe('sent');
+      await flush();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.store.draft().text).toBe('then lint the lib');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.micState()).toBe('hands-free-paused');
+    });
+
+    it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop['speak']('First reply.', 'reply', 'reply:1');
+      h.loop.onPendingPrompt('Approve the plan?');
+      h.loop['speak']('Second reply.', 'reply', 'reply:2');
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      h.loop.toggleOutputPause();
+      h.store.setCaption('agent', 'First reply.');
+      h.loop.silenceSpeech();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.store.caption()).toBeNull();
+    });
+
+    it('Undo never overwrites words typed after the cancel (4813966840)', () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Old words');
+      h.loop.cancelDraft();
+      expect(h.store.toast()?.action).toBe('undo');
+      h.loop.editDraft('New words');
+      const { generation } = h.loop['draft'].snapshot();
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('New words');
+      expect(h.loop['draft'].snapshot().generation).toBe(generation);
+      // The offer survives for when the new draft is cleared (NR-01).
+      h.loop.editDraft('');
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('Old words');
+    });
+
+    it('Undo never drops a clip narrated after the cancel (4813966840)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Old words');
+      h.loop.cancelDraft();
+      await h.loop.start();
+      void h.loop['onClip'](clip('n'));
+      h.loop.undoCancel();
+      await h.transcribe('n', 'Fresh words');
+      expect(h.store.draft().text).toBe('Fresh words');
+    });
+
+    it('clears the send error on edit and on a new capture (4813966846)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      h.submitDraft.mockRejectedValueOnce(new Error('down'));
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.sendError()).toBe('failed');
+      h.loop.editDraft('Ship it now');
+      expect(h.store.sendError()).toBeNull();
+      h.store.setSendError('question');
+      expect(await h.loop.start()).toBe(true);
+      expect(h.store.sendError()).toBeNull();
+    });
+
+    it('Retry microphone in PTT clears the error without opening a held mic (4813966819)', async () => {
+      const h = createHarness('ptt');
+      h.store.setVoiceError({ kind: 'mic-unavailable', message: 'Microphone is unavailable.' });
+      h.store.setMicState('error');
+      expect(await h.loop.start()).toBe(false);
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(h.store.voiceError()).toBeNull();
+      expect(h.store.micState()).toBe('idle');
+      expect(await h.loop.startPtt()).toBe(true);
+      expect(h.store.micState()).toBe('ptt-held');
+    });
+  });
+
   describe('turns and exit', () => {
     it('queues a second armed turn behind the first boundary', async () => {
       const h = createHarness('hands-free');

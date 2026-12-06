@@ -1,6 +1,9 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type { CommandVoiceOutputState } from '../model/command-center.store';
-import { CommandVoiceOutputControlsComponent } from './command-voice-output-controls.component';
+import {
+  CommandVoiceOutputControlsComponent,
+  SKIPPED_LABEL_MS,
+} from './command-voice-output-controls.component';
 
 type Fixture = ComponentFixture<CommandVoiceOutputControlsComponent>;
 
@@ -65,17 +68,38 @@ describe('CommandVoiceOutputControlsComponent', () => {
     }
   });
 
-  it('shows Skipped after a skip until the output state changes', () => {
+  it('keeps Skipped through the move to silent for 2.5 s (PtahReview 4813966851)', () => {
+    jest.useFakeTimers();
+    try {
+      const fixture = render('speaking');
+      const spies = spyOutputs(fixture);
+      skip(fixture).click();
+      fixture.detectChanges();
+      expect(spies.skip).toHaveBeenCalledTimes(1);
+      expect(label(fixture)).toBe('Skipped');
+      // The Skip itself moves output to silent at once; the label must survive it.
+      set(fixture, 'state', 'silent');
+      expect(label(fixture)).toBe('Skipped');
+      jest.advanceTimersByTime(SKIPPED_LABEL_MS - 1);
+      fixture.detectChanges();
+      expect(label(fixture)).toBe('Skipped');
+      jest.advanceTimersByTime(1);
+      fixture.detectChanges();
+      expect(label(fixture)).toBe('Quiet');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('newer speech replaces Skipped at once', () => {
     const fixture = render('speaking');
-    const spies = spyOutputs(fixture);
     skip(fixture).click();
-    fixture.detectChanges();
-    expect(spies.skip).toHaveBeenCalledTimes(1);
-    expect(label(fixture)).toBe('Skipped');
     set(fixture, 'state', 'silent');
-    expect(label(fixture)).toBe('Quiet');
+    expect(label(fixture)).toBe('Skipped');
     set(fixture, 'state', 'speaking');
     expect(label(fixture)).toBe('Speaking');
+    set(fixture, 'state', 'silent');
+    expect(label(fixture)).toBe('Quiet');
   });
 
   it('toggles mute in any state with a pressed state', () => {

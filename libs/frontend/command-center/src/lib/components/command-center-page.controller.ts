@@ -427,7 +427,7 @@ export class CommandCenterPageController {
     // Queued turns are dropped with the awaited one, so none stays awaited untracked.
     this.voice.abandonAllTurns();
     this.clearArmedTurns();
-    this.voice.interruptSpeech();
+    this.voice.silenceSpeech();
     return this.coordinator.stop();
   }
   /**

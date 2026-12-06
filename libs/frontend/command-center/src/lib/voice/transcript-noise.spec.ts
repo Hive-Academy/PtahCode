@@ -101,3 +101,23 @@ describe('filterTranscriptNoise numbers (CodeRabbit 4813752636)', () => {
     expect(filterTranscriptNoise(input)).toBe(expected);
   });
 });
+
+describe('filterTranscriptNoise real words (PtahReview 4813966800)', () => {
+  it.each([
+    ['ER diagram', 'Draw the ER diagram', 'Draw the ER diagram'],
+    ['ERM schema', 'Update the ERM schema', 'Update the ERM schema'],
+    ['4 mm', 'Set the padding to 4 mm.', 'Set the padding to 4 mm.'],
+    ['MM unit after a number', 'Use 12 MM bolts', 'Use 12 MM bolts'],
+  ])('keeps %s', (_label, input, expected) => {
+    expect(filterTranscriptNoise(input)).toBe(expected);
+  });
+
+  it.each([
+    ['lowercase hesitations', 'um, uh, erm, hmm, mhm, deploy it', 'deploy it'],
+    ['sentence-start hesitation', 'Erm, deploy it', 'deploy it'],
+    ['mm not after a number', 'mm, run the tests', 'run the tests'],
+    ['mm after a number with a comma', 'set 4, mm, items', 'set 4, items'],
+  ])('still drops %s', (_label, input, expected) => {
+    expect(filterTranscriptNoise(input)).toBe(expected);
+  });
+});

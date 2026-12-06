@@ -178,6 +178,18 @@ export class TtsPlaybackQueue {
     this.invalidate(group);
   }
 
+  /**
+   * Stop work: drops every queued and active group, keeping invalidations and mute. Like
+   * Skip, the user's pause ends with it: output becomes silent, not a hidden pause.
+   */
+  public skipAll(): void {
+    const groups = this.pending.map((entry) => entry.sentence.group);
+    if (this.active) groups.push(this.active.entry.sentence.group);
+    if (groups.length === 0) return;
+    this.paused = false;
+    for (const group of groups) this.invalidate(group);
+  }
+
   /** Lifecycle reset: drops everything and forgets invalidations. */
   public clear(): void {
     this.staleThrough.clear();

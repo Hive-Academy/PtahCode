@@ -210,6 +210,17 @@ describe('CommandMicControlsComponent', () => {
       expect(spies.start).toHaveBeenCalledTimes(2);
     });
 
+    it('pauses listening during a send and keeps the meter live (PtahReview 4813966830)', () => {
+      const fixture = render({ mode: 'hands-free', state: 'sending' });
+      const spies = spyOutputs(fixture);
+      expect(primary(fixture).textContent?.trim()).toBe('Pause listening');
+      expect(meter(fixture).getAttribute('data-mic-open')).toBe('true');
+      expect(meter(fixture).getAttribute('aria-hidden')).toBeNull();
+      primary(fixture).click();
+      expect(spies.pauseListening).toHaveBeenCalledTimes(1);
+      expect(spies.start).not.toHaveBeenCalled();
+    });
+
     it('locks the mode menu for a paused hands-free draft (CodeRabbit 4813752567)', () => {
       const fixture = render({ mode: 'hands-free', state: 'hands-free-paused', hasDraft: true });
       expect(fixture.componentInstance.modeLocked()).toBe(true);

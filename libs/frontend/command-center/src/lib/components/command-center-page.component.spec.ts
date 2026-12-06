@@ -682,6 +682,63 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
+  it.each([
+    ['window blur', () => window.dispatchEvent(new Event('blur'))],
+    [
+      'hidden document',
+      () => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      },
+    ],
+  ] as const)(
+    'cancels a keyboard push-to-talk hold without sending on %s (PtahReview 4813966816)',
+    (_label, lose) => {
+      store.setMicMode('ptt');
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      const press = (type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
+        host.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+      for (const hold of [
+        { key: ' ', code: 'Space' },
+        { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true },
+      ]) {
+        jest.clearAllMocks();
+        press('keydown', hold);
+        expect(controller.voice.startPtt).toHaveBeenCalledTimes(1);
+        lose();
+        expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+        // The lost keyup can no longer release (send) anything.
+        press('keyup', hold);
+        expect(controller.voice.releasePtt).not.toHaveBeenCalled();
+        expect(controller.voice.finishDraft).not.toHaveBeenCalled();
+      }
+      // Without a hold, blur does nothing.
+      lose();
+      expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+      fixture.destroy();
+    },
+  );
+
+  it('cancels a keyboard hold when focus leaves the page host, not when it moves inside', () => {
+    store.setMicMode('ptt');
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    host.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    const inside = host.querySelector('button') as HTMLElement;
+    host.dispatchEvent(new FocusEvent('focusout', { relatedTarget: inside }));
+    expect(controller.voice.cancelDraft).not.toHaveBeenCalled();
+    host.dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside }));
+    expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+    outside.remove();
+    fixture.destroy();
+  });
+
   it('binds the selected session ID, live duration and mic-open caption state', () => {
     controller.selectedSessionId.set('sdk-session-7');
     controller.liveDurationMs.set(65_000);

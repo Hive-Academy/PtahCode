@@ -189,7 +189,9 @@ export class CommandMicControlsComponent {
     const level = this.inputLevel();
     return Math.round(Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0)) * 100);
   });
-  public readonly micOpen = computed(() => MIC_OPEN_STATES.has(this.state()));
+  /** Hands-free keeps capturing during a send, so the meter stays live then. */
+  public readonly micOpen = computed(() =>
+    MIC_OPEN_STATES.has(this.state()) || (this.state() === 'sending' && this.mode() === 'hands-free'));
   public readonly modeLocked = computed(() =>
     MODE_LOCKED_STATES.has(this.state()) ||
     (this.hasDraft() && (this.state() === 'hands-free-listening' || this.state() === 'hands-free-paused')));
@@ -252,12 +254,14 @@ export class CommandMicControlsComponent {
 
   protected onPrimaryClick(): void {
     const state = this.state();
-    if (state === 'sending' || this.mode() === 'ptt') return;
+    if (this.mode() === 'ptt') return;
     if (this.mode() === 'hands-free') {
-      if (state === 'hands-free-listening') this.pauseListening.emit();
+      // Pause works during a send too: the device is released and the send still settles.
+      if (state === 'hands-free-listening' || state === 'sending') this.pauseListening.emit();
       else this.start.emit();
       return;
     }
+    if (state === 'sending') return;
     if (this.tapCapturing()) this.finish.emit();
     else this.start.emit();
   }

@@ -225,6 +225,8 @@ describe('resolveDockKeydown', () => {
     expect(key(field, narrate, { micMode: 'ptt' })).toBe('pttStart');
     expect(key(field, narrate, { micMode: 'hands-free', micState: 'hands-free-listening' })).toBe('pauseListening');
     expect(key(field, narrate, { micMode: 'hands-free', micState: 'hands-free-paused' })).toBe('start');
+    // PtahReview 4813966830: a hands-free send keeps the mic open, so the shortcut pauses it.
+    expect(key(field, narrate, { micMode: 'hands-free', micState: 'sending' })).toBe('pauseListening');
     expect(key(field, { ...narrate, repeat: true })).toBeNull();
     expect(key(field, { ...narrate, isComposing: true })).toBeNull();
   });

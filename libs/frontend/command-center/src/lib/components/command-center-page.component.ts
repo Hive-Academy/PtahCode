@@ -77,6 +77,9 @@ const CAPTION_RESERVE_PX = 72;
     '(pointerdown)': 'activateDisplaySource()',
     '(keydown)': 'onKeydown($event)',
     '(keyup)': 'onKeyup($event)',
+    '(focusout)': 'onFocusOut($event)',
+    '(window:blur)': 'abandonKeyHold()',
+    '(document:visibilitychange)': 'onVisibilityChange()',
   },
   imports: [
     CommandSceneComponent,
@@ -354,7 +357,9 @@ export class CommandCenterPageComponent {
     return draft.text.trim() !== '' || draft.pendingClips > 0;
   });
   /** The caption strip holds agent sentences while the mic is capturing (design §4). */
-  public readonly micOpen = computed(() => isMicOpen(this.page.store.micState()));
+  public readonly micOpen = computed(() =>
+    isMicOpen(this.page.store.micState(), this.page.store.micMode()),
+  );
   /** A supported ordinary question is pending: the draft answers it instead of sending. */
   public readonly answersQuestion = computed(
     () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
@@ -465,6 +470,24 @@ export class CommandCenterPageComponent {
     if (this.heldTalkKey === null || event.code !== this.heldTalkKey) return;
     event.preventDefault();
     this.releaseTalk();
+  }
+
+  /**
+   * A keyboard push-to-talk hold whose keyup can no longer reach the page host (window
+   * blur, hidden document, focus leaving the page) is cancelled without sending.
+   */
+  public abandonKeyHold(): void {
+    if (this.heldTalkKey !== null) this.cancelDraft();
+  }
+
+  public onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && this.host.nativeElement.contains(next)) return;
+    this.abandonKeyHold();
+  }
+
+  public onVisibilityChange(): void {
+    if (document.visibilityState === 'hidden') this.abandonKeyHold();
   }
 
   private runKeyAction(action: DockKeyAction): void {

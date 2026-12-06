@@ -343,6 +343,13 @@ export class CommandVoiceLoop {
     this.updateOutputState();
   }
 
+  /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
+  public silenceSpeech(): void {
+    this.playback.skipAll();
+    if (this.store.caption()?.role !== 'user') this.cutCaption();
+    this.updateOutputState();
+  }
+
   public retrySpeech(): void {
     if (!this.lastReply) return;
     this.store.setVoiceError(null);
@@ -447,6 +454,12 @@ export class CommandVoiceLoop {
   public async start(): Promise<boolean> {
     if (this.capture) return true;
     if (this.store.micState() === 'sending') return false;
+    // PTT opens only under a hold; a bare start (Retry microphone) only clears the error.
+    if (this.store.micMode() === 'ptt' && this.pttPressedAt === null) {
+      this.store.setVoiceError(null);
+      this.settleMic('idle');
+      return false;
+    }
     this.starting ??= this.openCapture().finally(() => {
       this.starting = null;
     });
@@ -496,6 +509,7 @@ export class CommandVoiceLoop {
     }
     this.capture = capture;
     this.store.setVoiceError(null);
+    this.store.setSendError(null);
     if (!this.active) {
       this.active = true;
       this.firstReplyAfterStart = true;
@@ -723,10 +737,11 @@ export class CommandVoiceLoop {
     this.store.setDraft(this.draft.snapshot());
   }
 
+  /** Hands-free paused during a send (device already released) stays paused afterwards. */
   private restingMicState(): CommandMicState {
-    return this.store.micMode() === 'hands-free' && this.capture
-      ? 'hands-free-listening'
-      : 'idle';
+    if (this.store.micMode() !== 'hands-free') return 'idle';
+    if (this.capture) return 'hands-free-listening';
+    return this.store.micState() === 'hands-free-paused' ? 'hands-free-paused' : 'idle';
   }
 
   private settleMic(state: CommandMicState): void {
@@ -745,13 +760,16 @@ export class CommandVoiceLoop {
    * silently, and a draft with any failed clip waits for the user's Retry or Remove.
    */
   private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
+    if (this.completion) return this.completion;
     let result: SubmitDraftResult | null = null;
-    this.completion ??= this.runFinish(auto)
+    const completion: Promise<SubmitDraftResult | null> = this.runFinish(auto)
       .then((value) => {
         result = value;
         return value;
       })
       .finally(() => {
+        // A finish retired by exit or cancel no longer owns the mic, window or slot.
+        if (this.completion !== completion) return;
         this.completion = null;
         // Every exit path, including a generation change mid-finish, leaves 'sending'
         // with the device released outside hands-free, so state and device agree.
@@ -761,7 +779,8 @@ export class CommandVoiceLoop {
         }
         this.releaseParkedClips(result);
       });
-    return this.completion;
+    this.completion = completion;
+    return completion;
   }
 
   /** Clips that closed while a draft was submitting start the next draft, in capture order. */
@@ -821,9 +840,9 @@ export class CommandVoiceLoop {
       result = 'failed';
       threw = true;
     }
-    this.pendingSendOrigin = null;
     // An exit or cancel retired this draft mid-send; the next draft owns the mic state.
     if (this.draft.snapshot().generation !== snapshot.generation) return result;
+    this.pendingSendOrigin = null;
     if (threw) {
       this.store.setSendError('failed');
       this.store.setToast({
@@ -844,6 +863,7 @@ export class CommandVoiceLoop {
   public editDraft(text: string): void {
     if (this.store.micState() === 'sending') return;
     this.draft.edit(text);
+    this.store.setSendError(null);
     this.publishDraft();
   }
 
@@ -857,6 +877,7 @@ export class CommandVoiceLoop {
     }
     this.pttPressedAt = null;
     if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+    this.completion = null;
     this.cancelled = snapshot.text.trim()
       ? {
           text: snapshot.text,
@@ -881,6 +902,10 @@ export class CommandVoiceLoop {
   /** No-op while sending; the cancelled text stays so Undo works once the send settles. */
   public undoCancel(): void {
     if (this.store.micState() === 'sending') return;
+    const current = this.draft.snapshot();
+    // Undo never overwrites words or clips that arrived after the cancel; the offer stays
+    // for when the new draft is sent or cleared (NR-01).
+    if (current.text.trim() || current.segments.some((s) => s.kind === 'clip')) return;
     const cancelled = this.cancelled;
     this.cancelled = null;
     if (!cancelled || this.now() > cancelled.expiresAt) return;
@@ -935,7 +960,10 @@ export class CommandVoiceLoop {
     await this.finishDraft();
   }
 
-  /** Hands-free only: releases the mic and its lock without touching the draft. */
+  /**
+   * Hands-free only: releases the mic and its lock without touching the draft. During a
+   * send the send still settles; clips parked so far go to the next draft unsent.
+   */
   public async pauseListening(): Promise<void> {
     if (this.store.micMode() !== 'hands-free') return;
     if (this.utteranceOpen) this.capture?.discardUtterance();
@@ -962,6 +990,7 @@ export class CommandVoiceLoop {
     this.active = false;
     this.options.onTurnsAbandoned?.();
     this.resetTurnState();
+    this.completion = null;
     this.draft.reset();
     this.retainedClips.clear();
     this.submitWindow.discard();

@@ -20,6 +20,16 @@ const MUSIC_NOTES = /[♩♪♫♬]/gu;
 
 /** Standalone hesitation tokens: um, uh, uhm, erm, er, hmm, hm, mm, mhm and stretched forms. */
 const FILLER = /^(?:u+m+|u+h+m*|e+r+m*|h+m+|m{2,}|mhm)$/iu;
+/** An all-caps token ("ER", "ERM", "MM") is an acronym or name, not a hesitation. */
+const ALL_CAPS = /^\p{Lu}{2,}$/u;
+const MILLIMETRE = /^m{2}$/iu;
+const ENDS_WITH_NUMBER = /\p{N}$/u;
+
+/** A filler unless it is all caps, or "mm" used as a unit after a number ("4 mm"). */
+function isFiller(core: string, previous: string | undefined): boolean {
+  if (!FILLER.test(core) || ALL_CAPS.test(core)) return false;
+  return !(MILLIMETRE.test(core) && previous !== undefined && ENDS_WITH_NUMBER.test(previous));
+}
 
 const ATTACHABLE_PUNCTUATION = /^[,.;:!?…]+$/u;
 const TERMINAL_PUNCTUATION = /[.!?…]/u;
@@ -55,7 +65,7 @@ function removeFillers(text: string): string {
   for (const token of text.split(/\s+/u)) {
     if (!token) continue;
     const [, , core = '', trailing = ''] = WORD_CORE.exec(token) ?? [];
-    const dropped = FILLER.test(core) ? trailing : !core && ATTACHABLE_PUNCTUATION.test(token) ? token : null;
+    const dropped = isFiller(core, kept[kept.length - 1]) ? trailing : !core && ATTACHABLE_PUNCTUATION.test(token) ? token : null;
     if (dropped === null) {
       kept.push(token);
       continue;

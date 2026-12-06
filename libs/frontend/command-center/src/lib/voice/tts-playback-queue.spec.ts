@@ -450,6 +450,31 @@ describe('TtsPlaybackQueue', () => {
     });
   });
 
+  describe('skipAll (PtahReview 4813966834)', () => {
+    it('drops every queued group, including a paused one, and refuses their late sentences', async () => {
+      const { synth, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      queue.enqueue(sentence(1, 'reply-1'));
+      queue.enqueue(sentence(2, 'status:a'));
+      queue.enqueue(sentence(3, 'prompt'));
+      await resolve(1);
+      queue.setPaused(true);
+      queue.skipAll();
+      expect(handles[0].stopped).toBe(true);
+      expect(queue.hasPending).toBe(false);
+      expect(queue.isPlaying).toBe(false);
+      expect(queue.isPaused).toBe(false);
+      queue.enqueue(sentence(4, 'reply-1'));
+      expect(queue.hasPending).toBe(false);
+      queue.enqueue(sentence(5, 'reply-2'));
+      // Settle the dropped groups' in-flight synthesis so the next reply can play.
+      await resolve(2);
+      await resolve(3);
+      await resolve(5);
+      expect(events.at(-1)).toEqual(['playing', 5]);
+    });
+  });
+
   describe('mute', () => {
     it('drops queued audio and new sentences without touching the capture hold', async () => {
       const { synth, resolve } = controlledSynth();

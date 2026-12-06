@@ -287,12 +287,15 @@ describe('CommandCenterPageController', () => {
 
   it('routes start to the voice loop and Stop work to the coordinator only', async () => {
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
+    // PtahReview 4813966834: Stop work silences all queued speech, not one group.
+    const silence = jest.spyOn(page.voice, 'silenceSpeech');
     const interrupt = jest.spyOn(page.voice, 'interruptSpeech');
     await page.startVoice();
     expect(coordinator.stop).not.toHaveBeenCalled();
     await page.stopWork();
     expect(start).toHaveBeenCalledTimes(1);
-    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(silence).toHaveBeenCalledTimes(1);
+    expect(interrupt).not.toHaveBeenCalled();
     expect(coordinator.stop).toHaveBeenCalledTimes(1);
   });
 
