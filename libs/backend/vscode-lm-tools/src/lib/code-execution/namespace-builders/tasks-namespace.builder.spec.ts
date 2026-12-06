@@ -90,6 +90,7 @@ function build(
   tasks: readonly TaskSpecSummary[] = [],
   endHookReader?: TaskEndRunReaderLike,
   onStatusTransition = jest.fn(),
+  onTaskCreated = jest.fn(),
 ): Harness {
   const writer = {
     create: jest.fn().mockResolvedValue({
@@ -119,6 +120,7 @@ function build(
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => ROOT,
       onStatusTransition,
+      onTaskCreated,
       ...(endHookReader ? { getEndHookReader: () => endHookReader } : {}),
     }),
   };
@@ -312,6 +314,53 @@ describe('ptah_task_create — metadata reaches the writer', () => {
         estimate: 'Medium',
       }).success,
     ).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ptah_task_create — `onTaskCreated` (TASK_2026_2415)
+// ---------------------------------------------------------------------------
+
+describe('ptah_task_create — caller session linking', () => {
+  it('fires onTaskCreated with sessionId/workspaceRoot/taskId when a caller session id is passed', async () => {
+    const onTaskCreated = jest.fn();
+    const { tasks } = build([], undefined, jest.fn(), onTaskCreated);
+
+    const result = await tasks.create(
+      { title: 'Created by an agent', type: 'FEATURE' },
+      'session-abc',
+    );
+
+    expect(result.ok).toBe(true);
+    expect(onTaskCreated).toHaveBeenCalledTimes(1);
+    expect(onTaskCreated).toHaveBeenCalledWith({
+      sessionId: 'session-abc',
+      workspaceRoot: ROOT,
+      taskId: 'TASK_2026_400',
+    });
+  });
+
+  it('does not fire onTaskCreated when no caller session id is passed', async () => {
+    const onTaskCreated = jest.fn();
+    const { tasks } = build([], undefined, jest.fn(), onTaskCreated);
+
+    const result = await tasks.create({ title: 'Created anonymously', type: 'FEATURE' });
+
+    expect(result.ok).toBe(true);
+    expect(onTaskCreated).not.toHaveBeenCalled();
+  });
+
+  it('does not fire onTaskCreated when the create fails', async () => {
+    const onTaskCreated = jest.fn();
+    const { tasks, writer } = build([], undefined, jest.fn(), onTaskCreated);
+    writer.create.mockResolvedValueOnce({
+      success: false,
+      error: { message: 'boom', code: 'WRITE_FAILED' },
+    });
+
+    await tasks.create({ title: 'Will fail', type: 'FEATURE' }, 'session-abc');
+
+    expect(onTaskCreated).not.toHaveBeenCalled();
   });
 });
 

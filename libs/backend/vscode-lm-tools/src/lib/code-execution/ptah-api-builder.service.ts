@@ -1038,6 +1038,20 @@ export class PtahAPIBuilder {
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
           onStatusTransition: (event) => this.taskTransitions?.notify(event),
+          onTaskCreated: (event) => {
+            const callerWorktreePath = this.taskSessionStore?.getOrganization(
+              event.workspaceRoot,
+              event.sessionId,
+            )?.worktreePath;
+            if (!callerWorktreePath) return;
+            this.sessionOrganizationRecorder?.linkTask({
+              sessionId: event.sessionId,
+              workspaceRootHint: event.workspaceRoot,
+              taskId: event.taskId,
+              role: 'primary',
+              source: 'agent',
+            });
+          },
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,

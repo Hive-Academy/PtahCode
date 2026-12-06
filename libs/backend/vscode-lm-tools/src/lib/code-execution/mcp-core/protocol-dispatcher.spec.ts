@@ -1341,6 +1341,32 @@ describe('tools/call — task specs routing', () => {
     expect(tasks.update).toHaveBeenCalledWith(args, 'sdk-caller');
   });
 
+  // TASK_2026_2415: mirrors the ptah_task_update caller-session threading
+  // above — ptah_task_create must link the new task to the calling session
+  // the same way, via the same getCallerSessionId() source.
+  it('passes the authenticated caller session to the task create namespace', async () => {
+    const { tasks, deps } = buildTasksApi();
+    const args = { title: 'New', type: 'FEATURE' };
+    await handleMCPRequest(makeRequest({
+      id: 'attributed-create',
+      method: 'tools/call',
+      _callerSessionId: 'sdk-caller',
+      params: { name: 'ptah_task_create', arguments: args },
+    }), deps);
+    expect(tasks.create).toHaveBeenCalledWith(args, 'sdk-caller');
+  });
+
+  it('omits the caller session argument from the task create namespace when unauthenticated', async () => {
+    const { tasks, deps } = buildTasksApi();
+    const args = { title: 'New', type: 'FEATURE' };
+    await handleMCPRequest(makeRequest({
+      id: 'anon-create',
+      method: 'tools/call',
+      params: { name: 'ptah_task_create', arguments: args },
+    }), deps);
+    expect(tasks.create).toHaveBeenCalledWith(args);
+  });
+
   // TASK_2026_559 Batch 15 r1 S1: the page is sized by the SAME test the
   // result budget applies, so the budget step never cuts inside a row.
   it('hands ptah_task_list the result-budget test so the page fits whole', async () => {

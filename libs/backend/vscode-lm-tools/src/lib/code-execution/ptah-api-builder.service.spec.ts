@@ -840,6 +840,16 @@ function buildTestBuilder(
   codexPermissionReader?: NativePermissionReader,
   liveChatSessions?: LiveChatSessionResolver,
   providerSessionPermissionReader?: NativePermissionReader,
+  taskSessionStore?: {
+    listTaskLinks(
+      root: string,
+      taskIds: readonly string[],
+    ): Array<{ sessionId: string }>;
+    getOrganization(
+      root: string,
+      sessionId: string,
+    ): { worktreePath?: string; branch?: string } | null;
+  },
 ): PtahAPIBuilder {
   return new PtahAPIBuilder(
     {} as unknown as WorkspaceAnalyzerService,
@@ -896,7 +906,7 @@ function buildTestBuilder(
     codexPermissionReader,
     undefined, // taskEndDetector
     undefined, // closeOutPrStatus
-    undefined, // taskSessionStore
+    taskSessionStore,
     undefined, // taskCloseOutService
     liveChatSessions,
     providerSessionPermissionReader,
@@ -1685,5 +1695,152 @@ describe('PtahAPIBuilder.build() — sessionOrganization.linkTask (TASK_2026_580
     expect(result).toEqual(
       expect.objectContaining({ ok: false, error: 'organization-unavailable' }),
     );
+  });
+});
+
+/**
+ * TASK_2026_2415: when `ptah_task_create` carries a caller session id, the
+ * `tasks` namespace's `onTaskCreated` hook links the new task to that
+ * session — but only when the calling session's OWN organization row
+ * already shows it is running in a registered worktree. `buildTasksNamespace`
+ * is mocked by the barrel mock at the top of this file (returns `{}`), so
+ * this reads the `deps` object the builder actually received and invokes
+ * `onTaskCreated` directly, the same way the `gitDeps`/`harness` tests above
+ * exercise other namespace wiring.
+ */
+describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)', () => {
+  const ROOT = 'D:\\worktree-root';
+  const SESSION_ID = 'caller-session-id';
+  const TASK_ID = 'TASK_2026_2415_new';
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  function makeRecorder(): ISessionOrganizationRecorder {
+    return {
+      recordWorktree: jest.fn(),
+      recordLineage: jest.fn(),
+      linkTask: jest.fn(),
+      addPrLink: jest.fn(),
+      recordAgentStartedSession: jest.fn(),
+    };
+  }
+
+  function getOnTaskCreated(
+    recorder: ISessionOrganizationRecorder | undefined,
+    taskSessionStore:
+      | {
+          listTaskLinks(
+            root: string,
+            taskIds: readonly string[],
+          ): Array<{ sessionId: string }>;
+          getOrganization(
+            root: string,
+            sessionId: string,
+          ): { worktreePath?: string; branch?: string } | null;
+        }
+      | undefined,
+  ): (event: {
+    sessionId: string;
+    workspaceRoot: string;
+    taskId: string;
+  }) => void {
+    buildTestBuilder(
+      makeRawWorkspaceProvider(),
+      makeSessionManager(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      recorder,
+      makeLogger(),
+      undefined,
+      undefined,
+      undefined,
+      taskSessionStore,
+    ).build();
+    const deps = jest.mocked(namespaceBuilders.buildTasksNamespace).mock
+      .calls.at(-1)?.[0] as
+      | {
+          onTaskCreated?: (event: {
+            sessionId: string;
+            workspaceRoot: string;
+            taskId: string;
+          }) => void;
+        }
+      | undefined;
+    const onTaskCreated = deps?.onTaskCreated;
+    if (!onTaskCreated) throw new Error('onTaskCreated was not wired');
+    return onTaskCreated;
+  }
+
+  it('links the task when the caller session already has a worktreePath', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(recorder, taskSessionStore);
+
+    onTaskCreated({ sessionId: SESSION_ID, workspaceRoot: ROOT, taskId: TASK_ID });
+
+    expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(ROOT, SESSION_ID);
+    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+    expect(recorder.linkTask).toHaveBeenCalledWith({
+      sessionId: SESSION_ID,
+      workspaceRootHint: ROOT,
+      taskId: TASK_ID,
+      role: 'primary',
+      source: 'agent',
+    });
+  });
+
+  it('does nothing when the caller session has no worktreePath', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({}),
+    };
+    const onTaskCreated = getOnTaskCreated(recorder, taskSessionStore);
+
+    onTaskCreated({ sessionId: SESSION_ID, workspaceRoot: ROOT, taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when getOrganization returns null', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue(null),
+    };
+    const onTaskCreated = getOnTaskCreated(recorder, taskSessionStore);
+
+    onTaskCreated({ sessionId: SESSION_ID, workspaceRoot: ROOT, taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when taskSessionStore is undefined', () => {
+    const recorder = makeRecorder();
+    const onTaskCreated = getOnTaskCreated(recorder, undefined);
+
+    onTaskCreated({ sessionId: SESSION_ID, workspaceRoot: ROOT, taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when sessionOrganizationRecorder is undefined', () => {
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: ROOT }),
+    };
+    const onTaskCreated = getOnTaskCreated(undefined, taskSessionStore);
+
+    // Must not throw even though there is no recorder to call.
+    expect(() =>
+      onTaskCreated({ sessionId: SESSION_ID, workspaceRoot: ROOT, taskId: TASK_ID }),
+    ).not.toThrow();
   });
 });
