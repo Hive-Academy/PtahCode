@@ -55,6 +55,7 @@ export class LaneOutcomeReader implements LaneOutcomeQueries {
   async recentWorkspaceOutcomes(window: { readonly sinceMs: number }): Promise<readonly LaneOutcomeSummary[]> {
     try {
       const rows = await this.store.listRecent(window.sinceMs, this.activeRoot());
+      if (rows.length > READ_LIMIT) this.logger.warn('Outcome workspace read capped', { count: rows.length });
       return await this.join(rows.slice(0, READ_LIMIT));
     } catch (error: unknown) {
       // degradation-audit: reported - the matrix read port requires a resolved empty result after a logged store failure.
