@@ -315,7 +315,7 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 
 ### Task 6.1: windowKind on recent-usage-limit fact and card — DONE
 
-## Batch 7: Evidence namespace stop mapping (Component 6) — PENDING
+## Batch 7: Evidence namespace stop mapping (Component 6) — DONE (commit ba4db52610)
 
 - Shape: logic
 - Estimated weight (tokens): ~10.5k
@@ -338,12 +338,22 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Tasks: 2 | Depends on: Batches 2, 4, 5, 6
 - Phase: B | Phase review: code-logic (Phase B)
 
-### Task 7.0: Sibling-branch check — PENDING
+### Task 7.0: Sibling-branch check — DONE
 
 - Coordinator step: `git fetch origin`; if `feat/limit-followups` is merged into `origin/main`,
   `git merge origin/main` (never rebase) before the executor starts.
+- Result: sibling merged as PR #1688 (`750e650445`); merged clean, no manual conflicts, no
+  migration added (0089 stays ours).
 
-### Task 7.1: Stop spread + compactOutcome fields — PENDING
+### Task 7.1: Stop spread + compactOutcome fields — DONE
+
+- `npm run verify -- --related -p @ptah-extension/vscode-lm-tools` surfaced one pre-existing
+  failure in `lane-usage.tool.spec.ts` ("U5/U6 grok with a recent usage-limit failure"),
+  confirmed unrelated by re-running it with this batch's changes stashed (still fails
+  identically). It is Batch 8's own concern (`whyOf`/`formatAgentList` not yet aligned with
+  Batch 2's confirmed-room/near-limit override rule) — left for Batch 8 to fix, not re-run
+  here. Narrow jest run on just `agent-namespace.limits.spec.ts`: 20/20 passed. Lint+typecheck
+  for `@ptah-extension/vscode-lm-tools`: 2/2 tasks passed.
 
 ## Batch 8: ptah_lane_usage report and pin warning (Component 7) — PENDING
 

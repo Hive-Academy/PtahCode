@@ -1,8 +1,8 @@
 # Status - TASK_2026_2408_b61a
 
-Updated: 2026-12-06 (Phase A review closed APPROVED; starting Wave 3 / Batch 7)
+Updated: 2026-12-06 (Batch 7 done; starting Batch 8)
 
-## Done (7/10 batches, all committed on feat/limit-window-reset, no push yet)
+## Done (8/10 batches, all committed on feat/limit-window-reset, no push yet)
 
 | Batch | What | Commit |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ Updated: 2026-12-06 (Phase A review closed APPROVED; starting Wave 3 / Batch 7)
 | 4 | Lane-outcomes schema + store (column map, fixtures) | e1b72a8148 |
 | 5 | APM live stamping + outcome writer | 2e904769cf |
 | 6 | Router recent-limit fact + warning card | ab889a46e9 |
+| 7 | Evidence namespace stop mapping (laneStops spread, compactOutcome) | ba4db52610 |
 
 Wave-1 and Wave-2 bookkeeping fixed in `batches.md` by `2c5cdc1f8a` and `7c8d74af61`
 (the latter from this session, after a stream-exit left 4-6 marked PENDING despite being
@@ -78,11 +79,34 @@ column-map lines (`sqlite-lane-outcome.store.ts:85-86`) survived intact. Reran t
 Task 7.0 (sibling-branch check) is now satisfied: the sibling is merged into main and we're
 merged up to date with it.
 
+## Batch 7 — DONE (commit ba4db52610)
+
+`laneStops()` now spreads `stopWindowKind`/`stopResetSource` onto the `LaneStopSignal`s it
+builds; `LaneLocalOutcome` widened with `limitWindowKind?`/`limitResetAt?` and `compactOutcome()`
+copies both (closes the Blocking review-round-2 finding: these fields used to get silently
+dropped before reaching the router). Added 2 regression tests to
+`agent-namespace.limits.spec.ts`: a confirmed-room engine + fresh parsed-reset stop → `at-limit`
+(finding 7, the whole point of this task); a persisted outcome's `limitWindowKind`/`limitResetAt`
+surviving `compactOutcome()` into `recentOutcomes`.
+
+**Found but did NOT fix:** `npm run verify -- --related -p @ptah-extension/vscode-lm-tools`
+surfaced 1 pre-existing failure, `lane-usage.tool.spec.ts` "U5/U6 grok with a recent usage-limit
+failure" — `formatAgentList` doesn't yet reflect Batch 2's confirmed-room/near-limit override
+rule. Confirmed unrelated to Batch 7 by stashing this batch's changes and re-running the same
+spec file in isolation (identical failure with or without Batch 7). This is squarely Batch 8's
+job (`whyOf`/`suggestedAction` alignment, Component 7 of the plan) — left for Batch 8 to fix.
+Verified clean with a narrow run instead: `agent-namespace.limits.spec.ts` 20/20 passed directly
+via `npx jest --runTestsByPath`; lint+typecheck for `@ptah-extension/vscode-lm-tools` 2/2 tasks
+green (`.ptah/tmp/batch7-lint-typecheck.log`).
+
 ## Remaining
 
-- Wave 3: Batch 7 (evidence namespace stop mapping, building on the now-merged
-  `agent-limit-evidence.ts`), then Batch 8 (ptah_lane_usage report + pin warning), sequential,
-  same project (vscode-lm-tools). Starting now.
+- Batch 8 (`ptah_lane_usage` report + pin warning, same project, sequential after Batch 7):
+  fix the pre-existing `lane-usage.tool.spec.ts` failure above as part of its own scope (align
+  `whyOf`/`suggestedAction` with the confirmed-room/near-limit override rule), plus the rest of
+  plan Component 7 (`earliestPoolReset`, lane row type, stale comment in `agent-limit.state.ts`,
+  `spawn-route-resolver.ts` — no source change expected there per the plan, ptah-tools.md
+  already done in Batch 9). Starting now.
 - Wave 4: Batch 10 (cross-component regression, senior-tester), after 7/8/9 committed. No
   separate "Phase B" review was ever spawned for this task — re-check batches.md's per-batch
   "Phase review" lines before Wave 4 to confirm whether 7/8 need their own cross-side review or
