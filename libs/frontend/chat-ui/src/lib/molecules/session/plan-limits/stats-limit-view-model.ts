@@ -205,12 +205,26 @@ function planApplicable(plan: SessionPlan) {
   };
 }
 
-/** The read failure or retry cooldown that a card keeps visible, if any. */
+/**
+ * Every status line a dense card keeps visible: the read failure, a stale
+ * "refresh failed" status, the retry cooldown and estimate-only limit hits.
+ * The card replaces these tiles, so their text must survive here. Active
+ * limit hits are not repeated: the card adds its own hit notice.
+ */
 function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
+  const lines: string[] = [];
   const failure = tiles.find(tile => tile.unavailableReason)?.unavailableReason;
-  if (failure) return failure;
-  const cooldown = tiles.find(tile => tile.kind === 'cooldown');
-  return cooldown ? `${cooldown.label}: ${cooldown.value}` : null;
+  if (failure) lines.push(failure);
+  for (const tile of tiles) {
+    if (tile.kind === 'status' && tile.id.startsWith('plan-status:') && !tile.unavailableReason) {
+      lines.push(`${tile.value}: ${tile.resetLine}`);
+    } else if (tile.kind === 'cooldown') {
+      lines.push(`${tile.label}: ${tile.value}`);
+    } else if (tile.kind === 'evidence' && tile.chip?.text === 'Estimate only') {
+      lines.push(`${tile.label} (unconfirmed estimate) · ${tile.resetLine}`);
+    }
+  }
+  return lines.length > 0 ? lines.join('. ') : null;
 }
 
 /**
