@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2408_b61a
 
-Total tasks: 16 | Batches: 10 | Complete: 4/10
+Total tasks: 16 | Batches: 10 | Complete: 7/10
 
 Root (all paths below are relative to it):
 `C:\projects\PtahCode\.claude-worktrees\feat-limit-window-reset-66c94fb17954\`
@@ -210,7 +210,7 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Result: both heads still `0088_memory_owner`; `0089` confirmed free immediately before commit.
   No renumbering needed.
 
-## Batch 4: Lane-outcomes schema + store (Component 4, store part) — PENDING
+## Batch 4: Lane-outcomes schema + store (Component 4, store part) — DONE (commit e1b72a8148)
 
 - Shape: contract
 - Estimated weight (tokens): ~25k (6 files, ~92 KB; spec files read by range)
@@ -236,17 +236,17 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Tasks: 2 | Depends on: Batches 1, 3
 - Phase: A | Phase review: code-logic (Phase A)
 
-### Task 4.1: Schema fields + column map — PENDING
+### Task 4.1: Schema fields + column map — DONE
 
 - Validation notes: corrupt values coerce to null, never throw. No KV / in-memory store edits (A2).
 
-### Task 4.2: Fixtures — PENDING
+### Task 4.2: Fixtures — DONE
 
 - Depends on: Task 4.1
 - Implementation details: add both columns to CREATE TABLE fixtures and null expectations;
   `applyMigration(db, 89)` on the `migrate === true` branch of `fixture()` alongside 54/64/78/79/85.
 
-## Batch 5: APM live stamping + outcome writer (Components 3 + 4-writer) — PENDING
+## Batch 5: APM live stamping + outcome writer (Components 3 + 4-writer) — DONE (commit 2e904769cf)
 
 - Shape: logic
 - Estimated weight (tokens): ~23k (line-ranged reads of a 5063-line service and 7799-line spec)
@@ -279,17 +279,17 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Tasks: 2 | Depends on: Batch 1 (and Batch 4 edits finished before its checks)
 - Phase: A (last batch) | Phase review: code-logic on Phase A diff
 
-### Task 5.1: Stamp stopWindowKind / stopResetSource; clear on continuation — PENDING
+### Task 5.1: Stamp stopWindowKind / stopResetSource; clear on continuation — DONE
 
 - Plan reference: implementation-plan.md:203-227
 - Validation notes: session-mismatch gate; Copilot and non-Claude stay without kind (D4, D10).
 
-### Task 5.2: Writer copies parsed reset + kind — PENDING
+### Task 5.2: Writer copies parsed reset + kind — DONE
 
 - Depends on: Task 5.1 (field semantics)
 - Validation notes: not in `recordLaneUsageOutcome` (`:167`) or subagent rows.
 
-## Batch 6: Router recent-limit fact and warning (Component 5) — PENDING
+## Batch 6: Router recent-limit fact and warning (Component 5) — DONE (commit ab889a46e9)
 
 - Shape: logic
 - Estimated weight (tokens): ~5.6k
@@ -313,7 +313,7 @@ the final entry (the rest already read `MIGRATIONS[MIGRATIONS.length - 1]` dynam
 - Tasks: 1 | Depends on: Batch 2
 - Phase: B | Phase review: code-logic (Phase B)
 
-### Task 6.1: windowKind on recent-usage-limit fact and card — PENDING
+### Task 6.1: windowKind on recent-usage-limit fact and card — DONE
 
 ## Batch 7: Evidence namespace stop mapping (Component 6) — PENDING
 
