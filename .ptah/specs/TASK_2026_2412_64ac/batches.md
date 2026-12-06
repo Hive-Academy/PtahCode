@@ -1,5 +1,8 @@
 # Batches - TASK_2026_2412_64ac (task sources phase 0, program)
 
+> **Migration numbers:** decisions.md row 47 overrides the numbers below: P1 uses 0091, and P4
+> uses 0093/0094 (ledger version 94). Re-check origin/main before writing each migration.
+
 Total phases: 6 (P5a, P1, P2, P3, P5b, P4) | Batches: 24 | Complete: 0/24
 
 Sources: `implementation-plan.md` (Gate 2 approved, Revision 2), `implementation-plan-review-r2.md`
