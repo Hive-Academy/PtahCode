@@ -36,11 +36,17 @@ const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@'],
   // Known credential shapes.
   [/\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, '[redacted]'],
-  // A quoted value after a credential name ("api_key": " a b", password='x y'):
-  // the whole quoted text, spaces included, up to the closing quote or the end
-  // of the line (a cut line can lose the closing quote).
+  // Escaped JSON (\"api_key\": \"...): escape levels cannot be told apart
+  // reliably, so drop the rest of the line.
   [
-    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*|\s+)(["'])(?:(?!\3)[^\r\n])*\3?/gi,
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(\\?["']?\s*[:=]\s*\\["'])[^\r\n]*/gi,
+    '$1$2[redacted]',
+  ],
+  // A quoted value after a credential name ("api_key": " a b", password='x y'):
+  // the whole quoted text, spaces and backslash escapes included, up to the
+  // closing quote or the end of the line (a cut line can lose the closing quote).
+  [
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*|\s+)(["'])(?:\\[^\r\n]|(?!\3)[^\r\n\\])*\3?/gi,
     '$1$2$3[redacted]$3',
   ],
   // NAME=value / name: value / name value for any name ending in a credential

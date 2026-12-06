@@ -96,6 +96,10 @@ export class RoutingAgentAdapter implements IAgentAdapter {
   verifyInstallation(): Promise<boolean> {
     return this.legacy.verifyInstallation();
   }
+  /** Shutdown is host-wide: the SDK adapter records it for every runtime. */
+  isHostShuttingDown(): boolean {
+    return this.legacy.isHostShuttingDown?.() === true;
+  }
   getHealth(): ReturnType<IAgentAdapter['getHealth']> {
     return this.legacy.getHealth();
   }

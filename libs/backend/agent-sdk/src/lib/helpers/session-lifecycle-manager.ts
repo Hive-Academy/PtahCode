@@ -336,6 +336,8 @@ export interface SlashCommandConfig {
   includePartialMessages?: boolean;
   /** Mirrors `ExecuteQueryConfig.authEnvOverride` (from a ProviderProfile). */
   authEnvOverride?: AuthEnv;
+  /** Mirrors `ExecuteQueryConfig.continuationRedelivery` (desktop main chat only). */
+  continuationRedelivery?: boolean;
 }
 
 /**
@@ -1072,6 +1074,7 @@ export class SessionLifecycleManager {
       enableFileCheckpointing: config.enableFileCheckpointing,
       includePartialMessages: config.includePartialMessages,
       authEnvOverride: config.authEnvOverride,
+      continuationRedelivery: config.continuationRedelivery === true,
     });
   }
 

@@ -509,6 +509,9 @@ export class ChatSlashCommandRouterService {
                   providerProfile: execution.providerProfile,
                   // Named only: the relaunch resumes on the session's stored binding.
                   ...(accountSelection ? { accountSelection } : {}),
+                  // Desktop main chat on the ambient account keeps continuation
+                  // redelivery across the relaunch, as its start/resume did.
+                  ...(mainChat && !accountSelection ? { continuationRedelivery: true } : {}),
                 }
               : {}),
           } satisfies Parameters<SdkAgentAdapter['executeSlashCommand']>[2],

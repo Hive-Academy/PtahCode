@@ -459,6 +459,10 @@ describe('FalseCancellationGuard', () => {
         `pass${'word'}='[redacted]' ok`],
       ['a quoted value the line ends inside', `to${'ken'}: "${fake('')} ${fake('')}`,
         `to${'ken'}: "[redacted]"`],
+      ['a quoted value with an escaped quote', `pass${'word'}="${fake('')}\\"${fake('')} z" ok`,
+        `pass${'word'}="[redacted]" ok`],
+      ['escaped JSON', `{\\"api_${'key'}\\": \\"${fake('')}\\", \\"n\\": 1}`,
+        `{\\"api_${'key'}\\": \\"[redacted]`],
     ])('redacts %s', (_name, line, expected) => {
       expect(stderrTail(line)).toEqual([expected]);
     });

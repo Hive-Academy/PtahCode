@@ -2328,6 +2328,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot relaunch a legacy child without phase evidence',
       );
     }
+    const relaunchPhase = slashPhase?.success
+      ? slashPhase.data
+      : this.phaseBySession.get(sessionId as string);
     const {
       sdkQuery,
       initialModel,
@@ -2343,9 +2346,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       command,
       {
-        phase: slashPhase?.success
-          ? slashPhase.data
-          : this.phaseBySession.get(sessionId as string),
+        phase: relaunchPhase,
+        // A phase (child) relaunch never redelivers, whatever the caller asked.
+        continuationRedelivery:
+          config.continuationRedelivery === true && relaunchPhase === undefined,
         sessionConfig,
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,

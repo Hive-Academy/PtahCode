@@ -2966,11 +2966,33 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.executeSlashCommand(
         'phase-slash' as SessionId,
         '/compact',
-        {},
+        { continuationRedelivery: true },
       );
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.phase).toEqual(phase);
+      // A phase relaunch never redelivers, even when the caller asks.
+      expect(slashConfig.continuationRedelivery).toBe(false);
+    });
+
+    it.each([
+      [true, true],
+      [undefined, false],
+    ] as const)('forwards continuationRedelivery %s to an ambient relaunch as %s', async (asked, forwarded) => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        tabId: 'tab-1',
+        ...(asked ? { continuationRedelivery: asked } : {}),
+      });
       expect(
-        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].phase,
-      ).toEqual(phase);
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].continuationRedelivery,
+      ).toBe(forwarded);
     });
 
     it('refuses a legacy child slash relaunch without phase evidence', async () => {
