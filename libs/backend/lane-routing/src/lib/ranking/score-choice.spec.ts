@@ -411,6 +411,21 @@ describe('bounded exploration', () => {
       });
     },
   );
+
+  it('skips an adjacent effort below the policy floor and explores the next eligible one', () => {
+    const input = (effortFloor?: ModelEffort): ScoreInput => ({
+      candidate: CODEX,
+      configuredModel: { id: 'selected', provenance: 'configured' },
+      models: [model('selected', ['medium', 'high', 'xhigh'])],
+      choice: choice(runs(4, { model: 'selected', effort: 'high', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', ...(effortFloor === undefined ? {} : { effortFloor }),
+      }),
+    });
+    // No floor: lower-effort exploration stays available.
+    expect(score(input(), 'implement', matrix())).toMatchObject({ effort: 'medium', parts: { explore: true } });
+    // PR #1684 review: the floored `medium` pair is skipped, not retried forever.
+    expect(score(input('high'), 'implement', matrix())).toMatchObject({ effort: 'xhigh', parts: { explore: true } });
+  });
 });
 
 describe('policy effort floor (R14)', () => {
@@ -453,7 +468,7 @@ describe('policy effort floor (R14)', () => {
     expect(result.effort).toBe('max');
   });
 
-  it('does not explore an adjacent effort below the floor', () => {
+  it('does not explore an adjacent effort below the floor; it explores the eligible one above', () => {
     const rows = [
       ...runs(4, { model: 'selected', routingSource: 'ranking' }),
       ...runs(3, { model: 'selected', effort: 'max', verdict: 'failed' }),
@@ -465,8 +480,9 @@ describe('policy effort floor (R14)', () => {
       choice: choice(rows, { exploreTurn: true, effortFloor: 'medium' }),
     };
     const result = score(input, 'implement', matrix());
-    expect(result.effort).toBe('medium');
-    expect(result.parts.explore).toBeUndefined();
+    // `low` is below the floor and skipped; the unsampled `high` pair is explored (PR #1684 review).
+    expect(result.effort).toBe('high');
+    expect(result.parts.explore).toBe(true);
   });
 });
 

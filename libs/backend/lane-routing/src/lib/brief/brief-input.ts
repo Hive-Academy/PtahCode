@@ -4,7 +4,7 @@
  */
 import type { BriefDetail } from '../contracts/route-decide-args.schema';
 import type { GateResult, ModelEffort } from '../contracts/route-decide-result.schema';
-import { effortCheckOf } from '../pipeline/assemble-gate';
+import { effortCheckOf, fallbackEffortDisposition } from '../pipeline/assemble-gate';
 import type { GatheredCall } from '../pipeline/gather';
 import {
   effectiveTotal,
@@ -34,20 +34,23 @@ export interface GateFacts {
   readonly usageUnreported: boolean;
 }
 
-function optionOf(
+export function optionOf(
   candidate: RoutingCandidate,
   scored: CandidateScore,
   policyEffort: ModelEffort,
-  gathered: GatheredCall,
+  gathered: Pick<GatheredCall, 'models'>,
 ): BriefOption {
   const effort = scored.effort ?? policyEffort;
   const check = effortCheckOf(candidate, scored.model, effort, gathered);
+  // Without a model listing the spawn applies the CLI fallback policy.
+  const disposition = check?.expected ??
+    (candidate.kind === 'lane' ? fallbackEffortDisposition(candidate.cli, effort) : undefined);
   return {
     candidate,
     model: scored.model,
     laneDefault: scored.provenance === 'lane-default',
     effort,
-    effortSent: check === undefined || !NOT_SENT.has(check.expected),
+    effortSent: disposition === undefined || !NOT_SENT.has(disposition),
     total: effectiveTotal(scored),
     n: scored.parts?.sampleCount ?? 0,
     ...(scored.parts === undefined ? {} : { parts: scored.parts }),
@@ -60,6 +63,17 @@ function rankedOf(plan: PhasePlan): readonly ScoredCandidate[] {
   return [...plan.ranked]
     .filter((entry) => !excluded.has(entry.candidate.id))
     .sort((a, b) => effectiveTotal(b.scored) - effectiveTotal(a.scored));
+}
+
+/**
+ * The chosen option replaces its candidate's row. An alternate model's total
+ * can be lower than the next row's, so the list is re-sorted to keep
+ * `BriefPhaseFacts.ranked` descending (stable for ties).
+ */
+export function rankedWithChosen(options: readonly BriefOption[], chosen: BriefOption | null): BriefOption[] {
+  return options
+    .map((option) => (chosen !== null && option.candidate.id === chosen.candidate.id ? chosen : option))
+    .sort((a, b) => b.total - a.total);
 }
 
 function phaseFactsOf(
@@ -79,10 +93,10 @@ function phaseFactsOf(
   const chosen = chosenResolution !== null && selected !== undefined
     ? optionOf(chosenResolution.candidate, selected, policyEffort, facts.gathered)
     : null;
-  const ranked = rankedOf(plan).map(({ candidate, scored }) =>
-    chosen !== null && candidate.id === chosen.candidate.id
-      ? chosen
-      : optionOf(candidate, scored, policyEffort, facts.gathered));
+  const ranked = rankedWithChosen(
+    rankedOf(plan).map(({ candidate, scored }) => optionOf(candidate, scored, policyEffort, facts.gathered)),
+    chosen,
+  );
   const coverage = facts.coverage.get(row.phaseId);
   return {
     phaseId: row.phaseId,

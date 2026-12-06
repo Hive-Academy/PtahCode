@@ -1,7 +1,7 @@
 import { toSubagentCandidate, type LaneCandidate } from '../ranking/candidate.types';
 import { constrainPhase } from '../ranking/hard-constraints';
 import type { ChosenResolution, GateArgs, PhaseResolution } from './phase-plan';
-import { reviewCoverageOf } from './review-coverage';
+import { reviewCoverageOf, reviewTargetsOf } from './review-coverage';
 
 type GatePhase = GateArgs['phases'][number];
 
@@ -92,5 +92,26 @@ describe('reviewCoverageOf (R7)', () => {
       .toEqual(['codex', 'opencode']);
     if (result.status !== 'eligible') throw new Error('expected eligible');
     expect(result.eligible.map((candidate) => candidate.id)).toContain('grok');
+  });
+});
+
+describe('reviewTargetsOf (question stakes, PR #1684 review)', () => {
+  const route: GatePhase[] = [
+    { id: 'I1', kind: 'implement', weight: 1 },
+    { id: 'R1', kind: 'review', weight: 9000 },
+    { id: 'R2', kind: 'review', reviews: ['R1', 'I1'], weight: 0 },
+    { id: 'R3', kind: 'review' },
+  ];
+
+  it('counts an earlier review target that has not resolved yet', () => {
+    const pass1 = new Map<string, PhaseResolution>([['I1', chosen('codex')]]);
+    expect(reviewTargetsOf(route[2], route, pass1).map((phase) => phase.id)).toEqual(['I1', 'R1']);
+    expect(reviewCoverageOf(route[2], route, pass1).covers).toEqual(['I1']);
+  });
+
+  it('leaves out a target resolved to something other than chosen, and implicit earlier reviews', () => {
+    const resolved = new Map<string, PhaseResolution>([['I1', { kind: 'unavailable' }]]);
+    expect(reviewTargetsOf(route[2], route, resolved).map((phase) => phase.id)).toEqual(['R1']);
+    expect(reviewTargetsOf(route[3], route, new Map()).map((phase) => phase.id)).toEqual(['I1']);
   });
 });

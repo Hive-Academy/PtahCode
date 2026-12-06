@@ -570,16 +570,19 @@ describe('Code Mode pre-flight wire (R18.1)', () => {
 });
 
 describe('route candidate recent usage-limit inputs (R21)', () => {
-  it('reads outcomes and the last stop through agent.limits local evidence over the window', async () => {
+  it('reads outcomes and every usage-limit stop through agent.limits local evidence over the window', async () => {
     const grok = cliRow('grok');
     const glm = cliRow('ptah-cli', 'glm');
     const outcome = { runId: 'r1', laneId: 'grok', model: 'grok-4', verdict: 'failed' as const,
       failureClass: 'usage-limit' as const, endedAt: 1_000 };
-    const lastStop = { stopReason: 'usage-limit' as const, at: 1_000 };
+    // PR #1684 review: a newer auth stop must not hide an earlier usage-limit
+    // stop whose known reset is still ahead.
+    const blocking = { stopReason: 'usage-limit' as const, at: 1_000, stopResetAt: 9_000_000 };
+    const lastStop = { stopReason: 'auth' as const, at: 3_000 };
     const limits = jest.fn().mockResolvedValue([
       { ...limitEntry(grok, 'unknown'), localEvidence: {
         lane: { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1 },
-        recentOutcomes: [outcome], lastStop,
+        recentOutcomes: [outcome], lastStop, usageLimitStops: [blocking],
       } },
       { ...limitEntry(glm, 'unknown'), localEvidence: { unavailable: true } },
     ]);
@@ -589,7 +592,7 @@ describe('route candidate recent usage-limit inputs (R21)', () => {
     expect(limits).toHaveBeenCalledWith([grok, glm], {
       deadlineMs: 500, allowCliFallback: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
     });
-    expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [lastStop] });
+    expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [blocking] });
     expect(inputs?.has('glm')).toBe(false);
   });
 

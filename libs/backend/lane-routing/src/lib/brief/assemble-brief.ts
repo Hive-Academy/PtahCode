@@ -95,7 +95,7 @@ export function assembleDecisionBrief(input: BriefInput): DecisionBrief {
     detail: input.detail,
     routeId: input.routeId,
     issuedAt: new Date(input.nowMs).toISOString(),
-    expiresAt: new Date(expiresAtOf(input.nowMs, lanes)).toISOString(),
+    expiresAt: new Date(expiresAtOf(input.nowMs, lanes, input.phases)).toISOString(),
     refreshIf: [...REFRESH_TRIGGERS],
     decidedBy: {
       mode: result.overallSource,

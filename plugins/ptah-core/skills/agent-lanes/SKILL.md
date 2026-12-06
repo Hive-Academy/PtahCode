@@ -65,7 +65,9 @@ controls are listed below.
 On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
 (`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
 `routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
-returns a `pinned-at-limit` warning: tell the user or take a fallback; do not retry blindly.
+returns a `pinned-at-limit` warning. If that spawn is `running` or `starting`, start no fallback
+until the user confirms or you stop it (`ptah_agent_stop`), so the task never runs in two lanes;
+otherwise tell the user or take a fallback. Do not retry blindly.
 Request `detail:'trace'` only to audit or dispute a pick.
 When a `Routing:` system reminder is present, reuse its taskType, depth and executor
 suggestions; do not repeat host pre-flight routing. Gate 0.1 still applies.

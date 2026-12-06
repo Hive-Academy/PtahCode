@@ -83,7 +83,7 @@ import {
 } from './pipeline/phase-plan';
 import { isSendable } from './pipeline/phase-resolve';
 import { byStakes, stakesOf } from './pipeline/question-order';
-import { reviewCoverageOf, type ReviewCoverage } from './pipeline/review-coverage';
+import { reviewCoverageOf, reviewTargetsOf, type ReviewCoverage } from './pipeline/review-coverage';
 import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
 import { scoreCandidate } from './pipeline/phase-score';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
@@ -636,10 +636,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ];
     const pass2Stakes = new Map<string, number>();
     const reviewQuestions = reviews.map((phase) => {
-      const covered = coverageOf(phase);
-      const coveredPhases = covered.covers.flatMap((id) => phaseById.get(id) ?? []);
-      pass2Stakes.set(phase.id, stakesOf(phase, coveredPhases));
-      return planReview(phase, authorsFor(covered));
+      // Stakes count earlier review targets that resolve later in this pass.
+      pass2Stakes.set(phase.id, stakesOf(phase, reviewTargetsOf(phase, phases, resolutions)));
+      return planReview(phase, authorsFor(coverageOf(phase)));
     });
     const pass2Run = await this.runPass(
       reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,

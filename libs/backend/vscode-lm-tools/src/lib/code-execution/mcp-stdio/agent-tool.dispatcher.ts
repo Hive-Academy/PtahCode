@@ -622,7 +622,11 @@ export class AgentToolDispatcher {
             (callerSessionId
               ? ''
               : '\nExternal completion: check the next tool result for a Completion ID block, or re-check with agent_status / agent_read at most 5 times, each at least 60 s apart.'),
-          { agentId: result.agentId },
+          {
+            agentId: result.agentId,
+            // A lost first reply must not lose its warning (e.g. pinned-at-limit).
+            ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
+          },
         );
       }
       const forced = replyGate?.forced ?? false;

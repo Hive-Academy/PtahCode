@@ -1,5 +1,7 @@
 import { RECENT_FAILURE_BLOCK_MS } from '@ptah-extension/shared';
 import type { LaneCandidate } from '../ranking/candidate.types';
+import { antigravityLimits } from './model-pool.test-support';
+import { laneForModel } from './phase-pool';
 import { applyRecentLimits, recentLimitOf } from './recent-limit';
 
 const NOW = 100 * 60 * 60_000;
@@ -57,5 +59,24 @@ describe('applyRecentLimits (R21.1, R21.3)', () => {
   it('returns lanes unchanged when the inputs are unavailable', () => {
     const grok = lane('grok', 'unknown');
     expect(applyRecentLimits([grok], null, NOW)).toEqual([grok]);
+  });
+});
+
+describe('laneForModel keeps the recent usage-limit failure (PR #1684 review)', () => {
+  const pooled: LaneCandidate = {
+    ...lane('antigravity', 'unknown'),
+    cli: 'antigravity',
+    modelLimits: antigravityLimits(10).modelLimits,
+  };
+
+  it('reads an open pool near-limit when the lane has a recent failure', () => {
+    const recent = { ...pooled, limitState: 'near-limit' as const, recentLimit: { usageLimitFailures: 1 } };
+    expect(laneForModel(pooled, 'gemini-3-pro').limitState).toBe('confirmed-room');
+    expect(laneForModel(recent, 'gemini-3-pro').limitState).toBe('near-limit');
+  });
+
+  it('keeps a full pool at-limit', () => {
+    const recent = { ...pooled, recentLimit: { usageLimitFailures: 1 } };
+    expect(laneForModel(recent, 'claude-sonnet-4-6').limitState).toBe('at-limit');
   });
 });

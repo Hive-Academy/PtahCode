@@ -20,8 +20,8 @@ function isUnavailableState(rule: string): rule is UnavailableState {
 
 /**
  * Executors excluded by a phase-independent rule in every phase that
- * considered them. A lane with a per-model pool that is not at its limit
- * stays selectable and is never listed (R8.2).
+ * considered them. An at-limit lane with a per-model pool that is not at its
+ * limit stays selectable and is never listed (R8.2).
  */
 export function unavailableExecutors(
   phases: readonly BriefPhaseFacts[],
@@ -41,7 +41,8 @@ export function unavailableExecutors(
   for (const [executor, state] of verdict) {
     if (state === null) continue;
     const pools = lanesById.get(executor)?.modelLimits?.pools ?? [];
-    if (pools.some((pool) => pool.state !== 'at-limit')) continue;
+    // R8.2 keeps only an at-limit lane selectable through an open pool.
+    if (state === 'at-limit' && pools.some((pool) => pool.state !== 'at-limit')) continue;
     out.push({ executor, state });
   }
   return out;
@@ -110,14 +111,30 @@ export function routeWarnings(input: BriefInput, ledger: readonly LaneLedgerEntr
   return out;
 }
 
-/** Advisory lifetime: the TTL, capped by the earliest reset of a chosen near-limit lane (R12.2). */
-export function expiresAtOf(nowMs: number, ledger: readonly LaneLedgerEntry[]): number {
+/**
+ * Advisory lifetime: the TTL, capped by the earliest reset of a chosen
+ * near-limit lane (R12.2), from its usage window or its recent usage-limit
+ * failure (R21).
+ */
+export function expiresAtOf(
+  nowMs: number,
+  ledger: readonly LaneLedgerEntry[],
+  phases: readonly BriefPhaseFacts[],
+): number {
   let expires = nowMs + ROUTE_BRIEF_TTL_MS;
+  const cap = (resetMs: number): void => {
+    if (Number.isFinite(resetMs)) expires = Math.min(expires, Math.max(nowMs, resetMs));
+  };
   for (const entry of ledger) {
     if (entry.limit !== 'near-limit' || entry.phases.length === 0) continue;
     const reset = entry.window?.resetsAt;
-    if (reset === undefined || reset === null) continue;
-    expires = Math.min(expires, Math.max(nowMs, Date.parse(reset)));
+    if (reset !== undefined && reset !== null) cap(Date.parse(reset));
+  }
+  for (const facts of phases) {
+    const candidate = facts.chosen?.candidate;
+    if (candidate?.kind !== 'lane' || candidate.limitState !== 'near-limit') continue;
+    const recentReset = candidate.recentLimit?.resetsAt;
+    if (recentReset !== undefined) cap(recentReset);
   }
   return expires;
 }

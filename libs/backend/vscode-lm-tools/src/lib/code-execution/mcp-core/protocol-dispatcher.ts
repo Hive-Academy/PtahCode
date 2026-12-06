@@ -1608,7 +1608,7 @@ async function handleIndividualTool(
             spawnedAt = performance.now();
             agentId = result.agentId;
             if (deduped.replay) {
-              return await createToolSuccessResponse(
+              const replay = await createToolSuccessResponse(
                 request,
                 `Replay of earlier spawn: ${result.agentId}\n` +
                   'An identical ptah_agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
@@ -1621,6 +1621,11 @@ async function handleIndividualTool(
                       : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
                 deps,
               );
+              // A lost first reply must not lose its warning (e.g. pinned-at-limit).
+              if (result.routingWarnings) {
+                attachStructuredContent(replay, { routingWarnings: result.routingWarnings });
+              }
+              return replay;
             }
           } catch (error: unknown) {
             const failure =

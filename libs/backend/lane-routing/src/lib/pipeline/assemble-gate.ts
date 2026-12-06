@@ -622,7 +622,7 @@ export function effortCheckOf(
   candidate: RoutingCandidate,
   model: string,
   requested: ModelEffort,
-  gathered: GatheredCall,
+  gathered: Pick<GatheredCall, 'models'>,
 ): ChosenEntry['effortCheck'] {
   if (candidate.kind !== 'lane') return undefined;
   const efforts = gathered.models.get(candidate.id)?.models.find((listed) => listed.id === model)?.efforts;
@@ -646,7 +646,7 @@ export function effortCheckOf(
 }
 
 /** Mirrors the first offer in spawn policy for the route's ModelEffort values. */
-function fallbackEffortDisposition(
+export function fallbackEffortDisposition(
   cli: LaneCandidate['cli'],
   effort: ModelEffort,
 ): EffortDisposition {

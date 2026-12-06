@@ -37,13 +37,16 @@ available. The default result is a Decision Brief: read `phases[]`, one card per
 
 - A `chosen` card is the executor: spawn with `do.tool` and the card's `do.args` copied as
   they are, plus the phase prompt. `ptah_agent_spawn` takes `task`; `ptah_session_start` takes
-  `branch` and the prompt; `Agent` takes `description` and `prompt`. Do not hand-assemble
+  the phase prompt in `task`, plus `branch`; `Agent` takes `description` and `prompt`. Do not hand-assemble
   cli, model, tier, effort, taskKind or route. A user-pinned lane/model wins.
 - An `unavailable` card has no `do`; its `exclusion.reason` says why. Follow the existing
   disclosed fallback and record it.
 - On a failure, take the first `fallbacks[]` entry whose `on` contains the observed trigger
   (`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`) and run its `do`
   the same way. With no matching entry, follow the disclosed fallback.
+- A card's `truncated` names the arrays (`fallbacks`, `warnings`) cut to fit the result budget.
+  Such an array is incomplete, not empty: call `ptah_route_decide` again for fewer phases (for
+  example only that phase) to recover the entries before you rely on it.
 - Act on `warnings[]` by code (for example `near-limit`, `near-limit-concentration`,
   `cold-evidence`, `independence-weakened`, `effort-below-policy`, `no-fallback`,
   `reviews-ignored`, `recent-usage-limit`). A `detail` text explains the code.

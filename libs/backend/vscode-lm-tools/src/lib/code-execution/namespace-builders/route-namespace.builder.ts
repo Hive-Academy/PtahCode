@@ -184,7 +184,9 @@ export function buildRouteCandidateSource(
       if (evidence === undefined || 'unavailable' in evidence) continue;
       map.set(limitKey(entry.row), {
         outcomes: evidence.recentOutcomes,
-        stops: evidence.lastStop === undefined ? [] : [evidence.lastStop],
+        // Every usage-limit stop the shared verdict reads, so a newer stop
+        // of another reason cannot hide an earlier block with a future reset.
+        stops: evidence.usageLimitStops ?? [],
       });
     }
     return map;

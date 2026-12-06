@@ -63,3 +63,24 @@ export function reviewCoverageOf(
   const ignored = [...listed].filter((id) => !covered.has(id));
   return { covers: [...covered], ignored, authors };
 }
+
+/**
+ * The earlier phases a review would cover, for question stakes (Component 4):
+ * the same targets as {@link reviewCoverageOf}, but a target that has not
+ * resolved yet (an earlier review in the same pass) still counts. Only a
+ * target resolved to something other than `chosen` is left out.
+ */
+export function reviewTargetsOf(
+  phase: Pick<GatePhase, 'id' | 'reviews'>,
+  phases: readonly GatePhase[],
+  resolutions: ReadonlyMap<string, PhaseResolution>,
+): GatePhase[] {
+  const position = phases.findIndex((entry) => entry.id === phase.id);
+  const earlier = position === -1 ? phases : phases.slice(0, position);
+  const listed = phase.reviews === undefined ? null : new Set(phase.reviews);
+  return earlier.filter((entry) => {
+    if (listed === null ? isReviewPhase(entry.kind) : !listed.has(entry.id)) return false;
+    const resolution = resolutions.get(entry.id);
+    return resolution === undefined || resolution.kind === 'chosen';
+  });
+}

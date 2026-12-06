@@ -416,6 +416,8 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
       at: NOW - 30 * MIN,
       stopResetAt: NOW + 2 * HOUR,
     });
+    // PR #1684 review: every usage-limit stop the verdict reads is forwarded.
+    expect(evidence.usageLimitStops).toEqual([evidence.lastStop]);
   });
 
   it('marks the evidence unavailable and keeps the engine verdict when the reader is missing, throws or is slow (U11)', async () => {

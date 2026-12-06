@@ -304,9 +304,12 @@ function scoreChoice(
   ) {
     const samples = (model: ChoiceModel, effort: ChoiceKey['effort']) =>
       evidence.cell(keyFor(model, effort))?.funnel.spawned ?? 0;
-    const exploration = explorationPair(models, fallback, exploit, policyEffort, samples);
-    if (exploration !== undefined && input.canExploreModel?.(exploration.model.id) !== false &&
-        !belowFloor(exploration.model, exploration.effort)) {
+    // Floor- and quota-ineligible pairs are skipped inside, so the next
+    // eligible pair is explored instead of the first one being refused.
+    const eligible = (model: ChoiceModel, effort: ModelEffort): boolean =>
+      input.canExploreModel?.(model.id) !== false && !belowFloor(model, effort);
+    const exploration = explorationPair(models, fallback, exploit, policyEffort, samples, eligible);
+    if (exploration !== undefined) {
       selected = resolve(exploration.model, exploration.effort);
       // Requirement 15.3: the phase keeps the exploit pair's total, and the
       // difference to the explored pair's own total is exploration, so the
@@ -392,11 +395,12 @@ function explorationPair(
   exploit: ScoredPair,
   policyEffort: ModelEffort,
   samples: (model: ChoiceModel, effort: ChoiceKey['effort']) => number,
+  eligible: (model: ChoiceModel, effort: ModelEffort) => boolean,
 ): { model: ChoiceModel; effort: ModelEffort; sampleCount: number } | undefined {
   let leastSampled: ChoiceModel | undefined;
   let minSamples = EXPLORATION_MIN_SAMPLES;
   for (const model of models) {
-    if (model === fallback) continue;
+    if (model === fallback || !eligible(model, policyEffort)) continue;
     const count = samples(model, ANY_EFFORT);
     if (count >= minSamples) continue;
     leastSampled = model;
@@ -409,7 +413,7 @@ function explorationPair(
   const policyIndex = MODEL_EFFORTS.indexOf(policyEffort);
   for (const index of [policyIndex - 1, policyIndex + 1]) {
     const effort = MODEL_EFFORTS[index];
-    if (effort === undefined || !supportsEffort(exploit.model, effort)) continue;
+    if (effort === undefined || !supportsEffort(exploit.model, effort) || !eligible(exploit.model, effort)) continue;
     const sampleCount = samples(exploit.model, effort);
     if (sampleCount < EXPLORATION_MIN_SAMPLES) {
       return { model: exploit.model, effort, sampleCount };

@@ -37,7 +37,7 @@ function effortBelowPolicy(facts: BriefPhaseFacts, chosen: BriefOption): BriefWa
   }
   // R14.4: the lane takes no native effort at or above the floor.
   const supported = facts.row.status === 'chosen' ? facts.row.effortCheck?.supported : undefined;
-  if (supported !== undefined && supported !== null && supported.length > 0) {
+  if (supported !== undefined && supported !== null) {
     const ranked = supported.map(effortRank).filter((rank) => rank >= 0);
     const highest = Math.max(-1, ...ranked);
     if (highest < floor) {

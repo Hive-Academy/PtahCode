@@ -66,7 +66,7 @@ The orchestrator owns every user checkpoint:
 
 ## How the router decides
 
-The `ptah_route_decide` tool assigns each phase to an executor. It scores every candidate and ranks them. By default the `gate-0.1` stage returns a compact Decision Brief: one card per phase with the executor to run (`do`), a one-sentence `why`, a `confidence` band, `fallbacks`, `warnings`, and the data to report the outcome. The brief also lists `unavailable` executors, the `lanes` ledger, and when to decide again (`expiresAt`, `refreshIf`). Pass `detail: 'trace'` to get the full math: each card then nests its roster row as `trace`, and the result adds `overallSource`, `overallConfidence`, `excluded` and `reasons`. In a trace every candidate is `chosen`, `ranked`, `pruned` from the offer, or `excluded` with a named rule. A row never hides its math.
+The `ptah_route_decide` tool assigns each phase to an executor. It scores every candidate and ranks them. By default the `gate-0.1` stage returns a compact Decision Brief: one card per phase with the executor to run (`do`), a one-sentence `why`, a `confidence` band, `fallbacks`, `warnings`, and the data to report the outcome. The brief also lists `unavailable` executors, the `lanes` ledger, and when to decide again (`expiresAt`, `refreshIf`). Pass `detail: 'trace'` to get the full math: each card then nests its roster row as `trace`, and the result adds `overallSource`, `overallConfidence`, `excluded` and `reasons`. In a trace every candidate is `chosen`, `ranked`, `pruned` from the offer, or `excluded` with a named rule. A row never hides its math, unless the trace does not fit the tool-result budget. Then the router first shortens each row to the chosen candidate and its strongest alternative, then drops more candidates, and as a last step removes every trace row. A row's `traceOmitted` counts the candidates it dropped. A top-level `traceOmitted` counts the phases whose whole trace was removed, together with `overallSource`, `overallConfidence`, `excluded` and `reasons`. Either field means the audit is incomplete; request fewer phases to get the full math.
 
 ### Scoring
 
@@ -80,7 +80,7 @@ total = prior + learned + exploration + preference + limit + (override if presen
 | ------------- | ----------------------------------- | ---------------------------------------------------------------------- |
 | `prior`       | Matrix cell score                   | User value, else seed value, else `50`                                 |
 | `learned`     | Local outcome delta, capped         | Local value minus `prior`, capped at `+15`/`-15`                       |
-| `exploration` | Bonus for an untested cell          | `+5` when no user value and fewer than 3 runs. It is its own part, outside `learned` |
+| `exploration` | Bonus for an untested cell          | `+5` when no user value and fewer than 3 runs. It is its own part, outside `learned`. On an exploration turn the phase keeps the exploit pair's total, so the part also adds the exploit total minus the explored pair's own total; the value can then differ from `+5` and can be negative |
 | `preference`  | Boost from a matched `prefer` entry | `+12`, `+8`, `+4`, `+2` for rank 1, 2, 3, 4+                           |
 | `limit`       | Lane limit state                    | `confirmed-room` `0`, `unknown` `-5`, `near-limit` `-10`               |
 
