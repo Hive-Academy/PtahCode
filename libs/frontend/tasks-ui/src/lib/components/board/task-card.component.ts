@@ -10,17 +10,10 @@ import {
 } from '@angular/core';
 import {
   AlertTriangle,
-  Ban,
-  CheckCircle2,
   CircleDashed,
   CircleX,
-  Copy,
   CornerLeftUp,
-  Eye,
-  GitBranch,
   GitPullRequest,
-  ListTree,
-  Loader,
   LucideAngularModule,
   MessagesSquare,
   MoreVertical,
@@ -43,11 +36,18 @@ import type {
   TaskStartRequest,
 } from '../../types/task-agent.types';
 import {
-  TASK_ESTIMATE_LABELS,
   TASK_STATUS_LABELS,
   isStartableStatus,
   labelChipClass,
 } from '../../task-presentation';
+import { TASK_STATUS_INK } from '../../task-stage';
+import { TaskCardBadgesComponent } from './task-card-badges.component';
+import {
+  TaskCardStatsComponent,
+  TaskCardUpdatedComponent,
+  hasTaskCardStats,
+  hasUpdatedAge,
+} from './task-card-stats.component';
 import {
   PtahBadgeDirective,
   PtahButtonDirective,
@@ -149,6 +149,9 @@ const HTTP_URL = /^https?:\/\//i;
     PtahIconButtonDirective,
     PtahToggleDirective,
     LucideAngularModule,
+    TaskCardBadgesComponent,
+    TaskCardStatsComponent,
+    TaskCardUpdatedComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -168,7 +171,7 @@ const HTTP_URL = /^https?:\/\//i;
          The open task wears ring-2 ring-primary plus a base-content outline,
          because the primary ring alone is 1.25:1 on anubis-light. -->
     <article
-      class="relative rounded-box border border-surface-border bg-surface-2 p-3 text-base-content shadow-[var(--elev-shadow)] transition-colors hover:bg-surface-3"
+      class="relative rounded-box border border-surface-border bg-surface-2 p-2.5 text-base-content shadow-[var(--elev-shadow)] transition-colors hover:bg-surface-3"
       [class.ring-2]="selected()"
       [class.ring-primary]="selected()"
       [class.outline]="selected()"
@@ -219,6 +222,23 @@ const HTTP_URL = /^https?:\/\//i;
             [title]="selectAriaLabel()"
             (click)="onCheckboxClick($event)"
           />
+          <!-- Status pill: the status ink (TASK_STATUS_INK, measured per theme)
+               on a 10% tint of itself, with a dot. The word is the signal; the
+               ink and the dot reinforce it (WCAG 1.4.1). Not a ptahBadge: the
+               badge family owns its own ink, and the status ink is the
+               contract this lib already audits for status text. -->
+          <span
+            class="ml-1.5 inline-flex h-5 min-w-0 items-center gap-1 self-center rounded-full border px-1.5 text-[11px] font-medium leading-none [background-color:color-mix(in_oklch,currentColor_10%,transparent)] [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+            [class]="statusInk()"
+            data-testid="task-card-status"
+            [attr.data-status]="task().status"
+          >
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full bg-current"
+              aria-hidden="true"
+            ></span>
+            <span class="truncate">{{ statusLabel(task().status) }}</span>
+          </span>
           <span class="flex-1"></span>
           <!-- A write for THIS card is in flight (FR-C4.11). Per-card rather
                than a board-wide busy state: a 120-task run takes several
@@ -332,7 +352,7 @@ const HTTP_URL = /^https?:\/\//i;
             @if (crumb.navigable) {
               <button
                 type="button"
-                class="text-[10px] font-mono text-base-content-muted hover:text-primary hover:underline truncate"
+                class="text-[11px] font-mono text-base-content-muted hover:text-primary hover:underline truncate"
                 [attr.tabindex]="rovingTabIndex()"
                 [attr.aria-label]="'Open parent task ' + crumb.id"
                 [title]="'Open parent task ' + crumb.id"
@@ -342,13 +362,13 @@ const HTTP_URL = /^https?:\/\//i;
               </button>
             } @else {
               <span
-                class="text-[10px] font-mono text-base-content-muted truncate"
+                class="text-[11px] font-mono text-base-content-muted truncate"
                 [title]="crumb.reason"
               >
                 {{ crumb.id }}
               </span>
               <span
-                class="text-[10px] text-warning flex-shrink-0"
+                class="text-[11px] text-warning flex-shrink-0"
                 [title]="crumb.reason"
                 >not linked</span
               >
@@ -362,10 +382,10 @@ const HTTP_URL = /^https?:\/\//i;
              itself it clipped the text to the button's corner radius — a pill
              (--rounded-btn: 2rem) in the light themes, which cut the first
              glyph of each line. -->
-        <div class="flex min-w-0 flex-col gap-1">
+        <div class="flex min-w-0 flex-col gap-0.5">
           <button
             type="button"
-            class="!static rounded-sm text-left text-sm font-semibold leading-snug text-base-content after:absolute after:inset-0 after:rounded-box focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            class="!static rounded-sm text-left text-[13px] font-semibold leading-[1.35] tracking-[-0.005em] text-base-content after:absolute after:inset-0 after:rounded-box focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
             [attr.tabindex]="rovingTabIndex()"
             [attr.data-task-id]="task().id"
             [attr.aria-label]="'Open task ' + task().id + ': ' + task().title"
@@ -374,7 +394,7 @@ const HTTP_URL = /^https?:\/\//i;
             (keydown.enter)="onCardEnter($event)"
             (keydown.space)="onCardSpace($event)"
           >
-            <span class="line-clamp-2" data-testid="task-card-title">{{
+            <span class="line-clamp-3" data-testid="task-card-title">{{
               task().title
             }}</span>
           </button>
@@ -386,113 +406,25 @@ const HTTP_URL = /^https?:\/\//i;
           </span>
         </div>
 
-        <!-- Meta row: type + estimate + executor + depends_on + rollup + dup -->
-        <div class="flex items-center flex-wrap gap-1">
-          <span
-            ptahBadge
-            size="xs"
-            appearance="outline"
-            [tone]="task().type ? 'neutral' : 'warn'"
-          >
-            {{ task().type ?? 'no type' }}
-          </span>
-          @if (task().estimate; as estimate) {
-            <span
-              ptahBadge
-              size="xs"
-              tone="neutral"
-              [appearance]="
-                estimate === 'L' || estimate === 'XL' ? 'soft' : 'outline'
-              "
-              class="font-mono"
-              [title]="estimateTitle()"
-              data-testid="task-card-estimate"
-            >
-              {{ estimate }}
-            </span>
+        <!-- Meta row: type, estimate, executor and duplicate
+             (TaskCardBadgesComponent). The updated age joins the end of this
+             row only when the card has neither a footer nor a stats strip to
+             carry it, so it never takes a row of its own. -->
+        <ptah-task-card-badges
+          [type]="task().type"
+          [estimate]="task().estimate"
+          [executor]="task().executor"
+          [duplicates]="task().duplicates"
+        >
+          @if (updatedPlacement() === 'meta') {
+            <ptah-task-card-updated
+              class="ml-auto"
+              [updated]="task().updated"
+            />
           }
-          @if (task().executor) {
-            <span
-              ptahBadge
-              tone="neutral"
-              size="xs"
-              class="gap-0.5 max-w-[7rem]"
-              [title]="'Executor: ' + task().executor"
-            >
-              <lucide-angular [img]="UserIcon" class="w-2.5 h-2.5 shrink-0" />
-              <span class="ptah-badge-text">{{ task().executor }}</span>
-            </span>
-          }
-          @if (task().dependsOn.length > 0) {
-            <span
-              ptahBadge
-              tone="neutral"
-              size="xs"
-              class="gap-0.5"
-              [title]="'Depends on: ' + task().dependsOn.join(', ')"
-            >
-              <lucide-angular [img]="GitBranchIcon" class="w-2.5 h-2.5" />
-              {{ task().dependsOn.length }}
-            </span>
-          }
-          <!-- Child rollup (FR-B3.3): completed over total, and a CONTROL —
-               clicking it narrows the board to this task's sub-tasks. It was
-               rendered as a plain value until the filter existed to drive;
-               that filter is the shared childrenOf facet, so the click edits
-               the one spec every surface filters by rather than doing anything
-               to the board directly. -->
-          <!-- It is a btn, not a badge, and that is the whole point. The
-               three badges beside it (executor, depends-on, duplicate) are
-               inert spans sharing one recipe; a fourth that looked identical
-               announced itself only on hover, which is no announcement at all
-               to touch or to anyone scanning. btn-outline gives it a border
-               at rest, .btn gives it cursor: pointer (.badge sets none),
-               and btn-xs is 24px — SC 2.5.8's floor, against badge-xs's
-               12px. Its colours are the base-content/base-100 pair at full
-               opacity in both states, so they are audited on every theme;
-               hover:badge-primary was 4.14:1 on anubis, the app default. -->
-          @if (childRollup(); as rollup) {
-            <button
-              type="button"
-              ptahButton
-              size="xs"
-              class="tabular-nums"
-              [attr.tabindex]="rovingTabIndex()"
-              [title]="rollupActionTitle()"
-              data-testid="task-card-rollup"
-              (click)="$event.stopPropagation(); filterChildren.emit(task().id)"
-            >
-              <lucide-angular
-                [img]="ListTreeIcon"
-                class="w-2.5 h-2.5"
-                aria-hidden="true"
-              />
-              <!-- "1 / 3" is not an accessible name. The visible glyph stays
-                   compact; the full sentence is what assistive tech reads —
-                   and it now has to state what activating it DOES. -->
-              <span class="sr-only">{{ rollupActionTitle() }}</span>
-              <span aria-hidden="true" data-testid="task-card-rollup-glyph">
-                {{ rollup.done }} / {{ rollup.total }}
-              </span>
-            </button>
-          }
-          <!-- Duplicate marker (FR-B4.4) — deliberately de-emphasised. -->
-          @if (task().duplicates.length > 0) {
-            <span
-              ptahBadge
-              tone="neutral"
-              size="xs"
-              class="gap-0.5 opacity-60"
-              [title]="'Duplicates: ' + task().duplicates.join(', ')"
-              data-testid="task-card-duplicate"
-            >
-              <lucide-angular [img]="CopyIcon" class="w-2.5 h-2.5" />
-              duplicate
-            </span>
-          }
-        </div>
+        </ptah-task-card-badges>
 
-        <!-- Label chips. Colour is hashed from the label text and is never the
+        <!-- Label chips.        <!-- Label chips. Colour is hashed from the label text and is never the
              sole carrier of meaning — every chip renders the text the author
              typed, verbatim, as an interpolation (NFR-4 / NFR-13).
 
@@ -511,7 +443,7 @@ const HTTP_URL = /^https?:\/\//i;
                 ptahBadge
                 tone="neutral"
                 size="xs"
-                class="border font-normal max-w-[6rem] truncate"
+                class="border font-medium text-[11px] max-w-[9rem] min-w-[1.5rem] justify-center truncate"
                 [class]="chipClass(label)"
                 [title]="'Label: ' + label"
               >
@@ -534,6 +466,24 @@ const HTTP_URL = /^https?:\/\//i;
           </div>
         }
 
+        <!-- Stats strip: sub-task ring, dependency and relation counts. Rendered
+             only when one of them has data, so a bare card keeps its four
+             blocks and gains no row of zeros. The updated age joins it only
+             on a card without a footer (see updatedPlacement). -->
+        @if (hasStats()) {
+          <ptah-task-card-stats
+            [rollup]="childRollup()"
+            [rollupActionTitle]="rollupActionTitle()"
+            [dependsOn]="task().dependsOn"
+            [relatesTo]="task().relatesTo"
+            [updated]="
+              updatedPlacement() === 'stats' ? task().updated : null
+            "
+            [tabIndex]="rovingTabIndex()"
+            (filterChildren)="filterChildren.emit(task().id)"
+          />
+        }
+
         <!-- Linked sessions (TASK_2026_580). Line 1: one live-phase dot per
              session (capped, then "+N"), and the count. Line 2: every phase
              in words, wrapping instead of truncating, so phase is never
@@ -543,7 +493,7 @@ const HTTP_URL = /^https?:\/\//i;
              The note's name repeats every session with its phase. -->
         @if (sessions().length > 0) {
           <div
-            class="flex items-start gap-1.5 min-w-0 text-[10px] text-base-content"
+            class="flex items-start gap-1.5 min-w-0 text-[11px] text-base-content"
             data-testid="task-card-sessions"
           >
             <span
@@ -608,6 +558,19 @@ const HTTP_URL = /^https?:\/\//i;
                 }
               </span>
               @if (todoProgress(); as todos) {
+                <!-- Todo completion as a bar: decorative, because the line
+                     below states the same count in words and the row's note
+                     names every session's progress. -->
+                <span
+                  class="mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-base-content/15"
+                  aria-hidden="true"
+                  data-testid="task-card-session-todos-bar"
+                >
+                  <span
+                    class="block h-full rounded-full bg-state-done"
+                    [style.width.%]="todos.percent"
+                  ></span>
+                </span>
                 <span
                   class="truncate tabular-nums text-base-content-muted"
                   aria-hidden="true"
@@ -642,12 +605,14 @@ const HTTP_URL = /^https?:\/\//i;
           </div>
         }
 
-        <!-- Actions: agent-managed worktree isolation toggle + Start.
-             Only backlog and blocked tasks are startable — everything else
-             shows a status footer instead of the launch controls. -->
+        <!-- Actions: agent-managed worktree isolation toggle + Start, with
+             the updated age between them. Only backlog and blocked tasks are
+             startable. Every other card has no footer: the status pill in the
+             header already names its status. -->
         @if (canStart()) {
           <div
             class="flex items-center justify-between gap-2 border-t border-surface-border pt-2"
+            data-testid="task-card-actions"
           >
             <label
               class="flex cursor-pointer items-center gap-1"
@@ -663,8 +628,14 @@ const HTTP_URL = /^https?:\/\//i;
                 (change)="onIsolateToggle($event)"
                 aria-label="Run implementation in an isolated git worktree"
               />
-              <span class="text-[10px] text-base-content">Isolate</span>
+              <span class="text-[11px] text-base-content">Isolate</span>
             </label>
+            @if (updatedPlacement() === 'footer') {
+              <ptah-task-card-updated
+                class="ml-auto min-w-0"
+                [updated]="task().updated"
+              />
+            }
             <div class="join">
               <button
                 type="button"
@@ -762,15 +733,6 @@ const HTTP_URL = /^https?:\/\//i;
               keeping changes off the main working tree until reviewed.
             </p>
           }
-        } @else {
-          <div
-            class="flex items-center gap-1 border-t border-surface-border pt-2 text-[11px]"
-            [class.text-state-done]="task().status === 'done'"
-            [class.text-base-content-muted]="task().status !== 'done'"
-          >
-            <lucide-angular [img]="statusFooterIcon()" class="w-3 h-3" />
-            {{ statusLabel(task().status) }}
-          </div>
         }
       </div>
     </article>
@@ -952,6 +914,10 @@ export class TaskCardComponent {
       if (!todos || todos.total <= 0) continue;
       return {
         count: `${todos.done}/${todos.total}`,
+        percent: Math.max(
+          0,
+          Math.min(100, Math.round((todos.done / todos.total) * 100)),
+        ),
         active: todos.inProgress,
       };
     }
@@ -987,7 +953,7 @@ export class TaskCardComponent {
   /**
    * How many label chips a card shows before rolling the rest into `+N`.
    *
-   * Three, because the column is a fixed 16rem and a chip caps at 6rem: three
+   * Three, because the lane is at least 240px wide and a chip caps at 9rem: three
    * chips wrap to at most two lines, which is the most the card can spend on
    * labels without dominating the title. This is a presentation cap only —
    * nothing is hidden from the data, and the overflow chip names every label it
@@ -1010,9 +976,32 @@ export class TaskCardComponent {
       : `${hidden.length} more label(s): ${hidden.join(', ')}`;
   });
 
-  protected readonly estimateTitle = computed(() => {
-    const estimate = this.task().estimate;
-    return estimate ? `Estimate: ${TASK_ESTIMATE_LABELS[estimate]}` : '';
+  /** Status ink for the header pill — the lane dot's ink, see TASK_STATUS_INK. */
+  protected readonly statusInk = computed(
+    () => TASK_STATUS_INK[this.task().status],
+  );
+
+  /** Whether the stats strip has any cell to render. */
+  protected readonly hasStats = computed(() =>
+    hasTaskCardStats({
+      rollup: this.childRollup(),
+      dependsOn: this.task().dependsOn,
+      relatesTo: this.task().relatesTo,
+    }),
+  );
+
+  /**
+   * Where the updated age renders, or `null` for no age. It never takes a
+   * row of its own: it shares the footer with Isolate and Start when the card
+   * has one, else the stats strip when that has other cells, else the end of
+   * the meta row.
+   */
+  protected readonly updatedPlacement = computed<
+    'footer' | 'stats' | 'meta' | null
+  >(() => {
+    if (!hasUpdatedAge(this.task().updated)) return null;
+    if (this.canStart()) return 'footer';
+    return this.hasStats() ? 'stats' : 'meta';
   });
 
   /**
@@ -1111,34 +1100,11 @@ export class TaskCardComponent {
     this.agentTargets().filter((target) => target.category === 'lane'),
   );
 
-  /**
-   * The glyph on the footer a non-startable card shows in place of Start.
-   *
-   * Four statuses land here, not two: the finished pair keeps its check and its
-   * ban, and the two live statuses say which stage of a run the task is in
-   * rather than borrowing an ending they have not reached.
-   */
-  protected readonly statusFooterIcon = computed(() => {
-    switch (this.task().status) {
-      case 'done':
-        return CheckCircle2;
-      case 'cancelled':
-        return Ban;
-      case 'in_review':
-        return Eye;
-      default:
-        return Loader;
-    }
-  });
-
   protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly MoreVerticalIcon = MoreVertical;
   protected readonly UserIcon = User;
-  protected readonly GitBranchIcon = GitBranch;
   protected readonly PlayIcon = Play;
-  protected readonly CopyIcon = Copy;
   protected readonly CornerLeftUpIcon = CornerLeftUp;
-  protected readonly ListTreeIcon = ListTree;
   protected readonly CircleXIcon = CircleX;
   protected readonly CircleDashedIcon = CircleDashed;
   protected readonly MessagesSquareIcon = MessagesSquare;

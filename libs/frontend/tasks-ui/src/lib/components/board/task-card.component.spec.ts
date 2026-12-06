@@ -74,9 +74,12 @@ describe('TaskCardComponent', () => {
     const host = render(makeTask()).nativeElement as HTMLElement;
     const button = host.querySelector('[data-testid="task-card-open"]');
     const title = host.querySelector('[data-testid="task-card-title"]');
-    expect(button?.classList.contains('line-clamp-2')).toBe(false);
+    expect(button?.classList.contains('line-clamp-3')).toBe(false);
     expect(button?.classList.contains('rounded-btn')).toBe(false);
-    expect(title?.classList.contains('line-clamp-2')).toBe(true);
+    expect(title?.classList.contains('line-clamp-3')).toBe(true);
+    // 13px semibold with tight leading, three lines before the ellipsis.
+    expect(button?.classList.contains('text-[13px]')).toBe(true);
+    expect(button?.classList.contains('text-sm')).toBe(false);
     expect(title?.textContent?.trim()).toBe('Implement the board');
   });
 
@@ -174,10 +177,17 @@ describe('TaskCardComponent', () => {
     });
   });
 
-  it('names the status on the footer a non-startable card shows instead', () => {
+  it('names a non-startable status once, in the header pill, with no footer', () => {
     const host = render(makeTask({ status: 'in_review' }))
       .nativeElement as HTMLElement;
-    expect(host.textContent ?? '').toContain('In Review');
+    expect(
+      host.querySelector('[data-testid="task-card-status"]')?.textContent,
+    ).toContain('In Review');
+    // The old footer line repeated the pill word; it is gone. (The status
+    // menu also lists every status word, so check the body's blocks instead.)
+    const body = host.querySelector('[data-testid="task-card-body"]');
+    expect(body?.querySelector(':scope > .border-t')).toBeNull();
+    expect(host.querySelector('[data-testid="task-card-actions"]')).toBeNull();
   });
 
   it('emits statusChange when a different status is picked', () => {
@@ -232,6 +242,12 @@ describe('TaskCardComponent', () => {
       );
       expect(badges).toHaveLength(1);
       expect(badges[0].textContent?.trim()).toBe('FEATURE');
+      // The status pill is the one other mark a bare card wears, and it is
+      // the status word, not metadata. No stats strip without data.
+      expect(
+        host.querySelector('[data-testid="task-card-status"]')?.textContent,
+      ).toContain('Backlog');
+      expect(host.querySelector('[data-testid="task-card-stats"]')).toBeNull();
 
       const text = host.textContent ?? '';
       expect(text).not.toContain('duplicate');
@@ -815,6 +831,245 @@ describe('TaskCardComponent', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// TASK_2026_2413 — card redesign: badges and the stats strip
+// ---------------------------------------------------------------------------
+describe('TaskCardComponent — badges and stats', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+  });
+
+  function host(task: TaskSpecSummary, graph: TaskGraph | null = null) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', task);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+  const q = (root: HTMLElement, id: string) =>
+    root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it.each([
+    ['backlog', 'Backlog', 'text-base-content-muted'],
+    ['in_progress', 'In Progress', 'text-state-run'],
+    ['in_review', 'In Review', 'text-state-need'],
+    ['blocked', 'Blocked', 'text-state-err'],
+    ['done', 'Done', 'text-state-done'],
+  ] as const)(
+    'shows status %s as a pill in its status ink, with the word',
+    (status, word, ink) => {
+      const pill = q(host(makeTask({ status })), 'task-card-status');
+      expect(pill?.textContent?.trim()).toBe(word);
+      expect(pill?.classList.contains(ink)).toBe(true);
+      // The dot is reinforcement only.
+      expect(pill?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    },
+  );
+
+  it.each([
+    ['BUGFIX', 'err'],
+    ['FEATURE', 'accent'],
+    ['DOCUMENTATION', 'ok'],
+    ['RESEARCH', 'warn'],
+  ] as const)('tints the %s type badge with its own tone and a glyph', (type, tone) => {
+    const badge = q(host(makeTask({ type })), 'task-card-type');
+    expect(badge?.getAttribute('data-tone')).toBe(tone);
+    expect(badge?.getAttribute('data-appearance')).toBe('soft');
+    expect(badge?.textContent?.trim()).toBe(type);
+    expect(badge?.querySelector('lucide-angular')).not.toBeNull();
+  });
+
+  it('gives types that share a tone different glyphs', () => {
+    const glyph = (type: 'REFACTORING' | 'DEVOPS') =>
+      q(host(makeTask({ type })), 'task-card-type')
+        ?.querySelector('lucide-angular')
+        ?.innerHTML;
+    expect(glyph('REFACTORING')).not.toBe(glyph('DEVOPS'));
+  });
+
+  it('marks a missing type as a warning that says so in words', () => {
+    const badge = q(host(makeTask({ type: null })), 'task-card-type');
+    expect(badge?.getAttribute('data-tone')).toBe('warn');
+    expect(badge?.textContent?.trim()).toBe('no type');
+  });
+
+  it('draws the estimate as a size pill: the letter plus a lit scale', () => {
+    const pill = q(host(makeTask({ estimate: 'M' })), 'task-card-estimate');
+    expect(pill?.textContent?.trim()).toBe('M');
+    expect(pill?.getAttribute('title')).toBe('Estimate: Medium');
+    const scale = pill?.querySelector('[aria-hidden="true"]');
+    const ticks = Array.from(scale?.children ?? []);
+    expect(ticks).toHaveLength(5);
+    expect(
+      ticks.filter((tick) => !tick.classList.contains('opacity-25')),
+    ).toHaveLength(3);
+  });
+
+  it('renders the executor as a pill with an initial avatar', () => {
+    const pill = q(host(makeTask({ executor: 'frontend-developer' })), 'task-card-executor');
+    expect(pill?.textContent).toContain('frontend-developer');
+    const avatar = pill?.querySelector('[aria-hidden="true"]');
+    expect(avatar?.textContent?.trim()).toBe('f');
+    expect(avatar?.classList.contains('text-[9px]')).toBe(true);
+    expect(avatar?.classList.contains('h-4')).toBe(true);
+    expect(pill?.getAttribute('title')).toBe('Executor: frontend-developer');
+  });
+
+  it('renders labels through labelChipClass at 11px', () => {
+    const chip = q(host(makeTask({ labels: ['licensing'] })), 'task-card-labels')
+      ?.firstElementChild as HTMLElement | null;
+    for (const cls of labelChipClass('licensing').split(' ')) {
+      expect(chip?.classList.contains(cls)).toBe(true);
+    }
+    expect(chip?.classList.contains('text-[11px]')).toBe(true);
+    // A 9rem cap, and a floor so a one-letter label is a chip, not a dot.
+    expect(chip?.classList.contains('max-w-[9rem]')).toBe(true);
+    expect(chip?.classList.contains('min-w-[1.5rem]')).toBe(true);
+    expect(chip?.classList.contains('justify-center')).toBe(true);
+  });
+
+  it('draws the status pill and type badge edges at 60% of their ink', () => {
+    const root = host(makeTask({ type: 'BUGFIX' }));
+    expect(q(root, 'task-card-status')?.className).toContain(
+      'currentColor_60%',
+    );
+    expect(q(root, 'task-card-type')?.className).toContain('currentColor_60%');
+  });
+
+  describe('updated age placement (never a row of its own)', () => {
+    const updated = () => new Date(Date.now() - 3 * 86_400_000).toISOString();
+
+    it('shares the actions footer with Isolate and Start on a startable card', () => {
+      const root = host(makeTask({ status: 'backlog', updated: updated() }));
+      const cell = q(root, 'task-card-stat-updated');
+      expect(cell?.closest('[data-testid="task-card-actions"]')).not.toBeNull();
+      expect(q(root, 'task-card-stats')).toBeNull();
+    });
+
+    it('joins the stats strip when the card has no footer and other stats', () => {
+      const root = host(
+        makeTask({
+          status: 'in_progress',
+          updated: updated(),
+          dependsOn: ['TASK_2026_1'],
+        }),
+      );
+      const cell = q(root, 'task-card-stat-updated');
+      expect(cell?.closest('[data-testid="task-card-stats"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-testid="task-card-stat-updated"]')).toHaveLength(1);
+    });
+
+    it('ends the meta row when the card has no footer and no other stats', () => {
+      const root = host(makeTask({ status: 'done', updated: updated() }));
+      const cell = q(root, 'task-card-stat-updated');
+      expect(cell?.closest('[data-testid="task-card-meta"]')).not.toBeNull();
+      expect(q(root, 'task-card-stats')).toBeNull();
+    });
+
+    it('renders no age for an unparseable date', () => {
+      const root = host(makeTask({ status: 'done', updated: 'not a date' }));
+      expect(q(root, 'task-card-stat-updated')).toBeNull();
+    });
+  });
+
+  it('raises the titled stat cells above the title overlay so tooltips work', () => {
+    const root = host(
+      makeTask({
+        status: 'done',
+        dependsOn: ['TASK_2026_1'],
+        relatesTo: ['TASK_2026_2'],
+        updated: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    );
+    for (const id of [
+      'task-card-stat-deps',
+      'task-card-stat-related',
+      'task-card-stat-updated',
+    ]) {
+      const cell = q(root, id);
+      expect(cell?.classList.contains('relative')).toBe(true);
+      expect(cell?.classList.contains('z-10')).toBe(true);
+      expect(cell?.getAttribute('title')).toBeTruthy();
+    }
+  });
+
+  describe('stats strip', () => {
+    it('is absent when the task has nothing to count', () => {
+      expect(q(host(makeTask()), 'task-card-stats')).toBeNull();
+    });
+
+    it('is absent for an unparseable updated value', () => {
+      expect(
+        q(host(makeTask({ updated: 'not a date' })), 'task-card-stats'),
+      ).toBeNull();
+    });
+
+    it('is absent when the updated age is the only stat', () => {
+      const updated = new Date(Date.now() - 60_000).toISOString();
+      expect(
+        q(host(makeTask({ status: 'in_review', updated })), 'task-card-stats'),
+      ).toBeNull();
+    });
+
+    it('shows only the cells that have data, each in words', () => {
+      const root = host(
+        makeTask({ dependsOn: ['TASK_2026_100', 'TASK_2026_101'] }),
+      );
+      expect(q(root, 'task-card-stats')).not.toBeNull();
+      expect(
+        q(root, 'task-card-stat-deps')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ).toBe('2 dependencies');
+      expect(q(root, 'task-card-stat-related')).toBeNull();
+      expect(q(root, 'task-card-stat-updated')).toBeNull();
+      expect(q(root, 'task-card-rollup')).toBeNull();
+    });
+
+    it('counts related tasks with a singular word for one', () => {
+      const root = host(
+        makeTask({ relatesTo: ['TASK_2026_300'], dependsOn: ['TASK_2026_1'] }),
+      );
+      expect(
+        q(root, 'task-card-stat-related')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ).toBe('1 related');
+      expect(
+        q(root, 'task-card-stat-deps')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ).toBe('1 dependency');
+    });
+
+    it('states the updated age, with a machine date and a spoken prefix', () => {
+      const updated = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      const cell = q(host(makeTask({ updated })), 'task-card-stat-updated');
+      expect(cell?.querySelector('time')?.textContent?.trim()).toBe('3d ago');
+      expect(cell?.querySelector('time')?.getAttribute('datetime')).toBe(
+        updated,
+      );
+      expect(cell?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Updated 3d ago',
+      );
+    });
+
+    it('draws the sub-task rollup as a decorative ring beside the numbers', () => {
+      const parent = makeTask({ id: 'TASK_2026_100', folderName: 'TASK_2026_100' });
+      const graph = buildTaskGraph([
+        parent,
+        makeTask({ id: 'TASK_2026_101', folderName: 'TASK_2026_101', parent: 'TASK_2026_100', status: 'done' }),
+        makeTask({ id: 'TASK_2026_102', folderName: 'TASK_2026_102', parent: 'TASK_2026_100' }),
+      ]);
+      const root = host(parent, graph);
+      const ring = q(root, 'task-card-rollup-ring');
+      expect(ring).not.toBeNull();
+      // The ring adds no second, competing accessible name.
+      expect(ring?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+      // A visible track: base-content at 28%, not the near-invisible default.
+      expect(ring?.className).toContain('--ptah-ring-track');
+      expect(ring?.querySelector('[role]')).toBeNull();
+      expect(
+        q(root, 'task-card-rollup')?.querySelector('.sr-only')?.textContent,
+      ).toContain('1 done');
+    });
+  });
+});
+
 describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
   let links: ReturnType<typeof signal<Map<string, TaskLinkedSession[]>>>;
   let release: jest.Mock;
@@ -946,6 +1201,7 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     links.set(new Map([['TASK_2026_200', [linked()]]]));
     const host: HTMLElement = render().nativeElement;
     expect(q(host, 'task-card-session-todos')).toBeNull();
+    expect(q(host, 'task-card-session-todos-bar')).toBeNull();
   });
 
   it('shows the first reported todo progress and names the progress of every session (TASK_2026_854)', () => {
@@ -977,12 +1233,38 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     expect(q(host, 'task-card-session-todos')?.textContent?.trim()).toBe(
       'Todos 2/5 · Writing tests',
     );
+    // The bar draws the same 2 of 5 and is hidden: the words above carry it.
+    const bar = q(host, 'task-card-session-todos-bar') as HTMLElement | null;
+    expect(bar?.getAttribute('aria-hidden')).toBe('true');
+    expect((bar?.firstElementChild as HTMLElement | null)?.style.width).toBe(
+      '40%',
+    );
     expect(
       host
         .querySelector('[data-testid="task-card-sessions"] [role="note"]')
         ?.getAttribute('aria-label'),
     ).toBe(
       '2 linked sessions: Board start, running; Review, running, 2 of 5 todos done',
+    );
+  });
+
+  it('clamps the todo bar to 0..100% for an out-of-range count', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked({
+              todos: { done: -2, total: 5, inProgress: null, updatedAt: 1 },
+            }),
+          ],
+        ],
+      ]),
+    );
+    const host: HTMLElement = render().nativeElement;
+    const bar = q(host, 'task-card-session-todos-bar') as HTMLElement | null;
+    expect((bar?.firstElementChild as HTMLElement | null)?.style.width).toBe(
+      '0%',
     );
   });
 
@@ -1182,7 +1464,7 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
         'bg-surface-2',
         'border-surface-border',
         'rounded-box',
-        'p-3',
+        'p-2.5',
         'shadow-[var(--elev-shadow)]',
         'hover:bg-surface-3',
       ]) {

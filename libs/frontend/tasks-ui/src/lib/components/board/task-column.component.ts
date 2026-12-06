@@ -37,7 +37,7 @@ import { TASK_STATUS_INK } from '../../task-stage';
   },
   template: `
     <!-- Lane widths: expanded lanes share the board width equally (flex-1
-         basis-0) with a 220px minimum, so six statuses fill a wide board and
+         basis-0) with a 240px minimum, so six statuses fill a wide board and
          the lanes container scrolls horizontally when it is narrower. An
          EMPTY Cancelled lane collapses to a fixed 58px rail that still names
          the status and its count; it expands to a normal lane as soon as it
@@ -69,10 +69,10 @@ import { TASK_STATUS_INK } from '../../task-stage';
       </section>
     } @else {
       <section
-        class="flex h-full min-w-0 flex-1 flex-col min-h-0 rounded-box border border-surface-border bg-surface-1 p-3"
+        class="flex h-full min-w-0 flex-1 flex-col min-h-0 rounded-box border border-surface-border bg-surface-1 p-2"
         [attr.aria-label]="label() + ' column'"
       >
-        <header class="flex items-center gap-2 px-0.5 pb-3">
+        <header class="flex items-center gap-2 px-1 pb-2 pt-0.5">
           <span
             class="h-2 w-2 shrink-0 rounded-full bg-current"
             [class]="inkClass()"
@@ -99,7 +99,7 @@ import { TASK_STATUS_INK } from '../../task-stage';
         </header>
 
         <div
-          class="-mx-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pb-1 pt-1"
+          class="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1 pt-1"
         >
           @for (task of tasks(); track task.id) {
             <ptah-task-card
@@ -214,11 +214,11 @@ export class TaskColumnComponent {
       this.hidden() === 0,
   );
 
-  /** Flex-item sizing: growing lane (min 220px) or a fixed, non-growing rail. */
+  /** Flex-item sizing: growing lane (min 240px) or a fixed, non-growing rail. */
   protected readonly hostClass = computed(() =>
     this.collapsed()
       ? 'flex h-full min-h-0 flex-none'
-      : 'flex h-full min-h-0 min-w-[220px] flex-1 basis-0',
+      : 'flex h-full min-h-0 min-w-[240px] flex-1 basis-0',
   );
 
   /**

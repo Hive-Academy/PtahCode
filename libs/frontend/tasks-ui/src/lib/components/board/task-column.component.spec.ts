@@ -222,16 +222,21 @@ describe('TaskColumnComponent', () => {
       return fixture.nativeElement as HTMLElement;
     }
 
-    it('shares board width between lanes with a 220px minimum', () => {
+    it('shares board width between lanes with a 240px minimum', () => {
       const host = lane('backlog', [makeTask('TASK_2026_200')]);
       const section = host.querySelector('section');
       expect(host.className).toContain('flex-1');
       expect(host.className).toContain('basis-0');
-      expect(host.className).toContain('min-w-[220px]');
+      expect(host.className).toContain('min-w-[240px]');
       expect(section?.className).not.toContain('w-[242px]');
       expect(section?.className).not.toContain('min-[1100px]:w-[220px]');
       expect(section?.className).toContain('bg-surface-1');
       expect(section?.className).toContain('border-surface-border');
+      // Tighter lane padding gives the card the room the wider minimum buys.
+      expect(section?.classList.contains('p-2')).toBe(true);
+      expect(section?.classList.contains('p-3')).toBe(false);
+      expect(host.className).not.toContain('min-w-[220px]');
+      expect(host.className).not.toContain('min-w-[260px]');
     });
 
     it('collapses an empty Cancelled lane to a 58px rail that keeps its name and count', () => {
@@ -279,7 +284,7 @@ describe('TaskColumnComponent', () => {
       fixture.detectChanges();
       expect(host.className).toContain('flex-1');
       expect(host.className).toContain('basis-0');
-      expect(host.className).toContain('min-w-[220px]');
+      expect(host.className).toContain('min-w-[240px]');
       expect(host.className).not.toContain('flex-none');
 
       fixture.componentRef.setInput('tasks', []);
