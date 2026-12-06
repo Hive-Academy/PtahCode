@@ -62,6 +62,7 @@ export {
   UNATTRIBUTED_MODEL_ID,
   SESSION_RESIDUAL_MODEL_ID,
   canonicalUsageProviderId,
+  canonicalUsageModelId,
   isUsageSentinelModelId,
   usageSentinelModelLabel,
 } from './usage-attribution';

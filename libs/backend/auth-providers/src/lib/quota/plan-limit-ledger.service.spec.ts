@@ -1231,6 +1231,59 @@ describe('PlanLimitLedgerService — persistence (P6, F24, F74)', () => {
     expect(restarted.ledger.snapshotFor(poolOwner.key)?.windows).toMatchObject(expectedPools);
   });
 
+  it('round-trips the disabled flag on windows with persistable evidence', () => {
+    const storage = memoryStorage();
+    const first = harness({ storage });
+    first.ledger.recordWindowEvidence(poolOwner, { ...poolWindows[0], disabled: true });
+
+    const restarted = harness({ storage });
+    expect(restarted.ledger.snapshotFor(poolOwner.key)?.windows).toMatchObject([
+      { ...expectedPools[0], disabled: true },
+    ]);
+
+    const afterReset = harness({ storage, at: T0 + HOUR });
+    const window = afterReset.ledger.snapshotFor(poolOwner.key)?.windows[0];
+    expect(window).toMatchObject({ ...expectedPools[0], disabled: true });
+    expect(window?.exhaustion).toBeUndefined();
+  });
+
+  it('keeps a disabled window after restart while dropping the superseded hit', () => {
+    const storage = memoryStorage();
+    const first = harness({ storage });
+    const { key, kind, label, group } = poolWindows[0];
+    first.ledger.recordWindowEvidence(poolOwner, poolWindows[0]);
+    first.ledger.recordWindowEvidence(poolOwner, {
+      key, kind, label, group, disabled: true, observedAt: T0 + 1,
+      usedSource: 'provider-unofficial',
+    });
+
+    const window = first.ledger.snapshotFor(poolOwner.key)?.windows[0];
+    expect(window?.disabled).toBe(true);
+    expect(window?.exhaustion).toBeUndefined();
+    const restored = harness({ storage }).ledger.snapshotFor(poolOwner.key);
+    expect(restored?.windows).toHaveLength(1);
+    expect(restored?.windows[0]).toMatchObject({ key, kind, label, group, disabled: true, usedSource: 'provider-unofficial' });
+    expect(restored?.windows[0]?.exhaustion).toBeUndefined();
+    expect(restored?.windows[0]?.used).toBeUndefined();
+    expect(restored?.windows[0]?.resetsAt).toBeUndefined();
+  });
+
+  it('removes a restored provider-api window whose exhaustion is its only source stamp', () => {
+    const storage = memoryStorage();
+    const first = harness({ storage });
+    const owner = quotaOwnerRefFromKey(accountOwnerKey('kimi', 'monthly-account'));
+    const key = 'other:monthCode';
+    first.ledger.recordWindowEvidence(owner, readWindow(key, T0, 100, {
+      exhaustion: { observedAt: T0, resetsAt: T0 + HOUR, source: 'provider-api' },
+    }));
+    const { ledger } = harness({ storage });
+    expect(windowOf(ledger, owner, key)?.exhaustion?.source).toBe('provider-api');
+
+    ledger.removeProviderWindowEvidence(owner, key, T0 + 1);
+
+    expect(windowOf(ledger, owner, key)).toBeUndefined();
+  });
+
   it('resolves raw legacy groups before indexing persisted windows', () => {
     const storage = memoryStorage({
       [PLAN_LIMIT_LEDGER_STORAGE_KEY]: {

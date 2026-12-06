@@ -108,6 +108,11 @@ import {
 import type { AcpModelEntryShape } from './acp-session-helpers';
 import { buildAcpSpawnEnv } from './acp-spawn-env';
 import {
+  captureKimiWireCursor,
+  KIMI_WIRE_SETTLE_MS,
+  readKimiNativeTurnUsage,
+} from './kimi-native-turn-usage';
+import {
   createAcpSessionUpdateMapper,
   mapStopReason,
 } from './acp-session-update-mapper';
@@ -220,6 +225,11 @@ export interface AcpSessionConfig {
   readonly requireConfirmedMode?: boolean;
   /** Validate requested model IDs against the active session's catalogue. */
   readonly requireAdvertisedModel?: boolean;
+  /**
+   * How long a completed Kimi turn waits for its native wire log to settle
+   * (defaults to {@link KIMI_WIRE_SETTLE_MS}; specs shorten it).
+   */
+  readonly kimiWireSettleMs?: number;
 }
 
 /** What `start()` settled to; on `ok: false` the error event is already out. */
@@ -546,6 +556,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   let promptSettled: Promise<number> | undefined;
   /** Aborted by {@link interrupt} or the watchdog: the turn's pending approvals answer `cancelled`. */
   let turnApprovals: AbortController | undefined;
+  /**
+   * Set while a completed Kimi turn waits for its usage in the native wire
+   * log: `session/prompt` has answered, so {@link interrupt} only ends this
+   * wait instead of cancelling or killing the finished turn.
+   */
+  let turnUsageWait: AbortController | undefined;
   /** Approvals waiting on the sink, so an interrupt can let them answer before `session/cancel`. */
   const pendingApprovals = new Set<Promise<unknown>>();
   const reportedExtensionMethods = new Set<string>();
@@ -766,20 +782,22 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
         const { used, size, cost, _meta } = update.data;
-        const usage = readAcpUsageFields(_meta?.usage);
+        const usage = readAcpUsageFields(_meta?.usage, profile.vendor);
         // ACP identifies the session only. A notification may arrive during
         // a later prompt, so the active turn ID cannot identify its owner.
-        emit({
-          type: 'sessionUsage',
-          usage: {
-            ...usage,
-            contextTokens: usage.contextTokens ?? used,
-            ...(cost ? { cost } : {}),
-            ...(typeof size === 'number' && usage.contextWindow === undefined
-              ? { contextWindow: size }
-              : {}),
-          },
-        });
+        // It is therefore session evidence (context fill, running cost) and
+        // never billed to a turn: a delayed update from one prompt would
+        // otherwise bill the next. Kimi turns bill from the prompt response
+        // or from the native wire records appended for that prompt.
+        const evidence = {
+          ...usage,
+          contextTokens: usage.contextTokens ?? used,
+          ...(cost ? { cost } : {}),
+          ...(typeof size === 'number' && usage.contextWindow === undefined
+            ? { contextWindow: size }
+            : {}),
+        };
+        emit({ type: 'sessionUsage', usage: evidence });
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -1360,6 +1378,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    */
   const sessionModel = (): string | undefined => {
     const configured = acknowledgedModel ?? options.model;
+    if (profile.vendor === 'kimi') {
+      const selected = modelFromConfig(advertisedConfig, 'model');
+      if (selected && selected !== 'default') return selected;
+      if (configured && configured !== 'default') return configured;
+      return reportedModelId && reportedModelId !== 'default' ? reportedModelId : undefined;
+    }
     if (configured) return configured;
     const current = optionFor('model')?.['currentValue'];
     return typeof current === 'string' && current ? current : undefined;
@@ -1778,7 +1802,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const reportedUsage = (response: unknown): ProviderUsage | undefined => {
     if (!isRecord(response)) return undefined;
     const meta = response['_meta'];
-    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined);
+    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined, profile.vendor);
     const standard = readAcpStandardUsage(response['usage']);
     const usage = acpPromptUsageSchema.safeParse({
       ...extension,
@@ -1907,6 +1931,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         typeof input === 'string'
           ? [{ type: 'text', text: input }]
           : [...input];
+      const isKimi = profile.vendor === 'kimi';
+      const kimiCursor = isKimi
+        ? await captureKimiWireCursor(id, options.workingDirectory, config.baseEnv, approvals.signal)
+        : undefined;
+      if (isKimi && (timedOut || turnCancelledByPtah || signal.aborted ||
+          dropStale(target, 'Kimi wire cursor'))) return 1;
+      const selectedModel = isKimi ? sessionModel() : undefined;
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
       pendingInstructions = undefined;
@@ -1941,6 +1972,44 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         emitInfo(mapped.segment.content);
       }
       exitCode = signal.aborted || turnCancelledByPtah ? 1 : mapped.exitCode;
+      if (exitCode === 0 && isKimi) {
+        let usageSource: 'response' | 'wire' | 'none' = 'response';
+        let missReason: string | undefined;
+        if (!turnUsage && !kimiCursor) {
+          usageSource = 'none';
+          missReason = 'no-wire-cursor';
+        }
+        if (!turnUsage && kimiCursor) {
+          // Set synchronously with the prompt answer: an interrupt from here on
+          // only ends this wait and keeps the completed turn (PR #1679 review).
+          const usageWait = new AbortController();
+          turnUsageWait = usageWait;
+          const native = await readKimiNativeTurnUsage(
+            kimiCursor,
+            selectedModel,
+            usageWait.signal,
+            config.kimiWireSettleMs ?? KIMI_WIRE_SETTLE_MS,
+          );
+          turnUsageWait = undefined;
+          turnUsage = native.usage;
+          usageSource = native.usage ? 'wire' : 'none';
+          missReason = native.reason;
+          if (signal.aborted || dropStale(target, 'Kimi wire usage')) {
+            turnUsage = undefined;
+            usageSource = 'none';
+            missReason = 'turn-ended-while-reading';
+            exitCode = 1;
+          }
+        }
+        logger?.debug('[AcpSessionHandle] Kimi turn usage source', {
+          ...logContext,
+          turnId,
+          source: usageSource,
+          ...(missReason ? { reason: missReason } : {}),
+          model: turnUsage?.model,
+          wireExistedBeforeTurn: kimiCursor?.file !== undefined,
+        });
+      }
       return exitCode;
     } catch (error: unknown) {
       if (target === gen && error instanceof AcpTurnFailure) turnUsage = error.usage;
@@ -1971,6 +2040,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       promptInFlight = false;
       turnApprovals = undefined;
+      turnUsageWait = undefined;
       currentTurnId = undefined;
       refusedThisTurn = undefined;
       turnCancelledByPtah = false;
@@ -2012,6 +2082,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       signal.aborted
     ) {
       return false;
+    }
+    if (turnUsageWait) {
+      // The prompt already answered: end only the usage wait. No
+      // `session/cancel`, no kill; the turn keeps its completed status.
+      turnUsageWait.abort();
+      await settled;
+      return isLive(target) && !target.retired;
     }
     turnCancelledByPtah = true;
     // ACP: the client answers its pending permission requests `cancelled` when

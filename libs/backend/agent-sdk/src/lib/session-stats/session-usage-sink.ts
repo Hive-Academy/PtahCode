@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PHASE_KINDS } from '@ptah-extension/shared';
+import { PHASE_KINDS, SessionCostBasisSchema } from '@ptah-extension/shared';
 import { PLATFORM_TOKENS, type SessionUsageContribution, type UsageExecutorType } from '@ptah-extension/platform-core';
 export type { SessionUsageSink, SessionUsageContribution, SessionUsageModelDelta, SessionUsageTotals } from '@ptah-extension/platform-core';
 
@@ -112,6 +112,7 @@ const sessionUsageModelDeltaSchema = z
     /** This row's own cost in micro-USD, `null` when it has no known price. */
     knownCostMicroUsd: MicroUsd.nullable(),
     costAuthority: CostAuthority,
+    costBasis: SessionCostBasisSchema.optional(),
   })
   .strict();
 
@@ -162,6 +163,7 @@ export const sessionUsageContributionSchema = z
     totalCostMicroUsd: MicroUsd.nullable(),
     /** Authority of {@link SessionUsageContribution.totalCostMicroUsd}. */
     totalCostAuthority: CostAuthority,
+    totalCostBasis: SessionCostBasisSchema.optional(),
     /** Non-secret catalog evidence the cost was priced against, when known. */
     pricingVersion: Identifier.nullable(),
     runCostSnapshot: z.boolean().optional(),

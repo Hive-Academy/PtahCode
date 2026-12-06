@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
 import { UsageAnalyticsService, mergeKnownCost } from './usage-summary.service';
 
 describe('mergeKnownCost', () => {
@@ -19,7 +20,7 @@ import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
 import { CliSessionSource } from './cli-session.source';
 import type { UsageSource, UsageContribution, UsageSourceResult } from './usage-source.types';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -305,12 +306,12 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
     const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
     const base: UsageContribution = { key: 'a', sessionId: 'native-thread', timestampMs: today, providerId: 'openai-codex', modelId: 'gpt', inputUncachedTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, sourceId: 'codex' };
-    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -574,13 +575,231 @@ describe('UsageAnalyticsService ledger valuation', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    resetPricingMapForTesting();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('uses captured provider-session prices and values only rows without a price', async () => {
+    await repository.recordUsage({
+      ...usage, producer: 'provider-session', costBasis: 'covered-by-subscription',
+      knownCostMicroUsd: 250_000, costAuthority: 'model-priced',
+    });
+    await repository.recordUsage({ ...usage, producer: 'provider-session', eventKey: 'unpriced' });
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(price).toHaveBeenCalledTimes(1);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ costUsd: 0.25, costBasis: 'covered-by-subscription', costSource: 'model-priced' }),
+      expect.objectContaining({ costUsd: 9, costBasis: 'estimated', costSource: 'model-priced' }),
+    ]));
+    expect(summary.topSessions).toEqual([expect.objectContaining({ costUsd: 9.25, unpriced: false })]);
+  });
+
+  it('keeps an unledgered Grok prompt when another prompt in its CLI session is covered', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    const sessionId = 'disk-session';
+    const folder = join(dir, 'sessions', encodeURIComponent(workspace), sessionId);
+    mkdirSync(folder, { recursive: true });
+    const prompt = (promptId: string, timestamp: number | undefined, inputTokens: number, modelId = 'grok-4.5-build') => ({
+      timestamp, params: { update: { sessionUpdate: 'turn_completed', prompt_id: promptId,
+        usage: { modelUsage: { [modelId]: { inputTokens, outputTokens: 1 } } } } },
+    });
+    const file = join(folder, 'updates.jsonl');
+    writeFileSync(file, [
+      prompt('covered', timestampMs, 100),
+      prompt('unledgered', timestampMs + 40, 23),
+      prompt('no-timestamp', undefined, 31, 'grok-4'),
+    ].map((row) => JSON.stringify(row)).join('\n'));
+    utimesSync(file, timestampMs / 1000, timestampMs / 1000);
+    await repository.recordUsage({
+      ...usage, sessionId, nativeThreadId: 'different-acp-thread', providerId: 'grok', modelId: 'grok-4.5',
+      occurredAtMs: timestampMs + 5, coverageStartMs: timestampMs - 5, coverageEndMs: timestampMs + 5,
+      knownCostMicroUsd: 50_000, costAuthority: 'provider-reported',
+    });
+
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'grok', modelId: 'grok-4.5', inputUncachedTokens: 7, costUsd: 0.05 }),
+      expect.objectContaining({ providerId: 'grok', modelId: 'grok-4.5', inputUncachedTokens: 23 }),
+      expect.objectContaining({ providerId: 'grok', modelId: 'grok-4', inputUncachedTokens: 31 }),
+    ]));
+    expect(summary.facts).toHaveLength(3);
+  });
+
+  it('prices an unpriced legacy Grok ledger turn from the disk cost without counting its tokens twice', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    const sessionId = 'legacy-session';
+    const folder = join(dir, 'sessions', encodeURIComponent(workspace), sessionId);
+    mkdirSync(folder, { recursive: true });
+    const prompt = (promptId: string, timestamp: number, inputTokens: number, costUsdTicks?: number) => ({
+      timestamp, params: { update: { sessionUpdate: 'turn_completed', prompt_id: promptId,
+        usage: { modelUsage: { 'grok-4.5-build': { inputTokens, outputTokens: 1,
+          ...(costUsdTicks === undefined ? {} : { costUsdTicks }) } } } } },
+    });
+    writeFileSync(join(folder, 'updates.jsonl'), [
+      prompt('priced-on-disk', timestampMs, 20_900, 391_692_000),
+      prompt('unpriced-on-disk', timestampMs + 1_000, 50),
+    ].map((row) => JSON.stringify(row)).join('\n'));
+    for (const [turn, at, inputTokens] of [['legacy', timestampMs, 20_900], ['legacy-2', timestampMs + 1_000, 50]] as const) {
+      await repository.recordUsage({
+        ...usage, eventKey: turn, turnId: turn, sessionId, providerId: 'grok', modelId: 'grok-4.5',
+        inputTokens, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+        occurredAtMs: at + 5, coverageStartMs: at - 5, coverageEndMs: at + 5,
+        knownCostMicroUsd: null, costAuthority: 'unpriced',
+      });
+    }
+
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    const grok = summary.facts.filter((fact) => fact.providerId === 'grok');
+    const tokens = (fact: (typeof grok)[number]) =>
+      fact.inputUncachedTokens + fact.cacheReadTokens + fact.cacheWriteTokens + fact.outputTokens;
+    // Tokens come from the ledger alone; Grok's own price is attached to the
+    // ledger turn it covers, and the turn without a disk price stays unpriced.
+    expect(grok.reduce((sum, fact) => sum + tokens(fact), 0)).toBe(20_900 + 1 + 50 + 1);
+    expect(grok.every((fact) => fact.sourceId === 'claude-ledger')).toBe(true);
+    expect(grok).toEqual(expect.arrayContaining([
+      expect.objectContaining({ modelId: 'grok-4.5', costSource: 'provider-reported', costBasis: 'reported',
+        costUsd: 0.039169, inputUncachedTokens: 20_900, outputTokens: 1 }),
+      expect.objectContaining({ modelId: 'grok-4.5', costSource: 'unpriced', costUsd: null, inputUncachedTokens: 50 }),
+    ]));
+    expect(grok).toHaveLength(2);
+    // One session row carries both the tokens and the reported cost.
+    expect(summary.topSessions?.filter((session) => session.sessionId === sessionId)).toEqual([
+      expect.objectContaining({ modelId: 'grok-4.5', tokens: 20_952, costUsd: 0.039169, unpriced: true }),
+    ]);
+    expect(summary.topSessions).toHaveLength(1);
+  });
+
+  it('keeps one priced Grok session row when every covered disk prompt reports a cost', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    const sessionId = 'legacy-priced';
+    const folder = join(dir, 'sessions', encodeURIComponent(workspace), sessionId);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'updates.jsonl'), JSON.stringify({
+      timestamp: timestampMs, params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p',
+        usage: { modelUsage: { 'grok-4.5-build': { inputTokens: 19_254, outputTokens: 27, cachedReadTokens: 1_664,
+          costUsdTicks: 391_692_000 } } } } },
+    }));
+    await repository.recordUsage({
+      ...usage, eventKey: 'legacy', turnId: 'legacy', sessionId, providerId: 'grok', modelId: 'grok-4.5',
+      inputTokens: 19_254, outputTokens: 27, cacheReadTokens: 1_664, cacheWriteTokens: null,
+      occurredAtMs: timestampMs + 5, coverageStartMs: timestampMs - 5, coverageEndMs: timestampMs + 5,
+      knownCostMicroUsd: null, costAuthority: 'unpriced',
+    });
+
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', modelId: 'grok-4.5', costSource: 'provider-reported',
+        costUsd: 0.039169, inputUncachedTokens: 19_254, cacheReadTokens: 1_664, outputTokens: 27 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId, modelId: 'grok-4.5', tokens: 20_945, costUsd: 0.039169, unpriced: false }),
+    ]);
+  });
+
+  const writeGrokPrompts = (sessionId: string, prompts: readonly { at: number; costUsdTicks?: number }[]) => {
+    const folder = join(dir, 'sessions', encodeURIComponent(workspace), sessionId);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'updates.jsonl'), prompts.map(({ at, costUsdTicks }, index) => JSON.stringify({
+      timestamp: at, params: { update: { sessionUpdate: 'turn_completed', prompt_id: `p${index}`,
+        usage: { modelUsage: { 'grok-4.5-build': { inputTokens: 100, outputTokens: 1,
+          ...(costUsdTicks === undefined ? {} : { costUsdTicks }) } } } } },
+    })).join('\n'));
+  };
+  const recordGrokTurn = (sessionId: string) => repository.recordUsage({
+    ...usage, eventKey: sessionId, turnId: sessionId, sessionId, providerId: 'grok', modelId: 'grok-4.5',
+    inputTokens: 200, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0,
+    occurredAtMs: timestampMs + 5, coverageStartMs: timestampMs - 5, coverageEndMs: timestampMs + 50,
+    knownCostMicroUsd: null, costAuthority: 'unpriced',
+  });
+
+  it('gives a complete reported Grok cost precedence over the API-rate estimate in every view', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    // Both completions of the row are on disk, so their tokens cover it.
+    writeGrokPrompts('grok-reported', [
+      { at: timestampMs, costUsdTicks: 191_690_000 }, { at: timestampMs + 10, costUsdTicks: 200_000_000 },
+    ]);
+    await recordGrokTurn('grok-reported');
+    await recordGrokTurn('grok-estimated');
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    // Both unpriced rows took the API-rate estimate first.
+    expect(price).toHaveBeenCalledTimes(2);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'provider-reported', costBasis: 'reported',
+        costUsd: 0.039169, inputUncachedTokens: 200 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200 }),
+    ]));
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toHaveLength(2);
+    expect(summary.topSessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: 'grok-reported', costUsd: 0.039169, unpriced: false }),
+      expect.objectContaining({ sessionId: 'grok-estimated', costUsd: 9, unpriced: false }),
+    ]));
+  });
+
+  it('keeps the estimate when a reported Grok prompt covers only one of the ledger row\'s two completions', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    // The row holds two completions (200 in / 2 out); only one is on disk.
+    writeGrokPrompts('grok-partial-disk', [{ at: timestampMs, costUsdTicks: 391_692_000 }]);
+    await recordGrokTurn('grok-partial-disk');
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'grok-partial-disk', tokens: 202, costUsd: 9, unpriced: false }),
+    ]);
+  });
+
+  it('does not present a partially reported Grok ledger row as a complete reported cost', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, GROK_HOME: dir });
+    jest.mocked(GrokSource.prototype.read).mockRestore();
+    // Two disk prompts fall in one ledger row; only the first reports a cost.
+    writeGrokPrompts('grok-mixed', [{ at: timestampMs, costUsdTicks: 391_692_000 }, { at: timestampMs + 10 }]);
+    await recordGrokTurn('grok-mixed');
+    const service = new UsageAnalyticsService({ read: async () => empty },
+      new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
+      { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'unpriced', costUsd: null,
+        inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'grok-mixed', tokens: 202, costUsd: null, unpriced: true }),
+    ]);
+  });
+
   it('values separate cache buckets per event and uses the same estimates in all ledger views', async () => {
     const router = { getPricing: jest.fn(async () =>
-      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })) };
+      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })), ensureHydrated: async () => false };
+    registerProviderPricing({ 'anthropic/claude-opus-5-5': await router.getPricing(), 'claude-opus-5-5': await router.getPricing() });
     const pricing = new UsagePricingService(router);
     const price = jest.spyOn(pricing, 'price');
     await repository.recordUsage(usage);
@@ -683,7 +902,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       queueMicrotask(() => modelBudget.abort());
       return new Promise(() => undefined);
     });
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts).toEqual(expect.arrayContaining([
@@ -705,7 +924,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
     } else {
       read.mockRejectedValue(new Error('fixture read failure'));
     }
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.sources).toContainEqual(expect.objectContaining({
@@ -719,7 +938,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       workspaceKey: workspace + '-worktree', worktreePath: workspace + '-worktree' });
     const foreign = await repository.getOtherWorktreeValuationRows(workspace, repositoryId, timestampMs, timestampMs + 1);
     const foreignBudget = new AbortController();
-    const pricing = new UsagePricingService({ getPricing: async () => null });
+    const pricing = new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false });
     if (reason === 'row limit') {
       const overflow = { ...foreign[0], needsPrice: 0 };
       jest.spyOn(repository, 'getOtherWorktreeValuationRows')
@@ -746,10 +965,13 @@ describe('UsageAnalyticsService ledger valuation', () => {
   });
 
   it.each([
-    { inRange: true, legacy: false },
-    { inRange: false, legacy: false },
-    { inRange: true, legacy: true },
-  ])('reconciles real Kimi wire usage (ledger in range: $inRange, legacy: $legacy)', async ({ inRange, legacy }) => {
+    { inRange: true, legacy: false, delayedDiskEnd: false },
+    { inRange: false, legacy: false, delayedDiskEnd: false },
+    { inRange: true, legacy: true, delayedDiskEnd: false },
+    { inRange: true, legacy: false, delayedDiskEnd: true },
+  ])('reconciles Kimi wire usage (ledger in range: $inRange, legacy: $legacy, delayed disk end: $delayedDiskEnd)', async ({
+    inRange, legacy, delayedDiskEnd,
+  }) => {
     const modelId = 'kimi-code/kimi-for-coding';
     const nativeThreadId = 'session_43bb8554-85c8-4a9c-a774-181d30ed266b';
     const sessionId = 'de0474cd-eb42-4373-bd1a-f17748bf0bfd';
@@ -764,7 +986,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       { type: 'turn.prompt', agentId: 'main', turnId: 0, promptId: '82ef0fad-71f5-4f2c-a09e-617150004637', time: timestampMs },
       { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 5, model: modelId,
         usage: { inputOther: 7, inputCacheRead: 11, inputCacheCreation: 0, output: 3 } },
-      { type: 'turn.ended', agentId: 'main', turnId: 0, time: firstCompletion },
+      { type: 'turn.ended', agentId: 'main', turnId: 0, time: delayedDiskEnd ? timestampMs + 20 : firstCompletion },
       { type: 'turn.prompt', agentId: 'main', turnId: 1, time: timestampMs + 30 },
       { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 35, model: modelId,
         usage: { inputOther: 10, inputCacheRead: 0, inputCacheCreation: 0, output: 1 } },
@@ -798,7 +1020,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       coverageStartMs: timestampMs + 29, coverageEndMs: timestampMs + 45,
       inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, billable: false,
     });
-    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null) });
+    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null), ensureHydrated: async () => false });
     const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspacePath);
     expect(summary.facts).toEqual(expect.arrayContaining([

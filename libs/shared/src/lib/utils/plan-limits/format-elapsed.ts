@@ -1,4 +1,4 @@
-import { formatRelative } from '@ptah-extension/shared';
+import { formatRelative } from './plan-limit-format';
 
 const JUST_NOW_MS = 60_000;
 

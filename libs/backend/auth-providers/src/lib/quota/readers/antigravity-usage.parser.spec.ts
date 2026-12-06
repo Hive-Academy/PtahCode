@@ -43,6 +43,30 @@ describe('parseAntigravityUsageGroups', () => {
       resetSource: 'provider-unofficial' });
   });
 
+  it.each([
+    { remaining_fraction: 1, reset_time: '2030-01-01T05:00:00Z' },
+    {},
+  ])('keeps a disabled window with its identity and without usage or reset (%j)', (fields) => {
+    const windows = parseAntigravityUsageGroups(groups(pool('Claude and GPT models', [
+      { window: '5h', disabled: true, ...fields },
+      { window: 'weekly', disabled: false, remaining_fraction: 1 },
+    ])), OBSERVED);
+    expect(windows).toEqual([
+      {
+        key: 'other:cli-claude-and-gpt-models-five_hour',
+        kind: 'five_hour',
+        label: 'Claude and GPT models · 5 Hour',
+        group: 'Claude and GPT models',
+        durationMins: 300,
+        disabled: true,
+        usedSource: 'provider-unofficial',
+        observedAt: OBSERVED,
+      },
+      expect.objectContaining({ kind: 'weekly', used: { kind: 'percent', percent: 0 } }),
+    ]);
+    expect(windows?.[1].disabled).toBeUndefined();
+  });
+
   it.each([[0.004, 99.6], [0.995, 0.5], [0, 100]])('maps remaining fraction %s to %s percent used', (remaining, used) => {
     const windows = parseAntigravityUsageGroups(groups(pool('Gemini Models', [
       { window: 'weekly', remaining_fraction: remaining },

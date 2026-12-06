@@ -127,6 +127,7 @@ export {
   SessionStatsRepository,
   ANALYTICS_VALUATION_LIMIT,
   type AnalyticsUsageOverride,
+  type WorkspaceGrokTurnMatch,
   sessionUsageContributionSchema,
   usageExecutorTypeSchema,
   usagePhaseKindSchema,

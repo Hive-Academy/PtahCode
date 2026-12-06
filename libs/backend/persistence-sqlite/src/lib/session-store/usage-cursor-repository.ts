@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type { SessionUsageContribution as CollectedUsage } from '@ptah-extension/platform-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SessionStatsRepository, type SessionUsageContribution as UsageRow, usagePhaseKindSchema, usageExecutorTypeSchema } from './session-stats-repository';
@@ -33,6 +33,7 @@ const modelSchema = z.object({
   outputTokens: safeInteger.nullable(), cacheReadTokens: safeInteger.nullable(),
   cacheCreationTokens: safeInteger.nullable(), knownCostMicroUsd: safeInteger.nullable(),
   costAuthority: z.enum(['provider-reported', 'model-priced', 'unpriced']),
+  costBasis: SessionCostBasisSchema.optional(),
 });
 const replaySchema = z.object({
   phaseKind: usagePhaseKindSchema.nullable().optional(),
@@ -43,6 +44,7 @@ const replaySchema = z.object({
   revision: safeInteger, models: z.array(modelSchema).max(256),
   totalCostMicroUsd: safeInteger.nullable(),
   totalCostAuthority: z.enum(['provider-reported', 'model-priced', 'unpriced']),
+  totalCostBasis: SessionCostBasisSchema.optional(),
   pricingVersion: nonempty.nullable(), source: z.literal('replay'),
   missingReason: z.string().nullable().optional(), billable: z.boolean().optional(),
   coverageStartMs: safeInteger.nullable().optional(), coverageEndMs: safeInteger.nullable().optional(),
@@ -56,7 +58,7 @@ function toRows(event: CollectedUsage): UsageRow[] {
   const models = parsed.models.length > 0 ? parsed.models : [{
     modelId: null, inputTokens: null, outputTokens: null, cacheReadTokens: null,
     cacheCreationTokens: null, knownCostMicroUsd: parsed.totalCostMicroUsd,
-    costAuthority: parsed.totalCostAuthority,
+    costAuthority: parsed.totalCostAuthority, costBasis: parsed.totalCostBasis,
   }];
   const rows: UsageRow[] = models.map((model) => ({
     sessionId: parsed.sessionId, producer: parsed.producer, runId: parsed.runId,
@@ -66,7 +68,7 @@ function toRows(event: CollectedUsage): UsageRow[] {
     revision: parsed.revision, inputTokens: model.inputTokens,
     outputTokens: model.outputTokens, cacheReadTokens: model.cacheReadTokens,
     cacheWriteTokens: model.cacheCreationTokens, knownCostMicroUsd: model.knownCostMicroUsd,
-    costAuthority: model.costAuthority, source: 'replay', pricingVersion: parsed.pricingVersion,
+    costAuthority: model.costAuthority, costBasis: model.costBasis, source: 'replay', pricingVersion: parsed.pricingVersion,
     workspaceKey: parsed.workspaceKey ?? null, repositoryId: parsed.repositoryId ?? null,
     worktreePath: parsed.worktreePath ?? null, host: parsed.host ?? null,
     phaseKind: parsed.phaseKind ?? null, executorType: parsed.executorType ?? null,
@@ -80,7 +82,7 @@ function toRows(event: CollectedUsage): UsageRow[] {
       providerId: canonicalUsageProviderId(parsed.providerId, SESSION_RESIDUAL_MODEL_ID), inputTokens: 0,
       outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
       knownCostMicroUsd: parsed.totalCostMicroUsd - attributed,
-      costAuthority: parsed.totalCostAuthority });
+      costAuthority: parsed.totalCostAuthority, costBasis: parsed.totalCostBasis });
   }
   return rows;
 }

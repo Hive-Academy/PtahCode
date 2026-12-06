@@ -1,7 +1,7 @@
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { canonicalUsageProviderId, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
-import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride } from '@ptah-extension/persistence-sqlite';
+import { canonicalUsageModelId, canonicalUsageProviderId, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
+import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
 import type { UsageFact, UsageRepositoryTotals, UsageSummary, UsageSummaryParams, UsageSourceStatus, UsageTopSession } from '@ptah-extension/shared';
 import { ClaudeLedgerSource } from './sources/claude-ledger.source';
 import { CliSessionSource } from './cli-session.source';
@@ -59,6 +59,7 @@ export class UsageAnalyticsService {
     const sessionModels = new Map<string, Map<string, { providerId: string; modelId: string; costUsd: number | null; tokens: number }>>();
     const subagents = new Set<string>();
     const invalidSessionSources = new Set<string>();
+    const ledgerGrokTurns = new Map<string, WorkspaceGrokTurnMatch | null>();
     const ledgerCodexSessions = new Map<string, boolean>();
     const ledgerKimiTurns = new Map<string, boolean>();
     let workspaceKey: string | undefined;
@@ -115,6 +116,31 @@ export class UsageAnalyticsService {
         if (signal?.aborted) throw new Error('time-budget');
         const coverage = await this.statsRepository.getWorkspaceCoverage(workspaceKey);
         const byHour = new Map<number, AnalyticsUsageOverride[]>();
+        // One override per row and revision: a second one would join the row twice.
+        const overrideAt = new Map<string, { index: number; hour: number }>();
+        const addOverride = (override: AnalyticsUsageOverride, timestampMs: number): void => {
+          const rowKey = `${override.rowId}:${override.revision}`;
+          const existing = overrideAt.get(rowKey);
+          if (existing) {
+            const prior = overrides[existing.index];
+            if (override.costAuthority !== 'provider-reported' || prior.costAuthority === 'provider-reported') return;
+            // A complete provider-reported cost replaces the API-rate estimate in
+            // every view that joins this row (sliced groups and top sessions).
+            const reported: AnalyticsUsageOverride = { ...prior, costMicroUsd: override.costMicroUsd,
+              costBasis: override.costBasis, costAuthority: override.costAuthority };
+            overrides[existing.index] = reported;
+            const slice = byHour.get(existing.hour);
+            const sliceIndex = slice?.indexOf(prior) ?? -1;
+            if (slice && sliceIndex >= 0) slice[sliceIndex] = reported;
+            return;
+          }
+          const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
+          overrideAt.set(rowKey, { index: overrides.length, hour });
+          overrides.push(override);
+          const slice = byHour.get(hour);
+          if (slice) slice.push(override);
+          else byHour.set(hour, [override]);
+        };
         const valuationReasons = new Set<string>();
         try {
           if (!signal?.aborted) repositoryIds = await this.statsRepository.getWorkspaceRepositoryIds(workspaceKey, since, until);
@@ -144,13 +170,7 @@ export class UsageAnalyticsService {
               const valued = await valueLedgerRows(rows, models, this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
               if (valued.timedOut) valuationReasons.add(`${step} time budget`);
               if (valued.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = valued.priceSource;
-              for (const { timestampMs, ...override } of valued.overrides) {
-                overrides.push(override);
-                const hour = Math.floor(timestampMs / LEDGER_SLICE_MS) * LEDGER_SLICE_MS;
-                const slice = byHour.get(hour);
-                if (slice) slice.push(override);
-                else byHour.set(hour, [override]);
-              }
+              for (const { timestampMs, ...override } of valued.overrides) addOverride(override, timestampMs);
             };
             valuationStep = 'known-model pricing';
             await value(known, new Map(), valuationStep);
@@ -170,6 +190,13 @@ export class UsageAnalyticsService {
           valuationReasons.add(`${valuationStep} error`);
           this.logger.warn('[UsageAnalytics] Ledger valuation unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
         }
+        try {
+          await this.priceLedgerGrokTurns(sourceReads[this.sourceIds.indexOf('grok')], workspaceKey, since, until,
+            ledgerGrokTurns, addOverride, signal);
+        } catch (error: unknown) {
+          valuationReasons.add('Grok reported-cost lookup error');
+          this.logger.warn('[UsageAnalytics] Grok ledger pricing unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+        }
         let factLimitReached = false;
         let hasReplay = false;
         for (let cursor = since; cursor < until; cursor += signal ? LEDGER_SLICE_MS : until - since) {
@@ -184,15 +211,16 @@ export class UsageAnalyticsService {
           const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
             ? row.cost_authority : 'unpriced';
           const fact: UsageFact = {
-            day: row.day, providerId: canonicalUsageProviderId(row.provider_id, row.model_id), modelId: row.model_id,
+            day: row.day, providerId: canonicalUsageProviderId(row.provider_id, row.model_id), modelId: canonicalUsageModelId(row.provider_id, row.model_id),
             sourceId: 'claude-ledger', costSource,
+             ...(row.cost_basis === undefined ? {} : { costBasis: row.cost_basis }),
             inputUncachedTokens: row.input_tokens, outputTokens: row.output_tokens,
             cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens,
             costUsd: costSource === 'unpriced' ? null : (row.known_cost_micro_usd ?? 0) / 1_000_000,
             ...(row.known_cost_micro_usd !== null ? { knownCostUsd: row.known_cost_micro_usd / 1_000_000 } : {}),
             cacheSavingsUsd: null,
           };
-          const key = JSON.stringify([fact.day, fact.providerId, fact.modelId, fact.sourceId, fact.costSource, row.source]);
+          const key = JSON.stringify([fact.day, fact.providerId, fact.modelId, fact.sourceId, fact.costSource, fact.costBasis, row.source]);
           const prior = groups.get(key);
           if (!prior && groups.size >= MAX_FACTS) { factLimitReached = true; continue; }
           groups.set(key, prior ? {
@@ -221,7 +249,7 @@ export class UsageAnalyticsService {
             sessionId: row.session_id,
             title: (row.title.trim() || `Session ${row.session_id.slice(0, 8)}`).slice(0, 500),
             providerId: canonicalUsageProviderId(row.provider_id, row.model_id),
-            modelId: row.model_id,
+            modelId: canonicalUsageModelId(row.provider_id, row.model_id),
             costUsd: row.known_cost_micro_usd === null ? null : row.known_cost_micro_usd / 1_000_000,
             unpriced: row.has_unpriced === 1,
             tokens: row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens,
@@ -295,6 +323,19 @@ export class UsageAnalyticsService {
           }
           if (signal?.aborted) { interrupted = true; break; }
           if (!validContribution(contribution, since, until)) continue;
+          if (sourceId === 'grok' && !contribution.timestampFromFile && contribution.sessionId && this.statsRepository && workspaceKey) {
+            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
+            let match = ledgerGrokTurns.get(turnKey);
+            if (match === undefined) {
+              match = await this.statsRepository.findWorkspaceGrokTurn(
+                workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
+              ) ?? null;
+              ledgerGrokTurns.set(turnKey, match);
+            }
+            // The ledger row counts the turn (its reported cost, if any, was
+            // attached to that row before the ledger groups were read).
+            if (match) continue;
+          }
           if (sourceId === 'codex' && contribution.sessionId && this.statsRepository && workspaceKey) {
             let overlaps = ledgerCodexSessions.get(contribution.sessionId);
             if (overlaps === undefined) {
@@ -304,11 +345,12 @@ export class UsageAnalyticsService {
             if (overlaps) continue;
           }
           if (sourceId === 'kimi-cli' && contribution.sessionId && this.statsRepository && workspaceKey) {
-            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
+            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs, contribution.kimiUsageRecordedAtMs]);
             let overlaps = ledgerKimiTurns.get(turnKey);
             if (overlaps === undefined) {
               overlaps = await this.statsRepository.hasWorkspaceKimiTurn(
                 workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
+                contribution.kimiUsageRecordedAtMs,
               );
               ledgerKimiTurns.set(turnKey, overlaps);
             }
@@ -320,7 +362,7 @@ export class UsageAnalyticsService {
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
-          const key = JSON.stringify([day, contribution.providerId, contribution.modelId, contribution.sourceId, priced.costSource]);
+          const key = JSON.stringify([day, contribution.providerId, contribution.modelId, contribution.sourceId, priced.costSource, priced.costBasis]);
           const previous = groups.get(key);
           if (!previous && groups.size >= MAX_FACTS) { overflow = true; break; }
           const validSessionId = contribution.sessionId && UsageTopSessionSchema.shape.sessionId.safeParse(contribution.sessionId).success;
@@ -367,6 +409,7 @@ export class UsageAnalyticsService {
           const row: UsageFact = {
             day, providerId: contribution.providerId, modelId: contribution.modelId,
             sourceId: contribution.sourceId, costSource: priced.costSource,
+             ...(priced.costBasis === undefined ? {} : { costBasis: priced.costBasis }),
             inputUncachedTokens: (previous?.inputUncachedTokens ?? 0) + contribution.inputUncachedTokens,
             cacheReadTokens: (previous?.cacheReadTokens ?? 0) + contribution.cacheReadTokens,
             cacheWriteTokens: (previous?.cacheWriteTokens ?? 0) + contribution.cacheWriteTokens,
@@ -415,6 +458,83 @@ export class UsageAnalyticsService {
     const checked = UsageSummarySchema.parse(summary);
     return checked;
   }
+
+  /**
+   * A Grok turn ledgered without a price takes Grok's own reported cost for
+   * the disk prompts it covers, when every one of them reports a cost and
+   * their summed tokens equal the row's (so no completion is missing). The
+   * cost is attached to the ledger row as an analytics override, so the
+   * session keeps a single row whose tokens come from the ledger only; the
+   * disk prompts are skipped later as covered. A row with any unpriced disk
+   * prompt keeps its estimate or stays unpriced rather than showing a subtotal.
+   */
+  private async priceLedgerGrokTurns(
+    read: Promise<{ readonly ok: boolean; readonly result?: UsageSourceResult }> | undefined,
+    workspaceKey: string,
+    since: number,
+    until: number,
+    matches: Map<string, WorkspaceGrokTurnMatch | null>,
+    addOverride: (override: AnalyticsUsageOverride, timestampMs: number) => void,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (!read || !this.statsRepository || signal?.aborted) return;
+    const outcome = await read;
+    if (!outcome.ok || !outcome.result) return;
+    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number; complete: boolean; tokens: GrokDiskTokens }>();
+    const seen = new Set<string>();
+    for (const contribution of outcome.result.contributions) {
+      if (signal?.aborted) return;
+      if (contribution.timestampFromFile || !contribution.sessionId || seen.has(contribution.key) ||
+          !validContribution(contribution, since, until)) continue;
+      seen.add(contribution.key);
+      const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
+      let match = matches.get(turnKey);
+      if (match === undefined) {
+        match = await this.statsRepository.findWorkspaceGrokTurn(
+          workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
+        ) ?? null;
+        matches.set(turnKey, match);
+      }
+      if (!match || match.priced) continue;
+      const cost = contribution.reportedCostUsd;
+      const microUsd = cost === undefined || !Number.isFinite(cost) || cost < 0 ? undefined : Math.round(cost * 1_000_000);
+      const prior = costs.get(match.rowId) ?? { match, microUsd: 0, complete: true, tokens: { uncached: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+      const tokens = {
+        uncached: prior.tokens.uncached + contribution.inputUncachedTokens,
+        output: prior.tokens.output + contribution.outputTokens,
+        cacheRead: prior.tokens.cacheRead + contribution.cacheReadTokens,
+        cacheWrite: prior.tokens.cacheWrite + contribution.cacheWriteTokens,
+      };
+      costs.set(match.rowId, microUsd === undefined || !prior.complete
+        ? { ...prior, tokens, complete: false }
+        : { ...prior, tokens, microUsd: prior.microUsd + microUsd });
+    }
+    for (const { match, microUsd, complete, tokens } of costs.values()) {
+      if (!complete || !Number.isSafeInteger(microUsd) || !coversGrokTurn(match, tokens)) continue;
+      addOverride({
+        rowId: match.rowId, revision: match.revision, costMicroUsd: microUsd,
+        costBasis: 'reported', costAuthority: 'provider-reported',
+      }, match.occurredAtMs);
+    }
+  }
+}
+
+interface GrokDiskTokens { uncached: number; output: number; cacheRead: number; cacheWrite: number }
+
+/**
+ * Whether the disk prompts matched to a Grok ledger row account for all of
+ * that row's usage. Timestamps alone only show the prompts fall inside the
+ * row's coverage window, not that no other completion contributed to it, so
+ * a reported-cost override needs the token buckets to agree. The row's input
+ * is accepted as either the uncached input (current ACP producer) or the gross
+ * input Grok reports (older rows).
+ */
+function coversGrokTurn(match: WorkspaceGrokTurnMatch, disk: GrokDiskTokens): boolean {
+  if (match.inputTokens === null || match.outputTokens === null) return false;
+  const cacheRead = match.cacheReadTokens ?? 0;
+  const cacheWrite = match.cacheWriteTokens ?? 0;
+  if (match.outputTokens !== disk.output || cacheRead !== disk.cacheRead || cacheWrite !== disk.cacheWrite) return false;
+  return match.inputTokens === disk.uncached || match.inputTokens === disk.uncached + disk.cacheRead + disk.cacheWrite;
 }
 
 /**
@@ -456,6 +576,7 @@ async function valueLedgerRows(
     const modelId = resolvedModel ?? row.modelId;
     const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
     let costMicroUsd: number | undefined;
+    let costBasis: AnalyticsUsageOverride['costBasis'];
     if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
         cacheReadTokens !== null && cacheWriteTokens !== null) {
       const priced = await untilAborted(pricing.price({
@@ -468,12 +589,13 @@ async function valueLedgerRows(
         const microUsd = Math.round(priced.costUsd * 1_000_000);
         if (Number.isSafeInteger(microUsd) && microUsd >= 0) {
           costMicroUsd = microUsd;
+          costBasis = priced.costBasis;
           if (priced.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = priced.priceSource;
         }
       }
     }
     if (resolvedModel !== undefined || costMicroUsd !== undefined) {
-      overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd });
+      overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd, costBasis });
     }
   }
   return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };

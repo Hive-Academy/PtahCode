@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { copilotAcpProfile } from './profiles/copilot-acp-profile';
+import { kimiAcpProfile } from './profiles/kimi-acp-profile';
 /**
  * createAcpProviderSessionRuntime — the chat `ProviderSessionRuntime` against
  * the scripted fake ACP agent: open (new, resume, load with replay, a failed
@@ -559,6 +563,65 @@ describe('createAcpProviderSessionRuntime: prompt content', () => {
       },
     });
     await session.close();
+  });
+
+  it('bills a Kimi chat turn from its native wire log written after the reply', async () => {
+    // The live Kimi shape (kimi 2.8, wire protocol 1.5): the reply has no
+    // usage, the session directory appears with the first prompt, the wire
+    // records land shortly after `session/prompt` answers, and the
+    // workspace directory hash is over Kimi's own spelling of the cwd.
+    const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-chat-'));
+    const cwd = join(home, 'worktree');
+    const sessionId = 'session_22304f4f-5533-4a17-84ed-a9e9cd940a09';
+    const model = 'kimi-code/kimi-for-coding';
+    const wire = join(home, 'sessions', 'wd_worktree_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+    const records = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 1000 },
+      { type: 'turn.prompt', agentId: 'main', promptId: 'msg_1', turnId: 0, time: 1001 },
+      { type: 'usage.record', agentId: 'main', model, usageScope: 'turn', time: 1002,
+        usage: { inputOther: 1464, output: 34, inputCacheRead: 32512, inputCacheCreation: 0 } },
+      { type: 'turn.ended', agentId: 'main', turnId: 0, reason: 'completed', time: 1003 },
+      { type: 'prompt.completed', agentId: 'main', promptId: 'msg_1', reason: 'completed',
+        finishedAt: '2026-12-05T18:25:42.773Z', time: 1004 },
+    ];
+    let flushed: Promise<void> | undefined;
+    try {
+      mkdirSync(join(home, 'sessions'), { recursive: true });
+      const { open } = harness({ sessionId }, (fake) => {
+        fake.handle('session/prompt', () => {
+          flushed = new Promise<void>((resolve) => {
+            setTimeout(() => {
+              mkdirSync(dirname(wire), { recursive: true });
+              writeFileSync(wire, records.map((row) => JSON.stringify(row)).join('\n') + '\n');
+              resolve();
+            }, 150);
+          });
+          return { result: { stopReason: 'end_turn' } };
+        });
+      }, [kimiAcpProfile]);
+      const session = await open({
+        profile: 'kimi',
+        binaryPath: 'kimi',
+        policy: { permission: 'ask', cwd },
+        baseEnv: { PATH: '/bin', KIMI_CODE_HOME: home },
+      });
+      const events = await untilTerminal(session, () => session.prompt({ text: 'Reply with OK' }));
+      await flushed;
+      const usage = {
+        model,
+        inputTokens: 1464,
+        cacheReadTokens: 32512,
+        cacheWriteTokens: 0,
+        outputTokens: 34,
+      };
+      expect(events.filter((event) => event.type === 'usage')).toEqual([
+        expect.objectContaining({ usage }),
+      ]);
+      expect(events.at(-1)).toMatchObject({ type: 'terminal', status: 'completed', usage });
+      await session.close();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

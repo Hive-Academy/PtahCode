@@ -3,6 +3,7 @@ import type { SessionUsageSink, SessionUsageTotals } from '../session-stats/sess
 import {
   createPricingGate,
   createProviderSessionUsagePersistence,
+  providerSessionUsageContribution,
 } from './provider-session-usage-capture';
 
 const totals: SessionUsageTotals = { events: 1, maxRevision: 1, durationMs: 0, models: [] };
@@ -14,6 +15,22 @@ function sink(read: NonNullable<SessionUsageSink['readSessionUsage']>): SessionU
     readSessionUsage: read,
   };
 }
+
+it('persists the basis of a subscription valuation alongside its authority', () => {
+  const event = providerSessionUsageContribution({
+    sessionId: 'session', providerId: 'antigravity', model: 'gemini-4-hydrogen',
+    usage: { inputTokens: 100, outputTokens: 10 },
+    recorded: {
+      runId: 'run', runTurn: 1, revision: 1,
+      turnPrice: { totalCost: 0.0003, costBasis: 'covered-by-subscription', pricingCoverage: 'full' },
+    },
+    startedAtMs: 10, endedAtMs: 20,
+  });
+  expect(event).toMatchObject({
+    totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', totalCostBasis: 'covered-by-subscription',
+    models: [{ knownCostMicroUsd: 300, costAuthority: 'model-priced', costBasis: 'covered-by-subscription' }],
+  });
+});
 
 describe('provider-session usage restore', () => {
   it('resumes without a seed after its timeout and still reports a late failure once', async () => {

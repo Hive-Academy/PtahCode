@@ -185,7 +185,7 @@ describe('parseKimiReadyLine', () => {
 describe('parseKimiUsageOutput', () => {
   const envelope = (body: string, status = 200) => JSON.stringify({ kind: 'usage', status, body });
 
-  it('maps every present window key with provider-api sources', () => {
+  it('maps windows with provider-api sources and collapses duplicate monthly quota', () => {
     const output = parseKimiUsageOutput(envelope(ALL_WINDOWS_BODY), 1_000);
     expect(output?.kind).toBe('windows');
     const windows = output?.kind === 'windows' ? output.windows : [];
@@ -193,7 +193,6 @@ describe('parseKimiUsageOutput', () => {
       ['five_hour', 'five_hour', '5 Hour'],
       ['weekly', 'weekly', 'Weekly'],
       ['monthly', 'monthly', 'Monthly'],
-      ['other:monthCode', 'other', 'Monthly (Code)'],
     ]);
     expect(windows[0]).toMatchObject({
       durationMins: 300,
@@ -206,8 +205,29 @@ describe('parseKimiUsageOutput', () => {
     });
     expect(windows[1]).toMatchObject({ durationMins: 10_080, used: { kind: 'percent', percent: 10 } });
     expect(windows[1]?.resetsAt).toBeUndefined();
-    // monthCode stays distinct from monthTotal even with the same value.
-    expect(windows[3]?.key).not.toBe(windows[2]?.key);
+    expect(windows[2]).toMatchObject({
+      used: { kind: 'percent', percent: 5 },
+      usedSource: 'provider-api',
+      resetsAt: Date.parse('2027-01-01T00:00:00Z'),
+      resetSource: 'provider-api',
+    });
+  });
+
+  it.each([
+    { usedRatio: 0.0501, resetAt: '2027-01-01T00:00:00Z' },
+    { usedRatio: 0.05, resetAt: '2027-01-02T00:00:00Z' },
+    { usedRatio: 0.05 },
+  ])('keeps a distinct code quota (%j)', (monthCode) => {
+    const monthTotal = { usedRatio: 0.05, resetAt: '2027-01-01T00:00:00Z' };
+    const output = parseKimiUsageOutput(envelope(usageBody({ monthTotal, monthCode })), 5);
+    expect(output?.kind === 'windows' && output.windows.map((window) => window.key))
+      .toEqual(['monthly', 'other:monthCode']);
+  });
+
+  it('keeps the code quota when it is the only monthly entry', () => {
+    const output = parseKimiUsageOutput(envelope(usageBody({ monthCode: { usedRatio: 0.05 } })), 5);
+    expect(output?.kind === 'windows' && output.windows.map((window) => window.key))
+      .toEqual(['other:monthCode']);
   });
 
   it('reads whichever keys are present and tolerates extraUsage: null', () => {
@@ -382,7 +402,7 @@ describe('readKimiCliUsage', () => {
       status: 'available', source: 'provider-cli', windowSetEstablished: true,
     });
     expect(reading.windows.map((window) => window.key)).toEqual([
-      'five_hour', 'weekly', 'monthly', 'other:monthCode',
+      'five_hour', 'weekly', 'monthly',
     ]);
     expect(h.calls).toHaveLength(1);
     const [{ executable, args, options: spawnOptions }] = h.calls;

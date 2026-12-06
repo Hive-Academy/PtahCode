@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { canonicalUsageModelId } from '@ptah-extension/shared';
 import { z } from 'zod';
 import type { UsageContribution, UsageSource, UsageSourceResult } from '../usage-source.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
@@ -56,14 +57,33 @@ export class GrokSource implements UsageSource {
       if (update.sessionUpdate !== 'turn_completed' || !update.usage) continue;
       const rawTime = result.data.timestamp;
       const timestampMs = typeof rawTime === 'number' ? (rawTime < 1e11 ? rawTime * 1000 : rawTime) : typeof rawTime === 'string' ? Date.parse(rawTime) : result.data._meta?.agentTimestampMs ?? mtimeMs;
-      if (rawTime === undefined && result.data._meta?.agentTimestampMs === undefined) partial = true;
+      const timestampFromFile = rawTime === undefined && result.data._meta?.agentTimestampMs === undefined;
+      partial ||= timestampFromFile;
       if (!Number.isFinite(timestampMs)) { malformed++; continue; }
       const models = update.usage.modelUsage;
       if (!models || Object.keys(models).length === 0) { partial = true; continue; }
       let countedMessage = false;
-      for (const [modelId, usage] of Object.entries(models)) {
-        if (usage.cachedReadTokens > usage.inputTokens) { malformed++; continue; }
-        facts.push({ key: `${path.basename(path.dirname(file))}:${update.prompt_id ?? `${timestampMs}:${index}`}:${modelId}`, timestampMs, sessionId: path.basename(path.dirname(file)), sessionTitle: "Session " + path.basename(path.dirname(file)).slice(0, 8), providerId: 'grok', modelId, inputUncachedTokens: usage.inputTokens - usage.cachedReadTokens, cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cacheCreationTokens, outputTokens: usage.outputTokens, ...(usage.costUsdTicks !== undefined ? { reportedCostUsd: usage.costUsdTicks / TICKS_PER_USD } : {}), requestCount: countedMessage ? 0 : 1, sourceId: 'grok' });
+      for (const [rawModelId, usage] of Object.entries(models)) {
+        const modelId = canonicalUsageModelId('grok', rawModelId);
+        const cached = usage.cachedReadTokens + usage.cacheCreationTokens;
+        if (cached > usage.inputTokens) { malformed++; continue; }
+        const sessionId = path.basename(path.dirname(file));
+        facts.push({
+          key: `${sessionId}:${update.prompt_id ?? `${timestampMs}:${index}`}:${modelId}`,
+          timestampMs,
+          ...(timestampFromFile && { timestampFromFile: true as const }),
+          sessionId,
+          sessionTitle: `Session ${sessionId.slice(0, 8)}`,
+          providerId: 'grok',
+          modelId,
+          inputUncachedTokens: usage.inputTokens - cached,
+          cacheReadTokens: usage.cachedReadTokens,
+          cacheWriteTokens: usage.cacheCreationTokens,
+          outputTokens: usage.outputTokens,
+          ...(usage.costUsdTicks !== undefined ? { reportedCostUsd: usage.costUsdTicks / TICKS_PER_USD } : {}),
+          requestCount: countedMessage ? 0 : 1,
+          sourceId: 'grok',
+        });
         countedMessage = true;
       }
     }

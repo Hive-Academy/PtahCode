@@ -11,6 +11,7 @@ import type {
   AcpRequestMethod,
   AcpSessionOptions,
 } from '../acp-vendor-profile';
+import { readAcpUsageFields } from '../acp-session-helpers';
 import { grokAcpProfile } from './grok-acp-profile';
 
 const FIXTURES = join(__dirname, '..', '__fixtures__');
@@ -86,6 +87,13 @@ function failure(
 }
 
 describe('grokAcpProfile', () => {
+  it('maps the reported Grok turn to separate ledger buckets and USD', () => {
+    expect(readAcpUsageFields({ inputTokens: 20918, outputTokens: 27, cachedReadTokens: 1664,
+      cacheCreationTokens: 4, costUsdTicks: 391692000 }, 'grok')).toEqual({
+      inputTokens: 19250, outputTokens: 27, cacheReadTokens: 1664, cacheWriteTokens: 4, costUsd: 0.0391692,
+    });
+  });
+
   it('identifies the Grok lane and resumes with session/resume', () => {
     expect(grokAcpProfile.vendor).toBe('grok');
     expect(grokAcpProfile.displayName).toBe('Grok');
@@ -251,10 +259,10 @@ describe('grokAcpProfile', () => {
         .map((e) => (e.msg?.result?.['_meta'] as { usage?: { inputTokens: number; outputTokens: number } } | undefined)?.usage)
         .filter((usage) => usage !== undefined);
     };
-    const sum = (rows: ReadonlyArray<{ inputTokens: number; outputTokens: number }>) =>
+    const sum = (rows: ReadonlyArray<{ inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }>) =>
       rows.reduce(
         (total, row) => ({
-          inputTokens: total.inputTokens + row.inputTokens,
+          inputTokens: total.inputTokens + row.inputTokens + (row.cacheReadTokens ?? 0) + (row.cacheWriteTokens ?? 0),
           outputTokens: total.outputTokens + row.outputTokens,
         }),
         { inputTokens: 0, outputTokens: 0 },
@@ -263,9 +271,9 @@ describe('grokAcpProfile', () => {
     it('maps the three model calls of the p1 fixture to the turn total', () => {
       const calls = recordedCalls('grok-p1-ptah-mcp-search-use-tool.ndjson');
       expect(calls).toEqual([
-        { inputTokens: 18267, outputTokens: 168 },
-        { inputTokens: 25092, outputTokens: 227 },
-        { inputTokens: 25665, outputTokens: 78 },
+        { inputTokens: 16603, cacheReadTokens: 1664, cacheWriteTokens: 0, outputTokens: 168 },
+        { inputTokens: 6660, cacheReadTokens: 18432, cacheWriteTokens: 0, outputTokens: 227 },
+        { inputTokens: 577, cacheReadTokens: 25088, cacheWriteTokens: 0, outputTokens: 78 },
       ]);
       expect(sum(calls)).toEqual({ inputTokens: 69024, outputTokens: 473 });
     });
@@ -320,7 +328,7 @@ describe('grokAcpProfile', () => {
             usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },
           },
         }),
-      ).toEqual({ inputTokens: 17, outputTokens: 3 });
+      ).toEqual({ inputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 2, outputTokens: 3 });
     });
   });
 

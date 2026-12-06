@@ -270,6 +270,17 @@ export function injectSessionStatsSource(
   });
 
   /**
+   * The session's own model, by the pill's rule (`resolveTabModel`): the tab
+   * override, then the session's model. The global pick is left out on
+   * purpose: reading it would construct `ModelStateService` here, whose
+   * model-list RPC on construction kept hosts without it (the rail board)
+   * unstable. Without an own model the inspector falls back to the latest
+   * turn's model, which is what such a session last ran.
+   */
+  const tabManager = inject(TabManagerService);
+  const currentModel = computed(() => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model);
+
+  /**
    * Plan-limit tiles and lane tiles; `null` without a session or before the
    * first snapshot.
    */
@@ -283,6 +294,9 @@ export function injectSessionStatsSource(
       sessionOwnerKey: sessionOwnerKey(),
       // Backend-resolved scope only; the UI never parses the model id.
       sessionModelScope: sessionOwner?.modelScope ?? null,
+      // The model this session runs, for the active pool when the backend
+      // resolved no scope (TASK_2026_2402 V1).
+      sessionModel: liveModelStats()?.model ?? currentModel() ?? null,
       owners: limitsSnapshot.owners,
       laneRuns: laneRuns().map(toStatsLimitLaneRun),
       now: planLimits.now(),
@@ -295,17 +309,6 @@ export function injectSessionStatsSource(
   const cache = computed(() => parseSessionStatsCache(snapshot()?.cache), {
     equal: sameSessionStatsCache,
   });
-
-  /**
-   * The session's own model, by the pill's rule (`resolveTabModel`): the tab
-   * override, then the session's model. The global pick is left out on
-   * purpose: reading it would construct `ModelStateService` here, whose
-   * model-list RPC on construction kept hosts without it (the rail board)
-   * unstable. Without an own model the inspector falls back to the latest
-   * turn's model, which is what such a session last ran.
-   */
-  const tabManager = inject(TabManagerService);
-  const currentModel = computed(() => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model);
 
   const inputs = computed<SessionStatsInputs | null>(() => {
     if (!host.available()) return null;

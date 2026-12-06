@@ -30,7 +30,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   calculateExactMessageCost,
-  stripPricingEffortSuffix,
+  subscriptionUsagePrice,
+  subscriptionUsageProvider,
   type ContextCapacity,
   type ExactCostResult,
   type PriceProvenance,
@@ -64,13 +65,7 @@ export function providerSessionBillingMode(
     : 'unknown';
 }
 
-/** The base model id to price `model` at for `profile`, when it differs. */
-export function providerSessionPricingFallback(
-  profile: string | undefined,
-  model: string | undefined,
-): string | undefined {
-  return profile === 'antigravity' && model ? stripPricingEffortSuffix(model) : undefined;
-}
+export { providerSessionPricingFallback } from '@ptah-extension/shared';
 
 /** What a resumed session persisted before this process. */
 export type ProviderSessionUsageSeed = SessionUsageTotals;
@@ -229,7 +224,9 @@ export class ProviderSessionUsageLedger {
       // A persisted unpriced turn without a model had no rate to miss.
       if (row.unpricedEvents > 0 && row.modelId === null)
         this.onlyRateMissing = false;
-      if (priced > 0) {
+      if (priced > 0 && row.costBases?.length) {
+        for (const basis of row.costBases) this.bases.add(basis);
+      } else if (priced > 0) {
         for (const authority of row.costAuthorities) {
           if (authority === 'provider-reported') this.bases.add('reported');
           else if (authority === 'model-priced')
@@ -382,45 +379,23 @@ export function priceTurn(
   billingMode: ProviderSessionBillingMode,
   profile?: string,
 ): ExactCostResult {
-  if (
-    usage.costUsd !== undefined &&
-    Number.isFinite(usage.costUsd) &&
-    usage.costUsd >= 0
-  ) {
-    return calculateExactMessageCost(
-      model ?? '',
-      {
-        input: usage.inputTokens,
-        output: usage.outputTokens,
-        cacheHit: usage.cacheReadTokens ?? 0,
-        cacheCreation: usage.cacheWriteTokens ?? 0,
-      },
-      {
-        billingMode: 'api-key',
-        providerReportedCost: usage.costUsd,
-        usageObserved: true,
-      },
-    );
+  const tokens = {
+    input: usage.inputTokens,
+    output: usage.outputTokens,
+    cacheHit: usage.cacheReadTokens ?? 0,
+    cacheCreation: usage.cacheWriteTokens ?? 0,
+  };
+  if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
+    return calculateExactMessageCost(model ?? '', tokens, {
+      billingMode: 'api-key', providerReportedCost: usage.costUsd, usageObserved: true,
+    });
   }
-  const price = (id: string) =>
-    calculateExactMessageCost(
-      id,
-      {
-        input: usage.inputTokens,
-        output: usage.outputTokens,
-        cacheHit: usage.cacheReadTokens ?? 0,
-        cacheCreation: usage.cacheWriteTokens ?? 0,
-      },
-      { billingMode, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens },
-    );
-  const exact = price(model ?? '');
-  // Only a model the tables do not list at all: a listed model whose rate
-  // is incomplete stays as its own entry says.
-  if (exact.totalCost !== null || exact.priceProvenance) return exact;
-  const base = providerSessionPricingFallback(profile, model);
-  if (!base) return exact;
-  const fallback = price(base);
-  return fallback.priceProvenance ? fallback : exact;
+  if (profile && billingMode === 'subscription' && subscriptionUsageProvider(profile)) {
+    return subscriptionUsagePrice(profile, model ?? '', tokens, usage.contextTokens);
+  }
+  return calculateExactMessageCost(model ?? '', tokens, {
+    billingMode, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens,
+  });
 }
 
 function emptyTotals(): ModelTotals {

@@ -86,10 +86,12 @@ export function providerSessionUsageContribution(
         cacheCreationTokens: turn.usage.cacheWriteTokens ?? 0,
         knownCostMicroUsd,
         costAuthority,
+        costBasis: turnPrice.costBasis,
       },
     ],
     totalCostMicroUsd: knownCostMicroUsd,
     totalCostAuthority: costAuthority,
+    totalCostBasis: turnPrice.costBasis,
     pricingVersion: pricingVersion ? pricingVersion : null,
     // Fallback only: the sessions row's workspace key wins in every read. The
     // raw path: the ledger derives its own key and keeps POSIX case.

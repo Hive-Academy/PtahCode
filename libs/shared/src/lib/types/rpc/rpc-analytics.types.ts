@@ -16,12 +16,15 @@ export const UsageSummaryParamsSchema = z.object({
 export type UsageRangeDays = 7 | 30 | 90;
 export type UsageSummaryParams = z.infer<typeof UsageSummaryParamsSchema>;
 
+export const SessionCostBasisSchema = z.enum(['reported', 'estimated', 'covered-by-subscription', 'unknown']);
+
 export const UsageFactSchema = z.object({
   day, providerId: id, modelId: id,
   inputUncachedTokens: count, cacheReadTokens: count,
   cacheWriteTokens: count, outputTokens: count,
   costUsd: usd.nullable(), knownCostUsd: usd.optional(), cacheSavingsUsd: usd.nullable(),
   costSource: z.enum(['provider-reported', 'model-priced', 'unpriced']),
+  costBasis: SessionCostBasisSchema.optional(),
   requestCount: count.optional(), sourceId: id,
 }).strict().refine((value) =>
   (value.costUsd === null) === (value.costSource === 'unpriced'),

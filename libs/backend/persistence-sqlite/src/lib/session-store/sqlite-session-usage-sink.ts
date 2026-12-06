@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type {
   SessionUsageContribution as LiveUsageContribution,
   SessionUsageSink,
@@ -40,12 +40,14 @@ const liveContributionSchema = z
             cacheCreationTokens: safeInteger.nullable(),
             knownCostMicroUsd: safeInteger.nullable(),
             costAuthority: authority,
+            costBasis: SessionCostBasisSchema.optional(),
           })
           .strict(),
       )
       .max(256),
     totalCostMicroUsd: safeInteger.nullable(),
     totalCostAuthority: authority,
+    totalCostBasis: SessionCostBasisSchema.optional(),
     pricingVersion: identifier.nullable(),
     runCostSnapshot: z.boolean().optional(),
     workspaceKey: identifier.nullable().optional(),
@@ -254,6 +256,7 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
       cacheWriteTokens: model.cacheCreationTokens,
       knownCostMicroUsd: model.knownCostMicroUsd,
       costAuthority: model.costAuthority,
+      costBasis: model.costBasis,
       source: event.source ?? 'live',
       pricingVersion: event.pricingVersion,
       workspaceKey: event.workspaceKey ?? null,
@@ -286,6 +289,7 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         cacheWriteTokens: null,
         knownCostMicroUsd: event.totalCostMicroUsd,
         costAuthority: event.totalCostAuthority,
+        costBasis: event.totalCostBasis,
         source: event.source ?? 'live',
         pricingVersion: event.pricingVersion,
         workspaceKey: event.workspaceKey ?? null,
@@ -323,6 +327,7 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         cacheWriteTokens: 0,
         knownCostMicroUsd: event.totalCostMicroUsd - attributed,
         costAuthority: event.totalCostAuthority,
+        costBasis: event.totalCostBasis,
         source: event.source ?? 'live',
         pricingVersion: event.pricingVersion,
         workspaceKey: event.workspaceKey ?? null,

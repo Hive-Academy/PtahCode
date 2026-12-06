@@ -17,6 +17,8 @@ import {
   PlanLimitOwnerSnapshot,
   PlanLimitWindow,
   PlanWindowState,
+  isDisabledWindow,
+  limitRowId,
 } from '@ptah-extension/shared';
 import type { Tone } from './plan-tile.types';
 
@@ -171,12 +173,15 @@ export function sourceLabels(window: PlanLimitWindow): string[] {
  * The most constrained eligible window: finite used percentage and a known,
  * future reset. Highest percent, then nearest reset, then stable window key.
  * A `reset-usage-unknown` window is never eligible — its value was
- * invalidated by a reset and must not be shown as a bar.
+ * invalidated by a reset and must not be shown as a bar. `states` is keyed
+ * by `keyOf` (the scoped row id), so two pools never collide. A disabled
+ * window does not apply right now and is never the primary meter.
  */
 export function selectPrimary(
   windows: readonly PlanLimitWindow[],
   states: ReadonlyMap<string, PlanWindowState>,
   now: number,
+  keyOf: (window: PlanLimitWindow) => string = limitRowId,
 ): PlanLimitWindow | null {
   let best: {
     window: PlanLimitWindow;
@@ -184,7 +189,8 @@ export function selectPrimary(
     resetsIn: number;
   } | null = null;
   for (const window of windows) {
-    const state = states.get(window.key);
+    if (isDisabledWindow(window)) continue;
+    const state = states.get(keyOf(window));
     if (state === undefined || state === 'reset-usage-unknown') continue;
     const percent = usedPercent(window.used);
     if (percent === undefined) continue;

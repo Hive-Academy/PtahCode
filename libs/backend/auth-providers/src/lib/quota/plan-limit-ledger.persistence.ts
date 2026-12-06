@@ -1,9 +1,8 @@
 /**
  * Plan-limit ledger persistence codec (TASK_2026_596, Decision 4 P6).
  *
- * Only evidence with a known reset still ahead is written: window exhaustion
- * and owner evidence. Unknown-reset evidence is never persisted, so a host
- * restart clears it. The stored blob is untrusted on the way back in: it is
+ * Disabled windows and exhaustion evidence with a future reset survive a
+ * restart. The stored blob is untrusted on the way back in: it is
  * validated per owner, so one corrupt owner is dropped without losing the
  * rest, and an owner reference must pass `parseQuotaOwnerRef` (no extra
  * fields, canonical key).
@@ -18,7 +17,7 @@ import type {
 } from '@ptah-extension/shared';
 import { heldExhaustion, type OwnerState } from './plan-limit-ledger.rules';
 
-/** `IStateStorage` key of the persisted known-reset evidence (P6). */
+/** `IStateStorage` key for persisted quota evidence (P6). */
 export const PLAN_LIMIT_LEDGER_STORAGE_KEY = 'ptah.planLimits.exhaustion.v1';
 
 export interface PersistedLedgerOwner {
@@ -34,7 +33,7 @@ export interface PersistedLedger {
 
 /** What a stored blob restores to at `now`. */
 export interface RestoredLedger {
-  /** Owners with evidence still ahead of its reset. */
+  /** Owners with disabled windows or evidence still ahead of its reset. */
   readonly owners: readonly PersistedLedgerOwner[];
   /** `false` when the blob as a whole was not a ledger payload. */
   readonly validEnvelope: boolean;
@@ -81,9 +80,11 @@ const PersistedWindowSchema = z.strictObject({
   label: z.string().trim().min(1).max(64),
   group: z.string().trim().max(64).optional(),
   modelScope: ScopeSchema.optional(),
-  exhaustion: PersistedEvidenceSchema,
+  disabled: z.boolean().optional(),
+  usedSource: z.enum(SOURCES).optional(),
+  exhaustion: PersistedEvidenceSchema.optional(),
   observedAt: z.number(),
-});
+}).refine((window) => window.disabled === true || window.exhaustion !== undefined);
 
 const PersistedOwnerSchema = z.strictObject({
   owner: z.unknown(),
@@ -109,7 +110,7 @@ export function serializeLedger(
   return { version: 1, owners };
 }
 
-/** Validate a stored blob and keep what is still ahead of its reset. */
+/** Validate a stored blob and keep disabled windows and unexpired evidence. */
 export function restoreLedger(raw: unknown, now: number): RestoredLedger {
   const envelope = PersistedLedgerSchema.safeParse(raw);
   if (!envelope.success) {
@@ -126,9 +127,14 @@ export function restoreLedger(raw: unknown, now: number): RestoredLedger {
       dropped += 1;
       continue;
     }
-    const windows = parsed.data.windows.filter(
-      (window) => window.exhaustion.resetsAt > now,
-    );
+    const windows: PlanLimitWindow[] = [];
+    for (const { exhaustion, ...window } of parsed.data.windows) {
+      if (exhaustion && exhaustion.resetsAt > now) {
+        windows.push({ ...window, exhaustion });
+      } else if (window.disabled === true) {
+        windows.push(window);
+      }
+    }
     const ownerEvidence = parsed.data.ownerEvidence.filter(
       (evidence) => evidence.resetsAt > now,
     );
@@ -146,14 +152,17 @@ function persistedOwner(
   const windows: PlanLimitWindow[] = [];
   for (const { window } of state.windows.values()) {
     const held = heldExhaustion(window, now);
-    if (held?.resetsAt === undefined || held.resetsAt <= now) continue;
+    const exhaustion = held?.resetsAt !== undefined && held.resetsAt > now ? definedFields(held) : undefined;
+    if (!exhaustion && window.disabled !== true) continue;
     windows.push({
       key: window.key,
       kind: window.kind,
       label: window.label,
       ...(window.group !== undefined && { group: window.group }),
       ...(window.modelScope !== undefined && { modelScope: window.modelScope }),
-      exhaustion: definedFields(held),
+      ...(window.disabled !== undefined && { disabled: window.disabled }),
+      ...(window.disabled === true && window.usedSource !== undefined && { usedSource: window.usedSource }),
+      ...(exhaustion && { exhaustion }),
       observedAt: window.observedAt,
     });
   }

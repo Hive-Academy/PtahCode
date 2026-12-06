@@ -43,3 +43,4 @@ export type {
   FlatStreamProjector,
   FlatStreamProjectorIds,
 } from './lib/flat-stream-projector';
+export { parseKimiWireUsage } from './lib/kimi-wire-usage';

@@ -90,3 +90,40 @@ export {
   planLimitReasonLabel,
   PROVIDER_REASON_LABELS,
 } from './plan-limit-reason-labels';
+// Elapsed time ("just now", "4m ago")
+export { formatElapsed } from './format-elapsed';
+// Plan-limit view model shared by Analytics and the chat sidebar (TASK_2026_2402)
+export {
+  buildLimitPools,
+  dominantWindowSource,
+  IN_USE_BADGE,
+  isDisabledWindow,
+  limitRowId,
+  limitRowLabel,
+  limitsHeadline,
+  newestObservedAt,
+  scopedLimitRowId,
+  SELECTED_BADGE,
+  sourceBadge,
+  USAGE_ONLY_BADGE,
+  type BuildLimitPoolsInput,
+  type LimitBadgeIcon,
+  type LimitBadgeId,
+  type LimitBadgeVm,
+  type LimitPoolVm,
+  type LimitRowState,
+  type LimitRowVm,
+  type LimitsDensity,
+  type LimitTone,
+} from './limits-view';
+export { ownerLimitHitBadge, type OwnerLimitHitInput } from './owner-limit-hit';
+export {
+  computePace,
+  formatInstantTitle,
+  formatResetAbsolute,
+  formatResetRelative,
+  formatUpdatedAgo,
+  isProviderInstant,
+  type PaceInput,
+  type PaceVm,
+} from './limits-format';

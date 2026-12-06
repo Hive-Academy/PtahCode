@@ -44,6 +44,8 @@ import {
   runStatusBadge,
   subgroupFootnote,
 } from './lane-detail';
+import { formatUsdCents } from '../session-usage-format';
+import { presentLaneResult } from './pool-presentation';
 import {
   LANE_CAPTION,
   LANES_SUBTOTAL_TILE_ID,
@@ -156,7 +158,7 @@ export function laneTile(
   const cost =
     knownCosts.length === 0
       ? ''
-      : `cost ${runs.some(run => run.usageTotals?.partial) ? '≥' : ''}${formatCost(sum(knownCosts))}${unknownCosts > 0 ? ` (+${unknownCosts} unknown)` : ''}`;
+      : `cost ${formatCost(sum(knownCosts), runs.some(run => run.usageTotals?.partial))}${unknownCosts > 0 ? ` (+${unknownCosts} unknown)` : ''}`;
   const partial = runs.some(run => run.usageTotals?.partial);
   const states = subgroups.map((group) => group.state);
   const limitChips = laneFaceChips(subgroups, runs.length);
@@ -191,7 +193,7 @@ export function laneTile(
       : `${partial || unknownTokens > 0 ? '≥' : ''}${formatTokenCount(sum(knownTokens))}`,
     costValue: knownCosts.length === 0
       ? ''
-      : `${partial || unknownCosts > 0 ? '≥' : ''}${formatCost(sum(knownCosts))}`,
+      : `${formatCost(sum(knownCosts), partial || unknownCosts > 0)}`,
     summary: `${usage} · ${limit}`,
     runChip,
     runStatusText: laneRunStatusText(runs, runChip),
@@ -286,7 +288,9 @@ function laneSubgroup(
   const relation = ownerRelation(session.owner, owner);
   const snapshot = owners.find((entry) => entry.owner.key === owner.key);
   const limits = snapshot ? applicableLimits(snapshot, scope) : undefined;
-  const result = classifyLaneState(limits, ctx.lane);
+  // Unresolved model: every pool stays visible, and a limit that only some
+  // pools reached never reads as the lane being at its limit.
+  const result = presentLaneResult(classifyLaneState(limits, ctx.lane));
   const same = relation === 'same';
   const unsupported = snapshot?.status === 'unsupported-auth';
 
@@ -729,7 +733,7 @@ export function runRow(
     index: index + 1,
     model: run.model || null,
     tokensText: tokens === undefined ? LANE_EMPTY.value : `${run.usageTotals?.partial ? '≥' : ''}${formatTokenCount(tokens)}`,
-    costText: cost === undefined ? LANE_EMPTY.value : `${run.usageTotals?.partial ? '≥' : ''}${formatCost(cost)}`,
+    costText: cost === undefined ? LANE_EMPTY.value : `${formatCost(cost, run.usageTotals?.partial)}`,
     status: runStatusBadge(run),
     ...(started && { started }),
   };
@@ -773,8 +777,9 @@ function formatTokenCount(count: number): string {
   return String(count);
 }
 
-function formatCost(cost: number): string {
-  return `$${cost.toFixed(2)}`;
+/** A lower bound is passed to the cents formatter, never prefixed to an exact amount. */
+function formatCost(cost: number, lowerBound = false): string {
+  return formatUsdCents(cost, lowerBound);
 }
 
 function plural(count: number, word: string): string {
@@ -793,9 +798,9 @@ export function subtotalTile(
     id: LANES_SUBTOTAL_TILE_ID,
     caption: LANE_CAPTION,
     tokensValue: tokens.length ? `${tokens.length < runs.length || partial ? '≥' : ''}${formatTokenCount(sum(tokens))}` : '',
-    costValue: costs.length ? `${unknownCosts > 0 || partial ? '≥' : ''}${formatCost(sum(costs))}` : '',
+    costValue: costs.length ? `${formatCost(sum(costs), unknownCosts > 0 || partial)}` : '',
     tokensText: tokens.length ? `${tokens.length < runs.length || runs.some(run => run.usageTotals?.partial) ? '≥' : ''}${formatTokenCount(sum(tokens))} tokens known` : LANE_EMPTY.value,
     summary: !tokens.length && !costs.length ? LANE_EMPTY.usage :
-      `${costs.length ? `${unknownCosts > 0 || runs.some(run => run.usageTotals?.partial) ? '≥' : ''}${formatCost(sum(costs))} known cost · ` : ''}${plural(laneCount, 'lane')} · ${plural(runs.length, 'run')} · ${unknownCosts} cost unknown`,
+      `${costs.length ? `${formatCost(sum(costs), unknownCosts > 0 || runs.some(run => run.usageTotals?.partial))} known cost · ` : ''}${plural(laneCount, 'lane')} · ${plural(runs.length, 'run')} · ${unknownCosts} cost unknown`,
   };
 }

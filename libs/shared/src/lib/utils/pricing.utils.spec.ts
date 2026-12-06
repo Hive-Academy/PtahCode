@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
+  subscriptionUsagePrice,
   registerModelContextWindows,
   getDiscoveredContextWindow,
   resolveContextCapacity,
@@ -43,6 +44,14 @@ function resetPricingMap(): void {
 describe('pricing aliases for provider session model ids', () => {
   beforeEach(() => resetPricingMapForTesting());
   afterEach(() => resetPricingMapForTesting());
+
+  it('prices the Grok build alias and ACP model from the same catalog entry', () => {
+    registerProviderPricing({ 'grok-4.5': { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } });
+    const tokens = { input: 10, output: 2 };
+    const price = subscriptionUsagePrice('grok', 'grok-4.5-build', tokens);
+    expect(price.totalCost).toBe(0.14);
+    expect(price).toEqual(subscriptionUsagePrice('grok', 'grok-4.5', tokens));
+  });
 
   it('resolves display names to their exact Claude rates', () => {
     expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(findModelPricing('claude-opus-5-5'));

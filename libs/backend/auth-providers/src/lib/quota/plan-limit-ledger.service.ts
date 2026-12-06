@@ -294,9 +294,12 @@ export class PlanLimitLedgerService {
     if (!state) return;
     let removed = false;
     for (const [id, entry] of state.windows) {
-      if (entry.window.key !== key || entry.window.usedSource !== 'provider-api') continue;
+      const { window } = entry;
+      // After a restart, only exhaustion carries the original provider source.
+      if (window.key !== key ||
+        (window.usedSource ?? window.exhaustion?.source) !== 'provider-api') continue;
       // Keep an exhaustion that a non-provider source (e.g. a lane error) added.
-      if (entry.window.exhaustion && entry.window.exhaustion.source !== 'provider-api') continue;
+      if (window.exhaustion && window.exhaustion.source !== 'provider-api') continue;
       if (windowStamp(entry).observedAt > observedAt) continue;
       state.windows.delete(id);
       removed = true;
