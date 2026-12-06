@@ -209,6 +209,31 @@ describe('SqliteTaskEndStore', () => {
     })).toEqual(enriched);
   });
 
+  it('never lets an unlinked (evidence-only) call enrich or reset a pre-existing synthetic-worktree row (B4)', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main', linked: true,
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'no-task-worktree');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'refused', 'no-task-worktree');
+
+    const result = store.getOrCreateCloseOut({
+      ...closeOutIdentity,
+      linked: false,
+      worktreePath: '(no linked worktree)',
+      branch: 'task',
+    });
+
+    expect(result).toMatchObject({ kind: 'run', record: { runId, worktreePath: '/repo/' } });
+    expect(result.record.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ step: 'worktree', state: 'refused', reason: 'no-task-worktree' }),
+      expect.objectContaining({ step: 'branch', state: 'refused', reason: 'no-task-worktree' }),
+    ]));
+    expect(h.store().getCloseOut(runId)?.worktreePath).toBe('/repo/');
+  });
+
   it('defers without charging attempts and lists all four incomplete step states', () => {
     const store = h.store();
     const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);

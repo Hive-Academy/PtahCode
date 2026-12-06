@@ -209,6 +209,7 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
         this.db.prepare(`UPDATE task_close_out_runs SET identity_conflict = ?, updated_at = ?
           WHERE run_id = ?`).run(JSON.stringify(conflict), now, row.runId);
       } else if (
+        value.linked &&
         normalizeWorkspaceRoot(row.worktreePath) === storedRoot &&
         normalizeWorkspaceRoot(value.worktreePath) !== incomingRoot &&
         value.branch.trim() !== ''

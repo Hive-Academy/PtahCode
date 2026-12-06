@@ -201,7 +201,9 @@ export class TaskPrReconcilerService {
     try {
       const record = await this.closeOut.run({
         ...request,
-        autoRemoveMergedWorktreeAndBranch: this.settings.read().taskCloseOut?.autoRemoveMergedWorktreeAndBranch === true,
+        autoRemoveMergedWorktreeAndBranch:
+          request.linked &&
+          this.settings.read().taskCloseOut?.autoRemoveMergedWorktreeAndBranch === true,
       });
       const entry = this.learningWaits.get(runId);
       if (!entry) return;

@@ -46,6 +46,7 @@ import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
   isPathWithinRoots,
+  normalizeWorkspaceRoot,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type {
@@ -1038,20 +1039,7 @@ export class PtahAPIBuilder {
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
           onStatusTransition: (event) => this.taskTransitions?.notify(event),
-          onTaskCreated: (event) => {
-            const callerWorktreePath = this.taskSessionStore?.getOrganization(
-              event.workspaceRoot,
-              event.sessionId,
-            )?.worktreePath;
-            if (!callerWorktreePath) return;
-            this.sessionOrganizationRecorder?.linkTask({
-              sessionId: event.sessionId,
-              workspaceRootHint: event.workspaceRoot,
-              taskId: event.taskId,
-              role: 'primary',
-              source: 'agent',
-            });
-          },
+          onTaskCreated: (event) => this.linkTaskForCaller(event),
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,
@@ -1413,6 +1401,53 @@ export class PtahAPIBuilder {
    * contract is never-throw, and a faulty recorder is logged here so the git
    * namespace can keep reporting the add as the success it was.
    */
+  /**
+   * Link a newly created task to the session that created it
+   * (TASK_2026_2415). Resolves the caller's own canonical session id and
+   * workspace root rather than trusting the raw event fields, which can be a
+   * worktree path (`ptah_task_create({ worktreePath })`) or a webview tab
+   * id that `SessionOrganizationStore` does not key rows by. When an
+   * explicit `worktreePath` was requested, only link if it matches the
+   * caller's own registered worktree — otherwise a session in one worktree
+   * could link a task created inside a different one. Never throws: a link
+   * failure must not turn an already-committed task creation into an error.
+   */
+  private linkTaskForCaller(event: {
+    taskId: string;
+    worktreePath?: string;
+  }): void {
+    try {
+      const liveSessionId = this.resolveCallerLiveSessionId();
+      if (!liveSessionId) return;
+      const sessionRoot = this.resolveSessionWorkspaceRoot();
+      if (!sessionRoot) return;
+      const callerWorktreePath = this.taskSessionStore?.getOrganization(
+        normalizeWorkspaceRoot(sessionRoot),
+        liveSessionId,
+      )?.worktreePath;
+      if (!callerWorktreePath) return;
+      if (
+        event.worktreePath &&
+        normalizeWorkspaceRoot(callerWorktreePath) !==
+          normalizeWorkspaceRoot(event.worktreePath)
+      ) {
+        return;
+      }
+      this.sessionOrganizationRecorder?.linkTask({
+        sessionId: liveSessionId,
+        workspaceRootHint: sessionRoot,
+        taskId: event.taskId,
+        role: 'primary',
+        source: 'agent',
+      });
+    } catch (error: unknown) {
+      this.logger.debug(
+        `[PtahAPIBuilder] Task-creation session link failed for task ${event.taskId}`,
+        error,
+      );
+    }
+  }
+
   private recordWorktreeForCaller(record: CallerWorktreeRecord): void {
     const recorder = this.sessionOrganizationRecorder;
     if (!recorder) {

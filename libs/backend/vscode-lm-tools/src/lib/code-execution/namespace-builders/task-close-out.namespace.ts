@@ -158,11 +158,13 @@ export function buildTaskCloseOutNamespace(
         const candidate = links.find(
           (link) => link.worktreePath && link.branch,
         );
+        const liveLink = candidate?.worktreePath && candidate.branch
+          ? { worktreePath: candidate.worktreePath, branch: candidate.branch }
+          : null;
+        const linked = liveLink !== null;
         // No live session link: fall back to the caller's explicit branch
         // evidence. Never guess a worktree path or probe disk for this case.
-        const branch = candidate?.worktreePath && candidate.branch
-          ? candidate.branch
-          : explicitBranch;
+        const branch = liveLink ? liveLink.branch : explicitBranch?.trim();
         if (!branch)
           return {
             status: 'refused',
@@ -176,14 +178,13 @@ export function buildTaskCloseOutNamespace(
           };
         if (expectedPrNumber !== undefined && pr.number !== expectedPrNumber)
           return { status: 'refused', reason: 'pr-number-mismatch' };
-        const linked = Boolean(candidate?.worktreePath && candidate.branch);
         const result = service.start({
           repoId,
           taskId,
           prNumber: pr.number,
           prUrl: pr.url,
           mainRoot: workspaceRoot,
-          worktreePath: linked ? (candidate?.worktreePath as string) : UNLINKED_WORKTREE_PATH,
+          worktreePath: liveLink ? liveLink.worktreePath : UNLINKED_WORKTREE_PATH,
           branch,
           merged: true,
           sessionIds: links.map((link) => link.sessionId),

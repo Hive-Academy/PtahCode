@@ -136,6 +136,23 @@ describe('reconcileScanPass', () => {
     expect(deps.logger.warn).not.toHaveBeenCalled();
   });
 
+  it('carries an unlinked resumed run forward as linked:false and never auto-removes it (M1/M4)', async () => {
+    const unlinked = {
+      ...run, linked: false, taskId: 'TASK_2026_2386', runId: 'unlinked-run',
+      worktreePath: '(no linked worktree)',
+    };
+    const deps = setup([{ id: taskId, frontmatterValid: true, status: 'in_review' }]);
+    deps.listIncompleteRuns.mockReturnValue([unlinked]);
+    deps.resumeStored.mockResolvedValueOnce(unlinked);
+
+    await reconcileScanPass(deps, root);
+
+    expect(deps.resumeStored).toHaveBeenCalledWith(
+      unlinked,
+      expect.objectContaining({ linked: false, autoRemoveMergedWorktreeAndBranch: false }),
+    );
+  });
+
   it('skips a done, otherwise-eligible task with no session link under no-session-link, never reconciling it', async () => {
     // TASK_2026_2415: the manual ptah_task_close_out tool can now close out
     // an unlinked done task from explicit branch evidence, but this

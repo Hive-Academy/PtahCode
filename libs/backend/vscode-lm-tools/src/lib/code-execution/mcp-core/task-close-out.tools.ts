@@ -17,7 +17,7 @@ export const TaskCloseOutArgsSchema = z
      * session long gone): confirms via this branch's merged PR instead.
      * Ignored when a live link already has its own branch.
      */
-    branch: z.string().min(1).optional(),
+    branch: z.string().trim().min(1).optional(),
     /** Optional cross-check against the resolved PR's own number. */
     prNumber: z.number().int().positive().optional(),
   })

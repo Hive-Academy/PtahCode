@@ -77,6 +77,19 @@ describe('task close-out namespace', () => {
     );
   });
 
+  it('prefers the live link branch over an explicit branch argument when both are present (M4)', async () => {
+    const { namespace, start } = setup();
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'ignored-branch', prNumber: 2 }))
+      .resolves.toEqual({ status: 'accepted', runId: run.runId });
+
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'task-branch', worktreePath: 'worktree', linked: true }),
+      true,
+    );
+  });
+
   it('refuses an identity conflict with the stored run ID and field names only', async () => {
     const { namespace, start } = setup();
     start.mockReturnValue({
@@ -175,6 +188,23 @@ describe('task close-out namespace', () => {
     await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 999 })).resolves.toEqual({
       status: 'refused', reason: 'pr-number-mismatch',
     });
+  });
+
+  it('treats a whitespace-only explicit branch as absent (M2)', async () => {
+    const getPrStatus = jest.fn();
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: unlinkedIndex,
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus,
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: '   ' })).resolves.toEqual({
+      status: 'refused', reason: 'No linked task worktree and branch.',
+    });
+    expect(getPrStatus).not.toHaveBeenCalled();
   });
 
   it('keeps the unchanged refusal when neither a live link nor an explicit branch exists', async () => {

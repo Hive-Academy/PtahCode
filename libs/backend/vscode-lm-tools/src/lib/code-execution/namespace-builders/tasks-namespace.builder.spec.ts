@@ -362,6 +362,21 @@ describe('ptah_task_create — caller session linking', () => {
 
     expect(onTaskCreated).not.toHaveBeenCalled();
   });
+
+  it('still reports a committed create as ok when onTaskCreated throws (B3)', async () => {
+    const onTaskCreated = jest.fn().mockImplementation(() => {
+      throw new Error('session-organization store unavailable');
+    });
+    const { tasks } = build([], undefined, jest.fn(), onTaskCreated);
+
+    const result = await tasks.create(
+      { title: 'Created by an agent', type: 'FEATURE' },
+      'session-abc',
+    );
+
+    expect(result.ok).toBe(true);
+    expect(onTaskCreated).toHaveBeenCalledTimes(1);
+  });
 });
 
 // ---------------------------------------------------------------------------

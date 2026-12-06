@@ -23,6 +23,21 @@ describe('task close-out MCP tools', () => {
     expect(closeOut).toHaveBeenCalledWith(withEvidence);
   });
 
+  it('rejects a whitespace-only branch (M2)', () => {
+    expect(
+      TaskCloseOutArgsSchema.safeParse({ ...input, branch: '   ' }).success,
+    ).toBe(false);
+  });
+
+  it('trims surrounding whitespace from an explicit branch before forwarding (M2)', async () => {
+    const closeOut = jest.fn().mockResolvedValue({ status: 'accepted', runId: 'run-1' });
+    const api = Object.assign({} as PtahAPI, { tasks: { closeOut } });
+    await callTaskCloseOut({ ...input, branch: '  evidence-branch  ' }, api);
+    expect(closeOut).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'evidence-branch' }),
+    );
+  });
+
   it('rejects unknown options such as the removed harvestSkills flag', () => {
     expect(
       TaskCloseOutArgsSchema.safeParse({ ...input, harvestSkills: true })

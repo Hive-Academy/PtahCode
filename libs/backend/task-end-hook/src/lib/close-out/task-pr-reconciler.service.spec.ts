@@ -94,6 +94,23 @@ describe('TaskPrReconcilerService', () => {
     reconciler.dispose();
   });
 
+  it('never auto-removes an unlinked learning-wait retry regardless of the cleanup opt-in (M1/M4)', async () => {
+    const { reconciler, run, settings } = setup(merged);
+    const unlinkedWaiting = { ...waiting, linked: false };
+    settings.read.mockReturnValue({
+      taskCloseOut: { autoRemoveMergedWorktreeAndBranch: true },
+    } as TaskEndHookSettings);
+    run.mockResolvedValueOnce({ ...unlinkedWaiting, steps: [] });
+    reconciler.watchLearningWait(unlinkedWaiting, { sessionIds: task.sessionIds });
+
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      linked: false, autoRemoveMergedWorktreeAndBranch: false,
+    }));
+    reconciler.dispose();
+  });
+
   it('passes the verified merge to the close-out service', async () => {
     const { reconciler, run } = setup(merged);
     run.mockResolvedValue({ ...waiting, steps: [] });
