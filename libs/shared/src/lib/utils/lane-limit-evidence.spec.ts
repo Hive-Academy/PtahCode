@@ -107,7 +107,7 @@ describe('deriveLaneLimitVerdict', () => {
     expect(verdict).toMatchObject({
       verdict: 'unknown',
       basis: 'none',
-      expired: 'reset-passed',
+      expired: 'block-elapsed',
       usageLimitFailures: 1,
     });
   });

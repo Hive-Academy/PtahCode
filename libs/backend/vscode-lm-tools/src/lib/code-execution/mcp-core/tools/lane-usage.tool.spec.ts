@@ -586,6 +586,24 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       ]);
     });
 
+    it('PR review: a fully blocked pooled lane waits for the earliest pool reset', async () => {
+      const limit = antigravity(undefined, undefined);
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [
+            // Claude pool: estimated reset NOW + 10 min; Gemini: NOW + 5 min.
+            outcome('antigravity', { runId: 'c1', model: 'claude-sonnet-4-5', endedAt: NOW - 5 * MIN }),
+            outcome('antigravity', { runId: 'g1', model: 'gemini-2.5-pro', endedAt: NOW - 10 * MIN }),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.pools?.map((pool) => pool.verdict)).toEqual(['at-limit', 'at-limit']);
+      expect(entry.suggestedAction).toBe(`wait-until:${new Date(NOW + 5 * MIN).toISOString()}`);
+    });
+
     it('PR review: an at-limit pooled lane falls back to its own pool with room', async () => {
       const limit = antigravity(20, undefined);
       expect(limit.state.poolAlternatives?.map((pool) => pool.state)).toEqual([

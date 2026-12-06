@@ -87,7 +87,7 @@ export interface LaneLimitVerdict {
   /** The newest successful outcome (`delivered` or `unverified`) in the window. */
   readonly lastSuccessAt?: number;
   /** Why usage-limit signals in the window no longer count. */
-  readonly expired?: 'reset-passed' | 'success-since';
+  readonly expired?: 'reset-passed' | 'success-since' | 'block-elapsed';
 }
 
 const SUCCESS_VERDICTS: ReadonlySet<string> = new Set(['delivered', 'unverified']);
@@ -114,7 +114,9 @@ function newest(values: readonly number[]): number | undefined {
  *    latest passed reset (`max(stop.at, stopResetAt)`), and newer than
  *    `now - RECENT_FAILURE_BLOCK_MS`. The newest active signal gives `at-limit` with an estimated reset
  *    (`signal + RECENT_FAILURE_RETRY_MS`, never before `now`).
- * 4. Signals that are all cleared leave `unknown` with `expired` set.
+ * 4. Signals that are all cleared leave `unknown` with `expired` set:
+ *    `success-since`, `reset-passed`, or `block-elapsed` when a signal with
+ *    no known reset only aged out of {@link RECENT_FAILURE_BLOCK_MS}.
  */
 export function deriveLaneLimitVerdict(
   input: LaneLimitEvidenceInput,
@@ -216,13 +218,18 @@ export function deriveLaneLimitVerdict(
     };
   }
 
+  // A signal that neither a success nor a passed known reset cleared only
+  // aged out of RECENT_FAILURE_BLOCK_MS; the quota may still be exhausted.
+  const agedOut = signals.some((at) => at > cutoff && at > successCutoff);
   return {
     ...engineVerdict,
     expired:
       lastSuccessAt !== undefined &&
       lastSuccessAt >= (lastUsageLimitAt ?? Number.NEGATIVE_INFINITY)
         ? 'success-since'
-        : 'reset-passed',
+        : agedOut
+          ? 'block-elapsed'
+          : 'reset-passed',
   };
 }
 

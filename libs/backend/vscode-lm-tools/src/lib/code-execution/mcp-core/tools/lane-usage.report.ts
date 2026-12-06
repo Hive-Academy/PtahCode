@@ -260,6 +260,8 @@ function whyOf(
         return `${cause}; usage-limit failure cleared by a success since`;
       case 'reset-passed':
         return `${cause}; usage-limit failure cleared, its reset passed`;
+      case 'block-elapsed':
+        return `${cause}; usage-limit failure with no known reset no longer blocks after 60 min (quota may still be exhausted)`;
       default:
         return cause;
     }
@@ -471,6 +473,28 @@ function groupedAlternatives(
   );
 }
 
+/**
+ * The earliest known reset among a pooled lane's at-limit pools: the lane is
+ * usable again as soon as any pool is (PR #1680 review).
+ */
+function earliestPoolReset(
+  limit: AgentLimit,
+  evidence: Evidence | undefined,
+  now: number,
+): number | undefined {
+  const resets = (limit.state.poolAlternatives ?? []).flatMap((pool) => {
+    const scoped: AgentLimit = { ...limit, state: pool };
+    const poolVerdict = evidence?.pools?.[pool.poolKey];
+    if (verdictOf(scoped, poolVerdict, now).verdict !== 'at-limit') return [];
+    const resetsAt =
+      poolVerdict?.verdict === 'at-limit'
+        ? poolVerdict.resetsAt
+        : laneBlock(scoped, now)?.resetsAt;
+    return resetsAt !== undefined && Number.isFinite(resetsAt) ? [resetsAt] : [];
+  });
+  return resets.length > 0 ? Math.min(...resets) : undefined;
+}
+
 function suggestedAction(
   limit: AgentLimit,
   verdict: LaneLimitState,
@@ -478,6 +502,7 @@ function suggestedAction(
   confirmedRoom: readonly string[],
   now: number,
   filtered: boolean,
+  poolResetsAt?: number,
 ): string {
   // ptah_agent_spawn refuses a disabled or missing lane whatever its quota
   // (PR #1680 review).
@@ -501,7 +526,10 @@ function suggestedAction(
       // Lanes outside the request were never looked up, so "wait" would
       // hide one that has room (PR #1680 review).
       if (filtered) return 'check-alternatives';
-      const resetsAt = evidenceVerdict?.resetsAt ?? laneBlock(limit, now)?.resetsAt;
+      const resetsAt =
+        poolResetsAt ??
+        evidenceVerdict?.resetsAt ??
+        laneBlock(limit, now)?.resetsAt;
       return `wait-until:${iso(resetsAt) ?? 'unknown'}`;
     }
     default:
@@ -579,6 +607,7 @@ function laneEntry(
       confirmedRoom,
       now,
       options.filtered === true,
+      verdict === 'at-limit' ? earliestPoolReset(limit, evidence, now) : undefined,
     ),
   });
 }

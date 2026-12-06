@@ -111,3 +111,11 @@ usage-analytics, the frontend). No `catch` was added.
 | 4813717164 unvalidated caller-declared root | Fixed (37bf3fb3f4) | outcome evidence refused (unavailable) when the declared root is outside the open folders | none (builder wiring) |
 | 4814035365 transient 429 blocks a lane all day | Fixed | `RECENT_FAILURE_BLOCK_MS` (60 min, the delivery gate's unknown-reset bound) caps a no-known-reset block | lane-limit-evidence.spec "stops blocking after RECENT_FAILURE_BLOCK_MS" |
 | 4814035359, 4814035363 reset lost after the 30-min record TTL | Deferred (as round 1, 4813262873) | needs a lane-outcomes schema change; with the 60-min bound the impact is now limited to a known reset more than 60 min ahead | follow-up |
+
+## PR #1680 PtahCode Review round 4 (abcab4da35, Minor only)
+
+| Finding | Verdict | Change | Spec |
+| --- | --- | --- | --- |
+| 4814202022 aged-out failure reported as "its reset passed" | Fixed | new `expired: 'block-elapsed'` with its own `why` text | lane-limit-evidence.spec block-bound case |
+| 4814202027 fully blocked pooled lane waits for the first pool's reset | Fixed | `suggestedAction` waits for the earliest known reset among at-limit pools | "a fully blocked pooled lane waits for the earliest pool reset" |
+| "$limits RPC no longer matches ptah_agent_list rows" | Not actionable | listed by title only; the reviewer kept the detail locally | — |
