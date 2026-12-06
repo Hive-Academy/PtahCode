@@ -17,7 +17,7 @@
  */
 import 'reflect-metadata';
 import * as path from 'path';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import type {
@@ -4218,6 +4218,39 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
     expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
     expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+  });
+
+  // Windows paths are case-insensitive: a case variant of a registered
+  // worktree names the same directory, so `canonicalPath` lower-cases both
+  // sides. A case-sensitive file system has no such variant to admit.
+  (process.platform === 'win32' ? it : it.skip)(
+    'admits a case variant of a registered worktree on win32 with the registered spelling',
+    async () => {
+      const { rpc, digest } = buildSiblingSuite();
+      const variant = sibling.toUpperCase().replace(/\\/g, '/');
+
+      await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: variant });
+
+      expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+    },
+  );
+
+  it('admits a junction or symlink to a registered worktree with the registered spelling', async () => {
+    const alias = path.join(base, 'alias-to-sibling');
+    try {
+      // 'junction' on Windows needs no admin rights; a dir symlink elsewhere.
+      symlinkSync(sibling, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      // This host cannot create a directory link, so there is nothing to admit.
+      return;
+    }
+    const { rpc, digest } = buildSiblingSuite();
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: alias });
+
+    // The caller's link spelling never becomes the read root.
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+    expect(digest.getDigest).not.toHaveBeenCalledWith(normalizeWorkspaceRoot(alias), taskId);
   });
 
   it('falls back to the open-folder rule when git cannot list worktrees', async () => {

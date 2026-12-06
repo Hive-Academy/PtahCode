@@ -13,7 +13,9 @@
  * the inspector agree (D16).
  *
  * Cost per call, whatever the number of links: one `index.list(workspaceRoot)`
- * (as before) and one `describeWorktrees(workspaceRoot)` (local, 60 s cache).
+ * (as before), one `describeWorktrees(workspaceRoot)` (local, 60 s cache), a
+ * second, refreshed listing only when a link would otherwise be missing, and
+ * at most one `realpath` per distinct path.
  * A worktree "has" a task when its `.ptah/specs` folder names, from that same
  * scan, contain the id. No worktree root is ever indexed or started.
  */
@@ -23,11 +25,12 @@ import type {
   SessionTaskLinkResolution,
   TaskLinkLookup,
 } from '@ptah-extension/shared';
-import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { canonicalPath, pathIdentity } from './canonical-path';
 import {
   TASK_FOLDER_VISIBILITY_TOKEN,
   type ITaskFolderVisibility,
   type WorktreeTaskFolderEntry,
+  type WorktreeTaskFolders,
 } from './task-folder-visibility.port';
 import type { TaskIndexService } from './task-index.service';
 import { TASK_SPECS_TOKENS } from './di/tokens';
@@ -43,12 +46,6 @@ export interface TaskLinkRequest {
  * they are not where a task is worked on, so they never answer a link.
  */
 const HYGIENE_BRANCH_PREFIX = 'chore/task-hygiene-';
-
-/** Path identity: normalised, and case-insensitive on Windows. */
-function pathKey(p: string): string {
-  const normalized = normalizeWorkspaceRoot(p);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
 
 function linkKey(taskId: string, sessionWorktreePath: string | null): string {
   return `${sessionWorktreePath ?? ''}\0${taskId}`;
@@ -78,27 +75,59 @@ export class TaskLinkResolver {
     workspaceRoot: string,
     links: ReadonlyArray<TaskLinkRequest>,
   ): Promise<TaskLinkLookup> {
-    const results = new Map<string, SessionTaskLinkResolution | 'missing'>();
     if (links.length === 0) return () => undefined;
 
-    const [mainIds, described] = await Promise.all([
+    const keyOf = pathKeyer();
+    const [mainIds, cached] = await Promise.all([
       this.readMainIds(workspaceRoot),
       this.visibility.describeWorktrees(workspaceRoot),
     ]);
+    const results = await this.decide(workspaceRoot, links, mainIds, cached, keyOf);
 
-    const listedKeys = new Set(described.worktrees.map((w) => pathKey(w.path)));
-    const candidates = described.worktrees.filter(
-      (w) => !(w.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX),
+    // The worktree list is cached (60 s), so a folder created inside that
+    // window reads as missing. Before claiming it, ask git once more — once
+    // per call, not per link, so a page costs at most two listings. A fresh
+    // list that fails says nothing, so the cached answer stands.
+    const missing = links.filter(
+      (link) => results.get(linkKey(link.taskId, link.sessionWorktreePath)) === 'missing',
+    );
+    if (missing.length > 0) {
+      const fresh = await this.visibility.describeWorktrees(workspaceRoot, { refresh: true });
+      if (fresh.listed) {
+        const retried = await this.decide(workspaceRoot, missing, mainIds, fresh, keyOf);
+        for (const [key, value] of retried) results.set(key, value);
+      }
+    }
+
+    return (taskId, sessionWorktreePath) =>
+      results.get(linkKey(taskId, sessionWorktreePath));
+  }
+
+  /** Decide every link against one worktree listing. */
+  private async decide(
+    workspaceRoot: string,
+    links: ReadonlyArray<TaskLinkRequest>,
+    mainIds: ReadonlySet<string> | null,
+    described: WorktreeTaskFolders,
+    keyOf: (p: string) => Promise<string>,
+  ): Promise<Map<string, SessionTaskLinkResolution | 'missing'>> {
+    const results = new Map<string, SessionTaskLinkResolution | 'missing'>();
+    const listed = await Promise.all(
+      described.worktrees.map(async (entry) => ({ entry, key: await keyOf(entry.path) })),
+    );
+    const listedKeys = new Set(listed.map((w) => w.key));
+    const candidates = listed.filter(
+      (w) => !(w.entry.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX),
     );
     const searchedWorktrees = candidates.length;
-    const openKey = pathKey(workspaceRoot);
+    const openKey = await keyOf(workspaceRoot);
 
     for (const link of links) {
       const key = linkKey(link.taskId, link.sessionWorktreePath);
       if (results.has(key)) continue;
 
       const sessionKey =
-        link.sessionWorktreePath === null ? null : pathKey(link.sessionWorktreePath);
+        link.sessionWorktreePath === null ? null : await keyOf(link.sessionWorktreePath);
       const sessionRemoved =
         described.listed &&
         sessionKey !== null &&
@@ -119,7 +148,7 @@ export class TaskLinkResolver {
       }
 
       const ordered = orderCandidates(candidates, sessionKey);
-      const holder = ordered.find((w) => w.folderNames.includes(link.taskId));
+      const holder = ordered.find((w) => w.entry.folderNames.includes(link.taskId))?.entry;
       if (holder) {
         results.set(key, {
           resolvedFrom: 'worktree',
@@ -143,9 +172,7 @@ export class TaskLinkResolver {
       // Every candidate was searched and none has the folder.
       if (mainIds !== null && described.listed) results.set(key, 'missing');
     }
-
-    return (taskId, sessionWorktreePath) =>
-      results.get(linkKey(taskId, sessionWorktreePath));
+    return results;
   }
 
   /**
@@ -174,12 +201,37 @@ export class TaskLinkResolver {
   }
 }
 
+/** A listed worktree with its path identity. */
+interface KeyedWorktree {
+  readonly entry: WorktreeTaskFolderEntry;
+  readonly key: string;
+}
+
+/**
+ * Path identity for one `resolve()` call: the admission path's
+ * {@link canonicalPath} (realpath, so a symlink or junction names the
+ * directory it points at), or the normalised spelling for a path that cannot
+ * be resolved — a removed worktree, for one. Memoised, so each distinct
+ * spelling costs at most one `realpath` per call.
+ */
+function pathKeyer(): (p: string) => Promise<string> {
+  const keys = new Map<string, Promise<string>>();
+  return (p) => {
+    let key = keys.get(p);
+    if (key === undefined) {
+      key = canonicalPath(p).then((canonical) => canonical ?? pathIdentity(p));
+      keys.set(p, key);
+    }
+    return key;
+  };
+}
+
 /** The session's own worktree first, then the others in `git worktree list` order. */
 function orderCandidates(
-  candidates: readonly WorktreeTaskFolderEntry[],
+  candidates: readonly KeyedWorktree[],
   sessionKey: string | null,
-): readonly WorktreeTaskFolderEntry[] {
+): readonly KeyedWorktree[] {
   if (sessionKey === null) return candidates;
-  const own = candidates.find((w) => pathKey(w.path) === sessionKey);
+  const own = candidates.find((w) => w.key === sessionKey);
   return own ? [own, ...candidates.filter((w) => w !== own)] : candidates;
 }

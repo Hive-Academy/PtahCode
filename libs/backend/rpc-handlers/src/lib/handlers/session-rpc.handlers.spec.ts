@@ -1702,6 +1702,29 @@ describe('SessionRpcHandlers', () => {
         ).toBe(true);
       });
 
+      it('a throwing task link resolver leaves links unresolved instead of failing the list', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        const resolve = jest.fn().mockRejectedValue(new Error('resolver broke'));
+        const taskLinkResolver = { resolve } as unknown as TaskLinkResolver;
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(resolve).toHaveBeenCalledTimes(1);
+        const tasks = result.sessions[0].organization?.tasks ?? [];
+        expect(tasks.length).toBeGreaterThan(0);
+        expect(tasks.every((t) => !t.missing && !('resolution' in t))).toBe(true);
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'RPC: session:list could not resolve linked task folders',
+          expect.objectContaining({ error: 'resolver broke' }),
+        );
+      });
+
       it('a failing organization read degrades to today’s list with the flag false', async () => {
         const { organization } = fakeOrganization();
         organization.queryWorkspace.mockImplementation(() => {

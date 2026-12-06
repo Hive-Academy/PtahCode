@@ -224,6 +224,9 @@ export class TaskIndexService implements ITaskIndexNotifier {
    * listing it would start a watcher and write a README in a checkout that was
    * only read — a sibling worktree, for example. The root's first
    * `ensureStarted` reads the overlay fresh, so nothing is lost.
+   * Exception: after a failed first start un-latches `started`, a view that
+   * listed in that window gets no push here until another event re-lists it;
+   * its next `list()` still merges the overlay fresh.
    */
   notifyStatusOverlayChanged(workspaceRoot: string, taskId?: string): void {
     if (!this.isStarted(workspaceRoot)) return;

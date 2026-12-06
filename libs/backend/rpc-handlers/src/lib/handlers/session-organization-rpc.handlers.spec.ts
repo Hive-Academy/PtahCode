@@ -706,7 +706,11 @@ describe('SessionOrganizationRpcHandlers', () => {
           { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
         );
         expect(fakes.taskIndex.list).toHaveBeenCalledTimes(1);
-        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        // TASK_1 is in no candidate, so the cached list is re-checked once.
+        expect(describeWorktrees).toHaveBeenCalledTimes(2);
+        expect(describeWorktrees).toHaveBeenLastCalledWith(expect.any(String), {
+          refresh: true,
+        });
         expect(result.ok && result.organization.tasks).toEqual([
           expect.objectContaining({ taskId: TASK_1, missing: true }),
           expect.objectContaining({
@@ -718,6 +722,32 @@ describe('SessionOrganizationRpcHandlers', () => {
             }),
           }),
         ]);
+      });
+
+      it('a throwing task link resolver leaves links unresolved instead of failing the mutation', async () => {
+        const fakes = createFakes();
+        fakes.organization.linkSessionTask.mockResolvedValue(
+          okResult({ ...linkedSummary, worktreePath: SESSION_WORKTREE }),
+        );
+        const resolve = jest.fn().mockRejectedValue(new Error('resolver broke'));
+        build(fakes, {
+          withService: true,
+          taskLinkResolver: { resolve } as unknown as TaskLinkResolver,
+        });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:linkTask',
+          { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
+        );
+        expect(resolve).toHaveBeenCalledTimes(1);
+        expect(result.ok).toBe(true);
+        const tasks = result.ok ? result.organization.tasks : [];
+        expect(tasks.length).toBeGreaterThan(0);
+        expect(tasks.every((t) => !t.missing && t.resolution === undefined)).toBe(true);
+        expect(fakes.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('could not resolve linked task folders'),
+          expect.objectContaining({ error: 'resolver broke' }),
+        );
       });
 
       it('marks linked tasks absent from the task index (one read)', async () => {

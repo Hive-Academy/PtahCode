@@ -73,6 +73,7 @@ import {
   type SessionOrganizationMutationResult,
   type SessionOrganizationSummary,
   type TaskLinkedSession,
+  type TaskLinkLookup,
 } from '@ptah-extension/shared';
 import {
   SessionAddPrLinkParamsSchema,
@@ -393,13 +394,25 @@ export class SessionOrganizationRpcHandlers {
     if (summary.tasks.length === 0) return summary;
     if (this.taskLinkResolver) {
       const sessionWorktreePath = summary.worktreePath;
-      const lookup = await this.taskLinkResolver.resolve(
-        workspaceRoot,
-        summary.tasks.map((task) => ({
-          taskId: task.taskId,
-          sessionWorktreePath,
-        })),
-      );
+      let lookup: TaskLinkLookup;
+      try {
+        lookup = await this.taskLinkResolver.resolve(
+          workspaceRoot,
+          summary.tasks.map((task) => ({
+            taskId: task.taskId,
+            sessionWorktreePath,
+          })),
+        );
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability - the resolver promises never
+        // to throw; if it does, the links stay unresolved and none is claimed
+        // missing, rather than failing a mutation that is already committed.
+        this.logger.warn(`${LOG_PREFIX} could not resolve linked task folders`, {
+          workspaceRoot,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        lookup = () => undefined;
+      }
       return {
         ...summary,
         tasks: summary.tasks.map(({ resolution: _stale, ...task }) => {

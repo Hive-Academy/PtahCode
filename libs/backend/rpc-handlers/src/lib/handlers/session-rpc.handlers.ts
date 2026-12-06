@@ -851,7 +851,18 @@ export class SessionRpcHandlers {
     }
     if (links.length === 0) return undefined;
     if (this.taskLinkResolver) {
-      return this.taskLinkResolver.resolve(workspacePath, links);
+      try {
+        return await this.taskLinkResolver.resolve(workspacePath, links);
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability - the resolver promises never
+        // to throw; if it does, the page's links stay unresolved and none is
+        // claimed missing, rather than failing the whole session list.
+        this.logger.warn('RPC: session:list could not resolve linked task folders', {
+          workspacePath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return () => undefined;
+      }
     }
     const missingTaskIds = await this.findMissingTaskIds(
       workspacePath,

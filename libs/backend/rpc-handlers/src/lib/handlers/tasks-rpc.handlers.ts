@@ -33,8 +33,6 @@
  * The constructor subscribes to `index.onDidChangeIndex` and rebroadcasts every
  * change as a `tasks:changed` push (git:worktreeChanged precedent).
  */
-import { realpath } from 'node:fs/promises';
-import * as path from 'node:path';
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type {
@@ -47,6 +45,7 @@ import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   TASK_FOLDER_VISIBILITY_TOKEN,
   TASK_SPECS_TOKENS,
+  canonicalPath,
   normalizeWorkspaceRoot,
   type ITaskFolderVisibility,
   type TaskIndexService,
@@ -149,23 +148,6 @@ interface TaskRootAdmission {
 
 /** Branch prefix of task-hygiene batch worktrees; never admitted as a root. */
 const HYGIENE_BRANCH_PREFIX = 'chore/task-hygiene-';
-
-/**
- * Canonical identity of an existing path: `realpath`, normalised, and
- * lower-cased on Windows (the rule of `tasks-namespace.builder.ts`'s
- * `worktreePath` check). `null` when the path cannot be resolved.
- */
-async function canonicalPath(value: string): Promise<string | null> {
-  try {
-    const resolved = path.normalize(await realpath(value));
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  } catch {
-    // degradation-audit: optional-capability - a path that does not exist
-    // (ENOENT) or cannot be read is not a registered worktree; the caller
-    // refuses the request with UNAUTHORIZED_WORKSPACE.
-    return null;
-  }
-}
 
 /**
  * Last path segment, for either separator.

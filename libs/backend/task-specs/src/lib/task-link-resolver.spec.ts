@@ -7,6 +7,9 @@
  * asserts the lookup value, because "not missing" and "resolved" differ.
  */
 import 'reflect-metadata';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { container as rootContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type { TaskSpecSummary } from '@ptah-extension/shared';
@@ -288,7 +291,7 @@ describe('TaskLinkResolver', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
-  it('reads the index and the worktrees once for a 20-link page', async () => {
+  it('reads the index once and the worktrees at most twice for a 20-link page', async () => {
     const { resolver, list, describeWorktrees } = makeResolver({
       mainIds: ['TASK_0'],
       described: { listed: true, worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])] },
@@ -298,12 +301,139 @@ describe('TaskLinkResolver', () => {
       sessionWorktreePath: i % 2 === 0 ? WT_A : null,
     }));
 
-    await resolver.resolve(MAIN, links);
+    const lookup = await resolver.resolve(MAIN, links);
 
     expect(list).toHaveBeenCalledTimes(1);
     expect(list).toHaveBeenCalledWith(MAIN);
+    // TASK_2..TASK_4 are in no candidate: one refreshed listing for all of them.
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(1, MAIN);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, MAIN, { refresh: true });
+    expect(lookup('TASK_3', WT_A)).toBe('missing');
+  });
+
+  it('does not refresh the worktree list when no link is missing', async () => {
+    const { resolver, describeWorktrees } = makeResolver({
+      mainIds: ['TASK_0'],
+      described: { listed: true, worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])] },
+    });
+
+    await resolver.resolve(MAIN, [
+      { taskId: 'TASK_0', sessionWorktreePath: null },
+      { taskId: 'TASK_1', sessionWorktreePath: WT_A },
+    ]);
+
     expect(describeWorktrees).toHaveBeenCalledTimes(1);
-    expect(describeWorktrees).toHaveBeenCalledWith(MAIN);
+  });
+
+  it('Finding 1: a folder created after the cached list resolves through one refresh', async () => {
+    const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
+    describeWorktrees
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+      .mockResolvedValueOnce({
+        listed: true,
+        worktrees: [worktree(WT_A, 'feat/a', ['TASK_NEW', 'TASK_NEW2'])],
+      });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_NEW', sessionWorktreePath: WT_A },
+      { taskId: 'TASK_NEW2', sessionWorktreePath: WT_A },
+      { taskId: 'TASK_GONE', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, MAIN, { refresh: true });
+    expect(lookup('TASK_NEW', WT_A)).toEqual(
+      expect.objectContaining({ resolvedFrom: 'worktree', root: WT_A }),
+    );
+    expect(lookup('TASK_NEW2', WT_A)).toEqual(
+      expect.objectContaining({ resolvedFrom: 'worktree', root: WT_A }),
+    );
+    expect(lookup('TASK_GONE', WT_A)).toBe('missing');
+  });
+
+  it('keeps the cached answer when the refreshed list fails', async () => {
+    const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
+    describeWorktrees
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+      .mockResolvedValueOnce({ listed: false, worktrees: [] });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_GONE', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(lookup('TASK_GONE', WT_A)).toBe('missing');
+  });
+
+  describe('path identity (Finding 2, 6c)', () => {
+    // Every spelling of the session's own worktree must match git's entry:
+    // a miss would classify the live worktree as removed (S1.5).
+    const spellings: Array<[string, string]> = [
+      ['a trailing slash', `${WT_A}/`],
+      ...(process.platform === 'win32'
+        ? ([
+            ['backslashes', WT_A.replace(/\//g, '\\')],
+            ['a different case', WT_A.toUpperCase()],
+            ['backslashes, case and a trailing separator', `${WT_A.toUpperCase().replace(/\//g, '\\')}\\`],
+          ] as Array<[string, string]>)
+        : []),
+    ];
+
+    it.each(spellings)('matches the session worktree spelled with %s', async (_label, spelled) => {
+      const { resolver } = makeResolver({
+        mainIds: ['TASK_P'],
+        described: {
+          listed: true,
+          worktrees: [worktree(WT_B, 'feat/b', ['TASK_P']), worktree(WT_A, 'feat/a', ['TASK_P'])],
+        },
+      });
+
+      const lookup = await resolver.resolve(MAIN, [{ taskId: 'TASK_P', sessionWorktreePath: spelled }]);
+
+      // Not "removed" (that would answer from main), and the own worktree
+      // is preferred over WT_B, which git lists first.
+      expect(lookup('TASK_P', spelled)).toEqual(
+        expect.objectContaining({ resolvedFrom: 'worktree', root: WT_A }),
+      );
+    });
+
+    describe('through the file system', () => {
+      let base: string;
+      let live: string;
+
+      beforeAll(() => {
+        base = mkdtempSync(path.join(tmpdir(), 'ptah-link-resolver-'));
+        live = path.join(base, 'wt-live');
+        mkdirSync(live);
+      });
+
+      afterAll(() => {
+        rmSync(base, { recursive: true, force: true });
+      });
+
+      it('a session worktree spelled through a junction or symlink is the live worktree', async () => {
+        const alias = path.join(base, 'alias');
+        try {
+          // 'junction' on Windows needs no admin rights; a dir symlink elsewhere.
+          symlinkSync(live, alias, process.platform === 'win32' ? 'junction' : 'dir');
+        } catch {
+          // This host cannot create a directory link, so there is nothing to match.
+          return;
+        }
+        const { resolver } = makeResolver({
+          mainIds: ['TASK_L'],
+          described: { listed: true, worktrees: [worktree(live, 'feat/live', ['TASK_L'])] },
+        });
+
+        const lookup = await resolver.resolve(MAIN, [{ taskId: 'TASK_L', sessionWorktreePath: alias }]);
+
+        // Before Finding 2 this read as a removed worktree and answered from main.
+        expect(lookup('TASK_L', alias)).toEqual(
+          expect.objectContaining({ resolvedFrom: 'worktree', root: live }),
+        );
+      });
+    });
   });
 
   it('touches nothing when there are no links', async () => {
