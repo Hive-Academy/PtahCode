@@ -1,4 +1,6 @@
+import type { ConfidenceBrief } from '../contracts/decision-brief.schema';
 import { fallbacksOf } from './fallbacks';
+import { chosenCardWarnings } from './warnings';
 import { referenceRouteBrief, referenceRouteBriefInput } from './__fixtures__/reference-route';
 
 const facts = (phase: string) => {
@@ -46,8 +48,19 @@ describe('fallbacksOf (R5, AD12)', () => {
     }
   });
 
-  it('carries near-limit for a near-limit fallback lane (R5.5)', () => {
-    const implement = referenceRouteBrief().phases.find((card) => card.phase === 'implement');
-    expect(implement?.warnings).toContainEqual({ code: 'near-limit', lane: 'codex' });
+  it('carries near-limit for a near-limit fallback lane, not just a near-limit primary (R5.5)', () => {
+    // `implement`'s own primary (codex) is already near-limit, which would pass
+    // even if the fallback merge were broken. Pick a primary that is not
+    // near-limit (kimi) and pass the near-limit lane (codex) only as a
+    // fallback, so the assertion actually exercises the fallback merge.
+    const implement = facts('implement');
+    const kimiOption = implement.ranked.find((option) => option.candidate.id === 'kimi');
+    const codexOption = implement.ranked.find((option) => option.candidate.id === 'codex');
+    if (kimiOption === undefined || codexOption === undefined) throw new Error('implement ranked');
+    expect(kimiOption.candidate.kind === 'lane' ? kimiOption.candidate.limitState : null).not.toBe('near-limit');
+    const confidence: ConfidenceBrief = { band: 'high', n: 6, margin: 8, limit: 'near', decidedBy: 'evidence' };
+    const input = { modelListFailures: [], passes: { asked: [], notAsked: [] }, nowMs: 0 };
+    const warnings = chosenCardWarnings(implement, kimiOption, confidence, [codexOption], input);
+    expect(warnings).toContainEqual({ code: 'near-limit', lane: 'codex' });
   });
 });
