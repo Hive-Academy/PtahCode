@@ -13,6 +13,7 @@ import {
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 import type {
   ChatSessionSummary,
+  SessionTaskLinkResolution,
   SessionGetOrganizationResult,
   SessionOrganizationSummary,
   SessionTaskLinkSummary,
@@ -411,7 +412,7 @@ describe('SessionTaskReader digest and documents', () => {
     expect(reader.state()).toEqual({
       status: 'ready',
       data: {
-        lead: { taskId: 'TASK_A', missing: false },
+        lead: { taskId: 'TASK_A', missing: false, resolution: null },
         digest, task: digest.task, stage: null,
         documents: ['task.md', 'context.md', 'implementation-plan.md'], related: [],
       },
@@ -420,11 +421,11 @@ describe('SessionTaskReader digest and documents', () => {
     expect(reader.progress()).toBe(digest.progress);
   });
 
-  it('reports no task for a successful null digest', async () => {
+  it('reports no task for a successful null digest without calling an unresolved link missing', async () => {
     await finishDigest(null);
     expect(reader.state()).toMatchObject({
       status: 'unknown',
-      data: { lead: { missing: true }, digest: null, task: null, documents: [] },
+      data: { lead: { missing: false, resolution: null }, digest: null, task: null, documents: [] },
     });
     expect(reader.progress()).toBeNull();
   });
@@ -725,5 +726,160 @@ describe('SessionTaskReader digest and documents', () => {
     check.resolve(markdown('TASK_A', 'context.md'));
     await opening;
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
+  const WORKTREE = 'C:/repo/.claude-worktrees/feature';
+  const worktreeResolution: SessionTaskLinkResolution = {
+    resolvedFrom: 'worktree', root: WORKTREE, branch: 'feat/x', searchedWorktrees: 2,
+  };
+
+  type Pending = { method: string; params: unknown; resolve: (value: Response) => void };
+  type Change = { workspaceRoot: string; folderNames?: string[] };
+  let pending: Pending[];
+  let reader: SessionTaskReader;
+  let lead: WritableSignal<SessionTaskLinkSummary>;
+  let changes: WritableSignal<{ seq: number; change: Change } | null>;
+  let open: jest.Mock;
+
+  function take(method: string): Pending {
+    const index = pending.findIndex(call => call.method === method);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return pending.splice(index, 1)[0];
+  }
+
+  function leadLink(fields: Partial<SessionTaskLinkSummary> = {}): SessionTaskLinkSummary {
+    return { taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false, ...fields };
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    pending = [];
+    lead = signal(leadLink({ resolution: worktreeResolution }));
+    changes = signal<{ seq: number; change: Change } | null>(null);
+    open = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(rpcCall).mockClear().mockImplementation((_vscode, method, params) => new Promise(resolve => {
+      pending.push({ method, params, resolve });
+    }));
+    TestBed.configureTestingModule({ providers: [
+      SessionTaskReader,
+      {
+        provide: ChatStore,
+        useValue: {
+          organizationAvailable: () => true,
+          sessions: () => [{ id: 'session-a', organization: { tasks: [lead()] } }],
+        },
+      },
+      { provide: LoggingService, useValue: { error: jest.fn() } },
+      { provide: TabManagerService, useValue: { findTabByIdAcrossWorkspaces: () => ({
+        tab: { claudeSessionId: 'session-a' }, workspacePath: 'C:/repo',
+      }) } },
+      { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+      { provide: VSCodeService, useValue: {} },
+      { provide: TasksChangedFeed, useValue: { changes } },
+      { provide: FILE_LINK_OPENER, useValue: { open } },
+    ] });
+    reader = TestBed.inject(SessionTaskReader);
+    reader.bind(signal('tab-a'));
+    TestBed.tick();
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.useRealTimers();
+  });
+
+  it('reads the digest, previews and opens documents from the worktree that resolved the link', async () => {
+    const digest = take('tasks:getDigest');
+    expect(digest.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    digest.resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    expect(reader.state()).toMatchObject({
+      status: 'ready',
+      data: { lead: { taskId: 'TASK_A', missing: false, resolution: worktreeResolution } },
+    });
+
+    const preview = reader.previewDocument('context.md');
+    // context.md is a known document, so the preview reads it as an artifact.
+    expect(pending).toHaveLength(1);
+    const read = pending.splice(0, 1)[0];
+    expect(read.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+    read.resolve(markdown('TASK_A', 'context.md'));
+    await preview;
+
+    const opening = reader.openDocument('context.md');
+    const check = take('tasks:readFolderMarkdown');
+    expect(check.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+    check.resolve(markdown('TASK_A', 'context.md'));
+    await opening;
+    expect(open).toHaveBeenCalledWith({
+      path: `${WORKTREE}/.ptah/specs/TASK_A/context.md`, origin: undefined,
+    });
+  });
+
+  it('lists fallback documents from the resolved root after a digest failure', async () => {
+    take('tasks:getDigest').resolve({ success: false, error: 'boom' });
+    await settle();
+    expect(take('tasks:listFolderEntries').params).toEqual({
+      workspaceRoot: WORKTREE, taskId: 'TASK_A', directory: '',
+    });
+  });
+
+  it('refreshes on tasks:changed only for the resolved root', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    changes.set({ seq: 1, change: { workspaceRoot: 'C:/repo' } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(pending).toHaveLength(0);
+
+    changes.set({ seq: 2, change: { workspaceRoot: WORKTREE } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+  });
+
+  it('re-reads from the main checkout when the worktree is removed, and shows the new resolution', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    const removed: SessionTaskLinkResolution = {
+      resolvedFrom: 'main-worktree-removed', root: 'C:/repo', branch: null, searchedWorktrees: 1,
+    };
+    lead.set(leadLink({ resolution: removed }));
+    TestBed.tick();
+    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(reader.state()?.data?.lead.resolution).toEqual(removed);
+  });
+
+  it('shows a new resolution for the same root while the held data stays', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    lead.set(leadLink({ resolution: { resolvedFrom: 'main', root: 'C:/repo', branch: null, searchedWorktrees: 1 } }));
+    TestBed.tick();
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    expect(reader.state()?.status).toBe('ready');
+
+    lead.set(leadLink({
+      resolution: { resolvedFrom: 'main-worktree-removed', root: 'C:/repo', branch: null, searchedWorktrees: 1 },
+    }));
+    expect(reader.state()?.data?.task?.id).toBe('TASK_A');
+    expect(reader.state()?.data?.lead.resolution?.resolvedFrom).toBe('main-worktree-removed');
+  });
+
+  it('marks the lead missing only when the host says so, reading the tab workspace', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    lead.set(leadLink({ missing: true }));
+    TestBed.tick();
+    const digest = take('tasks:getDigest');
+    expect(digest.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    digest.resolve(ok({ digest: null }));
+    await settle();
+    expect(reader.state()).toMatchObject({
+      status: 'unknown',
+      data: { lead: { missing: true, resolution: null } },
+    });
   });
 });

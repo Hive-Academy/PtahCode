@@ -16,6 +16,7 @@ import {
   IMPLEMENTATION_PLAN_FILE,
   LEGACY_BATCHES_FILE,
   TASK_DESCRIPTION_FILE,
+  type SessionTaskLinkResolution,
   type TaskDigest,
   type TaskDigestDocument,
   type TaskStatus,
@@ -32,6 +33,7 @@ import {
   Eye,
   FileText,
   Folder,
+  GitBranch,
   LucideAngularModule,
   TriangleAlert,
   type LucideIconData,
@@ -39,6 +41,7 @@ import {
 import {
   SessionTaskReader,
   type TaskDocumentFailure,
+  type TaskSectionLead,
 } from './session-task-reader';
 
 import {
@@ -162,6 +165,86 @@ const DOCUMENT_FAILURE: Record<TaskDocumentFailure, string> = {
   too_large: 'The document is too large to preview.',
 };
 
+/** The muted line that says which checkout the task was read from (design §3.5). */
+export interface TaskSourceLine {
+  /** True for a worktree source, which shows a branch icon and name. */
+  readonly worktree: boolean;
+  readonly text: string;
+  /** Branch (or worktree folder name when detached) for a worktree source. */
+  readonly branch: string | null;
+  readonly title: string;
+}
+
+/** No line for a plain main-checkout read: that is today's look. */
+export function taskSourceLine(
+  resolution: SessionTaskLinkResolution | null,
+): TaskSourceLine | null {
+  switch (resolution?.resolvedFrom) {
+    case 'worktree':
+      return {
+        worktree: true,
+        text: 'From worktree',
+        branch: resolution.branch ?? basenameOf(resolution.root),
+        title: resolution.root,
+      };
+    case 'main-worktree-removed':
+      return {
+        worktree: false,
+        text: 'Worktree removed · read from the main checkout',
+        branch: null,
+        title: "The session's worktree was removed after merge.",
+      };
+    case 'main-worktrees-unchecked':
+      return {
+        worktree: false,
+        text: 'From the main checkout · worktrees not checked',
+        branch: null,
+        title: 'git worktree list failed; only the main checkout was checked.',
+      };
+    default:
+      return null;
+  }
+}
+
+/** Copy for a lead whose folder the digest read did not find. */
+export interface TaskAbsence {
+  readonly headline: string;
+  readonly detail: string;
+}
+
+/**
+ * Only the host's `missing` answer may say the folder exists nowhere
+ * (0f-S1.4). An unresolved link was not searched in the worktrees, and a
+ * resolved one that reads empty moved after the host found it.
+ */
+export function taskAbsence(lead: TaskSectionLead): TaskAbsence {
+  if (lead.missing) {
+    return {
+      headline: 'Task folder not found in this checkout or any worktree',
+      detail: 'The folder may have been deleted or renamed.',
+    };
+  }
+  const resolution = lead.resolution;
+  if (!resolution) {
+    return {
+      headline: 'Task folder not found in this checkout',
+      detail: 'Worktrees were not checked, so the folder may be in a worktree.',
+    };
+  }
+  const where =
+    resolution.resolvedFrom === 'worktree'
+      ? `worktree ${resolution.branch ?? basenameOf(resolution.root)}`
+      : 'the main checkout';
+  return {
+    headline: 'Task folder could not be read',
+    detail: `It was found in ${where}, and may have been moved or deleted since.`,
+  };
+}
+
+function basenameOf(path: string): string {
+  return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+}
+
 let nextTaskSectionId = 0;
 
 @Component({
@@ -240,19 +323,44 @@ let nextTaskSectionId = 0;
           </div>
         </div>
 
-        @if (state.status === 'unknown' && data?.lead?.missing) {
-          <p class="flex items-center gap-1.5 text-xs text-base-content-muted">
-            <lucide-angular
-              [img]="alertIcon"
-              class="size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            Task folder not found
-          </p>
+        @if (state.status === 'unknown' && absence(); as gap) {
+          <div data-testid="task-absent">
+            <p
+              class="flex items-center gap-1.5 text-xs text-base-content-muted"
+            >
+              <lucide-angular
+                [img]="alertIcon"
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              {{ gap.headline }}
+            </p>
+            <p class="text-[11px] text-base-content-muted">{{ gap.detail }}</p>
+          </div>
         } @else {
           @if (data?.task; as task) {
             <p class="truncate text-[13px] font-semibold" [title]="task.title">
               {{ task.title }}
+            </p>
+          }
+          @if (sourceLine(); as source) {
+            <p
+              data-testid="task-source"
+              class="flex min-w-0 items-center gap-1 text-[11px] text-base-content-muted"
+              [title]="source.title"
+            >
+              @if (source.worktree) {
+                <lucide-angular
+                  [img]="branchIcon"
+                  class="size-3 shrink-0"
+                  aria-hidden="true"
+                />
+              }
+              <span class="shrink-0">{{ source.text }}</span>
+              @if (source.branch; as branch) {
+                {{ ' ' }}
+                <span class="min-w-0 truncate font-mono">{{ branch }}</span>
+              }
             </p>
           }
 
@@ -1062,6 +1170,7 @@ export class InspectorTaskSectionComponent {
   protected readonly folderIcon = Folder;
   protected readonly alertIcon = TriangleAlert;
   protected readonly pendingIcon = CircleAlert;
+  protected readonly branchIcon = GitBranch;
   protected readonly checkIcon = Check;
   protected readonly statusLabels = TASK_STATUS_LABELS;
   protected readonly documentFailure = DOCUMENT_FAILURE;
@@ -1080,6 +1189,15 @@ export class InspectorTaskSectionComponent {
   protected readonly documentsOpen = signal(false);
   protected readonly foldersOpen = signal(false);
   protected readonly menuOpen = signal(false);
+
+  protected readonly sourceLine = computed(() =>
+    taskSourceLine(this.reader.state()?.data?.lead.resolution ?? null),
+  );
+
+  protected readonly absence = computed(() => {
+    const lead = this.reader.state()?.data?.lead;
+    return lead ? taskAbsence(lead) : null;
+  });
 
   protected readonly readyDigest = computed(() => {
     const state = this.reader.state();

@@ -19,6 +19,7 @@ import {
 import {
   isDocFile,
   isReadableTaskFolderMarkdownName,
+  type SessionTaskLinkResolution,
   type SessionTaskLinkSummary,
   type TaskDigest,
   type TasksGetArtifactResult,
@@ -35,8 +36,17 @@ import { SessionOrganizationCache } from '../../../services/session-organization
 import type { SectionState } from '../../../services/session-inspector';
 import { normalizeWorkspaceRoot } from '../../../services/workspace-root';
 
+/** The lead task as the host resolved it (TASK_2026_2412 0f-S1). */
+export interface TaskSectionLead {
+  readonly taskId: string;
+  /** True only when the host searched every checkout and found no folder. */
+  readonly missing: boolean;
+  /** Where the host found the folder; null when it is missing or unresolved. */
+  readonly resolution: SessionTaskLinkResolution | null;
+}
+
 export interface TaskSectionData {
-  readonly lead: { readonly taskId: string; readonly missing: boolean };
+  readonly lead: TaskSectionLead;
   readonly digest: TaskDigest | null;
   readonly task: TaskDigest['task'] | null;
   /** File names from the digest or an independent folder listing when the digest fails. */
@@ -72,13 +82,17 @@ const REFRESH_DEBOUNCE_MS = 300;
 interface TaskLink {
   readonly lead: SessionTaskLinkSummary;
   readonly related: readonly SessionTaskLinkSummary[];
+  /**
+   * The root every task read uses: the checkout the host resolved the lead
+   * folder from (a worktree, 0f-S1.1-S1.3), else the tab's workspace.
+   */
   readonly workspaceRoot: string | null;
 }
 
 /** Lead = the `primary` link, else the most recent `createdAt` (req 17, PM-12). */
 function resolveLink(
   tasks: readonly SessionTaskLinkSummary[],
-  workspaceRoot: string | null,
+  tabWorkspaceRoot: string | null,
 ): TaskLink | null {
   if (tasks.length === 0) return null;
   const byNewest = [...tasks].sort((a, b) => b.createdAt - a.createdAt);
@@ -86,8 +100,22 @@ function resolveLink(
   return {
     lead,
     related: byNewest.filter((task) => task !== lead),
-    workspaceRoot,
+    workspaceRoot: lead.resolution?.root ?? tabWorkspaceRoot,
   };
+}
+
+function sameResolution(
+  a: SessionTaskLinkResolution | undefined,
+  b: SessionTaskLinkResolution | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.resolvedFrom === b.resolvedFrom &&
+    a.branch === b.branch &&
+    a.searchedWorktrees === b.searchedWorktrees &&
+    normalizeWorkspaceRoot(a.root) === normalizeWorkspaceRoot(b.root)
+  );
 }
 
 function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
@@ -98,6 +126,7 @@ function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
       normalizeWorkspaceRoot(b.workspaceRoot ?? '') &&
     a.lead.taskId === b.lead.taskId &&
     a.lead.missing === b.lead.missing &&
+    sameResolution(a.lead.resolution, b.lead.resolution) &&
     a.related.length === b.related.length &&
     a.related.every((task, i) => task.taskId === b.related[i].taskId)
   );
@@ -189,9 +218,15 @@ export class SessionTaskReader {
     const held = this.result();
     if (held && held.key === linkKey(link)) {
       if (!held.state.data) return held.state;
+      // Lead and related come from the link, so a resolution change that
+      // keeps the root (main -> main-worktree-removed) still shows.
       return {
         ...held.state,
-        data: { ...held.state.data, related: this.relatedOf(link) },
+        data: {
+          ...held.state.data,
+          lead: this.leadOf(link),
+          related: this.relatedOf(link),
+        },
       };
     }
     return { status: 'loading', data: this.sectionData(link, null) };
@@ -374,12 +409,20 @@ export class SessionTaskReader {
 
   private sectionData(link: TaskLink, digest: TaskDigest | null): TaskSectionData {
     return {
-      lead: { taskId: link.lead.taskId, missing: link.lead.missing },
+      lead: this.leadOf(link),
       digest,
       task: digest?.task ?? null,
       documents: digest?.documents.map(document => document.name) ?? [],
       stage: null,
       related: this.relatedOf(link),
+    };
+  }
+
+  private leadOf(link: TaskLink): TaskSectionLead {
+    return {
+      taskId: link.lead.taskId,
+      missing: link.lead.missing,
+      resolution: link.lead.resolution ?? null,
     };
   }
 
@@ -429,12 +472,13 @@ export class SessionTaskReader {
         return;
       }
 
+      // A null digest means the folder is not at this root. Only the host's
+      // link resolution may call it missing everywhere (0f-S1.4), so `lead`
+      // keeps the host's answer and the section words the gap from it.
       const next = this.sectionData(link, digest);
       this.result.set({
         key,
-        state: digest
-          ? { status: 'ready', data: next }
-          : { status: 'unknown', data: { ...next, lead: { taskId, missing: true } } },
+        state: { status: digest ? 'ready' : 'unknown', data: next },
       });
       const previewFile = this._preview()?.file;
       if (previewFile && !this.openableTaskId(previewFile)) {

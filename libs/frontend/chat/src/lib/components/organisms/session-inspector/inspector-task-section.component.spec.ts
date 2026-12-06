@@ -6,6 +6,7 @@ import {
   IMPLEMENTATION_PLAN_FILE,
   LEGACY_BATCHES_FILE,
   TASK_DESCRIPTION_FILE,
+  type SessionTaskLinkResolution,
   type TaskDigest,
   type TaskDigestDocument,
 } from '@ptah-extension/shared';
@@ -74,7 +75,7 @@ function taskData(
   documents = digest?.documents.map((doc) => doc.name) ?? [],
 ): TaskSectionData {
   return {
-    lead: { taskId: TASK.id, missing: false },
+    lead: { taskId: TASK.id, missing: false, resolution: null },
     task: digest?.task ?? null,
     stage: null,
     digest,
@@ -204,6 +205,159 @@ describe('InspectorTaskSectionComponent', () => {
     expect(
       root.querySelector('[data-testid="task-id"]')?.textContent?.trim(),
     ).toBe(TASK.id);
+  });
+
+  describe('task source (TASK_2026_2412 0f-S1, design §3.5)', () => {
+    const WORKTREE = 'C:/repo/.claude-worktrees/feature';
+    function resolved(
+      resolution: SessionTaskLinkResolution | null,
+      missing = false,
+    ): SectionState<TaskSectionData> {
+      const ready = readyState();
+      return {
+        ...ready,
+        data: ready.data && {
+          ...ready.data,
+          lead: { taskId: TASK.id, missing, resolution },
+        },
+      };
+    }
+    function absent(
+      resolution: SessionTaskLinkResolution | null,
+      missing: boolean,
+    ): SectionState<TaskSectionData> {
+      const data = taskData(null);
+      return {
+        status: 'unknown',
+        data: { ...data, lead: { taskId: TASK.id, missing, resolution } },
+      };
+    }
+    const source = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('[data-testid="task-source"]');
+    const absence = (root: HTMLElement) =>
+      root
+        .querySelector('[data-testid="task-absent"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim();
+
+    it('shows the worktree branch with the worktree path as tooltip', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'worktree',
+          root: WORKTREE,
+          branch: 'feat/x',
+          searchedWorktrees: 2,
+        }),
+      );
+      expect(root.textContent).toContain(TASK.title);
+      expect(source(root)?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'From worktree feat/x',
+      );
+      expect(source(root)?.getAttribute('title')).toBe(WORKTREE);
+      expect(source(root)?.querySelector('lucide-angular')).not.toBeNull();
+    });
+
+    it('names a detached worktree by its folder', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'worktree',
+          root: WORKTREE + '/',
+          branch: null,
+          searchedWorktrees: 1,
+        }),
+      );
+      expect(source(root)?.textContent).toContain('feature');
+    });
+
+    it('says the worktree was removed and the main checkout was read', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'main-worktree-removed',
+          root: 'C:/repo',
+          branch: null,
+          searchedWorktrees: 1,
+        }),
+      );
+      expect(source(root)?.textContent?.trim()).toBe(
+        'Worktree removed · read from the main checkout',
+      );
+      expect(source(root)?.getAttribute('title')).toBe(
+        "The session's worktree was removed after merge.",
+      );
+      expect(source(root)?.querySelector('lucide-angular')).toBeNull();
+    });
+
+    it('says worktrees were not checked when the worktree list failed', () => {
+      const { root } = mount(
+        resolved({
+          resolvedFrom: 'main-worktrees-unchecked',
+          root: 'C:/repo',
+          branch: null,
+          searchedWorktrees: 0,
+        }),
+      );
+      expect(source(root)?.textContent?.trim()).toBe(
+        'From the main checkout · worktrees not checked',
+      );
+      expect(source(root)?.getAttribute('title')).toBe(
+        'git worktree list failed; only the main checkout was checked.',
+      );
+    });
+
+    it('adds no line for a plain main checkout read', () => {
+      expect(
+        source(
+          mount(
+            resolved({
+              resolvedFrom: 'main',
+              root: 'C:/repo',
+              branch: null,
+              searchedWorktrees: 0,
+            }),
+          ).root,
+        ),
+      ).toBeNull();
+    });
+
+    it('adds no line for an unresolved link', () => {
+      expect(source(mount(resolved(null)).root)).toBeNull();
+    });
+
+    it('says the folder exists nowhere only when the host reports it missing', () => {
+      const { root } = mount(absent(null, true));
+      expect(absence(root)).toBe(
+        'Task folder not found in this checkout or any worktree ' +
+          'The folder may have been deleted or renamed.',
+      );
+      expect(source(root)).toBeNull();
+    });
+
+    it('does not claim an unresolved folder is absent from the worktrees', () => {
+      const { root } = mount(absent(null, false));
+      expect(absence(root)).toBe(
+        'Task folder not found in this checkout ' +
+          'Worktrees were not checked, so the folder may be in a worktree.',
+      );
+      expect(absence(root)).not.toContain('any worktree');
+    });
+
+    it('says a resolved folder could not be read when its digest is empty', () => {
+      const { root } = mount(
+        absent(
+          {
+            resolvedFrom: 'worktree',
+            root: WORKTREE,
+            branch: 'feat/x',
+            searchedWorktrees: 1,
+          },
+          false,
+        ),
+      );
+      expect(absence(root)).toBe(
+        'Task folder could not be read ' +
+          'It was found in worktree feat/x, and may have been moved or deleted since.',
+      );
+    });
   });
 
   it('labels the section and shows the status and task ID in the heading row', () => {
