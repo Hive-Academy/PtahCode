@@ -506,6 +506,37 @@ describe('SqliteLaneOutcomeStore', () => {
     }
   }, 30_000);
 
+  it('still signals a capped read when a decode skip would otherwise hide it (CodeRabbit, PR #1688)', async () => {
+    const { db, store, logger } = fixture();
+    try {
+      const total = STORE_READ_LIMIT + 5;
+      const endedAt = Date.now();
+      for (let i = 0; i < total; i += 1) {
+        await store.insertIfAbsent({
+          ...outcomeRow(`capped-${i}`),
+          laneId: 'lane',
+          // The corrupted row sorts first (newest), guaranteeing it lands
+          // inside the LIMIT window regardless of tie-break order.
+          endedAt: i === 0 ? endedAt + 1 : endedAt,
+        });
+      }
+      // Corrupt the newest row so decoding drops it: the raw SQL read still
+      // hit STORE_READ_LIMIT, but the decoded array would fall to 2000 or
+      // below without the fix, hiding the truncation from the reader's own
+      // `rows.length > READ_LIMIT` check.
+      db.prepare(
+        'UPDATE lane_outcome_records SET verdict = ? WHERE run_id = ?',
+      ).run('unknown-verdict', 'capped-0');
+      const rows = await store.listByLane('lane', 0);
+      expect(rows.length).toBeLessThanOrEqual(2000);
+      expect(logger.warn).toHaveBeenCalledWith('Outcome store read capped', {
+        count: STORE_READ_LIMIT,
+      });
+    } finally {
+      db.close();
+    }
+  }, 30_000);
+
   it('skips invalid rows in lane and role reads with one warning per read', async () => {
     const { db, store, logger } = fixture();
     try {
