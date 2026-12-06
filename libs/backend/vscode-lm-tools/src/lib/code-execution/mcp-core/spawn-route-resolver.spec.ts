@@ -301,4 +301,25 @@ describe('pinned-at-limit spawn warning (R21.2)', () => {
     expect((await resolveSpawnRoute({ task: 'work', cli: 'codex' }, none)).routingWarnings).toBeUndefined();
     expect((await resolveSpawnRoute({ task: 'work' }, ports())).routingWarnings).toBeUndefined();
   });
+
+  it('a pin to a lane whose engine is confirmed-room with a parsed future reset still spawns (TASK_2026_2408, R21.1)', async () => {
+    // Per Component 5, a confirmed-room/near-limit engine with a fresh
+    // parsed-reset override reaches routing as `near-limit`, never
+    // `at-limit` (`RankForSpawnResult.reason` has no `'near-limit'` member),
+    // so ranking never holds this pin for `reason: 'at-limit'` and the
+    // ranker picks it outright. spawn-route-resolver.ts has no source
+    // change for this task; this only confirms the pin still proceeds with
+    // no blocking refusal and no `pinned-at-limit` warning.
+    const deps = ports();
+    deps.route.rankForSpawn.mockImplementation(async ({ pin }) => ({
+      kind: 'chosen',
+      facts: { ...recorded, laneId: pin ?? 'codex', source: 'pin' },
+      executor: { cli: pin ?? 'codex' },
+      alternative,
+    }));
+    const result = await resolveSpawnRoute({ task: 'work', cli: 'codex', pinReason: 'user asked' }, deps);
+    expect(result.refusal).toBeUndefined();
+    expect(result.spawnArgs.cli).toBe('codex');
+    expect(result.routingWarnings).toBeUndefined();
+  });
 });

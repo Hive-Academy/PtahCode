@@ -20,6 +20,7 @@ import {
   type LaneLimitState,
   type LaneLimitVerdict,
   type LanePoolState,
+  type PlanWindowKind,
 } from '@ptah-extension/shared';
 import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
 import type { LaneLocalEvidence } from '../../agent-limit-evidence.types';
@@ -82,6 +83,7 @@ export interface LaneUsageLocal {
   readonly lastStop?: {
     readonly stopReason: string;
     readonly stopResetAt?: string;
+    readonly stopWindowKind?: PlanWindowKind;
     readonly at: string;
   };
   readonly lastSuccessAt?: string;
@@ -110,6 +112,8 @@ export interface LaneUsageLane {
   readonly verdict: LaneLimitState;
   readonly basis: LaneLimitBasis;
   readonly why: string;
+  /** The plan window the local evidence that supplied the reset named, when known. */
+  readonly limitWindowKind?: PlanWindowKind;
   readonly statusLines: readonly string[];
   readonly windows?: readonly LaneUsageWindow[];
   readonly pools?: readonly LaneUsagePool[];
@@ -245,13 +249,31 @@ function whyOf(
   evidenceVerdict: LaneLimitVerdict | undefined,
   now: number,
 ): string {
-  const block = laneBlock(limit, now);
+  const rawBlock = laneBlock(limit, now);
+  // Review round 2, finding 3: under R3 the evidence verdict can lower an
+  // engine at-limit's resetsAt to an earlier parsed local reset while
+  // keeping basis: 'windows'; laneBlock() only special-cases
+  // basis === 'recent-failure', so align the block's own reset with the
+  // evidence's lowered one before building `why`, the same reset
+  // `suggestedAction` reports.
+  const block =
+    rawBlock &&
+    rawBlock.kind !== 'recent-failure' &&
+    evidenceVerdict?.resetsAt !== undefined &&
+    Number.isFinite(evidenceVerdict.resetsAt) &&
+    (rawBlock.resetsAt === undefined || evidenceVerdict.resetsAt < rawBlock.resetsAt)
+      ? { ...rawBlock, resetsAt: evidenceVerdict.resetsAt }
+      : rawBlock;
   if (block) {
     const estimate =
       evidenceVerdict?.resetEstimated && evidenceVerdict.resetsAt !== undefined
         ? `; retry estimated after ${iso(evidenceVerdict.resetsAt)} (estimated)`
         : '';
-    return blockedColumn(block) + estimate;
+    const windowSuffix =
+      evidenceVerdict?.windowKind !== undefined
+        ? ` (${evidenceVerdict.windowKind} window)`
+        : '';
+    return blockedColumn(block) + estimate + windowSuffix;
   }
   if (verdict === 'unknown') {
     const cause = unknownCause(limit);
@@ -427,6 +449,7 @@ function localEntry(
       ? compact({
           stopReason: stop.stopReason,
           stopResetAt: iso(stop.stopResetAt),
+          stopWindowKind: stop.stopWindowKind,
           at: iso(stop.at) ?? '',
         })
       : undefined,
@@ -473,16 +496,22 @@ function groupedAlternatives(
   );
 }
 
+interface PoolReset {
+  readonly resetsAt: number;
+  readonly windowKind?: PlanWindowKind;
+}
+
 /**
- * The earliest known reset among a pooled lane's at-limit pools: the lane is
- * usable again as soon as any pool is (PR #1680 review).
+ * The earliest known reset among a pooled lane's at-limit pools, with the
+ * window kind that pool's reset named: the lane is usable again as soon as
+ * any pool is (PR #1680 review).
  */
 function earliestPoolReset(
   limit: AgentLimit,
   evidence: Evidence | undefined,
   now: number,
-): number | undefined {
-  const resets = (limit.state.poolAlternatives ?? []).flatMap((pool) => {
+): PoolReset | undefined {
+  const resets = (limit.state.poolAlternatives ?? []).flatMap((pool): PoolReset[] => {
     const scoped: AgentLimit = { ...limit, state: pool };
     const poolVerdict = evidence?.pools?.[pool.poolKey];
     if (verdictOf(scoped, poolVerdict, now).verdict !== 'at-limit') return [];
@@ -490,9 +519,20 @@ function earliestPoolReset(
       poolVerdict?.verdict === 'at-limit'
         ? poolVerdict.resetsAt
         : laneBlock(scoped, now)?.resetsAt;
-    return resetsAt !== undefined && Number.isFinite(resetsAt) ? [resetsAt] : [];
+    if (resetsAt === undefined || !Number.isFinite(resetsAt)) return [];
+    return [{
+      resetsAt,
+      ...(poolVerdict?.verdict === 'at-limit' &&
+        poolVerdict.windowKind !== undefined && { windowKind: poolVerdict.windowKind }),
+    }];
   });
-  return resets.length > 0 ? Math.min(...resets) : undefined;
+  return resets.reduce<PoolReset | undefined>(
+    (earliest, candidate) =>
+      earliest === undefined || candidate.resetsAt < earliest.resetsAt
+        ? candidate
+        : earliest,
+    undefined,
+  );
 }
 
 function suggestedAction(
@@ -502,7 +542,7 @@ function suggestedAction(
   confirmedRoom: readonly string[],
   now: number,
   filtered: boolean,
-  poolResetsAt?: number,
+  poolReset?: PoolReset,
 ): string {
   // ptah_agent_spawn refuses a disabled or missing lane whatever its quota
   // (PR #1680 review).
@@ -527,10 +567,17 @@ function suggestedAction(
       // hide one that has room (PR #1680 review).
       if (filtered) return 'check-alternatives';
       const resetsAt =
-        poolResetsAt ??
+        poolReset?.resetsAt ??
         evidenceVerdict?.resetsAt ??
         laneBlock(limit, now)?.resetsAt;
-      return `wait-until:${iso(resetsAt) ?? 'unknown'}`;
+      // Requirement 4 AC2 belt: never report a wait-until before `now`, even
+      // though `currentLaneLimitVerdict` already re-reads the evidence
+      // verdict at `now` (`evidenceOf`, line 199).
+      const clamped =
+        resetsAt !== undefined && Number.isFinite(resetsAt)
+          ? Math.max(resetsAt, now)
+          : undefined;
+      return `wait-until:${iso(clamped) ?? 'unknown'}`;
     }
     default:
       return limit.lookup === 'timeout' || limit.lookup === 'failed'
@@ -578,6 +625,8 @@ function laneEntry(
   const since = now - options.windowHours * 3_600_000;
   const unavailable =
     limit.localEvidence !== undefined && 'unavailable' in limit.localEvidence;
+  const poolReset =
+    verdict === 'at-limit' ? earliestPoolReset(limit, evidence, now) : undefined;
   return compact({
     lane: limit.row.ptahCliId ?? limit.row.cli,
     name: rowName(limit),
@@ -586,6 +635,7 @@ function laneEntry(
     verdict,
     basis,
     why: whyOf(limit, verdict, evidence?.lane, now),
+    limitWindowKind: poolReset?.windowKind ?? evidence?.lane.windowKind,
     statusLines: formatLimitStatusLines(limit, now),
     windows: pools
       ? undefined
@@ -607,7 +657,7 @@ function laneEntry(
       confirmedRoom,
       now,
       options.filtered === true,
-      verdict === 'at-limit' ? earliestPoolReset(limit, evidence, now) : undefined,
+      poolReset,
     ),
   });
 }
@@ -744,6 +794,7 @@ function verdictCore(lane: LaneUsageLane): LaneUsageLane {
     verdict: lane.verdict,
     basis: lane.basis,
     why: lane.why,
+    limitWindowKind: lane.limitWindowKind,
     statusLines: [],
     read: lane.read,
     localEvidence: lane.localEvidence,

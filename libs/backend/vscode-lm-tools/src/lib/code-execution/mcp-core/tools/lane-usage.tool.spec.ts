@@ -1,6 +1,7 @@
 import {
   applicableLimits,
   classifyLaneState,
+  formatToolUtc,
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
   type CliDetectionResult,
@@ -310,6 +311,102 @@ describe('ptah_lane_usage (TASK_2026_2405)', () => {
       expect(entry.verdict).toBe('unknown');
       expect(entry.why).toBe(`${unknownCause(grok)}; usage-limit failure cleared by a success since`);
       expect(entry.suggestedAction).toBe('treat-as-risky');
+    });
+  });
+
+  describe('TASK_2026_2408: parsed limit window kind and reset', () => {
+    it('an estimated retry from a 40-minute-old failure never reports a time before now (Requirement 4 AC2)', async () => {
+      const report = await runLaneUsage(
+        {},
+        agentFor([grok], { grok: [outcome('grok', { endedAt: NOW - 40 * MIN })] }),
+        clock,
+      );
+      const entry = laneOf(report, 'grok');
+      expect(entry.suggestedAction.startsWith('wait-until:')).toBe(true);
+      const waitUntil = Date.parse(entry.suggestedAction.slice('wait-until:'.length));
+      expect(waitUntil).toBeGreaterThanOrEqual(NOW);
+    });
+
+    it('a confirmed-room lane with a fresh parsed weekly reset is at-limit until that reset, naming the window kind (finding 7)', async () => {
+      const report = await runLaneUsage(
+        {},
+        agentFor([codexRoom], {
+          codex: [
+            outcome('codex', {
+              limitWindowKind: 'weekly',
+              limitResetAt: NOW + 90 * MIN,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'codex');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('recent-failure');
+      expect(entry.limitWindowKind).toBe('weekly');
+      expect(entry.suggestedAction).toBe(
+        `wait-until:${new Date(NOW + 90 * MIN).toISOString()}`,
+      );
+      expect(entry.why).toContain('(weekly window)');
+    });
+
+    it('a parsed pool reset carries its window kind to the lane row', async () => {
+      const limit = lane(
+        row('antigravity'),
+        snapshot({
+          owner: { key: 'antigravity#account:ab12', providerId: 'antigravity', identityKind: 'account', label: 'Account' },
+          windows: [
+            { key: 'five_hour', kind: 'five_hour', label: '5-hour session', group: 'Claude and GPT models', observedAt: NOW - MIN } as PlanLimitWindow,
+            { key: 'five_hour', kind: 'five_hour', label: '5-hour session', group: 'Gemini Models', observedAt: NOW - MIN } as PlanLimitWindow,
+          ],
+        }),
+      );
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          antigravity: [
+            outcome('antigravity', {
+              model: 'gemini-2.5-pro',
+              limitWindowKind: 'weekly',
+              limitResetAt: NOW + HOUR,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'antigravity');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.suggestedAction).toBe(`wait-until:${new Date(NOW + HOUR).toISOString()}`);
+      expect(entry.limitWindowKind).toBe('weekly');
+    });
+
+    it('R3: an engine at-limit lowered to an earlier parsed local reset keeps basis, why and suggestedAction cite the same lowered time (review round 2, finding 3)', async () => {
+      const limit = lane(
+        row('codex'),
+        snapshot({ windows: [window(100)], source: 'provider-api', readAt: NOW - 20_000 }),
+      );
+      expect(limit.state.state).toBe('at-limit');
+      const report = await runLaneUsage(
+        {},
+        agentFor([limit], {
+          codex: [
+            outcome('codex', {
+              limitWindowKind: 'weekly',
+              limitResetAt: NOW + HOUR,
+            } as Partial<LaneOutcomeSummary>),
+          ],
+        }),
+        clock,
+      );
+      const entry = laneOf(report, 'codex');
+      expect(entry.verdict).toBe('at-limit');
+      expect(entry.basis).toBe('windows');
+      expect(entry.limitWindowKind).toBe('weekly');
+      const lowered = NOW + HOUR;
+      expect(entry.suggestedAction).toBe(`wait-until:${new Date(lowered).toISOString()}`);
+      expect(entry.why).toContain(formatToolUtc(lowered));
+      expect(entry.why).not.toContain(formatToolUtc(NOW + 3 * HOUR));
+      expect(entry.why).toContain('(weekly window)');
     });
   });
 
