@@ -119,3 +119,12 @@ usage-analytics, the frontend). No `catch` was added.
 | 4814202022 aged-out failure reported as "its reset passed" | Fixed | new `expired: 'block-elapsed'` with its own `why` text | lane-limit-evidence.spec block-bound case |
 | 4814202027 fully blocked pooled lane waits for the first pool's reset | Fixed | `suggestedAction` waits for the earliest known reset among at-limit pools | "a fully blocked pooled lane waits for the earliest pool reset" |
 | "$limits RPC no longer matches ptah_agent_list rows" | Not actionable | listed by title only; the reviewer kept the detail locally | — |
+
+## PR #1680 PtahCode Review round 5 (63edc494f5, 1 Minor)
+
+| Finding | Verdict | Follow-up |
+| --- | --- | --- |
+| wait-until can show an already-elapsed time 15-60 min after a failure | Deferred (Minor) | Align the estimated `resetsAt` with the block end (`signal + RECENT_FAILURE_BLOCK_MS`), or never report it before `now` at read time in `currentLaneLimitVerdict` |
+
+Deferred follow-ups overall: 2,000-row outcome cap; persisted stop resets (lane-outcomes schema);
+failure-count union; workspace filter for stop records; the round-5 estimate alignment.
