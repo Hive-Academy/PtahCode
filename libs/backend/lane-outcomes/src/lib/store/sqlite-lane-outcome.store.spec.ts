@@ -10,7 +10,7 @@ import {
   reportEffectOf,
 } from '../write/report-effect';
 import type { HeldOutcomeReport } from './lane-outcome.store';
-import { SqliteLaneOutcomeStore } from './sqlite-lane-outcome.store';
+import { SqliteLaneOutcomeStore, STORE_READ_LIMIT } from './sqlite-lane-outcome.store';
 import { heldReport, outcomeRow } from './store.test-support';
 import { testLogger } from '../write/pipeline.test-support';
 
@@ -480,6 +480,31 @@ describe('SqliteLaneOutcomeStore', () => {
       expect((await store.listRecent(0, 'd:/repo')).map((row) => row.runId).sort()).toEqual(['root', 'worktree']);
     } finally { db.close(); }
   });
+
+  it('returns one row past the reader cap (2,001) so a capped read is detectable, not silently dropped', async () => {
+    const { db, store } = fixture();
+    try {
+      const total = STORE_READ_LIMIT + 5;
+      const endedAt = Date.now();
+      for (let i = 0; i < total; i += 1) {
+        await store.insertIfAbsent({
+          ...outcomeRow(`row-${i}`),
+          laneId: 'lane',
+          role: 'backend-developer',
+          endedAt,
+        });
+      }
+      // Hardcoded, not `STORE_READ_LIMIT`: a regression of the constant back
+      // to 2000 must fail this test, not pass it trivially.
+      expect(await store.listByLane('lane', 0)).toHaveLength(2001);
+      expect(await store.listRecent(0)).toHaveLength(2001);
+      expect(
+        await store.listByRoles(['backend-developer'], 0),
+      ).toHaveLength(2001);
+    } finally {
+      db.close();
+    }
+  }, 30_000);
 
   it('skips invalid rows in lane and role reads with one warning per read', async () => {
     const { db, store, logger } = fixture();

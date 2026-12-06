@@ -246,6 +246,15 @@ export interface AgentNamespaceDependencies {
   /** Lazy getter for workspace root path. Called at spawn time to get the current workspace root. */
   getWorkspaceRoot: () => string;
   /**
+   * The call's workspace root with no fallback, for scoping local limit
+   * evidence (TASK_2026_2405 follow-up): `undefined` on an unscoped read,
+   * unlike {@link getWorkspaceRoot}'s `os.homedir()` fallback, which would
+   * otherwise hide every stop record's real `workspaceKey`. A host that
+   * never wires this keeps today's unscoped behaviour (no filtering),
+   * rather than reusing `getWorkspaceRoot`'s fallback.
+   */
+  getScopedWorkspaceRoot?: () => string | undefined;
+  /**
    * Returns the capped project guidance from enhanced prompts (async). Called
    * at spawn time for system-CLI lanes, which receive this and never the full
    * generated system prompt (TASK_2026_597, R3.4). Ptah CLI lanes read their
@@ -462,6 +471,7 @@ export function buildAgentNamespace(
     agentProcessManager,
     cliDetectionService,
     getWorkspaceRoot,
+    getScopedWorkspaceRoot,
     getProjectGuidance,
     getPluginPaths,
     getPtahCliRegistry,
@@ -1161,6 +1171,14 @@ export function buildAgentNamespace(
             const records = agentProcessManager.getStatus();
             return Array.isArray(records) ? records : [records];
           },
+          // Scopes stop-record evidence to this call's workspace, the same
+          // root the outcome reader uses, so another workspace's stop never
+          // feeds this lane's verdict (PR #1680 round-5 follow-up). Unlike
+          // `getWorkspaceRoot()`, this has no `os.homedir()` fallback: an
+          // unscoped call (nothing resolves) must stay unscoped here too,
+          // not start matching stops against a home directory nothing is
+          // ever stamped with.
+          workspaceRoot: getScopedWorkspaceRoot?.(),
           logger,
         },
         { now: Date.now(), windowMs: recentWindowMs },

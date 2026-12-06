@@ -138,5 +138,21 @@ describe('LaneOutcomeReader', () => {
         reader.laneEvidenceOutcomes('grok', { sinceMs: 0 }),
       ).rejects.toThrow('db closed');
     });
+
+    it('warns when the store returns more rows than the 2,000-row cap, instead of dropping them with no signal', async () => {
+      const store = new InMemoryLaneOutcomeStore();
+      const over = Array.from({ length: 2001 }, (_, i) => ({
+        ...laneRow(`run-${i}`, 'C:/work/a'),
+        budgetStopped: false,
+      }));
+      jest.spyOn(store, 'listByLane').mockResolvedValue(over);
+      const reader = new LaneOutcomeReader(store, logger);
+      const rows = await reader.laneEvidenceOutcomes('grok', { sinceMs: 0 });
+      expect(rows).toHaveLength(2000);
+      expect(logger.warn).toHaveBeenCalledWith('Outcome read capped', {
+        laneId: 'grok',
+        count: 2001,
+      });
+    });
   });
 });

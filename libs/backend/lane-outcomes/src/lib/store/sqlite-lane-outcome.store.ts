@@ -9,6 +9,13 @@ import type {
 import { z } from 'zod';
 import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
 
+/**
+ * One more row than the reader layer's own `READ_LIMIT` (2000), so a reader
+ * that slices its result back down to 2000 can tell a capped read from a
+ * complete one (`rows.length > 2000`) instead of the cap silently discarding
+ * the oldest rows in the window with no signal either side can observe.
+ */
+export const STORE_READ_LIMIT = 2001;
 const WORKSPACE_MATCH = "(? IS NULL OR workspace_root IS NULL OR lower(replace(rtrim(workspace_root, '/\\'), '\\', '/')) = ? OR lower(replace(rtrim(workspace_root, '/\\'), '\\', '/')) LIKE ? ESCAPE '!')";
 function workspaceBindings(root?: string | null): readonly [string | null, string | null, string | null] {
   if (root == null) return [null, null, null];
@@ -94,7 +101,7 @@ const HeldSchema = z.object({
 
 export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
   async listRecent(sinceMs: number, workspaceRoot?: string | null): Promise<readonly LaneOutcomeRow[]> {
-    return this.decodeMany(this.db.prepare(`${SELECT} WHERE ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT 2000`)
+    return this.decodeMany(this.db.prepare(`${SELECT} WHERE ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT ${STORE_READ_LIMIT}`)
       .all(sinceMs, ...workspaceBindings(workspaceRoot)));
   }
   constructor(
@@ -398,7 +405,7 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     return this.decodeMany(
       this.db
         .prepare(
-          `${SELECT} WHERE lane_id = ? AND ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT 2000`,
+          `${SELECT} WHERE lane_id = ? AND ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT ${STORE_READ_LIMIT}`,
         )
         .all(laneId, sinceMs, ...workspaceBindings(workspaceRoot)),
     );
@@ -416,14 +423,14 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
       raw.push(
         ...this.db
           .prepare(
-             `${SELECT} WHERE role = ? AND ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT 2000`,
+             `${SELECT} WHERE role = ? AND ended_at >= ? AND ${WORKSPACE_MATCH} ORDER BY ended_at DESC LIMIT ${STORE_READ_LIMIT}`,
           )
            .all(slug, sinceMs, ...workspaceBindings(workspaceRoot)),
       );
     }
     return this.decodeMany(raw)
       .sort((a, b) => b.endedAt - a.endedAt)
-      .slice(0, 2000);
+      .slice(0, STORE_READ_LIMIT);
   }
 
   async hasReceipt(reportId: string): Promise<boolean> {
