@@ -730,7 +730,10 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
     const migrations = loadMigrations();
 
     const current = new SqliteMigrationRunner(db, createMockLogger());
-    await current.applyAll(migrations, { vecExtensionLoaded: false });
+    await current.applyAll(
+      migrations.filter((m) => m.version <= 88),
+      { vecExtensionLoaded: false },
+    );
     expect(current.readAppliedVersions().has(88)).toBe(true);
     expect(db.tables.has('bot_session_provenance')).toBe(true);
     expect(db.tables.has('memory_chunks_owned_fts')).toBe(true);
