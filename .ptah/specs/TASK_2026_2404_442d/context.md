@@ -34,7 +34,7 @@ Preceded by a review (same session) of a real `ptah_route_decide` gate-0.1 resul
 ## Program (epic) phases — user chose full program (D5)
 | Program phase | Scope | Task ID | PR | State |
 |---|---|---|---|---|
-| P1 | Decision Brief contract (default) + `detail:'trace'`; selection fixes: reviewer-family scoped to `reviews`, question budget by stakes, effort floor, score/parts consistency, limit symmetry, F6 excluded/chosen contradiction, opaque option labels, skills update | TASK_2026_2404_442d | — | plan |
+| P1 | Decision Brief contract (default) + `detail:'trace'`; selection fixes: reviewer-family scoped to `reviews`, question budget by stakes, effort floor, score/parts consistency, limit symmetry, F6 excluded/chosen contradiction, opaque option labels, skills update | TASK_2026_2404_442d | #1684 | in_review |
 | P2 | Roster-level optimizer + per-lane load ledger (phases per lane, window, reset, projected burn) + route expiry | TBD | — | backlog |
 | P3 | Learning loop: review catch-rate per author×reviewer family, phaseKind in matrix key, evidence-quality fixes (revise-only, unverified, null taskKind), calibrated confidence from data | TBD | — | backlog |
 | P4 | Seed refresh + coverage for every task kind/family; stale-seed handling; catalog alias for new model ids | TBD | — | backlog |
