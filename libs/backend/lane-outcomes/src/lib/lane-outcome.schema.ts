@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   EFFORT_DISPOSITIONS,
+  LANE_LIMIT_WINDOW_KINDS,
   MAX_OUTCOME_EFFORT_LENGTH,
   OUTCOME_EFFORT_SOURCES,
   OUTCOME_MODEL_SOURCES,
@@ -125,4 +126,14 @@ export const LaneOutcomeRowSchema = z.object({
     .max(1)
     .nullable()
     .default(null),
+  // Null for rows before migration 0089. A corrupt stored value reads as null.
+  limitWindowKind: z.enum(LANE_LIMIT_WINDOW_KINDS).nullable().default(null).catch(null),
+  limitResetAt: z
+    .number()
+    .int()
+    .finite()
+    .positive()
+    .nullable()
+    .default(null)
+    .catch(null),
 });

@@ -91,6 +91,8 @@ const NULL_CHOICE_KEYS = {
   calibrationDepth: null,
   proposalTaskType: null,
   proposalDepth: null,
+  limitWindowKind: null,
+  limitResetAt: null,
 } as const;
 
 const pipelines: OutcomeWritePipeline[] = [];
