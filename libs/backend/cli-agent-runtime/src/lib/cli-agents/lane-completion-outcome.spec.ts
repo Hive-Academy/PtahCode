@@ -308,3 +308,58 @@ describe('enqueueLaneCompletionOutcome verdict', () => {
     );
   });
 });
+
+describe('enqueueLaneCompletionOutcome limit window and reset', () => {
+  const reset = Date.parse('2026-11-08T05:00:00.000Z');
+  const failedSignal = {
+    verdict: 'failed', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000,
+  } as LaneCompletionSignal;
+
+  function recordedRow(overrides: Partial<AgentProcessInfo>, signal = failedSignal) {
+    const logger = Object.create(Logger.prototype) as Logger;
+    jest.spyOn(logger, 'warn').mockImplementation();
+    const recordLaneCompletion = jest.fn();
+    const info: AgentProcessInfo = {
+      agentId: AgentId.create(), cli: 'claude', task: 'test',
+      workingDirectory: '/workspace', status: 'failed',
+      startedAt: '2026-11-08T00:00:00.000Z',
+      ...overrides,
+    };
+    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    expect(recordLaneCompletion).toHaveBeenCalledTimes(1);
+    return recordLaneCompletion.mock.calls[0][0];
+  }
+
+  it('persists a parsed reset and window kind on a usage-limit stop', () => {
+    expect(recordedRow({
+      failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: reset,
+      stopWindowKind: 'weekly', stopResetSource: 'error-derived',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: reset,
+    });
+  });
+
+  it('never persists a ledger-sourced reset as a parsed one', () => {
+    expect(recordedRow({
+      failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: reset,
+      stopResetSource: 'ledger',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: null, limitResetAt: null,
+    });
+  });
+
+  it('records both fields as null on a run that is not a usage-limit stop', () => {
+    expect(recordedRow({ status: 'completed' }, { ...failedSignal, verdict: 'delivered' })).toMatchObject({
+      failureClass: null, limitWindowKind: null, limitResetAt: null,
+    });
+  });
+
+  it('records both fields as null when the usage-limit class has no usage-limit stop', () => {
+    expect(recordedRow({
+      failureKind: 'quota', stopReason: 'session-mismatch', stopResetAt: reset,
+      stopWindowKind: 'weekly', stopResetSource: 'error-derived',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: null, limitResetAt: null,
+    });
+  });
+});
