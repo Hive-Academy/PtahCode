@@ -398,6 +398,12 @@ export interface IAgentAdapter extends IAIProvider, FollowUpQueueOperations {
   isSessionActive(sessionId: SessionId): boolean;
 
   /**
+   * Whether host shutdown has begun. Automatic work (such as a continuation
+   * redelivery) must not start a session after this returns true.
+   */
+  isHostShuttingDown?(): boolean;
+
+  /**
    * Opaque identity of the record currently registered under this id, or null.
    * Two registrations under the same id have different tokens.
    */

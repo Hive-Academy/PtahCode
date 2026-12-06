@@ -453,6 +453,12 @@ describe('FalseCancellationGuard', () => {
       ['credential names', `client_${'sec'}ret=${fake('')} and pass${'word'}: "${fake('')}"`,
         `client_${'sec'}ret=[redacted] and pass${'word'}: "[redacted]"`],
       ['Slack token', `slack ${fake('xo' + 'xb-', 16)}`, 'slack [redacted]'],
+      ['a JSON value with spaces', `{"api_${'key'}": " ${fake('')} ${fake('')}", "n": 1}`,
+        `{"api_${'key'}": "[redacted]", "n": 1}`],
+      ['a single-quoted value with spaces', `pass${'word'}='${fake('')} ${fake('')}' ok`,
+        `pass${'word'}='[redacted]' ok`],
+      ['a quoted value the line ends inside', `to${'ken'}: "${fake('')} ${fake('')}`,
+        `to${'ken'}: "[redacted]"`],
     ])('redacts %s', (_name, line, expected) => {
       expect(stderrTail(line)).toEqual([expected]);
     });

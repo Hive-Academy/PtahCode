@@ -433,6 +433,17 @@ export class ChatSessionService {
     return (this.continuationRecoveryMap ??= new Map());
   }
 
+  /**
+   * Running continuation recoveries by tab id. `noteTabClosed` marks them
+   * closed, so the recovery's own resume, which rebinds the tab on init,
+   * cannot hide the close.
+   */
+  private continuationRecoveryTabMap?: Map<string, Set<{ closed: boolean }>>;
+
+  private get continuationRecoveryTabs(): Map<string, Set<{ closed: boolean }>> {
+    return (this.continuationRecoveryTabMap ??= new Map());
+  }
+
   /** Open user `chat:continue` / `chat:resume` calls by session or tab id. */
   private userIntentMap?: Map<string, Set<UserIntent>>;
 
@@ -2929,6 +2940,9 @@ export class ChatSessionService {
   async noteTabClosed(params: ChatTabClosedParams): Promise<ChatTabClosedResult> {
     try {
       this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
+      for (const run of this.continuationRecoveryTabs.get(params.tabId) ?? []) {
+        run.closed = true;
+      }
       this.streamBroadcaster?.noteTabClosed?.(params.tabId, params.sessionId);
       return { success: true };
     } catch (error) {
@@ -3263,9 +3277,35 @@ export class ChatSessionService {
     readonly prompt: string;
     readonly endedAt: number;
   }): Promise<ContinuationRecoveryResult> {
-    // A stop since the yield, or a tab that was closed or now shows another
-    // session, cancels the recovery. The runner rechecks after every await.
+    const run = { closed: false };
+    const runs = this.continuationRecoveryTabs.get(input.tabId) ?? new Set();
+    runs.add(run);
+    this.continuationRecoveryTabs.set(input.tabId, runs);
+    try {
+      return await this.recoverCancelledContinuationRun(input, run);
+    } finally {
+      runs.delete(run);
+      if (runs.size === 0 && this.continuationRecoveryTabs.get(input.tabId) === runs) {
+        this.continuationRecoveryTabs.delete(input.tabId);
+      }
+    }
+  }
+
+  private async recoverCancelledContinuationRun(
+    input: {
+      readonly sessionId: string;
+      readonly tabId: string;
+      readonly prompt: string;
+      readonly endedAt: number;
+    },
+    run: { readonly closed: boolean },
+  ): Promise<ContinuationRecoveryResult> {
+    // A stop since the yield, host shutdown, or a tab that was closed or now
+    // shows another session cancels the recovery. The runner rechecks after
+    // every await, including just before the send.
     const stoppedSinceEnd = (): boolean =>
+      run.closed ||
+      this.sdkAdapter.isHostShuttingDown?.() === true ||
       [input.sessionId, input.tabId].some(
         (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
       ) ||

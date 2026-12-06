@@ -135,6 +135,7 @@ function receiver(overrides: Record<string, unknown> = {}) {
         state.stopAt.set(id, state.now);
       },
       isTabBoundToSession: () => state.tabBound,
+      clearTabBinding: jest.fn(),
     },
     // `chat:abort` returns right after it records the stop.
     ptahCli: { handleAbort: jest.fn(async () => ({ success: true })) },
@@ -491,6 +492,7 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
   } as const;
   type Recoverable = Service & {
     recoverCancelledContinuation: ChatSessionService['recoverCancelledContinuation'];
+    noteTabClosed: ChatSessionService['noteTabClosed'];
   };
 
   it('resumes the ended session once and delivers the continuation as an automatic message', async () => {
@@ -536,6 +538,54 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     folder.resolve('/work/tree');
     await expect(recovery).resolves.toEqual({ recovered: false, reason: 'stopped' });
     expect(r.state.launches).toBe(0);
+    expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing after a tab close during the resume, even when the resume rebinds the tab', async () => {
+    const r = receiver();
+    const self = r.self as Recoverable;
+    r.autoResumeIfInactive.mockImplementationOnce(async () => {
+      r.state.live = true;
+      r.state.launches += 1;
+      await self.noteTabClosed({ tabId: INPUT.tabId, sessionId: INPUT.sessionId } as never);
+      // The resumed session's init binds the tab again (state.tabBound stays true).
+      return { justResumed: true };
+    });
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
+    expect(r.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('does not resume once host shutdown has begun', async () => {
+    const r = receiver();
+    let shuttingDown = true;
+    Object.assign(r.self, {
+      sdkAdapter: {
+        sendMessageToSession: r.sendMessageToSession,
+        interruptSession: r.interruptSession,
+        isHostShuttingDown: () => shuttingDown,
+      },
+    });
+    const self = r.self as Recoverable;
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
+    expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
+
+    shuttingDown = false;
+    r.autoResumeIfInactive.mockImplementationOnce(async () => {
+      r.state.live = true;
+      r.state.launches += 1;
+      shuttingDown = true;
+      return { justResumed: true };
+    });
+    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
   });
 

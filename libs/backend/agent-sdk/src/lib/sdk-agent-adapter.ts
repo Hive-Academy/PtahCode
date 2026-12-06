@@ -158,6 +158,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
   readonly info: ProviderInfo = SDK_PROVIDER_INFO;
 
   private initialized = false;
+  /** Set by {@link recordHostShutdown}; never cleared (the host is quitting). */
+  private hostShuttingDown = false;
 
   /**
    * The in-flight `initialize()` pass, or `null` when none is running.
@@ -1881,7 +1883,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   recordHostShutdown(): void {
+    this.hostShuttingDown = true;
     this.sessionLifecycle.recordHostShutdown();
+  }
+
+  isHostShuttingDown(): boolean {
+    return this.hostShuttingDown;
   }
 
   getLiveSessionUsageIds(): string[] {
