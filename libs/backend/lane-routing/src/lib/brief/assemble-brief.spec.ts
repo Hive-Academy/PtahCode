@@ -114,7 +114,7 @@ describe('assembleDecisionBrief - reference route', () => {
 
   it('reports cold pairs and never suggests a review experiment (R10)', () => {
     expect(brief.evidence.cold).toEqual(expect.arrayContaining([
-      { lane: 'design', taskKind: 'docs', n: 0 },
+      { lane: 'subagent:design', taskKind: 'docs', n: 0 },
       { lane: 'opencode', taskKind: 'tests', n: 1 },
     ]));
     expect(brief.evidence.next).toMatchObject({ phase: 'tests', try: { executor: 'kimi', model: 'kimi-k3' } });
@@ -186,6 +186,7 @@ describe('assembleDecisionBrief - unavailable card (R3.3, R8.3)', () => {
       phase: 'code-review', kind: 'review', status: 'unavailable', source: 'ranking', do: null,
       why: 'reviewer-family: 1 disabled, 3 not-installed, 2 reviewer-family', confidence: null, fallbacks: [],
       warnings: [], exclusion: { reason: 'reviewer-family', needsDisclosedFallback: true },
+      reviews: { covers: ['implement', 'tests'], authorFamilies: ['codex', 'opencode'], reviewerFamily: null },
     });
   });
 });

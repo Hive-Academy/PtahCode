@@ -1398,6 +1398,33 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * Cheap pre-check for the `ptah_route_decide` Decision Brief: true when
+   * `parentSessionId` is bound to a named account, whose model catalog
+   * `resolveAgentChildModel` always refuses with `model-catalog-unavailable`
+   * before provisioning. Takes the same `workspaceRoot` as that method so the
+   * `inheritedSource` short-circuit activates the same way for a non-native
+   * active provider.
+   */
+  async isNamedAccountParent(input: {
+    readonly workspaceRoot: string;
+    readonly parentSessionId: string;
+  }): Promise<boolean> {
+    try {
+      const account = await this.gateAccount({
+        workspacePath: input.workspaceRoot,
+        sessionId: input.parentSessionId,
+        inheritedSource: true,
+      });
+      return Boolean(account);
+    } catch {
+      // degradation-audit: optional-capability — a thrown gate failure is
+      // reported as named too: resolveAgentChildModel already refuses on
+      // any such throw regardless of cause.
+      return true;
+    }
+  }
+
   /** Resolve an explicit child model before its branch or registry record exists. */
   async resolveAgentChildModel(input: {
     readonly model: string;

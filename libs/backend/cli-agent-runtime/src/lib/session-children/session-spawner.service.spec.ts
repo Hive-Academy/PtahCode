@@ -200,6 +200,7 @@ export function makeHarness(
       started: true as const,
       uiAnnounced: true,
     })),
+    isNamedAccountParent: jest.fn(async () => false),
   };
   const provisioner = {
     create: jest.fn(async (root: string, branch: string, _base?: string, _signal?: AbortSignal, onLeaseAcquired?: () => void, _childStartId?: string) => {
@@ -1009,6 +1010,45 @@ describe('registered same-task attach', () => {
 });
 afterEach(() => {
   jest.useRealTimers();
+});
+describe('SessionSpawnerService.isNamedAccountParent', () => {
+  it('passes the caller and workspaceRoot through to the host', async () => {
+    const h = makeHarness();
+    h.host.isNamedAccountParent.mockResolvedValueOnce(true);
+
+    const result = await h.spawner.isNamedAccountParent(PARENT, ROOT);
+
+    expect(result).toBe(true);
+    expect(h.host.isNamedAccountParent).toHaveBeenCalledWith({
+      workspaceRoot: ROOT,
+      parentSessionId: PARENT,
+    });
+  });
+  it('reports false for an ineligible caller without calling the host', async () => {
+    const h = makeHarness();
+
+    const result = await h.spawner.isNamedAccountParent(undefined, ROOT);
+
+    expect(result).toBe(false);
+    expect(h.host.isNamedAccountParent).not.toHaveBeenCalled();
+  });
+  it('reports false when the host has no isNamedAccountParent method', async () => {
+    const h = makeHarness();
+    const { isNamedAccountParent, ...hostWithoutCheck } = h.host;
+    const spawner = h.build({ host: hostWithoutCheck });
+
+    const result = await spawner.isNamedAccountParent(PARENT, ROOT);
+
+    expect(result).toBe(false);
+  });
+  it('reports true (the safer default) when the host throws', async () => {
+    const h = makeHarness();
+    h.host.isNamedAccountParent.mockRejectedValueOnce(new Error('kaboom'));
+
+    const result = await h.spawner.isNamedAccountParent(PARENT, ROOT);
+
+    expect(result).toBe(true);
+  });
 });
 describe('SessionSpawnerService.start — guards in order', () => {
   it('does not reserve a slot when checking an eligible caller', () => {

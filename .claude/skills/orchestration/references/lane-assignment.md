@@ -54,6 +54,11 @@ available. The default result is a Decision Brief: read `phases[]`, one card per
   `reviews.authorFamilies` and `reviewerFamily` show the independence.
 - Before spawning, read `unavailable[]` (executors removed for every phase) and `lanes[]`
   (limit state and which phases share each lane). Avoid piling phases onto a near-limit lane.
+  A lane entry's `modelsAtLimit.models` names provider-scoped model-pool keys, not model ids or
+  patterns (for example `antigravity/claude-gpt`, `antigravity/gemini`) — one key per pool the
+  provider enforces separately; `modelsAtLimit.window` is the pool's display label (for example
+  `Claude and GPT`). A pool key blocks only that pool; the lane can still be spawned for a model
+  outside it.
 - Report with the card's `report` and the route's `learn.afterRun` (`ptah_outcome_report`).
   After a fallback, report `routingSource:'pin'`.
 - Re-decide when a `refreshIf` condition holds or after `expiresAt`.

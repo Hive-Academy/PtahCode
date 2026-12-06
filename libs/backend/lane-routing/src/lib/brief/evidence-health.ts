@@ -18,7 +18,10 @@ export function evidenceHealth(phases: readonly BriefPhaseFacts[]): Evidence {
     if (facts.chosen === null) continue;
     for (const option of [facts.chosen, ...fallbackOptionsOf(facts)]) {
       if (option.n >= EXPLORATION_MIN_SAMPLES) continue;
-      const lane = executorLabel(option.candidate);
+      // Full candidate id (e.g. `subagent:design`), matching `next.try.executor`
+      // and `unavailable[].executor` — the bare subagent type (`design`) would
+      // be indistinguishable from a lane literally named `design`.
+      const lane = option.candidate.id;
       if (cold.some((entry) => entry.lane === lane && entry.taskKind === facts.taskKind)) continue;
       cold.push({ lane, taskKind: facts.taskKind, n: option.n });
     }

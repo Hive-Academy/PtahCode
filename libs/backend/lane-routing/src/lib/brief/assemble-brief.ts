@@ -33,9 +33,27 @@ function isReview(facts: BriefPhaseFacts): boolean {
   return REVIEW_PHASE_KINDS.some((kind) => kind === facts.kind);
 }
 
+/**
+ * R7.5: every review card carries `reviews`, chosen or unavailable — an
+ * unavailable review card (e.g. a `reviewer-family` exclusion) is exactly
+ * where the agent most needs to see which author families starved it.
+ * `reviewerFamily` is null without a chosen candidate (the schema allows it).
+ */
+function reviewsOf(
+  facts: BriefPhaseFacts,
+  reviewerFamily: string | null,
+): { covers: string[]; authorFamilies: string[]; reviewerFamily: string | null } {
+  return {
+    covers: [...(facts.coverage?.covers ?? [])],
+    authorFamilies: [...new Set((facts.coverage?.authorFamilies ?? []).map(reviewFamilyOf))],
+    reviewerFamily,
+  };
+}
+
 function cardOf(facts: BriefPhaseFacts, input: BriefInput): BriefCard {
   const row = facts.row;
   const trace = input.detail === 'trace' ? { trace: row } : {};
+  const review = isReview(facts);
   if (row.status === 'unavailable') {
     return {
       phase: facts.phaseId,
@@ -48,6 +66,7 @@ function cardOf(facts: BriefPhaseFacts, input: BriefInput): BriefCard {
       fallbacks: [],
       warnings: reviewsIgnored(facts),
       exclusion: { reason: row.exclusionReason, needsDisclosedFallback: row.needsDisclosedFallback },
+      ...(review ? { reviews: reviewsOf(facts, null) } : {}),
       ...trace,
     };
   }
@@ -56,7 +75,6 @@ function cardOf(facts: BriefPhaseFacts, input: BriefInput): BriefCard {
   if (chosen === null || confidence === null) {
     throw new Error(`phase ${facts.phaseId} is chosen but has no scored pick`);
   }
-  const review = isReview(facts);
   return {
     phase: facts.phaseId,
     kind: facts.kind,
@@ -67,18 +85,13 @@ function cardOf(facts: BriefPhaseFacts, input: BriefInput): BriefCard {
       phaseId: facts.phaseId,
       taskKind: row.taskKind,
       tier: row.tier,
+      namedAccountParent: input.namedAccountParent,
     }),
     why: chosenWhy(facts, chosen, confidence),
     confidence,
-    fallbacks: fallbacksOf(facts, input.routeId),
+    fallbacks: fallbacksOf(facts, input.routeId, input.namedAccountParent),
     warnings: chosenCardWarnings(facts, chosen, confidence, fallbackOptionsOf(facts), input),
-    ...(review ? {
-      reviews: {
-        covers: [...(facts.coverage?.covers ?? [])],
-        authorFamilies: [...new Set((facts.coverage?.authorFamilies ?? []).map(reviewFamilyOf))],
-        reviewerFamily: reviewFamilyOf(chosen.candidate.family),
-      },
-    } : {}),
+    ...(review ? { reviews: reviewsOf(facts, reviewFamilyOf(chosen.candidate.family)) } : {}),
     report: review
       ? { kind: 'review' }
       : { kind: 'deliverables', taskKind: row.taskKind, routingSource: row.source },

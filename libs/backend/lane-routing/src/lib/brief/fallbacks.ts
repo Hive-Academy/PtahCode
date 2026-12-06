@@ -30,7 +30,11 @@ export function fallbackOptionsOf(facts: BriefPhaseFacts): BriefOption[] {
   return picked;
 }
 
-export function fallbacksOf(facts: BriefPhaseFacts, routeId: string): BriefFallback[] {
+export function fallbacksOf(
+  facts: BriefPhaseFacts,
+  routeId: string,
+  namedAccountParent: boolean,
+): BriefFallback[] {
   const primary = facts.chosen;
   if (primary === null) return [];
   const base = primary.candidate.kind === 'lane' ? LANE_PRIMARY : NON_LANE_PRIMARY;
@@ -42,6 +46,7 @@ export function fallbacksOf(facts: BriefPhaseFacts, routeId: string): BriefFallb
       phaseId: facts.phaseId,
       taskKind: facts.taskKind,
       tier: facts.tier,
+      namedAccountParent,
     }),
   }));
 }

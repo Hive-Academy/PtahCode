@@ -583,6 +583,32 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ok: true };
   }
 
+  /**
+   * Cheap pre-check for the `ptah_route_decide` Decision Brief: true when
+   * the caller session is pinned to a named account, so a `child-session`
+   * card must omit `model` (the host refuses an explicit one before
+   * provisioning). Reuses `checkStartEligibility`'s same liveness and MCP
+   * checks as `canStart()`, short of its `maxConcurrent` cap check. A host
+   * without the port method, or with no live caller, reports `false`.
+   */
+  async isNamedAccountParent(
+    callerSessionId: string | undefined,
+    workspaceRoot: string,
+  ): Promise<boolean> {
+    const eligibility = this.checkStartEligibility(callerSessionId);
+    if (!eligibility.ok || !eligibility.host.isNamedAccountParent) return false;
+    try {
+      return await eligibility.host.isNamedAccountParent({
+        workspaceRoot,
+        parentSessionId: eligibility.caller,
+      });
+    } catch {
+      // degradation-audit: optional-capability — unknown is the same risk as
+      // named: a card with no model always starts.
+      return true;
+    }
+  }
+
   /** Shared, read-only checks. Request-specific branch and slot checks follow in start. */
   private checkStartEligibility(
     callerSessionId: string | undefined,

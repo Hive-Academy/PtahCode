@@ -2,7 +2,9 @@ import type { BriefOption } from './brief.types';
 import { spawnDoOf } from './do-args';
 import { REFERENCE_LANES } from './__fixtures__/reference-route';
 
-const context = { routeId: 'route-1', phaseId: 'implement', taskKind: 'implement', tier: 'opus' } as const;
+const context = {
+  routeId: 'route-1', phaseId: 'implement', taskKind: 'implement', tier: 'opus', namedAccountParent: false,
+} as const;
 
 function option(candidate: BriefOption['candidate'], extra: Partial<BriefOption> = {}): BriefOption {
   return { candidate, model: 'm-1', laneDefault: false, effort: 'high', effortSent: true, total: 60, n: 3, ...extra };
@@ -38,5 +40,19 @@ describe('spawnDoOf (R2)', () => {
   it('starts a child session with model and effort only (R2.2)', () => {
     expect(spawnDoOf(option({ kind: 'child-session', id: 'child-session', family: 'claude' }), context))
       .toEqual({ tool: 'ptah_session_start', args: { model: 'm-1', effort: 'high' } });
+  });
+
+  it('omits model for a named-account parent, so the host never sees the guaranteed model-catalog-unavailable refusal', () => {
+    expect(spawnDoOf(
+      option({ kind: 'child-session', id: 'child-session', family: 'claude' }),
+      { ...context, namedAccountParent: true },
+    )).toEqual({ tool: 'ptah_session_start', args: { effort: 'high' } });
+  });
+
+  it('keeps sending model for an ambient parent (unchanged)', () => {
+    expect(spawnDoOf(
+      option({ kind: 'child-session', id: 'child-session', family: 'claude' }),
+      { ...context, namedAccountParent: false },
+    )).toEqual({ tool: 'ptah_session_start', args: { model: 'm-1', effort: 'high' } });
   });
 });
