@@ -3,6 +3,11 @@ import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSc
 import type { SessionUsageContribution as CollectedUsage } from '@ptah-extension/platform-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SessionStatsRepository, type SessionUsageContribution as UsageRow, usagePhaseKindSchema, usageExecutorTypeSchema } from './session-stats-repository';
+import { importStatusPatchSchema, importStatusRowSchema, type UsageImportStatus, type UsageImportStatusPatch } from './usage-import-status';
+
+// Batch-local re-export: session-stats-repository.ts still imports the row type from here until it
+// switches to './usage-import-status'.
+export type { UsageImportStatus } from './usage-import-status';
 
 export interface UsageSourceCursor {
   sourceId: string;
@@ -18,32 +23,6 @@ export interface UsageSourceCursor {
   byteOffset: number;
   lastEventKey: string | null;
 }
-
-export type UsageImportState = 'importing' | 'caught-up' | 'missing' | 'error';
-
-/** One row of `usage_import_status`: progress of one import collector. */
-export interface UsageImportStatus {
-  sourceId: string;
-  state: UsageImportState;
-  /** Start of the covered import window; set once, never moved. */
-  windowStartMs: number | null;
-  firstPassStartedAtMs: number | null;
-  caughtUpAtMs: number | null;
-  lastPassAtMs: number | null;
-  lastError: string | null;
-  malformedRecords: number;
-  skippedRecords: number;
-  updatedAtMs: number;
-}
-
-/**
- * A status write. `state` is required; an omitted field keeps its stored value
- * (or its default on first insert), while an explicit `null` clears it.
- * Counts are absolute values, not increments.
- */
-export type UsageImportStatusPatch = Partial<Omit<UsageImportStatus, 'sourceId' | 'updatedAtMs'>> & {
-  state: UsageImportStatus['state'];
-};
 
 export interface UsageCursorRepository {
   load(sourceId: string, sourcePath: string): Promise<UsageSourceCursor | null>;
@@ -62,24 +41,6 @@ const USAGE_IMPORT_ERROR_MAX_LENGTH = 500;
 
 const nonempty = z.string().min(1);
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const importStateSchema = z.enum(['importing', 'caught-up', 'missing', 'error']);
-const importStatusRowSchema = z.object({
-  sourceId: nonempty, state: importStateSchema,
-  windowStartMs: safeInteger.nullable(), firstPassStartedAtMs: safeInteger.nullable(),
-  caughtUpAtMs: safeInteger.nullable(), lastPassAtMs: safeInteger.nullable(),
-  lastError: z.string().nullable(), malformedRecords: safeInteger,
-  skippedRecords: safeInteger, updatedAtMs: safeInteger,
-}).strict();
-const importStatusPatchSchema = z.object({
-  state: importStateSchema,
-  windowStartMs: safeInteger.nullable().optional(),
-  firstPassStartedAtMs: safeInteger.nullable().optional(),
-  caughtUpAtMs: safeInteger.nullable().optional(),
-  lastPassAtMs: safeInteger.nullable().optional(),
-  lastError: z.string().nullable().optional(),
-  malformedRecords: safeInteger.optional(),
-  skippedRecords: safeInteger.optional(),
-}).strict();
 
 function capError(message: string): string {
   const points = Array.from(message);

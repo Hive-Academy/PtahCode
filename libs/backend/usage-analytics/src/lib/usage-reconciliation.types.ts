@@ -1,0 +1,94 @@
+import type { UsageImportState, UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
+import type { SessionUsageContribution } from '@ptah-extension/platform-core';
+
+/**
+ * Ports and DI tokens of usage reconciliation. They live apart from
+ * `UsageReconciliationService` so a worker client and the usage summary can
+ * depend on a port without importing the service.
+ */
+
+export interface ReconciliationCursor {
+  sourceId: string;
+  sourcePath: string;
+  fingerprint: string;
+  mtimeMs: number;
+  /** Byte offset for line-oriented files; a database collector may store a rowid high-water mark. */
+  byteOffset: number;
+  lastEventKey: string | null;
+}
+
+export interface CollectResult {
+  events: readonly SessionUsageContribution[];
+  next: ReconciliationCursor;
+  more: boolean;
+  /**
+   * Work this chunk cost against the pass byte budget. Collectors whose cursor
+   * is not a byte offset (e.g. a SQLite rowid) report it; JSONL collectors omit
+   * it and are charged the cursor delta.
+   */
+  consumedBytes?: number;
+  /** Records in this chunk that could not be parsed. */
+  malformed?: number;
+  /** Parsed records in this chunk that were deliberately not imported. */
+  skipped?: number;
+}
+
+export interface ReconciliationCollector {
+  readonly sourceId: string;
+  collect(path: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult>;
+}
+
+/** A collector that discovers its own roots and files; appended after Claude and Codex. */
+export interface ImportCollector extends ReconciliationCollector {
+  listRoots(): Promise<readonly string[]>;
+  listFiles(root: string, startAfter?: string): AsyncIterable<string>;
+}
+
+/** The persisted `usage_import_status` contract, owned by persistence-sqlite. */
+export type ReconciliationImportState = UsageImportState;
+export type ReconciliationImportStatus = UsageImportStatus;
+export type ReconciliationImportStatusPatch = UsageImportStatusPatch;
+
+export interface ReconciliationCursorStore {
+  load(sourceId: string, sourcePath: string): Promise<ReconciliationCursor | null>;
+  commit(cursor: ReconciliationCursor, events: readonly SessionUsageContribution[]): Promise<void>;
+  loadDiscoveryKey?(): Promise<string | null>;
+  saveDiscoveryKey?(key: string | null): Promise<void>;
+  loadImportStatus?(sourceId: string): Promise<UsageImportStatus | null>;
+  saveImportStatus?(sourceId: string, patch: UsageImportStatusPatch): Promise<void>;
+}
+
+export interface ReconciliationSources {
+  listClaudeRoots(): Promise<readonly string[]>;
+  listCodexRoots(): Promise<readonly string[]>;
+  listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
+  listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
+  realpath(path: string): Promise<string>;
+}
+
+/** Non-blocking request for a bounded reconciliation pass (bound to `USAGE_RECONCILIATION_TOKENS.REFRESH`). */
+export interface UsageReconciliationRefresh {
+  requestRefresh(): void;
+}
+
+/** Lifecycle of the background usage import, as seen by the host that runs it. */
+export type UsageImportHealthState = 'starting' | 'running' | 'backing-off' | 'failed' | 'stopped';
+
+/**
+ * Health of the background usage import (bound to `USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH`).
+ * It only adds notes to import statuses; it never selects ledger or live mode.
+ * A host without the binding is treated as `stopped`.
+ */
+export interface UsageImportHealth {
+  getImportHealth(): UsageImportHealthState;
+}
+
+export const USAGE_RECONCILIATION_TOKENS = {
+  CLAUDE_COLLECTOR: Symbol.for('UsageReconciliationClaudeCollector'),
+  CODEX_COLLECTOR: Symbol.for('UsageReconciliationCodexCollector'),
+  SOURCES: Symbol.for('UsageReconciliationSources'),
+  CURSOR_STORE: Symbol.for('UsageReconciliationCursorStore'),
+  IMPORT_COLLECTORS: Symbol.for('UsageReconciliationImportCollectors'),
+  REFRESH: Symbol.for('UsageReconciliationRefresh'),
+  IMPORT_HEALTH: Symbol.for('UsageReconciliationImportHealth'),
+} as const;

@@ -144,10 +144,12 @@ export { SqliteUsageCursorRepository } from './lib/session-store/usage-cursor-re
 export type {
   UsageSourceCursor,
   UsageCursorRepository,
+} from './lib/session-store/usage-cursor-repository';
+export type {
   UsageImportState,
   UsageImportStatus,
   UsageImportStatusPatch,
-} from './lib/session-store/usage-cursor-repository';
+} from './lib/session-store/usage-import-status';
 export type {
   SessionUsageContribution,
   UsageExecutorType,

@@ -2,99 +2,32 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import type { SessionUsageContribution, UsageReconciliationTrigger } from '@ptah-extension/platform-core';
+import type { UsageReconciliationTrigger } from '@ptah-extension/platform-core';
+import type { UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
+import {
+  USAGE_RECONCILIATION_TOKENS,
+  type ImportCollector,
+  type ReconciliationCollector,
+  type ReconciliationCursorStore,
+  type ReconciliationSources,
+  type UsageReconciliationRefresh,
+} from './usage-reconciliation.types';
 
-export interface ReconciliationCursor {
-  sourceId: string;
-  sourcePath: string;
-  fingerprint: string;
-  mtimeMs: number;
-  /** Byte offset for line-oriented files; a database collector may store a rowid high-water mark. */
-  byteOffset: number;
-  lastEventKey: string | null;
-}
-
-export interface CollectResult {
-  events: readonly SessionUsageContribution[];
-  next: ReconciliationCursor;
-  more: boolean;
-  /**
-   * Work this chunk cost against the pass byte budget. Collectors whose cursor
-   * is not a byte offset (e.g. a SQLite rowid) report it; JSONL collectors omit
-   * it and are charged the cursor delta.
-   */
-  consumedBytes?: number;
-  /** Records in this chunk that could not be parsed. */
-  malformed?: number;
-  /** Parsed records in this chunk that were deliberately not imported. */
-  skipped?: number;
-}
-
-export interface ReconciliationCollector {
-  readonly sourceId: string;
-  collect(path: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult>;
-}
-
-/** A collector that discovers its own roots and files; appended after Claude and Codex. */
-export interface ImportCollector extends ReconciliationCollector {
-  listRoots(): Promise<readonly string[]>;
-  listFiles(root: string, startAfter?: string): AsyncIterable<string>;
-}
-
-export type ReconciliationImportState = 'importing' | 'caught-up' | 'missing' | 'error';
-
-/** Structural copy of the persisted `usage_import_status` row. */
-export interface ReconciliationImportStatus {
-  sourceId: string;
-  state: ReconciliationImportState;
-  windowStartMs: number | null;
-  firstPassStartedAtMs: number | null;
-  caughtUpAtMs: number | null;
-  lastPassAtMs: number | null;
-  lastError: string | null;
-  malformedRecords: number;
-  skippedRecords: number;
-  updatedAtMs: number;
-}
-
-/**
- * An import status write: an omitted field keeps its stored value, `null`
- * clears it, counts are absolute and `windowStartMs` is only written while unset.
- */
-export type ReconciliationImportStatusPatch = Partial<Omit<ReconciliationImportStatus, 'sourceId' | 'updatedAtMs'>> & {
-  state: ReconciliationImportState;
-};
-
-export interface ReconciliationCursorStore {
-  load(sourceId: string, sourcePath: string): Promise<ReconciliationCursor | null>;
-  commit(cursor: ReconciliationCursor, events: readonly SessionUsageContribution[]): Promise<void>;
-  loadDiscoveryKey?(): Promise<string | null>;
-  saveDiscoveryKey?(key: string | null): Promise<void>;
-  loadImportStatus?(sourceId: string): Promise<ReconciliationImportStatus | null>;
-  saveImportStatus?(sourceId: string, patch: ReconciliationImportStatusPatch): Promise<void>;
-}
-
-export interface ReconciliationSources {
-  listClaudeRoots(): Promise<readonly string[]>;
-  listCodexRoots(): Promise<readonly string[]>;
-  listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
-  listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
-  realpath(path: string): Promise<string>;
-}
-
-/** Non-blocking request for a bounded reconciliation pass (bound to `USAGE_RECONCILIATION_TOKENS.REFRESH`). */
-export interface UsageReconciliationRefresh {
-  requestRefresh(): void;
-}
-
-export const USAGE_RECONCILIATION_TOKENS = {
-  CLAUDE_COLLECTOR: Symbol.for('UsageReconciliationClaudeCollector'),
-  CODEX_COLLECTOR: Symbol.for('UsageReconciliationCodexCollector'),
-  SOURCES: Symbol.for('UsageReconciliationSources'),
-  CURSOR_STORE: Symbol.for('UsageReconciliationCursorStore'),
-  IMPORT_COLLECTORS: Symbol.for('UsageReconciliationImportCollectors'),
-  REFRESH: Symbol.for('UsageReconciliationRefresh'),
-} as const;
+export { USAGE_RECONCILIATION_TOKENS } from './usage-reconciliation.types';
+export type {
+  CollectResult,
+  ImportCollector,
+  ReconciliationCollector,
+  ReconciliationCursor,
+  ReconciliationCursorStore,
+  ReconciliationImportState,
+  ReconciliationImportStatus,
+  ReconciliationImportStatusPatch,
+  ReconciliationSources,
+  UsageImportHealth,
+  UsageImportHealthState,
+  UsageReconciliationRefresh,
+} from './usage-reconciliation.types';
 
 const BYTE_BUDGET = 1024 * 1024;
 const PASS_FILE_BUDGET = 16;
@@ -470,7 +403,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         await this.cursors.saveImportStatus?.(sourceId, { state: 'missing', lastError: null, lastPassAtMs: now });
         continue;
       }
-      const patch: ReconciliationImportStatusPatch = { state: 'caught-up', caughtUpAtMs: now, lastPassAtMs: now, lastError: null };
+      const patch: UsageImportStatusPatch = { state: 'caught-up', caughtUpAtMs: now, lastPassAtMs: now, lastError: null };
       if (stored?.windowStartMs == null) {
         patch.windowStartMs = (stored?.firstPassStartedAtMs ?? this.cycleStartedAtMs ?? now) - IMPORT_HORIZON_MS;
       }
