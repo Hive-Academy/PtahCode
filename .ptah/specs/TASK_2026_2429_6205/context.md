@@ -1,0 +1,184 @@
+# TASK_2026_2429_6205 — context
+
+Security hotfix for GitHub issue **#1715**, section "Update: severity is higher than
+stated above". Tightly scoped: a sibling session owns the full provider-auth-env
+redesign on `refactor/provider-auth-env-scoping`. This PR must not attempt that.
+
+All changes are confined to
+`libs/backend/auth-providers/src/lib/auth/strategies/api-key.strategy.ts`
+(method `configureProviderApiKey`) and its spec.
+
+## Leak 1 — a developer's Anthropic key was sent to third-party providers
+
+The env fallback used when no key is stored for a provider was:
+
+```ts
+envSnapshot?.[authEnvVar] ??
+  envSnapshot?.ANTHROPIC_AUTH_TOKEN ??
+  envSnapshot?.ANTHROPIC_API_KEY;
+```
+
+`envSnapshot` is built from `process.env` in `AuthManager.doConfigureAuthentication`
+(`auth-manager.ts:265-269`), i.e. it is the developer's shell. `authEnvVar` comes from
+`getProviderAuthEnvVar()` and is one of exactly two values
+(`provider-registry.ts:390`): `ANTHROPIC_AUTH_TOKEN` (the schema default and almost
+every provider) or `ANTHROPIC_API_KEY`.
+
+The guard above the chain fires only for `authEnvVar === 'ANTHROPIC_API_KEY'`. So for
+every provider keyed by `ANTHROPIC_AUTH_TOKEN` (z-ai, requesty, opencode, custom
+entries, ...) a shell exporting `ANTHROPIC_API_KEY` for direct Anthropic made that key
+the provider's bearer token, which Ptah then sent to the third-party base URL and
+logged as a success.
+
+### Fix and why it is this narrow
+
+```ts
+const envProviderKey = envSnapshot?.[authEnvVar];
+```
+
+Branch analysis of the old chain:
+
+| `authEnvVar` | clause 1 | clause 2 (`ANTHROPIC_AUTH_TOKEN`) | clause 3 (`ANTHROPIC_API_KEY`) |
+| --- | --- | --- | --- |
+| `ANTHROPIC_AUTH_TOKEN` | the lookup | **dead** — identical to clause 1 | **the leak** |
+| `ANTHROPIC_API_KEY` | unreachable — the guard already returned `configured: false` | unreachable | unreachable |
+
+So dropping clauses 2 and 3 removes one dead term and the entire leak, and nothing
+else. Only the variable the registry names for that provider may configure it.
+
+### What was deliberately NOT removed
+
+The `envSnapshot?.[authEnvVar]` term itself stays. For an `ANTHROPIC_AUTH_TOKEN`-keyed
+provider that *is* reading `ANTHROPIC_AUTH_TOKEN` from the shell, and it is a
+documented capability: `auth-strategy.types.ts:60-66` records that headless
+third-party flows (the openclaw bridge) pre-set `ANTHROPIC_AUTH_TOKEN` +
+`ANTHROPIC_BASE_URL` instead of populating SecretStorage, and
+`api-key.strategy.spec.ts` has a live test for it. Removing a documented capability
+needs the maintainer's approval, so it was reported to the parent session and left
+alone.
+
+Docs check for a user-facing version of that flow: `ANTHROPIC_` appears **nowhere** in
+`apps/ptah-docs`, `apps/ptah-landing-page` or `README.md`. The only documentation is
+the two code comments above.
+
+## Leak 2 — real provider keys were written to the global env
+
+`configureProviderApiKey` mirrored the resolved credential into the global env on both
+branches:
+
+```ts
+process.env['ANTHROPIC_BASE_URL'] = baseUrl;
+process.env[authEnvVar] = <the real key>;
+```
+
+Every child process the host spawns inherits the full host env, so this exported the
+user's real stored provider key to unrelated CLI lanes and sibling sessions. Removed
+from both branches; the `authEnv` writes stay, because `authEnv` is the per-call
+carrier the SDK query path actually reads (`SdkQueryOptionsBuilder`,
+`SdkQueryRunner`, ...). Same treatment PR #1582 gave `configureDirectApiKey`, whose
+comment at `api-key.strategy.ts:491-495` states the rationale.
+
+### Reader audit (the precondition from #1715)
+
+No production (non-spec) code reads `process.env['ANTHROPIC_BASE_URL']` or
+`process.env['ANTHROPIC_AUTH_TOKEN']` for a credential. The only non-spec hits are the
+debug log at `auth-manager.ts:266-268` and the strategies' own writes.
+
+The three production readers of `process.env['ANTHROPIC_API_KEY']` — which matters
+only for the one provider family whose `authEnvVar` is `ANTHROPIC_API_KEY` — are all
+*direct-Anthropic* credential probes that check secret storage first:
+
+| Reader | Verdict |
+| --- | --- |
+| `active-provider-resolver.ts:45` (`hasAnthropicApiKey`) | Probes for a direct-Anthropic key. A custom gateway key landing there was a false positive; removing the write is more correct. |
+| `workspace-provider-profile-resolver.ts:101` (`resolveDirectApiKey`) | Same. |
+| `keyless-api-key-auth-migration.ts:33` | Same — decides whether the `apiKey` auth method is keyless. |
+
+## Out of scope (left to the redesign)
+
+- `configureProxyProvider` (~L431-433) — writes a proxy-local **placeholder** token, not
+  a real user secret. This is the original, lower-severity body of #1715.
+- `local-native.strategy.ts` (~143-144, ~211-212) and `local-proxy.strategy.ts`
+  (~91-92). The Ollama cloud-direct path at ~211-212 **does** write a real API key
+  globally, but it is a distinct strategy with its own specs, so it is not the 1-2 line
+  inclusion the brief allowed.
+- The `llm:setApiKey` RPC handler also mutates `process.env['ANTHROPIC_API_KEY']`
+  directly (pinned by `llm-rpc-app.handlers.spec.ts:442`) — another global real-key
+  write outside this file.
+
+## Fix 3 — ambient env captured once, so reconfiguring still works
+
+`AuthManager.doConfigureAuthentication` snapshotted the three variables from
+`process.env` and then called `clearAllAuthEnvVars()`, which **deletes** them from
+`process.env`. The removed global write was what put them back, so without further
+work a *second* `configure()` of an env-fallback provider would see an empty snapshot
+and fail — regressing the very openclaw headless capability fix 1 preserves. First
+configure succeeds, every provider switch or refresh afterwards fails.
+
+Fixed inside `auth-manager.ts`, writing no globals:
+
+- `ambientAuthEnv: AmbientAuthEnv | null` holds the values the host process was
+  launched with.
+- `captureAmbientAuthEnv()` fills it with `??=` on first use and returns a **copy**, so
+  a strategy that mutates the `envSnapshot` it is handed cannot corrupt the capture for
+  later configurations.
+- `doConfigureAuthentication` takes its snapshot from that method.
+- `clearAllAuthEnvVars()` also invokes the capture first. `clearAuthentication()` can
+  run *before* any configuration and deletes the same three variables, so capturing
+  only in `doConfigureAuthentication` would still lose the ambient values in that
+  order.
+
+Capturing once is sound **only because** fixes 1, 2 and 4 (plus #1582) mean Ptah no
+longer writes these variables globally: whatever `process.env` holds before the first
+wipe is purely shell-provided and cannot be a value Ptah round-tripped from an earlier
+configuration.
+
+### Direct-Anthropic path
+
+This also repairs the same second-configure failure on the direct-Anthropic path. That
+is a deliberate behavioural change: `auth-manager.spec.ts:754-770` pins only
+single-configure behaviour and still passes untouched, and nothing in the suite pinned
+the second-configure failure. The snapshot is built once in
+`doConfigureAuthentication` for whichever strategy runs, so excluding the direct path
+would mean adding branching to preserve a bug.
+
+## Fix 4 — the Ollama Cloud key was written to the global env
+
+Found by the independent code-logic review. `local-native.strategy.ts:211-212`
+(`configureCloudDirect`) wrote the user's **real ollama.com API key** into
+`process.env['ANTHROPIC_AUTH_TOKEN']`. Two consequences: it exported that key to every
+spawned child process, and it left it in the environment where a later configuration of
+a third-party provider with no stored key would read it from the snapshot as that
+provider's bearer token — this PR's leak reached by another route.
+
+Included because the brief allows a strategy outside `api-key.strategy.ts` when it
+writes a real user key globally and the fix is 1-2 lines. Both lines deleted; the
+`authEnv` writes stay. `local-native.strategy.spec.ts` pinned the `ANTHROPIC_BASE_URL`
+write and was updated.
+
+The daemon branch's placeholder write (~143-144) and `local-proxy.strategy.ts` stay with
+the redesign — those are not real credentials.
+
+## Residual risk for the redesign
+
+A shell `ANTHROPIC_AUTH_TOKEN` (e.g. a corporate gateway token) can still be picked up
+by a third-party provider keyed to that variable. That is the preserved openclaw
+capability and the generic-variable attribution problem at the same time; the
+redesign's ambient-env policy (O-1/O-2) decides it. Noted in the PR body.
+
+## Specs that pinned the old behaviour
+
+All in `api-key.strategy.spec.ts`:
+
+- `falls back to envSnapshot.ANTHROPIC_API_KEY as a last-resort source` — inverted to
+  `refuses envSnapshot.ANTHROPIC_API_KEY for a bearer-token provider`, plus a second
+  case for a custom bearer entry.
+- Four global-write assertions (z-ai stored-key happy path, env-fallback path, custom
+  Requesty passthrough, `ANTHROPIC_API_KEY`-keyed gateway) now assert the opposite via
+  a shared `expectNoGlobalAuthEnvWrites()` helper.
+- New `describe('global process.env is never written')` block seeds *foreign* sentinel
+  values into `process.env` and asserts they survive, which catches a write that a
+  `toBeUndefined` assertion would miss.
+- The suite's `afterEach` blind-deleted the three variables, wiping a developer's real
+  shell values for the rest of the worker. Now snapshot-and-restore, with an explicit
+  clean slate in `beforeEach` so the assertions are deterministic on any machine.

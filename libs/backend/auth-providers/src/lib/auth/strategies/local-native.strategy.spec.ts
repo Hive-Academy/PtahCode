@@ -187,9 +187,23 @@ function makeStrategy(
 }
 
 describe('LocalNativeStrategy', () => {
+  const ENV_VARS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const;
+  /** The real shell values, so a developer's own exports survive the run. */
+  let savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_VARS.map((v) => [v, process.env[v]]));
+    // Clean slate, so the "not written globally" assertions hold on a machine
+    // whose shell exports one of these for real.
+    for (const v of ENV_VARS) delete process.env[v];
+  });
+
   afterEach(() => {
-    delete process.env['ANTHROPIC_BASE_URL'];
-    delete process.env['ANTHROPIC_AUTH_TOKEN'];
+    for (const v of ENV_VARS) {
+      const saved = savedEnv[v];
+      if (saved === undefined) delete process.env[v];
+      else process.env[v] = saved;
+    }
     jest.clearAllMocks();
   });
 
@@ -280,9 +294,12 @@ describe('LocalNativeStrategy', () => {
 
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(OLLAMA_CLOUD_DIRECT_BASE_URL);
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('oc_key_abc');
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        OLLAMA_CLOUD_DIRECT_BASE_URL,
-      );
+      // ...on `authEnv` only. `oc_key_abc` is the user's real ollama.com
+      // key; the former global write exported it to every spawned child
+      // process and left it in the environment where a later third-party
+      // configuration could take it as that provider's bearer token (#1715).
+      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
 
       // Direct mode has no local-daemon dependency.
       expect(harness.discovery.checkVersion).not.toHaveBeenCalled();

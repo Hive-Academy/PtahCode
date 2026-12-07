@@ -27,6 +27,7 @@ import type { AuthEnv, AuthStrategyType } from '@ptah-extension/shared';
 import { resolveStrategy, type LegacyAuthMethod } from '@ptah-extension/shared';
 import {
   authOperationContextSchema,
+  type AuthConfigureContext,
   type AuthOperationContext,
   type IAuthStrategy,
 } from './auth-strategy.types';
@@ -68,6 +69,9 @@ const AUTH_ENV_VARS = [
   'ANTHROPIC_AUTH_TOKEN',
 ] as const;
 
+/** The pre-wipe auth variables handed to a strategy as `envSnapshot`. */
+type AmbientAuthEnv = NonNullable<AuthConfigureContext['envSnapshot']>;
+
 /**
  * Manages SDK authentication setup and validation.
  *
@@ -85,6 +89,26 @@ export class AuthManager implements IAuthEnvProvider {
    * after {@link clearAuthentication}.
    */
   private configuredAuth: ActiveAuth | null = null;
+
+  /**
+   * The ambient auth variables the host process was launched with, captured
+   * once before the first clean-slate wipe and reused by every configuration
+   * after that.
+   *
+   * {@link clearAllAuthEnvVars} deletes these from `process.env`, so reading
+   * `process.env` again on a later configuration would come back empty and
+   * silently drop an ambient credential a headless caller supplied. The
+   * openclaw bridge pre-sets `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`
+   * instead of populating SecretStorage, so without this capture its first
+   * configuration would succeed and every later one — a provider switch or a
+   * refresh — would fail.
+   *
+   * Capturing once is correct only because no strategy writes these
+   * variables globally any more (GitHub issues #1582, #1715): whatever
+   * `process.env` holds before the first wipe is purely shell-provided and
+   * cannot be a value Ptah round-tripped from an earlier configuration.
+   */
+  private ambientAuthEnv: AmbientAuthEnv | null = null;
 
   /** Credential state for the default auth method when none is configured. */
   private readonly credentialProbe: AuthCredentialProbe;
@@ -262,11 +286,7 @@ export class AuthManager implements IAuthEnvProvider {
     }
 
     this.logger.debug(`[AuthManager] Configuring auth method: ${authMethod}`);
-    const envSnapshot = {
-      ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
-      ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
-      ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
-    };
+    const envSnapshot = this.captureAmbientAuthEnv();
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
@@ -399,9 +419,29 @@ export class AuthManager implements IAuthEnvProvider {
   }
 
   /**
+   * The ambient auth variables ({@link ambientAuthEnv}), taking the snapshot
+   * on first use.
+   *
+   * Returns a copy, so a strategy that mutates the `envSnapshot` it is given
+   * cannot corrupt the captured values for later configurations.
+   */
+  private captureAmbientAuthEnv(): AmbientAuthEnv {
+    this.ambientAuthEnv ??= {
+      ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
+      ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
+      ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
+    };
+    return { ...this.ambientAuthEnv };
+  }
+
+  /**
    * Delete ALL auth env vars from the AuthEnv singleton - single source of truth for cleanup.
    */
   private clearAllAuthEnvVars(): void {
+    // Capture before the first delete, wherever that delete comes from
+    // (`clearAuthentication` can run before any configuration): once these
+    // are gone from `process.env` the ambient values are unrecoverable.
+    this.captureAmbientAuthEnv();
     for (const varName of AUTH_ENV_VARS) {
       delete this.authEnv[varName as keyof AuthEnv];
       delete process.env[varName];
