@@ -113,3 +113,7 @@ task-specs, vscode-lm-tools, workspace-intelligence → 5/5 tasks succeeded;
 - Audit rows marked "no–yes" are by reading call sites, not per-caller tests; CI for dependent
   projects (rpc-handlers broader suite, cli-agent-runtime) was not run locally.
 - tasks-rpc / tasks-evidence resolveRoot rely on PR #1703 landing.
+
+
+## Round 2 update
+Superseded in part by report-round2.md: containment on POSIX now requires both the legacy (`\`->`/`) and host readings to agree; normalizeWorkspaceRoot and sameWorkspaceRoot changes from round 1 were reverted (tolerant behaviour kept, no key migration). Audit rows that said "closed by host-only reading" are closed by both-must-agree instead; caller verdicts are unchanged.

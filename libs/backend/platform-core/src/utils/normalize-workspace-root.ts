@@ -22,10 +22,7 @@
  * Steps:
  *  1. `path.resolve` — absolutize + normalize separators for the host OS.
  *  2. strip a trailing separator (defensive; `resolve` already does for
- *     non-root paths, but callers may pass pre-joined strings). Only the
- *     host's separators count: on POSIX `\` is a file-name character, so
- *     stripping it would turn the file `/ws/..\` into `/ws/..` — the PARENT of
- *     `/ws` — after a containment check already accepted it (TASK_2026_2424).
+ *     non-root paths, but callers may pass pre-joined strings).
  *  3. lower-case a Windows drive letter (`D:\` and `d:\` are the same root).
  *     Note: ONLY the drive letter is lower-cased — path segment case is
  *     preserved, so `D:\Foo` and `d:/Foo` match but `d:\foo` does not.
@@ -35,7 +32,7 @@ import * as path from 'path';
 
 export function normalizeWorkspaceRoot(root: string): string {
   let resolved = path.resolve(root);
-  resolved = resolved.replace(path.sep === '\\' ? /[\\/]+$/ : /\/+$/, '');
+  resolved = resolved.replace(/[\\/]+$/, '');
   resolved = resolved.replace(/^([a-zA-Z]):/, (_m, drive: string) => {
     return `${drive.toLowerCase()}:`;
   });

@@ -238,6 +238,11 @@ interface Suite {
   digest: { getDigest: jest.Mock };
 }
 
+// Host-separator fixtures: on POSIX a hard-coded `\` is a file-name character
+// and the containment gate refuses it (TASK_2026_2424).
+const TRAILING_SEP_ROOT = `D:\\workspace${path.sep}`;
+const INSIDE_APPS = path.join('D:\\workspace', 'apps');
+
 function buildSuite(
   wsRoot: string | null = 'D:\\workspace',
   tasksSettings: MockTasksSettings = createMockTasksSettings(),
@@ -513,10 +518,10 @@ describe('tasks:getArtifact', () => {
     await handler({
       taskId: 'TASK_2026_401',
       file: 'context.md',
-      workspaceRoot: 'D:\\workspace\\',
+      workspaceRoot: TRAILING_SEP_ROOT,
     });
     expect(index.readArtifact).toHaveBeenCalledWith(
-      normalizeWorkspaceRoot('D:\\workspace\\'),
+      normalizeWorkspaceRoot(TRAILING_SEP_ROOT),
       'TASK_2026_401',
       'context.md',
     );
@@ -643,8 +648,8 @@ describe('tasks:list', () => {
   it('normalizes the workspace root before warming + delegating', async () => {
     const { rpc, index } = buildSuite();
     const handler = getHandler(rpc, 'tasks:list');
-    await handler({ workspaceRoot: 'D:\\workspace\\' });
-    const expected = normalizeWorkspaceRoot('D:\\workspace\\');
+    await handler({ workspaceRoot: TRAILING_SEP_ROOT });
+    const expected = normalizeWorkspaceRoot(TRAILING_SEP_ROOT);
     expect(index.ensureStarted).toHaveBeenCalledWith(expected);
     expect(index.list).toHaveBeenCalledWith(
       expected,
@@ -4125,10 +4130,10 @@ describe('tasks:* workspace authorization', () => {
   it('admits a path inside the open folder (CLI cwd case)', async () => {
     const { rpc, index } = buildSuite();
     await expect(
-      getHandler(rpc, 'tasks:board')({ workspaceRoot: 'D:\\workspace\\apps' }),
+      getHandler(rpc, 'tasks:board')({ workspaceRoot: INSIDE_APPS }),
     ).resolves.toBeDefined();
     expect(index.ensureStarted).toHaveBeenCalledWith(
-      normalizeWorkspaceRoot('D:\\workspace\\apps'),
+      normalizeWorkspaceRoot(INSIDE_APPS),
     );
   });
 

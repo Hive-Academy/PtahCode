@@ -9,14 +9,12 @@ export function sameWorkspaceRoot(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (!left || !right) return false;
-  // POSIX: only `/` separates segments; `\` is a file-name character.
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const trailing = platform === 'win32' ? /[\\/]+$/ : /\/+$/;
+  const paths = platform === 'win32' ? path.win32 : path;
   const normalized = (value: string): string => {
     const resolved = paths.normalize(paths.resolve(value));
     const root = paths.parse(resolved).root;
     const withoutTrailing =
-      resolved === root ? resolved : resolved.replace(trailing, '');
+      resolved === root ? resolved : resolved.replace(/[\\/]+$/, '');
     return platform === 'win32'
       ? withoutTrailing.toLowerCase()
       : withoutTrailing;

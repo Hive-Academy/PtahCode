@@ -1,3 +1,4 @@
+import * as path from 'path';
 import type { IPlatformInfo } from '@ptah-extension/platform-core';
 import { createMockFileSystemProvider, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -5,7 +6,9 @@ import { resolveResumeWorkingDirectory } from './resume-working-directory';
 
 it('warns once for repeated missing persisted directories', async () => {
   const root = 'C:\\ptah-test';
-  const missing = `${root}\\missing`;
+  // Host separator: a hard-coded `\` is a file-name character on POSIX, where
+  // the containment gate refuses it (TASK_2026_2424).
+  const missing = path.join(root, 'missing');
   const fileSystemProvider = createMockFileSystemProvider();
   fileSystemProvider.exists.mockResolvedValue(false);
   const logger = createMockLogger();

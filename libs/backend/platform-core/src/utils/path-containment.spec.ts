@@ -101,7 +101,11 @@ describe('isPathWithinRoots', () => {
       // Old rewrite saw `/ws/root/a/b/c/../../../etc` = `/ws/root/etc`;
       // posix sees one segment `a\b\c`, so three `..` reach `/etc`.
       expect(
-        isPathWithinRoots('/ws/root/a\\b\\c/../../../etc', ['/ws/root'], 'linux'),
+        isPathWithinRoots(
+          '/ws/root/a\\b\\c/../../../etc',
+          ['/ws/root'],
+          'linux',
+        ),
       ).toBe(false);
     });
 
@@ -109,10 +113,24 @@ describe('isPathWithinRoots', () => {
       expect(
         isPathWithinRoots('/ws/root/odd\\name.txt', ['/ws/root'], 'linux'),
       ).toBe(true);
-      // `..\` is one file name on POSIX, not a parent step.
+    });
+
+    it('refuses a trailing backslash parent step (host: file name; legacy: parent) - both must agree', () => {
       expect(isPathWithinRoots('/ws/root/..\\', ['/ws/root'], 'linux')).toBe(
-        true,
+        false,
       );
+      expect(isPathWithinRoots('/ws/..\\other/x.ts', ['/ws'], 'linux')).toBe(
+        false,
+      );
+    });
+
+    it('keeps drift-tolerant backslash inputs that stay inside under both readings', () => {
+      expect(
+        isPathWithinRoots('/ws/root/sub\\f.txt', ['/ws/root'], 'linux'),
+      ).toBe(true);
+      expect(
+        isPathWithinRoots('/ws/root/a\\b/../c', ['/ws/root'], 'linux'),
+      ).toBe(true);
     });
 
     it('does not treat a backslash as a segment boundary for a sibling', () => {
@@ -137,10 +155,18 @@ describe('isPathWithinRoots', () => {
 
     it('still refuses a backslash traversal out of the root', () => {
       expect(
-        isPathWithinRoots('C:\\ws\\root\\a\\..\\..\\private', ['C:\\ws\\root'], 'win32'),
+        isPathWithinRoots(
+          'C:\\ws\\root\\a\\..\\..\\private',
+          ['C:\\ws\\root'],
+          'win32',
+        ),
       ).toBe(false);
       expect(
-        isPathWithinRoots('C:/ws/root/a\\b/../../../private', ['C:/ws/root'], 'win32'),
+        isPathWithinRoots(
+          'C:/ws/root/a\\b/../../../private',
+          ['C:/ws/root'],
+          'win32',
+        ),
       ).toBe(false);
     });
 
@@ -154,9 +180,7 @@ describe('isPathWithinRoots', () => {
       expect(
         isPathWithinRoots('C:\\ws\\root-extra', ['C:/ws/root'], 'win32'),
       ).toBe(false);
-      expect(isPathWithinRoots('C:/ws', ['C:\\ws\\root'], 'win32')).toBe(
-        false,
-      );
+      expect(isPathWithinRoots('C:/ws', ['C:\\ws\\root'], 'win32')).toBe(false);
     });
 
     it('accepts a descendant of a drive root', () => {
