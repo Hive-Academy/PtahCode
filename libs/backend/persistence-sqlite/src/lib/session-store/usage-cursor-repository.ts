@@ -5,10 +5,6 @@ import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SessionStatsRepository, type SessionUsageContribution as UsageRow, usagePhaseKindSchema, usageExecutorTypeSchema } from './session-stats-repository';
 import { importStatusPatchSchema, importStatusRowSchema, type UsageImportStatus, type UsageImportStatusPatch } from './usage-import-status';
 
-// Batch-local re-export: session-stats-repository.ts still imports the row type from here until it
-// switches to './usage-import-status'.
-export type { UsageImportStatus } from './usage-import-status';
-
 export interface UsageSourceCursor {
   sourceId: string;
   sourcePath: string;

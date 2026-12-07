@@ -809,12 +809,12 @@ describe('SessionStatsRepository', () => {
       await repository.recordUsage(ledgerTurn);
       await repository.recordUsage({ ...ledgerTurn, modelId: 'grok-4.5', revision: contribution.revision + 1,
         costAuthority: 'unpriced', knownCostMicroUsd: null });
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'native-thread', coveredAt, 0, 172_800_000)).toMatchObject({ priced: true });
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt + 0.5, 0, 172_800_000)).toMatchObject({ priced: true });
-      expect(await repository.findWorkspaceGrokTurn('/work/b', 'cli-session', coveredAt, 0, 172_800_000)).toBeUndefined();
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'lane-id', coveredAt, 0, 172_800_000)).toBeUndefined();
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt, 0, contribution.occurredAtMs)).toBeUndefined();
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', contribution.occurredAtMs + 1, 0, 172_800_000)).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'native-thread', coveredAt, 0, 172_800_000, 'live')).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt + 0.5, 0, 172_800_000, 'live')).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/b', 'cli-session', coveredAt, 0, 172_800_000, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'lane-id', coveredAt, 0, 172_800_000, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt, 0, contribution.occurredAtMs, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', contribution.occurredAtMs + 1, 0, 172_800_000, 'live')).toBeUndefined();
       expect(await repository.getWorkspaceUsageGroups('/work/a', 0, 172_800_000))
         .toEqual([expect.objectContaining({ cost_authority: 'provider-reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
       expect(await repository.getSessionModelUsage('cli-session', '/work/a', 0, 172_800_000))
@@ -823,14 +823,14 @@ describe('SessionStatsRepository', () => {
       await repository.recordUsage({ ...ledgerTurn, eventKey: 'tokenless', turnId: 'tokenless',
         occurredAtMs: tokenlessAt, coverageStartMs: tokenlessAt, coverageEndMs: tokenlessAt,
         inputTokens: null, outputTokens: null, cacheReadTokens: null });
-      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', tokenlessAt, 0, 172_800_000)).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', tokenlessAt, 0, 172_800_000, 'live')).toBeUndefined();
       // A legacy turn ledgered without a price is reported as unpriced, with
       // the row identity an analytics valuation override would use.
       const legacyAt = contribution.occurredAtMs + 200;
       await repository.recordUsage({ ...ledgerTurn, eventKey: 'legacy', turnId: 'legacy', modelId: 'grok-4.5',
         occurredAtMs: legacyAt, coverageStartMs: legacyAt, coverageEndMs: legacyAt,
         costAuthority: 'unpriced', knownCostMicroUsd: null });
-      const legacy = await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', legacyAt, 0, 172_800_000);
+      const legacy = await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', legacyAt, 0, 172_800_000, 'live');
       // The row's own token buckets come back, so a caller can prove coverage.
       expect(legacy).toEqual({ rowId: expect.any(Number), revision: contribution.revision, occurredAtMs: legacyAt, priced: false,
         inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: null });
@@ -843,6 +843,49 @@ describe('SessionStatsRepository', () => {
         cost_basis: 'reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
       const sessions = await repository.getWorkspaceTopSessions('/work/a', legacyAt, legacyAt + 1, reported);
       expect(sessions).toEqual([expect.objectContaining({ session_id: 'cli-session', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+    } finally {
+      store.close();
+    }
+  });
+
+  // An imported row carries the native session id as session, run and thread id.
+  const importedTurn = (providerId: string, nativeId: string): SessionUsageContribution => ({
+    ...contribution, sessionId: nativeId, runId: nativeId, nativeThreadId: nativeId, producer: 'usage-import',
+    eventKey: `${nativeId}:turn`, providerId, source: 'replay', workspaceKey: '/work/a',
+  });
+
+  it.each([
+    ['Grok', 'grok'],
+    ['Kimi', 'kimi'],
+  ])('matches an imported %s turn only with match any', async (_label, providerId) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(importedTurn(providerId, 'native-1'));
+      const at = contribution.occurredAtMs;
+      const check = (match: 'live' | 'any') => providerId === 'grok'
+        ? repository.findWorkspaceGrokTurn('/work/a', 'native-1', at, 0, 172_800_000, match).then((turn) => turn !== undefined)
+        : repository.hasWorkspaceKimiTurn('/work/a', 'native-1', at, 0, 172_800_000, match);
+      expect(await check('any')).toBe(true);
+      expect(await check('live')).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('matches an OpenCode turn by native session id and exact turn time', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(importedTurn('opencode', 'oc-session'));
+      const at = contribution.occurredAtMs;
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at, 0, 172_800_000)).toBe(true);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at + 1, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'other-session', at, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/b', 'oc-session', at, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at, 0, at)).toBe(false);
+      await repository.recordUsage({ ...importedTurn('grok', 'grok-session'), occurredAtMs: at + 5 });
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'grok-session', at + 5, 0, 172_800_000)).toBe(false);
     } finally {
       store.close();
     }
