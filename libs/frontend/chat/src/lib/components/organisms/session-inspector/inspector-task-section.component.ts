@@ -222,8 +222,11 @@ export interface TaskAbsence {
 
 /**
  * Only the host's `missing` answer may say the folder exists nowhere
- * (0f-S1.4). An unresolved link was not searched in the worktrees, and a
- * resolved one that reads empty moved after the host found it.
+ * (0f-S1.4). An unresolved link means part of the search could not run (the
+ * checkout's task index, the worktree list or one worktree's folder could not
+ * be read), and the summary does not say which part, so the copy claims
+ * neither a completed nor a skipped search. A resolved one that reads empty
+ * moved after the host found it.
  */
 export function taskAbsence(lead: TaskSectionLead): TaskAbsence {
   if (lead.missing) {
@@ -235,8 +238,9 @@ export function taskAbsence(lead: TaskSectionLead): TaskAbsence {
   const resolution = lead.resolution;
   if (!resolution) {
     return {
-      headline: 'Task folder not found in this checkout',
-      detail: 'Worktrees were not checked, so the folder may be in a worktree.',
+      headline: 'Task folder could not be located',
+      detail:
+        'The search of this checkout and its worktrees did not complete, so the folder may still exist.',
     };
   }
   const where =

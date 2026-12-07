@@ -373,13 +373,18 @@ describe('InspectorTaskSectionComponent', () => {
       expect(source(root)).toBeNull();
     });
 
-    it('does not claim an unresolved folder is absent from the worktrees', () => {
+    // PR #1697 review: an unresolved link may come from a failed index read
+    // (worktrees WERE searched) or a failed worktree listing (they were not),
+    // so the copy claims neither, nor that this checkout was searched.
+    it('does not claim an unresolved folder was or was not searched anywhere', () => {
       const { root } = mount(absent(null, false));
       expect(absence(root)).toBe(
-        'Task folder not found in this checkout ' +
-          'Worktrees were not checked, so the folder may be in a worktree.',
+        'Task folder could not be located ' +
+          'The search of this checkout and its worktrees did not complete, so the folder may still exist.',
       );
       expect(absence(root)).not.toContain('any worktree');
+      expect(absence(root)).not.toContain('not checked');
+      expect(absence(root)).not.toContain('not found in this checkout');
     });
 
     it('says a resolved folder could not be read when its digest is empty', () => {
