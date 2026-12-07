@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ReconciliationCursor } from '../usage-reconciliation.service';
-import { AntigravityTranscriptCollector } from './antigravity-transcript.collector';
+import { ANTIGRAVITY_UNRESOLVED_HOLD_MS, AntigravityTranscriptCollector } from './antigravity-transcript.collector';
 import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId } from './index';
 
 interface TestDatabase { exec(sql: string): void; prepare(sql: string): { run(...args: (string | number | null)[]): void }; close(): void }
@@ -65,6 +65,12 @@ describe('AntigravityTranscriptCollector', () => {
     const file = path.join(logs, 'transcript_full.jsonl');
     await fs.writeFile(file, lines.map((line) => `${line}\n`).join(''));
     return file;
+  }
+
+  /** Backdates a transcript past the unresolved-workspace hold. */
+  async function age(file: string): Promise<void> {
+    const old = new Date(Date.now() - ANTIGRAVITY_UNRESOLVED_HOLD_MS - 60_000);
+    await fs.utimes(file, old, old);
   }
 
   async function chunkCopy(conversationId: string, lines: string[]): Promise<void> {
@@ -152,10 +158,12 @@ describe('AntigravityTranscriptCollector', () => {
     expect(ledger.malformed).toBe(3);
   });
 
-  it('skips and counts every usage step of a conversation with no workspace', async () => {
+  it('skips and counts every usage step of a conversation whose workspace stays unresolved past the hold', async () => {
     summaries([['conv-mapped', [pathToFileURL(workspace).href]], ['conv-remote', ['https://example.invalid/repo']]]);
     const unmapped = await transcript('conv-unmapped', [modelStep(1), modelStep(2), genericStep(3)]);
     const remote = await transcript('conv-remote', [modelStep(1)]);
+    await age(unmapped);
+    await age(remote);
     const ledger = new FakeLedger();
     await ledger.importFile(collector, unmapped);
     await ledger.importFile(collector, remote);
@@ -167,6 +175,7 @@ describe('AntigravityTranscriptCollector', () => {
     await history([{ workspace: otherWorkspace }, { conversationId: 'conv-1', workspace: otherWorkspace }, { conversationId: 'conv-1', workspace }, { conversationId: 'conv-2', workspace: 'relative/path' }]);
     const first = await transcript('conv-1', [modelStep(1)]);
     const second = await transcript('conv-2', [modelStep(1)]);
+    await age(second);
     const ledger = new FakeLedger();
     await ledger.importFile(collector, first);
     await ledger.importFile(collector, second);
@@ -183,18 +192,50 @@ describe('AntigravityTranscriptCollector', () => {
     expect([...ledger.rows.values()].map((row) => row.worktreePath)).toEqual([workspace, otherWorkspace]);
   });
 
-  it('rebuilds the workspace map when the summaries database changes', async () => {
+  it('holds the cursor while the workspace is unknown and imports the held steps once the map is rebuilt', async () => {
     summaries([['conv-0', [pathToFileURL(workspace).href]]]);
     const ledger = new FakeLedger();
-    const file = await transcript('conv-1', [modelStep(1)]);
+    const file = await transcript('conv-1', [userStep(0), modelStep(1)]);
     await ledger.importFile(collector, file);
-    expect(ledger.skipped).toBe(1);
+    expect(ledger.rows.size).toBe(0);
+    expect(ledger.skipped).toBe(0);
+    expect(ledger.cursors.get(file)?.byteOffset).toBe(0);
+
     summaries([['conv-1', [pathToFileURL(workspace).href]]]);
     const later = new Date(Date.now() + 60_000);
     await fs.utimes(path.join(home, 'conversation_summaries.db'), later, later);
     await fs.appendFile(file, `${modelStep(2)}\n`);
     await ledger.importFile(collector, file);
-    expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual(['agy:conv-1:2:gemini-test']);
+    expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual(['agy:conv-1:1:gemini-test', 'agy:conv-1:2:gemini-test']);
+    expect(ledger.cursors.get(file)?.byteOffset).toBe((await fs.stat(file)).size);
+  });
+
+  it('keeps the cursor of an appended read where it began while the workspace is unknown', async () => {
+    summaries([['conv-0', [pathToFileURL(workspace).href]]]);
+    const file = await transcript('conv-1', [userStep(0)]);
+    const first = await collector.collect(file, null, 1024 * 1024);
+    await fs.appendFile(file, `${modelStep(1)}\n`);
+    const held = await collector.collect(file, first.next, 1024 * 1024);
+    expect(held).toMatchObject({ events: [], more: false, skipped: 0 });
+    expect(held.next).toMatchObject({ byteOffset: first.next.byteOffset, fingerprint: first.next.fingerprint });
+  });
+
+  it('records a missing input or output count as unknown, not zero', async () => {
+    summaries([['conv-1', [pathToFileURL(workspace).href]]]);
+    const partial = JSON.stringify({ step_index: 1, source: 'MODEL', model: 'gemini-test', created_at: '2026-10-20T12:00:00Z', cache_read_tokens: 40 });
+    const file = await transcript('conv-1', [partial]);
+    const result = await collector.collect(file, null, 1024 * 1024);
+    expect(result.events.map((event) => event.models[0])).toEqual([expect.objectContaining({ inputTokens: null, outputTokens: null, cacheReadTokens: 40 })]);
+  });
+
+  it('charges a reset re-read its whole span against the pass budget', async () => {
+    summaries([['conv-1', [pathToFileURL(workspace).href]]]);
+    const file = await transcript('conv-1', [modelStep(1), modelStep(2)]);
+    const size = (await fs.stat(file)).size;
+    const stale: ReconciliationCursor = { sourceId: 'antigravity-transcript', sourcePath: file, fingerprint: 'stale', mtimeMs: 0, byteOffset: size, lastEventKey: null };
+    const result = await collector.collect(file, stale, 1024 * 1024);
+    expect(result.events).toHaveLength(2);
+    expect(result.consumedBytes).toBe(size);
   });
 
   it('imports only appended steps and adds no rows when the file is rewritten or re-read from the start', async () => {

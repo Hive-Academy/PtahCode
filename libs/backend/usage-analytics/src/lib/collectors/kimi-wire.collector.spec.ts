@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ReconciliationCursor } from '../usage-reconciliation.service';
-import { KIMI_WIRE_SETTLE_MS, KimiWireCollector } from './kimi-wire.collector';
+import { KIMI_MAX_TURN_BYTES, KIMI_WIRE_SETTLE_MS, KimiWireCollector } from './kimi-wire.collector';
 import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId } from './index';
 
 /** Upserts by (session, event key) and keeps one cursor per file, like the session store. */
@@ -238,12 +238,64 @@ describe('KimiWireCollector', () => {
     expect(result.events).toHaveLength(1);
   });
 
-  it('skips and counts the turns of a session without a workspace', async () => {
+  it('skips and counts the turns of a session whose workspace stays unresolved past the hold', async () => {
     await writeIndex([{ sessionId: 'session_nowd', sessionDir: sessionDir('session_nowd') }]);
     const file = await writeWire('session_nowd', [metadata, ...fullTurn(0, 'p0'), ...fullTurn(1, 'p1')]);
+    now += KIMI_WIRE_SETTLE_MS + 1000;
     const result = await collector.collect(file, null, 1024 * 1024);
     expect(result.events).toEqual([]);
     expect(result.skipped).toBe(2);
     expect(result.next.byteOffset).toBe((await fs.stat(file)).size);
+  });
+
+  it('holds the cursor while the session is not indexed yet and imports its turns once it is', async () => {
+    await writeIndex([]);
+    const file = await writeWire('session_late', [metadata, ...fullTurn(0, 'p0'), ...fullTurn(1, 'p1')]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    expect(ledger.rows.size).toBe(0);
+    expect(ledger.skipped).toBe(0);
+    expect(ledger.malformed).toBe(0);
+    expect(ledger.cursors.get(file)?.byteOffset).toBe(0);
+
+    await writeIndex([{ sessionId: 'session_late', sessionDir: sessionDir('session_late'), workDir: cwd }]);
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.eventKey).sort()).toEqual([`kimi:session_late:p0:${model}`, `kimi:session_late:p1:${model}`]);
+    expect(ledger.cursors.get(file)?.byteOffset).toBe((await fs.stat(file)).size);
+  });
+
+  it('re-reads a turn larger than the budget whole instead of overwriting its first part', async () => {
+    const calls = Array.from({ length: 10 }, (_, index) => usage(at + index + 1));
+    const records = [metadata, prompt(0, 'p0'), ...calls, end(0, at + 50), complete('p0', at + 60), ...fullTurn(1, 'p1')];
+    const file = await indexedSession('session_long', records);
+    // A budget of three records ends inside the first turn.
+    const budget = Buffer.byteLength(jsonl(records.slice(0, 3)));
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file, budget);
+    expect(ledger.rows.get(`session_long\0kimi:session_long:p0:${model}`)?.models[0]).toMatchObject({ inputTokens: 10 * 11, outputTokens: 10 * 4 });
+    expect(ledger.rows.size).toBe(2);
+    expect(ledger.malformed).toBe(0);
+  });
+
+  it('skips a turn larger than the whole-turn cap and imports the turns after it', async () => {
+    const pad = 'x'.repeat(600 * 1024);
+    const padded = (time: number) => ({ ...usage(time), pad });
+    const huge = Array.from({ length: Math.ceil(KIMI_MAX_TURN_BYTES / pad.length) + 1 }, (_, index) => padded(at + index + 1));
+    const records = [metadata, prompt(0, 'p0'), ...huge, end(0, at + 50), complete('p0', at + 60), ...fullTurn(1, 'p1')];
+    const file = await indexedSession('session_huge', records);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual([`kimi:session_huge:p1:${model}`]);
+    expect(ledger.skipped).toBe(1);
+    expect(ledger.tokens()).toBe(11 + 4);
+  });
+
+  it('charges a reset re-read its whole span against the pass budget', async () => {
+    const file = await indexedSession('session_reset', [metadata, ...fullTurn(0, 'p0')]);
+    const size = (await fs.stat(file)).size;
+    const stale: ReconciliationCursor = { sourceId: 'kimi-wire', sourcePath: file, fingerprint: 'stale', mtimeMs: 0, byteOffset: size, lastEventKey: null };
+    const result = await collector.collect(file, stale, 1024 * 1024);
+    expect(result.next.byteOffset).toBe(size);
+    expect(result.consumedBytes).toBe(size);
   });
 });

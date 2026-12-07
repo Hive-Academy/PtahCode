@@ -7,6 +7,8 @@ import type { ReconciliationCursor } from '../usage-reconciliation.service';
 export const MAX_JSONL_LINE_BYTES = 1024 * 1024;
 const READ_SIZE = 256 * 1024;
 const HEAD_BYTES = 4096;
+/** Bytes before a cursor offset that its fingerprint covers. */
+const WINDOW_BYTES = 4096;
 const NEWLINE = 0x0a;
 
 /** One complete line and the absolute byte offset in the file where it starts. */
@@ -18,15 +20,22 @@ export interface JsonlLine {
 export interface JsonlChunk {
   /** Complete, non-blank lines in file order, without the line terminator. */
   lines: readonly JsonlLine[];
-  /** sha256 (32 hex chars) of the first line, capped at the first 4 KiB. */
+  /** Fingerprint of the file at `nextOffset`; store it with that offset as the cursor. */
   fingerprint: string;
+  /** Fingerprint of the file at `startOffset`; store it to keep the cursor where this read began. */
+  startFingerprint: string;
   size: number;
   mtimeMs: number;
   /** Where this read began: the cursor offset, or 0 after a reset. */
   startOffset: number;
   /** Offset just past the last consumed line; the next read starts here. */
   nextOffset: number;
-  /** True while bytes past `nextOffset` remain (a trailing unterminated line stays unread). */
+  /** Bytes this call read from `startOffset`, unconsumed lines included. A reset re-read costs its full span. */
+  readBytes: number;
+  /**
+   * True while bytes past the read remain: the read stopped at the budget, or a
+   * trailing unterminated line stays unread. Lines left unconsumed by `consume` do not count.
+   */
   more: boolean;
   /** Lines discarded because they exceeded `MAX_JSONL_LINE_BYTES`. */
   oversized: number;
@@ -35,37 +44,88 @@ export interface JsonlChunk {
 export type JsonlCursorPosition = Pick<ReconciliationCursor, 'sourcePath' | 'fingerprint' | 'byteOffset'>;
 
 /**
+ * Picks how many leading lines of a read to consume. `nextOffset` then stops at
+ * the first unconsumed line, and `fingerprint` is taken there while the file is
+ * still open, so the stored cursor and its fingerprint describe the same bytes.
+ */
+export type JsonlConsume = (lines: readonly JsonlLine[], read: { more: boolean; mtimeMs: number }) => number;
+
+/**
  * Reads the complete lines of an append-only JSONL file from a byte cursor.
  *
- * The read restarts at 0 when the cursor belongs to another path, the first
- * line's fingerprint changed (the file was rewritten) or the offset is past
- * the end (the file was truncated). It reads about `budgetBytes`; the line
- * that crosses the budget is finished so every call makes progress, which
+ * The read restarts at 0 when the cursor belongs to another path, the offset is
+ * past the end (the file was truncated) or the fingerprint at the offset changed
+ * (the file was rewritten). The fingerprint covers the first line and the 4 KiB
+ * that end at the offset, so a rewrite that keeps the first line but changes the
+ * bytes just before the cursor is also caught. It reads about `budgetBytes`; the
+ * line that crosses the budget is finished so every call makes progress, which
  * bounds one call by `max(budgetBytes, MAX_JSONL_LINE_BYTES)`.
  */
-export async function readJsonlChunk(file: string, cursor: JsonlCursorPosition | null, budgetBytes: number): Promise<JsonlChunk> {
+export async function readJsonlChunk(
+  file: string,
+  cursor: JsonlCursorPosition | null,
+  budgetBytes: number,
+  consume?: JsonlConsume,
+): Promise<JsonlChunk> {
   const handle = await open(file, 'r');
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('Not a regular file');
     const size = stat.size;
-    const fingerprint = await firstLineFingerprint(handle, size);
-    const startOffset = cursor && cursor.sourcePath === file && cursor.fingerprint === fingerprint && cursor.byteOffset <= size
-      ? cursor.byteOffset
-      : 0;
-    const { lines, nextOffset, oversized } = await readLines(handle, startOffset, size, Math.max(1, budgetBytes));
-    return { lines, fingerprint, size, mtimeMs: Math.floor(stat.mtimeMs), startOffset, nextOffset, more: nextOffset < size, oversized };
+    const mtimeMs = Math.floor(stat.mtimeMs);
+    const head = await firstLineHash(handle, size);
+    const resume = cursor !== null && cursor.sourcePath === file && cursor.byteOffset <= size &&
+      cursor.fingerprint === await fingerprintAt(handle, head, cursor.byteOffset);
+    const startOffset = resume ? cursor.byteOffset : 0;
+    const startFingerprint = resume ? cursor.fingerprint : await fingerprintAt(handle, head, 0);
+    const read = await readLines(handle, startOffset, size, Math.max(1, budgetBytes));
+    const more = read.nextOffset < size;
+    let lines: readonly JsonlLine[] = read.lines;
+    let nextOffset = read.nextOffset;
+    if (consume) {
+      const kept = Math.max(0, Math.min(lines.length, Math.floor(consume(lines, { more, mtimeMs }))));
+      if (kept < lines.length) {
+        nextOffset = lines[kept].offset;
+        lines = lines.slice(0, kept);
+      }
+    }
+    const fingerprint = nextOffset === startOffset ? startFingerprint : await fingerprintAt(handle, head, nextOffset);
+    return {
+      lines,
+      fingerprint,
+      startFingerprint,
+      size,
+      mtimeMs,
+      startOffset,
+      nextOffset,
+      readBytes: read.nextOffset - startOffset,
+      more,
+      oversized: read.oversized,
+    };
   } finally {
     await handle.close();
   }
 }
 
-async function firstLineFingerprint(handle: FileHandle, size: number): Promise<string> {
-  const head = Buffer.alloc(Math.min(HEAD_BYTES, size));
-  const { bytesRead } = head.length > 0 ? await handle.read(head, 0, head.length, 0) : { bytesRead: 0 };
-  const bytes = head.subarray(0, bytesRead);
+/** sha256 (32 hex chars) of the first line, capped at the first 4 KiB. */
+async function firstLineHash(handle: FileHandle, size: number): Promise<string> {
+  const bytes = await readRange(handle, 0, Math.min(HEAD_BYTES, size));
   const end = bytes.indexOf(NEWLINE);
   return createHash('sha256').update(end < 0 ? bytes : bytes.subarray(0, end)).digest('hex').slice(0, 32);
+}
+
+/** `<first-line hash>:<sha1 of the 4 KiB ending at offset>`. */
+async function fingerprintAt(handle: FileHandle, head: string, offset: number): Promise<string> {
+  const from = Math.max(0, offset - WINDOW_BYTES);
+  const window = await readRange(handle, from, offset - from);
+  return `${head}:${createHash('sha1').update(window).digest('hex')}`;
+}
+
+async function readRange(handle: FileHandle, position: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.alloc(length);
+  const { bytesRead } = await handle.read(buffer, 0, length, position);
+  return buffer.subarray(0, bytesRead);
 }
 
 async function followsNewline(handle: FileHandle, offset: number): Promise<boolean> {

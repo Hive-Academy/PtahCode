@@ -12,12 +12,18 @@ import {
   type KimiSessionIdentity,
   type KimiSessionIndex,
 } from '../sources/kimi.source';
-import { readJsonlChunk, type JsonlLine } from './jsonl-chunk-reader';
+import { readJsonlChunk, type JsonlChunk, type JsonlLine } from './jsonl-chunk-reader';
 import type { ImportCollectorId } from './index';
 
 const PROVIDER_ID = 'kimi-cli';
-/** A wire log untouched this long has no turn still being written; its open last turn is imported as is. */
+/**
+ * A wire log untouched this long has no turn still being written; its open last
+ * turn is imported as is. It also ends the hold on a session whose workspace is
+ * not resolved yet: its turns are then counted as skipped.
+ */
 export const KIMI_WIRE_SETTLE_MS = 60 * 60 * 1000;
+/** The largest single turn read whole; a longer turn is skipped rather than imported in parts. */
+export const KIMI_MAX_TURN_BYTES = 4 * 1024 * 1024;
 
 type ParsedFacts = Awaited<ReturnType<typeof parseKimiWireUsage>>['facts'];
 
@@ -27,8 +33,10 @@ type ParsedFacts = Awaited<ReturnType<typeof parseKimiWireUsage>>['facts'];
  * wire parser as the live `KimiSource`, and each event key is
  * `kimi:<sessionId>:<prompt or turn id>:<model>`, so a re-read after a rewrite
  * upserts instead of duplicating. The cursor only advances past whole turns:
- * an unfinished last turn is re-read on the next pass, unless the budget
- * forces progress or the file has been quiet for `KIMI_WIRE_SETTLE_MS`.
+ * an unfinished last turn is re-read on the next pass unless the file has been
+ * quiet for `KIMI_WIRE_SETTLE_MS`, and a turn larger than the budget is re-read
+ * whole up to `KIMI_MAX_TURN_BYTES`. While the session's workspace cannot be
+ * resolved, the cursor stays put until the log has been quiet that long.
  */
 export class KimiWireCollector implements ImportCollector {
   readonly sourceId: ImportCollectorId = 'kimi-wire';
@@ -59,39 +67,77 @@ export class KimiWireCollector implements ImportCollector {
   async collect(file: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult> {
     const sessionDir = path.dirname(path.dirname(path.dirname(file)));
     const resolved = await resolveKimiSession(sessionDir, () => this.loadIndex());
-    const chunk = await readJsonlChunk(file, cursor, budgetBytes);
-    const settled = this.now() - chunk.mtimeMs >= KIMI_WIRE_SETTLE_MS;
-    const taken = chunk.lines.slice(0, wholeTurnsEnd(chunk.lines, chunk.more, !chunk.more && settled));
-    const nextOffset = taken.length < chunk.lines.length ? chunk.lines[taken.length].offset : chunk.nextOffset;
-    const appended = chunk.startOffset > 0;
+    let read = await this.readWholeTurns(file, cursor, budgetBytes);
+    let readBytes = read.chunk.readBytes;
+    if (read.openAtStart && read.chunk.more && !read.oversized) {
+      // The budget ended inside the open first turn: re-read with the turn as the whole budget.
+      read = await this.readWholeTurns(file, cursor, KIMI_MAX_TURN_BYTES);
+      readBytes += read.chunk.readBytes;
+    }
+    const { chunk, oversized } = read;
+
+    const session = resolved.session;
+    if (!session && !this.isQuiet(chunk.mtimeMs)) {
+      // The index entry may not be written yet: keep the cursor so these turns are imported once it is.
+      return {
+        events: [],
+        next: this.cursorAt(file, chunk.startOffset, chunk.startFingerprint, chunk.mtimeMs, chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
+        more: false,
+        consumedBytes: readBytes,
+        malformed: 0,
+        skipped: 0,
+      };
+    }
 
     let facts: ParsedFacts = [];
     let malformed = chunk.oversized + resolved.malformed;
-    if (taken.length > 0) {
+    if (chunk.lines.length > 0 && !oversized) {
+      const appended = chunk.startOffset > 0;
       const header = appended ? await readHeader(file) : null;
-      const lines = taken.map(({ line }) => line);
+      const lines = chunk.lines.map(({ line }) => line);
       const parsed = await parseKimiWireUsage(header === null ? lines : [header, ...lines], undefined, appended);
       facts = parsed.facts;
       malformed += parsed.malformed;
     }
 
-    const session = resolved.session;
-    const events = session ? facts.map((fact) => toContribution(session, fact, nextOffset)) : [];
+    const events = session ? facts.map((fact) => toContribution(session, fact, chunk.nextOffset)) : [];
     return {
       events,
-      next: {
-        sourceId: this.sourceId,
-        sourcePath: file,
-        fingerprint: chunk.fingerprint,
-        mtimeMs: chunk.mtimeMs,
-        byteOffset: nextOffset,
-        lastEventKey: events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
-      },
+      next: this.cursorAt(file, chunk.nextOffset, chunk.fingerprint, chunk.mtimeMs,
+        events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null)),
       more: chunk.more,
+      consumedBytes: readBytes,
       malformed,
-      // A session without a resolvable workspace is deliberately not imported.
-      skipped: session ? 0 : facts.length,
+      // An oversized turn, or a session whose workspace stayed unresolved past the hold, is not imported.
+      skipped: oversized ? 1 : session ? 0 : facts.length,
     };
+  }
+
+  /**
+   * Reads a chunk whose cursor stops before an open turn. `openAtStart` reports
+   * that the first line opens a turn still being written. When that turn fills
+   * a read of `KIMI_MAX_TURN_BYTES`, it is `oversized`: the chunk consumes it
+   * whole so the cursor moves past it, and its lines must not be parsed.
+   */
+  private async readWholeTurns(file: string, cursor: ReconciliationCursor | null, budget: number): Promise<{ chunk: JsonlChunk; openAtStart: boolean; oversized: boolean }> {
+    let openAtStart = false;
+    let oversized = false;
+    const chunk = await readJsonlChunk(file, cursor, budget, (lines, { more, mtimeMs }) => {
+      const end = wholeTurnsEnd(lines, !more && this.isQuiet(mtimeMs));
+      openAtStart = end.openAtStart;
+      oversized = end.openAtStart && more && budget >= KIMI_MAX_TURN_BYTES;
+      return oversized ? lines.length : end.count;
+    });
+    return { chunk, openAtStart, oversized };
+  }
+
+  /** True once the wire log has been untouched for `KIMI_WIRE_SETTLE_MS`. */
+  private isQuiet(mtimeMs: number): boolean {
+    return this.now() - mtimeMs >= KIMI_WIRE_SETTLE_MS;
+  }
+
+  private cursorAt(file: string, byteOffset: number, fingerprint: string, mtimeMs: number, lastEventKey: string | null): ReconciliationCursor {
+    return { sourceId: this.sourceId, sourcePath: file, fingerprint, mtimeMs, byteOffset, lastEventKey };
   }
 
   /** Re-reads the session index only when its size or mtime changed. */
@@ -117,20 +163,19 @@ export class KimiWireCollector implements ImportCollector {
  * Number of leading lines that hold only whole turns. A main-agent `turn.prompt`
  * without a later `prompt.completed` opens a turn still being written; the read
  * stops before it unless `settled` says nothing more will arrive. When that turn
- * starts the chunk, a chunk with bytes left (`more`) is taken whole so the
- * cursor always moves; at the end of the file nothing is taken and it is re-read.
+ * starts the chunk, nothing is taken and `openAtStart` is set: the caller then
+ * re-reads with a larger budget or, at the cap, skips the turn.
  */
-function wholeTurnsEnd(lines: readonly JsonlLine[], more: boolean, settled: boolean): number {
-  if (settled) return lines.length;
+function wholeTurnsEnd(lines: readonly JsonlLine[], settled: boolean): { count: number; openAtStart: boolean } {
+  if (settled) return { count: lines.length, openAtStart: false };
   let openTurn = -1;
   lines.forEach(({ line }, index) => {
     const type = mainAgentRecordType(line);
     if (type === 'turn.prompt') openTurn = index;
     else if (type === 'prompt.completed') openTurn = -1;
   });
-  if (openTurn < 0) return lines.length;
-  if (openTurn > 0) return openTurn;
-  return more ? lines.length : 0;
+  if (openTurn < 0) return { count: lines.length, openAtStart: false };
+  return { count: openTurn, openAtStart: openTurn === 0 };
 }
 
 function mainAgentRecordType(line: string): string | undefined {

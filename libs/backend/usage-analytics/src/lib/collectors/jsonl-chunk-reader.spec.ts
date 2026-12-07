@@ -21,8 +21,53 @@ describe('readJsonlChunk', () => {
     await fs.appendFile(file, '33}\n{"d":4}\n');
     const second = await readJsonlChunk(file, { sourcePath: file, fingerprint: first.fingerprint, byteOffset: first.nextOffset }, 1024);
     expect(second.lines).toEqual([{ line: '{"c":333}', offset: 19 }, { line: '{"d":4}', offset: 29 }]);
-    expect(second).toMatchObject({ startOffset: 19, nextOffset: 37, more: false });
-    expect(second.fingerprint).toBe(first.fingerprint);
+    expect(second).toMatchObject({ startOffset: 19, nextOffset: 37, more: false, readBytes: 18 });
+    expect(second.startFingerprint).toBe(first.fingerprint);
+  });
+
+  it('restarts at 0 when bytes before the cursor are rewritten in place, even if the first line is kept', async () => {
+    const original = ['{"head":1}', '{"turn":"aaaa"}', '{"turn":"bbbb"}'];
+    await fs.writeFile(file, original.map((line) => `${line}\n`).join(''));
+    const first = await readJsonlChunk(file, null, 1024);
+
+    // Same first line and same size, so only the window before the cursor shows the compaction.
+    const compacted = ['{"head":1}', '{"turn":"cccc"}', '{"turn":"dddd"}'];
+    await fs.writeFile(file, compacted.map((line) => `${line}\n`).join(''));
+    const reread = await readJsonlChunk(file, { sourcePath: file, fingerprint: first.fingerprint, byteOffset: first.nextOffset }, 1024);
+    expect(reread.startOffset).toBe(0);
+    expect(reread.lines.map((entry) => entry.line)).toEqual(compacted);
+
+    // An append after an untouched prefix still resumes from the cursor.
+    await fs.appendFile(file, '{"turn":"eeee"}\n');
+    const appended = await readJsonlChunk(file, { sourcePath: file, fingerprint: reread.fingerprint, byteOffset: reread.nextOffset }, 1024);
+    expect(appended.startOffset).toBe(reread.nextOffset);
+    expect(appended.lines.map((entry) => entry.line)).toEqual(['{"turn":"eeee"}']);
+  });
+
+  it('charges a reset re-read its whole span in readBytes', async () => {
+    await fs.writeFile(file, '{"a":1}\n{"b":2}\n');
+    const first = await readJsonlChunk(file, null, 1024);
+    await fs.writeFile(file, '{"z":9}\n{"b":2}\n{"c":3}\n');
+    const reset = await readJsonlChunk(file, { sourcePath: file, fingerprint: first.fingerprint, byteOffset: first.nextOffset }, 1024);
+    expect(reset).toMatchObject({ startOffset: 0, nextOffset: 24, readBytes: 24 });
+  });
+
+  it('stops the cursor at the first line left unconsumed and fingerprints that offset', async () => {
+    await fs.writeFile(file, '{"a":1}\n{"b":2}\n{"c":3}\n');
+    const seen: { more: boolean; count: number }[] = [];
+    const cut = await readJsonlChunk(file, null, 1024, (lines, { more }) => {
+      seen.push({ more, count: lines.length });
+      return 1;
+    });
+    expect(seen).toEqual([{ more: false, count: 3 }]);
+    expect(cut).toMatchObject({ lines: [{ line: '{"a":1}', offset: 0 }], nextOffset: 8, readBytes: 24, more: false });
+
+    const resumed = await readJsonlChunk(file, { sourcePath: file, fingerprint: cut.fingerprint, byteOffset: cut.nextOffset }, 1024);
+    expect(resumed.startOffset).toBe(8);
+    expect(resumed.lines.map((entry) => entry.line)).toEqual(['{"b":2}', '{"c":3}']);
+
+    const held = await readJsonlChunk(file, { sourcePath: file, fingerprint: resumed.startFingerprint, byteOffset: resumed.startOffset }, 1024);
+    expect(held.startOffset).toBe(8);
   });
 
   it('stops near the byte budget but always finishes the line that crosses it', async () => {

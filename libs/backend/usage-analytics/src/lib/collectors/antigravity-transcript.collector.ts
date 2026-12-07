@@ -5,11 +5,16 @@ import { z } from 'zod';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ImportCollector, ReconciliationCursor } from '../usage-reconciliation.service';
 import { AntigravityWorkspaceMap } from './antigravity-workspace-map';
-import { readJsonlChunk } from './jsonl-chunk-reader';
+import { readJsonlChunk, type JsonlChunk } from './jsonl-chunk-reader';
 import type { ImportCollectorId } from './index';
 
 /** The one transcript form read; `logs/chunks/**` holds copies of the same steps and is never read. */
 const TRANSCRIPT_SEGMENTS = ['.system_generated', 'logs', 'transcript_full.jsonl'] as const;
+/**
+ * How long a transcript keeps its cursor while its conversation has no resolvable
+ * workspace, measured from the file mtime. Past it, the usage steps are skipped.
+ */
+export const ANTIGRAVITY_UNRESOLVED_HOLD_MS = 60 * 60 * 1000;
 
 const tokenCount = z.number().int().nonnegative();
 const modelStepSchema = z.object({
@@ -40,7 +45,10 @@ export class AntigravityTranscriptCollector implements ImportCollector {
   readonly sourceId: ImportCollectorId = 'antigravity-transcript';
   private readonly workspaces: AntigravityWorkspaceMap;
 
-  constructor(private readonly home = path.join(os.homedir(), '.gemini', 'antigravity-cli')) {
+  constructor(
+    private readonly home = path.join(os.homedir(), '.gemini', 'antigravity-cli'),
+    private readonly now: () => number = Date.now,
+  ) {
     this.workspaces = new AntigravityWorkspaceMap(home);
   }
 
@@ -76,7 +84,11 @@ export class AntigravityTranscriptCollector implements ImportCollector {
       if (parsed.kind === 'other') continue;
       if (parsed.kind === 'no-tokens') { skipped++; continue; }
       if (workspace === undefined) workspace = await this.workspaces.workspaceOf(conversationId);
-      if (!workspace) { skipped++; continue; }
+      if (!workspace) {
+        if (this.now() - chunk.mtimeMs < ANTIGRAVITY_UNRESOLVED_HOLD_MS) return this.hold(file, cursor, chunk);
+        skipped++;
+        continue;
+      }
       events.push(toContribution(conversationId, workspace, offset, parsed.step, chunk.mtimeMs));
     }
     return {
@@ -90,8 +102,32 @@ export class AntigravityTranscriptCollector implements ImportCollector {
         lastEventKey: events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
       },
       more: chunk.more,
+      consumedBytes: chunk.readBytes,
       malformed,
       skipped,
+    };
+  }
+
+  /**
+   * Keeps the cursor where this read began: the conversation's workspace may
+   * not be recorded yet, and a later pass imports these steps once it is.
+   */
+  private hold(file: string, cursor: ReconciliationCursor | null, chunk: JsonlChunk): CollectResult {
+    return {
+      events: [],
+      next: {
+        sourceId: this.sourceId,
+        sourcePath: file,
+        fingerprint: chunk.startFingerprint,
+        mtimeMs: chunk.mtimeMs,
+        byteOffset: chunk.startOffset,
+        lastEventKey: chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null,
+      },
+      more: false,
+      consumedBytes: chunk.readBytes,
+      // The held lines are read again, so nothing is counted for them yet.
+      malformed: 0,
+      skipped: 0,
     };
   }
 }
@@ -132,8 +168,9 @@ function toContribution(conversationId: string, workspace: string, offset: numbe
     models: [{
       modelId: step.model,
       // `input_tokens` excludes the cached prefix, which `cache_read_tokens` reports separately.
-      inputTokens: step.input_tokens ?? 0,
-      outputTokens: step.output_tokens ?? 0,
+      // A missing count is unknown, not zero.
+      inputTokens: step.input_tokens ?? null,
+      outputTokens: step.output_tokens ?? null,
       cacheReadTokens: step.cache_read_tokens ?? 0,
       cacheCreationTokens: 0,
       knownCostMicroUsd: null,
