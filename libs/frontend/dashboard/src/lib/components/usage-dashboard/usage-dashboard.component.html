@@ -1,26 +1,50 @@
 <div class="usage-dashboard flex flex-col gap-ptah-group" data-testid="usage-dashboard">
-  <div class="flex flex-wrap items-center gap-ptah-controls" data-testid="usage-meta">
-    <p class="text-xs text-base-content-muted" data-testid="usage-date-span">
-      {{ viewModel()?.dateSpanLabel }}
-    </p>
-    @if (viewModel()?.isPartial) {
-      <button
-        type="button"
-        class="tooltip tooltip-top cursor-help"
-        [class.tooltip-open]="partialBadgeFocused()"
-        [attr.data-tip]="sourceTip()"
-        aria-describedby="usage-partial-source-description"
-        [attr.title]="sourceTip()"
-        (focus)="partialBadgeFocused.set(true)"
-        (blur)="partialBadgeFocused.set(false)"
-        data-testid="usage-partial-badge"
-      ><span ptahBadge tone="warn">partial</span></button>
-      <span id="usage-partial-source-description" class="sr-only">{{ sourceTip() }}</span>
-    }
-    @if (viewModel()?.coverageStartDay; as coverageStartDay) {
-      <span class="text-xs text-base-content-muted" data-testid="usage-coverage-start">
-        Ledger captured since {{ coverageStartDay }}
-      </span>
+  <div class="flex flex-col gap-ptah-label" data-testid="usage-meta">
+    <div class="flex flex-wrap items-center gap-ptah-controls">
+      <p class="text-xs text-base-content-muted" data-testid="usage-date-span">
+        {{ viewModel()?.dateSpanLabel }}
+      </p>
+      <!-- Only actionable degradations raise the badge; info caveats never do. -->
+      @if (viewModel()?.isPartial) {
+        <button
+          type="button"
+          class="tooltip tooltip-top cursor-help"
+          [class.tooltip-open]="partialBadgeFocused()"
+          [attr.data-tip]="sourceTip()"
+          aria-describedby="usage-partial-source-description"
+          [attr.title]="sourceTip()"
+          (focus)="partialBadgeFocused.set(true)"
+          (blur)="partialBadgeFocused.set(false)"
+          data-testid="usage-partial-badge"
+        ><span ptahBadge tone="warn">partial</span></button>
+        <span id="usage-partial-source-description" class="sr-only">{{ sourceTip() }}</span>
+      }
+    </div>
+    @if (viewModel(); as vm) {
+      @if (vm.actionableSources.length > 0) {
+        <!-- role="list" keeps list semantics that list-none drops in WebKit. -->
+        <ul role="list" class="flex list-none flex-col gap-1 text-xs" aria-label="Incomplete usage sources" data-testid="usage-source-notes">
+          @for (note of vm.actionableSources; track note.sourceId) {
+            <li class="text-base-content-muted" data-testid="usage-source-note">
+              <span class="font-medium text-base-content">{{ note.displayName }}</span>: {{ note.text }}
+            </li>
+          }
+        </ul>
+      }
+      @if (vm.infoSources.length > 0) {
+        <details class="text-xs text-base-content-muted" data-testid="usage-source-info">
+          <summary class="w-fit cursor-pointer rounded-md hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            Info ({{ vm.infoSources.length }})
+          </summary>
+          <ul role="list" class="mt-1 flex list-none flex-col gap-1" aria-label="Usage source notes">
+            @for (note of vm.infoSources; track note.sourceId) {
+              <li data-testid="usage-source-info-note">
+                <span class="font-medium text-base-content">{{ note.displayName }}</span>: {{ note.text }}
+              </li>
+            }
+          </ul>
+        </details>
+      }
     }
   </div>
 
@@ -99,6 +123,8 @@
               [metricLabel]="chartMode() === 'cost' ? 'Cost' : 'Tokens'"
               [unknownDays]="chartUnknownDays()"
               [unknownSeries]="chartMode() === 'cost' ? vm.providerSeries.map((p) => p.costUnknownByDay) : []"
+              [notRecordedDays]="vm.notRecordedDays"
+              [notRecordedProviders]="vm.notRecordedProviders"
             />
           </div>
         </section>
@@ -158,10 +184,8 @@
                   <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-base-content/10 text-base-content-muted" aria-hidden="true">
                     <lucide-angular [img]="repositoryIcon" class="h-4 w-4" />
                   </span>
-                  <div class="min-w-0">
-                    <p class="text-sm font-semibold break-all" [attr.title]="repository.repositoryId" data-testid="usage-repository-name">{{ repository.displayName }}</p>
-                    <p class="font-mono text-xs text-base-content-muted break-all">{{ repository.repositoryId }}</p>
-                  </div>
+                  <!-- The full repository id is the heading's tooltip, not a second line. -->
+                  <p class="min-w-0 text-sm font-semibold break-all" [attr.title]="repository.repositoryId" data-testid="usage-repository-name">{{ repository.displayName }}</p>
                 </div>
                 @if (repository.hasUnknownTokens) {
                   <span ptahBadge tone="warn" class="shrink-0" title="Token coverage incomplete; some usage is unknown." aria-hidden="true">&#9650; Coverage incomplete</span>
@@ -187,15 +211,14 @@
                   }
                 </div>
               </div>
-              @if (repository.worktreePaths.length > 0) {
-                <div class="flex flex-col gap-ptah-label">
-                  <p class="text-xs text-base-content-muted">Worktrees ({{ repository.worktreePaths.length }})</p>
-                  <ul class="flex list-none flex-col gap-ptah-label" aria-label="Worktree paths">
-                    @for (path of repository.worktreePaths; track path) {
-                      <li class="rounded-md bg-base-content/10 px-2 py-1 font-mono text-xs break-all">{{ path }}</li>
-                    }
-                  </ul>
-                </div>
+              <!-- Collapsed count; expand and page state survive refreshes via track repositoryId. -->
+              @if (repository.worktreeCount > 0) {
+                <ptah-usage-worktree-list
+                  [rows]="repository.worktreeRows"
+                  [count]="repository.worktreeCount"
+                  [capped]="repository.worktreeCapped"
+                  [unavailableReason]="repository.worktreeUnavailableReason"
+                />
               }
             </div>
           }
