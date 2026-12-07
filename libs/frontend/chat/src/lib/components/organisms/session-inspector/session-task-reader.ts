@@ -308,7 +308,7 @@ export class SessionTaskReader {
     effect((onCleanup) => {
       if (!isWorktreeRead(this.link())) return;
       const timer = setInterval(() => {
-        if (document.visibilityState !== 'hidden') void this.read(true);
+        if (document.visibilityState !== 'hidden') this.refreshWorktreeRead();
       }, WORKTREE_REFRESH_MS);
       onCleanup(() => clearInterval(timer));
     });
@@ -323,12 +323,12 @@ export class SessionTaskReader {
       const active = this.tabs.activeTabId() === tabId;
       const reselected = selected?.tabId === tabId && !selected.active && active;
       selected = { tabId, active };
-      if (reselected) untracked(() => void this.read(true));
+      if (reselected) untracked(() => this.refreshWorktreeRead());
     });
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isWorktreeRead(untracked(this.link))) {
-        void this.read(true);
+        this.refreshWorktreeRead();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -355,7 +355,15 @@ export class SessionTaskReader {
     this._preview.set(null);
   }
 
-  async previewDocument(file: string): Promise<void> {
+  previewDocument(file: string): Promise<void> {
+    return this.loadPreview(file, false);
+  }
+
+  /**
+   * Load a preview. A `background` reload (a worktree refresh) keeps the shown
+   * excerpt on screen until the new one arrives instead of flashing loading.
+   */
+  private async loadPreview(file: string, background: boolean): Promise<void> {
     const link = this.link();
     const sequence = ++this.previewSequence;
     if (this.destroyed) return;
@@ -373,7 +381,10 @@ export class SessionTaskReader {
       return;
     }
 
-    this._preview.set({ file, status: 'loading', content: '' });
+    const shown = this._preview();
+    if (!(background && shown?.file === file && shown.status === 'ready')) {
+      this._preview.set({ file, status: 'loading', content: '' });
+    }
     const params = { workspaceRoot: link.workspaceRoot ?? undefined, taskId, file };
     try {
       const result = isDocFile(file)
@@ -488,6 +499,24 @@ export class SessionTaskReader {
       title: null,
       status: null,
     }));
+  }
+
+  /**
+   * The worktree stand-in for a `tasks:changed` event (D18 sends none): drop
+   * this task's cached previews, reload the open preview in place, and re-read
+   * the digest in the background.
+   */
+  private refreshWorktreeRead(): void {
+    const link = untracked(this.link);
+    if (link) {
+      const prefix = `${linkKey(link)}\0`;
+      for (const cacheKey of [...this.previewCache.keys()]) {
+        if (cacheKey.startsWith(prefix)) this.previewCache.delete(cacheKey);
+      }
+      const shown = untracked(this._preview);
+      if (shown && shown.status !== 'loading') void this.loadPreview(shown.file, true);
+    }
+    void this.read(true);
   }
 
   private scheduleRefresh(): void {

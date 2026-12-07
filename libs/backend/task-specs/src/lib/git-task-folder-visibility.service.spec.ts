@@ -843,9 +843,42 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
     const result = await service.describeWorktrees(ROOT);
 
     expect(result.listed).toBe(true);
+    // PR #1697 review: the failure is kept so the resolver never reads the
+    // empty list as "the folder is not there".
     expect(result.worktrees[0]).toEqual(
-      expect.objectContaining({ path: SIBLING, folderNames: [] }),
+      expect.objectContaining({ path: SIBLING, folderNames: [], unreadable: true }),
     );
+  });
+
+  it('marks nothing unreadable when a worktree has no specs directory', async () => {
+    const { service, fs } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    fs.exists.mockResolvedValue(false);
+
+    const result = await service.describeWorktrees(ROOT);
+
+    expect(result.worktrees[0].folderNames).toEqual([]);
+    expect(result.worktrees[0].unreadable).toBeUndefined();
+  });
+
+  // PR #1697 review: an older scan that finishes last must not replace the
+  // cache a newer refresh already published.
+  it('keeps a completed refresh when an older overlapping scan finishes later', async () => {
+    const { service, fs } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    let releaseOld: (entries: Array<{ name: string; type: FileType }>) => void = () => undefined;
+    fs.readDirectory
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve; }))
+      .mockImplementationOnce(async () => [{ name: 'TASK_NEW', type: FileType.Directory }]);
+
+    const older = service.describeWorktrees(ROOT);
+    // Let the older scan reach its directory read before the refresh starts.
+    await new Promise((resolve) => setImmediate(resolve));
+    const newer = await service.describeWorktrees(ROOT, { refresh: true });
+    releaseOld([{ name: 'TASK_OLD', type: FileType.Directory }]);
+    await older;
+
+    expect(newer.worktrees[0].folderNames).toEqual(['TASK_NEW']);
+    const cached = await service.describeWorktrees(ROOT);
+    expect(cached.worktrees[0].folderNames).toEqual(['TASK_NEW']);
   });
 
   it('serves the cache inside the TTL and re-reads after it', async () => {

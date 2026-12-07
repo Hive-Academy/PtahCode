@@ -914,6 +914,32 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
       expect(reader.state()?.data?.digest?.entryCount).toBe(7);
     });
 
+    // PR #1697 review: `tasks:changed` drops cached previews and reloads the
+    // open one; a worktree refresh must do the same, without flashing loading.
+    it('reloads the open preview and drops cached previews on a worktree refresh', async () => {
+      await ready();
+      const first = reader.previewDocument('context.md');
+      take('tasks:getArtifact').resolve(markdown('TASK_A', 'context.md', 'ready', 'Version A'));
+      await first;
+      expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version A' });
+
+      jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+      const reload = take('tasks:getArtifact');
+      expect(reload.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+      // The shown excerpt stays while the background reload runs.
+      expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version A' });
+      reload.resolve(markdown('TASK_A', 'context.md', 'ready', 'Version B'));
+      take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+      await settle();
+      expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version B' });
+
+      // Reopening serves the refreshed excerpt, not the pre-refresh cache.
+      reader.closePreview();
+      await reader.previewDocument('context.md');
+      expect(pending).toHaveLength(0);
+      expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version B' });
+    });
+
     it('stops the period when the resolution leaves the worktree', async () => {
       await ready();
       lead.set(leadLink({ resolution: MAIN }));

@@ -266,6 +266,10 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     string,
     Promise<WorktreeTaskFolders>
   >();
+  /** Per root: how many worktree scans have started (the scan's generation). */
+  private readonly worktreeScanCount = new Map<string, number>();
+  /** Per root: the generation whose result {@link worktreeCache} holds. */
+  private readonly worktreePublished = new Map<string, number>();
 
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
@@ -326,7 +330,9 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       if (running) return running;
     }
 
-    const scan = this.scanWorktrees(root);
+    const generation = (this.worktreeScanCount.get(root) ?? 0) + 1;
+    this.worktreeScanCount.set(root, generation);
+    const scan = this.scanWorktrees(root, generation);
     this.worktreeInFlight.set(root, scan);
     try {
       return await scan;
@@ -342,11 +348,14 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
    * The worktree half of the scan only: `git worktree list` plus one
    * `.ptah/specs` read per other worktree. No `fetch`, no `ls-tree`.
    */
-  private async scanWorktrees(root: string): Promise<WorktreeTaskFolders> {
+  private async scanWorktrees(
+    root: string,
+    generation: number,
+  ): Promise<WorktreeTaskFolders> {
     const stdout = await this.worktreeListOutput(root);
     if (stdout === null) {
       const value: WorktreeTaskFolders = { listed: false, worktrees: [] };
-      this.worktreeCache.set(root, { at: Date.now(), value });
+      this.publishWorktrees(root, generation, value);
       return value;
     }
 
@@ -360,18 +369,41 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     const worktrees = await mapWithConcurrency(
       others,
       SCAN_CONCURRENCY,
-      async (worktree): Promise<WorktreeTaskFolderEntry> => ({
-        path: worktree.path,
-        branch: branchOrNull(worktree.branch),
-        isMain: worktree.isMain,
-        folderNames: await this.scanSpecsDir(
+      async (worktree): Promise<WorktreeTaskFolderEntry> => {
+        const folderNames = await this.readSpecsDir(
           path.join(worktree.path, '.ptah', 'specs'),
-        ),
-      }),
+        );
+        const entry = {
+          path: worktree.path,
+          branch: branchOrNull(worktree.branch),
+          isMain: worktree.isMain,
+        };
+        // A failed read is not "no folders": the link resolver must not call
+        // a task missing on the strength of a worktree it could not read.
+        return folderNames === null
+          ? { ...entry, folderNames: [], unreadable: true }
+          : { ...entry, folderNames };
+      },
     );
     const value: WorktreeTaskFolders = { listed: true, worktrees };
-    this.worktreeCache.set(root, { at: Date.now(), value });
+    this.publishWorktrees(root, generation, value);
     return value;
+  }
+
+  /**
+   * Cache a finished scan unless a NEWER scan of the same root has already
+   * published. Scans overlap (a refresh does not wait for a cached-path scan),
+   * and an older one that finishes last would otherwise replace a fresher
+   * worktree list with its stale one under a fresh timestamp.
+   */
+  private publishWorktrees(
+    root: string,
+    generation: number,
+    value: WorktreeTaskFolders,
+  ): void {
+    if ((this.worktreePublished.get(root) ?? 0) > generation) return;
+    this.worktreePublished.set(root, generation);
+    this.worktreeCache.set(root, { at: Date.now(), value });
   }
 
   private async scanBeyondWorkspace(
@@ -661,11 +693,26 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     });
   }
 
-  /** One worktree's `.ptah/specs`. A failure isolates to that worktree. */
+  /**
+   * One worktree's `.ptah/specs`. A failure isolates to that worktree and
+   * contributes nothing: allocation only needs a best-effort hint.
+   */
   private async scanSpecsDir(
     specsDir: string,
     options?: TaskVisibilityCreateOptions,
   ): Promise<string[]> {
+    return (await this.readSpecsDir(specsDir, options)) ?? [];
+  }
+
+  /**
+   * One worktree's `.ptah/specs` folder names; `[]` when the directory does
+   * not exist and `null` when it could not be read (reported as
+   * `task-visibility.worktree-scan-failed`).
+   */
+  private async readSpecsDir(
+    specsDir: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<string[] | null> {
     try {
       const present = await withinVisibilityDeadline(
         options,
@@ -691,7 +738,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         'Could not read a sibling worktree\u2019s task folders.',
         `${specsDir}: ${describe(error)}`,
       );
-      return [];
+      return null;
     }
   }
 
