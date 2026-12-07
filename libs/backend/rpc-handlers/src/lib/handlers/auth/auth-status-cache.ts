@@ -189,6 +189,7 @@ export class AuthStatusCache {
     this.statusCache.clear();
     this.statusInFlight.clear();
     this.claudeCli.forget();
+    this.deps.probes.forgetSharedProviderSessionProbe?.();
   }
 
   /**

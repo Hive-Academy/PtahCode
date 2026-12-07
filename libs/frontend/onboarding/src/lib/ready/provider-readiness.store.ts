@@ -202,6 +202,9 @@ export class ProviderReadinessStore {
     const counted = mode === 'recheck';
     // A silent poll never supersedes a mount or Re-check in progress.
     const seq = silent ? this.sessionReadSeq : ++this.sessionReadSeq;
+    // A superseded read waiting out a follow-up delay ends now, so its
+    // `sessionReads` count does not hold the cards on checking.
+    if (!silent) for (const timer of [...this.sessionTimers]) timer.cancel();
     if (counted) this.activeRechecks.update((count) => count + 1);
     if (mode === 'mount') {
       // Each mount is a fresh first read: an old verdict must not outlive it.

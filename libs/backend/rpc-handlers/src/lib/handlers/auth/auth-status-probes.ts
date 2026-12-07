@@ -14,6 +14,9 @@ import { maskKeyHint } from '../../utils/mask-key-hint';
 import { keyStoreReadFailure } from './key-store-read-failure';
 import { withProbeTimeout } from './probe-timeout';
 
+/** A shared first provider-session probe older than this is treated as hung. */
+export const SHARED_FIRST_PROBE_MAX_AGE_MS = 30_000;
+
 /** Codex half of the status payload. */
 export interface CodexProbeResult {
   codexAuthenticated?: boolean;
@@ -48,9 +51,13 @@ export class AuthStatusProbes {
   /**
    * The first provider-session probe while it runs. Until one completes,
    * callers share it instead of starting a new probe (and new CLI
-   * detections) each time the slow first one times out.
+   * detections) each time the slow first one times out. A probe older than
+   * {@link SHARED_FIRST_PROBE_MAX_AGE_MS} is treated as hung and not joined.
    */
-  private firstProviderSessions: Promise<ProviderSessionAuthStatusRows> | null = null;
+  private firstProviderSessions: {
+    readonly startedAt: number;
+    readonly rows: Promise<ProviderSessionAuthStatusRows>;
+  } | null = null;
 
   constructor(private readonly deps: AuthStatusProbesDeps) {}
 
@@ -144,25 +151,41 @@ export class AuthStatusProbes {
     return !!this.deps.providerSessions;
   }
 
+  /**
+   * Auth state changed (install, login): a later caller must not join a
+   * first probe that started before the change.
+   */
+  forgetSharedProviderSessionProbe(): void {
+    this.firstProviderSessions = null;
+  }
+
   async probeProviderSessions(): Promise<
     ProviderSessionAuthStatusRows | undefined
   > {
     const probe = this.deps.providerSessions;
     if (!probe) return undefined;
     let rows: Promise<ProviderSessionAuthStatusRows>;
-    if (this.lastProviderSessions === undefined && this.firstProviderSessions) {
-      rows = this.firstProviderSessions;
+    const shared = this.firstProviderSessions;
+    if (
+      this.lastProviderSessions === undefined &&
+      shared &&
+      Date.now() - shared.startedAt < SHARED_FIRST_PROBE_MAX_AGE_MS
+    ) {
+      rows = shared.rows;
     } else {
       rows = probe.probe().then((value) => {
         this.lastProviderSessions = value;
         return value;
       });
       if (this.lastProviderSessions === undefined) {
-        const first = rows.finally(() => {
-          if (this.firstProviderSessions === first) this.firstProviderSessions = null;
-        });
+        const first = {
+          startedAt: Date.now(),
+          rows: rows.finally(() => {
+            if (this.firstProviderSessions === first) this.firstProviderSessions = null;
+          }),
+        };
         this.firstProviderSessions = first;
-        rows = first;
+        rows = first.rows;
       }
     }
     return withProbeTimeout(

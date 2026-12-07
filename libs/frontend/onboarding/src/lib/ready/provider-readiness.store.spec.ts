@@ -164,6 +164,21 @@ describe('ProviderReadinessStore', () => {
     otherRows.set({});
   });
 
+  it('a Re-check ends a mount waiting in its follow-up delay at once', async () => {
+    const store = create();
+    otherRows.set({});
+    const mount = store.refresh('mount');
+    await jest.advanceTimersByTimeAsync(0);
+    refreshAuthStatus.mockImplementationOnce(async () => {
+      otherRows.set({ 'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' } });
+      return true;
+    });
+    await store.recheckProvider('kimi-cli');
+    await mount;
+    expect(store.kimi().state).toBe('ready');
+    otherRows.set({});
+  });
+
   it('a silent poll does not cut a mount follow-up short', async () => {
     const store = create();
     otherRows.set({});

@@ -1,6 +1,10 @@
 import 'reflect-metadata';
 import type { ProviderSessionAuthStatusRows } from '../../chat/provider-session-host/provider-session-auth-status';
-import { AuthStatusProbes, type AuthStatusProbesDeps } from './auth-status-probes';
+import {
+  AuthStatusProbes,
+  SHARED_FIRST_PROBE_MAX_AGE_MS,
+  type AuthStatusProbesDeps,
+} from './auth-status-probes';
 import { AUTH_PROBE_TIMEOUT_MS } from './probe-timeout';
 
 const grok: ProviderSessionAuthStatusRows = {
@@ -51,6 +55,20 @@ describe('AuthStatusProbes provider sessions', () => {
     probe.mockImplementationOnce(async () => grok);
     await subject.probeProviderSessions();
     expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops joining a hung first probe after the age limit, and after a forget', async () => {
+    const probe = jest.fn(() => new Promise<ProviderSessionAuthStatusRows>(() => undefined));
+    const subject = probes(probe);
+    void subject.probeProviderSessions();
+    void subject.probeProviderSessions();
+    expect(probe).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(SHARED_FIRST_PROBE_MAX_AGE_MS);
+    void subject.probeProviderSessions();
+    expect(probe).toHaveBeenCalledTimes(2);
+    subject.forgetSharedProviderSessionProbe();
+    void subject.probeProviderSessions();
+    expect(probe).toHaveBeenCalledTimes(3);
   });
 
   it('omits the rows (unknown) when the first probe times out', async () => {
