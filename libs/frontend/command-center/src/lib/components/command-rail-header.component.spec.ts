@@ -116,7 +116,8 @@ describe('CommandRailHeaderComponent', () => {
   });
 
   it.each([
-    ['completed', 'Done', 'done', 'Ran 1m 0s'],
+    // The Ran badge shows the run time; the hero does not repeat it (VR-09).
+    ['completed', 'Done', 'done', 'Finished 2m ago'],
     ['failed', 'Failed', 'err', '2m ago'],
     ['cancelled', 'Stopped', 'idle', '2m ago'],
     ['awaiting input', 'Needs you', 'need', 'Waiting for input'],

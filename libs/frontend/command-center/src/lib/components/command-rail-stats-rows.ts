@@ -118,12 +118,13 @@ export function subagentStatsRows(
   ];
 }
 
-/** A CLI lane's reported tokens and its run time. */
+/** A CLI lane's reported tokens, cost (as the header shows it, VR-11) and run time. */
 export function laneStatsRows(
   agent: MonitoredAgent,
   now: number,
 ): CommandNodeStatsRow[] {
   const tokens = cliUsageTokenTotal(agent.usageTotals ?? null);
+  const cost = agent.usageTotals?.costUsd;
   const end = agent.completedAt ?? now;
   return [
     ...(tokens
@@ -135,6 +136,7 @@ export function laneStatsRows(
           },
         ]
       : []),
+    ...(usable(cost) ? [{ label: 'Cost', value: formatCost(cost) }] : []),
     ...(finite(agent.startedAt)
       ? [
           {

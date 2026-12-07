@@ -80,7 +80,7 @@ Mic/Text ─► Intake gate ─► Understand ─► Speaker reply (≤2s) ─�
 | Phase | Task ID | Pull request | State |
 |---|---|---|---|
 | P1 + P1b | TASK_2026_2403_92eb | #1682 | merged 2026-12-06 |
-| P1c (rail) | TASK_2026_2403_92eb | PR 2 (branch `feat/command-center-rail`) | in progress |
+| P1c (rail) | TASK_2026_2403_92eb | #1699 (branch `feat/command-center-rail`) | in review |
 | P2 | — | — | specified only |
 | P3 | — | — | specified only |
 | P4 | — | — | specified only |

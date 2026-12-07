@@ -28,7 +28,6 @@ import type {
   CommandWorkState,
 } from '../model/command-center.store';
 import { relativeTime } from './command-relative-time';
-import { nodeElapsed } from './command-rail-stats-rows';
 import type { CommandHeaderMetric } from './command-rail-stats-rows';
 
 /** The identity line keeps one line; the full task stays in `title`. */
@@ -424,10 +423,9 @@ export class CommandRailHeaderComponent {
         if (kind === 'approval') return '1 approval';
         return 'Waiting for input';
       }
-      case 'completed': {
-        const elapsed = nodeElapsed(node, this.now());
-        return elapsed ? `Ran ${elapsed.value}` : (ago ?? 'Finished');
-      }
+      // The Ran badge already shows the run time; the hero says when it finished (VR-09).
+      case 'completed':
+        return ago ? `Finished ${ago}` : 'Finished';
       case 'failed':
         return ago ?? 'Ended with an error';
       case 'cancelled':

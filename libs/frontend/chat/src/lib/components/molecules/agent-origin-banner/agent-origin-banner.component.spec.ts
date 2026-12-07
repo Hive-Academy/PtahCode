@@ -44,6 +44,14 @@ describe('AgentOriginBannerComponent (TASK_2026_584)', () => {
     expect(el.querySelector('[data-test="agent-origin-details"]')).toBeNull();
   });
 
+  it('wraps instead of cutting the parent name in a narrow pane', () => {
+    const el: HTMLElement = mount('Command Center').nativeElement;
+    const row = el.querySelector('[data-test="agent-origin-row"]') as HTMLElement;
+    expect(row.classList).toContain('flex-wrap');
+    expect(row.classList).toContain('min-h-6');
+    expect(row.classList).not.toContain('h-6');
+  });
+
   it('names the parent once, not again in the paragraph', () => {
     const el: HTMLElement = mount('Planner').nativeElement;
     const occurrences = (el.textContent ?? '').split('Started by').length - 1;

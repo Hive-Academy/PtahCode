@@ -21,7 +21,7 @@ const ACTIVE_STATES: ReadonlySet<CommandVoiceOutputState> = new Set(['speaking',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (active()) {
-      <div class="voice-output flex min-w-0 flex-wrap items-center gap-1 text-base-content" role="group" aria-label="Ptah voice"
+      <div class="voice-output flex flex-nowrap items-center gap-1 text-base-content" role="group" aria-label="Ptah voice"
         [attr.data-output-state]="state()">
         <button type="button" ptahButton variant="ghost" size="sm" data-output-pause
           [attr.aria-label]="paused() ? 'Resume' : 'Pause'" aria-keyshortcuts="Control+Shift+Period"

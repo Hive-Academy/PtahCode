@@ -132,4 +132,14 @@ describe('CommandRailTabsComponent', () => {
     }
     expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
   });
+
+  it('never truncates a label: tabs keep their content width beside the badge (VR-02)', () => {
+    for (const tab of tabs()) {
+      expect(tab.classList).toContain('min-w-max');
+      expect(tab.classList).not.toContain('min-w-0');
+      const label = tab.querySelector('.tab-label') as HTMLElement;
+      expect(label.classList).toContain('whitespace-nowrap');
+      expect(label.classList).not.toContain('truncate');
+    }
+  });
 });

@@ -45,6 +45,23 @@ describe('CommandDraftComposerComponent (typing zone)', () => {
     expect(q('[data-testid="draft-row"]')).toBeNull();
   });
 
+  it('collapsed: the zone takes no space, with no display class to beat the hidden attribute (VR-01)', () => {
+    render();
+    const zone = q('[data-testid="draft-composer"]') as HTMLElement;
+    expect(zone.classList.contains('flex')).toBe(false);
+    expect(zone.classList.contains('hidden')).toBe(true);
+    expect(getComputedStyle(zone).display).toBe('none');
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    expect(zone.classList.contains('flex')).toBe(true);
+    expect(zone.classList.contains('hidden')).toBe(false);
+    expect(getComputedStyle(zone).display).not.toBe('none');
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    expect(zone.classList.contains('flex')).toBe(false);
+    expect(getComputedStyle(zone).display).toBe('none');
+  });
+
   it('collapsed with text: Draft row with preview, Send, Edit and Discard', () => {
     render({ text: 'Compare the providers' });
     expect(q('[data-testid="draft-preview"]')?.textContent).toBe('Compare the providers');

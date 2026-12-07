@@ -63,7 +63,14 @@ export function railPanelId(key: CommandRailTab): string {
   imports: [LucideAngularModule, PtahBadgeDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
+  // Tabs share the width equally but never shrink below their content, so a short label is
+  // never truncated next to its count badge (VR-02). At or below 336px of strip the icons drop
+  // so all tabs still fit: the 344px rail minimum less its 12px inline padding leaves ~320px.
   styles: `
+    :host { container-type: inline-size; }
+    @container (max-width: 336px) {
+      .tab-icon { display: none; }
+    }
     [role='tab'] {
       min-height: 40px;
       border-bottom: 2px solid transparent;
@@ -87,7 +94,7 @@ export function railPanelId(key: CommandRailTab): string {
           type="button"
           role="tab"
           data-glass-focus
-          class="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 bg-transparent px-1 text-ptah-label font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
+          class="inline-flex min-w-max flex-1 items-center justify-center gap-1 bg-transparent px-1 text-ptah-label font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
           [id]="tabId(tab.key)"
           [attr.aria-selected]="active() === tab.key"
           [attr.aria-controls]="controlsPanel(tab.key) ? panelId(tab.key) : null"
@@ -101,10 +108,10 @@ export function railPanelId(key: CommandRailTab): string {
         >
           <lucide-angular
             [img]="tab.icon"
-            class="h-3.5 w-3.5 shrink-0"
+            class="tab-icon h-3.5 w-3.5 shrink-0"
             aria-hidden="true"
           />
-          <span class="truncate">{{ tab.label }}</span>
+          <span class="tab-label whitespace-nowrap">{{ tab.label }}</span>
           @if (count(tab.key); as badge) {
             <span
               ptahBadge

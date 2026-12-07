@@ -54,7 +54,17 @@ const RECORD = {
   agentId: 'a1',
   parentSessionId: 'sess-1',
 } as unknown as SubagentRecord;
-const AGENT = { agentId: 'cli-1' } as unknown as MonitoredAgent;
+const lane = (overrides: Partial<MonitoredAgent> = {}): MonitoredAgent =>
+  ({
+    agentId: 'cli-1',
+    status: 'running',
+    stdout: 'working on it',
+    stderr: '',
+    segments: [],
+    streamEvents: [],
+    ...overrides,
+  }) as unknown as MonitoredAgent;
+const AGENT = lane();
 
 const tab = (tabId = 'root-tab', nodeId = 'root'): CommandRailBinding => ({
   kind: 'tab',
@@ -203,6 +213,39 @@ describe('CommandLivePanelComponent', () => {
       expect(stub?.showStats()).toBe(false);
       expect(find(SubagentLaneStubComponent)).toBeNull();
       expect(embed()).toBeNull();
+      expect(el('live-lane-empty')).toBeNull();
+    });
+
+    it('shows the compact empty state instead of a blank card when a lane has no output (VR-04)', () => {
+      render({ kind: 'lane', nodeId: 'cli:a', agent: lane({ stdout: '' }) });
+      expect(find(AgentCardStubComponent)).toBeNull();
+      const empty = el('live-lane-empty');
+      expect(empty?.tagName.toLowerCase()).toBe('ptah-state-panel');
+      expect(empty?.textContent).toContain('No output yet.');
+      render({ kind: 'lane', nodeId: 'cli:b', agent: lane({ stdout: '', status: 'failed' }) });
+      expect(el('live-lane-empty')?.textContent).toContain('No output was captured. The agent failed.');
+      render({ kind: 'lane', nodeId: 'cli:c', agent: lane({ stdout: '', status: 'completed' }) });
+      expect(el('live-lane-empty')?.textContent).toContain('The agent finished.');
+    });
+
+    it('remounts per node without identity tracking, so no NG0956 warning (CE-01)', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        render(tab());
+        for (const id of ['a', 'b', 'c', 'd']) {
+          render({ kind: 'lane', nodeId: `cli:${id}`, agent: lane({ agentId: id }) });
+          render({ kind: 'subagent', nodeId: `sdk:sess-1:${id}`, record: RECORD });
+          render(tab(`tab-${id}`, `child:${id}`));
+        }
+        const card = (): AgentCardStubComponent | null => find(AgentCardStubComponent);
+        render({ kind: 'lane', nodeId: 'cli:x', agent: lane({ agentId: 'x' }) });
+        const first = card();
+        render({ kind: 'lane', nodeId: 'cli:y', agent: lane({ agentId: 'y' }) });
+        expect(card()).not.toBe(first);
+        expect(warn.mock.calls.flat().join(' ')).not.toContain('NG0956');
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 

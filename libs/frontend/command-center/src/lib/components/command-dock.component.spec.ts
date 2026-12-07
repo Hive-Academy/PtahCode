@@ -183,8 +183,22 @@ describe('CommandDockComponent', () => {
     const events = render({ sendError: 'failed' });
     const alert = q('[data-testid="dock-alert"]') as HTMLElement;
     expect(alert.textContent).toContain("Couldn't send your draft");
-    (alert.querySelector('button') as HTMLButtonElement).click();
+    const action = alert.querySelector('[data-testid="dock-alert-action"]') as HTMLButtonElement;
+    // An outlined button, so the action never reads as plain bold text (VR-08).
+    expect(action.classList).toContain('btn-outline');
+    action.click();
     expect(events).toEqual(['retrySend']);
+  });
+
+  it('keeps the work column clear of the corner icon group and voice controls on one row (VR-06, VR-07)', () => {
+    expect(commandDockStyles).toContain('minmax(min-content, 1fr)');
+    expect(commandDockStyles).toMatch(/\.dock-side \{[^}]*padding-block: 36px/);
+    render();
+    fixture.componentRef.setInput('voiceOutputState', 'speaking');
+    fixture.detectChanges();
+    const group = q('.voice-output') as HTMLElement;
+    expect(group.classList).toContain('flex-nowrap');
+    expect(group.classList).not.toContain('flex-wrap');
   });
 
   it('keeps the voice-first container layout and reduced-motion rule', () => {

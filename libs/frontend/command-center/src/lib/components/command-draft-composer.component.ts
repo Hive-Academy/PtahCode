@@ -64,6 +64,14 @@ let nextComposerId = 0;
       max-height: calc(4lh + 1rem);
       overflow-y: auto;
     }
+    /* The 2px keyboard ring of every other dock control (VR-13). The id inside :is() matches the
+       specificity of the glass field focus rule in ptah-form-controls.css (a 1px band); the
+       repeated class makes this rule win over it. */
+    .draft-input.draft-input.draft-input[data-ptah-control]:focus-visible:is(.textarea, #ptah-control) {
+      outline: 2px solid oklch(var(--bc));
+      outline-offset: 2px;
+      box-shadow: none;
+    }
   `,
   template: `
     @if (showDraftRow()) {
@@ -82,7 +90,9 @@ let nextComposerId = 0;
         </button>
       </div>
     }
-    <div class="draft-field flex min-w-0 flex-col gap-1" data-testid="draft-composer" [id]="zoneId" [hidden]="!open()">
+    <!-- No static display class: one would beat the hidden attribute and keep the zone's height (VR-01). -->
+    <div class="draft-field min-w-0 flex-col gap-1" data-testid="draft-composer" [id]="zoneId"
+      [class.flex]="open()" [class.hidden]="!open()" [hidden]="!open()">
       <div class="flex min-w-0 items-end gap-2">
         <label class="sr-only" [attr.for]="inputId">Message draft</label>
         <textarea #draftInput ptahTextarea size="sm" rows="1"

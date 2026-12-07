@@ -23,7 +23,6 @@ import {
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import {
   CommandCenterStore,
-  type CommandCaption,
   type CommandMicMode,
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
@@ -402,22 +401,6 @@ export class CommandCenterPageComponent {
       { injector: this.injector },
     );
   }
-
-  /** Spoken or heard words first; otherwise a muted hint for the hovered or selected sphere. */
-  public readonly stageCaption = computed<CommandCaption | null>(() => {
-    const caption = this.page.store.caption();
-    if (caption) return caption;
-    const id = this.page.hoveredNodeId() ?? this.page.store.selectedId();
-    const node = id
-      ? this.page.projection().nodes.find((item) => item.id === id)
-      : undefined;
-    if (!node) return null;
-    return {
-      role: 'status',
-      text: `Selected: ${node.label} · ${node.state}`,
-      seq: 0,
-    };
-  });
 
   /** A session card asked for an agent: select the sphere whose id or tab carries that key. */
   public openLane(key: string): void {

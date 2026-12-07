@@ -71,13 +71,17 @@ export interface CommandNodeStatsVm {
         />
         @if (vm().rows.length > 0) {
           <ptah-description-list density="compact" data-test="stats-grid">
-            @for (row of vm().rows; track $index) {
-              <div ptahDescriptionItem [term]="row.label">
-                <span
-                  class="truncate font-semibold tabular-nums text-base-content"
-                  [title]="display(row)"
-                  >{{ display(row) }}</span
-                >
+            <!-- A bound value never waits for the item's post-render slot probe, so a reused
+                 or new row cannot show the "Not set" placeholder for a value that exists (VR-03). -->
+            @for (row of vm().rows; track row.label) {
+              <div
+                ptahDescriptionItem
+                class="[&>dd:first-of-type]:font-semibold [&>dd:first-of-type]:tabular-nums"
+                data-test="stats-row"
+                [term]="row.label"
+                [value]="display(row)"
+                [attr.title]="display(row)"
+              >
                 @if (row.provisional) {
                   <span class="sr-only"> estimated</span>
                 }

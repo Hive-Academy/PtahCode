@@ -72,11 +72,14 @@ export const commandDockStyles = `
     .command-dock .dock-corner-end { right: 12px; }
     .command-dock .dock-type-dot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%;
       background: var(--ptah-state-you); border: 2px solid oklch(var(--b2)); }
-    .command-dock .dock-main { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    .command-dock .dock-main { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
       gap: 16px; align-items: center; min-height: 128px; padding: 0 44px; }
     .command-dock .dock-caption { min-width: 0; text-align: right; }
     .command-dock .dock-center { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-    .command-dock .dock-side { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+    /* Symmetric block padding clears the 32px corner icon group above the column (VR-07) and
+       keeps the column centred on the orb. min-content keeps Pause/Skip/Mute on one row (VR-06). */
+    .command-dock .dock-side { display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+      min-width: min-content; padding-block: 36px; }
     .command-dock .dock-status { margin: 0; text-align: center; font-size: 0.75rem; }
     .command-dock .dock-status-word { font-weight: 600; }
     .command-dock .dock-divider { width: 1px; height: 20px; margin: 0 4px; background: var(--surface-border, oklch(var(--bc) / 0.14)); }
@@ -84,7 +87,7 @@ export const commandDockStyles = `
       .command-dock .dock-main { grid-template-columns: minmax(0, 1fr); padding: 36px 0 0; gap: 8px; justify-items: center; }
       .command-dock .dock-center { order: 1; }
       .command-dock .dock-caption { order: 2; text-align: center; }
-      .command-dock .dock-side { order: 3; align-items: center; }
+      .command-dock .dock-side { order: 3; align-items: center; min-width: 0; padding-block: 0; }
       .command-dock .output-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -167,7 +170,7 @@ export const commandDockStyles = `
       @if (alert(); as row) {
         <ptah-alert [tone]="row.tone" [compact]="true" live="assertive" data-testid="dock-alert">
           <span>{{ row.message }}</span>
-          <button alertAction type="button" ptahButton variant="ghost" size="sm" (click)="runAlertAction(row.action)">{{ row.actionLabel }}</button>
+          <button alertAction type="button" ptahButton variant="outline" size="sm" data-testid="dock-alert-action" (click)="runAlertAction(row.action)">{{ row.actionLabel }}</button>
         </ptah-alert>
       }
     </div>

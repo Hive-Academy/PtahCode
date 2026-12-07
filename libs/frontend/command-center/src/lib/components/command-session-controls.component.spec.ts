@@ -69,6 +69,9 @@ describe('CommandSessionControlsComponent (Work)', () => {
     expect(document.getElementById(describedBy)?.textContent).toBe('2 agents stop now. Your last message stays in the chat.');
     expect(document.activeElement).toBe(byTestId('work-stop-keep'));
     expect(stop).not.toHaveBeenCalled();
+    // 32px confirm buttons, like the dock's other controls (VR-10).
+    expect(byTestId('work-stop-keep')?.classList).toContain('btn-sm');
+    expect(byTestId('work-stop-confirm')?.classList).toContain('btn-sm');
   });
 
   it('describes a lone Ptah and a single agent in plain words', async () => {

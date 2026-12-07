@@ -155,6 +155,18 @@ describe('laneStatsRows', () => {
       { label: 'Elapsed', value: formatDuration(0) },
     ]);
   });
+
+  it('adds a Cost row for a lane that reports cost without tokens, as the header does (VR-11)', () => {
+    expect(
+      laneStatsRows(agent({ usageTotals: { costUsd: 0.42 }, startedAt: 1_000 }), 61_000),
+    ).toEqual([
+      { label: 'Cost', value: formatCost(0.42) },
+      { label: 'Elapsed', value: formatDuration(60_000) },
+    ]);
+    expect(
+      labels(laneStatsRows(agent({ usageTotals: { costUsd: Number.NaN } }), 0)),
+    ).not.toContain('Cost');
+  });
 });
 
 describe('headerMetrics', () => {

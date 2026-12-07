@@ -44,10 +44,46 @@ describe('CommandNodeStatsComponent', () => {
       'estimated',
     );
     expect(values[1].textContent?.trim()).toBe('9');
-    expect(values[1].querySelector('.tabular-nums')).not.toBeNull();
+    expect(values[1].parentElement?.className).toContain('[&>dd:first-of-type]:tabular-nums');
     expect(values[1].querySelector('.sr-only')).toBeNull();
     expect(values[2].textContent).toContain('<b>Read</b>');
     expect(values[2].querySelector('b')).toBeNull();
+    // Each row keeps a hover tooltip carrying its full displayed value.
+    const rows = [...host.querySelectorAll('[data-test="stats-row"]')];
+    expect(rows.map((row) => row.getAttribute('title'))).toEqual([
+      '~48.2k',
+      '9',
+      '<b>Read</b>',
+    ]);
+  });
+
+  it('keeps values stable across repeated node switches, never "Not set" (VR-03)', () => {
+    TestBed.configureTestingModule({ imports: [CommandNodeStatsComponent] });
+    const fixture = TestBed.createComponent(CommandNodeStatsComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    const nodes: CommandNodeStatsVm[] = [
+      { kind: 'lane', rows: [{ label: 'Ran', value: '3m 20s' }] },
+      { kind: 'session', rows: [{ label: 'Tokens', value: '48.2k' }, { label: 'Cost', value: '$0.42' }] },
+      { kind: 'lane', rows: [{ label: 'Ran', value: '1m 5s' }, { label: 'Cost', value: '$0.10' }] },
+      { kind: 'subagent', rows: [{ label: 'Elapsed', value: '12s' }, { label: 'Tokens', value: '9.1k', provisional: true }, { label: 'Tool uses', value: '4' }] },
+      { kind: 'lane', rows: [{ label: 'Ran', value: '3m 20s' }] },
+    ];
+    for (let round = 0; round < 2; round++) {
+      for (const vm of nodes) {
+        fixture.componentRef.setInput('vm', vm);
+        // One render pass only: a value that waits for a second pass would show "Not set" here.
+        fixture.detectChanges();
+        const rows = [...host.querySelectorAll('[data-test="stats-row"]')];
+        expect(rows.map((row) => row.querySelector('dt')?.textContent?.trim())).toEqual(vm.rows.map((r) => r.label));
+        rows.forEach((row, i) => {
+          const dd = row.querySelector('dd') as HTMLElement;
+          expect(dd.hasAttribute('data-ptah-description-empty')).toBe(false);
+          expect(dd.textContent).toContain(vm.rows[i].provisional ? `~${vm.rows[i].value}` : vm.rows[i].value);
+        });
+        expect(host.textContent).not.toContain('Not set');
+      }
+    }
+    fixture.destroy();
   });
 
   it('says data is missing when a known node has no figures', async () => {

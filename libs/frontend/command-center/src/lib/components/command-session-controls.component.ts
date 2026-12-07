@@ -42,7 +42,7 @@ let nextWorkId = 0;
           <span class="sr-only" [id]="detailId">{{ detail() }}</span>
           <ptah-inline-confirm class="work-confirm max-w-full" tone="danger"
             message="Stop all work?" [detail]="detail()"
-            confirmLabel="Stop work" cancelLabel="Keep working"
+            confirmLabel="Stop work" cancelLabel="Keep working" buttonSize="sm"
             confirmTestId="work-stop-confirm" cancelTestId="work-stop-keep"
             [attr.aria-describedby]="detailId"
             (confirm)="onConfirm()" (cancelled)="onCancelled()" />

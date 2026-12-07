@@ -1844,15 +1844,16 @@ describe('CommandCenterPageComponent', () => {
       fixture.destroy();
     });
 
-    it('shows the spoken caption, else a muted hint for the hovered sphere', () => {
+    it('shows only spoken or heard words in the dock caption, never a node hint (VR-05)', () => {
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
       fixture.detectChanges();
       const strip = (): HTMLElement | null =>
         fixture.nativeElement.querySelector('[data-testid="caption-strip"]');
       expect(strip()).toBeNull();
       hoveredNodeId.set('child:one');
+      store.select('child:one');
       fixture.detectChanges();
-      expect(strip()?.textContent).toContain('Selected: Child · running');
+      expect(strip()).toBeNull();
       store.setCaption('agent', 'Two agents are running.');
       fixture.detectChanges();
       expect(strip()?.textContent).toContain('Two agents are running.');

@@ -19,6 +19,7 @@ import type {
   MonitoredAgent,
   SubagentRecord,
 } from '@ptah-extension/chat-streaming';
+import { isLiveAgentStatus, type AgentStatus } from '@ptah-extension/shared';
 import {
   PtahButtonDirective,
   PtahSectionHeaderComponent,
@@ -73,6 +74,28 @@ interface RetainedTab {
 export const LIVE_START_BLOCK_REASON =
   'Send commands from the Command Center dock or by voice.';
 
+/** How an ended lane with no captured output finished. */
+const LANE_ENDED: Partial<Record<AgentStatus, string>> = {
+  completed: 'The agent finished.',
+  failed: 'The agent failed.',
+  timeout: 'The agent timed out.',
+  stopped: 'The agent was stopped.',
+};
+
+function laneHasOutput(agent: MonitoredAgent): boolean {
+  return (
+    agent.stdout.trim() !== '' ||
+    agent.stderr.trim() !== '' ||
+    agent.segments.length > 0 ||
+    agent.streamEvents.length > 0
+  );
+}
+
+/** A remount key list: tracked by `id`, not by identity, so Angular reports no NG0956. */
+function keyed(id: string | null): readonly { readonly id: string }[] {
+  return id === null ? [] : [{ id }];
+}
+
 /** A brief longer than this, or with more lines, offers "Show more". */
 const BRIEF_CLAMP_CHARS = 160;
 const BRIEF_CLAMP_LINES = 3;
@@ -115,34 +138,32 @@ const BRIEF_CLAMP_LINES = 3;
     @keyframes live-swap { from { opacity: 0; } to { opacity: 1; } }
   `,
   template: `
-    @if (retainedTabId(); as tabId) {
-      @for (id of [tabId]; track id) {
-        <div
-          class="live-embed relative min-h-0 flex-1"
-          [class.reduced]="reducedMotion()"
-          [hidden]="!embedShown()"
-          data-testid="live-embed"
-        >
-          <ptah-session-embed
-            class="block h-full min-h-0"
-            chrome="rail"
-            [tabId]="id"
-            [contentVisible]="visible() && embedShown()"
-            [focused]="focused() && embedShown()"
-            [readOnly]="true"
-            [startGuard]="startGuard"
-            [stopHandler]="stopHandler"
-            [cardActions]="cardActions"
-            [retainRailTranscript]="true"
-            [displayDock]="displayDock()"
-          />
-        </div>
-      }
+    @for (key of retainedKeys(); track key.id) {
+      <div
+        class="live-embed relative min-h-0 flex-1"
+        [class.reduced]="reducedMotion()"
+        [hidden]="!embedShown()"
+        data-testid="live-embed"
+      >
+        <ptah-session-embed
+          class="block h-full min-h-0"
+          chrome="rail"
+          [tabId]="key.id"
+          [contentVisible]="visible() && embedShown()"
+          [focused]="focused() && embedShown()"
+          [readOnly]="true"
+          [startGuard]="startGuard"
+          [stopHandler]="stopHandler"
+          [cardActions]="cardActions"
+          [retainRailTranscript]="true"
+          [displayDock]="displayDock()"
+        />
+      </div>
     }
     @switch (binding().kind) {
       @case ('subagent') {
         @if (subagentRecord(); as record) {
-          @for (id of [binding().nodeId]; track id) {
+          @for (key of nodeKeys(); track key.id) {
             <ptah-subagent-lane
               class="flex min-h-0 flex-1 flex-col"
               presentation="flat"
@@ -157,14 +178,25 @@ const BRIEF_CLAMP_LINES = 3;
       }
       @case ('lane') {
         @if (laneAgent(); as agent) {
-          @for (id of [binding().nodeId]; track id) {
+          @for (key of nodeKeys(); track key.id) {
             <div class="lane-scroll" data-testid="live-lane">
-              <ptah-agent-card
-                class="block"
-                presentation="flat"
-                [showStats]="false"
-                [agent]="agent"
-              />
+              @if (laneEmptyBody(); as body) {
+                <ptah-state-panel
+                  class="block py-[var(--ptah-space-6)]"
+                  state="empty"
+                  density="compact"
+                  [icon]="emptyIcon"
+                  [body]="body"
+                  data-testid="live-lane-empty"
+                />
+              } @else {
+                <ptah-agent-card
+                  class="block"
+                  presentation="flat"
+                  [showStats]="false"
+                  [agent]="agent"
+                />
+              }
             </div>
           }
         }
@@ -276,6 +308,17 @@ export class CommandLivePanelComponent {
     const binding = this.binding();
     return binding.kind === 'lane' ? binding.agent : null;
   });
+  /** The agent card renders nothing without output; the lane then shows its empty state (VR-04). */
+  protected readonly laneEmptyBody = computed<string | null>(() => {
+    const agent = this.laneAgent();
+    if (!agent || laneHasOutput(agent)) return null;
+    return isLiveAgentStatus(agent.status)
+      ? 'No output yet.'
+      : `No output was captured. ${LANE_ENDED[agent.status] ?? 'The agent ended.'}`;
+  });
+  /** One-item lists keyed by id: a new id remounts the view without identity tracking (CE-01). */
+  protected readonly retainedKeys = computed(() => keyed(this.retainedTabId()));
+  protected readonly nodeKeys = computed(() => keyed(this.binding().nodeId));
   private readonly none = computed(() => {
     const binding = this.binding();
     return binding.kind === 'none' ? binding : null;
