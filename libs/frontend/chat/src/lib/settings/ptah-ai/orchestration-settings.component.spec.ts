@@ -21,7 +21,6 @@ import { PtahInstrumentBandComponent } from '@ptah-extension/ui';
 import { OrchestrationSettingsComponent } from './orchestration-settings.component';
 import { SubagentCacheTtlSettingComponent } from './subagent-cache-ttl-setting.component';
 import { SessionBudgetSettingsComponent } from './session-budget-settings.component';
-import { LaneGuardsSettingsComponent } from './lane-guards-settings.component';
 import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-group.component';
 
 @Component({
@@ -39,14 +38,6 @@ class SubagentCacheTtlStub {}
   template: '<section data-testid="session-budget-settings">Budget</section>',
 })
 class SessionBudgetStub {}
-
-@Component({
-  selector: 'ptah-lane-guards-settings',
-  standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: '<section data-testid="lane-guards-settings">Guards</section>',
-})
-class LaneGuardsStub {}
 
 @Component({
   selector: 'ptah-advanced-settings-group',
@@ -89,9 +80,7 @@ describe('OrchestrationSettingsComponent', () => {
 
   async function setup(isElectron: boolean): Promise<void> {
     state = new StateStub();
-    call = jest.fn(async (method: string, params?: { key: string }) => {
-      if (method === 'agent:getConfig')
-        return rpcSuccess({ laneRepeatCallStopAt: 8 });
+    call = jest.fn(async (_method: string, params?: { key: string }) => {
       const values: Record<string, unknown> = {
         'sessionBudget.enabled': true,
         'sessionBudget.unit': 'tokens',
@@ -115,7 +104,6 @@ describe('OrchestrationSettingsComponent', () => {
           imports: [
             SubagentCacheTtlSettingComponent,
             SessionBudgetSettingsComponent,
-            LaneGuardsSettingsComponent,
             AdvancedSettingsGroupComponent,
           ],
         },
@@ -123,7 +111,6 @@ describe('OrchestrationSettingsComponent', () => {
           imports: [
             SubagentCacheTtlStub,
             SessionBudgetStub,
-            LaneGuardsStub,
             AdvancedGroupStub,
           ],
         },
@@ -153,7 +140,7 @@ describe('OrchestrationSettingsComponent', () => {
     expect(state.open).toHaveBeenCalledTimes(1);
   });
 
-  it('renders six summaries from real sources above the deferred sections', async () => {
+  it('renders five summaries from real sources above the deferred sections', async () => {
     await render();
     const band = fixture.debugElement.query(
       By.directive(PtahInstrumentBandComponent),
@@ -173,11 +160,6 @@ describe('OrchestrationSettingsComponent', () => {
         meta: '4,000,000 tokens',
       }),
       expect.objectContaining({
-        id: 'lane-guards',
-        label: 'Lane guards',
-        value: 'Handoff at 8',
-      }),
-      expect.objectContaining({
         id: 'routing',
         label: 'Routing',
         value: 'Off',
@@ -189,12 +171,14 @@ describe('OrchestrationSettingsComponent', () => {
       }),
       expect.objectContaining({ id: 'limits', label: 'Limits', value: '85%' }),
     ]);
-    expect(element.querySelectorAll('ptah-instrument-band li')).toHaveLength(6);
+    expect(element.querySelectorAll('ptah-instrument-band li')).toHaveLength(5);
     expect(
       element
         .querySelector('ptah-instrument-band')
         ?.compareDocumentPosition(
-          element.querySelector('[data-testid="lane-guards-settings"]') as Node,
+          element.querySelector(
+            '[data-testid="subagent-cache-ttl-placeholder"]',
+          ) as Node,
         ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(element.querySelector('ptah-subagent-cache-ttl-setting')).toBeNull();
@@ -206,19 +190,17 @@ describe('OrchestrationSettingsComponent', () => {
   });
 
   it('shows cost units and an off budget from saved replies', async () => {
-    call.mockImplementation(async (method: string, params?: { key: string }) =>
-      method === 'agent:getConfig'
-        ? rpcSuccess({})
-        : rpcSuccess({
-            success: true,
-            value: (
-              {
-                'sessionBudget.enabled': false,
-                'sessionBudget.unit': 'cost',
-                'sessionBudget.usd': 12.5,
-              } as Record<string, unknown>
-            )[params?.key ?? ''],
-          }),
+    call.mockImplementation(async (_method: string, params?: { key: string }) =>
+      rpcSuccess({
+        success: true,
+        value: (
+          {
+            'sessionBudget.enabled': false,
+            'sessionBudget.unit': 'cost',
+            'sessionBudget.usd': 12.5,
+          } as Record<string, unknown>
+        )[params?.key ?? ''],
+      }),
     );
     await render();
     expect(
@@ -228,7 +210,6 @@ describe('OrchestrationSettingsComponent', () => {
       By.directive(PtahInstrumentBandComponent),
     ).componentInstance as PtahInstrumentBandComponent;
     expect(band.segments()[1].value).toBe('Off');
-    expect(band.segments()[2].value).toBe('Handoff at 20');
   });
 
   it('uses warning segments when RPC reads fail', async () => {
@@ -239,7 +220,7 @@ describe('OrchestrationSettingsComponent', () => {
     ).componentInstance as PtahInstrumentBandComponent;
     expect(band.loading()).toBe(false);
     expect(band.segments().slice(1)).toEqual(
-      Array.from({ length: 5 }, () =>
+      Array.from({ length: 4 }, () =>
         expect.objectContaining({ value: 'Unavailable', tone: 'warn' }),
       ),
     );
@@ -315,7 +296,7 @@ describe('OrchestrationSettingsComponent', () => {
     expect(ttl()).not.toBeNull();
   });
 
-  it('keeps Lane guards independent from the viewport-deferred session budget card', async () => {
+  it('defers the session budget card behind a placeholder, after the TTL card', async () => {
     await render();
     const budget = () =>
       element.querySelector('[data-testid="session-budget-settings"]');
@@ -327,10 +308,6 @@ describe('OrchestrationSettingsComponent', () => {
       element.querySelector('[data-testid="session-budget-placeholder"]'),
     ).not.toBeNull();
     expect(budget()).toBeNull();
-    // Lane guards is intentionally direct: it must not depend on a viewport/defer trigger.
-    expect(
-      element.querySelector('[data-testid="lane-guards-settings"]'),
-    ).not.toBeNull();
     await block.render(DeferBlockState.Complete);
     await blocks[0].render(DeferBlockState.Complete);
     const ttl = element.querySelector(
@@ -339,15 +316,9 @@ describe('OrchestrationSettingsComponent', () => {
     expect(ttl?.compareDocumentPosition(budget() as Node)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    const guards = element.querySelector(
-      '[data-testid="lane-guards-settings"]',
-    );
-    expect(budget()?.compareDocumentPosition(guards as Node)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
   });
 
-  it('defers the advanced orchestration groups behind a one-row placeholder, after the session budget and Lane guards (TASK_2026_658)', async () => {
+  it('defers the advanced orchestration groups behind a one-row placeholder, after the session budget (TASK_2026_658)', async () => {
     await render();
     const groupIds = () =>
       Array.from(
@@ -372,14 +343,11 @@ describe('OrchestrationSettingsComponent', () => {
     const first = element.querySelector(
       '[data-testid="group-context-budgets"]',
     ) as Node;
-    for (const before of [
-      '[data-testid="session-budget-settings"]',
-      '[data-testid="lane-guards-settings"]',
-    ]) {
-      expect(
-        element.querySelector(before)?.compareDocumentPosition(first),
-      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    }
+    expect(
+      element
+        .querySelector('[data-testid="session-budget-settings"]')
+        ?.compareDocumentPosition(first),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it('keeps Codex controls out of Context management while preserving background queries', async () => {
@@ -413,7 +381,7 @@ describe('OrchestrationSettingsComponent', () => {
       expect(element.querySelector('ptah-host-routing-setting')).toBeNull();
       expect(element.querySelector('ptah-lane-rotation-setting')).toBeNull();
       expect(
-        element.querySelector('[data-testid="lane-guards-settings"]'),
+        element.querySelector('[data-testid="session-budget-settings"]'),
       ).not.toBeNull();
     }
   });

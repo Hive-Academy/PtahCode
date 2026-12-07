@@ -9,7 +9,6 @@ import { PtahInstrumentBandComponent } from '@ptah-extension/ui';
 import { ContextOverviewStore } from './context-overview.store';
 import { SubagentCacheTtlSettingComponent } from './subagent-cache-ttl-setting.component';
 import { SessionBudgetSettingsComponent } from './session-budget-settings.component';
-import { LaneGuardsSettingsComponent } from './lane-guards-settings.component';
 import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-group.component';
 
 /**
@@ -17,7 +16,7 @@ import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-gr
  * do not change). Opens the shared state itself, because a user can land on this tab first and the subagent cache TTL
  * reads it.
  *
- * Contains prompt caching, session budgets, lane guards and deferred context budget / background query groups.
+ * Contains prompt caching, session budgets and deferred context budget / background query groups.
  * Routing suggestions and executor rotation live on the Decision matrix page. Saves use the page toast.
  *
  * The field grids of this page use a wider column minimum (14.5rem): the long field labels and unit suffixes
@@ -37,7 +36,6 @@ import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-gr
     PtahInstrumentBandComponent,
     SubagentCacheTtlSettingComponent,
     SessionBudgetSettingsComponent,
-    LaneGuardsSettingsComponent,
     AdvancedSettingsGroupComponent,
   ],
   template: `
@@ -72,11 +70,8 @@ import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-gr
         ></div>
       }
 
-      <!-- Independent of the tall budget form: guards are small and should always be available. -->
-      <ptah-lane-guards-settings />
-
       <!-- Advanced orchestration values (TASK_2026_658): one chunk, loaded when scrolled into view, below the session
-           budget and the always-available Lane guards; the placeholder is one row. -->
+           budget; the placeholder is one row. -->
       @defer (on viewport) {
         <ptah-advanced-settings-group
           groupId="context-budgets"
