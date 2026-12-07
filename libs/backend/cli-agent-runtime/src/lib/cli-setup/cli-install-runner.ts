@@ -93,6 +93,8 @@ interface ActiveRun {
   stopping: boolean;
   /** The installer closed; its pid may already belong to another process. */
   closed: boolean;
+  /** The installer's exit code, once it closed. */
+  closeCode: number | null;
   /** Set once the run reached a final status; later events are ignored. */
   finished: boolean;
 }
@@ -117,10 +119,11 @@ export class CliInstallRunner {
   private readonly starting = new Set<CliSetupProviderId>();
   private killPreloaded = false;
   /**
-   * Bumped by `terminateAll()`. A start whose pre-checks span a quit sees a
-   * new generation and does not spawn; a vetoed quit leaves later starts free.
+   * Set by `terminateAll()`. The host's `will-quit` sequence is one-shot and
+   * commits to the quit, so no installer may start after it: neither a start
+   * that arrives later nor one whose pre-checks span it.
    */
-  private generation = 0;
+  private quitting = false;
 
   constructor(private readonly deps: CliInstallRunnerDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -149,12 +152,12 @@ export class CliInstallRunner {
     }
     const installer = nativeInstallerFor(providerId, this.platform);
     if (!installer) return { ok: false, reason: 'no-installer' };
+    if (this.quitting) return { ok: false, reason: 'unavailable' };
     if (this.active.has(providerId) || this.starting.has(providerId)) {
       return { ok: false, reason: 'already-running' };
     }
 
     this.starting.add(providerId);
-    const generation = this.generation;
     let command: InstallerCommand | null;
     try {
       if (await this.isAlreadyInstalled(providerId)) {
@@ -165,7 +168,7 @@ export class CliInstallRunner {
       this.starting.delete(providerId);
     }
     if (!command) return { ok: false, reason: 'no-installer' };
-    if (generation !== this.generation) {
+    if (this.quitting) {
       // The app began to quit during the pre-checks: spawning now would leave
       // an installer that terminateAll() never saw.
       this.deps.logger.info(`[cli-setup] install ${providerId} skipped at quit`);
@@ -193,15 +196,15 @@ export class CliInstallRunner {
    * timers cleared, nothing published to a renderer that is going away.
    */
   terminateAll(): void {
-    this.generation += 1;
+    this.quitting = true;
     for (const [providerId, run] of [...this.active]) {
       if (run.finished) continue;
       run.stopping = true;
       run.finished = true;
       this.clearTimers(run);
       this.active.delete(providerId);
-      // Not published, but kept: if a will-quit listener vetoes the quit, a
-      // later getState() must not report a run that no longer exists.
+      // Not published, but kept: getState() must not report a run that no
+      // longer exists while the quit sequence drains.
       run.state = { ...run.state, status: 'cancelled', endedAt: this.now() };
       this.states.set(providerId, run.state);
       this.deps.logger.info(`[cli-setup] install ${providerId} abandoned at quit`);
@@ -353,6 +356,7 @@ export class CliInstallRunner {
       dirty: false,
       stopping: false,
       closed: false,
+      closeCode: null,
       finished: false,
     };
     this.active.set(providerId, run);
@@ -371,6 +375,7 @@ export class CliInstallRunner {
     });
     handle.once('close', (code) => {
       run.closed = true;
+      run.closeCode = code;
       if (run.stopping) return;
       void this.onClose(providerId, run, code);
     });
@@ -490,8 +495,13 @@ export class CliInstallRunner {
     let killError: unknown = null;
     try {
       const pid = await run.handle.whenSpawned;
-      // Closed already: the pid may belong to another process by now.
-      if (pid !== null && !run.closed) {
+      if (run.closed) {
+        // The installer exited on its own before the kill: its pid may belong
+        // to another process by now, and its real exit decides the outcome.
+        await this.onClose(providerId, run, run.closeCode);
+        return false;
+      }
+      if (pid !== null) {
         await this.killTree(pid, 'SIGKILL', (error: unknown) => {
           killError ??= error;
         });

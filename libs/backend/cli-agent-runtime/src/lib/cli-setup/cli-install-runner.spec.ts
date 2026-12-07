@@ -267,14 +267,24 @@ describe('CliInstallRunner', () => {
       expect(t.logger.warn).toHaveBeenCalledWith('[cli-setup] install kimi-cli tree kill failed', expect.any(Error));
     });
 
-    it('cancel does not signal a pid whose installer closed meanwhile', async () => {
-      const t = setup();
+    it('cancel does not signal a pid whose installer closed meanwhile; the real exit decides', async () => {
+      const t = setup({}, { afterRefresh: [row('kimi')] });
       await t.runner.start('kimi-cli', t.onState);
       const cancelled = t.runner.cancel('kimi-cli');
       t.handles[0].emit('close', 0, null);
-      await expect(cancelled).resolves.toBe(true);
+      await expect(cancelled).resolves.toBe(false);
       expect(t.killTree).not.toHaveBeenCalled();
-      expect(t.runner.getState('kimi-cli')?.status).toBe('cancelled');
+      expect(t.runner.getState('kimi-cli')?.status).toBe('succeeded');
+      expect(t.states.some((s) => s.status === 'cancelled')).toBe(false);
+    });
+
+    it('a cancel that races a failing exit reports the exit, not cancelled', async () => {
+      const t = setup();
+      await t.runner.start('kimi-cli', t.onState);
+      const cancelled = t.runner.cancel('kimi-cli');
+      t.handles[0].emit('close', 3, null);
+      await expect(cancelled).resolves.toBe(false);
+      expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'failed', exitCode: 3, errorCode: 'exit-nonzero' });
     });
 
     it('cancel with nothing running is false', async () => {
@@ -346,14 +356,15 @@ describe('CliInstallRunner', () => {
       expect(t.runner.getState('kimi-cli')?.status).toBe('cancelled');
     });
 
-    it('leaves no running state behind, so a vetoed quit frees the provider', async () => {
+    it('leaves no running state behind and refuses later starts', async () => {
       const t = setup();
       await t.runner.start('kimi-cli', t.onState);
       const published = t.states.length;
       t.runner.terminateAll();
       expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'cancelled', endedAt: 1000 });
       expect(t.states).toHaveLength(published);
-      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toMatchObject({ ok: true });
+      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toEqual({ ok: false, reason: 'unavailable' });
+      expect(t.spawner.spawnProcess).toHaveBeenCalledTimes(1);
     });
 
     it('a start whose pre-checks span the quit does not spawn', async () => {
