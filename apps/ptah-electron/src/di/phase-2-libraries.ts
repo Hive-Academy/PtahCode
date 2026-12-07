@@ -84,7 +84,7 @@ import {
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
-import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
+import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
 import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
@@ -178,6 +178,11 @@ import {
   ElectronWalCheckpointWorkerFactory,
   WAL_CHECKPOINT_WORKER_FILE,
 } from '../services/platform/electron-wal-checkpoint-worker-factory';
+import {
+  ElectronUsageImportWorkerFactory,
+  USAGE_IMPORT_WORKER_FILE,
+} from '../services/platform/electron-usage-import-worker-factory';
+import { createUsageImportWorkerClient, USAGE_IMPORT_WORKER_CLIENT } from '../activation/usage-import-start';
 import { MetadataGatewaySessionLister } from '../services/gateway/metadata-gateway-session-lister';
 import { ElectronSetupWizardService } from '../services/electron-setup-wizard.service';
 import { ElectronSkillRepropagation } from '../activation/skill-repropagation';
@@ -314,8 +319,22 @@ export function registerPhase2Libraries(
       realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
     }),
   });
-  container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
-  container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });
+  // The import runs in its own utility process (TASK_2026_2254_b94b keeps
+  // transcript scans off main). Trigger, refresh and health resolve to the
+  // worker client; `startUsageImportAfterMigrations` forks it after boot.
+  // The service registrations above stay so the CLI-shaped service resolves.
+  const usageImportWorkerPath = path.join(
+    (globalThis as unknown as { __dirname?: string }).__dirname ?? path.join(os.homedir(), '.ptah'),
+    USAGE_IMPORT_WORKER_FILE,
+  );
+  container.register(USAGE_IMPORT_WORKER_CLIENT, {
+    useFactory: instanceCachingFactory(() =>
+      createUsageImportWorkerClient(container, new ElectronUsageImportWorkerFactory(usageImportWorkerPath), logger),
+    ),
+  });
+  container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: USAGE_IMPORT_WORKER_CLIENT });
+  container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: USAGE_IMPORT_WORKER_CLIENT });
+  container.register(USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH, { useToken: USAGE_IMPORT_WORKER_CLIENT });
   container.registerSingleton(RepositoryIdentityBackfillService);
   // MUST precede registerSdkServices: PluginLoaderService injects the external
   // consent store as its allowlist source. Its late `initialize()` runs from

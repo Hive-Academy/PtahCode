@@ -35,6 +35,7 @@ import { startReviewWorker } from './review-worker.activation';
 import { startTaskEndHook } from './task-end-hook.activation';
 import { startSearchWorkerAfterMigrations } from './search-worker-prestart';
 import { startWalCheckpointsAfterMigrations } from './wal-checkpoint-start';
+import { startUsageImportAfterMigrations } from './usage-import-start';
 import { startTableSizeReportAfterMigrations } from './table-size-report-start';
 import { REVIEW_CORE_TOKENS } from '@ptah-extension/review-core';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
@@ -286,6 +287,13 @@ export function createHeavyServicesBooter(
     // Migrated: move WAL checkpoints out of main-thread COMMITs (fix 11).
     if (thoth.sqliteConnection?.isOpen) {
       refs.walCheckpointScheduler = startWalCheckpointsAfterMigrations(container);
+    }
+    // Background usage import in its own utility process (TASK_2026_2422). It
+    // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the
+    // connection above; it waits for the session store itself plus a 20 s
+    // delay. Once per app: later workspace boots keep the first handle.
+    if (refs.usageImportWorker === null && !signal.aborted) {
+      refs.usageImportWorker = startUsageImportAfterMigrations(container, signal);
     }
     coordinator.setPhase('harness', 'Syncing skills and agents');
     refs.memoryCurator = thoth.memoryCurator;

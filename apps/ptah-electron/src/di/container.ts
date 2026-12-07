@@ -48,8 +48,10 @@ export class ElectronDIContainer {
     registerPhase4Handlers(root, logger);
     // Start after every phase so eager recorder resolution sees the complete graph.
     startAndRegisterLaneOutcomes(root, logger, { observeSubagentEnded: true });
-    // TASK_2026_2254_b94b: transcript scans caused a main-process hang.
-    // A later transcript import must run off the main thread.
+    // TASK_2026_2254_b94b: transcript scans caused a main-process hang, so the
+    // reconciliation service is never started here. The import runs in the
+    // usage import utility process (`startUsageImportAfterMigrations`, from
+    // the heavy boot); only the repository identity backfill runs on main.
     if (repositoryBackfillAvailable(root)) {
       root.resolve(RepositoryIdentityBackfillService).start();
     }

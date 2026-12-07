@@ -79,6 +79,9 @@ export const UsageRepositoryTotalsSchema = z.object({
   knownCostMicroUsd: count.nullable(),
   hasUnknownTokens: z.boolean(),
   valuationPartialReason: z.string().max(500).optional(),
+  // Valid combinations: `worktrees` and `worktreeCount` together (the count is
+  // the full total, `worktrees` may be a capped subset) with no reason; or only
+  // `worktreeTotalsUnavailableReason`; or none of the three.
   worktrees: z.array(UsageWorktreeTotalsSchema).max(1000).optional(),
   worktreeCount: count.optional(),
   /**

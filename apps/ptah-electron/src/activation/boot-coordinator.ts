@@ -218,6 +218,14 @@ export interface BootRefs extends ThothRuntimeRefs {
    */
   searchWorker: { dispose: () => Promise<void> } | null;
   /**
+   * The background usage import handle from `startUsageImportAfterMigrations`
+   * (TASK_2026_2422). `dispose()` cancels a pending start, posts `shutdown` to
+   * the import `utilityProcess` and settles once it has exited (bounded at
+   * 2 s, then killed). The worker writes `sessions.sqlite`, so the chain awaits
+   * this before `SQLite close`. Null when no session store is registered.
+   */
+  usageImportWorker: { dispose: () => Promise<void> } | null;
+  /**
    * `TOKENS.TREE_SITTER_PARSER_SERVICE`, the instance phase 2 already built
    * (its registration resolves it). `dispose()` stops the tree-sitter
    * `utilityProcess` and settles every waiting parse with an error; it
@@ -265,6 +273,7 @@ export function createEmptyBootRefs(): BootRefs {
     walCheckpointScheduler: null,
     workspaceWatcher: null,
     searchWorker: null,
+    usageImportWorker: null,
     treeSitterParser: null,
     resolvedStateStorage: null,
   };

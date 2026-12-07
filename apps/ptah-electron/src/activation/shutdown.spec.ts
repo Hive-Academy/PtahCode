@@ -30,6 +30,7 @@ import {
   MCP_GATEWAY_DISPOSE_BUDGET_MS,
   RUN_CHECK_KILL_BUDGET_MS,
   TASK_END_HOOK_STOP_BUDGET_MS,
+  USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
   CODEX_DISPOSE_BUDGET_MS,
   PROVIDER_SESSION_DISPOSE_BUDGET_MS,
   PROVIDER_SESSION_LEDGER_FLUSH_BUDGET_MS,
@@ -298,6 +299,39 @@ describe('will-quit — the run-check kill', () => {
     await jest.advanceTimersByTimeAsync(1);
     await flushMicrotasks();
     expect(order).toEqual(['task-end dispose', 'task-end wait', 'sqliteConnection', 'diagnostics']);
+  });
+
+  it('disposes and awaits the usage import worker before SQLite close', async () => {
+    const order: string[] = [];
+    let exited!: () => void;
+    const refs = minimalRefs(order);
+    refs.usageImportWorker = {
+      dispose: () => new Promise<void>((resolve) => {
+        order.push('usage import dispose');
+        exited = resolve;
+      }),
+    };
+    expect(requiresDeferredDisposal(refs)).toBe(true);
+    expect(handleWillQuit(quitDeps(refs))).toBe(false);
+    await flushMicrotasks();
+    expect(order).toEqual(['usage import dispose']);
+    exited();
+    await flushMicrotasks();
+    expect(order).toEqual(['usage import dispose', 'sqliteConnection', 'diagnostics']);
+  });
+
+  it('stops waiting for the usage import worker at its budget', async () => {
+    const order: string[] = [];
+    const refs = minimalRefs(order);
+    refs.usageImportWorker = {
+      dispose: () => new Promise<void>(() => { order.push('usage import dispose'); }),
+    };
+    expect(handleWillQuit(quitDeps(refs))).toBe(false);
+    await jest.advanceTimersByTimeAsync(USAGE_IMPORT_WORKER_EXIT_BUDGET_MS - 1);
+    expect(order).toEqual(['usage import dispose']);
+    await jest.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(order).toEqual(['usage import dispose', 'sqliteConnection', 'diagnostics']);
   });
 
   it('treats a null task-end hook as nothing to wait for', () => {

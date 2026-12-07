@@ -52,7 +52,8 @@ import {
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
 import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
-import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
+import { PERSISTENCE_TOKENS, SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
+import { USAGE_IMPORT_WORKER_CLIENT } from '../activation/usage-import-start';
 import { CODEX_SIGN_IN_QUIT_HANDLE } from './codex-login-composition';
 import { REVIEW_SYNC_TOKENS } from '../services/review/review-sync-schedule.service';
 
@@ -183,6 +184,11 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['USAGE_RECONCILIATION_REFRESH', USAGE_RECONCILIATION_TOKENS.REFRESH],
   ['USAGE_RECONCILIATION_IMPORT_COLLECTORS', USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS],
   ['REPOSITORY_IDENTITY_BACKFILL', RepositoryIdentityBackfillService],
+  // Background usage import (TASK_2026_2422): the worker client is the trigger,
+  // refresh and health; the session store is what the import start awaits.
+  ['USAGE_IMPORT_WORKER_CLIENT', USAGE_IMPORT_WORKER_CLIENT],
+  ['USAGE_RECONCILIATION_IMPORT_HEALTH', USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH],
+  ['SESSION_STORE_DATABASE', SessionStoreDatabase],
   // MCP gateway (TASK_2026_979), bound by registerCliAgentRuntimeServices in
   // phase 2 because Electron registers the auth secrets service in phase 1.
   ['MCP_GATEWAY', PLATFORM_TOKENS.MCP_GATEWAY],
