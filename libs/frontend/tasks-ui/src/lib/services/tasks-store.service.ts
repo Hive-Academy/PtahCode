@@ -1447,6 +1447,7 @@ export class TasksStore {
         this._prScanError.set(result.error ?? 'request failed');
       }
     } catch (error: unknown) {
+      // degradation-audit: reported - the failure is shown in the drawer through prScanError; a stale answer is dropped.
       if (!isCurrent()) return;
       this._prScanPending.set(false);
       this._prScanStatus.set(null);
