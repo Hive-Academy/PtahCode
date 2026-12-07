@@ -3275,7 +3275,10 @@ async function handleIndividualTool(
       // typed `{ ok: false, error }` object, so these cases stay thin and the
       // agent gets a machine-readable refusal rather than a thrown string.
       case 'ptah_task_create': {
-        const result = await ptahAPI.tasks.create(args);
+        const sessionId = getCallerSessionId()?.trim();
+        const result = sessionId
+          ? await ptahAPI.tasks.create(args, sessionId)
+          : await ptahAPI.tasks.create(args);
         return await createToolSuccessResponse(
           request,
           JSON.stringify(result),
