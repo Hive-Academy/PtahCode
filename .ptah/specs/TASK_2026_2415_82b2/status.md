@@ -364,3 +364,32 @@ until this PR merges and the app reloads.
   re-linking scenario was asked for), and the five known backfill tasks all
   have their branch/PR known up front, so this edge case has no current
   trigger; flagging in case a future task wants that convergence.
+
+---
+
+# Status — Successor session resume (provider-error recovery)
+
+The prior session ended unexpectedly with no handoff file. Re-verified state
+instead of redoing work:
+
+- Worktree clean, branch `fix/task-close-out-links` up to date with
+  `origin/fix/task-close-out-links` at `b288bd27cc` — nothing uncommitted.
+- Linked this session to `TASK_2026_2415_82b2` via `ptah_session_link_task`
+  (the prior session had not done this before ending).
+- PR #1696 is open, task.md is `in_review`. `gh pr checks 1696`: every
+  functional CI job passes (lint, typecheck, test shards 1-4, electron-e2e
+  shards 1-4, git-real-git × 3 OS, scan, docs-build, GitGuardian). The only
+  non-passing check is the automated `PtahCode Review` bot, state `error`/
+  "partial": both runs (`3a752f9029`, `b288bd27cc`) report **0 verified
+  findings** (5-7 unverified items held locally, never posted as PR
+  comments) — nothing actionable to fix. CodeRabbit hit its OSS rate limit
+  and skipped the diff entirely (no findings posted either).
+- No unresolved human or bot review comments exist on the PR
+  (`gh api .../issues/1696/comments` has only the CodeRabbit rate-limit
+  notice and the PtahCode review summary, both already accounted for above).
+- Scope 3 (backfill) remains correctly deferred: it requires this PR merged
+  and the app rebuilt/reloaded first, per the PR body's documented table of
+  5 `ptah_task_close_out` calls (taskId/branch/prNumber). Not runnable yet.
+
+No code changes made this session. Task is implementation-complete,
+reviewed, and CI-green; waiting on human merge.
