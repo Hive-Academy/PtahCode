@@ -19,6 +19,11 @@ describe('isAllowedPdfViewerFrameUrl', () => {
     `${viewer}/d651c29e-91f3-41b8-8be7-c8b864cbaacf?x=1`,
     `${viewer}/d651c29e-91f3-41b8-8be7-c8b864cbaacf#frag`,
     `${viewer}/d651c29e-91f3-41b8-8be7-c8b864cbaacf/extra`,
+    `${viewer}/d651c29e-91f3-41b8-8be7-c8b864cbaacf/`,
+    `${viewer}/D651C29E-91F3-41B8-8BE7-C8B864CBAACF`,
+    'chrome-extension://MHJFBMDGCFJBBPAEOJOFOHOEFGIEHJAI/d651c29e-91f3-41b8-8be7-c8b864cbaacf',
+    'chrome-extension://user@mhjfbmdgcfjbbpaeojofohoefgiehjai/d651c29e-91f3-41b8-8be7-c8b864cbaacf',
+    'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai:8080/d651c29e-91f3-41b8-8be7-c8b864cbaacf',
     'https://mhjfbmdgcfjbbpaeojofohoefgiehjai/d651c29e-91f3-41b8-8be7-c8b864cbaacf',
     'not a url',
   ])('blocks subframe navigation to %s', (target) => {

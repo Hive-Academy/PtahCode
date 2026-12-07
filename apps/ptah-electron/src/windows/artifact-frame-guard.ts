@@ -21,7 +21,7 @@ export function isAllowedRendererBlobFrameUrl(target: string): boolean {
 /** Chromium's built-in PDF viewer extension. The ID is fixed in Chromium. */
 const PDF_VIEWER_EXTENSION_ID = 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
 const UUID_PATH =
-  /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * The stream frame of Chromium's built-in PDF viewer
@@ -35,6 +35,7 @@ export function isAllowedPdfViewerFrameUrl(target: string): boolean {
     const url = new URL(target);
     return url.protocol === 'chrome-extension:' &&
       url.hostname === PDF_VIEWER_EXTENSION_ID &&
+      !url.username && !url.password && !url.port &&
       UUID_PATH.test(url.pathname) && !url.search && !url.hash;
   } catch {
     // degradation-audit: reported — `false` is the guard's invalid-URL result.
