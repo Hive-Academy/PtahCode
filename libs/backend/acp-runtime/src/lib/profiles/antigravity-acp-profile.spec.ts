@@ -26,6 +26,7 @@ import {
   ANTIGRAVITY_CHAT_ASK_MODE,
   ANTIGRAVITY_PLAN_EXIT_TITLE,
   antigravityAcpProfile,
+  antigravityApiKeyEnv,
   antigravityGrantsWithoutAutoApprove,
   antigravityInstructionsMeta,
   antigravitySkipsPermissions,
@@ -127,6 +128,34 @@ describe('antigravityAcpProfile — spawn', () => {
     const posix = withPlatform('linux', () => antigravityAcpProfile.buildSpawn(base));
     expect(posix.env).toBeUndefined();
     expect(posix.needsConsole).toBeUndefined();
+  });
+
+  it('merges a stored API key env into the spawn on every platform', () => {
+    const keyed = { ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } };
+    expect(withPlatform('linux', () => antigravityAcpProfile.buildSpawn(keyed).env)).toEqual({
+      mode: 'merge',
+      set: { GEMINI_API_KEY: 'AIza-test' },
+    });
+    expect(withPlatform('win32', () => antigravityAcpProfile.buildSpawn(keyed))).toMatchObject({
+      env: { mode: 'merge', set: { GEMINI_API_KEY: 'AIza-test', NODE_PTY_USE_CONPTY: '0' } },
+      needsConsole: true,
+    });
+  });
+
+  it('asks for gemini-api-key auth only when a key env is present', () => {
+    const method = antigravityAcpProfile.authMethod;
+    expect(typeof method).toBe('function');
+    if (typeof method !== 'function') return;
+    expect(method({ ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } })).toBe('gemini-api-key');
+    expect(method(base)).toBeUndefined();
+    expect(method({ ...base, apiKeyEnv: {} })).toBeUndefined();
+  });
+
+  it('builds the key env from a stored key, trimmed, and none from a blank one', () => {
+    expect(antigravityApiKeyEnv(' AIza-test ')).toEqual({ GEMINI_API_KEY: 'AIza-test' });
+    expect(antigravityApiKeyEnv('   ')).toBeUndefined();
+    expect(antigravityApiKeyEnv(null)).toBeUndefined();
+    expect(antigravityApiKeyEnv(undefined)).toBeUndefined();
   });
 });
 

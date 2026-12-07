@@ -93,6 +93,12 @@ export interface ProviderSessionOpenRequest {
   readonly attach?: ProviderSessionAttach;
   readonly approvals: ProviderApprovalSink;
   readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  /**
+   * Provider API-key variables from Ptah's secret store (e.g. agy's
+   * `GEMINI_API_KEY`), set on the agent process only. Absent: the agent uses
+   * its own sign-in.
+   */
+  readonly apiKeyEnv?: Readonly<Record<string, string>>;
   readonly consumer: 'chat' | 'lane';
   /** The lane's agent id, or the chat session id. */
   readonly runId: string;

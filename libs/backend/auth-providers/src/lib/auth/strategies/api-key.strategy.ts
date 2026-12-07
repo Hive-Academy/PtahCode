@@ -488,8 +488,12 @@ export class ApiKeyStrategy implements IAuthStrategy {
         );
       }
 
+      // Scoped to `authEnv` only (GitHub issue #1582): a global `process.env`
+      // write here would leak this key to every child process the host
+      // spawns, including unrelated CLI lanes (agy, Grok) that inherit the
+      // full host env. `authEnv` is the carrier the Claude SDK query path
+      // actually reads (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
       authEnv.ANTHROPIC_API_KEY = apiKey.trim();
-      process.env['ANTHROPIC_API_KEY'] = apiKey.trim();
       details.push(
         `API key from SecretStorage (pay-per-token, format ${
           isValidFormat ? 'valid' : 'INVALID'
@@ -511,8 +515,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] WARNING: Environment API key format may be invalid`,
         );
       }
+      // Already present in the host env (that is where `envApiKey` came
+      // from); only `authEnv` needs it, for the same reason as above.
       authEnv.ANTHROPIC_API_KEY = envApiKey;
-      process.env['ANTHROPIC_API_KEY'] = envApiKey;
 
       details.push(
         `API key from environment (pay-per-token, format ${

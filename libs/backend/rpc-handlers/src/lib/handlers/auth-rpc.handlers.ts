@@ -229,6 +229,7 @@ export class AuthRpcHandlers {
       providerModels,
       connectionChecks,
       invalidateAuthStatusCache,
+      codexLogin,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
       logger,

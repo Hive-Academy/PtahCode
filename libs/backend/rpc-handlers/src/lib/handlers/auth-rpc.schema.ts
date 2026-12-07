@@ -25,6 +25,16 @@
 import { z } from 'zod';
 import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
 
+/**
+ * Secret-storage ids `auth:setApiKey` writes to that have no `AnthropicProvider`
+ * registry entry: the Codex App Server key and the Antigravity (agy) Gemini
+ * key (#1582). Distinct from the registry's `'openai-codex'` (an unrelated
+ * Anthropic-compatible proxy route) and `'antigravity-cli'` (the registry id
+ * of agy's OAuth connection card).
+ */
+export const CODEX_API_KEY_PROVIDER_ID = 'codex';
+export const ANTIGRAVITY_API_KEY_PROVIDER_ID = 'antigravity';
+
 /** Secret-only direct Anthropic credential write. Never include input in errors. */
 export const AuthSetDirectAnthropicApiKeySchema = z
   .object({ apiKey: z.string().max(512).trim().min(1).nullable() })
@@ -73,7 +83,11 @@ export const AuthDeleteStoredKeySchema = z.object({
     .string()
     .min(1)
     .refine(
-      (id) => id === 'anthropic' || getAnthropicProvider(id) !== undefined,
+      (id) =>
+        id === 'anthropic' ||
+        id === CODEX_API_KEY_PROVIDER_ID ||
+        id === ANTIGRAVITY_API_KEY_PROVIDER_ID ||
+        getAnthropicProvider(id) !== undefined,
       {
         message: 'Unknown provider id',
       },

@@ -46,9 +46,10 @@ import type { SessionUsageTotals } from '@ptah-extension/platform-core';
 /**
  * How a profile's sign-in bills. Antigravity, Grok, and Kimi run on the user's
  * signed-in account (a plan), so a priced turn is a published-rate value
- * covered by that plan. OpenCode can bill any provider key: unknown.
+ * covered by that plan. OpenCode can bill any provider key: unknown. A session
+ * the user signed in with a Ptah-stored API key bills that key: `api-key`.
  */
-export type ProviderSessionBillingMode = 'subscription' | 'unknown';
+export type ProviderSessionBillingMode = 'subscription' | 'api-key' | 'unknown';
 
 const BILLING_BY_PROFILE: Readonly<Record<string, ProviderSessionBillingMode>> =
   {
@@ -57,9 +58,15 @@ const BILLING_BY_PROFILE: Readonly<Record<string, ProviderSessionBillingMode>> =
     kimi: 'subscription',
   };
 
+/**
+ * @param billingBasis - The session's seed `billingBasis`: `api-key` when the
+ *   session runs on a Ptah-stored API key, which overrides the profile's plan.
+ */
 export function providerSessionBillingMode(
   profile: string,
+  billingBasis?: 'api-key',
 ): ProviderSessionBillingMode {
+  if (billingBasis === 'api-key') return 'api-key';
   return Object.hasOwn(BILLING_BY_PROFILE, profile)
     ? BILLING_BY_PROFILE[profile]
     : 'unknown';

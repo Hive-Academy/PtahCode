@@ -288,6 +288,8 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     readonly script?: (agent: FakeAcpAgent) => void;
     readonly seam?: Partial<AntigravityAcpSeam>;
     readonly logger?: Logger;
+    /** The stored-key reader the adapter gets (production: `IAuthSecretsService`). */
+    readonly authSecrets?: { getProviderKey(id: string): Promise<string | undefined> };
   }
 
   /** One adapter and every ACP agent its lanes opened, in spawn order. */
@@ -333,7 +335,7 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         return transport;
       },
       ...setup.seam,
-    });
+    }, setup.authSecrets);
     return { adapter, agents, transports, spawns };
   }
 
@@ -408,6 +410,36 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       .filter((content) => content !== undefined && lines.includes(content));
     expect(shown).toEqual(['kept one', 'kept two']);
     lane.handle.abort.abort();
+  });
+
+  describe('stored Gemini API key', () => {
+    it('puts the stored antigravity key in the agent env as GEMINI_API_KEY', async () => {
+      const getProviderKey = jest.fn(async () => '  AIza-test  ');
+      const rig = laneRig(TOOL_USE, () => 'result', { authSecrets: { getProviderKey } });
+      const lane = await runLane(rig);
+      await expect(lane.handle.done).resolves.toBe(0);
+      lane.handle.abort.abort();
+      expect(getProviderKey).toHaveBeenCalledWith('antigravity');
+      expect(lane.spawn().env['GEMINI_API_KEY']).toBe('AIza-test');
+    });
+
+    it.each([
+      ['no stored key', { getProviderKey: async () => undefined }],
+      ['a blank stored key', { getProviderKey: async () => '   ' }],
+      ['no key reader', undefined],
+    ])('leaves GEMINI_API_KEY to the host env with %s', async (_label, authSecrets) => {
+      const realKey = process.env['GEMINI_API_KEY'];
+      delete process.env['GEMINI_API_KEY'];
+      try {
+        const rig = laneRig(TOOL_USE, () => 'result', { authSecrets });
+        const lane = await runLane(rig);
+        await expect(lane.handle.done).resolves.toBe(0);
+        lane.handle.abort.abort();
+        expect(lane.spawn().env['GEMINI_API_KEY']).toBeUndefined();
+      } finally {
+        if (realKey !== undefined) process.env['GEMINI_API_KEY'] = realKey;
+      }
+    });
   });
 
   describe('version floor', () => {

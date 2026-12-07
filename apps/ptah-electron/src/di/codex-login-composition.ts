@@ -9,6 +9,7 @@ import {
 import {
   CODEX_MIN_SUPPORTED_VERSION,
   CODEX_RUNTIME_TOKENS,
+  CodexAccountLoginClient,
   CodexExecutableUnavailableError,
   type CodexSelectionSnapshotPort,
 } from '@ptah-extension/codex-runtime';
@@ -57,6 +58,10 @@ export function registerElectronCodexReadinessAndLogin(
 
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_LOGIN, {
     useFactory: instanceCachingFactory((c) => {
+      const apiKeyLogin = CodexAccountLoginClient.forHost({
+        spawner: c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+        executable: async () => (await selection()).selected,
+      });
       created = new CodexLoginService({
         selection,
         codexAuth: c.resolve<ICodexAuthService>(
@@ -73,6 +78,7 @@ export function registerElectronCodexReadinessAndLogin(
           PLATFORM_TOKENS.USER_INTERACTION,
         ),
         logger,
+        apiKeyLogin,
       });
       return created;
     }),

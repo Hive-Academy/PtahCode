@@ -87,6 +87,12 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
     expect(providerSessionBillingMode('opencode')).toBe('unknown');
   });
 
+  it('bills a session on a stored API key as api-key, over the profile plan', () => {
+    expect(providerSessionBillingMode('antigravity', 'api-key')).toBe('api-key');
+    expect(providerSessionBillingMode('opencode', 'api-key')).toBe('api-key');
+    expect(providerSessionBillingMode('antigravity', undefined)).toBe('subscription');
+  });
+
   it('sums the session lifetime tokens, turns and time across turns', () => {
     const ledger = new ProviderSessionUsageLedger('s1', 'subscription', false);
     ledger.record('gemini-4-hydrogen-low', { inputTokens: 31539, outputTokens: 121 }, 3351, undefined);

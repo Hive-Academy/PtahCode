@@ -54,6 +54,7 @@ const ADMITTED: RuntimeHostCapabilities = {
 function harness(
   activeProviderId: string,
   catalog: readonly string[] | null = null,
+  storedProviderKeys: Readonly<Record<string, string>> = {},
 ) {
   const active: ActiveAuth = {
     authMethod: 'thirdParty',
@@ -75,7 +76,7 @@ function harness(
     { get: jest.fn() } as unknown as ConfigManager,
     {
       getCredential: jest.fn(),
-      getProviderKey: jest.fn(),
+      getProviderKey: jest.fn(async (id: string) => storedProviderKeys[id]),
     } as unknown as IAuthSecretsService,
     {
       getCachedModelIds: jest.fn(() => catalog),
@@ -127,6 +128,40 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       },
     });
     expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('marks an Antigravity seed api-key billed when a Gemini key is stored', async () => {
+    const { resolver } = harness('antigravity-cli', null, {
+      antigravity: '  AIza-test  ',
+    });
+    const resolved = await resolver.resolveExecutionProfile({
+      workspacePath: WORKSPACE,
+      requestedModel: 'default',
+      consumer: 'chat',
+      hostCapabilities: ADMITTED,
+    });
+    expect(resolved).toMatchObject({
+      runtime: 'provider-session',
+      seed: { profile: 'antigravity', billingBasis: 'api-key' },
+    });
+    // The seed carries the classification only, never the key.
+    expect(JSON.stringify(resolved)).not.toContain('AIza-test');
+  });
+
+  it.each([
+    ['a blank Antigravity key', 'antigravity-cli', { antigravity: '   ' }],
+    ['another profile with an antigravity key', 'grok-cli', { antigravity: 'AIza-test' }],
+  ] as const)('leaves billingBasis unset for %s', async (_label, provider, keys) => {
+    const { resolver } = harness(provider, null, keys);
+    const resolved = await resolver.resolveExecutionProfile({
+      workspacePath: WORKSPACE,
+      requestedModel: 'default',
+      consumer: 'chat',
+      hostCapabilities: ADMITTED,
+    });
+    expect(resolved.runtime).toBe('provider-session');
+    if (resolved.runtime !== 'provider-session') return;
+    expect(resolved.seed).not.toHaveProperty('billingBasis');
   });
 
   it.each(['default', '', 'opus', 'Sonnet', 'haiku', 'opusplan', 'claude-sonnet-4-5', 'opus[1m]'])(
