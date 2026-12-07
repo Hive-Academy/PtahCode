@@ -9,6 +9,7 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   UsageReconciliationService,
   RepositoryIdentityBackfillService,
+  USAGE_RECONCILIATION_TOKENS,
 } from '@ptah-extension/usage-analytics';
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
 import {
@@ -178,6 +179,9 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
     PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER,
   ],
   ['USAGE_RECONCILIATION_SERVICE', UsageReconciliationService],
+  // Summaries request a bounded background import pass through this alias.
+  ['USAGE_RECONCILIATION_REFRESH', USAGE_RECONCILIATION_TOKENS.REFRESH],
+  ['USAGE_RECONCILIATION_IMPORT_COLLECTORS', USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS],
   ['REPOSITORY_IDENTITY_BACKFILL', RepositoryIdentityBackfillService],
   // MCP gateway (TASK_2026_979), bound by registerCliAgentRuntimeServices in
   // phase 2 because Electron registers the auth secrets service in phase 1.

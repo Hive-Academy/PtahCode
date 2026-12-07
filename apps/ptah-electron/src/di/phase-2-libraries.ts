@@ -315,6 +315,7 @@ export function registerPhase2Libraries(
     }),
   });
   container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+  container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });
   container.registerSingleton(RepositoryIdentityBackfillService);
   // MUST precede registerSdkServices: PluginLoaderService injects the external
   // consent store as its allowlist source. Its late `initialize()` runs from

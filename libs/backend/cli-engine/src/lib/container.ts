@@ -752,6 +752,7 @@ export class CliDIContainer {
       }),
     });
     container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+    container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });
     container.registerSingleton(RepositoryIdentityBackfillService);
     container.register<UsageRepositoryIdentityResolver>(REPOSITORY_IDENTITY_BACKFILL_TOKENS.resolver, {
       useFactory: (c) => {
