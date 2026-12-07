@@ -23,6 +23,7 @@ import {
   type TaskType,
   type TaskValidationIssue,
 } from '@ptah-extension/shared';
+import type { PtahBadgeTone } from '@ptah-extension/ui';
 
 /** Human-readable column / badge label per status. */
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -42,6 +43,27 @@ export const TASK_STATUS_BADGE: Record<TaskStatus, string> = {
   blocked: 'badge-error',
   done: 'badge-success',
   cancelled: 'badge-neutral',
+};
+
+/**
+ * Badge tone per task type on the board card.
+ *
+ * Six badge tones serve eight types, so two pairs share a tone (FEATURE and
+ * SAAS_INIT, REFACTORING and DEVOPS). That is acceptable because the tone is
+ * never the carrier of the meaning: every type badge renders its word and its
+ * own glyph, so two types that share a tint still differ by shape and text
+ * (WCAG 1.4.1). The tones resolve through the badge family's `--ptah-*` inks,
+ * which are audited per theme, so no hex value lives here.
+ */
+export const TASK_TYPE_TONES: Record<TaskType, PtahBadgeTone> = {
+  FEATURE: 'accent',
+  BUGFIX: 'err',
+  REFACTORING: 'info',
+  DOCUMENTATION: 'ok',
+  RESEARCH: 'warn',
+  DEVOPS: 'info',
+  SAAS_INIT: 'accent',
+  CREATIVE: 'warn',
 };
 
 /** daisyui badge modifier per task type. `null` → unvalidated (warning). */
