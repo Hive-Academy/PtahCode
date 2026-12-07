@@ -1021,6 +1021,20 @@ particular is a hard ordering constraint, not a judgement call: deleting
 > B14a-e, B15. **B13 and B16 are not deferred-but-planned any more — they are UNSCHEDULED**, because
 > the user refused removals #3 and #4 (D-015). B17 remains flagged, not scheduled.
 > PR-1 may not open until B0's merge gate clears (D-020).
+>
+> ### Issue linkage in PR bodies — **mandatory, D-021**
+>
+> | PR | Issue line in `## Summary` |
+> | --- | --- |
+> | **PR-1** | `Part of #1715` |
+> | **PR-2** | `Part of #1715` |
+> | **PR-3** | `Closes #1715` |
+>
+> **Only PR-3 may use a closing keyword.** `Closes`/`Fixes` on PR-1 or PR-2 would make GitHub
+> auto-close #1715 on merge while the Claude chat and one-shot children still spread the host env
+> (B11) and two providers still cannot both be correct (B14) — the state this section already
+> describes under "**NOT closed by PR-2**". The issue would then read as fixed while the defect it
+> was filed for is still live.
 
 **Recommendation: a staged series of three PRs**, which the batch breakdown is already shaped for:
 
