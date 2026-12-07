@@ -39,6 +39,7 @@ import {
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
 import type {
+  IAmbientCredentialForgetter,
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
@@ -133,6 +134,13 @@ export class AuthRpcHandlers {
     /** Last explicit check per connection (registered in `registerSharedRpcHandlers`). */
     @inject(ConnectionCheckRecorder)
     private readonly connectionChecks: ConnectionCheckRecorder,
+    /**
+     * AuthManager, narrowed to its ambient-capture invalidation. Deleting a
+     * stored key must also drop the matching shell credential from that
+     * capture, or the next configuration re-authenticates from it (#1715).
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
+    private readonly ambientCredentials: IAmbientCredentialForgetter,
     /**
      * Optional: absent in unit harnesses and in any host that has not wired a
      * webview manager. Used only to broadcast interactive-login progress
@@ -229,6 +237,7 @@ export class AuthRpcHandlers {
       providerModels,
       connectionChecks,
       invalidateAuthStatusCache,
+      ambientCredentials,
       codexLogin,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({

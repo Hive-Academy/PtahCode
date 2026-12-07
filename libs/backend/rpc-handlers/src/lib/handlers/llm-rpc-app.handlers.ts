@@ -45,7 +45,9 @@ import {
 import {
   ActiveProviderResolver,
   AUTH_PROVIDERS_TOKENS,
+  type IAmbientCredentialForgetter,
 } from '@ptah-extension/auth-providers';
+import { getProviderAuthEnvVar } from '@ptah-extension/shared';
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -230,6 +232,8 @@ export class LlmRpcHandlers {
     private readonly authSecrets: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
+    private readonly ambientCredentials: IAmbientCredentialForgetter,
   ) {}
 
   /**
@@ -498,6 +502,16 @@ export class LlmRpcHandlers {
         } else {
           await this.authSecrets.deleteProviderKey(params.provider);
         }
+
+        // Deleting the live variable above is not enough: AuthManager holds a
+        // captured copy of the ambient credentials that survives the
+        // clean-slate wipe, so without this the next configuration would
+        // authenticate from the key the user just removed (#1715).
+        this.ambientCredentials.forgetAmbientCredential([
+          params.provider === ANTHROPIC_DIRECT_PROVIDER_ID
+            ? 'ANTHROPIC_API_KEY'
+            : getProviderAuthEnvVar(params.provider),
+        ]);
 
         return { success: true };
       } catch (error) {

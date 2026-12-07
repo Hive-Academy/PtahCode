@@ -180,6 +180,8 @@ interface Harness {
   sdkAdapter: MockSdkAdapter;
   providerModels: MockProviderModels;
   sentry: MockSentryService;
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  ambientCredentials: { forgetAmbientCredential: jest.Mock };
 }
 
 function makeHarness(
@@ -207,6 +209,9 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
   );
 
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  const ambientCredentials = { forgetAmbientCredential: jest.fn() };
+
   const handlers = new AuthRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -222,6 +227,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    ambientCredentials,
   );
 
   return {
@@ -232,6 +238,7 @@ function makeHarness(
     sdkAdapter,
     providerModels,
     sentry,
+    ambientCredentials,
   };
 }
 
@@ -283,6 +290,63 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     } as AuthDeleteStoredKeyResult);
     expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('openrouter');
     expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // Ambient-capture invalidation (GitHub issue #1715)
+  //
+  // AuthManager keeps the shell auth variables captured across the
+  // clean-slate wipe. Deleting the stored key must drop the matching one, or
+  // the next configuration authenticates from the credential the user just
+  // removed.
+  // -------------------------------------------------------------------------
+
+  it('forgets the ambient direct-Anthropic credential on an anthropic delete', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+
+    await h.rpcHandler.handleMessage({
+      method: 'auth:deleteStoredKey',
+      params: { providerId: 'anthropic' } as AuthDeleteStoredKeyParams,
+      correlationId: 'del-ambient-anthropic',
+    });
+
+    expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith([
+      'ANTHROPIC_API_KEY',
+    ]);
+  });
+
+  it("forgets a provider's own auth variable on a third-party delete", async () => {
+    const h = makeHarness({
+      providerKeysSeed: { openrouter: 'sk-or-to-delete' },
+    });
+    h.handlers.register();
+
+    await h.rpcHandler.handleMessage({
+      method: 'auth:deleteStoredKey',
+      params: { providerId: 'openrouter' } as AuthDeleteStoredKeyParams,
+      correlationId: 'del-ambient-provider',
+    });
+
+    // OpenRouter is keyed by the bearer variable per the registry.
+    expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith([
+      'ANTHROPIC_AUTH_TOKEN',
+    ]);
+  });
+
+  it('does not forget anything when the params are rejected', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+
+    await h.rpcHandler.handleMessage({
+      method: 'auth:deleteStoredKey',
+      params: {
+        providerId: 'unknown-fake-provider',
+      } as AuthDeleteStoredKeyParams,
+      correlationId: 'del-ambient-invalid',
+    });
+
+    expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown provider id before any secret call', async () => {

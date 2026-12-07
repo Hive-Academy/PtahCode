@@ -12,6 +12,7 @@ import {
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
+  IAmbientCredentialForgetter,
   ICodexLoginService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
@@ -24,6 +25,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  getProviderAuthEnvVar,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { maskKeyHint } from '../../utils/mask-key-hint';
@@ -49,6 +51,11 @@ export interface ApiKeyMethodsDeps {
   readonly providerModels: ProviderModelsService;
   readonly connectionChecks: ConnectionCheckRecorder;
   readonly invalidateAuthStatusCache: () => void;
+  /**
+   * Drops a removed credential from AuthManager's ambient capture, so the
+   * next configuration cannot authenticate from it (#1715).
+   */
+  readonly ambientCredentials: IAmbientCredentialForgetter;
   /** Absent in a host that has not wired Codex login (e.g. unit harnesses). */
   readonly codexLogin?: ICodexLoginService;
 }
@@ -275,6 +282,14 @@ export class ApiKeyMethods {
           }
           // The key is gone: its last check no longer describes the connection.
           connectionChecks.clear(providerId);
+          // AuthManager's ambient capture survives the clean-slate wipe, so
+          // without this the next configuration would authenticate from the
+          // shell credential the user just removed (#1715).
+          this.deps.ambientCredentials.forgetAmbientCredential([
+            providerId === 'anthropic'
+              ? 'ANTHROPIC_API_KEY'
+              : getProviderAuthEnvVar(providerId),
+          ]);
         } catch {
           // The store may be half-written; forget the check either way.
           connectionChecks.clear(providerId);

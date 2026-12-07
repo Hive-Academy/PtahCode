@@ -72,6 +72,8 @@ interface Harness {
   providerModels: { clearCache: jest.Mock };
   invalidateAuthStatusCache: jest.Mock;
   codexLogin: MockCodexLogin;
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  ambientCredentials: { forgetAmbientCredential: jest.Mock };
 }
 
 function makeHarness(
@@ -85,6 +87,8 @@ function makeHarness(
   const providerModels = { clearCache: jest.fn() };
   const invalidateAuthStatusCache = jest.fn();
   const codexLogin = createMockCodexLogin();
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  const ambientCredentials = { forgetAmbientCredential: jest.fn() };
 
   const methods = new ApiKeyMethods({
     logger: logger as unknown as Logger,
@@ -97,6 +101,7 @@ function makeHarness(
     providerModels: providerModels as unknown as ProviderModelsService,
     connectionChecks: new ConnectionCheckRecorder(),
     invalidateAuthStatusCache,
+    ambientCredentials,
     ...(opts.withCodexLogin !== false && {
       codexLogin: codexLogin as unknown as ICodexLoginService,
     }),
@@ -111,6 +116,7 @@ function makeHarness(
     providerModels,
     invalidateAuthStatusCache,
     codexLogin,
+    ambientCredentials,
   };
 }
 

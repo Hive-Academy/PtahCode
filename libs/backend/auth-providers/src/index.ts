@@ -34,6 +34,7 @@ export {
   AuthManager,
   type AuthResult,
   type AuthConfig,
+  type IAmbientCredentialForgetter,
 } from './lib/auth/auth-manager';
 export {
   normalizeAuthMethod,

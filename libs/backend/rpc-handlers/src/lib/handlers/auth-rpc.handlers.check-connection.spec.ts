@@ -128,6 +128,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     { verify, cancel: jest.fn() } as unknown as DraftVerificationService,
     recorder,
+    { forgetAmbientCredential: jest.fn() },
     undefined,
     undefined,
     undefined,

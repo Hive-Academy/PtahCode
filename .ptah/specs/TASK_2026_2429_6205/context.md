@@ -159,6 +159,47 @@ write and was updated.
 The daemon branch's placeholder write (~143-144) and `local-proxy.strategy.ts` stay with
 the redesign — those are not real credentials.
 
+## Fix 5 — a removed credential must not be resurrected from the capture
+
+Raised by CodeRabbit on PR #1719 (thread `PRRT_kwDOPngTds7A3sCZ`, `auth-manager.ts:429`)
+and confirmed valid. Fix 3's capture outlives the clean-slate wipe by design, but it
+also outlived a *removal*: with a host launched as `ANTHROPIC_API_KEY=K`,
+`llm:removeApiKey` deletes both credential slots and the live variable, yet cannot
+touch the capture — so the next configuration authenticated from `K` after the user
+removed the key. Before fix 3 the next snapshot was simply empty, so this is a
+regression fix 3 introduced.
+
+- `AuthManager.forgetAmbientCredential(names: readonly ProviderAuthEnvVar[])` drops the
+  named credentials. Exposed through the narrow `IAmbientCredentialForgetter` interface
+  so an RPC handler depends on that rather than the whole manager.
+- A separate `forgottenAmbient` set — not just a delete on `ambientAuthEnv` — so a
+  removal works whether it arrives **before** or **after** the first capture.
+  `auth:deleteStoredKey` never touches `process.env`, so without the set a removal
+  before any configuration would be re-captured later from the still-live variable.
+- The parameter type is `ProviderAuthEnvVar` (`ANTHROPIC_AUTH_TOKEN |
+  ANTHROPIC_API_KEY`), so `ANTHROPIC_BASE_URL` cannot be passed: it is routing, not a
+  credential.
+- `authEnv[name]` is cleared too, so the live session stops using it immediately.
+
+Wired into both removal paths found by search: `llm:removeApiKey`
+(`llm-rpc-app.handlers.ts`) and `auth:deleteStoredKey`
+(`auth/api-key-methods.ts`). Each forgets `ANTHROPIC_API_KEY` for the direct provider
+and `getProviderAuthEnvVar(providerId)` otherwise. An invalid-params rejection forgets
+nothing.
+
+`AuthManager` is a DI singleton (`register.ts:156-160`, `Lifecycle.Singleton`), so the
+capture and its invalidation are process-wide — which is what makes the whole design
+work.
+
+### Known over-breadth, for the redesign
+
+`ANTHROPIC_AUTH_TOKEN` is one shared variable across every bearer-keyed provider, so
+removing the stored key for z-ai forgets the ambient token for requesty too. That is
+the same single-shared-variable attribution problem as the residual risk below, and
+scoping ambient credentials per provider belongs to the redesign. The alternative —
+leaving the ambient token in place — would mean "authentication continues after a
+successful removal", which is the defect being fixed.
+
 ## Residual risk for the redesign
 
 A shell `ANTHROPIC_AUTH_TOKEN` (e.g. a corporate gateway token) can still be picked up

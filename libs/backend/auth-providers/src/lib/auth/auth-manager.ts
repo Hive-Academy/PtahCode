@@ -23,7 +23,11 @@ import {
   TOKENS,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import type { AuthEnv, AuthStrategyType } from '@ptah-extension/shared';
+import type {
+  AuthEnv,
+  AuthStrategyType,
+  ProviderAuthEnvVar,
+} from '@ptah-extension/shared';
 import { resolveStrategy, type LegacyAuthMethod } from '@ptah-extension/shared';
 import {
   authOperationContextSchema,
@@ -73,6 +77,15 @@ const AUTH_ENV_VARS = [
 type AmbientAuthEnv = NonNullable<AuthConfigureContext['envSnapshot']>;
 
 /**
+ * The ambient-capture invalidation surface that credential-removal paths
+ * call. Narrow on purpose, so an RPC handler depends on this instead of the
+ * whole {@link AuthManager}.
+ */
+export interface IAmbientCredentialForgetter {
+  forgetAmbientCredential(names: readonly ProviderAuthEnvVar[]): void;
+}
+
+/**
  * Manages SDK authentication setup and validation.
  *
  * Delegates all provider-specific logic to IAuthStrategy implementations.
@@ -109,6 +122,17 @@ export class AuthManager implements IAuthEnvProvider {
    * cannot be a value Ptah round-tripped from an earlier configuration.
    */
   private ambientAuthEnv: AmbientAuthEnv | null = null;
+
+  /**
+   * Ambient credentials the user has since removed, stripped from every
+   * snapshot {@link captureAmbientAuthEnv} hands out.
+   *
+   * Kept separately from {@link ambientAuthEnv} so a removal works whether it
+   * arrives before or after the first capture: a removal before any
+   * configuration has nothing to delete yet, but must still not be
+   * resurrected when the capture is finally taken.
+   */
+  private readonly forgottenAmbient = new Set<ProviderAuthEnvVar>();
 
   /** Credential state for the default auth method when none is configured. */
   private readonly credentialProbe: AuthCredentialProbe;
@@ -431,7 +455,35 @@ export class AuthManager implements IAuthEnvProvider {
       ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
       ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
     };
-    return { ...this.ambientAuthEnv };
+    const snapshot = { ...this.ambientAuthEnv };
+    for (const name of this.forgottenAmbient) delete snapshot[name];
+    return snapshot;
+  }
+
+  /**
+   * Drop the named ambient credentials, so no later configuration can
+   * resurrect them. Call this from every path that removes a stored
+   * credential.
+   *
+   * {@link ambientAuthEnv} deliberately outlives the clean-slate wipe so an
+   * ordinary refresh or provider switch keeps working — but that also means
+   * it would outlive a removal. A host launched with `ANTHROPIC_API_KEY=K`
+   * would keep authenticating from `K` after the user deleted the key,
+   * because a removal handler can delete the live variable and both
+   * credential slots but not this capture (CodeRabbit review on #1719).
+   *
+   * Takes credential variables only; `ANTHROPIC_BASE_URL` is routing, not a
+   * credential, and an ordinary refresh must keep the whole snapshot.
+   */
+  forgetAmbientCredential(names: readonly ProviderAuthEnvVar[]): void {
+    for (const name of names) {
+      this.forgottenAmbient.add(name);
+      if (this.ambientAuthEnv) delete this.ambientAuthEnv[name];
+      delete this.authEnv[name];
+    }
+    this.logger.debug(
+      `[AuthManager] Forgot ambient credential(s): ${names.join(', ')}`,
+    );
   }
 
   /**
