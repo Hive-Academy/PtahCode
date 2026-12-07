@@ -98,6 +98,12 @@ interface FileScanResult {
   skipped: number;
 }
 
+/** What one finished pass did; `changed` is true when it committed at least one event. */
+export interface UsageReconciliationPassOutcome {
+  readonly changed: boolean;
+  readonly durationMs: number;
+}
+
 @injectable()
 export class UsageReconciliationService implements UsageReconciliationTrigger, UsageReconciliationRefresh {
   private started = false;
@@ -111,6 +117,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private refreshTimer: NodeJS.Timeout | null = null;
   private idleDelayMs = ACTIVE_IDLE_MS;
   private afterPass?: () => Promise<void>;
+  private passObserver?: (outcome: UsageReconciliationPassOutcome) => Promise<void> | void;
   private lastBackfillAt = 0;
   private lastPassEndedAt = 0;
   private readonly collectors: readonly ReconciliationCollector[];
@@ -144,6 +151,11 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
 
   setAfterPass(fn: () => Promise<void>): void {
     this.afterPass = fn;
+  }
+
+  /** Called at the end of every pass, changed or not, after the after-pass hook. */
+  setPassObserver(fn: (outcome: UsageReconciliationPassOutcome) => Promise<void> | void): void {
+    this.passObserver = fn;
   }
 
   start(): void {
@@ -200,6 +212,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private async runPass(): Promise<void> {
     this.running = true;
     this.passIncomplete = false;
+    const passStartedAt = Date.now();
     let changed = false;
     try {
       changed = await this.scan();
@@ -212,6 +225,15 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
           this.lastBackfillAt = Date.now();
         } catch (error: unknown) {
           this.logger.error('Usage reconciliation after-pass hook failed', error instanceof Error ? error : new Error('Unknown after-pass failure'));
+        }
+      }
+      if (this.passObserver) {
+        try {
+          await this.passObserver({ changed, durationMs: Math.max(0, Date.now() - passStartedAt) });
+        } catch (error: unknown) {
+          // degradation-audit: reported - logged at error; the observer only
+          // reports the pass, so the import schedule continues unchanged.
+          this.logger.error('Usage reconciliation pass observer failed', error instanceof Error ? error : new Error('Unknown pass observer failure'));
         }
       }
       this.running = false;

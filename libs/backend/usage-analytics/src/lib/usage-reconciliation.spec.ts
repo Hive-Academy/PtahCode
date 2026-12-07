@@ -73,6 +73,30 @@ describe('usage reconciliation', () => {
     service.stop();
   });
 
+  it('reports every pass to the pass observer and survives an observer failure', async () => {
+    const { service, collector, logger } = fixture();
+    const event = { eventKey: 'changed' } as never;
+    jest.mocked(collector.collect).mockResolvedValueOnce({ events: [event], next: cursor, more: false });
+    const observer = jest.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('observer down'))
+      .mockResolvedValue(undefined);
+    service.setPassObserver(observer);
+    service.start();
+    await flush();
+    expect(observer).toHaveBeenNthCalledWith(1, { changed: true, durationMs: expect.any(Number) });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    expect(observer).toHaveBeenNthCalledWith(2, { changed: false, durationMs: expect.any(Number) });
+    expect(logger.error).toHaveBeenCalledWith('Usage reconciliation pass observer failed', expect.any(Error));
+    // The failed observer does not stop the schedule: the next idle pass still runs and reports.
+    await jest.advanceTimersByTimeAsync(60 * 60_000);
+    await flush();
+    expect(observer).toHaveBeenCalledTimes(3);
+    expect(collector.collect).toHaveBeenCalledTimes(3);
+    service.stop();
+  });
+
   it('revisits live ledger rows on a quiet hourly pass', async () => {
     const { service } = fixture();
     const hook = jest.fn().mockResolvedValue(undefined);

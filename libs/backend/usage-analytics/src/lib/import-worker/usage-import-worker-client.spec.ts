@@ -1,0 +1,308 @@
+import type {
+  IUsageImportWorkerProcess,
+  IUsageImportWorkerProcessFactory,
+  UsageImportWorkerLogger,
+} from './usage-import-worker.port';
+import type { UsageImportInitPayload } from './usage-import-worker-protocol';
+import { UsageImportWorkerClient } from './usage-import-worker-client';
+
+class FakeProcess implements IUsageImportWorkerProcess {
+  readonly posted: unknown[] = [];
+  killed = 0;
+  private readonly messageHandlers: ((msg: unknown) => void)[] = [];
+  private readonly exitHandlers: ((code: number | null) => void)[] = [];
+  /** When set, `shutdown` makes the process exit by itself. */
+  exitOnShutdown = true;
+
+  postMessage(msg: unknown): void {
+    this.posted.push(msg);
+    if (this.exitOnShutdown && typeof msg === 'object' && msg !== null && 'type' in msg && msg.type === 'shutdown') {
+      this.emit({ type: 'stopped' });
+      this.exit(0);
+    }
+  }
+  on(event: 'message', cb: (msg: unknown) => void): void;
+  on(event: 'exit', cb: (code: number | null) => void): void;
+  on(event: 'message' | 'exit', cb: ((msg: unknown) => void) | ((code: number | null) => void)): void {
+    if (event === 'message') this.messageHandlers.push(cb as (msg: unknown) => void);
+    else this.exitHandlers.push(cb as (code: number | null) => void);
+  }
+  kill(): void {
+    this.killed++;
+  }
+  emit(msg: unknown): void {
+    for (const handler of this.messageHandlers) handler(msg);
+  }
+  exit(code: number | null): void {
+    for (const handler of this.exitHandlers) handler(code);
+  }
+}
+
+const payload: UsageImportInitPayload = {
+  dbPath: '/synthetic/ptah.sqlite', claudeRoots: ['/synthetic/claude'], codexRoots: [],
+};
+
+function fixture(options: { onPassChanged?: () => void } = {}) {
+  const processes: FakeProcess[] = [];
+  const factory: IUsageImportWorkerProcessFactory = {
+    spawn: jest.fn(() => {
+      const child = new FakeProcess();
+      processes.push(child);
+      return child;
+    }),
+  };
+  const logger: jest.Mocked<UsageImportWorkerLogger> = {
+    debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+  };
+  const init = jest.fn(async (): Promise<UsageImportInitPayload> => payload);
+  const client = new UsageImportWorkerClient(factory, logger, options);
+  return { client, factory, logger, init, processes, latest: () => processes[processes.length - 1] };
+}
+
+/** Let the async init payload resolve and the spawn finish. */
+async function settle(): Promise<void> {
+  await jest.advanceTimersByTimeAsync(0);
+}
+
+describe('UsageImportWorkerClient', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('reports stopped before start, starting after the fork and running on ready', async () => {
+    const f = fixture();
+    expect(f.client.getImportHealth()).toBe('stopped');
+    f.client.start(f.init);
+    await settle();
+    expect(f.client.getImportHealth()).toBe('starting');
+    expect(f.latest().posted).toEqual([{ type: 'init', ...payload }]);
+    f.latest().emit({ type: 'ready' });
+    expect(f.client.getImportHealth()).toBe('running');
+    f.client.start(f.init);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards worker logs at their level with a real Error and rejects invalid messages', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().emit({ type: 'log', level: 'info', message: 'scan', context: { files: 2 } });
+    f.latest().emit({ type: 'log', level: 'error', message: 'boom', error: { name: 'TypeError', message: 'bad', stack: 'at x' } });
+    f.latest().emit({ type: 'pass', changed: 'yes' });
+    expect(f.logger.info).toHaveBeenCalledWith('[usage-import-worker] scan', { files: 2 });
+    const [, error] = f.logger.error.mock.calls[0];
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ name: 'TypeError', message: 'bad', stack: 'at x' });
+    expect(f.logger.warn).toHaveBeenCalledWith('[usage-import-worker] rejected an invalid worker message', expect.anything());
+  });
+
+  it('posts refresh only while running, at most once per 60 s', async () => {
+    const f = fixture();
+    f.client.requestRefresh();
+    f.client.start(f.init);
+    await settle();
+    f.client.requestRefresh();
+    expect(f.latest().posted).toHaveLength(1);
+    f.latest().emit({ type: 'ready' });
+    f.client.requestRefresh();
+    f.client.requestRefresh();
+    await jest.advanceTimersByTimeAsync(59_000);
+    f.client.requestRefresh();
+    await jest.advanceTimersByTimeAsync(1_000);
+    f.client.requestRefresh();
+    expect(f.latest().posted.filter((msg) => (msg as { type: string }).type === 'refresh')).toHaveLength(2);
+  });
+
+  it('re-sends roots when they change, checked at most every 10 min', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().emit({ type: 'ready' });
+    f.init.mockResolvedValue({ ...payload, codexRoots: ['/synthetic/codex'] });
+    f.client.requestRefresh();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(2);
+    expect(f.latest().posted).toContainEqual({ type: 'roots', claudeRoots: ['/synthetic/claude'], codexRoots: ['/synthetic/codex'] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(f.latest().posted.filter((msg) => (msg as { type: string }).type === 'roots')).toHaveLength(1);
+  });
+
+  it('respawns after a crash with a doubling backoff and ignores the dead worker', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    const first = f.latest();
+    first.exit(1);
+    expect(f.client.getImportHealth()).toBe('backing-off');
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(2);
+    // A message from the replaced worker changes nothing.
+    first.emit({ type: 'ready' });
+    expect(f.client.getImportHealth()).toBe('starting');
+    f.latest().emit({ type: 'init-failed', message: 'schema mismatch' });
+    expect(f.latest().killed).toBe(1);
+    expect(f.logger.warn).toHaveBeenCalledWith('[usage-import-worker] init failed', { error: 'schema mismatch' });
+    await jest.advanceTimersByTimeAsync(9_999);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(3);
+  });
+
+  it('caps the backoff at 10 min and fails after 5 failures inside one hour', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    const delays = [5_000, 10_000, 20_000, 40_000];
+    for (const delay of delays) {
+      f.latest().exit(1);
+      await jest.advanceTimersByTimeAsync(delay);
+    }
+    expect(f.factory.spawn).toHaveBeenCalledTimes(5);
+    f.latest().exit(1);
+    expect(f.client.getImportHealth()).toBe('failed');
+    await jest.advanceTimersByTimeAsync(60 * 60_000);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(5);
+  });
+
+  it('caps a long backoff at 10 min when failures are spread over more than an hour', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    // Each failure lands after the previous one aged out of the hour window, so only the backoff grows.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await jest.advanceTimersByTimeAsync(61 * 60_000);
+      f.latest().exit(1);
+      await jest.advanceTimersByTimeAsync(Math.min(5_000 * 2 ** attempt, 10 * 60_000));
+    }
+    expect(f.factory.spawn).toHaveBeenCalledTimes(9);
+    f.latest().exit(1);
+    await jest.advanceTimersByTimeAsync(10 * 60_000 - 1);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(9);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(10);
+  });
+
+  it('resets the failure count after 10 min ready', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().exit(1);
+    await jest.advanceTimersByTimeAsync(5_000);
+    f.latest().exit(1);
+    await jest.advanceTimersByTimeAsync(10_000);
+    f.latest().emit({ type: 'ready' });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.latest().exit(1);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('counts a failed init payload or spawn as a failure', async () => {
+    const f = fixture();
+    f.init.mockRejectedValueOnce(new Error('roots unavailable'));
+    f.client.start(f.init);
+    await settle();
+    expect(f.client.getImportHealth()).toBe('backing-off');
+    jest.mocked(f.factory.spawn).mockImplementationOnce(() => { throw new Error('fork failed'); });
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(f.client.getImportHealth()).toBe('backing-off');
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(f.processes).toHaveLength(1);
+    expect(f.logger.warn).toHaveBeenCalledWith('[usage-import-worker] spawn failed', { error: 'fork failed' });
+  });
+
+  it('calls onPassChanged after 60 s without a changed pass, at most once per 5 min', async () => {
+    const onPassChanged = jest.fn();
+    const f = fixture({ onPassChanged });
+    f.client.start(f.init);
+    await settle();
+    f.latest().emit({ type: 'ready' });
+    f.latest().emit({ type: 'pass', changed: false, durationMs: 3 });
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    expect(onPassChanged).not.toHaveBeenCalled();
+    f.latest().emit({ type: 'pass', changed: true, durationMs: 3 });
+    await jest.advanceTimersByTimeAsync(30_000);
+    f.latest().emit({ type: 'pass', changed: true, durationMs: 3 });
+    await jest.advanceTimersByTimeAsync(59_999);
+    expect(onPassChanged).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(onPassChanged).toHaveBeenCalledTimes(1);
+    f.latest().emit({ type: 'pass', changed: true, durationMs: 3 });
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(onPassChanged).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(4 * 60_000);
+    expect(onPassChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a pending onPassChanged on dispose', async () => {
+    const onPassChanged = jest.fn();
+    const f = fixture({ onPassChanged });
+    f.client.start(f.init);
+    await settle();
+    f.latest().emit({ type: 'pass', changed: true, durationMs: 3 });
+    await f.client.dispose();
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    expect(onPassChanged).not.toHaveBeenCalled();
+  });
+
+  it('disposes cleanly: posts shutdown, waits for the exit and stops respawning', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().emit({ type: 'ready' });
+    await f.client.dispose();
+    expect(f.latest().posted.at(-1)).toEqual({ type: 'shutdown' });
+    expect(f.client.getImportHealth()).toBe('stopped');
+    expect(f.logger.warn).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(60 * 60_000);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(1);
+    f.client.requestRefresh();
+    expect(f.latest().posted.at(-1)).toEqual({ type: 'shutdown' });
+  });
+
+  it('bounds dispose at 2 s and then kills a worker that does not exit', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().exitOnShutdown = false;
+    let done = false;
+    const disposed = f.client.dispose().then(() => { done = true; });
+    await jest.advanceTimersByTimeAsync(1_999);
+    expect(done).toBe(false);
+    expect(f.latest().killed).toBe(0);
+    await jest.advanceTimersByTimeAsync(1);
+    await disposed;
+    expect(f.latest().killed).toBe(1);
+    expect(f.logger.warn).toHaveBeenCalledWith(
+      '[usage-import-worker] process did not exit after shutdown; killing it', { waitedMs: 2_000 },
+    );
+  });
+
+  it('cancels a pending respawn on dispose and never forks after it', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    f.latest().exit(1);
+    await f.client.dispose();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(f.factory.spawn).toHaveBeenCalledTimes(1);
+    const late = fixture();
+    late.client.start(late.init);
+    await late.client.dispose();
+    await settle();
+    expect(late.factory.spawn).not.toHaveBeenCalled();
+  });
+
+  it('enqueue does nothing', () => {
+    const f = fixture();
+    f.client.enqueue({ kind: 'turn-settled', sessionId: 's', providerId: 'claude', occurredAtMs: 1 });
+    expect(f.factory.spawn).not.toHaveBeenCalled();
+  });
+});
