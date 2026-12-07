@@ -291,6 +291,33 @@ describe('SessionStatsOwnerService', () => {
 
   });
 
+  it('copies the run billing mode and owner onto each accepted turn (issue #1583)', () => {
+    const contributions: Array<Record<string, unknown>> = [];
+    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push({ ...value }); } });
+    const { generation } = owner.startNew(SESSION);
+    owner.beginRun(SESSION, generation, 'run-api-key', null,
+      { providerId: 'anthropic', billingMode: 'api-key', ownerKey: 'anthropic#credential:abc' });
+    owner.replaceRun(SESSION, generation, 'run-api-key', run(1, [{ input: 10 }]));
+    owner.beginRun(SESSION, generation, 'run-subscription', null, { billingMode: 'subscription' });
+    owner.replaceRun(SESSION, generation, 'run-subscription', run(1, [{ input: 10 }]));
+    expect(contributions).toMatchObject([
+      { billingMode: 'api-key', ownerKey: 'anthropic#credential:abc', providerId: 'anthropic' },
+      { billingMode: 'subscription' },
+    ]);
+    expect(contributions[1]).not.toHaveProperty('ownerKey');
+  });
+
+  it('keeps the contribution shape unchanged for a run without billing metadata', () => {
+    const contributions: Array<Record<string, unknown>> = [];
+    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push({ ...value }); } });
+    const { generation } = owner.startNew(SESSION);
+    owner.beginRun(SESSION, generation, 'run-plain', null);
+    owner.replaceRun(SESSION, generation, 'run-plain', run(1, [{ input: 10 }]));
+    expect(contributions).toHaveLength(1);
+    expect(contributions[0]).not.toHaveProperty('billingMode');
+    expect(contributions[0]).not.toHaveProperty('ownerKey');
+  });
+
   it('does not capture an accepted zero-only result', () => {
     const contributions: unknown[] = [];
     const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });

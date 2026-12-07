@@ -81,6 +81,16 @@ export const codexUsageCheckpointSchema = z.object({
   billingMode: z.enum(['subscription', 'api-key', 'unknown']).optional(),
 }).strict();
 export type CodexUsageCheckpoint = z.infer<typeof codexUsageCheckpointSchema>;
+/**
+ * Who pays for a Codex session's usage, resolved once when the session opens
+ * (issue #1583). Never persisted in the checkpoint: it rides each usage write
+ * so the spend ledger can attribute an API-key home's rows to its owner.
+ */
+export interface CodexUsageAttribution {
+  readonly billingMode: 'subscription' | 'api-key' | 'unknown';
+  /** Owner key of an API-key home; absent otherwise or when unresolved. */
+  readonly ownerKey?: string;
+}
 export type CodexUsageOwnerDiagnostic = 'invalid-checkpoint' | 'unknown-version' | 'session-mismatch' |
   'root-mismatch' | 'counter-decrease' | 'missing-parent' | 'missing-epoch' |
   'class-conflict' | 'classes-inconsistent' | 'reasoning-exceeds-output' |

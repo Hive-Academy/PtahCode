@@ -19,6 +19,12 @@ describe('session usage contribution dimensions', () => {
     expect(legacy?.executorType).toBeUndefined();
   });
 
+  it('preserves owner attribution and refuses an unknown billing mode', () => {
+    expect(parseSessionUsageContribution({ ...contribution, ownerKey: 'owner',
+      billingMode: 'api-key' })).toMatchObject({ ownerKey: 'owner', billingMode: 'api-key' });
+    expect(parseSessionUsageContribution({ ...contribution, billingMode: 'free' })).toBeNull();
+  });
+
   it('refuses unknown phase and executor values', () => {
     expect(parseSessionUsageContribution({ ...contribution, phaseKind: 'invalid' })).toBeNull();
     expect(parseSessionUsageContribution({ ...contribution, executorType: 'invalid' })).toBeNull();

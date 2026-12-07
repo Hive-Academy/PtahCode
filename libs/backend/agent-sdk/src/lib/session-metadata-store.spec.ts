@@ -85,7 +85,7 @@ import {
   type SessionRuntimeIdentity,
   ownerRelation,
 } from '@ptah-extension/shared';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { LaneSpendLedgerService, type Logger } from '@ptah-extension/vscode-core';
 import { SdkError } from './errors';
 import { CodexSessionUsageOwner } from './codex-app-server/codex-session-usage-owner';
 
@@ -3370,6 +3370,80 @@ describe('Codex metadata identity', () => {
       ),
     };
   }
+
+  describe('API-key spend attribution (issue #1583)', () => {
+    const OWNER = 'openai-codex#unknown:0123456789abcdef';
+    const turn = (owner: CodexSessionUsageOwner) =>
+      owner.accept({
+        threadId: 'native-root', turnId: 'turn-1', timestamp: 1, terminalState: 'failed',
+        total: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 3,
+          cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 },
+        last: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 3,
+          cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 },
+        accepted: true, resetOrStale: false, epoch: 0,
+        cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+      });
+    async function capture(attribution?: Parameters<
+      SessionMetadataStore['updateCodexUsageCheckpoint']
+    >[3]) {
+      const ledger = new LaneSpendLedgerService(createMockStateStorage(), createMockLogger());
+      const contributions: Array<Record<string, unknown>> = [];
+      const store = new SessionMetadataStore(
+        createMockStateStorage(), asLogger(createMockLogger()), undefined, undefined, undefined,
+        { recordUsage: (value) => {
+          contributions.push(value as unknown as Record<string, unknown>);
+          return ledger.recordUsage(value);
+        } },
+      );
+      await store.updateCodexExecution(threadId, () => execution);
+      const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+      turn(owner);
+      await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), undefined, attribution);
+      await ledger.flush();
+      return { contributions, spend: await ledger.readSpend(OWNER) };
+    }
+
+    it('an API-key home writes an owner-attributed ledger row', async () => {
+      const { contributions, spend } = await capture({ billingMode: 'api-key', ownerKey: OWNER });
+
+      expect(contributions).toHaveLength(1);
+      expect(contributions[0]).toMatchObject({
+        producer: 'codex-checkpoint', billingMode: 'api-key', ownerKey: OWNER,
+      });
+      expect(spend.cumulative).toMatchObject({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 3 });
+    });
+
+    it('an unpriced Codex model stays unpriced, never a zero cost', async () => {
+      const { contributions, spend } = await capture({ billingMode: 'api-key', ownerKey: OWNER });
+
+      expect(contributions[0]).toMatchObject({
+        totalCostMicroUsd: null,
+        totalCostAuthority: 'unpriced',
+        models: [expect.objectContaining({ knownCostMicroUsd: null, costAuthority: 'unpriced' })],
+      });
+      expect(spend.cumulative).toMatchObject({ pricedEvents: 0, unpricedEvents: 1 });
+      expect(spend.coverage).toBe('none');
+    });
+
+    it('a ChatGPT-subscription home writes no ledger row and no owner', async () => {
+      const { contributions, spend } = await capture({ billingMode: 'subscription', ownerKey: OWNER });
+
+      expect(contributions[0]).toMatchObject({ billingMode: 'subscription' });
+      expect(contributions[0]).not.toHaveProperty('ownerKey');
+      expect(spend.cumulative).toMatchObject({ pricedEvents: 0, unpricedEvents: 0, inputTokens: 0 });
+    });
+
+    it.each([
+      ['an unknown billing mode', { billingMode: 'unknown' as const }],
+      ['no attribution (an older caller)', undefined],
+    ])('%s leaves the row unattributed, as before', async (_label, attribution) => {
+      const { contributions, spend } = await capture(attribution);
+
+      expect(contributions[0]).not.toHaveProperty('billingMode');
+      expect(contributions[0]).not.toHaveProperty('ownerKey');
+      expect(spend.cumulative?.unpricedEvents).toBe(0);
+    });
+  });
 
   it('stores a duration-only write beside the checkpoint without touching usage', async () => {
     const contributions: unknown[] = [];

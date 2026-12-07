@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import type { CodexHomeAuthService } from '@ptah-extension/auth-providers';
+import type {
+  CodexHomeAuthService,
+  ProviderOwnerResolver,
+} from '@ptah-extension/auth-providers';
 import {
   CodexChatAdapterError,
   PTAH_MCP_PORT,
@@ -63,6 +66,12 @@ export interface CodexChatHostPortsDeps
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
+  /**
+   * Names the owner an API-key home bills, so its usage reaches the spend
+   * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
+   * which the ledger ignores, as before.
+   */
+  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
@@ -222,6 +231,30 @@ export async function resolveBillingMode(
       new Error('Codex App Server account status is unavailable.'),
     );
     return 'unknown';
+  }
+}
+
+/**
+ * The owner key of an API-key home, the same `ownerForCodexHome` key plan
+ * discovery reads its spend under. Synchronous and in-memory; any failure
+ * leaves the session unattributed rather than failing the open.
+ */
+export function resolveApiKeyOwnerKey(
+  home: string,
+  billingMode: 'api-key' | 'subscription' | 'unknown',
+  owners: CodexChatHostPortsDeps['codexOwner'],
+  logger: Pick<CodexChatHostPortsDeps['logger'], 'warn'>,
+): string | undefined {
+  if (billingMode !== 'api-key' || !owners) return undefined;
+  try {
+    return owners.ownerForCodexHome(home).key;
+  } catch (error: unknown) {
+    // degradation-audit: reported - the session opens; only its spend
+    // attribution is skipped, and the failure is logged here.
+    logger.warn('[CodexChatHostPorts] API-key owner unresolved; spend not attributed', {
+      kind: error instanceof Error ? error.name : 'unknown',
+    });
+    return undefined;
   }
 }
 
@@ -563,6 +596,12 @@ export function createCodexChatHostPorts(
           deps.billingAuth,
           deps.logger,
         );
+        const ownerKey = resolveApiKeyOwnerKey(
+          profile.normalizedHome,
+          billingMode,
+          deps.codexOwner,
+          deps.logger,
+        );
         const catalogSubject = ptahCredentialSubject;
         const awaitPtahCatalog =
           consumer === 'chat' &&
@@ -592,6 +631,7 @@ export function createCodexChatHostPorts(
               resume,
               secrets,
               billingMode,
+              ...(ownerKey && { ownerKey }),
               ...(awaitPtahCatalog && { awaitPtahCatalog }),
               ...(releasePtahCredential && { releasePtahCredential }),
             }
@@ -599,6 +639,7 @@ export function createCodexChatHostPorts(
               profile,
               resume,
               billingMode,
+              ...(ownerKey && { ownerKey }),
               ...(awaitPtahCatalog && { awaitPtahCatalog }),
               ...(releasePtahCredential && { releasePtahCredential }),
             };
