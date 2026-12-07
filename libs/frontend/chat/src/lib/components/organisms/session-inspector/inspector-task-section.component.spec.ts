@@ -291,11 +291,12 @@ describe('InspectorTaskSectionComponent', () => {
         }),
       );
       expect(source(root)?.hasAttribute('tabindex')).toBe(false);
-      expect(
-        root
-          .querySelector('[data-testid="task-source-detail"]')
-          ?.textContent?.trim(),
-      ).toBe("The session's worktree was removed after merge.");
+      // PR #1703 review: removal alone does not prove a merge, so neither the
+      // detail nor its tooltip claims one.
+      const detail = root.querySelector('[data-testid="task-source-detail"]');
+      expect(detail?.textContent?.trim()).toBe("The session's worktree was removed.");
+      expect(detail?.getAttribute('title')).toBe("The session's worktree was removed.");
+      expect(root.textContent).not.toContain('after merge');
     });
 
     it('names a detached worktree by its folder', () => {
@@ -323,7 +324,7 @@ describe('InspectorTaskSectionComponent', () => {
         'Worktree removed · read from the main checkout',
       );
       expect(source(root)?.getAttribute('title')).toBe(
-        "The session's worktree was removed after merge.",
+        "The session's worktree was removed.",
       );
       expect(source(root)?.querySelector('lucide-angular')).toBeNull();
     });
