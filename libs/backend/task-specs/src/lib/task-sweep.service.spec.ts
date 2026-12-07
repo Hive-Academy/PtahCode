@@ -128,6 +128,19 @@ describe('TaskSweepService', () => {
     expect(h.deleteMock).not.toHaveBeenCalled();
   });
 
+  // TASK_2026_2412 0d.6 / F8: git-derived `done` adds no eligibility.
+  it('never sweeps a git-merged row whose carrier is still in_review', async () => {
+    const h = build();
+    const gitDone = {
+      ...task('TASK_G', 'done', daysAgo(90)),
+      carrierStatus: 'in_review' as const,
+      mergedEvidence: { sha: 'abc1234', date: '2026-01-01', subject: 'feat: TASK_G', prNumber: null },
+    };
+    const closeOutDone = { ...task('TASK_C', 'done', daysAgo(90)), carrierStatus: 'in_review' as const };
+    const result = await h.service.sweep(ROOT, [gitDone, closeOutDone], 7, false, NOW);
+    expect(result.candidates.map((c) => c.taskId)).toEqual(['TASK_C']);
+  });
+
   it('treats the boundary itself as old enough', async () => {
     const h = build();
     const result = await h.service.sweep(

@@ -109,6 +109,9 @@ export class TaskSweepService {
     const aged: Array<{ task: TaskSpecSummary; updatedMs: number }> = [];
     for (const task of tasks) {
       if (task.status !== 'done' && task.status !== 'cancelled') continue;
+      // Git-derived `done` adds no eligibility (0d.6, D12/U9): only the
+      // carrier or the close-out store can make a folder sweepable.
+      if (task.mergedEvidence) continue;
       const updatedMs = this.parseUpdated(task.updated);
       if (updatedMs === null || updatedMs > cutoff) continue;
       aged.push({ task, updatedMs });

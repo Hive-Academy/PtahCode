@@ -1038,6 +1038,17 @@ describe('SessionAutoLinkService', () => {
       expect(find).not.toHaveBeenCalled();
     });
 
+    // TASK_2026_2412 N1: the merge overlay changes no folder or link.
+    it("an 'overlay' event naming a linked task reads nothing", async () => {
+      const w = world();
+      const h = host(w);
+      const find = jest.spyOn(h.auto, 'findSessionsNamingTask');
+      w.index.fire({ workspaceRoot: ROOT, folderNames: [A], reason: 'overlay' });
+      w.index.fire({ workspaceRoot: ROOT, folderNames: [], reason: 'overlay' });
+      await flush();
+      expect(find).not.toHaveBeenCalled();
+    });
+
     it('a resolve while the store is closed reconciles when it opens', async () => {
       const w = world({ open: false });
       const h = host(w);

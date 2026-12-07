@@ -283,6 +283,10 @@ export class TaskEndTransitionDetector {
   private onIndexChange(event: TaskIndexChangeEvent): void {
     try {
       if (this.disposed) return;
+      // An overlay change alters no carrier, and the journal is carrier-only
+      // (D4), so there is nothing to observe (TASK_2026_2412 D21). This also
+      // keeps 'overlay' out of the CHECK-constrained trigger source column.
+      if (event.reason === 'overlay') return;
       const root = normalizeWorkspaceRoot(event.workspaceRoot);
       const source: TaskEndTriggerSource = event.reason;
       let entry = this.pending.get(root);
@@ -439,7 +443,8 @@ export class TaskEndTransitionDetector {
         mainRoot,
         rows.map((row) => ({
           taskId: row.id,
-          status: row.status,
+          // Raw carrier, never the overlay's effective status (D4).
+          status: row.carrierStatus ?? row.status,
           seenRoot: root,
         })),
       );
@@ -493,7 +498,8 @@ export class TaskEndTransitionDetector {
         {
           repoId: commit.identity.repoId,
           taskId: row.id,
-          status: row.status,
+          // Raw carrier, never the overlay's effective status (D4).
+          status: row.carrierStatus ?? row.status,
           source,
           seenRoot: commit.seenRoot,
           mainRoot: commit.mainRoot,
