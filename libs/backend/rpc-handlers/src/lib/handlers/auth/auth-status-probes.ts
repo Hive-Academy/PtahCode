@@ -130,6 +130,14 @@ export class AuthStatusProbes {
    * would hide every installed provider's card. The slow probe keeps running
    * and refreshes the rows for the next caller.
    */
+  /**
+   * A provider-session probe is bound, so a payload without rows means the
+   * first probe timed out (state unknown), not that the host admits none.
+   */
+  get hasProviderSessionProbe(): boolean {
+    return !!this.deps.providerSessions;
+  }
+
   async probeProviderSessions(): Promise<
     ProviderSessionAuthStatusRows | undefined
   > {

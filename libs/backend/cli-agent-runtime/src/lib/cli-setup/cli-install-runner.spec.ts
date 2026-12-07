@@ -210,6 +210,16 @@ describe('CliInstallRunner', () => {
       await expect(t.runner.start('kimi-cli', t.onState)).resolves.toMatchObject({ ok: true });
     });
 
+    it('an error after close does not overwrite the exit outcome', async () => {
+      const t = setup({}, { afterRefresh: [row('kimi')] });
+      await t.runner.start('kimi-cli', t.onState);
+      // Exit 0 starts the re-detection; an error during it changes nothing.
+      t.handles[0].emit('close', 0, null);
+      t.handles[0].emit('error', new Error('late'));
+      await settle();
+      expect(t.runner.getState('kimi-cli')?.status).toBe('succeeded');
+    });
+
     it('a spawn error is failed / spawn-failed', async () => {
       const t = setup();
       await t.runner.start('kimi-cli', t.onState);

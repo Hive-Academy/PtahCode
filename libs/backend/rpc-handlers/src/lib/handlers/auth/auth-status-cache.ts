@@ -140,7 +140,14 @@ export class AuthStatusCache {
         // still gets it (it is the honest answer to a question asked
         // before the change), but it must not become the cached answer for
         // everyone else.
-        if (generation === this.cacheGeneration) {
+        // A payload whose provider-session probe timed out before its first
+        // result carries no rows (unknown, not absent). Caching it would show
+        // every provider-session card as unreadable for the whole TTL; the
+        // next caller probes again and gets the rows the slow probe stored.
+        const rowsUnknown =
+          value.providerSessionStatus === undefined &&
+          this.deps.probes.hasProviderSessionProbe === true;
+        if (generation === this.cacheGeneration && !rowsUnknown) {
           this.statusCache.set(key, {
             value,
             expiresAt: Date.now() + AUTH_STATUS_CACHE_TTL_MS,

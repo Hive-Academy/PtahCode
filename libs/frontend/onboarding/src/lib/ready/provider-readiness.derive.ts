@@ -161,12 +161,16 @@ export function deriveProviderSessionReadiness(
   input: ProviderSessionReadinessInputs,
 ): ProviderReadinessView {
   const { provider, row } = input;
-  if (!input.authLoaded) return view(provider, 'checking');
-  if (!row && (input.reading || (!input.readSettled && !input.readFailed))) {
-    return view(provider, 'checking');
+  if (!row) {
+    if (input.reading) return view(provider, 'checking');
+    // A failed read is an answer even when the auth status never loaded.
+    if (!input.readFailed && (!input.authLoaded || !input.readSettled)) {
+      return view(provider, 'checking');
+    }
+    return view(provider, 'error', null, null, null, 'local', 'binary');
   }
-  // A failed re-read keeps the last known row; error only when there is none.
-  if (!row) return view(provider, 'error', null, null, null, 'local', 'binary');
+  if (!input.authLoaded) return view(provider, 'checking');
+  // A failed re-read keeps the last known row's state.
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');
   if (row.authenticationCheckedOnOpen) return {

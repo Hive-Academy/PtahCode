@@ -50,6 +50,9 @@ describe('ProviderReadinessStore', () => {
     claudeRead = jest.fn().mockResolvedValue(undefined);
     codexRead = jest.fn().mockResolvedValue(undefined);
     refreshAuthStatus = jest.fn().mockResolvedValue(true);
+    // The host answered with rows: a mount read needs no follow-up. Tests of
+    // a cold start (no rows at all) clear this.
+    otherRows.set({ 'copilot-cli': { installed: false, authenticated: false, signInHint: 'run copilot' } });
     TestBed.configureTestingModule({
       providers: [
         { provide: VSCodeService, useValue: { isElectron } },
@@ -108,12 +111,57 @@ describe('ProviderReadinessStore', () => {
     otherRows.set({});
   });
 
-  it('shows a missing session row as checking until the first read, then error if still missing', async () => {
+  it('shows a missing session row as checking through the mount follow-ups, then error if still missing', async () => {
     const store = create();
+    otherRows.set({});
     expect(store.copilot().state).toBe('checking');
     expect(store.antigravity().state).toBe('checking');
-    await store.refresh('mount');
+    const mount = store.refresh('mount');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.copilot().state).toBe('checking');
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(store.copilot().state).toBe('checking');
+    await jest.advanceTimersByTimeAsync(5_000);
+    await mount;
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(3);
     expect(store.copilot()).toMatchObject({ state: 'error', errorCause: 'local' });
+  });
+
+  it('follows up a cold-start mount read without rows and shows the rows once the host has them', async () => {
+    const store = create();
+    otherRows.set({});
+    refreshAuthStatus
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(async () => {
+        otherRows.set({ 'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' } });
+        return true;
+      });
+    const mount = store.refresh('mount');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.kimi().state).toBe('checking');
+    await jest.advanceTimersByTimeAsync(5_000);
+    await mount;
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(2);
+    expect(store.kimi().state).toBe('ready');
+    expect(store.copilot()).toMatchObject({ state: 'error' });
+    otherRows.set({});
+  });
+
+  it('reports a failed silent poll when no session row is known', async () => {
+    const store = create();
+    otherRows.set({});
+    refreshAuthStatus.mockResolvedValue(false);
+    await store.recheckProvider('kimi-cli', { silent: true });
+    expect(store.kimi().state).toBe('error');
+  });
+
+  it('keeps the last verdict on a failed silent poll while a row is known', async () => {
+    const store = create();
+    otherRows.set({ 'kimi-cli': { installed: true, authenticated: false, signInHint: 'run kimi' } });
+    refreshAuthStatus.mockResolvedValue(false);
+    await store.recheckProvider('kimi-cli', { silent: true });
+    expect(store.kimi().state).toBe('signed-out');
+    otherRows.set({});
   });
 
   it('shows a missing session row as error when the first read fails', async () => {

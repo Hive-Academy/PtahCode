@@ -42,6 +42,9 @@ export class ProviderReadinessStore {
    * then a missing row means "not read yet" (checking), not a failure.
    */
   private readonly sessionReadSettled = signal(false);
+  /** Bumped per provider-session read; only the newest one writes the flags. */
+  private sessionReadSeq = 0;
+  private readonly sessionTimers = new Set<{ id: ReturnType<typeof setTimeout>; cancel: () => void }>();
   private readonly _slowStarted = signal<{ provider: ProviderKind; mountId: number } | null>(null);
   private mountId = 0;
   private destroyed = false;
@@ -94,6 +97,7 @@ export class ProviderReadinessStore {
       this.destroyed = true;
       for (const timer of this.pendingTimers.values()) timer.cancel();
       this.pendingTimers.clear();
+      for (const timer of [...this.sessionTimers]) timer.cancel();
     });
   }
 
@@ -184,13 +188,19 @@ export class ProviderReadinessStore {
 
   /**
    * Provider-session rows come with the auth status; this reads it again.
-   * `mount` shows the cards as checking without raising `rechecking()`,
-   * `recheck` (user) raises both, and `silent` (background poll) raises
-   * neither and keeps the last verdict when the read fails.
+   * `mount` shows cards without a row as checking without raising
+   * `rechecking()` (a card with a known row keeps its state), `recheck`
+   * (user) raises both, and `silent` (background poll) raises neither and
+   * keeps the last verdict when a read fails while a row is known.
+   *
+   * On mount, a read that returns no rows at all is followed up (the host
+   * omits the rows while its first provider probe is still slow), so a
+   * cold start shows "checking" rather than "could not check".
    */
   private async recheckProviderSessions(mode: 'mount' | 'recheck' | 'silent'): Promise<void> {
     const silent = mode === 'silent';
     const counted = mode === 'recheck';
+    const seq = ++this.sessionReadSeq;
     if (counted) this.activeRechecks.update((count) => count + 1);
     if (mode === 'mount') {
       // Each mount is a fresh first read: an old verdict must not outlive it.
@@ -198,23 +208,45 @@ export class ProviderReadinessStore {
       this.sessionReadFailed.set(false);
     }
     if (!silent) this.sessionReads.update((count) => count + 1);
+    let ok = false;
     try {
-      const ok = await this.auth.refreshAuthStatus();
-      if (!this.destroyed && !(silent && !ok)) {
-        this.sessionReadFailed.set(!ok);
-        this.sessionReadSettled.set(true);
+      for (let attempt = 0; ; attempt++) {
+        ok = await this.auth.refreshAuthStatus();
+        if (this.destroyed || seq !== this.sessionReadSeq) return;
+        const followUp = mode === 'mount' && ok && !this.hasSessionRow() && attempt < MAX_FOLLOW_UPS;
+        if (!followUp || !(await this.sessionDelay())) break;
+        if (seq !== this.sessionReadSeq) return;
       }
     } catch {
-      // degradation-audit: reported - the provider-session cards show "Could not check".
-      // A silent poll keeps the last verdict: the next poll or the user's Re-check reports it.
-      if (!this.destroyed && !silent) {
-        this.sessionReadFailed.set(true);
-        this.sessionReadSettled.set(true);
-      }
+      // degradation-audit: reported - the provider-session cards without a
+      // row show "Could not check"; a card with a known row keeps its state.
+      ok = false;
     } finally {
       if (!silent) this.sessionReads.update((count) => count - 1);
       if (counted) this.activeRechecks.update((count) => count - 1);
     }
+    // The newest read decides; a slower older read writes nothing.
+    if (this.destroyed || seq !== this.sessionReadSeq) return;
+    // A failed silent poll keeps the last verdict while a row is known;
+    // with none known it must report, or the cards stay on checking.
+    if (silent && !ok && this.hasSessionRow()) return;
+    this.sessionReadFailed.set(!ok);
+    this.sessionReadSettled.set(true);
+  }
+
+  private hasSessionRow(): boolean {
+    return (Object.keys(this.sessions) as ProviderSessionKind[])
+      .some((kind) => this.auth.providerSessionRow(kind) !== null);
+  }
+
+  private sessionDelay(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const timer = {
+        id: setTimeout(() => { this.sessionTimers.delete(timer); resolve(true); }, FOLLOW_UP_DELAY_MS),
+        cancel: () => { clearTimeout(timer.id); this.sessionTimers.delete(timer); resolve(false); },
+      };
+      this.sessionTimers.add(timer);
+    });
   }
 
   private start(provider: ProviderKind, kind: 'mount' | 'recheck', mountId: number, silent = false): Promise<void> {
@@ -226,11 +258,16 @@ export class ProviderReadinessStore {
     const epoch = (this.epochs.get(provider) ?? 0) + 1;
     this.epochs.set(provider, epoch);
     retrying.set(false);
-    readFailed.set(false);
+    // A silent poll must not clear an error it may not replace.
+    if (!silent) readFailed.set(false);
     const counted = kind === 'recheck' && !silent;
     if (counted) this.activeRechecks.update((count) => count + 1);
-    const cycle = this.run(provider, kind, mountId, epoch).catch(() => {
-      if (!this.destroyed && !silent && this.epochs.get(provider) === epoch) readFailed.set(true);
+    const current = () => !this.destroyed && this.epochs.get(provider) === epoch;
+    const cycle = this.run(provider, kind, mountId, epoch).then(() => {
+      // A successful read, silent or not, replaces an old error.
+      if (current()) readFailed.set(false);
+    }, () => {
+      if (!silent && current()) readFailed.set(true);
     }).finally(() => {
       if (this.epochs.get(provider) === epoch) retrying.set(false);
       if (counted) this.activeRechecks.update((count) => count - 1);

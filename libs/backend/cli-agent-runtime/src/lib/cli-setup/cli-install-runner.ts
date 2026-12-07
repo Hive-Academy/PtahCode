@@ -217,14 +217,17 @@ export class CliInstallRunner {
         );
       };
       const pid = run.handle.pid;
+      // A rejection is reported like a kill error, never left unhandled.
       if (pid !== undefined) {
-        void this.killTree(pid, 'SIGKILL', onError);
+        this.killTree(pid, 'SIGKILL', onError).catch(onError);
       } else {
-        void run.handle.whenSpawned.then((spawnedPid) =>
-          spawnedPid === null
-            ? undefined
-            : this.killTree(spawnedPid, 'SIGKILL', onError),
-        );
+        run.handle.whenSpawned
+          .then((spawnedPid) =>
+            spawnedPid === null
+              ? undefined
+              : this.killTree(spawnedPid, 'SIGKILL', onError),
+          )
+          .catch(onError);
       }
     }
   }
@@ -370,7 +373,8 @@ export class CliInstallRunner {
       this.onOutput(run, 'stderr', chunk),
     );
     handle.once('error', () => {
-      if (run.stopping) return;
+      // After close the exit code decides; a late error must not overwrite it.
+      if (run.stopping || run.closed) return;
       this.finish(providerId, run, 'failed', { errorCode: 'spawn-failed' });
     });
     handle.once('close', (code) => {
@@ -495,6 +499,8 @@ export class CliInstallRunner {
     let killError: unknown = null;
     try {
       const pid = await run.handle.whenSpawned;
+      // terminateAll() took the run over (and killed it) during the await.
+      if (run.finished) return false;
       if (run.closed) {
         // The installer exited on its own before the kill: its pid may belong
         // to another process by now, and its real exit decides the outcome.

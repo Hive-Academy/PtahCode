@@ -121,6 +121,8 @@ describe('provider readiness derivation', () => {
 
     it.each([
       ['auth not loaded', { ...base, authLoaded: false, row: row(true, true) }, 'checking'],
+      ['auth not loaded, no read yet', { ...base, authLoaded: false, readSettled: false, row: null }, 'checking'],
+      ['auth never loaded, read failed', { ...base, authLoaded: false, readFailed: true, row: null }, 'error'],
       ['first read running', { ...base, reading: true, row: null }, 'checking'],
       ['not installed', { ...base, row: row(false, false) }, 'missing'],
       ['installed, signed out', { ...base, row: row(true, false) }, 'signed-out'],
