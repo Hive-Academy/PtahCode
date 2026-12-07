@@ -49,13 +49,16 @@ fields (phases 1–4).
 
 | Phase | Task ID | PR | State |
 |---|---|---|---|
-| Research | TASK_2026_2411_9a3b | #1691 | in_review |
-| 0 provider-free fixes | TASK_2026_2412_64ac | – | in_progress |
-| 0 / P5a S1 sidebar task folder fix | TASK_2026_2414_0b2e | #1697 | in_review |
-| 0 / P6 Kanban width + card redesign | TASK_2026_2413_6a32 | #1692 | in_review |
-| 0 / P1 index + UI hygiene | TASK_2026_2416_66fe | #1702 | in_review (stacked on P5a) |
-| 0 / P2 git merged evidence (backend; B4 renderer after P1) | TASK_2026_2417_5971 | #1703 | in_review (stacked on P5a) |
-| 0 / P3 doctor batch + hygiene (B1–B3; B4 dialog after P1) | TASK_2026_2418_e311 | #1704 | in_review (stacked on P5a) |
+| Research | TASK_2026_2411_9a3b | #1691 | merged / done |
+| 0 provider-free fixes (program docs) | TASK_2026_2412_64ac | #1698 | merged / done |
+| 0 / P5a S1 sidebar task folder fix | TASK_2026_2414_0b2e | #1697 | merged / done |
+| 0 / P5a hotfix: degradation-audit marker | – | #1705 | merged / done |
+| 0 / P6 Kanban width + card redesign | TASK_2026_2413_6a32 | #1692 | merged / done |
+| 0 / P1 index + UI hygiene | TASK_2026_2416_66fe | #1702 | merged / done |
+| 0 / P2 git merged evidence (backend) | TASK_2026_2417_5971 | #1703 | merged / done |
+| 0 / P2.B4 renderer half (unblocked by P1) | – | – | not started |
+| 0 / P3 doctor batch + hygiene (B1–B3) | TASK_2026_2418_e311 | #1704 | merged / done |
+| 0 / P3.B4 doctor dialog (unblocked by P1) | – | – | not started |
 | 0 / P5a follow-up: removed worktree cache | TASK_2026_2420_ca52 | – | backlog |
 | 0 / P5b, P4 | – | – | not started |
 | 1 TaskSource port + overlay store | – | – | not started |
