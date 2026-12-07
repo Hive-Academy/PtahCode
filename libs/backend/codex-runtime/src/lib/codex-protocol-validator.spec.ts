@@ -169,6 +169,12 @@ const requests: [string, unknown, unknown][] = [
     { account: { type: 'chatgpt', email: null }, requiresOpenaiAuth: true },
   ],
   [
+    'account/login/start',
+    { type: 'apiKey', apiKey: 'sk-test' },
+    { type: 'apiKey' },
+  ],
+  ['account/logout', undefined, {}],
+  [
     'item/commandExecution/requestApproval',
     { ...approval, command: 'echo test', cwd: '/work' },
     { decision: 'decline' },
@@ -1085,7 +1091,11 @@ describe('tolerant nested command actions', () => {
       CodexProtocolError,
     );
     // Empty server results strip additive keys; non-object results remain invalid.
-    if (method === 'turn/interrupt' || method === 'thread/compact/start') {
+    if (
+      method === 'turn/interrupt' ||
+      method === 'thread/compact/start' ||
+      method === 'account/logout'
+    ) {
       expect(validateCodexResult(method, { misspelled: true })).toEqual({});
       expect(() => validateCodexResult(method, null)).toThrow(
         expect.objectContaining({ code: 'invalidResult' }),

@@ -111,6 +111,12 @@ export interface ProviderSessionSeed {
   readonly workspaceId: string;
   readonly model?: string;
   readonly existingIdentity?: SessionRuntimeIdentity;
+  /**
+   * `api-key`: the session signs in with a Ptah-stored provider API key, so
+   * its usage bills that key rather than the profile's plan. A non-secret
+   * classification flag, never the key itself. Absent: the profile's default.
+   */
+  readonly billingBasis?: 'api-key';
 }
 
 export interface AppliedSettings {

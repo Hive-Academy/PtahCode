@@ -11,6 +11,14 @@ export function redactCodexDiagnostics(text: string): string {
     .replace(
       /\b(api[_-]?key|token)\s*=\s*(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s&,;]+)/gi,
       '$1=[REDACTED]',
+    )
+    // The JSON-RPC colon form (`"apiKey":"sk-..."` in an `account/login/start`
+    // request echoed into stderr or a trace): only the key's own name is
+    // matched, never a value that happens to spell "apiKey" (e.g. the login
+    // variant discriminator `"type":"apiKey"`).
+    .replace(
+      /(["']?(?:api[_-]?key|token)["']?\s*:\s*)(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s,}]+)/gi,
+      '$1[REDACTED]',
     );
 }
 

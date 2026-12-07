@@ -350,13 +350,10 @@
     "btn-sm": 4
   },
   "libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts": {
-    "<dynamic>": 2,
-    "btn": 4,
-    "btn-outline": 4,
-    "btn-sm": 4
-  },
-  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/kimi-code-login-progress.component.ts": {
-    "<dynamic>": 1
+    "<dynamic>": 1,
+    "btn": 2,
+    "btn-outline": 2,
+    "btn-sm": 2
   },
   "libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.ts": {
     "skeleton": 3
@@ -398,12 +395,6 @@
   "libs/frontend/chat/src/lib/settings/ptah-ai/cli-model-effort-popover.component.ts": {
     "<dynamic>": 2
   },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/copilot-auto-approve-toggle.component.ts": {
-    "<dynamic>": 1,
-    "toggle": 1,
-    "toggle-success": 1,
-    "toggle-xs": 1
-  },
   "libs/frontend/chat/src/lib/settings/ptah-ai/cursor-credential-popover.component.html": {
     "<dynamic>": 2,
     "btn": 1,
@@ -412,9 +403,6 @@
   },
   "libs/frontend/command-center/src/lib/components/command-center-page.component.html": {
     "alert": 1
-  },
-  "libs/frontend/command-center/src/lib/components/command-live-panel.component.ts": {
-    "<dynamic>": 1
   },
   "libs/frontend/command-center/src/lib/components/command-node-detail.component.ts": {
     "<dynamic>": 1
@@ -426,11 +414,8 @@
     "btn": 2,
     "btn-warning": 2
   },
-  "libs/frontend/command-center/src/lib/components/command-session-controls.component.ts": {
-    "input-sm": 1
-  },
   "libs/frontend/command-center/src/lib/components/command-work-list.component.ts": {
-    "<dynamic>": 2
+    "<dynamic>": 1
   },
   "libs/frontend/dashboard/src/lib/components/skill-selection-card/skill-selection-card.component.ts": {
     "card-title": 1
@@ -461,9 +446,6 @@
   },
   "libs/frontend/declarative-dashboard/src/lib/components/dashboard-stat.component.ts": {
     "<dynamic>": 1
-  },
-  "libs/frontend/declarative-dashboard/src/lib/components/surface-layout.component.ts": {
-    "<dynamic>": 2
   },
   "libs/frontend/declarative-dashboard/src/lib/components/surface-renderer.component.ts": {
     "<dynamic>": 1
@@ -513,9 +495,6 @@
   },
   "libs/frontend/machines-ui/src/lib/components/machines-view/machines-view.component.ts": {
     "skeleton": 3
-  },
-  "libs/frontend/machines-ui/src/lib/components/readiness-panel/readiness-panel.component.ts": {
-    "<dynamic>": 1
   },
   "libs/frontend/markdown/src/lib/markdown-block.component.ts": {
     "<dynamic>": 1
@@ -699,22 +678,12 @@
   "libs/frontend/onboarding/src/lib/shared/run-status-chip.component.ts": {
     "<dynamic>": 1
   },
-  "libs/frontend/review-runs-ui/src/lib/components/review-run-detail.component.ts": {
-    "<dynamic>": 3,
-    "alert": 2,
-    "alert-error": 2
-  },
   "libs/frontend/review-runs-ui/src/lib/components/review-runs-list.component.ts": {
     "<dynamic>": 1
   },
   "libs/frontend/review-runs-ui/src/lib/components/review-runs-page.component.ts": {
     "alert": 2,
     "alert-error": 2
-  },
-  "libs/frontend/setup-wizard/src/lib/components/agent-preview-dialog.component.ts": {
-    "alert": 4,
-    "alert-info": 1,
-    "alert-warning": 3
   },
   "libs/frontend/setup-wizard/src/lib/components/completion/grade-expectation.component.ts": {
     "alert": 1,

@@ -423,10 +423,10 @@ export function createProviderSessionUsageLedger(
   session: ProviderSessionChatSession,
   seed?: ProviderSessionUsageSeed | null,
 ): ProviderSessionUsageLedger {
-  const { profile } = session.prepared.seed;
+  const { profile, billingBasis } = session.prepared.seed;
   return new ProviderSessionUsageLedger(
     session.id,
-    providerSessionBillingMode(profile),
+    providerSessionBillingMode(profile, billingBasis),
     session.prepared.resume !== undefined,
     { profile, seed },
   );

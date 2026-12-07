@@ -34,6 +34,19 @@ export interface ICodexLoginService {
   cancel(): boolean;
   isActive(): boolean;
   dispose(): Promise<void>;
+  /**
+   * Sends an API key to one Codex home over JSON-RPC (`account/login/start`),
+   * once, then clears the account probe cache. Never touches the app-server
+   * spawn env allowlist: the key reaches Codex only through this request.
+   */
+  loginWithApiKey(
+    home: string,
+    apiKey: string,
+  ): Promise<{ success: true } | { success: false; error: string }>;
+  /** Clears the stored Codex credential for one home (`account/logout`). */
+  logout(
+    home: string,
+  ): Promise<{ success: true } | { success: false; error: string }>;
 }
 
 export interface ICodexReadinessReader {

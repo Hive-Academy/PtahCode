@@ -438,9 +438,8 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api03-valid-key-xyz');
-      expect(process.env['ANTHROPIC_API_KEY']).toBe(
-        'sk-ant-api03-valid-key-xyz',
-      );
+      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
       // Direct Anthropic path clears tier env vars (native SDK tier logic).
       expect(harness.providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(
@@ -463,7 +462,8 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api-from-env');
-      expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-api-from-env');
+      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(result.configured).toBe(true);
       expect(result.details[0]).toContain('API key from environment');
     });

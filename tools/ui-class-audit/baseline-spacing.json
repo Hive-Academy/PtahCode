@@ -48,12 +48,10 @@
     "pt-3": 1
   },
   "libs/frontend/chat/src/lib/settings/providers/add-cli-instance-modal.component.html": {
-    "gap-2": 7,
-    "p-3": 1,
+    "gap-2": 6,
     "pr-9": 1,
-    "py-0.5": 1,
     "space-y-1": 1,
-    "space-y-2": 2,
+    "space-y-2": 1,
     "space-y-3": 1
   },
   "libs/frontend/chat/src/lib/settings/providers/agents-routing-settings.component.ts": {
@@ -94,27 +92,18 @@
     "p-3": 1
   },
   "libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts": {
-    "gap-1.5": 8,
-    "gap-2": 8,
-    "gap-3": 3,
+    "gap-1.5": 7,
+    "gap-2": 5,
+    "gap-3": 1,
     "p-2.5": 1,
-    "p-3": 9,
+    "p-3": 6,
     "pr-9": 1,
-    "pt-3": 1,
-    "px-2": 2,
+    "px-2": 1,
     "px-3": 3,
-    "py-1": 2,
+    "py-1": 1,
     "py-1.5": 3,
-    "space-y-2": 9,
+    "space-y-2": 6,
     "space-y-4": 1
-  },
-  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/kimi-code-login-progress.component.ts": {
-    "gap-1.5": 1,
-    "gap-2": 2,
-    "px-2": 2,
-    "py-1": 2,
-    "space-y-1": 2,
-    "space-y-2": 1
   },
   "libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.ts": {
     "gap-3": 2,
@@ -184,8 +173,8 @@
     "gap-3": 1,
     "mt-0.5": 7,
     "mt-1": 10,
-    "mt-2": 12,
-    "mt-3": 31,
+    "mt-2": 11,
+    "mt-3": 29,
     "mt-4": 4,
     "p-2": 5,
     "p-3": 3,
@@ -203,7 +192,6 @@
     "p-4": 1,
     "pt-6": 1,
     "py-3": 1,
-    "space-y-2": 1,
     "space-y-3": 2,
     "space-y-8": 2
   },
@@ -271,17 +259,6 @@
   "libs/frontend/chat/src/lib/settings/ptah-ai/go-vet-consent-config.component.ts": {
     "gap-1": 1,
     "mt-1": 1
-  },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/host-routing-setting.component.ts": {
-    "gap-3": 1,
-    "space-y-1.5": 1
-  },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/lane-rotation-setting.component.ts": {
-    "gap-2": 1,
-    "gap-3": 1,
-    "mt-2": 1,
-    "mt-3": 1,
-    "space-y-1.5": 1
   },
   "libs/frontend/chat/src/lib/settings/ptah-ai/local-stt-panel.component.ts": {
     "gap-1": 4,
