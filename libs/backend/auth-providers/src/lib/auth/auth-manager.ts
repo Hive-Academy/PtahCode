@@ -464,16 +464,24 @@ export class AuthManager
    * it would outlive a removal. A host launched with `ANTHROPIC_API_KEY=K`
    * would keep authenticating from `K` after the user deleted the key,
    * because a removal handler can delete the live variable and both
-   * credential slots but not this capture (CodeRabbit review on #1719).
+   * credential slots but not this capture (CodeRabbit reviews on #1719).
    *
    * Takes credential variables only; `ANTHROPIC_BASE_URL` is routing, not a
    * credential, and an ordinary refresh must keep the whole snapshot.
+   *
+   * Touches the capture only, never the live {@link authEnv}. Several
+   * providers share `ANTHROPIC_AUTH_TOKEN`, so the variable named for the
+   * provider being removed can be holding the stored key of a *different*,
+   * currently configured provider — deleting it here would strip the active
+   * credential with nothing to reconfigure it. Blocking recapture is enough:
+   * the next configuration wipes `authEnv` wholesale in
+   * {@link clearAllAuthEnvVars} and rebuilds it from the snapshot this
+   * removal has already been applied to.
    */
   forgetAmbientCredential(names: readonly ProviderAuthEnvVar[]): void {
     for (const name of names) {
       this.forgottenAmbient.add(name);
       if (this.ambientAuthEnv) delete this.ambientAuthEnv[name];
-      delete this.authEnv[name];
     }
     this.logger.debug(
       `[AuthManager] Forgot ambient credential(s): ${names.join(', ')}`,

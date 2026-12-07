@@ -977,6 +977,32 @@ describe('AuthManager', () => {
       );
     });
 
+    it("leaves the configured provider's live credential alone", async () => {
+      // Providers share `ANTHROPIC_AUTH_TOKEN`: Z.AI is configured from its
+      // stored key and holds the live bearer slot, while the key the user
+      // removes belongs to OpenRouter. The removal names the same variable,
+      // so touching the live AuthEnv here would strip Z.AI's credential with
+      // nothing left to reconfigure it (CodeRabbit review on #1719).
+      const { manager, strategies, authEnv } = makeManager({
+        config: { anthropicProviderId: 'z-ai' },
+      });
+      strategies.apiKey.configure.mockImplementation(async (ctx) => {
+        ctx.authEnv.ANTHROPIC_AUTH_TOKEN = 'stored-zai-key';
+        ctx.authEnv.ANTHROPIC_BASE_URL = 'https://api.z.ai/api/anthropic';
+        return { configured: true, details: [] };
+      });
+
+      await manager.configureAuthentication('thirdParty');
+      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+
+      manager.forgetAmbientCredential(['ANTHROPIC_AUTH_TOKEN']);
+
+      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      expect(authEnv.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+    });
+
     it('an ordinary refresh keeps the ambient key', async () => {
       const { manager, strategies } = makeManager();
       process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
