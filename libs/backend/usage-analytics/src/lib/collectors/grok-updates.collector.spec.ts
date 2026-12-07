@@ -1,0 +1,166 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SessionUsageContribution } from '@ptah-extension/platform-core';
+import type { CollectResult, ReconciliationCursor } from '../usage-reconciliation.service';
+import { GrokUpdatesCollector } from './grok-updates.collector';
+import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId } from './index';
+
+/** Upserts by (session, event key) and keeps one cursor per file, like the session store. */
+class FakeLedger {
+  readonly rows = new Map<string, SessionUsageContribution>();
+  readonly cursors = new Map<string, ReconciliationCursor>();
+  malformed = 0;
+  skipped = 0;
+
+  async importFile(collector: GrokUpdatesCollector, file: string, budgetBytes = 1024 * 1024): Promise<void> {
+    let cursor = this.cursors.get(file) ?? null;
+    for (let chunks = 0; chunks < 100; chunks++) {
+      const chunk: CollectResult = await collector.collect(file, cursor, budgetBytes);
+      for (const event of chunk.events) this.rows.set(`${event.sessionId}\0${event.eventKey}`, event);
+      this.cursors.set(file, chunk.next);
+      this.malformed += chunk.malformed ?? 0;
+      this.skipped += chunk.skipped ?? 0;
+      if (!chunk.more || chunk.next.byteOffset === cursor?.byteOffset) return;
+      cursor = chunk.next;
+    }
+    throw new Error('Import did not finish');
+  }
+}
+
+const turn = (fields: { prompt?: string; timestamp?: number; agentMs?: number; models?: Record<string, object> }) => JSON.stringify({
+  ...(fields.timestamp !== undefined ? { timestamp: fields.timestamp } : {}),
+  ...(fields.agentMs !== undefined ? { _meta: { agentTimestampMs: fields.agentMs } } : {}),
+  params: { update: {
+    sessionUpdate: 'turn_completed',
+    ...(fields.prompt ? { prompt_id: fields.prompt } : {}),
+    usage: { modelUsage: fields.models ?? { 'grok-4': { inputTokens: 10, outputTokens: 1 } } },
+  } },
+});
+
+describe('GrokUpdatesCollector', () => {
+  let home: string;
+  let collector: GrokUpdatesCollector;
+  const workspace = path.resolve(os.tmpdir(), 'grok-work');
+
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-grok-import-'));
+    collector = new GrokUpdatesCollector(home);
+  });
+  afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
+
+  async function sessionFile(session: string, lines: string[], cwd = workspace): Promise<string> {
+    const folder = path.join(home, 'sessions', encodeURIComponent(cwd), session);
+    await fs.mkdir(folder, { recursive: true });
+    const file = path.join(folder, 'updates.jsonl');
+    await fs.writeFile(file, lines.map((line) => `${line}\n`).join(''));
+    return file;
+  }
+
+  it('maps every collector id to its provider id and types its own id', () => {
+    const id: ImportCollectorId = collector.sourceId;
+    expect(IMPORT_STATUS_PROVIDER_IDS).toEqual({ 'grok-updates': 'grok', 'kimi-wire': 'kimi-cli', 'opencode-db': 'opencode', 'antigravity-transcript': 'antigravity' });
+    expect(IMPORT_STATUS_PROVIDER_IDS[id]).toBe('grok');
+  });
+
+  it('rejects with a missing-directory code when the Grok store does not exist', async () => {
+    await expect(collector.listRoots()).rejects.toMatchObject({ code: expect.stringMatching(/^(ENOENT|ENOTDIR)$/) });
+  });
+
+  it('lists updates files in sorted order and resumes after a discovery key', async () => {
+    const b = await sessionFile('s2', [turn({ prompt: 'p' })], path.resolve(os.tmpdir(), 'b-work'));
+    const a1 = await sessionFile('s1', [turn({ prompt: 'p' })], path.resolve(os.tmpdir(), 'a-work'));
+    const a2 = await sessionFile('s3', [turn({ prompt: 'p' })], path.resolve(os.tmpdir(), 'a-work'));
+    await fs.mkdir(path.join(home, 'sessions', encodeURIComponent(workspace), 'empty-session'), { recursive: true });
+    const [root] = await collector.listRoots();
+    const all: string[] = [];
+    for await (const file of collector.listFiles(root)) all.push(file);
+    expect(all).toEqual([a1, a2, b]);
+    const resumed: string[] = [];
+    for await (const file of collector.listFiles(root, a1)) resumed.push(file);
+    expect(resumed).toEqual([a2, b]);
+  });
+
+  it('emits replay contributions with provider-reported cost and prompt keys', async () => {
+    const at = Date.parse('2026-10-20T12:00:00Z');
+    const file = await sessionFile('sess-1', [turn({ prompt: 'p1', timestamp: at, models: {
+      'grok-4.5-build': { inputTokens: 100, cachedReadTokens: 40, cacheCreationTokens: 2, outputTokens: 5, costUsdTicks: 2_000_000_000 },
+      'grok-3': { inputTokens: 20, outputTokens: 2 },
+    } })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    const rows = [...ledger.rows.values()];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      sessionId: 'sess-1', runId: 'sess-1', nativeThreadId: 'sess-1', producer: 'transcript-replay', source: 'replay',
+      eventKey: 'grok:sess-1:p1:grok-4.5', providerId: 'grok', workspaceKey: workspace, worktreePath: workspace,
+      occurredAtMs: at, billable: true, totalCostMicroUsd: 200_000, totalCostAuthority: 'provider-reported',
+      models: [{ modelId: 'grok-4.5', inputTokens: 58, cacheReadTokens: 40, cacheCreationTokens: 2, outputTokens: 5, knownCostMicroUsd: 200_000, costAuthority: 'provider-reported' }],
+    });
+    expect(rows[1]).toMatchObject({ eventKey: 'grok:sess-1:p1:grok-3', totalCostMicroUsd: null, totalCostAuthority: 'unpriced' });
+  });
+
+  it('imports only the appended rows on the next read', async () => {
+    const file = await sessionFile('sess-1', [turn({ prompt: 'p1', timestamp: 1_000 })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    await fs.appendFile(file, `${turn({ prompt: 'p2', timestamp: 2_000 })}\n`);
+    const appended = await collector.collect(file, ledger.cursors.get(file) ?? null, 1024 * 1024);
+    expect(appended.events.map((event) => event.eventKey)).toEqual(['grok:sess-1:p2:grok-4']);
+  });
+
+  it('keys records without prompt or time by absolute line offset, so a rewrite with a new mtime adds no rows', async () => {
+    const lines = [turn({ prompt: 'p1', timestamp: 1_000 }), turn({}), turn({ models: { 'grok-4': { inputTokens: 30, outputTokens: 3 } } })];
+    const file = await sessionFile('sess-1', lines);
+    const firstMtime = new Date('2026-10-01T00:00:00Z');
+    await fs.utimes(file, firstMtime, firstMtime);
+    const ledger = new FakeLedger();
+    // A tiny budget forces one line per chunk: offsets must stay absolute across chunks.
+    await ledger.importFile(collector, file, 1);
+    const firstKeys = [...ledger.rows.keys()].sort();
+    const secondOffset = Buffer.byteLength(lines[0]) + 1;
+    const thirdOffset = secondOffset + Buffer.byteLength(lines[1]) + 1;
+    expect(firstKeys).toEqual([`sess-1\0grok:sess-1:@${secondOffset}:grok-4`, `sess-1\0grok:sess-1:@${thirdOffset}:grok-4`, 'sess-1\0grok:sess-1:p1:grok-4'].sort());
+    expect(ledger.rows.get(`sess-1\0grok:sess-1:@${secondOffset}:grok-4`)?.occurredAtMs).toBe(firstMtime.getTime());
+
+    // Same content, same first line, new mtime: the cursor resumes and nothing is duplicated.
+    await fs.writeFile(file, lines.map((line) => `${line}\n`).join(''));
+    const secondMtime = new Date('2026-11-15T00:00:00Z');
+    await fs.utimes(file, secondMtime, secondMtime);
+    await ledger.importFile(collector, file);
+    expect(ledger.rows.size).toBe(3);
+
+    // A full re-read from offset 0 upserts onto the same keys.
+    ledger.cursors.delete(file);
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.keys()].sort()).toEqual(firstKeys);
+    for (const key of ledger.rows.keys()) {
+      expect(key).not.toContain(String(firstMtime.getTime()));
+      expect(key).not.toContain(String(secondMtime.getTime()));
+    }
+  });
+
+  it('re-reads a rewritten file with a new first line without duplicating prompt rows', async () => {
+    const file = await sessionFile('sess-1', [turn({ prompt: 'p1', timestamp: 1_000 }), turn({ prompt: 'p2', timestamp: 2_000 })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    await fs.writeFile(file, [turn({ prompt: 'p0', timestamp: 500 }), turn({ prompt: 'p1', timestamp: 1_000 }), turn({ prompt: 'p2', timestamp: 2_000 })].map((line) => `${line}\n`).join(''));
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.eventKey).sort()).toEqual(['grok:sess-1:p0:grok-4', 'grok:sess-1:p1:grok-4', 'grok:sess-1:p2:grok-4']);
+  });
+
+  it('counts malformed lines and skips turns without a resolvable workspace', async () => {
+    const good = await sessionFile('sess-1', ['{bad', JSON.stringify({ params: {} }), turn({ prompt: 'p1', models: { 'grok-4': { inputTokens: 1, cachedReadTokens: 5 } } }), turn({ prompt: 'p2' })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, good);
+    expect(ledger.malformed).toBe(3);
+    expect(ledger.skipped).toBe(1); // p1 had only an invalid model
+    expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual(['grok:sess-1:p2:grok-4']);
+
+    const relative = await sessionFile('sess-2', [turn({ prompt: 'p1' })], 'relative-dir');
+    const other = new FakeLedger();
+    await other.importFile(collector, relative);
+    expect(other.rows.size).toBe(0);
+    expect(other.skipped).toBe(1);
+  });
+});
