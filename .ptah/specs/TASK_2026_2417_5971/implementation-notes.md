@@ -160,3 +160,16 @@ merge origin/main into this branch (no rebase, no force push) and re-check that
 - Merge note: this branch is stacked on the P5a head `32a40c1b06`. P5a's review fix `6b0c712ac0`
   also edits `git-task-folder-visibility.service.ts`; expect to merge `origin/main` (or the P5a
   branch) into this branch once #1697 merges and resolve that file.
+
+## Merge of main (#1696) and P5a (2026-12-07)
+
+- Merged `origin/main` (with #1696, `linked` on `task_close_out_runs`, migration 0090): no conflict.
+  `hasCloseOutRecord` stays unfiltered by `linked`. An unlinked close-out record still means the PR
+  merged, and `mergedTaskIds` (the overlay source) does not filter on `linked` either, so the guard
+  keeps matching overlay membership. `linked` only gates dispose in `task-close-out.service.ts`.
+- Merged the P5a branch (`6b0c712ac0`): one conflict in `notifyStatusOverlayChanged`. Kept P2's
+  `taskIds` array and `'overlay'` reason with P5a's "ever started" gate; the P5a spec now uses the
+  array form and asserts `reason: 'overlay'`.
+- After the merges: `--related` for task-specs, task-end-hook, rpc-handlers, chat,
+  persistence-sqlite: 4 of 5; `task-end-hook` shows only the same 15 local-only failures.
+  `lint,typecheck` for task-specs, task-end-hook, rpc-handlers, ptah-electron: 8 of 8.
