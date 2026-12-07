@@ -33,7 +33,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [LucideAngularModule, PtahButtonDirective, PtahFieldComponent, PtahIconButtonDirective, PtahInputDirective],
   template: `
-    <section class="space-y-2 rounded border border-base-300 bg-base-200 p-3 text-sm" aria-labelledby="antigravity-api-key-heading"
+    <section class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)] text-sm" aria-labelledby="antigravity-api-key-heading"
       data-testid="antigravity-api-key-block">
       <p id="antigravity-api-key-heading" class="font-semibold text-base-content">Gemini API key</p>
       <p class="text-xs text-base-content-muted" data-testid="antigravity-api-key-description">
@@ -52,13 +52,13 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
           <button type="button" ptahButton size="xs" (click)="loadStatus()" data-testid="antigravity-api-key-retry">Retry</button>
         }
         @case ('none') {
-          <p class="flex items-center gap-1.5 text-xs text-base-content" data-testid="antigravity-api-key-status">
+          <p class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="antigravity-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-base-300" aria-hidden="true"></span>
             No API key saved. Antigravity uses its own sign-in.
           </p>
         }
         @case ('stored') {
-          <p class="flex items-center gap-1.5 text-xs text-base-content" data-testid="antigravity-api-key-status">
+          <p class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="antigravity-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
             API key saved
             @if (hint(); as keyHint) { <span class="select-none font-mono">{{ keyHint }}</span> }
@@ -70,7 +70,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
       @if (editing()) {
         <div class="relative">
           <ptah-field label="Gemini API key" hint="Stored encrypted on this device.">
-            <input ptahInput id="antigravity-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-9"
+            <input ptahInput id="antigravity-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]"
               autocomplete="off" spellcheck="false" placeholder="Paste the API key" [value]="keyDraft()" (input)="onKeyInput($event)"
               (keydown.enter)="save()" data-testid="antigravity-api-key-input" />
           </ptah-field>
@@ -81,7 +81,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
             </button>
           </span>
         </div>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
           <button type="button" ptahButton variant="primary" [disabled]="!keyDraft().trim() || saving()" (click)="save()"
             data-testid="antigravity-api-key-save">Save key</button>
           @if (replacing()) {
@@ -89,19 +89,19 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
           }
         </div>
       } @else if (confirmingDelete()) {
-        <div role="group" aria-label="Confirm remove Gemini API key" class="space-y-2 rounded border border-base-300 p-3"
+        <div role="group" aria-label="Confirm remove Gemini API key" class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 p-[var(--ptah-card-padding-sm)]"
           data-testid="antigravity-api-key-delete-confirm">
           <p class="text-xs text-base-content">Remove the stored Gemini API key? Antigravity then uses its own sign-in.</p>
-          <div class="flex gap-2">
-            <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="saving()"
+          <div class="flex gap-[var(--ptah-gap-controls)]">
+            <button type="button" ptahButton variant="ghost" tone="danger" size="sm" [disabled]="saving()"
               (click)="remove()" data-testid="antigravity-api-key-delete-confirm-button">Remove key</button>
             <button type="button" ptahButton variant="ghost" (click)="confirmingDelete.set(false)">Cancel</button>
           </div>
         </div>
       } @else if (status().kind === 'stored' || status().kind === 'unreadable') {
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
           <button type="button" ptahButton [disabled]="saving()" (click)="startReplace()" data-testid="antigravity-api-key-replace">Replace key</button>
-          <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="saving()"
+          <button type="button" ptahButton variant="ghost" tone="danger" size="sm" [disabled]="saving()"
             (click)="confirmingDelete.set(true)" data-testid="antigravity-api-key-delete">Remove key</button>
         </div>
       }

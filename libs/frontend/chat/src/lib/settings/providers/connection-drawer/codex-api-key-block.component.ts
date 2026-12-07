@@ -31,7 +31,7 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [LucideAngularModule, PtahButtonDirective, PtahFieldComponent, PtahIconButtonDirective, PtahInputDirective],
   template: `
-    <section class="space-y-2 rounded border border-base-300 bg-base-200 p-3 text-sm" aria-labelledby="codex-api-key-heading"
+    <section class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)] text-sm" aria-labelledby="codex-api-key-heading"
       data-testid="codex-api-key-block">
       <p id="codex-api-key-heading" class="font-semibold text-base-content">Codex API key</p>
       @switch (status().kind) {
@@ -47,13 +47,13 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
           <button type="button" ptahButton size="xs" (click)="loadStatus()" data-testid="codex-api-key-retry">Retry</button>
         }
         @case ('none') {
-          <p class="flex items-center gap-1.5 text-xs text-base-content" data-testid="codex-api-key-status">
+          <p class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="codex-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-base-300" aria-hidden="true"></span>
             No API key saved. Codex uses your ChatGPT sign-in.
           </p>
         }
         @case ('stored') {
-          <p class="flex items-center gap-1.5 text-xs text-base-content" data-testid="codex-api-key-status">
+          <p class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="codex-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
             API key saved
             @if (hint(); as keyHint) { <span class="select-none font-mono">{{ keyHint }}</span> }
@@ -65,14 +65,14 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
       }
 
       @if (editing()) {
-        <p class="flex items-start gap-1.5 text-xs text-base-content" data-testid="codex-api-key-warning">
-          <span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-warning" aria-hidden="true"></span>
+        <p class="flex items-start gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="codex-api-key-warning">
+          <span class="mt-[var(--ptah-gap-label)] h-2 w-2 shrink-0 rounded-full bg-warning" aria-hidden="true"></span>
           Saving a key switches this Codex home to the API key. Codex stops using your ChatGPT plan, and OpenAI bills every
           request to the key's API account.
         </p>
         <div class="relative">
           <ptah-field label="OpenAI API key" hint="Stored encrypted on this device.">
-            <input ptahInput id="codex-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-9"
+            <input ptahInput id="codex-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]"
               autocomplete="off" spellcheck="false" placeholder="sk-..." [value]="keyDraft()" (input)="onKeyInput($event)"
               (keydown.enter)="save()" data-testid="codex-api-key-input" />
           </ptah-field>
@@ -83,7 +83,7 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
             </button>
           </span>
         </div>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
           <button type="button" ptahButton variant="primary" [disabled]="!keyDraft().trim() || saving()" (click)="save()"
             data-testid="codex-api-key-save">Save key</button>
           @if (replacing()) {
@@ -91,19 +91,19 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
           }
         </div>
       } @else if (confirmingDelete()) {
-        <div role="group" aria-label="Confirm remove Codex API key" class="space-y-2 rounded border border-base-300 p-3"
+        <div role="group" aria-label="Confirm remove Codex API key" class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 p-[var(--ptah-card-padding-sm)]"
           data-testid="codex-api-key-delete-confirm">
           <p class="text-xs text-base-content">Remove the stored Codex API key? Codex signs out of the key. Sign in with ChatGPT again to use your plan.</p>
-          <div class="flex gap-2">
-            <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="saving()"
+          <div class="flex gap-[var(--ptah-gap-controls)]">
+            <button type="button" ptahButton variant="ghost" tone="danger" size="sm" [disabled]="saving()"
               (click)="remove()" data-testid="codex-api-key-delete-confirm-button">Remove key</button>
             <button type="button" ptahButton variant="ghost" (click)="confirmingDelete.set(false)">Cancel</button>
           </div>
         </div>
       } @else if (status().kind === 'stored' || status().kind === 'unreadable') {
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
           <button type="button" ptahButton [disabled]="saving()" (click)="startReplace()" data-testid="codex-api-key-replace">Replace key</button>
-          <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="saving()"
+          <button type="button" ptahButton variant="ghost" tone="danger" size="sm" [disabled]="saving()"
             (click)="confirmingDelete.set(true)" data-testid="codex-api-key-delete">Remove key</button>
         </div>
       }
