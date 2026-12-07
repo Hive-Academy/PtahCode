@@ -86,6 +86,7 @@ import {
   SkillsSynthesisRpcHandlers,
   SubagentRpcHandlers,
   TasksRpcHandlers,
+  TasksEvidenceRpcHandlers,
   UpdateRpcHandlers,
   GitWatchRpcHandlers,
   VoiceRpcHandlers,
@@ -450,6 +451,13 @@ export const RPC_HANDLER_MANIFEST = [
     methods: TasksRpcHandlers.METHODS,
     requires: [],
     handler: TasksRpcHandlers,
+  },
+  {
+    // Read-only git merged-evidence report (TASK_2026_2412 0b).
+    key: 'tasksEvidence',
+    methods: TasksEvidenceRpcHandlers.METHODS,
+    requires: [],
+    handler: TasksEvidenceRpcHandlers,
   },
   {
     key: 'webSearch',

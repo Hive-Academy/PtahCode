@@ -184,7 +184,12 @@ export async function startTaskEndHook(
             scans.delete(key);
           })();
         };
-        reconcileSubscription = index.onDidChangeIndex((event) => schedule(event.workspaceRoot));
+        // An overlay change alters no carrier, folder or session link, which is
+        // all the reconcile pass reads (TASK_2026_2412 N1).
+        reconcileSubscription = index.onDidChangeIndex((event) => {
+          if (event.reason === 'overlay') return;
+          schedule(event.workspaceRoot);
+        });
         for (const root of workspace.getWorkspaceFolders()) {
           schedule(root);
           const repoId = hook.detector.cachedRepoId(root);

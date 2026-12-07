@@ -70,7 +70,7 @@ function scopeWithPrScan(roots = ['/repo']) {
   }));
   const listTaskLinks = jest.fn(() => [{ sessionId: 's1' }]);
   const getConfiguration = jest.fn(() => false);
-  const onDidChangeIndex = jest.fn((_listener: (event: { workspaceRoot: string }) => void) => ({
+  const onDidChangeIndex = jest.fn((_listener: (event: { workspaceRoot: string; reason: string }) => void) => ({
     dispose: unsubscribe,
   }));
   scope.register(TASK_END_TOKENS.STORE, { useValue: {
@@ -89,7 +89,7 @@ function scopeWithPrScan(roots = ['/repo']) {
   return {
     scope, detector, logger, reconcile, disposeReconciler, unsubscribe, list, listTaskLinks, getConfiguration,
     listIncompleteRuns, run, watchLearningWait,
-    notify: (workspaceRoot: string) => onDidChangeIndex.mock.calls[0][0]({ workspaceRoot }),
+    notify: (workspaceRoot: string, reason = 'write') => onDidChangeIndex.mock.calls[0][0]({ workspaceRoot, reason }),
   };
 }
 
@@ -161,6 +161,23 @@ describe('startTaskEndHook', () => {
     expect(list).toHaveBeenCalledTimes(3);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(disposeReconciler).toHaveBeenCalledTimes(1);
+  });
+
+  // TASK_2026_2412 N1: an overlay change alters no carrier, folder or link.
+  it("schedules no reconcile scan for an 'overlay' event, and one for 'write'", async () => {
+    const { scope, logger, list, notify } = scopeWithPrScan();
+    const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+    await flushScans();
+    const before = list.mock.calls.length;
+
+    notify('/repo', 'overlay');
+    await flushScans();
+    expect(list).toHaveBeenCalledTimes(before);
+
+    notify('/repo', 'write');
+    await flushScans();
+    expect(list).toHaveBeenCalledTimes(before + 1);
+    handle?.dispose();
   });
 
   it('resumes a stored merge without a carrier and registers its learning wait', async () => {

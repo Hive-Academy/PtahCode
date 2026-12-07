@@ -1,0 +1,281 @@
+/**
+ * Read-only merged evidence from the default branch's commit history
+ * (TASK_2026_2412 Comp 4, 0b/0d). Runs `git rev-parse`, `git symbolic-ref`,
+ * `git merge-base --is-ancestor` and `git log` only: no fetch, no `gh`, no
+ * write of any kind, so `git status` is identical before and after (0b.7).
+ *
+ * Cached in memory per git common dir + base branch, so every worktree of one
+ * repository shares one history read. A moved base re-reads only `old..new`
+ * when the old tip is an ancestor of the new one.
+ */
+import * as path from 'path';
+import { inject, injectable } from 'tsyringe';
+import type { IProcessSpawner } from '@ptah-extension/platform-core';
+import { TOKENS, execGit, type ExecGitOptions, type Logger } from '@ptah-extension/vscode-core';
+import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
+import {
+  SDK_PROCESS_SPAWNER_TOKEN,
+  VISIBILITY_EXEC_GIT_TOKEN,
+  type ExecGitFn,
+} from '../git-task-folder-visibility.service';
+import { TASK_SPECS_TOKENS } from '../di/tokens';
+import type { TaskIndexService } from '../task-index.service';
+import {
+  EVIDENCE_LOG_FORMAT,
+  classifyEvidence,
+  parseEvidenceLog,
+  strongEvidence,
+  type GitEvidenceError,
+  type GitEvidenceErrorCode,
+  type GitEvidenceSnapshot,
+  type GitTaskEvidence,
+  type RawEvidenceCommit,
+} from './git-evidence-classifier';
+
+/** A peeked snapshot older than this triggers a background refresh. */
+export const EVIDENCE_REFRESH_MS = 60_000;
+/** History read timeout: a full log of a large repository takes about 1 s. */
+export const EVIDENCE_LOG_TIMEOUT_MS = 30_000;
+/**
+ * Output budget for the history read. `ExecGitOptions.maxOutputBytes` exists
+ * (default 64 MiB); this repository's full read is about 3 MB.
+ */
+export const EVIDENCE_LOG_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+const SHORT_GIT_TIMEOUT_MS = 10_000;
+
+export type GitEvidenceReadResult =
+  | { readonly ok: true; readonly snapshot: GitEvidenceSnapshot }
+  | { readonly ok: false; readonly error: GitEvidenceError };
+
+class EvidenceFailure extends Error {
+  constructor(readonly code: GitEvidenceErrorCode, message: string) {
+    super(message);
+    this.name = 'EvidenceFailure';
+  }
+}
+
+interface HistoryEntry {
+  readonly baseSha: string;
+  readonly commits: readonly RawEvidenceCommit[];
+  readonly snapshot: GitEvidenceSnapshot;
+}
+
+interface RootPeek {
+  readonly at: number;
+  readonly strong: ReadonlyMap<string, GitTaskEvidence>;
+}
+
+@injectable()
+export class GitMergedEvidenceService {
+  private readonly exec: ExecGitFn;
+  /** Keyed by `<git common dir>\0<base>`. */
+  private readonly history = new Map<string, HistoryEntry>();
+  private readonly inFlight = new Map<string, Promise<GitEvidenceReadResult>>();
+  /** Last good strong set per workspace root (0d.8 fallback). */
+  private readonly peeks = new Map<string, RootPeek>();
+  private readonly refreshing = new Set<string>();
+  /** One warning per root per base sha (or per error code when no sha). */
+  private readonly warned = new Map<string, string>();
+
+  constructor(
+    @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { isOptional: true })
+    private readonly index: Pick<TaskIndexService, 'notifyStatusOverlayChanged'> | null = null,
+    @inject(SDK_PROCESS_SPAWNER_TOKEN, { isOptional: true })
+    private readonly spawner: IProcessSpawner | null = null,
+    @inject(VISIBILITY_EXEC_GIT_TOKEN)
+    exec: ExecGitFn = execGit,
+  ) {
+    this.exec = exec;
+  }
+
+  /** A fresh snapshot for `workspaceRoot`, or a typed error (0b.6, 0d.8). */
+  async read(workspaceRoot: string): Promise<GitEvidenceReadResult> {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const running = this.inFlight.get(root);
+    if (running) return running;
+    const read = (async () => {
+      const result = await this.readFresh(root);
+      if (result.ok) this.recordPeek(root, result.snapshot);
+      else this.warnOnce(root, result.error.code, result.error.message);
+      return result;
+    })();
+    this.inFlight.set(root, read);
+    try {
+      return await read;
+    } finally {
+      this.inFlight.delete(root);
+    }
+  }
+
+  /**
+   * The last good strong set for `workspaceRoot`, synchronously. Schedules a
+   * background refresh when it is older than {@link EVIDENCE_REFRESH_MS} or
+   * was never read. Returns `null` until a first read succeeds.
+   */
+  peekStrong(workspaceRoot: string): ReadonlyMap<string, GitTaskEvidence> | null {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const peek = this.peeks.get(root);
+    if (!peek || Date.now() - peek.at >= EVIDENCE_REFRESH_MS) this.refreshInBackground(root);
+    return peek?.strong ?? null;
+  }
+
+  private refreshInBackground(root: string): void {
+    if (this.refreshing.has(root)) return;
+    this.refreshing.add(root);
+    void this.read(root)
+      .catch((error: unknown) => {
+        // degradation-audit: reported — logged at warn; `read` maps every git
+        // failure to a typed result, so this catches only an unexpected throw.
+        // The last good strong set stays in place (0d.8).
+        this.logger.warn('[task-specs] git evidence refresh failed', {
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      })
+      .finally(() => this.refreshing.delete(root));
+  }
+
+  private recordPeek(root: string, snapshot: GitEvidenceSnapshot): void {
+    const previous = this.peeks.get(root);
+    const strong = strongEvidence(snapshot.byTask);
+    this.peeks.set(root, { at: Date.now(), strong });
+    const changed = symmetricDifference(previous?.strong, strong);
+    if (changed.length > 0) this.index?.notifyStatusOverlayChanged(root, changed);
+  }
+
+  private async readFresh(root: string): Promise<GitEvidenceReadResult> {
+    try {
+      const commonDir = await this.commonDir(root);
+      const base = await this.baseBranch(root);
+      const baseSha = await this.revParse(root, base);
+      const key = `${commonDir}\0${base}`;
+      const cached = this.history.get(key);
+      if (cached?.baseSha === baseSha) return { ok: true, snapshot: cached.snapshot };
+
+      let commits: RawEvidenceCommit[];
+      if (cached && (await this.isAncestor(root, cached.baseSha, baseSha))) {
+        commits = [...(await this.log(root, `${cached.baseSha}..${baseSha}`)), ...cached.commits];
+      } else {
+        commits = await this.log(root, baseSha);
+      }
+      const snapshot: GitEvidenceSnapshot = {
+        base,
+        baseSha,
+        commitsRead: commits.length,
+        byTask: classifyEvidence(commits),
+      };
+      this.history.set(key, { baseSha, commits, snapshot });
+      return { ok: true, snapshot };
+    } catch (error: unknown) {
+      if (error instanceof EvidenceFailure) {
+        return { ok: false, error: { code: error.code, message: error.message } };
+      }
+      // `run()` already maps a missing git binary to GIT_UNAVAILABLE; anything else
+      // reaching here is an unexpected failure, not a missing git.
+      return { ok: false, error: { code: 'GIT_FAILED', message: describe(error) } };
+    }
+  }
+
+  private async commonDir(root: string): Promise<string> {
+    const result = await this.run(['rev-parse', '--git-common-dir'], root, SHORT_GIT_TIMEOUT_MS);
+    if (result.exitCode !== 0) {
+      throw new EvidenceFailure('NOT_A_REPOSITORY', `Not a git repository: ${root}`);
+    }
+    return path.resolve(root, result.stdout.trim());
+  }
+
+  /** Configured default branch (0b.4), else `main`, else `master`. */
+  private async baseBranch(root: string): Promise<string> {
+    const head = await this.run(
+      ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
+      root,
+      SHORT_GIT_TIMEOUT_MS,
+    );
+    const configured = head.stdout.trim();
+    if (head.exitCode === 0 && configured !== '') return configured;
+    for (const candidate of ['main', 'master']) {
+      const probe = await this.run(
+        ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
+        root,
+        SHORT_GIT_TIMEOUT_MS,
+      );
+      if (probe.exitCode === 0) return candidate;
+    }
+    throw new EvidenceFailure('NO_BASE_BRANCH', 'No default branch found (origin/HEAD, main or master).');
+  }
+
+  private async revParse(root: string, ref: string): Promise<string> {
+    const result = await this.run(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root, SHORT_GIT_TIMEOUT_MS);
+    const sha = result.stdout.trim();
+    if (result.exitCode !== 0 || sha === '') {
+      throw new EvidenceFailure('NO_BASE_BRANCH', `Base branch ${ref} does not resolve to a commit.`);
+    }
+    return sha;
+  }
+
+  private async isAncestor(root: string, older: string, newer: string): Promise<boolean> {
+    const result = await this.run(['merge-base', '--is-ancestor', older, newer], root, SHORT_GIT_TIMEOUT_MS);
+    return result.exitCode === 0;
+  }
+
+  private async log(root: string, range: string): Promise<RawEvidenceCommit[]> {
+    const result = await this.run(
+      ['log', range, '--no-color', '-i', '--grep=TASK_', '--date=short', EVIDENCE_LOG_FORMAT],
+      root,
+      EVIDENCE_LOG_TIMEOUT_MS,
+      EVIDENCE_LOG_MAX_OUTPUT_BYTES,
+    );
+    if (result.exitCode !== 0) {
+      throw new EvidenceFailure('GIT_FAILED', `git log failed (exit ${result.exitCode}): ${result.stderr.trim()}`);
+    }
+    return parseEvidenceLog(result.stdout);
+  }
+
+  /** A spawn failure (git missing) is `GIT_UNAVAILABLE`; a git timeout is `GIT_FAILED`. */
+  private async run(
+    args: string[],
+    root: string,
+    timeoutMs: number,
+    maxOutputBytes?: number,
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    const options: ExecGitOptions = {
+      timeoutMs,
+      priority: 'background',
+      spawner: this.spawner ?? undefined,
+      ...(maxOutputBytes ? { maxOutputBytes } : {}),
+    };
+    try {
+      return await this.exec(args, root, options);
+    } catch (error: unknown) {
+      const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+      if (code === 'ENOENT') throw new EvidenceFailure('GIT_UNAVAILABLE', 'git is not installed or not on PATH.');
+      throw new EvidenceFailure('GIT_FAILED', `git ${args[0]} failed: ${describe(error)}`);
+    }
+  }
+
+  private warnOnce(root: string, code: GitEvidenceErrorCode, message: string): void {
+    if (this.warned.get(root) === code) return;
+    this.warned.set(root, code);
+    this.logger.warn('[task-specs] git merged evidence unavailable', { root, code, message });
+  }
+}
+
+function symmetricDifference(
+  before: ReadonlyMap<string, GitTaskEvidence> | undefined,
+  after: ReadonlyMap<string, GitTaskEvidence>,
+): string[] {
+  const changed: string[] = [];
+  for (const [key, evidence] of after) {
+    if (!before?.has(key)) changed.push(evidence.taskId);
+  }
+  if (before) {
+    for (const [key, evidence] of before) {
+      if (!after.has(key)) changed.push(evidence.taskId);
+    }
+  }
+  return changed;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -52,7 +52,13 @@ import { parseTaskFile } from './task-frontmatter';
 import { TaskScannerService } from './task-scanner.service';
 import { logRebuildTiming } from './rebuild-timing';
 import { TASK_SPECS_TOKENS } from './di/tokens';
-import { effectiveTaskStatus, type TaskStatusOverlay } from './task-status-overlay';
+import {
+  effectiveTaskStatus,
+  mergeKnowledgeOf,
+  mergedEvidenceField,
+  type MergeKnowledge,
+  type TaskStatusOverlay,
+} from './task-status-overlay';
 import type { ITaskIndexStore } from './task-index.store';
 import type { ITaskIndexNotifier } from './task-index.port';
 import { TaskIndexRebuildQueue } from './task-index-rebuild-queue';
@@ -61,9 +67,16 @@ import { TaskIndexRebuildQueue } from './task-index-rebuild-queue';
 export interface TaskIndexChangeEvent {
   /** normalized workspace root. */
   workspaceRoot: string;
-  /** folders touched by this change (empty for a full reindex). */
+  /**
+   * folders touched by this change (empty for a full reindex). For
+   * `'overlay'`: the task IDs whose merge overlay changed, or empty when unknown.
+   */
   folderNames: string[];
-  reason: 'watcher' | 'write' | 'reindex';
+  /**
+   * `'overlay'`: only the host merge overlay changed; no carrier, folder or
+   * session link did (TASK_2026_2412 D21). Subscribers that read carriers ignore it.
+   */
+  reason: 'watcher' | 'write' | 'reindex' | 'overlay';
 }
 
 /** Result of an explicit `reindex()` call (the `tasks:reindex` RPC). */
@@ -228,9 +241,13 @@ export class TaskIndexService implements ITaskIndexNotifier {
    * listed in that window gets no push here until another event re-lists it;
    * its next `list()` still merges the overlay fresh.
    */
-  notifyStatusOverlayChanged(workspaceRoot: string, taskId?: string): void {
+  notifyStatusOverlayChanged(workspaceRoot: string, taskIds?: readonly string[]): void {
     if (!this.isStarted(workspaceRoot)) return;
-    this.fireChange({ workspaceRoot: normalizeWorkspaceRoot(workspaceRoot), folderNames: taskId ? [taskId] : [], reason: 'write' });
+    this.fireChange({
+      workspaceRoot: normalizeWorkspaceRoot(workspaceRoot),
+      folderNames: taskIds ? [...taskIds] : [],
+      reason: 'overlay',
+    });
   }
 
   /**
@@ -429,10 +446,11 @@ export class TaskIndexService implements ITaskIndexNotifier {
     try {
       const stored = this.store.listByWorkspace(root);
       const merged = this.statusOverlay?.mergedTaskIds(root) ?? new Set<string>();
-      const projected = stored.map((row) => ({
-        ...row, carrierStatus: row.status,
-        status: effectiveTaskStatus(row.status, merged.has(row.id)),
-      }));
+      const git = this.gitEvidence(root);
+      const projected = stored.map((row) => {
+        const merge = mergeKnowledgeOf(merged, git, row.id);
+        return this.project(row, merge, mergedEvidenceField(row.status, merge, git, row.id));
+      });
       const spec = filters ? mergeStatusTypeFacets(filters.filter, filters.status, filters.type) : undefined;
       tasks = spec === null ? [] : spec ? filterTasks(projected, spec) : projected;
     } catch (error: unknown) {
@@ -478,7 +496,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
       const entries = listing.entries.slice().sort((a, b) => a.name.localeCompare(b.name));
       const artifacts = entries.map((entry) => entry.name);
       return {
-        ...this.withEffectiveTaskStatus(parsed.task, this.isTaskMerged(root, parsed.task.id)),
+        ...this.withEffectiveTaskStatus(parsed.task, this.mergeKnowledge(root, parsed.task.id), root),
         body: parsed.body, artifacts, entries,
       };
     } catch (error: unknown) {
@@ -515,12 +533,53 @@ export class TaskIndexService implements ITaskIndexNotifier {
     throw new Error(`Task document read failed: ${read.state}`);
   }
 
-  isTaskMerged(workspaceRoot: string, taskId: string): boolean {
-    return this.statusOverlay?.mergedTaskIds(normalizeWorkspaceRoot(workspaceRoot)).has(taskId) ?? false;
+  /** Which overlay source, if any, says this task merged (close-out first). */
+  mergeKnowledge(workspaceRoot: string, taskId: string): MergeKnowledge {
+    if (!this.statusOverlay) return 'none';
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    return mergeKnowledgeOf(this.statusOverlay.mergedTaskIds(root), this.gitEvidence(root), taskId);
   }
 
-  withEffectiveTaskStatus(task: TaskSpecSummary, merged: boolean): TaskSpecSummary {
-    return { ...task, carrierStatus: task.status, status: effectiveTaskStatus(task.status, merged) };
+  /**
+   * Project the effective status. Pass `workspaceRoot` with `merge === 'git'`
+   * to also attach `mergedEvidence`.
+   */
+  withEffectiveTaskStatus(task: TaskSpecSummary, merge: MergeKnowledge, workspaceRoot?: string): TaskSpecSummary {
+    const git = merge === 'git' && workspaceRoot !== undefined
+      ? this.gitEvidence(normalizeWorkspaceRoot(workspaceRoot))
+      : undefined;
+    return this.project(task, merge, mergedEvidenceField(task.status, merge, git, task.id));
+  }
+
+  private project(
+    task: TaskSpecSummary,
+    merge: MergeKnowledge,
+    mergedEvidence: TaskSpecSummary['mergedEvidence'],
+  ): TaskSpecSummary {
+    const projected: TaskSpecSummary = {
+      ...task, carrierStatus: task.status, status: effectiveTaskStatus(task.status, merge),
+    };
+    if (mergedEvidence) projected.mergedEvidence = mergedEvidence;
+    else delete projected.mergedEvidence;
+    return projected;
+  }
+
+  /**
+   * Strong git evidence for a root, or `undefined`. A throwing provider
+   * degrades to the close-out set alone (0d.8): logged, never per task.
+   */
+  private gitEvidence(root: string): ReturnType<NonNullable<TaskStatusOverlay['gitEvidence']>> | undefined {
+    if (!this.statusOverlay?.gitEvidence) return undefined;
+    try {
+      return this.statusOverlay.gitEvidence(root);
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged at warn; the overlay falls back to
+      // the close-out store set (0d.8), which is today's behaviour.
+      this.logger.warn('[task-specs] git evidence overlay failed', {
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+      return undefined;
+    }
   }
 
   openContainedTask(workspaceRoot: string, taskId: string): Promise<ContainedTaskOpen> {

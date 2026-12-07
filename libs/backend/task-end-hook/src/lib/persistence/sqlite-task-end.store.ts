@@ -669,6 +669,13 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
 
   // --- Journal internals ---------------------------------------------------
 
+  /** One-row form of {@link mergedTaskIds} membership. */
+  private hasCloseOutRecord(repoId: string, taskId: string): boolean {
+    return this.db.prepare(
+      `SELECT 1 FROM task_close_out_runs WHERE repo_id = ? AND task_id = ? LIMIT 1`,
+    ).get(repoId, taskId) !== undefined;
+  }
+
   private journalInTransaction(
     observation: TaskEndObservation,
     policy: TaskEndRunPolicy,
@@ -690,6 +697,17 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     }
 
     if (!terminal) {
+      // Upgrade reversion guard (TASK_2026_2412 D21): journals written before
+      // D4 hold the overlay's effective `done` for close-out-merged tasks whose
+      // carrier still says `in_review`. The close-out record is the durable
+      // fact that the episode ended; a carrier that has not caught up is not a
+      // reopening, so no journal write, no transition, no run cancellation.
+      if (wasTerminal && this.hasCloseOutRecord(repoId, taskId)) {
+        return {
+          kind: 'duplicate',
+          dedupeKey: { repoId, taskId, episode: current.episode },
+        };
+      }
       this.writeJournal(repoId, taskId, status, current?.episode ?? 0, now);
       if (current === null || !wasTerminal) {
         return {

@@ -223,7 +223,7 @@ export class TaskDigestService {
     }
     const { directories, stable: nestedStable } = await summarizeDirectories(folder, prefix, reasons);
     stable = stable && nestedStable;
-    const merged = this.index.isTaskMerged(root, taskId);
+    const merged = this.index.mergeKnowledge(root, taskId);
     const signature = JSON.stringify([signatureEntries, directories, entryCount, [...reasons], merged]);
     const cached = this.digests.get(folder.cacheKey);
     if (stable && cached?.signature === signature) {
@@ -308,7 +308,7 @@ export class TaskDigestService {
     const decisions = extracted.get(DECISIONS_FILE);
     const questionSources = documents.filter((doc) => isTaskDigestQuestionSource(doc.name, doc.latest) && extracted.has(doc.name));
     const digest: TaskDigest = {
-      task: this.index.withEffectiveTaskStatus(carrier.fragment.task, merged),
+      task: this.index.withEffectiveTaskStatus(carrier.fragment.task, merged, root),
       truncated: reasons.size > 0,
       truncatedReasons: [...reasons],
       entryCount,
