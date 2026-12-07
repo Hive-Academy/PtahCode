@@ -57,3 +57,27 @@ Signed-out card close-up: NOT captured. No CLI on this machine is signed out (An
 - Signed-out card layout, Codex in-app sign-in as primary, and the running install log area (no CLI is signed out here; installers must not run).
 - Continue after confirming Copilot or Kimi as main connection (would change user settings).
 - Widths other than 629px; the "slow", "stale" and "installing" states.
+
+## First-load re-capture (after 3827b8486b)
+
+- Build: dist main.mjs 20:22, renderer 20:27, both after commit 3827b8486b (20:21). Launched with `--remote-debugging-port=9339`, driven over CDP (playwright-core). No install, sign-in or settings control was clicked.
+- Screenshots: `screenshots/after-firstload-fix-early.png` (about 0.4 s after opening Get ready) and `screenshots/after-firstload-fix-settled.png` (about 10.7 s).
+- Early (0.4 s): Claude Code "Checking" (Installed, Signed in rows also "Checking"); Codex "Ready"; Antigravity "Could not check"; GitHub Copilot "Could not check"; Kimi Code "Could not check".
+- Settled (10.7 s): Claude Code "Ready" (signed in); Codex "Ready" (0.172.0); Antigravity, GitHub Copilot and Kimi Code still "Could not check" ("Ptah could not ask this computer about <name>.").
+- Result: FAIL. The three provider-session cards show "Could not check" from first paint and never move to a real state without a manual Re-check. They never show "Checking". The first-load defect (Serious) is not fixed in this build.
+
+## Cold-start re-capture (after d0e1764246)
+
+- Build: commit d0e1764246 at 20:49:25; dist main.mjs 20:49:52, renderer index.html 20:54:10 (both newer). Fresh cold launch with `--remote-debugging-port=9340` (9339 showed a stale listener entry, so 9340 was used), driven over CDP (playwright-core). Path: top bar Setup -> "Review your connection and settings" -> Get ready, about 25 s after process start. Only navigation clicks; no Re-check, Install for me, Sign in or settings control was used.
+- Screenshots: `screenshots/after-coldstart-fix-early.png` (0.4 s after Get ready opened), `screenshots/after-coldstart-fix-6s.png` (6.4 s), `screenshots/after-coldstart-fix-settled.png` (15.3 s).
+
+| Card | 0.4 s (early) | 6.4 s | 15.3 s (settled) |
+| --- | --- | --- | --- |
+| Claude Code | Checking | Ready | Ready |
+| Codex | Ready | Ready | Ready |
+| Antigravity | Checking | Not verified (agy on PATH) | Not verified |
+| GitHub Copilot | Checking | Not installed (How to install) | Not installed |
+| Kimi Code | Checking | Ready (kimi 2.8.1, signed in) | Ready |
+
+- "Could not check" appeared in none of the three captures. The transition from Checking to a real state happened before 6.4 s; the 6 s capture was already settled, so the exact moment is not recorded.
+- Verdict: PASS. The first-load defect (Serious) is fixed in this build.
