@@ -51,7 +51,7 @@ export class SqliteMigrationRunner {
 
   constructor(
     private readonly db: SqliteDatabase,
-    private readonly logger: Logger,
+    private readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>,
     private readonly backupService?: IBackupService,
     private readonly archiveRoot?: string,
     /** Monotonic clock in ms. Injectable so specs are deterministic. */

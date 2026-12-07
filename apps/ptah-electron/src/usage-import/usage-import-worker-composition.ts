@@ -1,0 +1,112 @@
+/**
+ * Builds the usage import worker's object graph without the app container.
+ *
+ * Runs inside the `usage-import-worker` utility process: it opens the worker's
+ * OWN connection to `sessions.sqlite`, wires the session-store repositories,
+ * the Claude and Codex collectors, the import collectors and the sources, and
+ * returns `UsageReconciliationService` for `UsageImportWorkerRuntime` to drive.
+ *
+ * - Migrations: the host forks this process only after the main connection's
+ *   `SessionStoreDatabase.ready()` (open and migrate) has resolved, so the
+ *   worker's `ready()` applies nothing. Its migration runner still refuses a
+ *   newer or mismatched schema, which the runtime posts as `init-failed`.
+ * - Checkpoints: this connection runs with `wal_autocheckpoint = 0`, so no
+ *   checkpoint runs inside a ledger COMMIT while the write lock is held; the
+ *   runtime runs a PASSIVE checkpoint between passes instead.
+ * - The roots come from the host (`init` and `roots` messages) through the
+ *   holder, read afresh on each pass.
+ * - No `electron` import anywhere in this graph (Assumption A1): the file
+ *   system provider is pure Node.
+ */
+import {
+  SessionStatsRepository,
+  SessionStoreDatabase,
+  SqliteUsageCursorRepository,
+  type SqliteDatabase,
+  type SqliteDatabaseFactory,
+} from '@ptah-extension/persistence-sqlite';
+import { ClaudeJsonlUsageCollector } from '@ptah-extension/agent-sdk';
+import {
+  CodexRolloutUsageCollector,
+  listCodexFiles,
+} from '@ptah-extension/cli-agent-runtime';
+import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
+import {
+  createImportCollectors,
+  UsageReconciliationService,
+  type ReconciliationSources,
+  type UsageImportCompose,
+  type UsageImportRootsHolder,
+} from '@ptah-extension/usage-analytics';
+import { listClaudeProjectFiles } from '../di/claude-project-discovery';
+
+export interface UsageImportComposeOptions {
+  /** Opens the connection; defaults to the bundled better-sqlite3 (Electron ABI). */
+  readonly openDatabase?: SqliteDatabaseFactory;
+}
+
+/** The worker connection never auto-checkpoints (W2, Revision 1). */
+const WORKER_WAL_AUTOCHECKPOINT_PAGES = 0;
+
+/** Set `wal_autocheckpoint` and read it back; a mismatch fails the compose. */
+function disableAutoCheckpoint(db: SqliteDatabase): void {
+  db.pragma(`wal_autocheckpoint = ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`);
+  const readBack = db.pragma('wal_autocheckpoint', { simple: true });
+  if (readBack !== WORKER_WAL_AUTOCHECKPOINT_PAGES) {
+    throw new Error(
+      `wal_autocheckpoint read back ${String(readBack)}, expected ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`,
+    );
+  }
+}
+
+function createSources(
+  roots: UsageImportRootsHolder,
+  fileSystem: ElectronFileSystemProvider,
+): ReconciliationSources {
+  return {
+    listClaudeRoots: async () => roots.current().claudeRoots,
+    listCodexRoots: async () => roots.current().codexRoots,
+    listClaudeFiles: listClaudeProjectFiles,
+    listCodexFiles,
+    realpath: (file) => fileSystem.realpath(file),
+  };
+}
+
+export function createUsageImportCompose(
+  options: UsageImportComposeOptions = {},
+): UsageImportCompose {
+  return async (dbPath, roots, logger, hooks) => {
+    const database = new SessionStoreDatabase(dbPath, logger, options.openDatabase);
+    let db: SqliteDatabase;
+    try {
+      db = await database.ready();
+      disableAutoCheckpoint(db);
+    } catch (error: unknown) {
+      // Not swallowed: closed here so no handle leaks, then rethrown for the
+      // runtime to post as `init-failed`.
+      database.close();
+      throw error;
+    }
+    const stats = new SessionStatsRepository(database, logger);
+    const cursors = hooks.instrumentCursorStore(
+      new SqliteUsageCursorRepository(database, stats),
+    );
+    const fileSystem = new ElectronFileSystemProvider();
+    const service = new UsageReconciliationService(
+      new ClaudeJsonlUsageCollector(fileSystem),
+      new CodexRolloutUsageCollector(fileSystem),
+      createSources(roots, fileSystem),
+      cursors,
+      logger,
+      createImportCollectors(),
+    );
+    return {
+      service,
+      database: { pragma: (source) => db.pragma(source) },
+      close: () => database.close(),
+    };
+  };
+}
+
+/** The production compose: better-sqlite3 resolved from the app's own node_modules. */
+export const composeUsageImport: UsageImportCompose = createUsageImportCompose();

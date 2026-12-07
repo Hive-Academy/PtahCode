@@ -32,7 +32,7 @@ export class SessionStoreDatabase {
 
   constructor(
     private readonly dbPath: string,
-    private readonly logger: Logger,
+    private readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>,
     private readonly factory: SqliteDatabaseFactory = defaultBetterSqlite3Factory,
   ) {}
 

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.build.json",
+  "include": ["src/usage-import/usage-import-worker.entry.ts", "src/usage-import/**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

@@ -194,6 +194,44 @@
         "external": ["better-sqlite3", "sqlite-vec", "reflect-metadata", "tsyringe"]
       }
     },
+    "build-usage-import-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/usage-import-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "apps/ptah-electron/src/usage-import/usage-import-worker.entry.ts",
+        "outputFileName": "usage-import-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.usage-import-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": { ".js": ".mjs" },
+          "banner": { "js": "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+          "alias": {
+            "vscode": "./libs/backend/cli-engine/src/lib/shims/vscode-shim.ts"
+          }
+        },
+        "external": [
+          "@anthropic-ai/claude-agent-sdk",
+          "@openai/codex-sdk",
+          "@cursor/sdk",
+          "better-sqlite3",
+          "sqlite-vec",
+          "@parcel/watcher",
+          "@huggingface/transformers",
+          "kokoro-js",
+          "electron",
+          "reflect-metadata",
+          "tsyringe"
+        ]
+      }
+    },
     "build-tree-sitter-worker": {
       "executor": "@nx/esbuild:esbuild",
       "dependsOn": [],
@@ -410,6 +448,7 @@
         "build-integrity-worker",
         "build-wal-checkpoint-worker",
         "build-search-worker",
+        "build-usage-import-worker",
         "build-tree-sitter-worker",
         "build-state-storage-worker",
         "build-workspace-watch-host",
@@ -450,6 +489,7 @@
           "nx build-integrity-worker ptah-electron",
           "nx build-wal-checkpoint-worker ptah-electron",
           "nx build-search-worker ptah-electron",
+          "nx build-usage-import-worker ptah-electron",
           "nx build-tree-sitter-worker ptah-electron",
           "nx build-state-storage-worker ptah-electron",
           "nx build-workspace-watch-host ptah-electron",
@@ -509,6 +549,7 @@
           "nx build-integrity-worker ptah-electron --watch",
           "nx build-wal-checkpoint-worker ptah-electron --watch",
           "nx build-search-worker ptah-electron --watch",
+          "nx build-usage-import-worker ptah-electron --watch",
           "nx build-tree-sitter-worker ptah-electron --watch",
           "nx build-state-storage-worker ptah-electron --watch",
           "nx build-workspace-watch-host ptah-electron --watch",
@@ -585,6 +626,7 @@
         "build-integrity-worker",
         "build-wal-checkpoint-worker",
         "build-search-worker",
+        "build-usage-import-worker",
         "build-tree-sitter-worker",
         "build-state-storage-worker",
         "build-voice-worker",
