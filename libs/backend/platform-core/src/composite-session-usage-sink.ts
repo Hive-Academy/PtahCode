@@ -98,8 +98,6 @@ export class CompositeSessionUsageSink implements SessionUsageSink {
     });
   }
 
-  // degradation-audit: reported - a secondary sink failure is logged here; the
-  // primary sink's outcome still reaches the caller unchanged.
   private report(method: string, error: unknown): void {
     this.logger.warn('[CompositeSessionUsageSink] secondary sink failed', {
       method,
