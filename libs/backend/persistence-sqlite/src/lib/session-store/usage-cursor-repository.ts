@@ -9,9 +9,41 @@ export interface UsageSourceCursor {
   sourcePath: string;
   fingerprint: string;
   mtimeMs: number;
+  /**
+   * Resume position in the source. For line-oriented files it is a byte
+   * offset; a collector reading a database source (e.g. a SQLite message
+   * table) may store its rowid high-water mark here instead. The value is
+   * opaque to this repository beyond being a non-negative safe integer.
+   */
   byteOffset: number;
   lastEventKey: string | null;
 }
+
+export type UsageImportState = 'importing' | 'caught-up' | 'missing' | 'error';
+
+/** One row of `usage_import_status`: progress of one import collector. */
+export interface UsageImportStatus {
+  sourceId: string;
+  state: UsageImportState;
+  /** Start of the covered import window; set once, never moved. */
+  windowStartMs: number | null;
+  firstPassStartedAtMs: number | null;
+  caughtUpAtMs: number | null;
+  lastPassAtMs: number | null;
+  lastError: string | null;
+  malformedRecords: number;
+  skippedRecords: number;
+  updatedAtMs: number;
+}
+
+/**
+ * A status write. `state` is required; an omitted field keeps its stored value
+ * (or its default on first insert), while an explicit `null` clears it.
+ * Counts are absolute values, not increments.
+ */
+export type UsageImportStatusPatch = Partial<Omit<UsageImportStatus, 'sourceId' | 'updatedAtMs'>> & {
+  state: UsageImportStatus['state'];
+};
 
 export interface UsageCursorRepository {
   load(sourceId: string, sourcePath: string): Promise<UsageSourceCursor | null>;
@@ -20,10 +52,63 @@ export interface UsageCursorRepository {
   saveDiscoveryIndex(index: number): Promise<void>;
   loadDiscoveryKey(): Promise<string | null>;
   saveDiscoveryKey(key: string | null): Promise<void>;
+  loadImportStatus(sourceId: string): Promise<UsageImportStatus | null>;
+  /** Upserts; `window_start_ms` is written only while it is still NULL. */
+  saveImportStatus(sourceId: string, patch: UsageImportStatusPatch): Promise<void>;
 }
+
+/** Longest stored `last_error`, in code points. */
+const USAGE_IMPORT_ERROR_MAX_LENGTH = 500;
 
 const nonempty = z.string().min(1);
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const importStateSchema = z.enum(['importing', 'caught-up', 'missing', 'error']);
+const importStatusRowSchema = z.object({
+  sourceId: nonempty, state: importStateSchema,
+  windowStartMs: safeInteger.nullable(), firstPassStartedAtMs: safeInteger.nullable(),
+  caughtUpAtMs: safeInteger.nullable(), lastPassAtMs: safeInteger.nullable(),
+  lastError: z.string().nullable(), malformedRecords: safeInteger,
+  skippedRecords: safeInteger, updatedAtMs: safeInteger,
+}).strict();
+const importStatusPatchSchema = z.object({
+  state: importStateSchema,
+  windowStartMs: safeInteger.nullable().optional(),
+  firstPassStartedAtMs: safeInteger.nullable().optional(),
+  caughtUpAtMs: safeInteger.nullable().optional(),
+  lastPassAtMs: safeInteger.nullable().optional(),
+  lastError: z.string().nullable().optional(),
+  malformedRecords: safeInteger.optional(),
+  skippedRecords: safeInteger.optional(),
+}).strict();
+
+function capError(message: string): string {
+  const points = Array.from(message);
+  return points.length <= USAGE_IMPORT_ERROR_MAX_LENGTH
+    ? message
+    : points.slice(0, USAGE_IMPORT_ERROR_MAX_LENGTH).join('');
+}
+
+// Each optional column takes a "provided" flag (1/0) so an omitted patch field
+// keeps the stored value while an explicit null clears it.
+const SAVE_IMPORT_STATUS_SQL = `INSERT INTO usage_import_status
+  (source_id, state, window_start_ms, first_pass_started_at_ms, caught_up_at_ms,
+   last_pass_at_ms, last_error, malformed_records, skipped_records, updated_at_ms)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(source_id) DO UPDATE SET
+    state = excluded.state,
+    window_start_ms = COALESCE(usage_import_status.window_start_ms, excluded.window_start_ms),
+    first_pass_started_at_ms = CASE WHEN ? THEN excluded.first_pass_started_at_ms
+      ELSE usage_import_status.first_pass_started_at_ms END,
+    caught_up_at_ms = CASE WHEN ? THEN excluded.caught_up_at_ms
+      ELSE usage_import_status.caught_up_at_ms END,
+    last_pass_at_ms = CASE WHEN ? THEN excluded.last_pass_at_ms
+      ELSE usage_import_status.last_pass_at_ms END,
+    last_error = CASE WHEN ? THEN excluded.last_error ELSE usage_import_status.last_error END,
+    malformed_records = CASE WHEN ? THEN excluded.malformed_records
+      ELSE usage_import_status.malformed_records END,
+    skipped_records = CASE WHEN ? THEN excluded.skipped_records
+      ELSE usage_import_status.skipped_records END,
+    updated_at_ms = excluded.updated_at_ms`;
 const cursorSchema = z.object({
   sourceId: nonempty, sourcePath: nonempty, fingerprint: nonempty,
   mtimeMs: safeInteger, byteOffset: safeInteger, lastEventKey: nonempty.nullable(),
@@ -124,6 +209,33 @@ export class SqliteUsageCursorRepository implements UsageCursorRepository {
       VALUES ('discovery', 'all-roots', 'key', 0, 0, ?, ?)
       ON CONFLICT(source_id, source_path) DO UPDATE SET last_event_key = excluded.last_event_key,
         updated_at_ms = excluded.updated_at_ms`).run(key, Date.now());
+  }
+
+  async loadImportStatus(sourceId: string): Promise<UsageImportStatus | null> {
+    const id = nonempty.parse(sourceId);
+    const db = await this.store.ready();
+    const row = db.prepare(`SELECT source_id AS sourceId, state, window_start_ms AS windowStartMs,
+      first_pass_started_at_ms AS firstPassStartedAtMs, caught_up_at_ms AS caughtUpAtMs,
+      last_pass_at_ms AS lastPassAtMs, last_error AS lastError,
+      malformed_records AS malformedRecords, skipped_records AS skippedRecords,
+      updated_at_ms AS updatedAtMs FROM usage_import_status WHERE source_id = ?`).get(id);
+    return row === undefined ? null : importStatusRowSchema.parse(row);
+  }
+
+  async saveImportStatus(sourceId: string, patch: UsageImportStatusPatch): Promise<void> {
+    const id = nonempty.parse(sourceId);
+    const next = importStatusPatchSchema.parse(patch);
+    const lastError = next.lastError === undefined || next.lastError === null ? null : capError(next.lastError);
+    const provided = (value: unknown): number => (value === undefined ? 0 : 1);
+    const db = await this.store.ready();
+    db.prepare(SAVE_IMPORT_STATUS_SQL).run(
+      id, next.state, next.windowStartMs ?? null, next.firstPassStartedAtMs ?? null,
+      next.caughtUpAtMs ?? null, next.lastPassAtMs ?? null, lastError,
+      next.malformedRecords ?? 0, next.skippedRecords ?? 0, Date.now(),
+      provided(next.firstPassStartedAtMs), provided(next.caughtUpAtMs),
+      provided(next.lastPassAtMs), provided(next.lastError),
+      provided(next.malformedRecords), provided(next.skippedRecords),
+    );
   }
 
   async load(sourceId: string, sourcePath: string): Promise<UsageSourceCursor | null> {
