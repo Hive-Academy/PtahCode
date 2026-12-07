@@ -83,7 +83,7 @@ fs events (.ptah/specs/** per root)
 - **Worktree specs are not merged into the board.** `ITaskFolderVisibility.listBeyondWorkspace` returns folder names only, and only the writer's `create` uses them to allocate an id (`task-folder-visibility.port.ts:1-25`). [V]
   - Sources (`git-task-folder-visibility.service.ts:1-37`): `git worktree list --porcelain` followed by a `readDirectory` of each sibling's `.ptah/specs`, plus `git fetch origin main` and `git ls-tree origin/main .ptah/specs/` (:429-561).
   - Fetch budget is 5 s (:86). The result is cached per root for 60 s (:60, :273-276). Sibling reads run with concurrency 8 (:61).
-  - The file comment states the reason: `.ptah/**` is gitignored, so sibling worktree folders exist only on disk (:9-11).
+  - The file comment says `.ptah/**` is gitignored (:9-11), but that is out of date: `.gitignore` re-includes `.ptah/specs/` and `.ptah/specs/**` (lines 115-116), so committed specs are tracked. Uncommitted edits in a sibling worktree still exist only on that worktree's disk.
 - **Which copy wins**: there is no merge, so no winner. The UI shows the open folder's `.ptah/specs`. A task in a feature worktree shows only when that worktree is the open workspace or the caller passes `worktreePath`. [V]
 - **MCP path** (`tasks-namespace.builder.ts:913-1022`) [V]:
   - `worktreePath` (optional) is canonicalised with `realpath`, lower-cased on Windows, and validated against `git worktree list --porcelain -z`.
@@ -138,7 +138,7 @@ fs events (.ptah/specs/** per root)
 - **Sweep** (`task-sweep.service.ts`) [V]:
   - Candidates are tasks with `done` or `cancelled` status (:111) and an `updated` stamp at least N days old (:112-113).
   - The RPC passes tasks from `index.list(root)`, so the status is the overlay-effective one (`tasks-rpc.handlers.ts:770`).
-  - It deletes the folder recursively (`fs.delete(folder,{recursive:true})`, `task-sweep.service.ts:149`). `.ptah/**` is gitignored, so there is no git undo.
+  - It deletes the folder recursively (`fs.delete(folder,{recursive:true})`, `task-sweep.service.ts:149`). Task specs are tracked (`.gitignore` re-includes `.ptah/specs/**`), so a committed folder can be restored from git; the sweep requires the carrier to exist in HEAD for that reason (`task-sweep.service.ts:68`). Uncommitted edits have no git undo.
   - It then calls `index.reindex`.
 - **Doctor** (`task-doctor.service.ts:368/467/577`): `plan`, `apply`, `undo` of adoption fixes. `adopt` writes carriers and `status_inferred`. Not read beyond signatures.
 
@@ -151,7 +151,7 @@ fs events (.ptah/specs/** per root)
 | `TaskIndexService.readArtifact` | one `DocFile` | Closed set (`DOC_FILES`); a missing doc gives `null`. |
 | `TaskDigestService` (`task-digest/task-digest.service.ts:41`) | `CARRIER_FILE`, `CONTEXT_FILE`, `TASK_DESCRIPTION_FILE`, `BATCHES_FILE`, ... | Content-signature cache (:142-143). |
 | `RegistryGeneratorService` (`registry-generator.service.ts:23,55-63`) | frontmatter of all carriers; writes `.ptah/specs/registry.md` | Derived output; the watcher ignores it (`GENERATED_ROOT_FILES`). |
-| `SpecHarvester` / `spec-extractor` (`libs/backend/skill-synthesis/src/lib/spec-extractor.ts:2-12, 394-422`) | Whole `TASK_*` folder. **Completion = carrier frontmatter `status` in `{done, cancelled}`** (raw, no overlay). Also review/verdict text in the artifacts. | RPC `skillSynthesis:harvestSpecs`. A folder without a valid `task.md` is skipped. |
+| `SpecHarvester` / `spec-extractor` (`libs/backend/skill-synthesis/src/lib/spec-extractor.ts:2-12, 394-422`) | Whole `TASK_*` folder. Completion is resolved by `resolveCompletion(spec.taskStatus, merged, state)` (`spec-harvester.service.ts:218`, `completion/resolve-completion.ts:17`): a carrier `status` in `{done, cancelled}` **or** a merged close-out record counts as completed. The automatic close-out `harvest` step is manual-only (`TaskEndRunWorker` skips it with reason `manual-only`). Also review/verdict text in the artifacts. | RPC `skillSynthesis:harvestSpecs`. A folder without a valid `task.md` is skipped. |
 | `CarrierReader` (`task-end-hook/src/lib/worker/carrier-reader.ts:27-60`) | `task.md`, bounded read, no symlink follow | Terminal = raw `done` or `cancelled`. Used to stop a run when a task is reopened. |
 | `disposal-input.collector` and `task-spec.reader` | `task.md` for dispose preconditions | Not read in detail. [I] |
 | `SessionAutoLinkService` (`session-organization/src/lib/session-auto-link.service.ts`) | task index events plus folder existence checks | Links sessions to tasks by worktree name and ids in responses. |
@@ -162,7 +162,7 @@ fs events (.ptah/specs/** per root)
 - A folder `.ptah/specs/TASK_YYYY_NNN_xxxx/` per task.
 - A valid `task.md` with at least `status` and `title`.
 - `context.md` and the other `DOC_FILES` as free-form markdown siblings.
-- A raw carrier `status` that eventually reaches `done` or `cancelled` for harvest and `CarrierReader`, unless those consumers are changed to use the overlay.
+- For `CarrierReader`, a raw carrier `status` that reaches `done` or `cancelled`. Harvest already accepts a merged close-out record through `resolveCompletion`, so it does not need carrier write-back.
 - Folder name equal to the id.
 
 ## 7. Existing GitHub integration
@@ -211,8 +211,8 @@ Existing ports to reuse as the pattern (token defined beside the interface, `NoO
 
 | # | Where | Symptom | Hypothesis | Status |
 |---|---|---|---|---|
-| D1 | `task-index.service.ts:615-629`; `task-folder-visibility.port.ts:1-25`; `git-task-folder-visibility.service.ts:9-11` | A task created or edited in a feature worktree does not appear on the main checkout's board, and vice versa. | One watcher and one index root per open folder. Sibling worktrees are scanned only for names (allocation), never for display. `.ptah/**` is gitignored, so git does not carry specs between worktrees either. | **[V]** |
-| D2 | `task-status-overlay.ts:8-12`; `spec-extractor.ts:2-12`; `carrier-reader.ts:27-34` | UI and MCP `get/list` show `done`, but the harvester sees an unfinished task and the raw carrier says `in_review`. | The overlay is applied only in `TaskIndexService.list/getDetail`. File readers use the raw carrier. | **[V]** that readers are raw; consequence **[I]**. |
+| D1 | `task-index.service.ts:615-629`; `task-folder-visibility.port.ts:1-25`; `git-task-folder-visibility.service.ts:9-11` | A task created or edited in a feature worktree does not appear on the main checkout's board, and vice versa. | One watcher and one index root per open folder. Sibling worktrees are scanned only for names (allocation), never for display. Git carries only committed specs between worktrees; uncommitted edits stay on one worktree's disk (`.ptah/specs/**` is tracked, not gitignored). | **[V]** |
+| D2 | `task-status-overlay.ts:8-12`; `spec-extractor.ts:2-12`; `carrier-reader.ts:27-34` | UI and MCP `get/list` show `done`, but `CarrierReader` and the raw carrier say `in_review`. The harvester is not affected: `resolveCompletion` accepts a merged close-out record. | The overlay is applied only in `TaskIndexService.list/getDetail`; `CarrierReader` reads the raw carrier. | **[V]** (corrected after PR #1691 review) |
 | D3 | `task-pr-reconcile-scan.ts:93-107` | Tasks in `backlog` or `blocked`, or with no session link carrying both worktree and branch, are never reconciled. They stay open forever. | The scan only considers `in_progress`, `in_review` and `done`, and needs a session link with `worktreePath` and `branch`. The reasons are counted as `ineligible-status` / `no-session-link` / `no-branch` but nothing acts on them. This explains pain point (b). | **[V]** |
 | D4 | `task-end-hook-composition.ts:573-575` | A PR merged to a base other than `main` is reported `unknown` and never retires the task. | Hard-coded `baseRefName === 'main'`. | **[V]** |
 | D5 | `register.ts:63-83` | The first read for a root not yet seen by the detector returns un-overlaid statuses, then a push corrects it. | `cachedRepoId` miss returns an empty set and probes asynchronously. | **[V]** (self-heals) |
@@ -222,7 +222,7 @@ Existing ports to reuse as the pattern (token defined beside the interface, `NoO
 | D9 | `task-index.service.ts:121-122, 639-661, 726-736` | Instant changes across worktrees are not seen at all (D1). Same-root changes take about 0.3-1 s plus a scan. Same-bytes rewrites are suppressed. | Debounce and fingerprint compare. | **[V]** |
 | D10 | `tasks-store.service.ts:2622-2642` | Every push triggers a full `tasks:board` fetch, then re-reads the open task and restores the reader. A 500+ task board pays a full list per change. | The push carries `folderNames` but the renderer ignores them (`handleMessage` uses only `workspaceRoot`). | **[V]** that the payload is unused; cost **[I]** |
 | D11 | `task-index.store.ts:423`; `task-index.service.ts:886-894` | `claim` is accepted by the schema but never indexed. Excluded folder names are lost across restart until a full scan. | Store gaps. | **[V]** |
-| D12 | `task-sweep.service.ts:111-149`; `tasks-rpc.handlers.ts:770` | Sweep deletes by overlay-effective status, irreversibly (gitignored). A task whose PR was marked merged by mistake is deletable. | The sweep consumes `index.list` rows. | **[V]** mechanism; risk **[I]** |
+| D12 | `task-sweep.service.ts:111-149`; `tasks-rpc.handlers.ts:770` | Sweep deletes by overlay-effective status. Committed folders can be restored from git; uncommitted edits cannot. A task whose PR was marked merged by mistake is deletable. | The sweep consumes `index.list` rows. | **[V]** mechanism; risk **[I]** |
 | D13 | `task-index.service.ts:266-278` | If SQLite opens late, the first warm-up is skipped and the board is empty until `onDidOpen` or the next caller. | Registration and open are separate events. | **[V]** (documented, with recovery) |
 | D14 | `task-end-hook.activation.ts:187` | Every index change schedules a reconcile scan, which runs `gh` PR lookups for in-flight tasks. Poll 5 min, backoff to 60 min. A missing or unauthenticated `gh` yields `lookupFailed` and a 5-min continuation. | Coupling of the file index events to the network lookups. | **[V]** wiring; load **[I]** |
 | D15 | `tasks-namespace.builder.ts:1189-1198`, `913-1022` | An agent working in a worktree that omits `worktreePath` writes to the main workspace root, creating the task in the wrong checkout. | Optional parameter; default root is the open workspace. | **[V]** |
@@ -239,7 +239,7 @@ Existing ports to reuse as the pattern (token defined beside the interface, `NoO
                               | 2. ITaskIndexNotifier.applyFolderChange
                               v
  FILES (source of truth)  <root>/.ptah/specs/<TASK_ID>/{task.md, context.md, ...}
-   ^   (one tree per worktree root; .ptah/** gitignored)
+   ^   (one tree per worktree root; .ptah/specs/** tracked)
    |
    | fs watcher '.ptah/specs/**' (per root) -> debounce 300/1000 ms -> fingerprint diff
    v
@@ -261,7 +261,7 @@ Existing ports to reuse as the pattern (token defined beside the interface, `NoO
             v
    TaskCloseOutService (census, curate, harvest, dispose) -> SqliteTaskEndStore --> overlay (mergedTaskIds)
 
- RAW-CARRIER READERS (do not see overlay): spec-extractor/harvest, CarrierReader, dispose collector, skills (paths in prompts)
+ RAW-CARRIER READERS (do not see overlay): CarrierReader, dispose collector, skills (paths in prompts)
 
  PROPOSED SEAM (option 1): ExternalTaskSource --(poll/webhook/gh)--> mapper --> TaskWriterService.create/updateMetadata
                            (files stay the truth; the existing watcher/index/UI path is reused)

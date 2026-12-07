@@ -16,7 +16,7 @@
 Two permitted workspace files define Ptah's existing local carrier and GitHub client conventions:
 
 1. **Task Carrier (`libs/backend/task-specs/src/lib/task-frontmatter.ts`) [Verified]**:
-   - **Frontmatter schema (`TaskFrontmatterSchema`, lines 34–69)**: `id`, `status` (essential; `backlog | ready | in_progress | in_review | done | blocked | cancelled`), `type`, `title` (essential), `description`, `assignee`, `depends_on`, `executor`, `labels`, `estimate`, `parent`, `duplicates`, `relates_to`, `claim`, `created`, `updated`, `status_inferred`.
+   - **Frontmatter schema (`TaskFrontmatterSchema`, lines 34–69)**: `id`, `status` (essential; `backlog | in_progress | in_review | blocked | done | cancelled`, the six values of `TASK_STATUSES`; there is no `ready`, and a carrier with any other status is excluded as `invalid_status`), `type`, `title` (essential), `description`, `assignee`, `depends_on`, `executor`, `labels`, `estimate`, `parent`, `duplicates`, `relates_to`, `claim`, `created`, `updated`, `status_inferred`.
    - **Folder identity invariant (lines 8, 467, 511)**: The directory name under `.ptah/specs/` is canonical (`id: folderName`) and `parent` must be a single path segment (`isSingleTaskPathSegment`). External IDs (e.g., `owner/repo#42`, `PROJ-123`) **cannot** replace local folder IDs without breaking path safety and existing skill assumptions **[Inferred]**.
    - **Lenient parsing (lines 4–8, 415–493)**: `parseTaskFile` never throws past its boundary; only `status` and `title` gate inclusion. Invalid metadata degrades to `validationIssues` warnings while keeping the task on the board.
    - **Byte-preserving frontmatter rewrites (`updateFrontmatter`, lines 557–607)**: Splices only the YAML frontmatter block, preserves UTF-8 BOM, CRLF, and the Markdown body byte-for-byte, and supports explicit key deletion via `options.remove` (since `js-yaml` throws on `undefined`). Sync writers **must** route through `updateFrontmatter` so periodic pulls do not corrupt bodies or accumulate blank lines **[Inferred]**.
@@ -181,16 +181,18 @@ Every external tracker except GitHub-Issues-only allows user-defined column/stat
 | Ptah Canonical Status | GitHub Issues Only | GitHub Issues + Projects v2 | ClickUp (`status.type`) | Jira (`statusCategory`) | Plane (`state_group`) | Linear (`WorkflowState.type`) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `backlog` | `open` (**⚠️ collides**) | `open` + Status `"Backlog"` | `open` (default start) | `new` (e.g., `"Backlog"`) | `backlog` | `backlog` (or `triage`) |
-| `ready` | `open` (**⚠️ collides**) | `open` + Status `"Ready"` / `"Todo"` | `open` or `custom` (`"Ready"`) | `new` (e.g., `"Selected for Dev"` / `"To Do"`) | `unstarted` | `unstarted` (`"Todo"`) |
+| *(remote "ready" / "todo")* → `backlog` | `open` (**⚠️ collides**) | `open` + Status `"Ready"` / `"Todo"` | `open` or `custom` (`"Ready"`) | `new` (e.g., `"Selected for Dev"` / `"To Do"`) | `unstarted` | `unstarted` (`"Todo"`) |
 | `in_progress` | `open` (**⚠️ collides**) | `open` + Status `"In Progress"` | `custom` (`"In Progress"`) | `indeterminate` (`"In Progress"`) | `started` (`"In Progress"`) | `started` (`"In Progress"`) |
 | `in_review` | `open` (**⚠️ collides**) | `open` + Status `"In Review"` | `custom` (`"In Review"`) | `indeterminate` (`"In Review"`) | `started` (`"In Review"`) | `started` (`"In Review"`) |
 | `blocked` | `open` + `blocked` label | `open` + Status `"Blocked"` (or label) | `custom` (`"Blocked"`) | `indeterminate` (`"Blocked"`) or Flagged field | `started`/`unstarted` + `"Blocked"` state/label | `started`/`unstarted` + `"Blocked"` state/label |
 | `done` | `closed` + `state_reason: "completed"` | `closed` (`completed`) + Status `"Done"` | `closed` or `done` | `done` (`"Done"` + resolution `Done`) | `completed` | `completed` |
 | `cancelled` | `closed` + `state_reason: "not_planned"` (or `"duplicate"`) | `closed` (`not_planned`) + Status `"Cancelled"` | `closed` (`"Cancelled"`) | `done` (`"Won't Do"` / `"Cancelled"`) | `cancelled` | `canceled` |
 
+> **Correction (PR #1691 review):** Ptah has no `ready` status. A remote "Ready" / "Todo" / "Selected for Dev" / `unstarted` state maps to `backlog`, optionally keeping the remote name as a label. An adapter must never write `status: ready`, because `parseTaskFile` would exclude the task as `invalid_status`.
+
 **Lossy Collapse Risks [Inferred]**:
-- **GitHub Issues without Projects v2**: Five Ptah open states (`backlog`, `ready`, `in_progress`, `in_review`, `blocked`) collapse onto one `open` state unless mirrored via mutually exclusive `status:*` labels.
-- **Jira**: `new` conflates `backlog`/`ready`; `indeterminate` conflates `in_progress`/`in_review`/`blocked`; `done` conflates `done`/`cancelled`. Also, moving `backlog -> in_review` may be **forbidden** by a Jira workflow lacking a direct transition edge (adapter must return a typed transition-blocked error or follow a multi-hop path if configured).
+- **GitHub Issues without Projects v2**: Four Ptah open states (`backlog`, `in_progress`, `in_review`, `blocked`) collapse onto one `open` state unless mirrored via mutually exclusive `status:*` labels.
+- **Jira**: `new` holds both backlog and "ready"/"to do" states, which all map to `backlog`; `indeterminate` conflates `in_progress`/`in_review`/`blocked`; `done` conflates `done`/`cancelled`. Also, moving `backlog -> in_review` may be **forbidden** by a Jira workflow lacking a direct transition edge (adapter must return a typed transition-blocked error or follow a multi-hop path if configured).
 - **Plane & Linear**: Neither has a separate group for `in_review` or `blocked`; both rely on matching specific state names inside `started` (or labels).
 
 ---
@@ -239,7 +241,7 @@ Interface signatures only (58 lines; reuses canonical field concepts from `task-
 
 ```ts
 export type CanonicalStatus =
-  | 'backlog' | 'ready' | 'in_progress' | 'in_review' | 'done' | 'blocked' | 'cancelled';
+  | 'backlog' | 'in_progress' | 'in_review' | 'blocked' | 'done' | 'cancelled'; // = TASK_STATUSES; no 'ready'
 
 export interface TaskSourceCapabilities {
   readonly incrementalPull: boolean;
