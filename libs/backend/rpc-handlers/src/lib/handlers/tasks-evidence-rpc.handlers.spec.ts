@@ -171,6 +171,17 @@ describe('TasksEvidenceRpcHandlers', () => {
     expect(h.evidence.read).not.toHaveBeenCalled();
   });
 
+  // PR #1703 review: on POSIX `\` is a file-name character for path.resolve but a
+  // separator for the containment check, so the raw input must not be authorized.
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses a backslash path that only lexically resolves inside the open folder',
+    async () => {
+      const h = setup();
+      await expect(h.call({ workspaceRoot: `${ROOT}/a\\b/../../private` })).rejects.toBeInstanceOf(RpcUserError);
+      expect(h.evidence.read).not.toHaveBeenCalled();
+    },
+  );
+
   it('sanitizes an unexpected failure', async () => {
     const h = setup();
     h.evidence.read.mockRejectedValueOnce(new Error(`boom at ${ROOT}`));

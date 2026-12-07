@@ -72,6 +72,11 @@ export class GitMergedEvidenceService {
   /** Keyed by `<git common dir>\0<base>`. */
   private readonly history = new Map<string, HistoryEntry>();
   private readonly inFlight = new Map<string, Promise<GitEvidenceReadResult>>();
+  /** A running history read per `history` key, shared by every worktree root. */
+  private readonly historyInFlight = new Map<
+    string,
+    { readonly baseSha: string; readonly read: Promise<GitEvidenceSnapshot> }
+  >();
   /** Last good strong set per workspace root (0d.8 fallback). */
   private readonly peeks = new Map<string, RootPeek>();
   private readonly refreshing = new Set<string>();
@@ -167,20 +172,17 @@ export class GitMergedEvidenceService {
       const cached = this.history.get(key);
       if (cached?.baseSha === baseSha) return { ok: true, snapshot: cached.snapshot };
 
-      let commits: RawEvidenceCommit[];
-      if (cached && (await this.isAncestor(root, cached.baseSha, baseSha))) {
-        commits = [...(await this.log(root, `${cached.baseSha}..${baseSha}`)), ...cached.commits];
-      } else {
-        commits = await this.log(root, baseSha);
+      // Worktrees of one repository share the history read, also while it runs:
+      // `inFlight` is per root, so two first reads would otherwise both log.
+      const pending = this.historyInFlight.get(key);
+      if (pending?.baseSha === baseSha) return { ok: true, snapshot: await pending.read };
+      const read = this.readHistory(root, key, base, baseSha, cached);
+      this.historyInFlight.set(key, { baseSha, read });
+      try {
+        return { ok: true, snapshot: await read };
+      } finally {
+        if (this.historyInFlight.get(key)?.read === read) this.historyInFlight.delete(key);
       }
-      const snapshot: GitEvidenceSnapshot = {
-        base,
-        baseSha,
-        commitsRead: commits.length,
-        byTask: classifyEvidence(commits),
-      };
-      this.history.set(key, { baseSha, commits, snapshot });
-      return { ok: true, snapshot };
     } catch (error: unknown) {
       if (error instanceof EvidenceFailure) {
         return { ok: false, error: { code: error.code, message: error.message } };
@@ -189,6 +191,32 @@ export class GitMergedEvidenceService {
       // reaching here is an unexpected failure, not a missing git.
       return { ok: false, error: { code: 'GIT_FAILED', message: describe(error) } };
     }
+  }
+
+  private async readHistory(
+    root: string,
+    key: string,
+    base: string,
+    baseSha: string,
+    cached: HistoryEntry | undefined,
+  ): Promise<GitEvidenceSnapshot> {
+    let commits: RawEvidenceCommit[] | null = null;
+    if (cached && (await this.isAncestor(root, cached.baseSha, baseSha))) {
+      const added = await this.log(root, `${cached.baseSha}..${baseSha}`);
+      // Only a linear range keeps a full log's order when prepended. A merge can
+      // bring side-branch commits older than the cached tip, and the classifier
+      // keeps the first strong commit, so `mergedBy` would depend on the path.
+      if (!added.some((commit) => commit.parents.length > 1)) commits = [...added, ...cached.commits];
+    }
+    commits ??= await this.log(root, baseSha);
+    const snapshot: GitEvidenceSnapshot = {
+      base,
+      baseSha,
+      commitsRead: commits.length,
+      byTask: classifyEvidence(commits),
+    };
+    this.history.set(key, { baseSha, commits, snapshot });
+    return snapshot;
   }
 
   private async commonDir(root: string): Promise<string> {

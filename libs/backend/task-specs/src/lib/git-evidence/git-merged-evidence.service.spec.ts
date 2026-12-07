@@ -22,6 +22,8 @@ interface Repo {
   logs: Record<string, string>;
   ancestors: Set<string>;
   isRepo: boolean;
+  /** Absolute common dir, as git prints it for a linked worktree. */
+  commonDir?: string;
 }
 
 function fakeGit(repo: Repo): jest.MockedFunction<ExecGitFn> {
@@ -30,7 +32,7 @@ function fakeGit(repo: Repo): jest.MockedFunction<ExecGitFn> {
     const fail = { stdout: '', stderr: 'fatal', exitCode: 128 };
     if (!repo.isRepo) return fail;
     const [cmd, ...rest] = args;
-    if (cmd === 'rev-parse' && rest[0] === '--git-common-dir') return ok('.git\n');
+    if (cmd === 'rev-parse' && rest[0] === '--git-common-dir') return ok(`${repo.commonDir ?? '.git'}\n`);
     if (cmd === 'symbolic-ref') return repo.originHead ? ok(`${repo.originHead}\n`) : { ...fail, exitCode: 1 };
     if (cmd === 'rev-parse') {
       const ref = rest[2].replace('^{commit}', '');
@@ -151,10 +153,34 @@ describe('GitMergedEvidenceService', () => {
     expect(result.ok && result.snapshot.commitsRead).toBe(1);
   });
 
+  it('does a full read when the new range contains a merge, so order matches a cold read', async () => {
+    const repo = baseRepo();
+    const exec = fakeGit(repo);
+    const service = new GitMergedEvidenceService(logger(), null, null, exec);
+    await service.read(ROOT);
+    repo.branches['origin/main'] = 'sha2';
+    repo.ancestors.add('sha1..sha2');
+    repo.logs['sha1..sha2'] = record('m1', 'Merge pull request #9', '', 'sha1 side1') + record('s1', 'feat: TASK_2026_1 side');
+    repo.logs.sha2 = repo.logs['sha1..sha2'] + repo.logs.sha1;
+    const result = await service.read(ROOT);
+    const logs = exec.mock.calls.filter(([args]) => args[0] === 'log').map(([args]) => args[1]);
+    expect(logs).toEqual(['sha1', 'sha1..sha2', 'sha2']);
+    expect(result.ok && result.snapshot.commitsRead).toBe(4);
+  });
+
   it('shares one in-flight read between concurrent callers', async () => {
     const exec = fakeGit(baseRepo());
     const service = new GitMergedEvidenceService(logger(), null, null, exec);
     await Promise.all([service.read(ROOT), service.read(ROOT)]);
+    expect(exec.mock.calls.filter(([args]) => args[0] === 'log')).toHaveLength(1);
+  });
+
+  it('shares one history read between worktree roots of one repository', async () => {
+    const repo = { ...baseRepo(), commonDir: '/repo/.git' };
+    const exec = fakeGit(repo);
+    const service = new GitMergedEvidenceService(logger(), null, null, exec);
+    const [a, b] = await Promise.all([service.read(ROOT), service.read('/repo/.claude-worktrees/wt')]);
+    expect(a.ok && b.ok).toBe(true);
     expect(exec.mock.calls.filter(([args]) => args[0] === 'log')).toHaveLength(1);
   });
 

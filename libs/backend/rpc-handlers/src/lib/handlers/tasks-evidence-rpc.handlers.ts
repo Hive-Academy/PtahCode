@@ -160,12 +160,16 @@ export class TasksEvidenceRpcHandlers {
     if (!root) {
       throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
     }
-    if (requested !== undefined && !isAuthorizedWorkspace(requested, this.workspace)) {
+    // Authorize the exact path that is read. `isPathWithinRoots` treats `\` as a
+    // separator on every OS but `path.resolve` does not on POSIX, so checking
+    // the raw input could admit `/ws/a\b/../../x` and then read `/x`.
+    const normalized = normalizeWorkspaceRoot(root);
+    if (requested !== undefined && !isAuthorizedWorkspace(normalized, this.workspace)) {
       throw new RpcUserError(
         'Access denied: workspace path is not an open folder.',
         'UNAUTHORIZED_WORKSPACE',
       );
     }
-    return normalizeWorkspaceRoot(root);
+    return normalized;
   }
 }
