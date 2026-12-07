@@ -151,15 +151,17 @@ describe('TasksEvidenceRpcHandlers', () => {
     await expect(h.call({})).resolves.toMatchObject({ ok: true, entries: [] });
   });
 
-  it('returns the typed evidence error with no partial entries (0b.6)', async () => {
+  it('returns the typed evidence error with no partial entries and no raw path (0b.6)', async () => {
+    const raw = `Not a git repository: ${ROOT}`;
     const h = setup({
       rows: [row('TASK_2026_001', 'in_review')],
-      read: { ok: false, error: { code: 'NOT_A_REPOSITORY', message: 'Not a git repository' } },
+      read: { ok: false, error: { code: 'NOT_A_REPOSITORY', message: raw } },
     });
     await expect(h.call({})).resolves.toEqual({
-      ok: false, error: { code: 'NOT_A_REPOSITORY', message: 'Not a git repository' },
+      ok: false, error: { code: 'NOT_A_REPOSITORY', message: 'The workspace folder is not a git repository.' },
     });
     expect(h.scanner.scan).not.toHaveBeenCalled();
+    expect(h.logger.warn).toHaveBeenCalledWith(expect.any(String), { code: 'NOT_A_REPOSITORY', message: raw });
   });
 
   it('rejects invalid params and a root that is not an open folder', async () => {

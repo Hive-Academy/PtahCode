@@ -28,6 +28,7 @@ import {
   TASK_SPECS_TOKENS,
   evidenceForTask,
   normalizeWorkspaceRoot,
+  type GitEvidenceErrorCode,
   type GitMergedEvidenceService,
   type TaskScannerService,
 } from '@ptah-extension/task-specs';
@@ -47,6 +48,14 @@ const ParamsSchema = z.object({ workspaceRoot: z.string().min(1).optional() });
 const REPORTED_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
   'backlog', 'in_progress', 'in_review', 'blocked',
 ]);
+
+/** Fixed client-facing messages; the raw evidence message stays in the host log. */
+const EVIDENCE_ERROR_MESSAGES: Readonly<Record<GitEvidenceErrorCode, string>> = {
+  NOT_A_REPOSITORY: 'The workspace folder is not a git repository.',
+  GIT_UNAVAILABLE: 'git is not installed or not on PATH.',
+  NO_BASE_BRANCH: 'No default branch (origin/HEAD, main or master) was found.',
+  GIT_FAILED: 'Reading the git history failed.',
+};
 
 @injectable()
 export class TasksEvidenceRpcHandlers {
@@ -80,7 +89,15 @@ export class TasksEvidenceRpcHandlers {
     try {
       const read = await this.evidence.read(root);
       // 0b.6: a typed error, never a partial result shown as complete.
-      if (!read.ok) return { ok: false, error: read.error };
+      // The service message can carry an absolute path or raw git stderr: log
+      // it here and return a fixed message per code across the RPC boundary.
+      if (!read.ok) {
+        this.logger.warn(`[TasksEvidenceRpc] ${METHOD} evidence unavailable`, {
+          code: read.error.code,
+          message: read.error.message,
+        });
+        return { ok: false, error: { code: read.error.code, message: EVIDENCE_ERROR_MESSAGES[read.error.code] } };
+      }
 
       const scan = await this.scanner.scan(root);
       // An absent or empty `.ptah/specs/` is a complete empty report; an

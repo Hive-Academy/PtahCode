@@ -176,12 +176,20 @@ describe('GitMergedEvidenceService', () => {
       await service.read(ROOT);
       expect(index.notifyStatusOverlayChanged).toHaveBeenCalledTimes(1);
 
-      // A newly strong task: the symmetric difference only.
+      // A newly strong task: only that task is reported.
       repo.branches['origin/main'] = 'sha2';
       repo.ancestors.add('sha1..sha2');
       repo.logs['sha1..sha2'] = record('c3', 'fix: TASK_2026_2 implement');
       await service.read(ROOT);
       expect(index.notifyStatusOverlayChanged).toHaveBeenLastCalledWith(normalizeWorkspaceRoot(ROOT), ['TASK_2026_2']);
+
+      // Still strong, but a newer commit now decides it: views must re-read mergedBy.
+      repo.branches['origin/main'] = 'sha3';
+      repo.ancestors.add('sha2..sha3');
+      repo.logs['sha2..sha3'] = record('c4', 'feat: TASK_2026_1 follow-up');
+      await service.read(ROOT);
+      expect(index.notifyStatusOverlayChanged).toHaveBeenCalledTimes(3);
+      expect(index.notifyStatusOverlayChanged).toHaveBeenLastCalledWith(normalizeWorkspaceRoot(ROOT), ['TASK_2026_1']);
     });
 
     it('keeps the last good snapshot when git later fails, warning once (0d.8)', async () => {

@@ -186,8 +186,9 @@ describe('startTaskEndHook', () => {
     expect(disposeReconciler).toHaveBeenCalledTimes(1);
   });
 
-  // TASK_2026_2412 N1: an overlay change alters no carrier, folder or link.
-  it("schedules no reconcile scan for an 'overlay' event, and one for 'write'", async () => {
+  // PR #1703 review: git evidence can make a skipped carrier eligible, so an
+  // overlay change must schedule a pass like any other index change.
+  it("schedules a reconcile scan for an 'overlay' event and for a 'write' event", async () => {
     const { scope, logger, list, notify } = scopeWithPrScan();
     const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
     await flushScans();
@@ -195,11 +196,12 @@ describe('startTaskEndHook', () => {
 
     notify('/repo', 'overlay');
     await flushScans();
-    expect(list).toHaveBeenCalledTimes(before);
+    expect(list).toHaveBeenCalledTimes(before + 1);
+    const afterOverlay = list.mock.calls.length;
 
     notify('/repo', 'write');
     await flushScans();
-    expect(list).toHaveBeenCalledTimes(before + 1);
+    expect(list).toHaveBeenCalledTimes(afterOverlay + 1);
     handle?.dispose();
   });
 

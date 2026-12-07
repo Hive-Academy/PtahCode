@@ -25,6 +25,7 @@ import {
   classifyEvidence,
   parseEvidenceLog,
   strongEvidence,
+  type GitEvidenceCommit,
   type GitEvidenceError,
   type GitEvidenceErrorCode,
   type GitEvidenceSnapshot,
@@ -154,7 +155,7 @@ export class GitMergedEvidenceService {
     const strong = strongEvidence(snapshot.byTask);
     this.peeks.set(root, { at: Date.now(), strong });
     this.retryAfter.delete(root);
-    const changed = symmetricDifference(previous?.strong, strong);
+    const changed = changedTaskIds(previous?.strong, strong);
     if (changed.length > 0) this.index?.notifyStatusOverlayChanged(root, changed);
   }
 
@@ -270,13 +271,19 @@ export class GitMergedEvidenceService {
   }
 }
 
-function symmetricDifference(
+/**
+ * Task IDs whose strong evidence was added, removed, or kept with a different
+ * deciding commit (a view shows `mergedBy`'s SHA and subject, so it must hear
+ * when that commit changes).
+ */
+function changedTaskIds(
   before: ReadonlyMap<string, GitTaskEvidence> | undefined,
   after: ReadonlyMap<string, GitTaskEvidence>,
 ): string[] {
   const changed: string[] = [];
   for (const [key, evidence] of after) {
-    if (!before?.has(key)) changed.push(evidence.taskId);
+    const prior = before?.get(key);
+    if (!prior || !sameCommit(prior.mergedBy, evidence.mergedBy)) changed.push(evidence.taskId);
   }
   if (before) {
     for (const [key, evidence] of before) {
@@ -284,6 +291,12 @@ function symmetricDifference(
     }
   }
   return changed;
+}
+
+function sameCommit(a: GitEvidenceCommit | null, b: GitEvidenceCommit | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.shortSha === b.shortSha && a.subject === b.subject && a.prNumber === b.prNumber;
 }
 
 function describe(error: unknown): string {
