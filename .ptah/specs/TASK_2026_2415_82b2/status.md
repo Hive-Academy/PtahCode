@@ -393,3 +393,44 @@ instead of redoing work:
 
 No code changes made this session. Task is implementation-complete,
 reviewed, and CI-green; waiting on human merge.
+
+---
+
+# Status — CodeRabbit Minor fix (case-only worktree path)
+
+CodeRabbit posted one inline Minor finding on head `5496ba04d5`
+(`ptah-api-builder.service.ts` ~1431-1432, `linkTaskForCaller`): the
+explicit-`worktreePath` identity guard compared paths with
+`normalizeWorkspaceRoot`, which only lower-cases the drive letter, so a
+Windows worktree path differing from the registered one only in
+directory-name case would be wrongly rejected as a mismatch — the task
+would then be created unlinked.
+
+Fix: added a private `canonicalWorktreePath()` helper
+(`ptah-api-builder.service.ts`) — `fs.realpathSync.native` (resolves
+symlinks/junctions too), falling back to `path.resolve` when the path
+does not exist on disk yet, then full-path lower-case fold on
+`win32` only (same shape as `tasks.ready`'s own canonicalization, which
+is async and not reusable here). `linkTaskForCaller`'s mismatch check
+now calls this instead of `normalizeWorkspaceRoot` for the
+caller-vs-explicit-`worktreePath` comparison; the `getOrganization`
+lookup key is untouched (still `normalizeWorkspaceRoot`, per the
+CodeRabbit finding's own scope).
+
+Added one Windows-only spec
+(`ptah-api-builder.service.spec.ts`): "links despite a case-only
+directory-name difference between the explicit worktreePath and the
+caller own registered worktree" — fires with a differently-cased
+`worktreePath` and asserts `linkTask` is still called once.
+
+## Verification
+
+- `npx jest --config libs/backend/vscode-lm-tools/jest.config.ts
+  --runInBand --coverage=false --runTestsByPath
+  ptah-api-builder.service.spec.ts` — 56/56 pass (new test included).
+- `npm run verify -- -t lint,typecheck -p vscode-lm-tools` — 2 tasks, 2
+  succeeded, exit 0.
+- `npm run verify -- --related -p vscode-lm-tools` — 2417/2446 tests
+  pass; the 1 failure (`code-namespace.nav.spec.ts`, symlink `EPERM`)
+  is the same pre-existing environmental failure already documented
+  in the PR body/test plan, not touched by this diff.

@@ -21,6 +21,7 @@
  * - ast: tree-sitter based code analysis
  */
 
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
@@ -1428,8 +1429,8 @@ export class PtahAPIBuilder {
       if (!callerWorktreePath) return;
       if (
         event.worktreePath &&
-        normalizeWorkspaceRoot(callerWorktreePath) !==
-          normalizeWorkspaceRoot(event.worktreePath)
+        this.canonicalWorktreePath(callerWorktreePath) !==
+          this.canonicalWorktreePath(event.worktreePath)
       ) {
         return;
       }
@@ -1446,6 +1447,26 @@ export class PtahAPIBuilder {
         error,
       );
     }
+  }
+
+  /**
+   * Canonicalize a worktree path for the `linkTaskForCaller` identity check.
+   * `normalizeWorkspaceRoot` only lower-cases the drive letter, so on Windows
+   * a worktree path differing from the registered one purely in
+   * directory-name case (or via a symlink/junction) would wrongly compare as
+   * different and the task would be created unlinked. `realpathSync.native`
+   * resolves both; `path.resolve` is the fallback when the path does not
+   * exist on disk yet (same shape as `tasks.ready`'s own canonicalization).
+   */
+  private canonicalWorktreePath(value: string): string {
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync.native(value);
+    } catch {
+      resolved = path.resolve(value);
+    }
+    resolved = resolved.replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   }
 
   private recordWorktreeForCaller(record: CallerWorktreeRecord): void {

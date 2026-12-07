@@ -1880,6 +1880,23 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     expect(recorder.linkTask).not.toHaveBeenCalled();
   });
 
+  windowsIt('links despite a case-only directory-name difference between the explicit worktreePath and the caller own registered worktree', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID, worktreePath: 'D:\\Worktrees\\Feat-X' });
+
+    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+  });
+
   it('skips a caller whose tab has no live SDK session id yet', () => {
     const recorder = makeRecorder();
     const taskSessionStore = {
