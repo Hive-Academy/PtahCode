@@ -4271,6 +4271,40 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     expect(describeWorktrees).not.toHaveBeenCalled();
   });
 
+  // PR #1697 review: the default `.claude-worktrees/` layout nests a worktree
+  // inside the open folder, where the lexical check alone would admit it as
+  // `open` and warm an index (watcher + README) in that worktree.
+  it('reads a registered worktree nested inside the open folder index-free', async () => {
+    const nested = path.join(openRoot, '.claude-worktrees', 'topic');
+    mkdirSync(nested, { recursive: true });
+    const describeWorktrees = jest.fn().mockResolvedValue({
+      listed: true,
+      worktrees: [{ path: nested, branch: 'fix/topic', isMain: false, folderNames: [taskId] }],
+    } satisfies WorktreeTaskFolders);
+    const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nested });
+    await getHandler(rpc, 'tasks:get')({ taskId, workspaceRoot: nested });
+
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nested), taskId);
+    expect(index.getDetail).toHaveBeenCalledWith(normalizeWorkspaceRoot(nested), taskId);
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    // A nested path is checked against the cached list only.
+    expect(describeWorktrees).not.toHaveBeenCalledWith(openRoot, { refresh: true });
+  });
+
+  it('keeps an ordinary subdirectory of the open folder on the open path', async () => {
+    const sub = path.join(openRoot, 'packages', 'app');
+    mkdirSync(sub, { recursive: true });
+    const { rpc, index, describeWorktrees } = buildSiblingSuite();
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sub });
+
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(sub));
+    expect(describeWorktrees).toHaveBeenCalledTimes(1);
+    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+  });
+
   it.each([
     ['tasks:board', {}],
     ['tasks:sweepFinished', { olderThanDays: 7, apply: false }],

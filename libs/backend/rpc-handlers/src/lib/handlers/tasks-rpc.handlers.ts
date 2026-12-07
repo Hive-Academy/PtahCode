@@ -47,6 +47,7 @@ import {
   TASK_SPECS_TOKENS,
   canonicalPath,
   normalizeWorkspaceRoot,
+  pathIdentity,
   type ITaskFolderVisibility,
   type TaskIndexService,
   type TaskDigestService,
@@ -1597,18 +1598,26 @@ export class TasksRpcHandlers {
    * Comp 16A, D17). A task lives only in its worktree until it merges, so the
    * session inspector must be able to read it there.
    *
-   * An open folder (or a path inside one) is `scope: 'open'`, exactly as
-   * {@link resolveRoot}. Otherwise the request must be the exact registered
-   * path of a worktree of an open folder's repository: both sides are
-   * `realpath`ed and compared for equality (lower-cased on Windows), so a
-   * subdirectory of a sibling, an unregistered path or a path that does not
-   * exist is refused. A miss is retried once against a fresh worktree list,
-   * for a worktree created after the cached list. Task-hygiene worktrees are
-   * batch deliveries, not tasks, and are refused.
+   * An open folder itself is `scope: 'open'`, exactly as {@link resolveRoot}.
+   * Otherwise the request is matched against the registered worktrees of the
+   * open folders' repositories: both sides are `realpath`ed and compared for
+   * equality (lower-cased on Windows), so a subdirectory of a sibling, an
+   * unregistered path or a path that does not exist never matches.
+   * Task-hygiene worktrees are batch deliveries, not tasks, and never match.
    *
    * A match is `scope: 'sibling'` with the REGISTERED path as `root` (never
    * the caller's spelling) and the admitting open folder as `openRoot`.
-   * Callers must keep sibling reads index-free (D18).
+   * Callers must keep sibling reads index-free (D18). This also holds for a
+   * worktree nested INSIDE an open folder (the default `.claude-worktrees/`
+   * layout): it is classified before the lexical "inside an open folder"
+   * fallback, so reading it never starts an index, a watcher or a README
+   * write there.
+   *
+   * Any other path inside an open folder keeps `scope: 'open'`, as before.
+   * Only a path outside every open folder is retried against a fresh worktree
+   * list, for a worktree created after the cached list; a nested path uses the
+   * cached list, which the link resolver refreshes before it names a worktree.
+   * Everything else is refused.
    *
    * Every workspace-level, bulk or write method keeps {@link resolveRoot}.
    */
@@ -1618,23 +1627,36 @@ export class TasksRpcHandlers {
     if (
       requested === undefined ||
       this.visibility === null ||
-      isAuthorizedWorkspace(requested, this.workspace)
+      this.isOpenFolder(requested)
     ) {
       const root = this.resolveRoot(requested);
       return { root, scope: 'open', openRoot: root };
     }
 
+    const inside = isAuthorizedWorkspace(requested, this.workspace);
     const target = await canonicalPath(requested);
     if (target !== null) {
       const match =
         (await this.findSiblingWorktree(target, false)) ??
-        (await this.findSiblingWorktree(target, true));
+        (inside ? null : await this.findSiblingWorktree(target, true));
       if (match) return match;
+    }
+    if (inside) {
+      const root = this.resolveRoot(requested);
+      return { root, scope: 'open', openRoot: root };
     }
     throw new RpcUserError(
       'Access denied: workspace path is not an open folder.',
       'UNAUTHORIZED_WORKSPACE',
     );
+  }
+
+  /** Whether `requested` names an open folder itself (not a path inside one). */
+  private isOpenFolder(requested: string): boolean {
+    const identity = pathIdentity(requested);
+    return this.workspace
+      .getWorkspaceFolders()
+      .some((folder) => pathIdentity(folder) === identity);
   }
 
   /** One pass over every open folder's registered worktrees. */
