@@ -507,6 +507,28 @@ export function parseTaskFile(
     issues,
   );
 
+  // claim: a string or a plain object, kept verbatim. Any other shape is a
+  // warning and the field is dropped; the task stays on the board.
+  let claim: string | Record<string, unknown> | undefined;
+  const rawClaim = data['claim'];
+  if (rawClaim !== undefined && rawClaim !== null) {
+    if (typeof rawClaim === 'string') {
+      claim = rawClaim;
+    } else if (
+      typeof rawClaim === 'object' &&
+      !Array.isArray(rawClaim) &&
+      !(rawClaim instanceof Date)
+    ) {
+      claim = { ...(rawClaim as Record<string, unknown>) };
+    } else {
+      issues.push({
+        field: 'claim',
+        code: 'schema_issue',
+        message: 'claim must be a string or a mapping.',
+      });
+    }
+  }
+
   const task: TaskSpecSummary = {
     id: folderName,
     folderName,
@@ -527,6 +549,8 @@ export function parseTaskFile(
     frontmatterValid: issues.length === 0,
     validationIssues: issues,
   };
+  // Assigned only when present, so an absent claim is an absent key.
+  if (claim !== undefined) task.claim = claim;
 
   return { kind: 'task', task, body };
 }

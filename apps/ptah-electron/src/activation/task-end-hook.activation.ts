@@ -7,6 +7,7 @@ import {
   type ReconcileScanDeps,
   type TaskCloseOutService,
   type ITaskCloseOutStore,
+  type PrReconcileScanStatusHolder,
   TASK_END_HOOK_SECTION,
   TASK_END_HOOK_KEYS,
   TASK_END_HOOK_DEFAULTS,
@@ -103,6 +104,10 @@ export async function startTaskEndHook(
         const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
         const organization = container.resolve<SessionOrganizationStore>(SESSION_ORGANIZATION_TOKENS.STORE);
         const isActive = (): boolean => !disposed && reconciler === prReconciler;
+        // Optional: the drawer's skip counters (0a.7) read this holder.
+        const scanStatus = container.isRegistered(TASK_END_TOKENS.PR_SCAN_STATUS)
+          ? container.resolve<PrReconcileScanStatusHolder>(TASK_END_TOKENS.PR_SCAN_STATUS)
+          : null;
 
         const scan = async (root: string): Promise<void> => {
           const deps: ReconcileScanDeps = {
@@ -140,6 +145,7 @@ export async function startTaskEndHook(
             },
           };
           const summary = await reconcileScanPass(deps, root);
+          if (isActive()) scanStatus?.record(root, summary.skipped);
           if (isActive() && Object.keys(summary.failed).length === 0) {
             logger.info?.('Task PR reconcile scan', summary);
           }
