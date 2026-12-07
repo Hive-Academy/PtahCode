@@ -265,9 +265,15 @@ export class CliDetectionService {
    * instead of starting a second concurrent scan. A scan older than
    * {@link REFRESH_JOIN_MAX_AGE_MS} may be stuck on one adapter, so it is not
    * joined. Otherwise drop the cache and scan again.
+   *
+   * `force` never joins: a caller that knows the disk changed after a scan
+   * began (a finished CLI install) needs a scan that starts now, because the
+   * running one may have probed before the binary existed.
    */
-  async refresh(): Promise<CliDetectionResult[]> {
-    const current = this.currentInFlight();
+  async refresh(
+    options?: { readonly force?: boolean },
+  ): Promise<CliDetectionResult[]> {
+    const current = options?.force ? null : this.currentInFlight();
     if (current && Date.now() - this.inFlightStartedAt < REFRESH_JOIN_MAX_AGE_MS) {
       return current;
     }

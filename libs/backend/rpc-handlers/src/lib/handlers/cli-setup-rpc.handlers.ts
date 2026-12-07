@@ -76,7 +76,7 @@ export class CliSetupRpcHandlers {
     this.rpcHandler.registerMethod<CliSetupProviderParams, CliInstallCancelResult>(
       'agent:cancelCliInstall',
       async (params: unknown) => ({
-        cancelled: this.runner.cancel(this.parse('agent:cancelCliInstall', params)),
+        cancelled: await this.runner.cancel(this.parse('agent:cancelCliInstall', params)),
       }),
     );
     this.rpcHandler.registerMethod<CliSetupProviderParams, CliInstallStateResult>(

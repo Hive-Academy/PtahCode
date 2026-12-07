@@ -743,6 +743,29 @@ export function captureShutdownHandles(
     coordinator.refs.hostRouting = null;
   }
 
+  // The native CLI installer runner (TASK_2026_2421), captured for the same
+  // reason: `will-quit` kills its installer trees through this ref. Resolving
+  // it spawns nothing. Registered only by the Electron CLI setup composition.
+  try {
+    coordinator.refs.cliInstallRunner = container.isRegistered(
+      CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
+    )
+      ? container.resolve<{ terminateAll: () => void }>(
+          CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
+        )
+      : null;
+  } catch (cliInstallRunnerError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` cannot stop an installer that is still running.
+    logger.warn(
+      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)',
+      cliInstallRunnerError instanceof Error
+        ? cliInstallRunnerError
+        : new Error(String(cliInstallRunnerError)),
+    );
+    coordinator.refs.cliInstallRunner = null;
+  }
+
   // The SQLite search worker is a utilityProcess forked once the database is
   // migrated (`search-worker-prestart.ts`), or on the first search otherwise.
   // Captured here so `will-quit` kills the instance the stores hold; resolving

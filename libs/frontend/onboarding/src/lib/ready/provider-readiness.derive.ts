@@ -146,6 +146,11 @@ export interface ProviderSessionReadinessInputs {
   readonly reading: boolean;
   /** The last read failed. */
   readonly readFailed: boolean;
+  /**
+   * A fresh read has finished (ok or failed). Before that, a missing row
+   * means the host has not been asked yet, not that the check failed.
+   */
+  readonly readSettled: boolean;
 }
 
 /**
@@ -156,7 +161,10 @@ export function deriveProviderSessionReadiness(
   input: ProviderSessionReadinessInputs,
 ): ProviderReadinessView {
   const { provider, row } = input;
-  if (!input.authLoaded || (input.reading && !row)) return view(provider, 'checking');
+  if (!input.authLoaded) return view(provider, 'checking');
+  if (!row && (input.reading || (!input.readSettled && !input.readFailed))) {
+    return view(provider, 'checking');
+  }
   if (input.readFailed || !row) return view(provider, 'error', null, null, null, 'local', 'binary');
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');

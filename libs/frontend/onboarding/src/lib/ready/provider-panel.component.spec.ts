@@ -263,4 +263,78 @@ describe('ProviderPanelComponent', () => {
       return fixture.whenStable().then(() => expect(emitted).toHaveBeenCalledTimes(1));
     });
   });
+
+  describe('per-card Re-check in the "could not check" block', () => {
+    const errorView = (provider: ProviderKind): ProviderReadinessView => ({
+      ...base, provider, state: 'error', errorCause: 'local', failedFact: 'binary',
+      path: null, version: null, source: null,
+    });
+    const recheckButton = (fixture: ComponentFixture<ProviderPanelComponent>) =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector<HTMLButtonElement>('[data-testid="ready-error-block"] [data-testid="ready-error-recheck"]');
+
+    it.each(['copilot-cli', 'claude-cli', 'openai-codex'] as const)(
+      '%s error block has its own Re-check that asks for that provider only',
+      (provider) => {
+        const fixture = create(errorView(provider));
+        const one = jest.fn();
+        const all = jest.fn();
+        fixture.componentInstance.recheckProvider.subscribe(one);
+        fixture.componentInstance.recheck.subscribe(all);
+        const button = recheckButton(fixture);
+        expect(button?.textContent?.trim()).toBe('Re-check');
+        expect(button?.getAttribute('aria-label')).toBe(`Re-check ${connectionOption(provider).name}`);
+        button?.click();
+        expect(one).toHaveBeenCalledTimes(1);
+        expect(all).not.toHaveBeenCalled();
+      },
+    );
+
+    it('shows busy feedback and ignores presses while a Re-check runs', () => {
+      const fixture = create(errorView('kimi-cli'));
+      const one = jest.fn();
+      fixture.componentInstance.recheckProvider.subscribe(one);
+      fixture.componentRef.setInput('rechecking', true);
+      fixture.detectChanges();
+      const button = recheckButton(fixture);
+      expect(button?.textContent?.trim()).toBe('Checking...');
+      expect(button?.getAttribute('aria-disabled')).toBe('true');
+      button?.click();
+      expect(one).not.toHaveBeenCalled();
+    });
+
+    it('moves focus to the card heading when a successful Re-check removes the error block', () => {
+      const fixture = create(errorView('kimi-cli'));
+      const root = fixture.nativeElement as HTMLElement;
+      document.body.appendChild(root);
+      recheckButton(fixture)?.focus();
+      recheckButton(fixture)?.click();
+      fixture.componentRef.setInput('view', { ...base, provider: 'kimi-cli', state: 'ready' });
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(root.querySelector('[data-testid="ready-error-block"]')).toBeNull();
+      expect(document.activeElement).toBe(root.querySelector('[data-testid="connection-option-name"]'));
+      root.remove();
+    });
+
+    it('keeps focus on the Re-check button while the error block is still shown', () => {
+      const fixture = create(errorView('kimi-cli'));
+      const root = fixture.nativeElement as HTMLElement;
+      document.body.appendChild(root);
+      recheckButton(fixture)?.focus();
+      recheckButton(fixture)?.click();
+      fixture.componentRef.setInput('rechecking', true);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('rechecking', false);
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(recheckButton(fixture));
+      root.remove();
+    });
+
+    it('is absent outside the error state', () => {
+      const fixture = create({ ...base, provider: 'kimi-cli', state: 'ready' });
+      expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="ready-error-recheck"]')).toBeNull();
+    });
+  });
 });

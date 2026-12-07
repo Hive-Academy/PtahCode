@@ -183,6 +183,13 @@ export interface BootRefs extends ThothRuntimeRefs {
    * {@link cliRegistry}; `null` when it was never registered or resolved.
    */
   hostRouting: { dispose: () => void } | null;
+  /**
+   * `CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER` (TASK_2026_2421).
+   * `terminateAll()` is synchronous: it kills every running native installer
+   * tree (detached POSIX groups outlive the app otherwise) and writes nothing.
+   * Captured eagerly for the same reason as {@link cliRegistry}.
+   */
+  cliInstallRunner: { terminateAll: () => void } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */
   providerProxyPool: { disposeAll: () => Promise<void> } | null;
   /**
@@ -260,6 +267,7 @@ export function createEmptyBootRefs(): BootRefs {
     sessionSpawner: null,
     chatSessions: null,
     hostRouting: null,
+    cliInstallRunner: null,
     providerProxyPool: null,
     integrityService: null,
     walCheckpointScheduler: null,

@@ -270,6 +270,9 @@ export class CliSetupGuideComponent implements OnInit {
         if (state.errorCode === 'spawn-failed') {
           return 'Ptah could not start the installer. Use a command below instead.';
         }
+        if (state.errorCode === 'kill-failed') {
+          return 'Ptah could not stop the installer. It may still be running. Close it in Task Manager, Activity Monitor or your system monitor, then check again.';
+        }
         if (state.errorCode === 'not-found-after-install') {
           return `The installer finished, but Ptah cannot find ${this.entry().startCommand} yet. Restart Ptah, then check again.`;
         }

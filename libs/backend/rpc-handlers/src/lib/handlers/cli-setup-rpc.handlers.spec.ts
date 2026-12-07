@@ -35,7 +35,7 @@ function setup() {
       onState(state);
       return { ok: true as const, state };
     }),
-    cancel: jest.fn(() => true),
+    cancel: jest.fn(async () => true),
     getState: jest.fn(() => state),
   };
   const launcher = { open: jest.fn(async () => ({ ok: true as const })) };
@@ -144,6 +144,9 @@ describe('CliSetupRpcHandlers', () => {
     const t = setup();
     await expect(t.call('agent:cancelCliInstall', { providerId: 'copilot-cli' })).resolves.toEqual({ cancelled: true });
     expect(t.runner.cancel).toHaveBeenCalledWith('copilot-cli');
+    // An unconfirmed kill is reported, not hidden.
+    t.runner.cancel.mockResolvedValueOnce(false);
+    await expect(t.call('agent:cancelCliInstall', { providerId: 'copilot-cli' })).resolves.toEqual({ cancelled: false });
     await expect(t.call('agent:getCliInstallState', { providerId: 'kimi-cli' })).resolves.toEqual({ state: t.state });
     await expect(t.call('agent:openCliSignIn', { providerId: 'antigravity-cli' })).resolves.toEqual({ ok: true });
     expect(t.launcher.open).toHaveBeenCalledWith('antigravity-cli');

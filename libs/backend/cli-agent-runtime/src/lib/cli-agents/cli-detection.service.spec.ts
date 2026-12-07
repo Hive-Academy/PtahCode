@@ -492,6 +492,28 @@ describe('CliDetectionService role stamp', () => {
     }
   });
 
+  it('refresh({ force: true }) never joins a young in-flight scan and returns a new scan', async () => {
+    let releaseCodex: ((result: CliDetectionResult) => void) | undefined;
+    mockAdapterFor('codex').detect.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseCodex = resolve; }),
+    );
+    const { service } = createService();
+    const older = service.detectAll();
+
+    // The older scan probed kimi before the install finished.
+    const forced = service.refresh({ force: true });
+    // A join would leave every adapter at one probe. Copilot alone waits for
+    // its live probe to exit before probing again (see the test below).
+    for (const [name] of CHANNELS) {
+      expect(mockAdapterFor(name).detect).toHaveBeenCalledTimes(name === 'copilot' ? 1 : 2);
+    }
+
+    if (!releaseCodex) throw new Error('Codex detection did not start');
+    releaseCodex({ cli: 'codex', installed: true, messagingMode: 'queue' });
+    await older;
+    await forced;
+  });
+
   it('restarts an invalidated scan after its live Copilot probe exits', async () => {
     let releaseCopilot: ((result: CliDetectionResult) => void) | undefined;
     mockAdapterFor('copilot').detect.mockImplementationOnce(

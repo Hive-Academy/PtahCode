@@ -21,6 +21,8 @@ export interface SectionStore<T> {
   readonly value: WritableSignal<ProvidersSettingsSection<T>>;
   /** Incremented per read; a read publishes only while it is still the latest. */
   generation: number;
+  /** Visible (non-silent) reads that have not settled yet; a silent read never publishes over them. */
+  visibleInFlight: number;
   /** Workspace the value was read in. A view hides a value from another workspace. */
   scopeKey: string;
 }
@@ -36,6 +38,7 @@ export function createSectionStore<T>(): SectionStore<T> {
       error: null,
     }),
     generation: 0,
+    visibleInFlight: 0,
     scopeKey: '',
   };
 }
@@ -89,21 +92,42 @@ export async function readSection<T>(
   retainOnError = true,
   silent = false,
 ): Promise<void> {
-  const generation = ++store.generation;
   const scopeKey = workspace.scopeKey();
+  if (silent) {
+    // A silent (background) read is non-owning: it never bumps the generation, rewrites the scope
+    // or shows loading. It publishes only when no visible read started or is in flight meanwhile,
+    // and it never reports a failure.
+    const startedAt = store.generation;
+    try {
+      const data = await request();
+      if (
+        startedAt === store.generation &&
+        store.visibleInFlight === 0 &&
+        scopeKey === workspace.scopeKey()
+      ) {
+        store.scopeKey = scopeKey;
+        store.value.set({ status: 'ready', data, error: null });
+      }
+    } catch (error: unknown) {
+      void error;
+    }
+    return;
+  }
+  const generation = ++store.generation;
   const previous = store.scopeKey === scopeKey ? store.value().data : null;
   store.scopeKey = scopeKey;
-  // A silent (background) read shows no loading state and keeps the last value on failure.
-  if (!silent) store.value.set({ status: 'loading', data: previous, error: null });
+  store.visibleInFlight++;
+  store.value.set({ status: 'loading', data: previous, error: null });
   try {
     const data = await request();
     if (generation === store.generation && scopeKey === workspace.scopeKey())
       store.value.set({ status: 'ready', data, error: null });
   } catch (error: unknown) {
     void error;
-    if (silent) return;
     if (generation === store.generation && scopeKey === workspace.scopeKey())
       store.value.set({ status: 'error', data: retainOnError ? previous : null, error: SECTION_LOAD_ERROR });
+  } finally {
+    store.visibleInFlight--;
   }
 }
 

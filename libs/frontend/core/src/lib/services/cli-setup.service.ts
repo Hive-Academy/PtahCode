@@ -35,7 +35,12 @@ const STATUSES: readonly CliInstallStatus[] = [
   'cancelled',
   'timeout',
 ];
-const ERROR_CODES = ['spawn-failed', 'exit-nonzero', 'not-found-after-install'] as const;
+const ERROR_CODES = [
+  'spawn-failed',
+  'exit-nonzero',
+  'not-found-after-install',
+  'kill-failed',
+] as const;
 
 export type CliSignInWatchStatus = 'idle' | 'watching' | 'signed-in' | 'timed-out';
 
@@ -179,9 +184,12 @@ export class CliSetupService implements MessageHandler {
         { providerId: id },
         { timeout: RPC_TIMEOUT_MS },
       );
-      // The final `cancelled` snapshot arrives as a push.
+      // The final snapshot arrives as a push: `cancelled`, or `failed` /
+      // `kill-failed` (then `cancelled` is false) when the kill failed.
       return result.isSuccess() && result.data.cancelled;
     } catch {
+      // degradation-audit: reported - false tells the caller the stop was
+      // not confirmed; the host's final state push stays authoritative.
       return false;
     }
   }

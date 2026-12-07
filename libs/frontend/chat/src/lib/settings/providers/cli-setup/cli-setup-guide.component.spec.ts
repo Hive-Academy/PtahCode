@@ -170,6 +170,15 @@ describe('CliSetupGuideComponent', () => {
     expect(rechecks).toBe(1);
   });
 
+  it('says the installer may still be running when Ptah could not stop it', () => {
+    installState.set({ ...running, status: 'failed', errorCode: 'kill-failed' });
+    render('kimi-cli', 'missing');
+    const status = byTestId('cli-setup-install-status')?.textContent ?? '';
+    expect(status).toContain('Ptah could not stop the installer. It may still be running.');
+    expect(status).toContain('Task Manager');
+    expect(status).not.toContain('cancelled');
+  });
+
   it('opens a terminal, watches sign-in and rechecks when signed in', async () => {
     service.openSignIn.mockResolvedValue({ ok: true });
     const check = jest.fn(async () => true);

@@ -21,7 +21,9 @@ export interface CliSetupDetectionSource {
     cli: CliType,
     options?: { readonly waitForFresh?: boolean },
   ): Promise<CliDetectionResult | undefined>;
-  refresh(): Promise<CliDetectionResult[]>;
+  refresh(options?: {
+    readonly force?: boolean;
+  }): Promise<CliDetectionResult[]>;
 }
 
 /** The part of `ClaudeCliDetector` the setup flow reads. */
@@ -38,7 +40,8 @@ export interface CliSetupDetectionDeps {
 /**
  * - `last`: the last answer the app already has (the install pre-check).
  * - `full-refresh`: drop every cache and rescan all CLIs (after an install,
- *   so `agent:detectClis` readers see the new binary too).
+ *   so `agent:detectClis` readers see the new binary too). Forced: it never
+ *   joins a scan already running, which may predate the new binary.
  * - `fresh`: probe this one CLI again (the sign-in launch).
  */
 export type CliSetupDetectionMode = 'last' | 'full-refresh' | 'fresh';
@@ -62,7 +65,9 @@ export async function findInstalledCli(
 
   const row =
     mode === 'full-refresh'
-      ? (await deps.cliDetection.refresh()).find((r) => r.cli === entry.cliType)
+      ? (await deps.cliDetection.refresh({ force: true })).find(
+          (r) => r.cli === entry.cliType,
+        )
       : await deps.cliDetection.getDetection(entry.cliType, {
           waitForFresh: mode === 'fresh',
         });

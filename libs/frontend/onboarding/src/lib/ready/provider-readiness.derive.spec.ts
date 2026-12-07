@@ -108,7 +108,10 @@ describe('provider readiness derivation', () => {
   describe('provider-session (Antigravity) readiness', () => {
     const row = (installed: boolean, authenticated: boolean, version?: string) =>
       ({ installed, authenticated, signInHint: 'run agy', ...(version ? { version } : {}) });
-    const base = { provider: 'antigravity-cli' as const, authLoaded: true, reading: false, readFailed: false };
+    const base = {
+      provider: 'antigravity-cli' as const, authLoaded: true, reading: false, readFailed: false,
+      readSettled: true,
+    };
 
     it('keeps the installed CLI unverified while authentication is deferred to ACP', () => {
       expect(deriveProviderSessionReadiness({
@@ -123,6 +126,10 @@ describe('provider readiness derivation', () => {
       ['installed, signed out', { ...base, row: row(true, false) }, 'signed-out'],
       ['installed, signed in', { ...base, row: row(true, true) }, 'ready'],
       ['read failed', { ...base, readFailed: true, row: row(true, true) }, 'error'],
+      ['row missing before any fresh read', { ...base, readSettled: false, row: null }, 'checking'],
+      ['row missing after a completed read', { ...base, row: null }, 'error'],
+      ['row missing after a failed first read', { ...base, readSettled: false, readFailed: true, row: null }, 'error'],
+      ['row present before any fresh read', { ...base, readSettled: false, row: row(true, true) }, 'ready'],
     ])('%s', (_name, input, state) => {
       expect(deriveProviderSessionReadiness(input).state).toBe(state);
     });

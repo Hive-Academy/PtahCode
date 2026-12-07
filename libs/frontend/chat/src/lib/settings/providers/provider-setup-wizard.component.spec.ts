@@ -685,6 +685,25 @@ describe('ProviderSetupWizardComponent', () => {
       },
     );
 
+    it('sets the step intro line in the same type and spacing as the step text below it', () => {
+      const fixture = createComponent({
+        offeredProviderSessionIds: ['copilot-cli'],
+        externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
+      });
+      fixture.componentRef.setInput('externalMessage', 'Install the Copilot CLI.');
+      selectProvider(fixture, 'copilot-cli');
+      click(fixture, 'wizard-continue');
+      const intro = query(fixture, 'wizard-external-message');
+      expect(intro?.textContent?.trim()).toBe('Install the Copilot CLI.');
+      expect(intro?.getAttribute('role')).toBe('status');
+      const below = query(fixture, 'wizard-cli-not-installed');
+      for (const cls of ['text-sm', 'text-base-content']) {
+        expect(intro?.classList.contains(cls)).toBe(true);
+        expect(below?.classList.contains(cls)).toBe(true);
+      }
+      expect(intro?.classList.contains('mt-3')).toBe(true);
+    });
+
     it('replaces Open login with the guide for Claude CLI and rechecks through cli-check', () => {
       const fixture = createComponent();
       selectProvider(fixture, 'claude-cli');

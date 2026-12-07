@@ -106,6 +106,9 @@ const EXPECTED_LIFO_ORDER: readonly string[] = [
   'walCheckpointScheduler',
   // A read-only reader of the database, killed before `SQLite close`.
   'searchWorker',
+  // Native CLI installer trees (TASK_2026_2421): detached POSIX groups that
+  // outlive the app unless killed here; writes nothing.
+  'cliInstallRunner',
   'gitWatcher',
   'symbolWatcher',
   'statusBridgeDisposables',
@@ -214,6 +217,7 @@ function makeFullRefs(order: string[]): BootRefs {
   };
   refs.sessionSpawner = { dispose: record('sessionSpawner') };
   refs.hostRouting = { dispose: record('hostRouting') };
+  refs.cliInstallRunner = { terminateAll: record('cliInstallRunner') };
   refs.chatSessions = {
     disposeAllSessionsForShutdown: async () => {
       order.push('chatSessions');

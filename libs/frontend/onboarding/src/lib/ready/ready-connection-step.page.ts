@@ -98,7 +98,9 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             [role]="panel.role"
             [platform]="platform"
             [signInCheck]="panel.signInCheck"
+            [rechecking]="store.rechecking()"
             (recheck)="recheck()"
+            (recheckProvider)="recheckProvider(panel.option.id, panel.option.name)"
           />
         }
       </div>
@@ -231,6 +233,13 @@ export class ReadyConnectionStepPage {
       this.focusWhenReady = false;
       this.focusContinue();
     } else this.focusWhenReady = false;
+  }
+
+  /** A card's own Re-check: re-reads that provider only, then reports it. */
+  protected async recheckProvider(kind: ProviderKind, name: string): Promise<void> {
+    if (this.store.rechecking()) return;
+    await this.store.recheckProvider(kind);
+    this.announce(name, this.store.readiness(kind));
   }
 
   /** The guide's sign-in watch check for one card: re-reads that provider only. */

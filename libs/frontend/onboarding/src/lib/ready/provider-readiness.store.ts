@@ -35,8 +35,13 @@ export class ProviderReadinessStore {
   private readonly activeRechecks = signal(0);
   private readonly notConfirmed = signal(false);
   /** A recheck of the provider-session rows (`auth:getAuthStatus`) is running. */
-  private readonly sessionReading = signal(false);
+  private readonly sessionReads = signal(0);
   private readonly sessionReadFailed = signal(false);
+  /**
+   * A read of the provider-session rows by this store has finished. Until
+   * then a missing row means "not read yet" (checking), not a failure.
+   */
+  private readonly sessionReadSettled = signal(false);
   private readonly _slowStarted = signal<{ provider: ProviderKind; mountId: number } | null>(null);
   private mountId = 0;
   private destroyed = false;
@@ -119,6 +124,8 @@ export class ProviderReadinessStore {
       const mount = Promise.all([
         this.start('claude-cli', 'mount', id),
         this.start('openai-codex', 'mount', id),
+        // The rows loaded with the app can predate host CLI detection.
+        this.recheckProviderSessions('mount'),
       ]).then(() => undefined);
       this.mountPromise = mount.finally(() => { this.mountPromise = null; });
       return this.mountPromise;
@@ -148,7 +155,7 @@ export class ProviderReadinessStore {
   async recheckProvider(kind: ProviderKind, options?: { readonly silent?: boolean }): Promise<boolean> {
     if (!this.available || this.destroyed) return false;
     const silent = options?.silent === true;
-    if (isProviderSessionKind(kind)) await this.recheckProviderSessions(silent);
+    if (isProviderSessionKind(kind)) await this.recheckProviderSessions(silent ? 'silent' : 'recheck');
     else await this.start(kind, 'recheck', ++this.mountId, silent);
     return this.readiness(kind).state === 'ready';
   }
@@ -158,8 +165,9 @@ export class ProviderReadinessStore {
       provider,
       row: this.auth.providerSessionRow(provider),
       authLoaded: this.auth.isLoaded(),
-      reading: this.sessionReading(),
+      reading: this.sessionReads() > 0,
       readFailed: this.sessionReadFailed(),
+      readSettled: this.sessionReadSettled(),
     }));
   }
 
@@ -170,28 +178,37 @@ export class ProviderReadinessStore {
     await Promise.all([
       this.start('claude-cli', 'recheck', ++this.mountId),
       this.start('openai-codex', 'recheck', ++this.mountId),
-      this.recheckProviderSessions(),
+      this.recheckProviderSessions('recheck'),
     ]);
   }
 
-  /** Provider-session rows come with the auth status; a recheck reads it again. */
-  private async recheckProviderSessions(silent = false): Promise<void> {
-    if (!silent) {
-      this.activeRechecks.update((count) => count + 1);
-      this.sessionReading.set(true);
-    }
+  /**
+   * Provider-session rows come with the auth status; this reads it again.
+   * `mount` shows the cards as checking without raising `rechecking()`,
+   * `recheck` (user) raises both, and `silent` (background poll) raises
+   * neither and keeps the last verdict when the read fails.
+   */
+  private async recheckProviderSessions(mode: 'mount' | 'recheck' | 'silent'): Promise<void> {
+    const silent = mode === 'silent';
+    const counted = mode === 'recheck';
+    if (counted) this.activeRechecks.update((count) => count + 1);
+    if (!silent) this.sessionReads.update((count) => count + 1);
     try {
       const ok = await this.auth.refreshAuthStatus();
-      if (!this.destroyed && !(silent && !ok)) this.sessionReadFailed.set(!ok);
+      if (!this.destroyed && !(silent && !ok)) {
+        this.sessionReadFailed.set(!ok);
+        this.sessionReadSettled.set(true);
+      }
     } catch {
       // degradation-audit: reported - the provider-session cards show "Could not check".
       // A silent poll keeps the last verdict: the next poll or the user's Re-check reports it.
-      if (!this.destroyed && !silent) this.sessionReadFailed.set(true);
-    } finally {
-      if (!silent) {
-        this.sessionReading.set(false);
-        this.activeRechecks.update((count) => count - 1);
+      if (!this.destroyed && !silent) {
+        this.sessionReadFailed.set(true);
+        this.sessionReadSettled.set(true);
       }
+    } finally {
+      if (!silent) this.sessionReads.update((count) => count - 1);
+      if (counted) this.activeRechecks.update((count) => count - 1);
     }
   }
 

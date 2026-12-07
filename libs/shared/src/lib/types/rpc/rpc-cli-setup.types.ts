@@ -27,7 +27,9 @@ export type CliInstallStatus =
 export type CliInstallErrorCode =
   | 'spawn-failed'
   | 'exit-nonzero'
-  | 'not-found-after-install';
+  | 'not-found-after-install'
+  /** Cancel or timeout could not confirm the installer tree was killed. */
+  | 'kill-failed';
 
 /** Snapshot of one install run; also the `agent:cliInstallProgress` push payload. */
 export interface CliInstallState {

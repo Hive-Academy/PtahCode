@@ -24,6 +24,7 @@ import { homedir } from 'node:os';
 import * as path from 'node:path';
 import {
   killProcessTree,
+  preloadProcessTreeKill,
   type IProcessSpawner,
   type SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
@@ -85,6 +86,13 @@ interface ActiveRun {
   flushTimer: ReturnType<typeof setTimeout> | null;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
   dirty: boolean;
+  /**
+   * Set while cancel or timeout kills the tree. The kill decides the final
+   * status, so the close and error events it causes are ignored.
+   */
+  stopping: boolean;
+  /** The installer closed; its pid may already belong to another process. */
+  closed: boolean;
   /** Set once the run reached a final status; later events are ignored. */
   finished: boolean;
 }
@@ -107,6 +115,7 @@ export class CliInstallRunner {
   private readonly active = new Map<CliSetupProviderId, ActiveRun>();
   /** Providers between the start call and the spawn (pre-checks running). */
   private readonly starting = new Set<CliSetupProviderId>();
+  private killPreloaded = false;
 
   constructor(private readonly deps: CliInstallRunnerDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -153,12 +162,51 @@ export class CliInstallRunner {
     return { ok: true, state: this.spawn(providerId, command, onState) };
   }
 
-  /** Stop a running install and its whole process tree. */
-  cancel(providerId: CliSetupProviderId): boolean {
+  /**
+   * Stop a running install and its whole process tree. Resolves `true` only
+   * once the kill is confirmed; a failed kill ends the run as `failed` /
+   * `kill-failed` and resolves `false`.
+   */
+  async cancel(providerId: CliSetupProviderId): Promise<boolean> {
     const run = this.active.get(providerId);
-    if (!run || run.finished) return false;
-    this.stop(providerId, run, 'cancelled');
-    return true;
+    if (!run || run.finished || run.stopping) return false;
+    return this.stop(providerId, run, 'cancelled');
+  }
+
+  /**
+   * App quit: kill every running installer tree now, in this tick. On POSIX
+   * the group SIGKILL is sent synchronously; on win32 `taskkill` starts
+   * synchronously because the module was preloaded at the first spawn. A run
+   * whose pid is not known yet is killed once it is. The runs are abandoned:
+   * timers cleared, nothing published to a renderer that is going away.
+   */
+  terminateAll(): void {
+    for (const [providerId, run] of [...this.active]) {
+      if (run.finished) continue;
+      run.stopping = true;
+      run.finished = true;
+      this.clearTimers(run);
+      this.active.delete(providerId);
+      this.deps.logger.info(`[cli-setup] install ${providerId} abandoned at quit`);
+      // Closed and only re-detecting: nothing left to kill.
+      if (run.closed) continue;
+      const onError = (error: unknown): void => {
+        this.deps.logger.warn(
+          `[cli-setup] install ${providerId} quit kill failed`,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      };
+      const pid = run.handle.pid;
+      if (pid !== undefined) {
+        void this.killTree(pid, 'SIGKILL', onError);
+      } else {
+        void run.handle.whenSpawned.then((spawnedPid) =>
+          spawnedPid === null
+            ? undefined
+            : this.killTree(spawnedPid, 'SIGKILL', onError),
+        );
+      }
+    }
   }
 
   private async isAlreadyInstalled(
@@ -240,14 +288,38 @@ export class CliInstallRunner {
     command: InstallerCommand,
     onState: CliInstallStateListener,
   ): CliInstallState {
-    const handle = this.deps.spawner.spawnProcess({
-      command: command.command,
-      args: command.args,
-      cwd: this.homeDir,
-      env: this.env,
-      // POSIX: own process group, so the tree kill reaches curl and the shell.
-      detached: this.platform !== 'win32',
-    });
+    this.preloadKill();
+    let handle: SpawnedProcessHandle;
+    try {
+      handle = this.deps.spawner.spawnProcess({
+        command: command.command,
+        args: command.args,
+        cwd: this.homeDir,
+        env: this.env,
+        // POSIX: own process group, so the tree kill reaches curl and the shell.
+        detached: this.platform !== 'win32',
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported - a spawner that throws ends the run as
+      // failed / spawn-failed, the same answer as an async spawn `error`.
+      this.deps.logger.warn(
+        `[cli-setup] install ${providerId} spawn threw`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      const now = this.now();
+      const failed: CliInstallState = {
+        providerId,
+        runId: randomUUID(),
+        status: 'failed',
+        startedAt: now,
+        endedAt: now,
+        errorCode: 'spawn-failed',
+        lines: [],
+      };
+      this.states.set(providerId, failed);
+      onState(failed);
+      return failed;
+    }
     const run: ActiveRun = {
       state: {
         providerId,
@@ -262,6 +334,8 @@ export class CliInstallRunner {
       flushTimer: null,
       timeoutTimer: null,
       dirty: false,
+      stopping: false,
+      closed: false,
       finished: false,
     };
     this.active.set(providerId, run);
@@ -275,15 +349,18 @@ export class CliInstallRunner {
       this.onOutput(run, 'stderr', chunk),
     );
     handle.once('error', () => {
+      if (run.stopping) return;
       this.finish(providerId, run, 'failed', { errorCode: 'spawn-failed' });
     });
     handle.once('close', (code) => {
+      run.closed = true;
+      if (run.stopping) return;
       void this.onClose(providerId, run, code);
     });
-    run.timeoutTimer = setTimeout(
-      () => this.stop(providerId, run, 'timeout'),
-      this.timeoutMs,
-    );
+    run.timeoutTimer = setTimeout(() => {
+      run.timeoutTimer = null;
+      void this.stop(providerId, run, 'timeout');
+    }, this.timeoutMs);
     run.timeoutTimer.unref?.();
 
     this.emit(run);
@@ -378,22 +455,65 @@ export class CliInstallRunner {
     }
   }
 
-  /** Cancel or timeout: final state now, then kill the tree. */
-  private stop(
+  /**
+   * Cancel or timeout: kill the tree first, then publish. `cancelled` /
+   * `timeout` is published only once the kill is confirmed; a kill that
+   * reports an error (EPERM, failed `taskkill`) leaves the installer possibly
+   * alive, so the run ends as `failed` / `kill-failed` and this resolves false.
+   */
+  private async stop(
     providerId: CliSetupProviderId,
     run: ActiveRun,
     status: 'cancelled' | 'timeout',
-  ): void {
-    if (run.finished) return;
+  ): Promise<boolean> {
+    if (run.finished || run.stopping) return false;
+    run.stopping = true;
+    if (run.timeoutTimer !== null) clearTimeout(run.timeoutTimer);
+    run.timeoutTimer = null;
+    let killError: unknown = null;
+    try {
+      const pid = await run.handle.whenSpawned;
+      if (pid !== null) {
+        await this.killTree(pid, 'SIGKILL', (error: unknown) => {
+          killError ??= error;
+        });
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - handled below: logged, and the run
+      // ends as failed / kill-failed (the installer may still be running).
+      killError ??= error;
+    }
+    if (killError !== null) {
+      this.deps.logger.warn(
+        `[cli-setup] install ${providerId} tree kill failed`,
+        killError instanceof Error ? killError : new Error(String(killError)),
+      );
+      this.flushPartialLines(run);
+      this.finish(providerId, run, 'failed', { errorCode: 'kill-failed' });
+      return false;
+    }
+    this.flushPartialLines(run);
     this.finish(providerId, run, status, {});
-    void run.handle.whenSpawned.then((pid) => {
-      if (pid === null) return;
-      return this.killTree(pid, 'SIGKILL', (error: unknown) => {
-        this.deps.logger.warn(
-          `[cli-setup] install ${providerId} tree kill failed`,
-          error instanceof Error ? error : new Error(String(error)),
-        );
-      });
+    return run.state.status === status;
+  }
+
+  private clearTimers(run: ActiveRun): void {
+    if (run.flushTimer !== null) clearTimeout(run.flushTimer);
+    if (run.timeoutTimer !== null) clearTimeout(run.timeoutTimer);
+    run.flushTimer = null;
+    run.timeoutTimer = null;
+  }
+
+  private preloadKill(): void {
+    if (this.killPreloaded || this.deps.killTree !== undefined) return;
+    this.killPreloaded = true;
+    preloadProcessTreeKill().catch((error: unknown) => {
+      // degradation-audit: reported - logged; the kill loads the module itself
+      // when it runs, only not in the same tick at quit.
+      this.deps.logger.warn(
+        '[cli-setup] tree-kill preload failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     });
   }
 
@@ -405,10 +525,7 @@ export class CliInstallRunner {
   ): void {
     if (run.finished) return;
     run.finished = true;
-    if (run.flushTimer !== null) clearTimeout(run.flushTimer);
-    if (run.timeoutTimer !== null) clearTimeout(run.timeoutTimer);
-    run.flushTimer = null;
-    run.timeoutTimer = null;
+    this.clearTimers(run);
     run.state = { ...run.state, ...extra, status, endedAt: this.now() };
     if (this.active.get(providerId) === run) this.active.delete(providerId);
     this.deps.logger.info(

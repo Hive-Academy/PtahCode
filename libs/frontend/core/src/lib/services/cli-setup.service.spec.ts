@@ -100,6 +100,12 @@ describe('CliSetupService', () => {
     expect(parsed?.errorCode).toBeUndefined();
   });
 
+  it('keeps every host error code, kill-failed included', () => {
+    for (const errorCode of ['spawn-failed', 'exit-nonzero', 'not-found-after-install', 'kill-failed']) {
+      expect(parseCliInstallState({ ...running, status: 'failed', errorCode })?.errorCode).toBe(errorCode);
+    }
+  });
+
   it('cancels and opens sign-in through the typed methods', async () => {
     const { rpc, service } = setup();
     rpc.call.mockResolvedValueOnce(rpcSuccess({ cancelled: true }));

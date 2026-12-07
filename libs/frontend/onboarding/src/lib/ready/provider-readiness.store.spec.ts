@@ -86,6 +86,43 @@ describe('ProviderReadinessStore', () => {
     expect(store.rechecking()).toBe(false);
   });
 
+  it('reads the provider-session rows exactly once per mount, without raising rechecking()', async () => {
+    const store = create();
+    let release!: () => void;
+    refreshAuthStatus.mockImplementation(() => new Promise<boolean>((resolve) => {
+      release = () => {
+        otherRows.set({ 'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' } });
+        resolve(true);
+      };
+    }));
+    const first = store.refresh('mount');
+    const second = store.refresh('mount');
+    expect(second).toBe(first);
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
+    expect(store.rechecking()).toBe(false);
+    expect(store.kimi().state).toBe('checking');
+    release();
+    await first;
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
+    expect(store.kimi().state).toBe('ready');
+    otherRows.set({});
+  });
+
+  it('shows a missing session row as checking until the first read, then error if still missing', async () => {
+    const store = create();
+    expect(store.copilot().state).toBe('checking');
+    expect(store.antigravity().state).toBe('checking');
+    await store.refresh('mount');
+    expect(store.copilot()).toMatchObject({ state: 'error', errorCause: 'local' });
+  });
+
+  it('shows a missing session row as error when the first read fails', async () => {
+    const store = create();
+    refreshAuthStatus.mockResolvedValue(false);
+    await store.refresh('mount');
+    expect(store.kimi().state).toBe('error');
+  });
+
   it('derives Antigravity from its status row and re-reads it on Re-check', async () => {
     const store = create();
     sessionRow.set({ installed: true, authenticated: false, signInHint: 'run agy' });

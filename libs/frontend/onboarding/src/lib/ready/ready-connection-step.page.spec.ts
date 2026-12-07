@@ -233,5 +233,29 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
   it('bundled ready Codex has no install help', () => { const el = render('missing', 'ready', { kind: 'openai-codex' }); codex.set({ ...codex(), source: 'bundled' }); fixture.detectChanges(); expect(panel(el, 'codex')?.querySelector('[data-testid="ready-install-block"]')).toBeNull(); expect(button(el, 'Continue')).toBeDefined(); });
   it('Codex missing shows install rows and a safe official guide link', () => { const el = render('ready', 'missing', { kind: 'openai-codex' }); const modal = openInstall(el, 'codex'); expect(modal?.querySelector('ptah-command-copy-row')).not.toBeNull(); expect(modal?.querySelector<HTMLAnchorElement>('a[href^="https:"]')?.rel).toContain('noopener'); });
   it('chosen ready provider shows no help and the other panel is information only', () => { const el = render('ready', 'missing'); expect(panel(el, 'claude')?.querySelector('[data-testid="ready-install-block"]')).toBeNull(); expect(panel(el, 'codex')?.textContent).toContain('Not your main connection'); expect(overlay().querySelector('[role="dialog"]')).toBeNull(); expect(panel(el, 'codex')?.querySelector('[data-testid="ready-install-open"]')).not.toBeNull(); });
+  it('a card\'s own Re-check re-reads only that provider and announces it', async () => {
+    const el = render('ready', 'ready');
+    kimi.set({ ...view('kimi-cli', 'error'), errorCause: 'local', failedFact: 'binary', path: null, source: null });
+    fixture.detectChanges();
+    recheckProvider.mockImplementation(async () => { kimi.set({ ...view('kimi-cli', 'ready'), path: null }); return true; });
+    el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"]')
+      ?.querySelector<HTMLButtonElement>('[data-testid="ready-error-recheck"]')?.click();
+    await fixture.whenStable();
+    expect(recheckProvider).toHaveBeenCalledTimes(1);
+    expect(recheckProvider).toHaveBeenCalledWith('kimi-cli');
+    expect(refresh).not.toHaveBeenCalledWith('recheck');
+    expect(announce).toHaveBeenCalledWith('Kimi Code is ready.');
+  });
+  it('a card\'s own Re-check does nothing while a Re-check runs', () => {
+    const el = render('ready', 'ready');
+    kimi.set({ ...view('kimi-cli', 'error'), errorCause: 'local', failedFact: 'binary', path: null, source: null });
+    rechecking.set(true);
+    fixture.detectChanges();
+    const card = el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"]');
+    const own = card?.querySelector<HTMLButtonElement>('[data-testid="ready-error-recheck"]');
+    expect(own?.textContent?.trim()).toBe('Checking...');
+    own?.click();
+    expect(recheckProvider).not.toHaveBeenCalled();
+  });
   it('failed or cancelled Codex sign-in keeps the Re-check path', () => { const el = render('ready', 'signed-out', { kind: 'openai-codex' }); signIn.set({ status: 'failed' }); fixture.detectChanges(); expect(button(el, 'Re-check')).toBeDefined(); signIn.set({ status: 'cancelled' }); fixture.detectChanges(); expect(button(el, 'Continue anyway')).toBeDefined(); });
 });

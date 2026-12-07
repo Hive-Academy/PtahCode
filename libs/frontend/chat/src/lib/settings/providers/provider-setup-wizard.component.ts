@@ -442,7 +442,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
       </ptah-native-modal>
 
       <div class="space-y-4" data-testid="wizard-body" #wizardHost>
-        @if (externalMessage()) { <p role="status">{{ externalMessage() }}</p> }
+        @if (externalMessage()) {
+          <p class="mt-3 text-sm text-base-content" role="status" data-testid="wizard-external-message">
+            {{ externalMessage() }}
+          </p>
+        }
       <div ptahMotionStage [motionIndex]="stepIndex()">
       @switch (step()) {
           @case ('provider') {

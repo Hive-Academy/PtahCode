@@ -1,7 +1,12 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
+  effect,
+  inject,
   input,
   output,
   signal,
@@ -31,6 +36,7 @@ import {
   Loader,
   LogIn,
   LucideAngularModule,
+  RefreshCw,
   type LucideIconData,
 } from 'lucide-angular';
 import { CommandCopyRowComponent } from './command-copy-row.component';
@@ -264,6 +270,7 @@ const CHIP: Record<
                   <span class="font-mono">claude doctor</span>
                   in a terminal.
                 </p>
+                <ng-container [ngTemplateOutlet]="recheckButton" />
                 <details class="mt-3 text-sm">
                   <summary class="cursor-pointer">
                     Install or sign in by hand
@@ -325,6 +332,7 @@ const CHIP: Record<
               <p class="text-sm text-base-content-muted">
                 This is not the same as being signed out. Press Re-check.
               </p>
+              <ng-container [ngTemplateOutlet]="recheckButton" />
             </div>
           }
         } @else {
@@ -371,6 +379,7 @@ const CHIP: Record<
               <p class="text-sm text-base-content-muted">
                 This is not the same as being signed out. Press Re-check.
               </p>
+              <ng-container [ngTemplateOutlet]="recheckButton" />
               <a
                 class="link text-sm"
                 [href]="codexDocsUrl"
@@ -381,6 +390,25 @@ const CHIP: Record<
             </div>
           }
         }
+      </ng-template>
+      <ng-template #recheckButton>
+        <div class="mt-3">
+          <button
+            ptahButton
+            variant="outline"
+            type="button"
+            data-testid="ready-error-recheck"
+            [attr.aria-label]="(rechecking() ? 'Checking ' : 'Re-check ') + name()"
+            [attr.aria-disabled]="rechecking() ? 'true' : null"
+            (click)="onRecheckProvider()"
+          >
+            <lucide-angular
+              [img]="icons.refresh"
+              class="size-4"
+              aria-hidden="true"
+            />{{ rechecking() ? 'Checking...' : 'Re-check' }}
+          </button>
+        </div>
       </ng-template>
       @if (installVisible()) {
         <ptah-install-guide-modal
@@ -408,7 +436,12 @@ export class ProviderPanelComponent {
    * finished an install or saw the sign-in complete.
    */
   readonly recheck = output<void>();
+  /** A Re-check is running; the card's own Re-check button shows it is busy. */
+  readonly rechecking = input(false);
+  /** The card's own Re-check (in its "could not check" block) was pressed. */
+  readonly recheckProvider = output<void>();
   protected readonly icons = {
+    refresh: RefreshCw,
     externalLink: ExternalLink,
     info: Info,
     minus: CircleMinus,
@@ -490,6 +523,50 @@ export class ProviderPanelComponent {
     return v.errorCause === 'timeout'
       ? `${name} did not answer in time. Your sign-in could not be read.`
       : `Ptah could not ask this computer about ${name}.`;
+  });
+  /** Re-check only this provider; ignored while a Re-check is running. */
+  protected onRecheckProvider(): void {
+    if (this.rechecking()) return;
+    this.focusAfterRecheck = true;
+    this.sawRechecking = false;
+    this.recheckProvider.emit();
+  }
+
+  /** The user pressed this card's Re-check and its outcome is not known yet. */
+  private focusAfterRecheck = false;
+  private sawRechecking = false;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
+  /**
+   * The error block, and the Re-check button inside it, leave the DOM once the
+   * Re-check succeeds, which would drop keyboard focus onto <body>. Move it to
+   * the card's heading instead. Nothing happens while the block is still shown.
+   */
+  private readonly restoreFocus = effect(() => {
+    const busy = this.rechecking();
+    const state = this.view().state;
+    if (!this.focusAfterRecheck) return;
+    if (busy) this.sawRechecking = true;
+    if (state === 'error') {
+      if (this.sawRechecking && !busy) this.focusAfterRecheck = false;
+      return;
+    }
+    this.focusAfterRecheck = false;
+    afterNextRender(
+      () => {
+        const active = document.activeElement;
+        if (active && active !== document.body) return;
+        const heading = this.host.nativeElement.querySelector<HTMLElement>(
+          '[data-testid="connection-option-name"]',
+        );
+        // The heading lives in the shared option-heading component, so it is
+        // made programmatically focusable here rather than in its template.
+        heading?.setAttribute('tabindex', '-1');
+        heading?.focus();
+      },
+      { injector: this.injector },
+    );
   });
   /** Close the dialog first, so focus returns to its opener, then re-read. */
   protected onInstallRecheck(): void {
