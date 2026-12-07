@@ -30,6 +30,8 @@ export const TASK_SPECS_TOKENS = {
   TASK_DIGEST: Symbol.for('TaskSpecsDigest'),
   /** TaskLinkResolver — where a session's linked task folder lives (S1). */
   TASK_LINK_RESOLVER: Symbol.for('TaskSpecsTaskLinkResolver'),
+  /** GitMergedEvidenceService — read-only merged evidence from git history (0b/0d). */
+  GIT_MERGED_EVIDENCE: Symbol.for('TaskSpecsGitMergedEvidence'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

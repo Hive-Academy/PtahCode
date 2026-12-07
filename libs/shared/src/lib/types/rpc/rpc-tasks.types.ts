@@ -774,6 +774,11 @@ export interface TasksSaveViewsResult {
  */
 export interface TasksChangedNotification {
   workspaceRoot: string;
-  reason: 'watcher' | 'write' | 'reindex';
+  /**
+   * `'overlay'`: only the host merge overlay changed (close-out store or git
+   * merged evidence); no carrier changed. `folderNames` lists the affected
+   * task IDs, or is empty when unknown (TASK_2026_2412 D21).
+   */
+  reason: 'watcher' | 'write' | 'reindex' | 'overlay';
   folderNames?: string[];
 }

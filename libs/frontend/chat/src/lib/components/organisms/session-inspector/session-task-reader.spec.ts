@@ -603,6 +603,7 @@ describe('SessionTaskReader digest and documents', () => {
 
   it.each([
     ['absent folder names', { workspaceRoot: 'C:/ws' }, true],
+    ['an empty (root-wide) folder list', { workspaceRoot: 'C:/ws', folderNames: [] }, true],
     ['the listed task folder', { workspaceRoot: 'C:/ws', folderNames: ['TASK_A'] }, true],
     ['an unlisted task folder', { workspaceRoot: 'C:/ws', folderNames: ['TASK_B'] }, false],
     ['a different workspace', { workspaceRoot: 'C:/other', folderNames: ['TASK_A'] }, false],

@@ -24,7 +24,13 @@ export { allocateTaskId } from './lib/id-allocator';
 export { randomIdSuffix, TASK_ID_SUFFIX_RE } from './lib/id-suffix';
 export { normalizeWorkspaceRoot } from './lib/normalize-workspace-root';
 export { canonicalPath, pathIdentity } from './lib/canonical-path';
-export { effectiveTaskStatus, type TaskStatusOverlay } from './lib/task-status-overlay';
+export {
+  effectiveTaskStatus,
+  mergeKnowledgeOf,
+  type MergeKnowledge,
+  type MergeObservation,
+  type TaskStatusOverlay,
+} from './lib/task-status-overlay';
 
 // Services.
 export {
@@ -106,6 +112,22 @@ export {
   TaskLinkResolver,
   type TaskLinkRequest,
 } from './lib/task-link-resolver';
+
+// Read-only git merged evidence (TASK_2026_2412 0b/0d).
+export {
+  GitMergedEvidenceService,
+  type GitEvidenceReadResult,
+} from './lib/git-evidence/git-merged-evidence.service';
+export {
+  evidenceForTask,
+  type GitEvidenceCommit,
+  type GitEvidenceError,
+  type GitEvidenceErrorCode,
+  type GitEvidenceSnapshot,
+  type GitEvidenceStrength,
+  type GitEvidenceVerdict,
+  type GitTaskEvidence,
+} from './lib/git-evidence/git-evidence-classifier';
 
 // DI.
 export { TASK_SPECS_TOKENS, type TaskSpecsDIToken } from './lib/di/tokens';

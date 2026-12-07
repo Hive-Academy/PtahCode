@@ -68,6 +68,21 @@ describe('resolveCompletion', () => {
       ).toEqual({ completed: false, source: 'pending', note: null });
     },
   );
+
+  // TASK_2026_2412 0d.7: harvest does NOT use git-derived merged evidence. The
+  // ledger is the close-out store only and the carrier is read raw, so a task
+  // whose effective `done` comes from git alone stays pending.
+  it('keeps an in_review carrier with git-only merged evidence pending', () => {
+    const ledger: MergedLedgerRead = {
+      kind: 'ok',
+      repoKey: 'repo',
+      merged: new Map(), // the close-out store has no record; git evidence is not consulted
+      repositoryRoots: ['/repo'],
+      memoryRoot: null,
+    };
+    expect(resolveCompletion('in_review', ledger.merged.get('TASK_2026_001') ?? null, ledger.kind))
+      .toEqual({ completed: false, source: 'pending', note: null });
+  });
 });
 
 describe('TASK_COMPLETION_LEDGER token', () => {
