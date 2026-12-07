@@ -199,7 +199,10 @@ export class ProvidersConnectionSetupService {
     providerId: string | null,
     action: ProvidersExternalAuthAction,
     hooks: ProvidersConnectionSetupHooks,
+    options?: { readonly silent?: boolean },
   ): Promise<void> {
+    // A silent check (the CLI guide's background sign-in poll) shows no loading state.
+    const silent = options?.silent === true && action === 'cli-check';
     const generation = ++this.externalAuthGeneration;
     const empty: ProvidersExternalAuth = {
       providerId,
@@ -224,11 +227,12 @@ export class ProvidersConnectionSetupService {
       // The CLI owns sign-in. Copilot's explicit check refreshes the host's
       // verdict before the status row is read.
       this.externalAuthStore.scopeKey = this.workspace.scopeKey();
-      this.externalAuthStore.value.set({
-        status: 'loading',
-        error: null,
-        data: { ...empty, signInState: 'in-flight' },
-      });
+      if (!silent)
+        this.externalAuthStore.value.set({
+          status: 'loading',
+          error: null,
+          data: { ...empty, signInState: 'in-flight' },
+        });
       await this.read(
         this.externalAuthStore,
         async (): Promise<ProvidersExternalAuth> => {
@@ -253,8 +257,10 @@ export class ProvidersConnectionSetupService {
                   : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
           };
         },
+        silent,
       );
-      await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
+      if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+        await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
       return;
     }
     if (
@@ -283,11 +289,12 @@ export class ProvidersConnectionSetupService {
       return;
     }
     this.externalAuthStore.scopeKey = this.workspace.scopeKey();
-    this.externalAuthStore.value.set({
-      status: 'loading',
-      error: null,
-      data: { ...empty, signInState: 'in-flight' },
-    });
+    if (!silent)
+      this.externalAuthStore.value.set({
+        status: 'loading',
+        error: null,
+        data: { ...empty, signInState: 'in-flight' },
+      });
     if (providerId === 'openai-codex' && action === 'sign-in') {
       this.codexAttemptEffect?.destroy();
       this.codexAttemptEffect = null;
@@ -343,8 +350,10 @@ export class ProvidersConnectionSetupService {
             : 'Login has not been confirmed. Complete external login, then check again.',
         };
       },
+      silent,
     );
-    await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
+    if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+      await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
   }
 
   /**
@@ -1051,8 +1060,9 @@ export class ProvidersConnectionSetupService {
   private read<T>(
     store: SectionStore<T>,
     request: () => Promise<T>,
+    silent = false,
   ): Promise<void> {
-    return readSection(store, this.workspace, request);
+    return readSection(store, this.workspace, request, true, silent);
   }
   private require<T extends RpcMethodName>(
     method: T,

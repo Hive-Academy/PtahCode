@@ -87,18 +87,21 @@ export async function readSection<T>(
   workspace: WorkspaceScope,
   request: () => Promise<T>,
   retainOnError = true,
+  silent = false,
 ): Promise<void> {
   const generation = ++store.generation;
   const scopeKey = workspace.scopeKey();
   const previous = store.scopeKey === scopeKey ? store.value().data : null;
   store.scopeKey = scopeKey;
-  store.value.set({ status: 'loading', data: previous, error: null });
+  // A silent (background) read shows no loading state and keeps the last value on failure.
+  if (!silent) store.value.set({ status: 'loading', data: previous, error: null });
   try {
     const data = await request();
     if (generation === store.generation && scopeKey === workspace.scopeKey())
       store.value.set({ status: 'ready', data, error: null });
   } catch (error: unknown) {
     void error;
+    if (silent) return;
     if (generation === store.generation && scopeKey === workspace.scopeKey())
       store.value.set({ status: 'error', data: retainOnError ? previous : null, error: SECTION_LOAD_ERROR });
   }

@@ -141,12 +141,15 @@ export class ProviderReadinessStore {
   /**
    * Re-reads one provider and resolves true when it is signed in. The CLI
    * setup guide uses it as its sign-in watch check (every 5 s while the user
-   * signs in in a terminal), so it re-reads only that provider.
+   * signs in in a terminal), so it re-reads only that provider. A `silent`
+   * (background poll) re-read does not raise `rechecking()` or the session
+   * cards' reading state, so the Re-check button does not flicker.
    */
-  async recheckProvider(kind: ProviderKind): Promise<boolean> {
+  async recheckProvider(kind: ProviderKind, options?: { readonly silent?: boolean }): Promise<boolean> {
     if (!this.available || this.destroyed) return false;
-    if (isProviderSessionKind(kind)) await this.recheckProviderSessions();
-    else await this.start(kind, 'recheck', ++this.mountId);
+    const silent = options?.silent === true;
+    if (isProviderSessionKind(kind)) await this.recheckProviderSessions(silent);
+    else await this.start(kind, 'recheck', ++this.mountId, silent);
     return this.readiness(kind).state === 'ready';
   }
 
@@ -172,22 +175,27 @@ export class ProviderReadinessStore {
   }
 
   /** Provider-session rows come with the auth status; a recheck reads it again. */
-  private async recheckProviderSessions(): Promise<void> {
-    this.activeRechecks.update((count) => count + 1);
-    this.sessionReading.set(true);
+  private async recheckProviderSessions(silent = false): Promise<void> {
+    if (!silent) {
+      this.activeRechecks.update((count) => count + 1);
+      this.sessionReading.set(true);
+    }
     try {
       const ok = await this.auth.refreshAuthStatus();
-      if (!this.destroyed) this.sessionReadFailed.set(!ok);
+      if (!this.destroyed && !(silent && !ok)) this.sessionReadFailed.set(!ok);
     } catch {
       // degradation-audit: reported - the provider-session cards show "Could not check".
-      if (!this.destroyed) this.sessionReadFailed.set(true);
+      // A silent poll keeps the last verdict: the next poll or the user's Re-check reports it.
+      if (!this.destroyed && !silent) this.sessionReadFailed.set(true);
     } finally {
-      this.sessionReading.set(false);
-      this.activeRechecks.update((count) => count - 1);
+      if (!silent) {
+        this.sessionReading.set(false);
+        this.activeRechecks.update((count) => count - 1);
+      }
     }
   }
 
-  private start(provider: ProviderKind, kind: 'mount' | 'recheck', mountId: number): Promise<void> {
+  private start(provider: ProviderKind, kind: 'mount' | 'recheck', mountId: number, silent = false): Promise<void> {
     const active = this.cycles.get(provider);
     if (kind === 'mount' && active) return active;
     this.pendingTimers.get(provider)?.cancel();
@@ -197,12 +205,13 @@ export class ProviderReadinessStore {
     this.epochs.set(provider, epoch);
     retrying.set(false);
     readFailed.set(false);
-    if (kind === 'recheck') this.activeRechecks.update((count) => count + 1);
+    const counted = kind === 'recheck' && !silent;
+    if (counted) this.activeRechecks.update((count) => count + 1);
     const cycle = this.run(provider, kind, mountId, epoch).catch(() => {
-      if (!this.destroyed && this.epochs.get(provider) === epoch) readFailed.set(true);
+      if (!this.destroyed && !silent && this.epochs.get(provider) === epoch) readFailed.set(true);
     }).finally(() => {
       if (this.epochs.get(provider) === epoch) retrying.set(false);
-      if (kind === 'recheck') this.activeRechecks.update((count) => count - 1);
+      if (counted) this.activeRechecks.update((count) => count - 1);
       if (this.cycles.get(provider) === cycle) this.cycles.delete(provider);
     });
     this.cycles.set(provider, cycle);

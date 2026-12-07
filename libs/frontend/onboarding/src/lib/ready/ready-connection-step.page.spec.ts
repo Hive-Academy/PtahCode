@@ -52,13 +52,13 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
   let antigravity: WritableSignal<ProviderReadinessView>;
   let copilot: WritableSignal<ProviderReadinessView>;
   let kimi: WritableSignal<ProviderReadinessView>;
-  let recheckProvider: jest.Mock<Promise<boolean>, [ProviderKind]>;
+  let recheckProvider: jest.Mock<Promise<boolean>, [ProviderKind, { silent?: boolean }?]>;
   let sessionRows: WritableSignal<{ antigravity?: ProviderSessionAuthStatus }>;
   function render(claudeState: ProviderReadinessState = 'checking', codexState: ProviderReadinessState = 'checking', chosen: SelectionView = { kind: 'claude-cli' }, rows: { antigravity?: ProviderSessionAuthStatus } = {}): HTMLElement {
     antigravity = signal({ ...view('antigravity-cli', 'signed-out'), path: null });
     copilot = signal({ ...view('copilot-cli', 'ready'), path: null });
     kimi = signal({ ...view('kimi-cli', 'ready'), path: null });
-    recheckProvider = jest.fn<Promise<boolean>, [ProviderKind]>().mockResolvedValue(false);
+    recheckProvider = jest.fn<Promise<boolean>, [ProviderKind, { silent?: boolean }?]>().mockResolvedValue(false);
     const views: Record<ProviderKind, () => ProviderReadinessView> = {
       'claude-cli': () => claude(), 'openai-codex': () => codex(), 'antigravity-cli': () => antigravity(),
       'copilot-cli': () => copilot(), 'kimi-cli': () => kimi(),
@@ -190,7 +190,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(service.openSignIn).toHaveBeenCalledWith('kimi-cli');
     const check = service.watchSignIn.mock.calls[0]?.[1] as () => Promise<boolean>;
     await check();
-    expect(recheckProvider).toHaveBeenCalledWith('kimi-cli');
+    expect(recheckProvider).toHaveBeenCalledWith('kimi-cli', { silent: true });
   });
   it('adds an Antigravity card, radio and sign-in help when the host reports the profile', () => {
     const el = render('ready', 'ready', { kind: 'claude-cli' }, {

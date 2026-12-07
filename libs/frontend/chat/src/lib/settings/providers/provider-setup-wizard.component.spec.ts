@@ -737,8 +737,10 @@ describe('ProviderSetupWizardComponent', () => {
       selectProvider(fixture, 'claude-cli');
       click(fixture, 'wizard-continue');
       const emitted: string[] = [];
+      const silentFlags: (boolean | undefined)[] = [];
       fixture.componentInstance.externalActionRequested.subscribe((action) => {
         emitted.push(action.action);
+        silentFlags.push(action.silent);
       });
       const firstGuide = guide(fixture);
       const check = firstGuide?.signInCheck();
@@ -746,6 +748,8 @@ describe('ProviderSetupWizardComponent', () => {
 
       const notYet = check?.();
       expect(emitted).toEqual(['cli-check']);
+      // The poll is silent; the user's own "Check again" carries no flag.
+      expect(silentFlags).toEqual([true]);
       fixture.componentRef.setInput('externalAuth', {
         signInState: 'in-flight', accountLabel: null, cliInstalled: null,
       });

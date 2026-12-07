@@ -633,6 +633,38 @@ describe('ProvidersConnectionSetupService', () => {
       ]);
     });
 
+    it('a silent Check again never shows loading and refreshes only once signed in; a user check does', async () => {
+      let authenticated = false;
+      let release!: () => void;
+      handlers.set('auth:getAuthStatus', () => new Promise((resolve) => {
+        release = () => resolve(success({
+          providerSessionStatus: { kimi: { installed: true, authenticated, signInHint: 'Run kimi.' } },
+        }));
+      }));
+
+      const user = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
+      expect(service.externalAuth().status).toBe('loading');
+      release();
+      await user;
+      events.length = 0;
+
+      const silentOut = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      expect(service.externalAuth().status).toBe('ready');
+      release();
+      await silentOut;
+      expect(service.externalAuth().status).toBe('ready');
+      expect(service.externalAuth().data?.signInState).toBe('idle');
+      expect(events).toEqual([]);
+
+      authenticated = true;
+      const silentIn = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      expect(service.externalAuth().status).toBe('ready');
+      release();
+      await silentIn;
+      expect(service.externalAuth().data?.signInState).toBe('signed-in');
+      expect(events).toEqual(['refreshConnections', 'refreshRoute']);
+    });
+
     it('explains unsupported actions without calling the host', async () => {
       await service.performExternalAuth(
         'copilot-cli',

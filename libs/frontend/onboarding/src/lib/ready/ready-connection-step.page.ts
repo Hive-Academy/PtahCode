@@ -237,7 +237,7 @@ export class ReadyConnectionStepPage {
   private signInCheck(kind: ProviderKind): () => Promise<boolean> {
     let check = this.signInChecks.get(kind);
     if (!check) {
-      check = () => this.store.recheckProvider(kind);
+      check = () => this.store.recheckProvider(kind, { silent: true });
       this.signInChecks.set(kind, check);
     }
     return check;

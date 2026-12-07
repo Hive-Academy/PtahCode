@@ -1586,7 +1586,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly commitRequested = output<ProviderWizardCommit>();
 
   /** Sign-in and CLI work the host must perform. */
-  readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction }>();
+  readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction; silent?: true }>();
   readonly signInShortcut = output<string>();
   readonly retryConnectionsRequested = output<void>();
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
@@ -1886,7 +1886,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       this._cliCheckWaiters.add(waiter);
     });
     this.cliCheckPending.set(true);
-    this.emitExternalAction('cli-check');
+    this.emitExternalAction('cli-check', true);
     return result;
   };
 
@@ -2425,8 +2425,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this.invalidateVerification();
   }
 
-  protected emitExternalAction(action: WizardExternalAction): void {
-    this.externalActionRequested.emit({ providerId: this.verifyProviderId(), action });
+  protected emitExternalAction(action: WizardExternalAction, silent = false): void {
+    this.externalActionRequested.emit({
+      providerId: this.verifyProviderId(),
+      action,
+      ...(silent ? { silent: true as const } : {}),
+    });
   }
 
   /** Key, method, or URL change invalidates prior verification and probes. */

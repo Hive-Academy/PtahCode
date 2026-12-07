@@ -128,6 +128,42 @@ describe('ProviderReadinessStore', () => {
     otherRows.set({});
   });
 
+  it('a user recheck of a provider session raises rechecking(); a silent poll does not', async () => {
+    const store = create();
+    otherRows.set({ 'kimi-cli': { installed: true, authenticated: false, signInHint: 'run kimi' } });
+    let release!: () => void;
+    refreshAuthStatus.mockImplementation(() => new Promise<boolean>((resolve) => { release = () => resolve(true); }));
+    const user = store.recheckProvider('kimi-cli');
+    expect(store.rechecking()).toBe(true);
+    release();
+    await user;
+    expect(store.rechecking()).toBe(false);
+    const silent = store.recheckProvider('kimi-cli', { silent: true });
+    expect(store.rechecking()).toBe(false);
+    expect(store.kimi().state).toBe('signed-out');
+    release();
+    await silent;
+    expect(store.rechecking()).toBe(false);
+    otherRows.set({});
+  });
+
+  it('a silent Claude poll re-reads without raising rechecking()', async () => {
+    const store = create();
+    let release!: () => void;
+    claudeRead.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    const pending = store.recheckProvider('claude-cli', { silent: true });
+    await Promise.resolve();
+    expect(store.rechecking()).toBe(false);
+    release();
+    await expect(pending).resolves.toBe(true);
+    expect(claudeRead).toHaveBeenCalledWith(true, 'recheck');
+    const user = store.recheckProvider('claude-cli');
+    expect(store.rechecking()).toBe(true);
+    release();
+    await user;
+    expect(store.rechecking()).toBe(false);
+  });
+
   it('recheckProvider re-reads only Claude for Claude and resolves false while signed out', async () => {
     const store = create();
     ambientView.set({ ...connected, result: { state: 'signed-out', checkedAt: null } } as ClaudeAmbientStatusView);
