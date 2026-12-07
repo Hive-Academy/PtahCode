@@ -18,11 +18,11 @@
  *   - 36 px control height and the 2 px focus outline on every button
  */
 
-import { signal } from '@angular/core';
+import { computed, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
-import { VSCodeService } from '@ptah-extension/core';
+import { CliSetupService, VSCodeService } from '@ptah-extension/core';
 import * as shared from '@ptah-extension/shared';
 import type {
   AuthCancelDraftVerificationParams,
@@ -32,6 +32,29 @@ import type {
   ProbeFailureReason,
 } from '@ptah-extension/shared';
 import { ProviderSetupWizardComponent, type ProviderWizardCommit } from './provider-setup-wizard.component';
+import { CliSetupGuideComponent } from './cli-setup/cli-setup-guide.component';
+
+/** Setup-guide service stub: no RPC; `available` mirrors the Electron host. */
+const cliSetupStub = {
+  available: true,
+  installState: jest.fn(() => computed(() => null)),
+  signInWatch: jest.fn(() => computed(() => 'idle' as const)),
+  install: jest.fn(),
+  cancel: jest.fn(async () => true),
+  refreshState: jest.fn(async () => undefined),
+  openSignIn: jest.fn(),
+  watchSignIn: jest.fn(),
+  stopWatch: jest.fn(),
+};
+
+function guide(
+  fixture: ComponentFixture<ProviderSetupWizardComponent>,
+): CliSetupGuideComponent | null {
+  return (
+    (fixture.debugElement.query(By.directive(CliSetupGuideComponent))
+      ?.componentInstance as CliSetupGuideComponent | undefined) ?? null
+  );
+}
 
 type WizardInputs = {
   [K in keyof ProviderSetupWizardComponent]?: unknown;
@@ -251,9 +274,11 @@ describe('ProviderSetupWizardComponent', () => {
   });
 
   beforeEach(async () => {
+    cliSetupStub.available = true;
     await TestBed.configureTestingModule({
       imports: [ProviderSetupWizardComponent],
       providers: [
+        { provide: CliSetupService, useValue: cliSetupStub },
         {
           provide: PROVIDER_MODELS_LOADER,
           useValue: { listModels: jest.fn().mockResolvedValue({ models: [] }) },
@@ -622,14 +647,16 @@ describe('ProviderSetupWizardComponent', () => {
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
     });
 
-    it('checks Copilot CLI sign-in without offering an in-app login', () => {
+    it('embeds the setup guide for a signed-out Copilot CLI and keeps Check again', () => {
       const fixture = createComponent({ offeredProviderSessionIds: ['copilot-cli'] });
       const action = jest.fn();
       fixture.componentInstance.externalActionRequested.subscribe(action);
       selectProvider(fixture, 'copilot-cli');
       click(fixture, 'wizard-continue');
 
-      expect(query(fixture, 'wizard-cli-signed-out')?.textContent).toContain('/login');
+      expect(query(fixture, 'wizard-cli-signed-out')).not.toBeNull();
+      expect(guide(fixture)?.providerId()).toBe('copilot-cli');
+      expect(guide(fixture)?.phase()).toBe('signed-out');
       expect(query(fixture, 'wizard-cli-login')).toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
       click(fixture, 'wizard-cli-check');
@@ -639,40 +666,129 @@ describe('ProviderSetupWizardComponent', () => {
         signInState: 'signed-in', accountLabel: null, cliInstalled: true,
       });
       fixture.detectChanges();
+      expect(guide(fixture)).toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
     });
 
-    it('asks for a CLI login and checks installation through the external action output', () => {
+    it.each(['antigravity-cli', 'kimi-cli', 'copilot-cli'])(
+      'shows the install guide when the %s client is missing',
+      (id) => {
+        const fixture = createComponent({
+          offeredProviderSessionIds: [id],
+          externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
+        });
+        selectProvider(fixture, id);
+        click(fixture, 'wizard-continue');
+        expect(query(fixture, 'wizard-cli-not-installed')).not.toBeNull();
+        expect(guide(fixture)?.providerId()).toBe(id);
+        expect(guide(fixture)?.phase()).toBe('missing');
+      },
+    );
+
+    it('replaces Open login with the guide for Claude CLI and rechecks through cli-check', () => {
       const fixture = createComponent();
       selectProvider(fixture, 'claude-cli');
       click(fixture, 'wizard-continue');
       expect(query(fixture, 'wizard-cli-signed-out')).not.toBeNull();
+      expect(guide(fixture)?.phase()).toBe('signed-out');
+      expect(query(fixture, 'wizard-cli-login')).toBeNull();
       const emitted: string[] = [];
       fixture.componentInstance.externalActionRequested.subscribe((action) => {
         emitted.push(action.action);
       });
-      click(fixture, 'wizard-cli-login');
-      expect(emitted).toEqual(['cli-login']);
+      guide(fixture)?.recheck.emit();
+      click(fixture, 'wizard-cli-check');
+      expect(emitted).toEqual(['cli-check', 'cli-check']);
 
       const notInstalled = createComponent({
-        externalAuth: { signInState: 'signed-out', accountLabel: null, cliInstalled: false },
+        externalAuth: { signInState: 'idle', accountLabel: null, cliInstalled: false },
       });
       selectProvider(notInstalled, 'claude-cli');
       click(notInstalled, 'wizard-continue');
       expect(query(notInstalled, 'wizard-cli-not-installed')).not.toBeNull();
-      const notInstalledEmitted: string[] = [];
-      notInstalled.componentInstance.externalActionRequested.subscribe((action) => {
-        notInstalledEmitted.push(action.action);
-      });
-      click(notInstalled, 'wizard-cli-check');
-      expect(notInstalledEmitted).toEqual(['cli-check']);
+      expect(guide(notInstalled)?.phase()).toBe('missing');
 
       const installed = createComponent({
         externalAuth: { signInState: 'signed-in', accountLabel: null, cliInstalled: true },
       });
       selectProvider(installed, 'claude-cli');
       click(installed, 'wizard-continue');
+      expect(guide(installed)).toBeNull();
+      expect(query(installed, 'wizard-cli-signed-in')).not.toBeNull();
       expect(button(installed, 'wizard-continue')?.disabled).toBe(false);
+    });
+
+    it('keeps Open login for Claude CLI where the host cannot open a terminal', () => {
+      cliSetupStub.available = false;
+      const fixture = createComponent();
+      selectProvider(fixture, 'claude-cli');
+      click(fixture, 'wizard-continue');
+      expect(guide(fixture)).not.toBeNull();
+      const emitted: string[] = [];
+      fixture.componentInstance.externalActionRequested.subscribe((action) => {
+        emitted.push(action.action);
+      });
+      click(fixture, 'wizard-cli-login');
+      expect(emitted).toEqual(['cli-login']);
+    });
+
+    it('signInCheck re-runs the status check, keeps the guide through in-flight and resolves on the answer', async () => {
+      const fixture = createComponent();
+      selectProvider(fixture, 'claude-cli');
+      click(fixture, 'wizard-continue');
+      const emitted: string[] = [];
+      fixture.componentInstance.externalActionRequested.subscribe((action) => {
+        emitted.push(action.action);
+      });
+      const firstGuide = guide(fixture);
+      const check = firstGuide?.signInCheck();
+      expect(check).toBeDefined();
+
+      const notYet = check?.();
+      expect(emitted).toEqual(['cli-check']);
+      fixture.componentRef.setInput('externalAuth', {
+        signInState: 'in-flight', accountLabel: null, cliInstalled: null,
+      });
+      fixture.detectChanges();
+      expect(guide(fixture)).toBe(firstGuide);
+      expect(guide(fixture)?.phase()).toBe('signed-out');
+      fixture.componentRef.setInput('externalAuth', {
+        signInState: 'idle', accountLabel: null, cliInstalled: true,
+      });
+      fixture.detectChanges();
+      await expect(notYet).resolves.toBe(false);
+
+      const signedIn = check?.();
+      fixture.componentRef.setInput('externalAuth', {
+        signInState: 'signed-in', accountLabel: null, cliInstalled: true,
+      });
+      fixture.detectChanges();
+      await expect(signedIn).resolves.toBe(true);
+      expect(emitted).toEqual(['cli-check', 'cli-check']);
+    });
+
+    it('signInCheck resolves false when the wizard closes before the host answers', async () => {
+      const fixture = createComponent();
+      selectProvider(fixture, 'claude-cli');
+      click(fixture, 'wizard-continue');
+      const pending = guide(fixture)?.signInCheck()?.();
+      fixture.destroy();
+      await expect(pending).resolves.toBe(false);
+    });
+
+    it('keeps the Codex in-app sign-in primary and offers the terminal guide second', () => {
+      const fixture = createComponent();
+      selectProvider(fixture, 'openai-codex');
+      click(fixture, 'wizard-continue');
+      expect(button(fixture, 'wizard-sign-in')).not.toBeNull();
+      expect(guide(fixture)?.providerId()).toBe('openai-codex');
+      expect(guide(fixture)?.phase()).toBe('signed-out');
+      const emitted: string[] = [];
+      fixture.componentInstance.externalActionRequested.subscribe((action) => {
+        emitted.push(action.action);
+      });
+      click(fixture, 'wizard-sign-in');
+      expect(emitted).toEqual(['sign-in']);
     });
 
     it('prefills the local server URL and rejects a non-http URL', () => {

@@ -17,10 +17,7 @@ import {
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService } from './claude-rpc.service';
-import {
-  CLAUDE_CODE_NPM_INSTALL_COMMAND,
-  CLAUDE_CODE_SIGN_IN_COMMAND,
-} from './claude-code-commands';
+import { CLAUDE_CODE_SIGN_IN_COMMAND } from './claude-code-commands';
 import {
   ProvidersCommitService,
   type ProvidersCommitHooks,
@@ -65,6 +62,14 @@ const CLAUDE_API_DELETE_BLOCKED = 'Claude API is the main-agent route. Select an
 const SIGN_IN_DETECTED = 'Sign-in detected. Verify the connection before using it.';
 const COPILOT_CLI_INSTALL_SIGN_IN =
   'Install the Copilot CLI. Launch `copilot` in a terminal and run `/login`, then choose Check again.';
+
+/**
+ * Claude CLI sign-in outside the setup guide's terminal: the start command, then the native
+ * installer (the guide's "Install for me", or the official install command) when it is missing.
+ */
+const CLAUDE_CLI_SIGN_IN_STEPS =
+  `Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal and follow the browser prompts, then choose Check again. ` +
+  'If Claude Code is missing, choose Install for me, or run the official native installer from the setup guide.';
 
 /** What connection setup needs from the page state that owns the other sections. */
 export interface ProvidersConnectionSetupHooks {
@@ -271,7 +276,7 @@ export class ProvidersConnectionSetupService {
               : !providerId
                 ? 'Choose the named sign-in action on the Providers page. The setup dialog does not identify the requested account.'
                 : providerId === 'claude-cli'
-                  ? `Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal and follow the browser prompts, then choose Check again. If missing, install with ${CLAUDE_CODE_NPM_INSTALL_COMMAND}.`
+                  ? CLAUDE_CLI_SIGN_IN_STEPS
                   : 'Complete login outside Ptah, then check again.',
         },
       });

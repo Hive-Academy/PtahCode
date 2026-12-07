@@ -684,6 +684,17 @@ describe('ProvidersConnectionSetupService', () => {
         expect(events).toEqual(['refreshConnections', 'refreshRoute']);
       },
     );
+
+    it('points a Claude CLI login at the native installer, not npm, and runs no RPC', async () => {
+      await service.performExternalAuth('claude-cli', 'cli-login', hooks);
+      const message = service.externalAuth().data?.message ?? '';
+      expect(message).toContain('Run claude in your terminal');
+      expect(message).toContain('Install for me');
+      expect(message).toContain('native installer');
+      expect(message).not.toContain('npm');
+      expect(methods()).toEqual([]);
+      expect(events).toEqual([]);
+    });
   });
 
   describe('writes for the redesigned surface (Component 7)', () => {
