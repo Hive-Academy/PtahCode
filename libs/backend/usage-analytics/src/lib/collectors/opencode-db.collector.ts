@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ImportCollector, ReconciliationCursor } from '../usage-reconciliation.service';
 import { parseOpenCodeMessage, type OpenCodeAssistantUsage } from '../sources/opencode.source';
-import type { ImportCollectorId } from './index';
+import type { ImportCollectorId } from './import-collector-ids';
 
 const DB_DIR = 'opencode';
 const DB_FILE = 'opencode.db';
@@ -15,8 +15,21 @@ const MAX_PAGE_ROWS = 500;
 const ROW_BUDGET_BYTES = 512;
 /** A message without `time.completed` counts as settled once it is this old. */
 const SETTLE_AGE_MS = 60 * 60_000;
-/** Fingerprint of a message table with no rows; the cursor store requires a non-empty value. */
+/** Fingerprint of a cursor at rowid 0 (nothing read yet); the cursor store requires a non-empty value. */
 const EMPTY_FINGERPRINT = 'empty';
+/**
+ * Most open messages the cursor tracks below its scan high-water mark. A scan
+ * that meets one more stops before it until a tracked message settles, so the
+ * cursor value stays small and each chunk re-reads a bounded set of rows.
+ */
+const MAX_OPEN_ROWS = 50;
+/** `lastEventKey` form of the open-message rowid list. */
+const OPEN_KEY_PREFIX = 'opencode-open:';
+const OPEN_KEY = /^opencode-open:(\d+(?:,\d+)*)$/;
+
+const SELECT_ROWS =
+  'SELECT m.rowid AS rowid, m.id AS id, m.session_id AS sessionId, m.time_created AS timeCreated, m.data AS data, s.directory AS directory ' +
+  'FROM message m LEFT JOIN session s ON s.id = m.session_id';
 
 interface Statement { all(...params: number[]): unknown[]; get(...params: number[]): unknown }
 interface Database { prepare(sql: string): Statement; close(): void }
@@ -31,8 +44,7 @@ const rowSchema = z.object({
   data: z.string(),
   directory: z.string().nullable(),
 });
-const firstIdSchema = z.object({ id: z.string().min(1) });
-const maxRowIdSchema = z.object({ maxRowId: z.number().int().nonnegative().nullable() });
+const idSchema = z.object({ id: z.string().min(1) });
 
 /**
  * The OpenCode database could not be opened or queried: the native driver is
@@ -50,13 +62,33 @@ export class SourceUnreadableError extends Error {
   }
 }
 
+/** How the import sees one message row. */
+type RowOutcome =
+  | { readonly rowid: number; readonly kind: 'open' }
+  | { readonly rowid: number; readonly kind: 'settled'; readonly event: SessionUsageContribution | null; readonly malformed: boolean; readonly skipped: boolean };
+
+/** Where a chunk starts: the scan high-water rowid and the open messages below it. */
+interface ResumePoint { scan: number; open: number[] }
+
+interface Page extends ResumePoint {
+  fingerprint: string;
+  events: SessionUsageContribution[];
+  rowsRead: number;
+  malformed: number;
+  skipped: number;
+  more: boolean;
+}
+
 /**
  * Replays assistant messages from OpenCode's `opencode.db` into the usage
- * ledger. The one "file" is the database; the cursor's `byteOffset` is the
- * rowid high-water mark of a contiguous prefix of settled messages (completed,
- * or older than an hour). Settled messages past an open one are imported too
- * and re-read until the prefix passes them; their content keys and revisions
- * make the re-read an idempotent upsert.
+ * ledger. The one "file" is the database. The cursor's `byteOffset` is the
+ * rowid high-water mark of every row read, and its `fingerprint` is the id of
+ * the row at that rowid: a deleted or reused cursor row (which includes a
+ * table shrunk below the cursor) re-reads the table from rowid 0, while
+ * deleting older rows does not. A message still open (no `time.completed`
+ * and under an hour old) does not stop the scan: its rowid is kept in
+ * `lastEventKey` and re-read on every chunk until it settles. Content keys and
+ * revisions make every re-read an idempotent upsert.
  */
 export class OpenCodeDbCollector implements ImportCollector {
   readonly sourceId: ImportCollectorId = 'opencode-db';
@@ -80,65 +112,36 @@ export class OpenCodeDbCollector implements ImportCollector {
   }
 
   /**
-   * Reads one page of message rows after the cursor. A missing database
-   * rejects with ENOENT (the reconciler treats it as gone); any driver, lock or
-   * query failure rejects with `SourceUnreadableError` before a cursor moves.
+   * Re-reads the tracked open messages, then reads one page of rows after the
+   * scan high-water mark. A missing database rejects with ENOENT (the
+   * reconciler treats it as gone); any driver, lock or query failure rejects
+   * with `SourceUnreadableError` before a cursor moves.
    */
   async collect(file: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult> {
     const stat = await fs.stat(file);
     const limit = Math.max(1, Math.min(MAX_PAGE_ROWS, Math.floor(budgetBytes / ROW_BUDGET_BYTES)));
-    const page = readPage(file, cursor, limit);
     const settledBefore = this.now() - SETTLE_AGE_MS;
-    const events: SessionUsageContribution[] = [];
-    let highWater = page.start;
-    let prefixOpen = true;
-    let malformed = 0;
-    let skipped = 0;
-    for (const raw of page.rows) {
-      const rowId = rowIdSchema.safeParse(raw);
-      if (!rowId.success) continue;
-      const row = rowSchema.safeParse(raw);
-      const parsed = row.success ? parseOpenCodeMessage(row.data.data) : { kind: 'malformed' as const };
-      if (!row.success || parsed.kind === 'malformed') {
-        // Rows past an open message are read again later; count each one once, when the prefix passes it.
-        if (prefixOpen) malformed++;
-      } else if (parsed.kind === 'assistant') {
-        const createdMs = row.data.timeCreated ?? parsed.usage.createdMs;
-        if (parsed.usage.completedMs === null && createdMs >= settledBefore) prefixOpen = false;
-        else if (!row.data.directory) skipped += prefixOpen ? 1 : 0;
-        else events.push(toContribution(row.data.id, row.data.sessionId, row.data.directory, parsed.usage));
-      }
-      if (prefixOpen) highWater = rowId.data.rowid;
-    }
-    // A page cut by its limit has more rows only while the settled prefix reached its end.
-    const more = page.rows.length === limit && prefixOpen;
+    const page = readPage(file, cursor, limit, (raw) => classifyRow(raw, settledBefore));
     return {
-      events,
+      events: page.events,
       next: {
         sourceId: this.sourceId,
         sourcePath: file,
         fingerprint: page.fingerprint,
         mtimeMs: Math.floor(stat.mtimeMs),
-        byteOffset: highWater,
-        lastEventKey: events.at(-1)?.eventKey ?? (page.start === cursor?.byteOffset ? cursor.lastEventKey : null),
+        byteOffset: page.scan,
+        lastEventKey: page.open.length > 0 ? `${OPEN_KEY_PREFIX}${page.open.join(',')}` : null,
       },
-      more,
-      consumedBytes: page.rows.length * ROW_BUDGET_BYTES,
-      malformed,
-      skipped,
+      more: page.more,
+      consumedBytes: page.rowsRead * ROW_BUDGET_BYTES,
+      malformed: page.malformed,
+      skipped: page.skipped,
     };
   }
 }
 
-interface Page {
-  /** Rowid the page starts after: the cursor, or 0 after a reset. */
-  start: number;
-  fingerprint: string;
-  rows: unknown[];
-}
-
-/** Opens the database read-only, reads one page and closes it; any failure is `SourceUnreadableError`. */
-function readPage(file: string, cursor: ReconciliationCursor | null, limit: number): Page {
+/** Opens the database read-only, reads one chunk and closes it; any failure is `SourceUnreadableError`. */
+function readPage(file: string, cursor: ReconciliationCursor | null, limit: number, classify: (raw: unknown) => RowOutcome | null): Page {
   let db: Database | undefined;
   try {
     // Lazy load keeps hosts without the native module usable (precedent: opencode.source.ts).
@@ -146,22 +149,99 @@ function readPage(file: string, cursor: ReconciliationCursor | null, limit: numb
     // timeout 0: a locked database fails at once instead of blocking the host thread; the next pass retries.
     db = new Driver(file, { readonly: true, fileMustExist: true, timeout: 0 });
     const hasMessages = db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'message'").all().length > 0;
-    if (!hasMessages) return { start: 0, fingerprint: EMPTY_FINGERPRINT, rows: [] };
-    const first = firstIdSchema.safeParse(db.prepare('SELECT id FROM message ORDER BY rowid LIMIT 1').get());
-    const fingerprint = first.success ? first.data.id : EMPTY_FINGERPRINT;
-    const max = maxRowIdSchema.parse(db.prepare('SELECT MAX(rowid) AS maxRowId FROM message').get());
-    const reset = cursor === null || cursor.fingerprint !== fingerprint || (max.maxRowId ?? 0) < cursor.byteOffset;
-    const start = reset ? 0 : cursor.byteOffset;
-    const rows = db.prepare(
-      'SELECT m.rowid AS rowid, m.id AS id, m.session_id AS sessionId, m.time_created AS timeCreated, m.data AS data, s.directory AS directory ' +
-      'FROM message m LEFT JOIN session s ON s.id = m.session_id WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?',
-    ).all(start, limit);
-    return { start, fingerprint, rows };
+    if (!hasMessages) {
+      return { scan: 0, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false };
+    }
+    return readChunk(db, resumePoint(db, cursor), limit, classify);
   } catch (error: unknown) {
     throw new SourceUnreadableError(error);
   } finally {
     db?.close();
   }
+}
+
+/** The cursor's scan point, or rowid 0 when the row it names is gone or now holds another message. */
+function resumePoint(db: Database, cursor: ReconciliationCursor | null): ResumePoint {
+  if (cursor === null || cursor.byteOffset <= 0) return { scan: 0, open: [] };
+  if (rowFingerprint(db, cursor.byteOffset) !== cursor.fingerprint) return { scan: 0, open: [] };
+  return { scan: cursor.byteOffset, open: parseOpenRows(cursor.lastEventKey, cursor.byteOffset) };
+}
+
+function readChunk(db: Database, start: ResumePoint, limit: number, classify: (raw: unknown) => RowOutcome | null): Page {
+  const page: Page = { scan: start.scan, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false };
+  // 1. Tracked open messages: a settled one is imported and counted now; a deleted one is dropped.
+  if (start.open.length > 0) {
+    const placeholders = start.open.map(() => '?').join(', ');
+    const rows = db.prepare(`${SELECT_ROWS} WHERE m.rowid IN (${placeholders}) ORDER BY m.rowid`).all(...start.open);
+    page.rowsRead += rows.length;
+    for (const raw of rows) {
+      const row = classify(raw);
+      if (row) settle(page, row);
+    }
+  }
+  // 2. New rows after the scan high-water mark, within what the open re-read left of the page.
+  const remaining = limit - page.rowsRead;
+  if (remaining > 0) {
+    const rows = db.prepare(`${SELECT_ROWS} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(page.scan, remaining);
+    page.rowsRead += rows.length;
+    page.more = rows.length === remaining;
+    for (const raw of rows) {
+      const row = classify(raw);
+      if (!row) continue;
+      if (row.kind === 'open' && page.open.length >= MAX_OPEN_ROWS) {
+        // Too many open messages to track: hold the scan before this one until a tracked message settles.
+        page.more = false;
+        break;
+      }
+      settle(page, row);
+      page.scan = row.rowid;
+    }
+  } else {
+    page.more = true;
+  }
+  page.fingerprint = page.scan === 0 ? EMPTY_FINGERPRINT : rowFingerprint(db, page.scan) ?? EMPTY_FINGERPRINT;
+  return page;
+}
+
+/** Imports a settled row and counts its records once; keeps an open row for the next chunk. */
+function settle(page: Page, row: RowOutcome): void {
+  if (row.kind === 'open') {
+    page.open.push(row.rowid);
+    return;
+  }
+  if (row.malformed) page.malformed++;
+  if (row.skipped) page.skipped++;
+  if (row.event) page.events.push(row.event);
+}
+
+function classifyRow(raw: unknown, settledBefore: number): RowOutcome | null {
+  const rowId = rowIdSchema.safeParse(raw);
+  if (!rowId.success) return null;
+  const rowid = rowId.data.rowid;
+  const row = rowSchema.safeParse(raw);
+  const parsed = row.success ? parseOpenCodeMessage(row.data.data) : { kind: 'malformed' as const };
+  if (!row.success || parsed.kind === 'malformed') return { rowid, kind: 'settled', event: null, malformed: true, skipped: false };
+  if (parsed.kind !== 'assistant') return { rowid, kind: 'settled', event: null, malformed: false, skipped: false };
+  const createdMs = row.data.timeCreated ?? parsed.usage.createdMs;
+  if (parsed.usage.completedMs === null && createdMs >= settledBefore) return { rowid, kind: 'open' };
+  if (!row.data.directory) return { rowid, kind: 'settled', event: null, malformed: false, skipped: true };
+  return { rowid, kind: 'settled', event: toContribution(row.data.id, row.data.sessionId, row.data.directory, parsed.usage), malformed: false, skipped: false };
+}
+
+/** The id of the message at `rowid` (a stand-in when the id is unusable), or null when no row has it. */
+function rowFingerprint(db: Database, rowid: number): string | null {
+  const row: unknown = db.prepare('SELECT id FROM message WHERE rowid = ?').get(rowid);
+  if (row === undefined) return null;
+  const parsed = idSchema.safeParse(row);
+  return parsed.success ? parsed.data.id : `rowid:${rowid}`;
+}
+
+/** Open rowids stored by an earlier chunk; anything malformed or past the scan is ignored. */
+function parseOpenRows(lastEventKey: string | null, scan: number): number[] {
+  const match = OPEN_KEY.exec(lastEventKey ?? '');
+  if (!match) return [];
+  const rowids = match[1].split(',').map(Number).filter((rowid) => Number.isSafeInteger(rowid) && rowid > 0 && rowid <= scan);
+  return [...new Set(rowids)].slice(0, MAX_OPEN_ROWS);
 }
 
 function toContribution(messageId: string, sessionId: string, worktreePath: string, usage: OpenCodeAssistantUsage): SessionUsageContribution {
