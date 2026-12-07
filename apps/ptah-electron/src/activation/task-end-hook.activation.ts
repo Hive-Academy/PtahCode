@@ -190,6 +190,10 @@ export async function startTaskEndHook(
             scans.delete(key);
           })();
         };
+        // Every reason schedules a pass, `overlay` included: the scan gates on
+        // the effective status from `index.list()`, and git merged evidence can
+        // move a `backlog`/`blocked` carrier into the eligible set after a pass
+        // has already skipped it. Concurrent requests coalesce per root.
         reconcileSubscription = index.onDidChangeIndex((event) => schedule(event.workspaceRoot));
         for (const root of workspace.getWorkspaceFolders()) {
           schedule(root);

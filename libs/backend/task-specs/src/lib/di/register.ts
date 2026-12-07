@@ -37,6 +37,7 @@ import {
   type ExecGitFn,
 } from '../git-task-folder-visibility.service';
 import { TaskLinkResolver } from '../task-link-resolver';
+import { GitMergedEvidenceService } from '../git-evidence/git-merged-evidence.service';
 import { TASK_SPECS_TOKENS } from './tokens';
 import {
   TASK_HYGIENE_GIT_PORT,
@@ -148,6 +149,9 @@ export function registerTaskSpecsServices(
     container.registerSingleton(TASK_HYGIENE_GIT_PORT, UnavailableTaskHygieneGitPort);
   }
   container.registerSingleton(TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH, TaskHygieneBatchService);
+  // Read-only git merged evidence (TASK_2026_2412 0b/0d). Host-agnostic like
+  // the visibility reader above; feeds the overlay and the reconcile report.
+  container.registerSingleton(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, GitMergedEvidenceService);
 
   logger.info('[task-specs] services registered', {
     tokens: Object.keys(TASK_SPECS_TOKENS),

@@ -32,6 +32,8 @@ export const TASK_SPECS_TOKENS = {
   TASK_LINK_RESOLVER: Symbol.for('TaskSpecsTaskLinkResolver'),
   /** TaskHygieneBatchService — doctor batch plan/apply/undo (TASK_2026_2412 0c). Never automatic. */
   TASK_HYGIENE_BATCH: Symbol.for('TaskSpecsHygieneBatch'),
+  /** GitMergedEvidenceService — read-only merged evidence from git history (0b/0d). */
+  GIT_MERGED_EVIDENCE: Symbol.for('TaskSpecsGitMergedEvidence'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

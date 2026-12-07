@@ -21,6 +21,18 @@ describe('TasksChangedFeed', () => {
     });
   });
 
+  // PR #1703 review: close-out and git-evidence status changes push 'overlay'.
+  it('publishes an overlay push so an open inspector refreshes the effective status', () => {
+    feed.handleMessage({
+      type: TASKS_CHANGED_MESSAGE_TYPE,
+      payload: { workspaceRoot: '/ws', reason: 'overlay', folderNames: ['TASK_2026_001'] },
+    });
+    expect(feed.changes()).toEqual({
+      seq: 1,
+      change: { workspaceRoot: '/ws', reason: 'overlay', folderNames: ['TASK_2026_001'] },
+    });
+  });
+
   it('relays every raw payload in order, including ones it drops as malformed', () => {
     const seen: unknown[] = [];
     feed.listenRaw((payload) => seen.push(payload));

@@ -118,7 +118,7 @@ export class TaskCloseOutService {
       return result;
     }
     if (!alreadyRecorded) {
-      this.index?.notifyStatusOverlayChanged(record.mainRoot, record.taskId);
+      this.index?.notifyStatusOverlayChanged(record.mainRoot, [record.taskId]);
     }
     return result;
   }

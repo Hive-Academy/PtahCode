@@ -30,6 +30,7 @@ import {
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { TaskScannerService } from './task-scanner.service';
 import { TASK_SPECS_TOKENS } from './di/tokens';
+import type { GitTaskEvidence } from './git-evidence/git-evidence-classifier';
 import {
   InMemoryTaskIndexStore,
   SqliteTaskIndexStore,
@@ -392,7 +393,7 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
     await flush();
 
     expect(service.isStarted(ROOT)).toBe(false);
@@ -411,7 +412,7 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
 
     expect(service.isStarted(ROOT)).toBe(true);
     expect(events).toHaveLength(1);
@@ -421,6 +422,41 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
         folderNames: ['TASK_2026_001'],
       }),
     );
+    service.dispose();
+  });
+
+  // PR #1703 review: git evidence notifies upper-cased IDs; the chat inspector
+  // matches `folderNames` against the folder name exactly.
+  it('maps upper-cased overlay IDs to listed folder names and passes unknown IDs through', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001_9efb'), validTask('TASK_2026_001_9efb'));
+    const service = buildService(fs);
+    await service.ensureStarted(ROOT);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001_9EFB', 'TASK_2026_404']);
+
+    expect(events).toEqual([
+      expect.objectContaining({ folderNames: ['TASK_2026_001_9efb', 'TASK_2026_404'], reason: 'overlay' }),
+    ]);
+    service.dispose();
+  });
+
+  it('widens to the whole root when the folder lookup fails', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    jest.spyOn(store, 'listByWorkspace').mockImplementation(() => {
+      throw new Error('store closed');
+    });
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
+
+    expect(events).toEqual([expect.objectContaining({ folderNames: [], reason: 'overlay' })]);
     service.dispose();
   });
 
@@ -436,13 +472,14 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
 
     expect(events).toHaveLength(1);
     expect(events[0]).toEqual(
       expect.objectContaining({
         workspaceRoot: normalizeWorkspaceRoot(ROOT),
         folderNames: ['TASK_2026_001'],
+        reason: 'overlay',
       }),
     );
     service.dispose();
@@ -1991,6 +2028,52 @@ describe('TaskIndexService.getDetail', () => {
     expect((await service.list(ROOT, { status: ['in_review'] })).tasks).toHaveLength(0);
     expect((await service.list(ROOT, { filter: { ...EMPTY_TASK_FILTER, statuses: ['done'] } })).tasks).toHaveLength(1);
     expect(await service.getDetail(ROOT, id)).toMatchObject({ status: 'done', carrierStatus: 'in_review' });
+    service.dispose();
+  });
+
+  // TASK_2026_2412 0d.1, 0d.3, 0d.4: git-only evidence, carrier untouched.
+  it('projects strong git evidence as done with mergedEvidence; weak and indeterminate stay', async () => {
+    const fs = new FakeFs();
+    const ids = ['TASK_2026_001', 'TASK_2026_002', 'TASK_2026_003_ab'];
+    for (const id of ids) {
+      fs.setFile(carrier(id), validTask(id).replace('status: backlog', 'status: in_review'));
+    }
+    const commit = { shortSha: 'abc1234', date: '2026-12-01', subject: 'feat: x', prNumber: 12, kind: 'implementation' as const };
+    const git = new Map<string, GitTaskEvidence>([
+      ['TASK_2026_001', { taskId: 'TASK_2026_001', verdict: 'merged', strength: 'weak', commits: [commit], mergedBy: commit }],
+      ['TASK_2026_002', { taskId: 'TASK_2026_002', verdict: 'indeterminate', strength: null, commits: [commit], mergedBy: null }],
+      ['TASK_2026_003_AB', { taskId: 'TASK_2026_003_AB', verdict: 'merged', strength: 'strong', commits: [commit], mergedBy: commit }],
+    ]);
+    const logger = makeLogger();
+    const service = new TaskIndexService(logger, fs as unknown as IFileSystemProvider,
+      new TaskScannerService(fs as unknown as IFileSystemProvider, logger),
+      new InMemoryTaskIndexStore(logger), undefined,
+      { mergedTaskIds: () => new Set<string>(), gitEvidence: () => git });
+    const byId = new Map((await service.list(ROOT)).tasks.map((t) => [t.id, t]));
+    expect(byId.get('TASK_2026_001')).toMatchObject({ status: 'in_review' });
+    expect(byId.get('TASK_2026_001')?.mergedEvidence).toBeUndefined();
+    expect(byId.get('TASK_2026_002')).toMatchObject({ status: 'in_review' });
+    expect(byId.get('TASK_2026_003_ab')).toMatchObject({
+      status: 'done', carrierStatus: 'in_review',
+      mergedEvidence: { sha: 'abc1234', date: '2026-12-01', subject: 'feat: x', prNumber: 12 },
+    });
+    expect(service.mergeKnowledge(ROOT, 'TASK_2026_003_ab')).toBe('git');
+    expect(await service.getDetail(ROOT, 'TASK_2026_003_ab')).toMatchObject({ status: 'done', mergedEvidence: { sha: 'abc1234' } });
+    // Carrier bytes unchanged (0d.3): nothing wrote a task.md.
+    expect(fs.writes.filter((p) => p.endsWith('task.md'))).toEqual([]);
+    service.dispose();
+  });
+
+  it('falls back to the close-out set when the git evidence provider throws (0d.8)', async () => {
+    const fs = new FakeFs();
+    const id = 'TASK_2026_001';
+    fs.setFile(carrier(id), validTask(id).replace('status: backlog', 'status: in_review'));
+    const logger = makeLogger();
+    const service = new TaskIndexService(logger, fs as unknown as IFileSystemProvider,
+      new TaskScannerService(fs as unknown as IFileSystemProvider, logger),
+      new InMemoryTaskIndexStore(logger), undefined,
+      { mergedTaskIds: () => new Set([id]), gitEvidence: () => { throw new Error('boom'); } });
+    expect((await service.list(ROOT)).tasks[0]).toMatchObject({ status: 'done' });
     service.dispose();
   });
   it.each(['TASK_2026_123_ABC', 'TASK_2026_123_ab_cd'])(
