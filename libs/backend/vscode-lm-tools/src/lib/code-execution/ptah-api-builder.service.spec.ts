@@ -231,7 +231,7 @@ import * as namespaceBuilders from './namespace-builders';
 import { buildCronNamespace } from './namespace-builders/cron-namespace.builder';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import { buildRouteNamespace } from './namespace-builders/route-namespace.builder';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS, normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import { WebSearchService } from './services/web-search.service';
 import { PtahAPIBuilder } from './ptah-api-builder.service';
 import { executeCode } from './mcp-core/code-execution.engine';
@@ -840,6 +840,16 @@ function buildTestBuilder(
   codexPermissionReader?: NativePermissionReader,
   liveChatSessions?: LiveChatSessionResolver,
   providerSessionPermissionReader?: NativePermissionReader,
+  taskSessionStore?: {
+    listTaskLinks(
+      root: string,
+      taskIds: readonly string[],
+    ): Array<{ sessionId: string }>;
+    getOrganization(
+      root: string,
+      sessionId: string,
+    ): { worktreePath?: string; branch?: string } | null;
+  },
 ): PtahAPIBuilder {
   return new PtahAPIBuilder(
     {} as unknown as WorkspaceAnalyzerService,
@@ -896,7 +906,7 @@ function buildTestBuilder(
     codexPermissionReader,
     undefined, // taskEndDetector
     undefined, // closeOutPrStatus
-    undefined, // taskSessionStore
+    taskSessionStore,
     undefined, // taskCloseOutService
     liveChatSessions,
     providerSessionPermissionReader,
@@ -1685,5 +1695,317 @@ describe('PtahAPIBuilder.build() — sessionOrganization.linkTask (TASK_2026_580
     expect(result).toEqual(
       expect.objectContaining({ ok: false, error: 'organization-unavailable' }),
     );
+  });
+});
+
+/**
+ * TASK_2026_2415: when `ptah_task_create` carries a caller session id, the
+ * `tasks` namespace's `onTaskCreated` hook links the new task to that
+ * session — but only when the calling session's OWN organization row
+ * already shows it is running in a registered worktree. The hook resolves
+ * the caller's own canonical session id and workspace root itself (never
+ * trusting the raw event fields, which can be a worktree path or a webview
+ * tab id), so every test below runs the callback inside
+ * `runWithMcpRequestContext`, the same way the MCP worktree-capture suite
+ * above exercises `resolveCallerLiveSessionId`/`resolveSessionWorkspaceRoot`.
+ * `buildTasksNamespace` is mocked by the barrel mock at the top of this
+ * file (returns `{}`), so this reads the `deps` object the builder actually
+ * received and invokes `onTaskCreated` directly.
+ */
+describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)', () => {
+  const TAB_ID = 'tab-task-create';
+  const SDK_ID = 'sdk-task-create-session';
+  const MAIN_ROOT = 'D:\\main-root';
+  const WORKTREE_ROOT = 'D:\\worktrees\\feat-x';
+  const TASK_ID = 'TASK_2026_2415_new';
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  function makeRecorder(): ISessionOrganizationRecorder & { linkTask: jest.Mock } {
+    return {
+      recordWorktree: jest.fn(),
+      recordLineage: jest.fn(),
+      linkTask: jest.fn(),
+      addPrLink: jest.fn(),
+      recordAgentStartedSession: jest.fn(),
+    };
+  }
+
+  function makeCallerSessionManager(
+    realSessionId: string | null,
+    sessionWorkspace: string | undefined = MAIN_ROOT,
+  ): ReturnType<typeof makeSessionManager> {
+    const manager = makeSessionManager();
+    manager.find.mockImplementation((id: string) =>
+      id === TAB_ID ? { realSessionId } : undefined,
+    );
+    manager.getSessionWorkspace.mockImplementation((id: string) =>
+      id === TAB_ID ? sessionWorkspace : undefined,
+    );
+    return manager;
+  }
+
+  function getOnTaskCreated(
+    sessionManager: ReturnType<typeof makeSessionManager>,
+    recorder: ISessionOrganizationRecorder | undefined,
+    taskSessionStore:
+      | {
+          listTaskLinks(
+            root: string,
+            taskIds: readonly string[],
+          ): Array<{ sessionId: string }>;
+          getOrganization(
+            root: string,
+            sessionId: string,
+          ): { worktreePath?: string; branch?: string } | null;
+        }
+      | undefined,
+  ): (event: { taskId: string; worktreePath?: string }) => void {
+    buildTestBuilder(
+      makeRawWorkspaceProvider(),
+      sessionManager,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      recorder,
+      makeLogger(),
+      undefined,
+      undefined,
+      undefined,
+      taskSessionStore,
+    ).build();
+    const deps = jest.mocked(namespaceBuilders.buildTasksNamespace).mock
+      .calls.at(-1)?.[0] as
+      | { onTaskCreated?: (event: { taskId: string; worktreePath?: string }) => void }
+      | undefined;
+    const onTaskCreated = deps?.onTaskCreated;
+    if (!onTaskCreated) throw new Error('onTaskCreated was not wired');
+    return onTaskCreated;
+  }
+
+  function fire(
+    onTaskCreated: (event: { taskId: string; worktreePath?: string }) => void,
+    event: { taskId: string; worktreePath?: string },
+  ): void {
+    runWithMcpRequestContext({ callerSessionId: TAB_ID }, () => onTaskCreated(event));
+  }
+
+  it('links the task on the caller canonical SDK session id, never the tab id', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
+      normalizeWorkspaceRoot(MAIN_ROOT),
+      SDK_ID,
+    );
+    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+    expect(recorder.linkTask).toHaveBeenCalledWith({
+      sessionId: SDK_ID,
+      workspaceRootHint: MAIN_ROOT,
+      taskId: TASK_ID,
+      role: 'primary',
+      source: 'agent',
+    });
+  });
+
+  const windowsIt = process.platform === 'win32' ? it : it.skip;
+  windowsIt('normalizes a Windows uppercase drive letter before querying the organization store', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID, 'D:\\Main-Root'),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
+      'd:\\Main-Root',
+      SDK_ID,
+    );
+  });
+
+  it('queries by the caller session own workspace root, not an explicit worktreePath arg (B1)', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID, worktreePath: WORKTREE_ROOT });
+
+    expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
+      normalizeWorkspaceRoot(MAIN_ROOT),
+      SDK_ID,
+    );
+    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not link when an explicit worktreePath does not match the caller own registered worktree (S1)', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID, worktreePath: 'D:\\worktrees\\other' });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  windowsIt('links despite a case-only directory-name difference between the explicit worktreePath and the caller own registered worktree', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID, worktreePath: 'D:\\Worktrees\\Feat-X' });
+
+    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a caller whose tab has no live SDK session id yet', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(null),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(taskSessionStore.getOrganization).not.toHaveBeenCalled();
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the caller session has no worktreePath', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({}),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when getOrganization returns null', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue(null),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when taskSessionStore is undefined', () => {
+    const recorder = makeRecorder();
+    const onTaskCreated = getOnTaskCreated(makeCallerSessionManager(SDK_ID), recorder, undefined);
+
+    fire(onTaskCreated, { taskId: TASK_ID });
+
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when sessionOrganizationRecorder is undefined', () => {
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      undefined,
+      taskSessionStore,
+    );
+
+    // Must not throw even though there is no recorder to call.
+    expect(() => fire(onTaskCreated, { taskId: TASK_ID })).not.toThrow();
+  });
+
+  it('does not fail task creation when the organization store throws (B3)', () => {
+    const recorder = makeRecorder();
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockImplementation(() => {
+        throw new Error('sqlite connection closed');
+      }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    expect(() => fire(onTaskCreated, { taskId: TASK_ID })).not.toThrow();
+    expect(recorder.linkTask).not.toHaveBeenCalled();
+  });
+
+  it('does not fail task creation when the recorder throws (B3)', () => {
+    const recorder = makeRecorder();
+    recorder.linkTask.mockImplementation(() => {
+      throw new Error('recorder unavailable');
+    });
+    const taskSessionStore = {
+      listTaskLinks: jest.fn().mockReturnValue([]),
+      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+    };
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      taskSessionStore,
+    );
+
+    expect(() => fire(onTaskCreated, { taskId: TASK_ID })).not.toThrow();
   });
 });

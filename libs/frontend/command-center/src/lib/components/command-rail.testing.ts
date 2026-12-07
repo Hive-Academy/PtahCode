@@ -1,23 +1,40 @@
 import { Component, input, output, signal } from '@angular/core';
 import { ArtifactStore, type DisplayDockState } from '@ptah-extension/chat';
+import {
+  AgentMonitorStore,
+  type MonitoredAgent,
+  type SubagentRecord,
+} from '@ptah-extension/chat-streaming';
 import type { ArtifactRecord } from '@ptah-extension/shared';
-import type { CommandLiveTarget } from './command-live-panel.component';
+import type { CommandRailBinding } from './command-live-panel.component';
 import { CommandLivePanelComponent } from './command-live-panel.component';
-import { CommandRailDisplayComponent } from './command-rail-display.component';
+import {
+  CommandRailDisplayComponent,
+  type RailBindingKind,
+  type RailNoneReason,
+} from './command-rail-display.component';
+
+/** What the Live stub prints: the bound tab id, or `<kind>:<nodeId>` for other bindings. */
+function bindingText(binding: CommandRailBinding): string {
+  if (binding.kind === 'tab') return binding.tabId;
+  return `${binding.kind}:${binding.nodeId ?? ''}`;
+}
 
 /** Stands in for the Live tab so page tests do not boot a full chat view. */
 @Component({
   selector: 'ptah-command-live-panel',
   standalone: true,
-  template: '<p data-testid="live-target">{{ target().tabId }}</p>',
+  template: '<p data-testid="live-target">{{ text(binding()) }}</p>',
 })
 export class LivePanelStubComponent {
-  public readonly target = input.required<CommandLiveTarget>();
+  public readonly binding = input.required<CommandRailBinding>();
+  protected readonly text = bindingText;
   public readonly visible = input(true);
   public readonly focused = input(true);
   public readonly hasSession = input(false);
   public readonly reducedMotion = input(false);
   public readonly displayDock = input<DisplayDockState | null>(null);
+  public readonly showOrchestrator = output<void>();
   public readonly openLane = output<string>();
   public readonly openSession = output<void>();
 }
@@ -31,6 +48,31 @@ export class LivePanelStubComponent {
 export class RailDisplayStubComponent {
   public readonly tabId = input<string | null>(null);
   public readonly dock = input<DisplayDockState | null>(null);
+  public readonly bindingKind = input<RailBindingKind>('none');
+  public readonly noneReason = input<RailNoneReason | null>(null);
+  public readonly seenKeys = input<ReadonlySet<string>>(new Set());
+  public readonly now = input.required<number>();
+  public readonly showOrchestrator = output<void>();
+}
+
+/** The monitor signals the page reads to bind SDK subagents and CLI lanes. */
+export function agentMonitorStub(): Pick<
+  AgentMonitorStore,
+  'agents' | 'subagents'
+> & {
+  readonly agentList: ReturnType<typeof signal<MonitoredAgent[]>>;
+  readonly subagentMap: ReturnType<
+    typeof signal<ReadonlyMap<string, SubagentRecord>>
+  >;
+} {
+  const agentList = signal<MonitoredAgent[]>([]);
+  const subagentMap = signal<ReadonlyMap<string, SubagentRecord>>(new Map());
+  return {
+    agentList,
+    subagentMap,
+    agents: agentList.asReadonly() as AgentMonitorStore['agents'],
+    subagents: subagentMap.asReadonly(),
+  };
 }
 
 export function artifactStoreStub(
@@ -54,4 +96,11 @@ export function railStubProviders(
   records: Record<string, readonly ArtifactRecord[]> = {},
 ) {
   return [{ provide: ArtifactStore, useValue: artifactStoreStub(records) }];
+}
+
+/** Provides the page's `AgentMonitorStore` (harnesses with their own monitor skip this). */
+export function agentMonitorStubProvider(
+  monitor: ReturnType<typeof agentMonitorStub> = agentMonitorStub(),
+) {
+  return { provide: AgentMonitorStore, useValue: monitor };
 }

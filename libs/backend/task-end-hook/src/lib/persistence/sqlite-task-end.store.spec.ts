@@ -30,7 +30,7 @@ const T0 = 1_700_000_000_000;
 const closeOutIdentity = {
   repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
   prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
-  worktreePath: '/repo/task', branch: 'task',
+  worktreePath: '/repo/task', branch: 'task', linked: true,
 };
 
 const observe = (
@@ -135,6 +135,16 @@ describe('SqliteTaskEndStore', () => {
     expect(store.getCloseOut(first.runId)?.steps.find((step) => step.step === 'learning')?.attempts).toBe(2);
   });
 
+  it('persists an unlinked (evidence-only) identity and reads it back as linked: false', () => {
+    const store = h.store();
+    const { record } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, taskId: 'TASK_2026_UNLINKED', linked: false,
+    });
+    expect(record.linked).toBe(false);
+    expect(h.store().getCloseOut(record.runId)?.linked).toBe(false);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record.linked).toBe(true);
+  });
+
   it('keeps stored identity across canonical roots and worktree drift', () => {
     const store = h.store();
     const identity = process.platform === 'win32'
@@ -197,6 +207,31 @@ describe('SqliteTaskEndStore', () => {
     expect(store.getOrCreateCloseOut({
       ...closeOutIdentity, worktreePath: '/third', branch: 'third',
     })).toEqual(enriched);
+  });
+
+  it('never lets an unlinked (evidence-only) call enrich or reset a pre-existing synthetic-worktree row (B4)', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main', linked: true,
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'no-task-worktree');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'refused', 'no-task-worktree');
+
+    const result = store.getOrCreateCloseOut({
+      ...closeOutIdentity,
+      linked: false,
+      worktreePath: '(no linked worktree)',
+      branch: 'task',
+    });
+
+    expect(result).toMatchObject({ kind: 'run', record: { runId, worktreePath: '/repo/' } });
+    expect(result.record.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ step: 'worktree', state: 'refused', reason: 'no-task-worktree' }),
+      expect.objectContaining({ step: 'branch', state: 'refused', reason: 'no-task-worktree' }),
+    ]));
+    expect(h.store().getCloseOut(runId)?.worktreePath).toBe('/repo/');
   });
 
   it('defers without charging attempts and lists all four incomplete step states', () => {

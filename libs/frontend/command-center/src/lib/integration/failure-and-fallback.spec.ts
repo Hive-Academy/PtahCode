@@ -226,10 +226,10 @@ describe('Command Center failure and fallback integration', () => {
     await advance('failed', 2);
     fixture.detectChanges();
     const row = fixture.nativeElement.querySelector(
-      'ptah-command-work-list ul button',
+      'ptah-command-work-list ul [role="button"]',
     );
     expect(row?.textContent).toContain('CLI agent');
-    expect(row?.textContent).toContain('failed');
+    expect(row?.textContent).toContain('Failed');
     const spoken = callsOf(rpc)
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
