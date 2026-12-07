@@ -1,7 +1,15 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { TOKENS } from '@ptah-extension/vscode-core';
 import { UsagePricingService } from '../usage-pricing.service';
+import {
+  USAGE_RECONCILIATION_TOKENS,
+  UsageReconciliationService,
+  type ImportCollector,
+  type ReconciliationCollector,
+} from '../usage-reconciliation.service';
+import { IMPORT_STATUS_PROVIDER_IDS } from '../collectors';
 import { registerUsageAnalytics } from './registration';
 
 /** Stands in for the host OpenRouter pricing singleton: one catalog fetch per warmup. */
@@ -40,5 +48,38 @@ describe('registerUsageAnalytics', () => {
 
     expect(host.ensureHydrated).toHaveBeenCalledTimes(1);
     expect(host.fetches).toBe(1);
+  });
+
+  it('registers the four import collectors in fixed order with mapped provider ids', () => {
+    const child = container.createChildContainer();
+    registerUsageAnalytics(child);
+
+    const imports = child.resolve<readonly ImportCollector[]>(USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS);
+
+    expect(imports.map((collector) => collector.sourceId)).toEqual([
+      'grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript',
+    ]);
+    expect(imports.map((collector) => IMPORT_STATUS_PROVIDER_IDS[collector.sourceId as keyof typeof IMPORT_STATUS_PROVIDER_IDS]))
+      .toEqual(['grok', 'kimi-cli', 'opencode', 'antigravity']);
+    for (const collector of imports) {
+      expect(typeof collector.listRoots).toBe('function');
+      expect(typeof collector.listFiles).toBe('function');
+    }
+  });
+
+  it('resolves the reconciliation service with the registered import collectors', () => {
+    const child = container.createChildContainer();
+    const hostCollector = (sourceId: string): ReconciliationCollector => ({
+      sourceId,
+      collect: jest.fn(),
+    } as unknown as ReconciliationCollector);
+    child.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, { useValue: hostCollector('claude-jsonl') });
+    child.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, { useValue: hostCollector('codex-rollout') });
+    child.register(USAGE_RECONCILIATION_TOKENS.SOURCES, { useValue: {} });
+    child.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useValue: {} });
+    child.register(TOKENS.LOGGER, { useValue: { debug: jest.fn(), warn: jest.fn(), error: jest.fn() } });
+    registerUsageAnalytics(child);
+
+    expect(child.resolve(UsageReconciliationService)).toBeInstanceOf(UsageReconciliationService);
   });
 });
