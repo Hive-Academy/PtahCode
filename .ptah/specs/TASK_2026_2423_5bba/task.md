@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2423_5bba
-status: backlog
+status: in_review
 type: REFACTORING
 title: Remove the CLI lane repeat-call guard
 depends_on: []
