@@ -61,4 +61,23 @@ describe('native metadata port', () => {
     expect(usageStore?.updateCodexUsageCheckpoint).not.toHaveBeenCalled();
     await expect(port.readUsage?.(sessionId)).resolves.toMatchObject({ duration });
   });
+
+  it('forwards the session billing attribution with each usage write (issue #1583)', async () => {
+    const sessionId = SessionId.from('55555555-5555-4555-8555-555555555555');
+    const usageStore = {
+      get: jest.fn(),
+      updateCodexUsageCheckpoint: jest.fn(async () => undefined),
+      updateCodexTurnDuration: jest.fn(),
+    } as unknown as Parameters<typeof createCodexChatMetadataPort>[1];
+    const port = createCodexChatMetadataPort(
+      { updateCodexExecution: jest.fn(), incrementCodexMessageCount: jest.fn() },
+      usageStore,
+    );
+    const checkpoint = {} as Parameters<NonNullable<typeof port.persistUsage>>[1];
+    const attribution = { billingMode: 'api-key' as const, ownerKey: 'openai-codex#unknown:0123456789abcdef' };
+    await port.persistUsage?.(sessionId, checkpoint, undefined, attribution);
+    expect(usageStore?.updateCodexUsageCheckpoint).toHaveBeenCalledWith(
+      sessionId, checkpoint, undefined, attribution,
+    );
+  });
 });

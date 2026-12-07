@@ -6,6 +6,7 @@ import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { LANE_SPEND_LEDGER, LANE_SPEND_READER } from '@ptah-extension/vscode-core';
 import {
   UsageReconciliationService,
   RepositoryIdentityBackfillService,
@@ -113,6 +114,8 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['PHASE_DEFINITION_READER', LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER],
   ['HOST_ROUTING_COORDINATOR', CHAT_TOKENS.HOST_ROUTING_COORDINATOR],
   ['SESSION_USAGE_SINK', PLATFORM_TOKENS.SESSION_USAGE_SINK],
+  ['LANE_SPEND_LEDGER', LANE_SPEND_LEDGER],
+  ['LANE_SPEND_READER', LANE_SPEND_READER],
   ['SESSION_DRIVER_LOCK', PLATFORM_TOKENS.SESSION_DRIVER_LOCK],
   ['WINDOWS_JOB_ASSIGNER', PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER],
   [

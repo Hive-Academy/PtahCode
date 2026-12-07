@@ -11,6 +11,7 @@ export {
   registerStateStorageAdapters,
 } from './di/register-storage-shims';
 export type { ExtensionContextShimPaths } from './di/register-storage-shims';
+export { registerLaneSpendServices } from './di/register-lane-spend';
 export { Logger } from './logging';
 export type { LogLevel, LogContext, LogEntry } from './logging';
 export { DegradationReporter, MAX_TRACKED_DEGRADATION_CODES } from './logging';

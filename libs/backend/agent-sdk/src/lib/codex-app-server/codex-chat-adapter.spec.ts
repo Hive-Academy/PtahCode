@@ -632,6 +632,36 @@ describe('CodexChatAdapter', () => {
       id,
       expect.objectContaining({ sessionId: id }),
       expect.objectContaining({ completedMs: expect.any(Number) }),
+      // No resolved billing: unattributed, so the spend ledger ignores it.
+      { billingMode: 'unknown' },
+    );
+    h.adapter.dispose();
+  });
+
+  it('persists usage with the API-key owner resolved at open (issue #1583)', async () => {
+    const h = setup();
+    const persistUsage = jest.fn(async () => undefined);
+    const ownerKey = 'openai-codex#unknown:0123456789abcdef';
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      resume: identity,
+      billingMode: 'api-key' as const,
+      ownerKey,
+    }));
+    h.ports.metadata.readUsage = jest.fn(async () => ({
+      checkpoint: undefined,
+      messageCount: 0,
+    }));
+    h.ports.metadata.persistUsage = persistUsage;
+
+    const stream = await h.adapter.resumeSession(id, { tabId });
+    for await (const event of stream) void event;
+
+    expect(persistUsage).toHaveBeenCalledWith(
+      id,
+      expect.objectContaining({ sessionId: id }),
+      expect.anything(),
+      { billingMode: 'api-key', ownerKey },
     );
     h.adapter.dispose();
   });

@@ -44,7 +44,11 @@ import {
   type LiveStatsCallback,
   type AgentNoticeCallback,
   type SessionStatsLivePayload,
+  type AuthEnv,
+  type QuotaOwnerRef,
   blankToUndefined,
+  isDirectAnthropic,
+  isSubscriptionCoveredProvider,
 } from '@ptah-extension/shared';
 import type { SdkRuntimeStateService } from './helpers/sdk-runtime-state.service';
 import type { SdkAdapterEvents } from './helpers/sdk-adapter-events.service';
@@ -151,6 +155,9 @@ const SDK_PROVIDER_INFO: ProviderInfo = {
   maxContextTokens: 1_000_000,
   supportedModels: [],
 };
+
+/** Bound on the once-per-run owner lookup of an API-key run (a secret read). */
+const RUN_OWNER_RESOLVE_TIMEOUT_MS = 2_000;
 
 @injectable()
 export class SdkAgentAdapter implements IAgentAdapter {
@@ -326,6 +333,14 @@ export class SdkAgentAdapter implements IAgentAdapter {
     /** Carries subagent and overdue notices to the host UI (TASK_2026_2310). */
     @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
     private readonly agentNoticeRegistry: AgentNoticeCallbackRegistry | null = null,
+    /**
+     * Resolves the owner an API-key run bills to, once per run, so its usage
+     * reaches the lane spend ledger (issue #1583). Absent: no owner, no rows.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
+    private readonly ownerResolver: {
+      ownerForSession(sessionId: string): Promise<QuotaOwnerRef>;
+    } | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
     this.statsOwner.setLiveSessionIdsProvider(() =>
@@ -1252,12 +1267,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // id (see createSessionIdCallback).
     const statsLease = this.statsOwner.startNew(trackingId as string);
     const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const runBilling = await this.runBillingMetadata(
+      trackingId as string,
+      accountingAuthEnv,
+      usageProviderId,
+    );
     this.statsOwner.beginRun(
       trackingId as string,
       statsLease.generation,
       sessionToken,
       null,
-      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId },
+      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
@@ -1769,12 +1789,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (config?.phase)
       this.phaseBySession.set(sessionId as string, config.phase);
     const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const runBilling = await this.runBillingMetadata(
+      sessionId as string,
+      accountingAuthEnv,
+      usageProviderId,
+    );
     this.statsOwner.beginRun(
       sessionId as string,
       statsRun.generation,
       sessionToken,
       statsRun.candidate,
-      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId },
+      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
     const resumeCallback = async (
@@ -2387,12 +2412,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
     const preparedRun = prepared.run;
     if (preparedRun) {
+      const runBilling = await this.runBillingMetadata(
+        sessionId as string,
+        accountingAuthEnv,
+        launchedProviderId,
+      );
       this.statsOwner.beginRun(
         sessionId as string,
         preparedRun.generation,
         sessionToken,
         preparedRun.candidate,
-        { providerId: launchedProviderId },
+        { providerId: launchedProviderId, ...runBilling },
       );
     }
 
@@ -2548,6 +2578,56 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const resolvedSessionId = rec?.realSessionId ?? (sessionId as string);
     const workspaceRoot = rec?.config?.projectPath ?? '';
     return { sessionId: resolvedSessionId, workspaceRoot };
+  }
+
+  /**
+   * Billing attribution of one Claude run, settled once before its first turn
+   * (issue #1583), from the run's own captured auth env, never the ambient
+   * login. A direct Anthropic route carrying an API key bills per token; a
+   * subscription-priced provider is covered by its plan; anything else stays
+   * unset, which the spend ledger ignores exactly as before. The owner is
+   * resolved only for an API-key run, and never fails or stalls the launch.
+   */
+  private async runBillingMetadata(
+    sessionId: string,
+    authEnv: Readonly<AuthEnv> | undefined,
+    providerId: string | undefined,
+  ): Promise<{ billingMode?: 'subscription' | 'api-key'; ownerKey?: string }> {
+    if (authEnv?.ANTHROPIC_API_KEY?.trim() && isDirectAnthropic(authEnv)) {
+      const ownerKey = await this.resolveRunOwnerKey(sessionId);
+      return ownerKey === undefined
+        ? { billingMode: 'api-key' }
+        : { billingMode: 'api-key', ownerKey };
+    }
+    return isSubscriptionCoveredProvider(providerId)
+      ? { billingMode: 'subscription' }
+      : {};
+  }
+
+  /** The run's owner key, or `undefined` when unknown, failed or too slow. */
+  private async resolveRunOwnerKey(sessionId: string): Promise<string | undefined> {
+    if (!this.ownerResolver) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const owner = await Promise.race([
+        this.ownerResolver.ownerForSession(sessionId),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), RUN_OWNER_RESOLVE_TIMEOUT_MS);
+        }),
+      ]);
+      // An unknown owner is keyed per session; attributing spend to it would
+      // only scatter rows no reader can find.
+      return owner && owner.identityKind !== 'unknown' ? owner.key : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the run still launches; only its spend
+      // ledger attribution is skipped, and the failure is logged here.
+      this.logger.warn('[SdkAgentAdapter] Run owner unresolved; API-key spend not attributed', {
+        kind: error instanceof Error ? error.name : 'unknown',
+      });
+      return undefined;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   private notifyActivity(

@@ -6,7 +6,7 @@ import {
   type PlanLimitWindow,
 } from '@ptah-extension/shared';
 import { PlanLimitCardComponent } from './plan-limit-card.component';
-import type { PlanLimitCardVm } from './plan-limit-card.types';
+import type { PlanLimitCardVm, PlanLimitSpendRow } from './plan-limit-card.types';
 import { PlanLimitPoolComponent } from './plan-limit-pool.component';
 import { PlanLimitRowComponent } from './plan-limit-row.component';
 
@@ -235,6 +235,77 @@ describe('PlanLimitCardComponent', () => {
     expect(el.querySelector('[role="meter"]')).toBeNull();
     expect(el.querySelector('[data-badge="usage-only"]')).not.toBeNull();
     expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('Cost unavailable');
+  });
+
+  describe('API-key spend body', () => {
+    const row = (key: string, label: string, overrides: Partial<PlanLimitSpendRow> = {}): PlanLimitSpendRow => ({
+      key,
+      label,
+      cost: '$1.23',
+      lowerBound: false,
+      costMuted: false,
+      costTitle: 'Priced from 4 requests at model rates.',
+      inputTokens: '12K',
+      outputTokens: '3.4K',
+      cacheReadTokens: '250K',
+      cacheWriteTokens: '8.1K',
+      ...overrides,
+    });
+    const spendVm = (usageOnly: PlanLimitCardVm['usageOnly']) => cardVm({ status: null, pools: [], usageOnly });
+
+    it('renders the three periods with cost and token columns', () => {
+      const el = render(PlanLimitCardComponent, {
+        vm: spendVm({
+          reason: 'API key · pay-as-you-go. Spend Ptah recorded for this key, not your provider balance.',
+          cells: [],
+          summary: 'API key · Today $1.23 · 30 days $1.23',
+          spendRows: [row('today', 'Today'), row('7d', '7 days'), row('30d', '30 days')],
+          spendNote: null,
+        }),
+      });
+      const table = el.querySelector('[data-testid="plan-limit-spend"]');
+      expect(Array.from(table?.querySelectorAll('tbody th[scope="row"]') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
+      expect(Array.from(table?.querySelectorAll('thead th') ?? []).map(text)).toEqual(['Period', 'Cost', 'Input', 'Output', 'Cache read', 'Cache write']);
+      expect(Array.from(table?.querySelector('[data-period="today"]')?.children ?? []).map(text)).toEqual(['Today', '$1.23', '12K', '3.4K', '250K', '8.1K']);
+      expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('API key · pay-as-you-go');
+      expect(el.querySelector('[data-testid="plan-limit-spend-note"]')).toBeNull();
+      expect(el.querySelector('[role="meter"]')).toBeNull();
+    });
+
+    it('marks a lower-bound cost visibly and for screen readers', () => {
+      const el = render(PlanLimitCardComponent, {
+        vm: spendVm({
+          reason: 'API key · pay-as-you-go.',
+          cells: [],
+          summary: '',
+          spendRows: [
+            row('today', 'Today', { cost: '—', costMuted: true, costTitle: 'No API-key usage recorded in this period.' }),
+            row('7d', '7 days'),
+            row('30d', '30 days', { cost: '$2.00', lowerBound: true, costTitle: 'At least this much: 2 requests of 5 had no known price.' }),
+          ],
+          spendNote: '≥ marks a lower bound: some usage in that period could not be priced.',
+        }),
+      });
+      const costs = el.querySelectorAll('[data-testid="plan-limit-spend-cost"]');
+      expect(text(costs[2])).toBe('≥ at least $2.00');
+      expect(costs[2].querySelector('[aria-hidden="true"]')?.textContent).toBe('≥ ');
+      expect(costs[2].getAttribute('title')).toContain('had no known price');
+      expect(text(costs[1])).toBe('$1.23');
+      expect(costs[0].classList).toContain('text-base-content-muted');
+      expect(text(el.querySelector('[data-testid="plan-limit-spend-note"]'))).toContain('lower bound');
+    });
+
+    it('renders the empty and unavailable notices without a table', () => {
+      for (const reason of [
+        'API key · pay-as-you-go. No spend recorded yet. Ptah records the requests of chats that use this API key.',
+        'API key · pay-as-you-go. Usage data unavailable: Ptah could not read its spend record.',
+      ]) {
+        const el = render(PlanLimitCardComponent, { vm: spendVm({ reason, cells: [], summary: '' }) });
+        expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toBe(reason);
+        expect(el.querySelector('[data-testid="plan-limit-spend"]')).toBeNull();
+        expect(el.querySelector('dl')).toBeNull();
+      }
+    });
   });
 
   it('dense: no footer, no Details button, info tooltip trigger and account chip', () => {

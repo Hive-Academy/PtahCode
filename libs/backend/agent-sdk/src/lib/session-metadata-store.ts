@@ -71,6 +71,7 @@ import {
   codexTurnDurationTotal,
   codexUsageCheckpointSchema,
   type CodexTurnDuration,
+  type CodexUsageAttribution,
   type CodexUsageCheckpoint,
 } from './codex-app-server/codex-session-usage-owner';
 import { parseQuotaOwnerRef } from './helpers/plan-limits/quota-owner-ref.schema';
@@ -346,6 +347,7 @@ function checkpointTurnContribution(
   previous: CodexUsageCheckpoint | undefined,
   accepted: CodexUsageCheckpoint,
   providerId: string | null,
+  attribution?: CodexUsageAttribution,
 ): SessionUsageContribution | null {
   const previousThreads = new Map(
     (previous?.threads ?? []).map((thread) => [thread.threadId, thread]),
@@ -405,7 +407,17 @@ function checkpointTurnContribution(
   if (models.length === 0 && (totalCostMicroUsd ?? 0) === 0) return null;
   const priceCorrection =
     previous !== undefined && previous.revision === accepted.revision;
+  // A known billing mode rides the row; the owner only for an API-key home,
+  // the one case the spend ledger keeps. Unknown stays unset, as before.
+  const billingMode =
+    attribution && attribution.billingMode !== 'unknown'
+      ? attribution.billingMode
+      : undefined;
   return {
+    ...(billingMode === undefined ? {} : { billingMode }),
+    ...(billingMode === 'api-key' && attribution?.ownerKey
+      ? { ownerKey: attribution.ownerKey }
+      : {}),
     sessionId,
     producer: 'codex-checkpoint',
     executorType: 'session',
@@ -1946,6 +1958,7 @@ export class SessionMetadataStore {
     sessionId: SessionId,
     checkpoint: CodexUsageCheckpoint,
     duration?: CodexTurnDuration,
+    attribution?: CodexUsageAttribution,
   ): Promise<void> {
     const validated = codexUsageCheckpointSchema.parse(checkpoint);
     if (validated.sessionId !== sessionId) {
@@ -1990,7 +2003,7 @@ export class SessionMetadataStore {
       // checkpoint is in scope: a failed write captures nothing, and the
       // next delivery of the same checkpoint recomputes the same deltas
       // against the old base. Capture never undoes the write above.
-      this.captureCheckpointUsage(sessionId, current, validated, stored);
+      this.captureCheckpointUsage(sessionId, current, validated, stored, attribution);
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }
@@ -2034,6 +2047,7 @@ export class SessionMetadataStore {
     current: SessionMetadata,
     accepted: CodexUsageCheckpoint,
     stored: CodexUsageCheckpoint | undefined,
+    attribution: CodexUsageAttribution | undefined,
   ): void {
     if (!this.usageSink) return;
     try {
@@ -2042,6 +2056,7 @@ export class SessionMetadataStore {
         stored,
         accepted,
         current.codexExecution?.providerId ?? null,
+        attribution,
       );
       if (built === null) return;
       const contribution = parseSessionUsageContribution(built);
