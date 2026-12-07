@@ -214,7 +214,7 @@ export class SqliteUsageCursorRepository implements UsageCursorRepository {
     const db = await this.store.ready();
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const eventRows of rows) this.stats.writeEventInTransaction(db, eventRows);
+      this.stats.writeEventsInTransaction(db, rows);
       db.prepare(`INSERT INTO usage_source_cursor
         (source_id, source_path, fingerprint, mtime_ms, byte_offset, last_event_key, updated_at_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?)

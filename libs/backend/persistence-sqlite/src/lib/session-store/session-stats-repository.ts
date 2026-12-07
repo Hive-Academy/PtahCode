@@ -12,6 +12,8 @@ import {
 } from './usage-analytics-sql';
 import { importStatusRowSchema, type UsageImportStatus } from './usage-import-status';
 import * as workspaceUsage from './workspace-usage-queries';
+import { preparedStatement } from './prepared-statement-cache';
+import { SessionAggregateBatch, statsRowSchema } from './session-aggregate-rebuild';
 
 export { ANALYTICS_VALUATION_LIMIT, type AnalyticsUsageOverride, type UsageReadFilter } from './usage-analytics-sql';
 export {
@@ -62,33 +64,12 @@ export type SessionUsageContribution = z.infer<
   typeof sessionUsageContributionSchema
 >;
 
-const statsRowSchema = z.object({
-  session_id: z.string(),
-  host: z.string(),
-  workspace_key: z.string().nullable(),
-  provider_id: z.string(),
-  started_at_ms: safeInteger,
-  last_usage_at_ms: safeInteger,
-  finalized_at_ms: safeInteger.nullable(),
-  status: z.string(),
-  input_tokens: safeInteger,
-  output_tokens: safeInteger,
-  cache_read_tokens: safeInteger,
-  cache_write_tokens: safeInteger,
-  known_cost_micro_usd: safeInteger.nullable(),
-  has_unpriced: z.number().int().min(0).max(1),
-  source: z.string(),
-  pricing_version: z.string().nullable(),
-  revision: safeInteger,
-  updated_at_ms: safeInteger,
-  finalize_revision: safeInteger.nullable(),
-  finalize_attempts: safeInteger,
-  finalize_retry_at_ms: safeInteger,
-  repository_id: z.string().nullable(),
-  worktree_path: z.string().nullable(),
-  missing_reason: z.string().nullable(),
-});
 export type SessionStatsRow = z.infer<typeof statsRowSchema>;
+
+/** Demotes a replay event's rows that a billable live row owns; built once (see overlappingLiveUsageSql). */
+const REPLAY_DEMOTION_SQL = `UPDATE session_usage_turns AS replay SET billable = 0
+  WHERE replay.session_id = ? AND replay.event_key = ? AND replay.source = 'replay'
+  AND ${overlappingLiveUsageSql('replay')}`;
 
 const dimensionTotalSchema = z.object({
   dimension: z.string(),
@@ -231,7 +212,7 @@ export class SessionStatsRepository {
     const db = await this.store.ready();
     db.exec('BEGIN IMMEDIATE');
     try {
-      this.writeEventInTransaction(db, values);
+      this.writeEventsInTransaction(db, [values]);
       db.exec('COMMIT');
     } catch (error: unknown) {
       db.exec('ROLLBACK');
@@ -239,10 +220,25 @@ export class SessionStatsRepository {
     }
   }
 
-  /** Write one event on the caller's connection without taking ownership of its transaction. */
-  writeEventInTransaction(
+  /**
+   * Write events in order on the caller's connection without taking ownership
+   * of its transaction. Each event's rows, dedupe and demotions are applied as
+   * it is written; the aggregate and workspace coverage of every session the
+   * events touched are rebuilt once, after the last event.
+   */
+  writeEventsInTransaction(
+    db: Pick<SqliteDatabase, 'exec' | 'prepare'>,
+    events: readonly (readonly SessionUsageContribution[])[],
+  ): void {
+    const batch = new SessionAggregateBatch();
+    for (const values of events) this.writeEventRows(db, values, batch);
+    batch.rebuild(db);
+  }
+
+  private writeEventRows(
     db: Pick<SqliteDatabase, 'exec' | 'prepare'>,
     values: readonly SessionUsageContribution[],
+    batch: SessionAggregateBatch,
   ): void {
     if (values.length === 0) return;
     const inputs = values.map((value) =>
@@ -255,23 +251,23 @@ export class SessionStatsRepository {
     if (new Set(inputs.map((input) => input.modelId)).size !== inputs.length) {
       throw new Error('Usage event contains duplicate model rows');
     }
-      const prior = db.prepare(`SELECT MAX(revision) AS revision,
+      const prior = preparedStatement(db, `SELECT MAX(revision) AS revision,
         MAX(cost_authority = 'provider-reported') AS reported
         FROM session_usage_turns WHERE session_id = ? AND event_key = ?`)
         .get(first.sessionId, first.eventKey) as { revision: number | null; reported: number | null };
-      const owner = db.prepare('SELECT producer FROM session_usage_turns WHERE session_id = ? AND event_key = ? LIMIT 1')
+      const owner = preparedStatement(db, 'SELECT producer FROM session_usage_turns WHERE session_id = ? AND event_key = ? LIMIT 1')
         .get(first.sessionId, first.eventKey) as { producer: string } | undefined;
       if (owner && owner.producer !== first.producer) throw new Error('Usage key belongs to another producer');
       if (prior.revision !== null && (first.revision < prior.revision ||
         (first.revision === prior.revision && (prior.reported === 1 || !inputs.some((input) => input.costAuthority === 'provider-reported')) &&
           !(prior.reported !== 1 && first.missingReason === null &&
-            db.prepare(`SELECT 1 FROM session_usage_turns WHERE session_id = ? AND event_key = ?
+            preparedStatement(db, `SELECT 1 FROM session_usage_turns WHERE session_id = ? AND event_key = ?
               AND missing_reason = 'aborted-before-result' LIMIT 1`).get(first.sessionId, first.eventKey))))) {
         return;
       }
       if (first.runCostSnapshot) {
         if (first.producer !== 'sdk-owner') throw new Error('Only SDK owner can reprice a run');
-        db.prepare(`UPDATE session_usage_turns SET known_cost_micro_usd = 0,
+        preparedStatement(db, `UPDATE session_usage_turns SET known_cost_micro_usd = 0,
           cost_authority = 'model-priced', cost_basis = 'unknown'
           WHERE session_id = ? AND producer = ? AND run_id = ?`)
           .run(first.sessionId, first.producer, first.runId);
@@ -280,15 +276,15 @@ export class SessionStatsRepository {
       const isCodex = canonicalProvider === 'openai-codex';
       const priorCodexThreads = first.source === 'live' && isCodex
         && ['codex-checkpoint', 'cli-lane'].includes(first.producer)
-        ? db.prepare(`SELECT DISTINCT COALESCE(native_thread_id, CASE WHEN producer = 'codex-checkpoint' THEN run_id END) AS thread
+        ? preparedStatement(db, `SELECT DISTINCT COALESCE(native_thread_id, CASE WHEN producer = 'codex-checkpoint' THEN run_id END) AS thread
           FROM session_usage_turns WHERE session_id = ? AND producer = ? AND event_key = ?`)
           .all(first.sessionId, first.producer, first.eventKey) as { thread: string | null }[]
         : [];
       const incomingModels = inputs.map((input) => input.modelId);
-      db.prepare(`DELETE FROM session_usage_turns WHERE session_id = ? AND producer = ?
+      preparedStatement(db, `DELETE FROM session_usage_turns WHERE session_id = ? AND producer = ?
         AND event_key = ? AND model_id NOT IN (${incomingModels.map(() => '?').join(',')})`)
         .run(first.sessionId, first.producer, first.eventKey, ...incomingModels);
-      const statement = db.prepare(`INSERT INTO session_usage_turns (
+      const statement = preparedStatement(db, `INSERT INTO session_usage_turns (
         session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
         provider_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
         known_cost_micro_usd, cost_authority, cost_basis, source, pricing_version, revision,
@@ -357,12 +353,12 @@ export class SessionStatsRepository {
           : first.producer === 'cli-lane' ? first.nativeThreadId ?? null : null
         : null;
       for (const thread of new Set([...priorCodexThreads.map((row) => row.thread), liveCodexThread].filter((value): value is string => value !== null))) {
-        const affected = db.prepare(`SELECT DISTINCT session_id FROM session_usage_turns
+        const affected = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns
           WHERE ${canonicalProviderSql('session_usage_turns')} = 'openai-codex' AND source = 'live'
             AND (native_thread_id = ? OR (producer = 'codex-checkpoint' AND run_id = ?))`)
           .all(thread, thread) as { session_id: string }[];
         affectedReplaySessions.push(...affected.map((row) => row.session_id));
-        db.prepare(`UPDATE session_usage_turns AS lane SET billable = CASE
+        preparedStatement(db, `UPDATE session_usage_turns AS lane SET billable = CASE
           WHEN lane.input_tokens IS NULL AND lane.output_tokens IS NULL
             AND lane.cache_read_tokens IS NULL AND lane.cache_write_tokens IS NULL THEN 0
           WHEN EXISTS (SELECT 1 FROM session_usage_turns AS checkpoint
@@ -379,11 +375,11 @@ export class SessionStatsRepository {
           WHERE lane.source = 'live' AND lane.producer = 'cli-lane'
             AND ${canonicalProviderSql('lane')} = 'openai-codex' AND lane.native_thread_id = ?`)
           .run(thread);
-        const replaySessions = db.prepare(`SELECT DISTINCT session_id FROM session_usage_turns
+        const replaySessions = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns
           WHERE source = 'replay' AND ${canonicalProviderSql('session_usage_turns')} = 'openai-codex' AND native_thread_id = ?`)
           .all(thread) as { session_id: string }[];
         affectedReplaySessions.push(...replaySessions.map((row) => row.session_id));
-        db.prepare(`UPDATE session_usage_turns AS replay SET billable = CASE
+        preparedStatement(db, `UPDATE session_usage_turns AS replay SET billable = CASE
           WHEN replay.missing_reason = 'unmatched-provider-event' THEN 0
           WHEN EXISTS (SELECT 1 FROM session_usage_turns AS live
             WHERE live.source = 'live' AND ${canonicalProviderSql('live')} = 'openai-codex' AND live.billable = 1
@@ -431,94 +427,15 @@ export class SessionStatsRepository {
           )`;
         const overlapArgs = [...args, first.coverageStartMs ?? null, first.coverageStartMs ?? null,
           first.coverageEndMs ?? null, first.coverageEndMs ?? null, first.sessionId, first.eventKey];
-        const affected = db.prepare(`SELECT DISTINCT session_id FROM session_usage_turns WHERE ${overlap}`)
+        const affected = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns WHERE ${overlap}`)
           .all(...overlapArgs) as { session_id: string }[];
         affectedReplaySessions.push(...affected.map((row) => row.session_id));
-        db.prepare(`UPDATE session_usage_turns SET billable = 0 WHERE ${overlap}`).run(...overlapArgs);
+        preparedStatement(db, `UPDATE session_usage_turns SET billable = 0 WHERE ${overlap}`).run(...overlapArgs);
       }
       if (first.source === 'replay') {
-        db.prepare(`UPDATE session_usage_turns AS replay SET billable = 0
-          WHERE replay.session_id = ? AND replay.event_key = ? AND replay.source = 'replay'
-          AND ${overlappingLiveUsageSql('replay')}`)
-          .run(first.sessionId, first.eventKey);
+        preparedStatement(db, REPLAY_DEMOTION_SQL).run(first.sessionId, first.eventKey);
       }
-      for (const sessionId of new Set([first.sessionId, ...affectedReplaySessions])) db.prepare(
-        `INSERT INTO session_stats (
-        session_id, host, workspace_key, provider_id, started_at_ms, last_usage_at_ms,
-        finalized_at_ms, status, input_tokens, output_tokens, cache_read_tokens,
-        cache_write_tokens, known_cost_micro_usd, has_unpriced, source,
-        pricing_version, revision, updated_at_ms, repository_id, worktree_path, missing_reason)
-      SELECT ?, COALESCE(s.host, MAX(t.host), 'unknown'), COALESCE(s.ledger_workspace_key, MAX(t.workspace_key)), ?,
-        MIN(t.occurred_at_ms), MAX(t.occurred_at_ms), NULL, 'active',
-        COALESCE(SUM(t.input_tokens),0), COALESCE(SUM(t.output_tokens),0), COALESCE(SUM(t.cache_read_tokens),0),
-        COALESCE(SUM(t.cache_write_tokens),0), SUM(t.known_cost_micro_usd),
-        MAX(t.known_cost_micro_usd IS NULL OR (t.cost_authority <> 'provider-reported' AND (t.input_tokens IS NULL OR t.output_tokens IS NULL OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL))),
-        CASE WHEN MAX(t.source = 'live') = 1 THEN 'live' ELSE 'estimated' END,
-        MAX(t.pricing_version), MAX(t.revision), ?, MAX(t.repository_id), MAX(t.worktree_path), MAX(t.missing_reason)
-      FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
-      WHERE t.session_id = ? AND t.billable = 1
-      HAVING COUNT(*) > 0
-      ON CONFLICT (session_id) DO UPDATE SET
-        host = excluded.host, workspace_key = excluded.workspace_key,
-        provider_id = excluded.provider_id, started_at_ms = excluded.started_at_ms,
-        last_usage_at_ms = excluded.last_usage_at_ms,
-        finalized_at_ms = CASE WHEN session_stats.finalize_revision IS NULL
-          OR (session_stats.status = 'finalized' AND excluded.revision > session_stats.finalize_revision) THEN NULL
-          ELSE session_stats.finalized_at_ms END,
-        status = CASE WHEN session_stats.finalize_revision IS NULL THEN 'active'
-          WHEN session_stats.status = 'finalized' AND excluded.revision > session_stats.finalize_revision THEN 'finalize_pending'
-          ELSE session_stats.status END,
-        finalize_revision = CASE WHEN session_stats.finalize_revision IS NULL THEN NULL
-          WHEN session_stats.status = 'finalized' AND excluded.revision > session_stats.finalize_revision THEN excluded.revision
-          ELSE session_stats.finalize_revision END, finalize_attempts = 0,
-        finalize_retry_at_ms = 0, input_tokens = excluded.input_tokens,
-        output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens,
-        cache_write_tokens = excluded.cache_write_tokens,
-        known_cost_micro_usd = excluded.known_cost_micro_usd,
-        has_unpriced = excluded.has_unpriced, source = excluded.source,
-        pricing_version = excluded.pricing_version, revision = excluded.revision,
-        updated_at_ms = excluded.updated_at_ms,
-        repository_id = excluded.repository_id, worktree_path = excluded.worktree_path,
-        missing_reason = excluded.missing_reason`,
-      ).run(sessionId, first.providerId, Date.now(), sessionId);
-      for (const sessionId of affectedReplaySessions) {
-        db.prepare(`UPDATE session_stats SET
-          input_tokens = COALESCE((SELECT SUM(input_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
-          output_tokens = COALESCE((SELECT SUM(output_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
-          cache_read_tokens = COALESCE((SELECT SUM(cache_read_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
-          cache_write_tokens = COALESCE((SELECT SUM(cache_write_tokens) FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0),
-          known_cost_micro_usd = (SELECT SUM(known_cost_micro_usd) FROM session_usage_turns WHERE session_id = ? AND billable = 1),
-          has_unpriced = COALESCE((SELECT MAX(known_cost_micro_usd IS NULL OR (cost_authority <> 'provider-reported' AND (input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL)))
-            FROM session_usage_turns WHERE session_id = ? AND billable = 1), 0)
-          WHERE session_id = ?`).run(sessionId, sessionId, sessionId, sessionId, sessionId, sessionId, sessionId);
-      }
-      const stats = db.prepare('SELECT * FROM session_stats WHERE session_id = ?').get(first.sessionId);
-      if (stats !== undefined) statsRowSchema.parse(stats);
-      const workspaceKey = db.prepare(`SELECT COALESCE(s.ledger_workspace_key, MAX(t.workspace_key)) AS workspace_key,
-        MIN(t.occurred_at_ms) AS first_at, MAX(t.occurred_at_ms) AS last_at,
-        MIN(CASE WHEN t.source = 'live' THEN t.occurred_at_ms END) AS live_first_at,
-        MAX(CASE WHEN t.source = 'live' THEN t.occurred_at_ms END) AS live_last_at
-        FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
-        WHERE t.session_id = ? AND t.billable = 1`).get(first.sessionId) as {
-          workspace_key: string | null; first_at: number | null; last_at: number | null;
-          live_first_at: number | null; live_last_at: number | null;
-        };
-      if (workspaceKey.workspace_key !== null && workspaceKey.first_at !== null && workspaceKey.last_at !== null) {
-        // The live bounds widen only from live rows; replay leaves them as they
-        // were. Multi-argument MIN/MAX return NULL on any NULL argument, so each
-        // side falls back to the other before comparing.
-        db.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms,
-          live_first_captured_at_ms, live_last_captured_at_ms)
-          VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_key) DO UPDATE SET
-          first_captured_at_ms = MIN(first_captured_at_ms, excluded.first_captured_at_ms),
-          last_captured_at_ms = MAX(last_captured_at_ms, excluded.last_captured_at_ms),
-          live_first_captured_at_ms = MIN(COALESCE(live_first_captured_at_ms, excluded.live_first_captured_at_ms),
-            COALESCE(excluded.live_first_captured_at_ms, live_first_captured_at_ms)),
-          live_last_captured_at_ms = MAX(COALESCE(live_last_captured_at_ms, excluded.live_last_captured_at_ms),
-            COALESCE(excluded.live_last_captured_at_ms, live_last_captured_at_ms))`)
-          .run(workspaceKey.workspace_key, workspaceKey.first_at, workspaceKey.last_at,
-            workspaceKey.live_first_at, workspaceKey.live_last_at);
-      }
+      batch.touch(first.sessionId, first.providerId, affectedReplaySessions);
   }
 
   async requestFinalization(sessionId: string, nowMs = Date.now()): Promise<void> {

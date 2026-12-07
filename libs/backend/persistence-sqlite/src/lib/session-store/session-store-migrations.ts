@@ -269,6 +269,22 @@ WHERE session_usage_turns.session_id = ids.session_id
   AND typeof(ids.native_id) = 'text' AND ids.native_id <> '';
 `;
 
+// Live-owner lookups for the replay demotion (overlappingLiveUsageSql). Each
+// index holds only billable live rows and carries the coverage window, so an
+// ownership probe tests the window from the index entry and never visits the
+// replay rows that share the session or native thread id.
+const S0013_USAGE_LIVE_OWNER_LOOKUP = `
+CREATE INDEX idx_session_usage_live_session ON session_usage_turns
+  (session_id, native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE source = 'live' AND billable = 1;
+CREATE INDEX idx_session_usage_live_thread ON session_usage_turns
+  (native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE source = 'live' AND billable = 1;
+CREATE INDEX idx_session_usage_live_codex_run ON session_usage_turns
+  (run_id, native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE producer = 'codex-checkpoint' AND source = 'live' AND billable = 1;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -282,4 +298,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 10, name: 'S0010_ledger_workspace_key_rewrite', run: (db) => rewriteLedgerWorkspaceKeys(db) },
   { version: 11, name: 'S0011_usage_cost_basis', sql: S0011_USAGE_COST_BASIS },
   { version: 12, name: 'S0012_usage_import_status', sql: S0012_USAGE_IMPORT_STATUS },
+  { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
 ];

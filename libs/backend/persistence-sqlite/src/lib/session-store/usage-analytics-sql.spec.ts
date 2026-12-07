@@ -58,10 +58,11 @@ describe('usage analytics SQL', () => {
         const liveSteps = plan.filter((detail) => /\blive\b/.test(detail));
         expect(liveSteps.filter((detail) => detail.startsWith('SCAN live'))).toEqual([]);
         expect(liveSteps).toEqual([
-          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_native_thread \(native_thread_id=\?/),
-          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_codex_run \(run_id=\?/),
-          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_\w+ \(session_id=\?/),
-          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_\w+ \(session_id=\?/),
+          // The S0013 live-only indexes: a probe never walks the replay rows of its key.
+          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_live_thread \(native_thread_id=\?/),
+          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_live_codex_run \(run_id=\? AND native_thread_id=\?/),
+          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_live_session \(session_id=\?/),
+          expect.stringMatching(/^SEARCH live USING INDEX idx_session_usage_live_session \(session_id=\? AND native_thread_id=\?/),
         ]);
       } finally {
         store.close();

@@ -79,35 +79,43 @@ export function insideLiveCoverageSql(live: string, replay: string): string {
 
 /**
  * True when a billable live row with tokens owns the replay row. Each ownership
- * branch is its own `EXISTS` led by an indexed equality on `live`
- * (`idx_session_usage_native_thread`, `idx_session_usage_codex_run`,
- * `idx_session_usage_turns_session_time`); the canonical-provider CASE and the
- * coverage window are residual filters on the few rows that index returns.
+ * branch is its own `EXISTS` led by an indexed equality on `live` (the S0013
+ * live-only indexes `idx_session_usage_live_thread`,
+ * `idx_session_usage_live_codex_run` and `idx_session_usage_live_session`).
+ * Those indexes carry the coverage window, so it is tested on the index entry
+ * first; the canonical-provider CASE, which compiles to many opcodes, runs
+ * last and only for a live row whose window holds the replay row.
  * The native-id rule is split into its native-thread and session-id halves,
  * so no branch needs an OR across two indexed columns.
  */
 export function overlappingLiveUsageSql(replay: string): string {
   const liveProvider = canonicalProviderSql('live');
   const replayProvider = canonicalProviderSql(replay);
-  const owns = (ownership: string): string => `EXISTS (SELECT 1 FROM session_usage_turns AS live
-      WHERE ${ownership}
+  // INDEXED BY pins each branch to its live-only index. Without it the planner
+  // ties the session branches with idx_session_usage_billable_session
+  // (session_id, billable), which also walks every replay row of the session.
+  const owns = (index: string, key: string, ownership: string): string => `EXISTS (SELECT 1
+      FROM session_usage_turns AS live INDEXED BY ${index}
+      WHERE ${key}
         AND live.source = 'live' AND live.billable = 1
-        AND ${liveProvider} = ${replayProvider}
+        AND ${insideLiveCoverageSql('live', replay)}
         AND (live.input_tokens IS NOT NULL OR live.output_tokens IS NOT NULL
           OR live.cache_read_tokens IS NOT NULL OR live.cache_write_tokens IS NOT NULL)
-        AND ${insideLiveCoverageSql('live', replay)})`;
+        AND ${ownership}
+        AND ${liveProvider} = ${replayProvider})`;
   const nativeIdReplay = `${replayProvider} IN (${NATIVE_ID_REPLAY_PROVIDERS_SQL})`;
-  return `(${owns(`live.native_thread_id = ${replay}.native_thread_id
-        AND (live.producer = 'codex-checkpoint' OR (live.producer = 'cli-lane' AND ${liveProvider} = 'openai-codex')
+  return `(${owns('idx_session_usage_live_thread', `live.native_thread_id = ${replay}.native_thread_id`,
+    `(live.producer = 'codex-checkpoint' OR (live.producer = 'cli-lane' AND ${liveProvider} = 'openai-codex')
           OR (live.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL}) AND ${nativeIdReplay}))`)}
-    OR ${owns(`live.run_id = ${replay}.native_thread_id AND live.producer = 'codex-checkpoint'
-        AND live.native_thread_id IS NULL`)}
-    OR ${owns(`live.session_id = ${replay}.session_id
-        AND (live.native_thread_id IS ${replay}.native_thread_id OR live.native_thread_id IS NULL)
-        AND (live.producer NOT IN ('codex-checkpoint', 'cli-lane')
+    OR ${owns('idx_session_usage_live_codex_run', `live.run_id = ${replay}.native_thread_id
+        AND live.producer = 'codex-checkpoint' AND live.native_thread_id IS NULL`, '1')}
+    OR ${owns('idx_session_usage_live_session', `live.session_id = ${replay}.session_id
+        AND (live.native_thread_id IS ${replay}.native_thread_id OR live.native_thread_id IS NULL)`,
+    `(live.producer NOT IN ('codex-checkpoint', 'cli-lane')
           OR (live.producer = 'cli-lane' AND ${liveProvider} <> 'openai-codex'))`)}
-    OR ${owns(`live.session_id = ${replay}.native_thread_id AND live.native_thread_id IS NULL
-        AND live.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL}) AND ${nativeIdReplay}`)})`;
+    OR ${owns('idx_session_usage_live_session',
+    `live.session_id = ${replay}.native_thread_id AND live.native_thread_id IS NULL`,
+    `live.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL}) AND ${nativeIdReplay}`)})`;
 }
 
 // Historical alias pairs can still have both copies marked billable.
