@@ -653,8 +653,10 @@ Each finding was re-checked against source in this worktree; verdicts are in `de
   renderer. Spec vectors: empty filter hides archived; `showArchived` alone shows them and is "active"; text
   facet + archived row hidden unless `showArchived`.
 - Files: MODIFY `filter/task-filter-bar.component.ts`, `board/task-card.component.ts`,
-  `task-maintenance-dialog.component.ts`, `tasks-store.service.ts`, `libs/shared/src/lib/types/task-filter.ts`
-  (+ specs).
+  `task-maintenance-dialog.component.ts`, `tasks-store.service.ts`, `libs/shared/src/lib/types/task-filter.ts`,
+  `libs/shared/src/lib/types/task-filter.schemas.ts` (+ specs). `TaskFilterSpecSchema` carries a compile-time
+  proof against `TaskFilterSpec` and parses saved views and RPC filters, so `showArchived` is
+  `z.boolean().default(false)` there: saved views and callers without the field stay valid.
 
 ### P5 — 0f sibling worktrees, D15 guard, S1 (split: P5a ships first, P5b later — D24)
 
@@ -699,8 +701,12 @@ lands before them, so they rebase on it.
   P5b writes to refresh `describeWorktrees(openRoot)` and broadcast `tasks:changed` for it, N4) is used
   ONLY by the seven per-task methods: `get`, `getDigest`, `getArtifact`, `readFolderMarkdown`,
   `listFolderEntries` (Part A, P5a — the S1 reads) and `updateStatus`, `updateMetadata` (Part B, P5b).
-- Admission rule: `requested` absent or `isAuthorizedWorkspace(requested)` → `scope: 'open'` (today's path).
-  Otherwise, for each `workspace.getWorkspaceFolders()` entry: `describeWorktrees(folder)`; compare
+- Admission rule (as shipped in P5a, PR #1697): `requested` absent or an open folder itself → `scope: 'open'`.
+  A path inside an open folder is NOT admitted by `isAuthorizedWorkspace` first: it is matched against the
+  registered worktrees before that lexical fallback, so a worktree nested under `<mainRoot>/.claude-worktrees/`
+  is `scope: 'sibling'` and stays index-free. Known gap (follow-up, PR #1698 review): a nested hygiene
+  worktree (`chore/task-hygiene-*`) is excluded from the sibling match and still falls through to
+  `scope: 'open'`; P5b must refuse it explicitly before the fallback. Otherwise, for each `workspace.getWorkspaceFolders()` entry: `describeWorktrees(folder)`; compare
   `fs.realpath(requested)` with `fs.realpath(worktree.path)` by exact equality (normalize; lower-case on win32 —
   rule copied from `tasks-namespace.builder.ts:973-994`; never `isPathWithinRoots`, so a subdirectory of a
   sibling is refused). On no match, retry once with `{ refresh: true }` (a worktree created in the last 60 s).

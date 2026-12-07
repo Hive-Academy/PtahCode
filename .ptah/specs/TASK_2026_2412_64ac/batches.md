@@ -454,7 +454,9 @@ makes this safe, but memory does not.
   (+ spec; `TaskDoctorBatchDialogComponent` beside `TaskSweepDialogComponent` in the same file);
   `task-board-header.component.ts` (+ spec); `services/tasks-store.service.ts` (+ spec).
 - Projects: `@ptah-extension/tasks-ui` (+ templates). Acceptance: 0c.1 UI, 0c.4 undo + "View changes" inline
-  diff, X1 sentence, focus trap, Escape while applying.
+  diff, X1 sentence, focus trap, Escape while applying. Keyboard: toggling a row or group checkbox keeps
+  focus on that checkbox and Tab advances from it (the static `prototype/index.html` re-renders the stage
+  and drops focus; do not copy that). Repair checkboxes get `aria-describedby`; counts keep `num tabular-nums`.
 - Executor: frontend-developer subagent; visual-reviewer. Depends on: P3.B2 types; **P1 merged**.
 
 ---
@@ -517,6 +519,8 @@ makes this safe, but memory does not.
   `libs/shared/src/lib/types/task-end-hook.types.ts` (+ `task-end-hook.types.spec.ts`);
   `libs/shared/src/lib/types/task-spec.types.ts` (`supersededBy`, `archived`);
   `libs/shared/src/lib/types/task-filter.ts` (+ spec; `showArchived`, fast-path rule);
+  `libs/shared/src/lib/types/task-filter.schemas.ts` (+ spec; `showArchived: z.boolean().default(false)`
+  so saved views and wire callers without it still parse);
   `libs/shared/src/lib/types/rpc/rpc-tasks-hygiene.types.ts` + `rpc.types.ts` (`tasks:hygieneRestore`).
 - Carry-ins: review-r2 note 1 (`'retired'` in `TASK_END_NO_RUN_REASONS`, a `TASK_END_REASON_MESSAGES` sentence,
   `otherReasons` in the types spec `:195-201`); note 2 (`INSERT OR IGNORE INTO schema_migrations` inside
